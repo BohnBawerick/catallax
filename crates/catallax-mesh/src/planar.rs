@@ -1087,9 +1087,6 @@ pub(crate) fn build(
         if let Some(triangles) = polygon.candidate(&loops, face, &draft.mesh.positions, axes)? {
             triangles
         } else {
-            // A refusal from here on means that the chords do not nest as the
-            // edges do, such as a small hole behind a chord of the outline.
-            draft.wishes.tangle();
             let mut outer = Vec::new();
             let mut holes = Vec::new();
             let areas: Vec<_> = loops

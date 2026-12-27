@@ -8,35 +8,34 @@
 //! facets beside it to face as they must, the face asks for the chord to be
 //! split. The body then samples that edge again for both its faces.
 //!
-//! This ends for every valid face. Edges of a valid face keep a distance from
-//! each other away from their common ends, while each split leaves a quarter of
-//! the chord's deviation, so after finitely many splits no deviation reaches
-//! another edge. A facet beside a chord turns from the surface by about the
+//! This ends where the edges of the face keep a distance from each other away
+//! from their common ends, and part there at an angle. Each split leaves a
+//! quarter of the chord's deviation, so after finitely many splits no deviation
+//! reaches another edge. Edges that leave a common end with one tangent are not
+//! covered: the vertex and work limits stop a face that cannot be had there. A facet beside a chord turns from the surface by about the
 //! chord's deviation over the facet's height, plus the turn of the surface over
 //! the facet. A face asks for a split only while the first of these alone could
 //! take the allowance, and puts a point nearer to the chord otherwise.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
 };
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::Surface;
-use catallax_topology::{EdgeId, FaceId, Loop, Model};
+use catallax_topology::{EdgeId, FaceId, Loop, LoopId, Model};
 
 use crate::{
     chart::Chart,
-    edges::{Boundaries, Owners},
+    edges::{Boundaries, OwnedChord, Owners},
 };
 
 /// Chords one face asks to have split before it is built again.
 #[derive(Default)]
 pub(crate) struct Wishes<'a> {
     owners: Option<&'a Owners>,
-    chords: RefCell<BTreeSet<[usize; 2]>>,
-    /// The chords bound no region on the side the edges say.
-    tangled: Cell<bool>,
+    chords: RefCell<BTreeSet<OwnedChord>>,
 }
 
 impl<'a> Wishes<'a> {
@@ -51,77 +50,135 @@ impl<'a> Wishes<'a> {
     /// more finely, such as a straight one.
     pub(crate) fn split(&self, a: usize, b: usize) -> bool {
         let pair = [a.min(b), a.max(b)];
-        let owned = self.owners.is_some_and(|owners| owners.contains_key(&pair));
-        if owned {
-            self.chords.borrow_mut().insert(pair);
-        }
-        owned
+        let Some(&(edge, _)) = self.owners.and_then(|owners| owners.get(&pair)) else {
+            return false;
+        };
+        self.chords.borrow_mut().insert((edge, pair));
+        true
     }
 
-    pub(crate) fn tangle(&self) {
-        self.tangled.set(true);
-    }
-
-    /// The chords to split. A tangled face names every chord that another
-    /// sample of its border may lie behind.
+    /// The chords to split after a face could not be built. A face that names
+    /// none may still have chords that do not nest as its edges do, such as a
+    /// small hole behind a chord of the outline, or that leave it no room. Every
+    /// chord that another sample of its border may lie behind is split then.
     pub(crate) fn take(
         &self,
         model: &Model,
         face: FaceId,
         boundaries: &Boundaries,
         dec: &mut Decider,
-    ) -> Result<BTreeSet<[usize; 2]>, Refusal> {
+    ) -> Result<BTreeSet<OwnedChord>, Refusal> {
         let mut chords = self.chords.take();
-        if self.tangled.take() {
-            chords.extend(near_chords(model, face, boundaries, dec)?);
+        if chords.is_empty() {
+            let near = near_chords(model, face, boundaries, dec)?;
+            chords.extend(near.into_iter().map(|(chord, _)| chord));
         }
         Ok(chords)
     }
 }
 
-fn chords(model: &Model, face: FaceId, boundaries: &Boundaries) -> Vec<[usize; 2]> {
-    let mut chords = Vec::new();
+/// Chords to split before a face on a ball or a tube is built.
+///
+/// A border whose samples lie on the wrong side of its own chords turns inside
+/// out. Elsewhere the face then runs off its chart and is refused. On a surface
+/// closed both ways the rest of it is as good a face as the one asked for, so
+/// there each loop needs one chord known to have its face on the right side.
+/// That is a chord with no sample in its reach, whose own ends lie in the reach
+/// of no other. The loop crosses nothing, so its other chords follow this one.
+pub(crate) fn untrusted_chords(
+    model: &Model,
+    face: FaceId,
+    boundaries: &Boundaries,
+    dec: &mut Decider,
+) -> Result<BTreeSet<OwnedChord>, Refusal> {
+    let mut split = BTreeSet::new();
+    let surface = model.geom().surface(model.face(face).surface);
+    if !matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) {
+        return Ok(split);
+    }
+    let near = near_chords(model, face, boundaries, dec)?;
+    if near.is_empty() {
+        return Ok(split);
+    }
+    let hidden: BTreeSet<usize> = near.iter().map(|&(_, sample)| sample).collect();
+    let near: BTreeSet<OwnedChord> = near.into_iter().map(|(chord, _)| chord).collect();
     for &boundary in &model.face(face).loops {
-        if let Loop::Coedges(uses) = model.loop_(boundary) {
-            for &coedge in uses {
-                let edge = &boundaries.mesh.edges[boundaries.edges[&model.coedge(coedge).edge]];
-                chords.extend(edge.vertices.windows(2).map(|ends| [ends[0], ends[1]]));
-            }
+        let own = loop_chords(model, boundary, boundaries);
+        let trusted = own.iter().any(|&(edge, [a, b])| {
+            !near.contains(&(edge, [a.min(b), a.max(b)]))
+                && !hidden.contains(&a)
+                && !hidden.contains(&b)
+        });
+        if !trusted {
+            split.extend(
+                (own.into_iter())
+                    .map(|(edge, [a, b])| (edge, [a.min(b), a.max(b)]))
+                    .filter(|chord| near.contains(chord)),
+            );
+        }
+    }
+    Ok(split)
+}
+
+/// The chords of a loop with their edges, in the direction of each edge.
+fn loop_chords(model: &Model, boundary: LoopId, boundaries: &Boundaries) -> Vec<OwnedChord> {
+    let mut chords = Vec::new();
+    if let Loop::Coedges(uses) = model.loop_(boundary) {
+        for &coedge in uses {
+            let id = model.coedge(coedge).edge;
+            let edge = &boundaries.mesh.edges[boundaries.edges[&id]];
+            chords.extend(
+                edge.vertices
+                    .windows(2)
+                    .map(|ends| (id, [ends[0], ends[1]])),
+            );
         }
     }
     chords
 }
 
+/// The chords of a face's border with each other sample of it that lies no
+/// further off than the edge may run from the chord.
 fn near_chords(
     model: &Model,
     face: FaceId,
     boundaries: &Boundaries,
     dec: &mut Decider,
-) -> Result<Vec<[usize; 2]>, Refusal> {
+) -> Result<Vec<(OwnedChord, usize)>, Refusal> {
     let positions = &boundaries.mesh.positions;
-    let chords = chords(model, face, boundaries);
-    let mut samples: Vec<usize> = chords.iter().flatten().copied().collect();
+    let chords: Vec<_> = (model.face(face).loops.iter())
+        .flat_map(|&boundary| loop_chords(model, boundary, boundaries))
+        .collect();
+    let mut samples: Vec<usize> = chords.iter().flat_map(|(_, ends)| *ends).collect();
     samples.sort_unstable();
     samples.dedup();
-    samples.sort_by(|&a, &b| positions[a][0].total_cmp(&positions[b][0]));
+    // Along the longest side of the border, so that few samples share a height.
+    let axis = (0..3)
+        .map(|axis| {
+            let along = || samples.iter().map(|&sample| positions[sample][axis]);
+            let low = along().fold(f64::INFINITY, f64::min);
+            (along().fold(f64::NEG_INFINITY, f64::max) - low, axis)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(0, |(_, axis)| axis);
+    samples.sort_by(|&a, &b| positions[a][axis].total_cmp(&positions[b][axis]));
     let mut near = Vec::new();
-    for [a, b] in chords {
+    for (_, [a, b]) in chords {
         let pair = [a.min(b), a.max(b)];
-        let Some(&(_, reach)) = boundaries.owners.get(&pair) else {
+        let Some(&(edge, reach)) = boundaries.owners.get(&pair) else {
             continue;
         };
         let ends = [positions[a], positions[b]];
-        let low = ends[0][0].min(ends[1][0]) - reach;
-        let high = ends[0][0].max(ends[1][0]) + reach;
-        let first = samples.partition_point(|&sample| positions[sample][0] < low);
+        let low = ends[0][axis].min(ends[1][axis]) - reach;
+        let high = ends[0][axis].max(ends[1][axis]) + reach;
+        let first = samples.partition_point(|&sample| positions[sample][axis] < low);
         for &sample in &samples[first..] {
             dec.charge_traversal(1)?;
-            if positions[sample][0] > high {
+            if positions[sample][axis] > high {
                 break;
             }
             if sample != a && sample != b && off_segment(positions[sample], ends) <= reach {
-                near.push(pair);
-                break;
+                near.push(((edge, pair), sample));
             }
         }
     }

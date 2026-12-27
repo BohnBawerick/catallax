@@ -101,6 +101,9 @@ pub(crate) struct Boundaries {
 /// first: the edge, and how far at most it runs from the chord.
 pub(crate) type Owners = BTreeMap<[usize; 2], (EdgeId, f64)>;
 
+/// One chord of a shared edge, by its ends, smaller index first.
+pub(crate) type OwnedChord = (EdgeId, [usize; 2]);
+
 impl Boundaries {
     /// Samples with no edge that can be split.
     #[cfg(test)]
@@ -130,11 +133,11 @@ impl Boundaries {
         model: &Model,
         body: BodyId,
         charts: &BTreeMap<FaceId, Chart>,
-        chords: &BTreeSet<[usize; 2]>,
+        chords: &BTreeSet<OwnedChord>,
         options: &MeshOptions,
         dec: &mut Decider,
     ) -> Result<BTreeSet<EdgeId>, Refusal> {
-        let edges: BTreeSet<_> = chords.iter().map(|pair| self.owners[pair].0).collect();
+        let edges: BTreeSet<_> = chords.iter().map(|&(edge, _)| edge).collect();
         let bounded = |face: FaceId| {
             model.face(face).loops.iter().any(|&boundary| {
                 matches!(model.loop_(boundary), Loop::Coedges(uses)
@@ -143,21 +146,20 @@ impl Boundaries {
         };
         let adjacent = incident_charts(model, body, charts, bounded, dec)?;
         let cosine = band_cosine(charts, options, dec)?;
-        for pair in chords {
-            let edge = self.owners[pair].0;
+        for (edge, pair) in chords {
             let leaves = self
                 .leaves
-                .get_mut(&edge)
+                .get_mut(edge)
                 .expect("an owned chord has a leaf");
             let leaf = leaves.remove(pair).expect("an owned chord has a leaf");
-            let incident = adjacent.get(&edge).map_or(&[][..], Vec::as_slice);
+            let incident = adjacent.get(edge).map_or(&[][..], Vec::as_slice);
             let local_options = edge_options(incident, options);
             let options = local_options.as_ref().unwrap_or(options);
             let spline_cosine = edge_cosine(incident, options, cosine, dec)?;
             let planar = incident
                 .iter()
                 .any(|incident| matches!(incident.chart.surface, Surface::Plane(_)));
-            let polyline = &mut self.mesh.edges[self.edges[&edge]];
+            let polyline = &mut self.mesh.edges[self.edges[edge]];
             let mut indices = Vec::new();
             Sampler {
                 piece: EdgePiece::Trace(&leaf.trace),
@@ -196,6 +198,28 @@ impl Boundaries {
         }
         self.own_chords();
         Ok(edges)
+    }
+
+    /// Chords that two edges with the same ends both run along, such as a line
+    /// and a shallow arc over it. No mesh can hold them, for a chord belongs to
+    /// one edge and its two faces. Different edges have different middles, so
+    /// one split of each leaves none.
+    pub(crate) fn doubled(&self) -> BTreeSet<OwnedChord> {
+        let mut ends: Vec<_> = (self.mesh.edges.iter())
+            .filter_map(|edge| match edge.vertices[..] {
+                [a, b] => Some(([a.min(b), a.max(b)], edge.edge)),
+                _ => None,
+            })
+            .collect();
+        ends.sort_unstable();
+        (ends.chunk_by(|a, b| a.0 == b.0))
+            .filter(|twins| twins.len() > 1)
+            .flatten()
+            .filter(|(pair, edge)| {
+                (self.leaves.get(edge)).is_some_and(|leaves| leaves.contains_key(pair))
+            })
+            .map(|&(pair, edge)| (edge, pair))
+            .collect()
     }
 
     /// Lists the rails and the chords that can be split as they are now.

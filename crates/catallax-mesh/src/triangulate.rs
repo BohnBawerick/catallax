@@ -512,6 +512,23 @@ impl FaceBuilder<'_, '_> {
         if crossed {
             return Err(failure("boundary polylines cross at this display accuracy"));
         }
+        // The chart ends at a pole though the face goes on round it. Its row is
+        // one point of the surface, and joined up it closes the face there.
+        let mut poles = BTreeMap::<u64, Vec<(f64, FixedVertexHandle)>>::new();
+        for (node, &handle) in nodes.iter().zip(&handles) {
+            if self.chart.pole(node.uv.y) {
+                let row = poles.entry(node.uv.y.to_bits()).or_default();
+                row.push((node.uv.x, handle));
+            }
+        }
+        for row in poles.values_mut() {
+            row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for ends in row.windows(2) {
+                if ends[0].1 != ends[1].1 {
+                    cdt.try_add_constraint(ends[0].1, ends[1].1);
+                }
+            }
+        }
         if let Some(rows) = self
             .protected_band
             .as_mut()
@@ -1033,7 +1050,8 @@ impl FaceBuilder<'_, '_> {
     /// chord were split, the facet would keep the height the lattice happened
     /// to give it. This is Ruppert's rule for points that encroach a segment.
     /// The floating test selects seeds and proves nothing: `finish` still
-    /// certifies every facet.
+    /// certifies every facet. The row of a pole stays whole, since it is one
+    /// point of the surface and closes the face there.
     fn encroached_lattice(
         &self,
         columns: &[f64],
@@ -1042,7 +1060,7 @@ impl FaceBuilder<'_, '_> {
         let mut protected = BTreeSet::new();
         for edge in self.cdt.undirected_edges() {
             self.dec.check_deadline()?;
-            if !edge.is_constraint_edge() {
+            if !edge.is_constraint_edge() || self.on_pole(edge.vertices().map(|v| v.data().uv)) {
                 continue;
             }
             let [a, b] = edge.positions();
@@ -1055,6 +1073,7 @@ impl FaceBuilder<'_, '_> {
                 for &v in rows[low..]
                     .iter()
                     .take_while(|v| **v * self.stretch <= y + reach)
+                    .filter(|v| !self.chart.pole(**v))
                 {
                     let at = v * self.stretch;
                     let [from, to] = [a, b].map(|end| [u - end.x, at - end.y]);
@@ -1088,6 +1107,45 @@ impl FaceBuilder<'_, '_> {
         dv <= limit * 0.5 || libm::sqrt(around * around + dv * dv) <= limit
     }
 
+    /// Rows for the columns of a cylinder: as far apart as the columns at the
+    /// heights of the border, and further with the distance from it.
+    ///
+    /// Every facet between two rulings is flat whatever its length, so rows only
+    /// have to lead from the points of the border to whole columns. Evenly spaced
+    /// ones would put half a million facets on a hole 0.1 across and 30 long.
+    fn graded_rows(&self, step: f64, columns: usize) -> Result<Vec<f64>, Refusal> {
+        let [low, high] = self.bounds[1];
+        let mut heights: Vec<_> = (self.cdt.undirected_edges())
+            .filter(|edge| edge.is_constraint_edge())
+            .flat_map(|edge| edge.vertices().map(|vertex| vertex.data().uv.y))
+            .chain([low, high])
+            .collect();
+        heights.sort_unstable_by(f64::total_cmp);
+        let mut rows = vec![low];
+        let mut v = low;
+        let mut next = 0;
+        loop {
+            self.dec.check_deadline()?;
+            while next < heights.len() && heights[next] <= v {
+                next += 1;
+            }
+            let Some(above) = heights.get(next) else {
+                break;
+            };
+            let clear = (v - heights[next - 1]).min(above - v);
+            v += step + 0.5 * clear;
+            if v >= high {
+                break;
+            }
+            rows.push(v);
+            if rows.len().saturating_mul(columns) > self.options.max_vertices {
+                return Err(failure("tolerance exceeds the deterministic grid budget"));
+            }
+        }
+        rows.push(high);
+        Ok(rows)
+    }
+
     fn edge_limit(&self) -> Option<f64> {
         let limit = self.options.max_edge_length.as_ref()?;
         matches!(
@@ -1117,7 +1175,9 @@ impl FaceBuilder<'_, '_> {
         let length = self.edge_limit().map_or(f64::INFINITY, |limit| {
             limit * 0.75 * std::f64::consts::TAU / curvature
         });
-        let target = chord.min(angle).min(length);
+        // Two columns of a full turn would lay its front on its back. The edges
+        // take at most an eighth of a turn at once, and so do the rows.
+        let target = chord.min(angle).min(length).min(0.125);
         let period: Vec<_> = columns
             .iter()
             .copied()
@@ -1388,14 +1448,7 @@ impl FaceBuilder<'_, '_> {
             } else {
                 (true, 0)
             };
-            // Rows as far apart as columns keep a lattice, whose every triangle
-            // spans one column, and leave Delaunay nothing to stagger.
-            let around = self.hessian[0].to_f64_nearest() * du / std::f64::consts::TAU;
-            let edge_reached = if ruled {
-                dv <= around || around <= 0.0
-            } else {
-                !edge_rows || self.cylinder_cell_fits(du, dv)
-            };
+            let edge_reached = ruled || !edge_rows || self.cylinder_cell_fits(du, dv);
             if chord_reached && angular_reached && edge_reached {
                 break;
             }
@@ -1433,7 +1486,18 @@ impl FaceBuilder<'_, '_> {
         } else {
             widths[0] / counts[0] as f64
         };
-        let stretch = du / (widths[1] / counts[1] as f64);
+        // Rows as far apart as columns keep a lattice, whose every triangle
+        // spans one column, and leave Delaunay nothing to stagger.
+        let around = self.hessian[0].to_f64_nearest() * du / std::f64::consts::TAU;
+        let graded = (ruled && around > 0.0)
+            .then(|| self.graded_rows(around, rail_u.len()))
+            .transpose()?;
+        let dv = if graded.is_some() {
+            around
+        } else {
+            widths[1] / counts[1] as f64
+        };
+        let stretch = du / dv;
         if stretch.is_finite() && stretch > 0.0 && stretch.to_bits() != self.stretch.to_bits() {
             self.stretch = stretch;
             let mut nodes = self.unload();
@@ -1499,29 +1563,28 @@ impl FaceBuilder<'_, '_> {
                 .map(|i| parameter(0, i))
                 .collect()
         };
-        let protected = if angular_step.is_some() || ruled && align_rails {
-            let rows: Vec<_> = (ranges[1].0..=ranges[1].1)
+        let rows = graded.unwrap_or_else(|| {
+            (ranges[1].0..=ranges[1].1)
                 .map(|j| parameter(1, j))
-                .collect();
+                .collect()
+        });
+        let protected = if angular_step.is_some() || ruled && align_rails {
             self.encroached_lattice(&columns, &rows)?
         } else {
             BTreeSet::new()
         };
         let mut queued = None;
         for u in columns {
-            for j in ranges[1].0..=ranges[1].1 {
+            for &v in &rows {
                 // Align interior rows with shared rails. A staggered major-circle
                 // chord can dominate a thin tube's minor-direction tangent, and
                 // centroid refinement only makes that triangle's altitude smaller.
                 // Boundary samples already own the end rows, including their
                 // projection residuals; do not seed nearly coincident rail copies.
-                let endpoint = j == 0 || j == counts[1] as i64;
-                let apex = matches!(self.chart.surface, Surface::Cone(_))
-                    && self.bounds[1][usize::from(j != 0)] == 0.0;
-                if align_rails && endpoint && !apex {
+                if align_rails && bounds[1].contains(&v) && !self.chart.pole(v) {
                     continue;
                 }
-                let uv = [u, parameter(1, j)];
+                let uv = [u, v];
                 if protected.contains(&key(uv)) || self.chart.outside_corner(uv, self.dec)? {
                     continue;
                 }
@@ -1620,6 +1683,11 @@ impl FaceBuilder<'_, '_> {
         Ok(true)
     }
 
+    /// Whether an edge of the chart runs along a pole, all of it one point.
+    fn on_pole(&self, [a, b]: [Point2<f64>; 2]) -> bool {
+        a.y.to_bits() == b.y.to_bits() && self.chart.pole(a.y)
+    }
+
     fn labels(&self) -> Result<Vec<bool>, Refusal> {
         // Classify the periodic quotient, not the finite copies' outer hull.
         // Incomplete far-away loop copies must not connect interior and exterior.
@@ -1640,8 +1708,15 @@ impl FaceBuilder<'_, '_> {
             keys.sort_unstable();
             keys
         };
+        // A facet at a corner of the frame is no part of the chart, so no region
+        // reaches through it and none contains it.
+        let outer =
+            |vertex: &spade::handles::VertexHandle<'_, Node, _, _, _>| vertex.data().mesh == FRAME;
         let mut central = BTreeMap::new();
         for f in self.cdt.inner_faces() {
+            if f.vertices().iter().any(outer) {
+                continue;
+            }
             let points = f.vertices().map(|vertex| vertex.data().uv);
             if self.central(points.map(|p| [p.x, p.y])) {
                 central.insert(triangle_key(points), f.fix());
@@ -1656,10 +1731,16 @@ impl FaceBuilder<'_, '_> {
             let mut queue = VecDeque::from([start]);
             let mut seen = BTreeSet::from([start.index()]);
             let mut seed = None;
+            let mut open = false;
             while let Some(f) = queue.pop_front() {
                 group.push(f.index());
                 for e in self.cdt.face(f).adjacent_edges() {
                     let pair = (e.from().index(), e.to().index());
+                    if self.on_pole([e.from(), e.to()].map(|v| v.data().uv)) {
+                        // The edge is one point of the surface, and nothing of
+                        // the chart lies beyond it.
+                        continue;
+                    }
                     let collar = self
                         .collar_edges
                         .contains(&[pair.0.min(pair.1), pair.0.max(pair.1)]);
@@ -1670,23 +1751,31 @@ impl FaceBuilder<'_, '_> {
                             return Err(failure("a boundary constraint was split or overlapped"));
                         }
                         if seed.is_some_and(|s| s != left) {
-                            self.wishes.tangle();
                             return Err(failure(
                                 "inconsistent oriented boundary regions at this accuracy",
                             ));
                         }
                         seed = Some(left);
-                    } else if let Some(other) = e.rev().face().as_inner()
-                        && let Some(&other) = central.get(&triangle_key(
+                    } else if let Some(other) = e.rev().face().as_inner() {
+                        if other.vertices().iter().any(outer) {
+                            open |= e.from().data().mesh != e.to().data().mesh;
+                        } else if let Some(&other) = central.get(&triangle_key(
                             other.vertices().map(|vertex| vertex.data().uv),
-                        ))
-                        && seen.insert(other.index())
-                    {
-                        queue.push_back(other);
+                        )) && seen.insert(other.index())
+                        {
+                            queue.push_back(other);
+                        }
                     }
                 }
             }
             let inside = seed.unwrap_or(self.interior_left.is_empty());
+            // Beyond the outermost copies of a chart tiled both ways lies only
+            // what `widen_seeds` has yet to fill.
+            if inside && open && self.tiled() != [true, true] {
+                return Err(failure(
+                    "a boundary leaves its face open at this display accuracy",
+                ));
+            }
             for index in group {
                 labels[index] = Some(inside);
             }
@@ -3105,36 +3194,78 @@ fn convex_corner(
     })
 }
 
-fn poles_clear(
-    chart: &Chart,
-    equations: &[Vec<RealPoly>],
-    hulls: &[[Ball; 3]],
-    dec: &Decider,
-) -> Result<bool, Refusal> {
-    for pole in [[0.0, -0.25], [0.0, 0.25]] {
-        let pole = chart.evaluate(pole, dec)?;
-        if hulls.iter().any(|hull| {
-            hull.iter()
-                .zip(&pole)
-                .all(|(h, p)| p.lo() <= h.hi() && p.hi() >= h.lo())
-        }) {
-            return Ok(false);
-        }
-        for equations in equations {
-            let mut apart = false;
-            for equation in equations {
-                if !equation.eval_ball(&pole, dec)?.contains_zero() {
-                    apart = true;
-                    break;
-                }
-            }
-            if !apart {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+/// The curves that bound a face of a sphere, by the equations of their
+/// carriers or by a box round them.
+struct Carriers {
+    equations: Vec<Vec<RealPoly>>,
+    hulls: Vec<[Ball; 3]>,
 }
+
+impl Carriers {
+    /// About how far the nearer pole lies from the curves, or none when it is
+    /// not proved to lie off them. The distance to a carrier is its value over
+    /// its gradient, and it only ranks charts.
+    fn clearance(&self, chart: &Chart, dec: &Decider) -> Result<Option<f64>, Refusal> {
+        const STEPS: f64 = 1_048_576.0;
+        let step = Ball::from_rational(&Rational::one().mul_pow2(-20), chart::BITS);
+        let mut nearest = f64::INFINITY;
+        for pole in [[0.0, -0.25], [0.0, 0.25]] {
+            let pole = chart.evaluate(pole, dec)?;
+            for hull in &self.hulls {
+                let gap = |i: usize| {
+                    let [h, p] = [&hull[i], &pole[i]];
+                    (&h.lo() - &p.hi()).max(&p.lo() - &h.hi())
+                };
+                let gap = gap(0).max(gap(1)).max(gap(2));
+                if gap <= Rational::zero() {
+                    return Ok(None);
+                }
+                nearest = nearest.min(gap.to_f64_nearest());
+            }
+            for equations in &self.equations {
+                let mut distance = None::<f64>;
+                for equation in equations {
+                    let value = equation.eval_ball(&pole, dec)?;
+                    if value.contains_zero() {
+                        continue;
+                    }
+                    let mut slope = 0.0_f64;
+                    for axis in 0..3 {
+                        let mut beside = pole.clone();
+                        beside[axis] = &beside[axis] + &step;
+                        let rise = equation.eval_ball(&beside, dec)?.mid() - value.mid();
+                        slope = libm::hypot(slope, rise.to_f64_nearest() * STEPS);
+                    }
+                    let off = value.mid().to_f64_nearest().abs() / slope.max(f64::MIN_POSITIVE);
+                    distance = Some(distance.map_or(off, |far| far.max(off)));
+                }
+                let Some(distance) = distance else {
+                    return Ok(None);
+                };
+                nearest = nearest.min(distance);
+            }
+        }
+        Ok(Some(nearest))
+    }
+}
+
+/// Quaternions that turn a sphere's axis to directions all round it, the
+/// axis as it is first.
+const SPHERE_TURNS: [[i64; 4]; 13] = [
+    [1, 0, 0, 0],
+    [1, 1, 1, 1],
+    [1, 2, 4, 16],
+    [1, 1, 0, 0],
+    [1, 0, 1, 0],
+    [2, 1, 1, 0],
+    [2, 1, -1, 0],
+    [2, -1, 1, 0],
+    [2, -1, -1, 0],
+    [2, 1, 0, 0],
+    [2, -1, 0, 0],
+    [2, 0, 1, 0],
+    [2, 0, -1, 0],
+];
 
 fn regular_chart(
     model: &Model,
@@ -3188,6 +3319,7 @@ fn regular_chart(
     if equations.is_empty() && hulls.is_empty() {
         return Chart::new(surface, dec);
     }
+    let carriers = Carriers { equations, hulls };
     let sector =
         options.angular_deviation.is_some() && great_circle_sector(model, face, sphere, dec);
     if sector && let Some(corner) = convex_corner(model, face, sphere, dec) {
@@ -3195,7 +3327,7 @@ fn regular_chart(
         local.axis = corner.axis;
         local.ref_dir = corner.ref_dir;
         let mut chart = Chart::new(&Surface::Sphere(local), dec)?;
-        if poles_clear(&chart, &equations, &hulls, dec)? {
+        if carriers.clearance(&chart, dec)?.is_some() {
             let [x, y, z] = corner
                 .planes
                 .each_ref()
@@ -3205,27 +3337,55 @@ fn regular_chart(
             return Ok(chart);
         }
     }
-    for choice in 0..options.max_vertices.min(
-        (equations.len() + hulls.len())
+    // Longitudes crowd together at a pole. A border that comes nearer to one
+    // than its own samples are apart runs there through many of them in one
+    // chord, and no point put in by longitude and latitude makes that good. The
+    // first chart with more room than that is taken, or else the roomiest.
+    let radius = sphere.radius.to_f64();
+    let apart = options
+        .angular_deviation
+        .as_ref()
+        .map_or(f64::INFINITY, |angle| {
+            radius * angle.to_f64_nearest() * std::f64::consts::TAU / 16.0
+        });
+    let room = apart.min(libm::sqrt(
+        radius * options.chord_tolerance.to_f64_nearest(),
+    ));
+    let mut best = None::<(f64, Chart)>;
+    let spread = SPHERE_TURNS.map(|turn| turn.map(Rational::from_i64));
+    let more = (3..options.max_vertices.min(
+        (carriers.equations.len() + carriers.hulls.len())
             .saturating_mul(64)
             .saturating_add(1),
-    ) {
+    ))
+        .map(|choice| {
+            let k = Rational::from_i64(choice as i64);
+            let square = &k * &k;
+            [Rational::one(), k, square.clone(), &square * &square]
+        });
+    for (index, [w, x, y, z]) in spread.into_iter().chain(more).enumerate() {
         dec.check_deadline()?;
-        let k = Rational::from_i64(choice as i64);
-        let rotation = catallax_shapes::Rotation::from_quaternion(
-            Rational::one(),
-            k.clone(),
-            &k * &k,
-            k.pow(4).unwrap(),
-        )?;
+        if index >= SPHERE_TURNS.len() && best.is_some() {
+            break;
+        }
+        let rotation = catallax_shapes::Rotation::from_quaternion(w, x, y, z)?;
         let mut candidate = sphere.clone();
         candidate.axis = rotation.apply(&sphere.axis);
         candidate.ref_dir = rotation.apply(&sphere.ref_dir);
         let mut chart = Chart::new(&Surface::Sphere(candidate), dec)?;
-        if poles_clear(&chart, &equations, &hulls, dec)? {
-            chart.great_circle_sector = sector;
+        let Some(clearance) = carriers.clearance(&chart, dec)? else {
+            continue;
+        };
+        chart.great_circle_sector = sector;
+        if clearance >= room {
             return Ok(chart);
         }
+        if best.as_ref().is_none_or(|(most, _)| clearance > *most) {
+            best = Some((clearance, chart));
+        }
+    }
+    if let Some((_, chart)) = best {
+        return Ok(chart);
     }
     Err(failure(
         "no sphere chart poles separated from the boundary carriers within the vertex budget",
@@ -3528,10 +3688,20 @@ fn prepare_junction(
                 junction: Some(&junction),
                 prior: assembly.prior(),
             };
+            let untrusted = trims::untrusted_chords(model, face, &boundaries, dec)?;
+            if !untrusted.is_empty() {
+                coarse = Some(untrusted);
+                break;
+            }
             let edge_samples = boundaries.face_edge_samples(model, face);
             let mut draft = FaceDraft::new(&boundaries, assembly.base(), &mut enclosures);
             let plan = Plan { options, ..plan };
             if let Err(refusal) = build_face(shared, face, &mut charts, &mut draft, plan, dec) {
+                // Finer edges help a face the accuracy stopped, not one that ran
+                // out of work or was cancelled.
+                if refusal.code != "mesh.precision-or-budget" {
+                    return Err(refusal);
+                }
                 let chords = draft.wishes.take(model, face, &boundaries, dec)?;
                 if chords.is_empty() {
                     return Err(refusal);
@@ -3688,7 +3858,11 @@ fn prepare_face_inputs(
             trim.seed_edges(model, chart, &mut junction.seeds, options, dec)?;
         }
     }
-    let boundaries = edges::sample(model, body, &charts, Some(&junction), options, dec)?;
+    let mut boundaries = edges::sample(model, body, &charts, Some(&junction), options, dec)?;
+    let doubled = boundaries.doubled();
+    if !doubled.is_empty() {
+        boundaries.split(model, body, &charts, &doubled, options, dec)?;
+    }
     for (&face, chart) in &mut charts {
         trims::settle(model, face, chart, &boundaries);
     }

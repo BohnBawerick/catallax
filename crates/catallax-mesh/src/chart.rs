@@ -449,6 +449,16 @@ impl Chart {
         [u, v]
     }
 
+    /// Whether every longitude denotes one point at this height: a pole of a
+    /// sphere or the apex of a cone.
+    pub(crate) fn pole(&self, v: f64) -> bool {
+        match self.surface {
+            Surface::Sphere(_) => v.abs().to_bits() == 0.25_f64.to_bits(),
+            Surface::Cone(_) => v == 0.0,
+            _ => false,
+        }
+    }
+
     pub(crate) fn canonical(&self, mut uv: Uv) -> Uv {
         for (x, periodic) in uv.iter_mut().zip(self.periodic) {
             if periodic {
@@ -458,11 +468,7 @@ impl Chart {
                 *x = 0.0;
             }
         }
-        // Every longitude denotes the same pole/apex vertex.
-        if (matches!(self.surface, Surface::Sphere(_))
-            && uv[1].abs().to_bits() == 0.25f64.to_bits())
-            || (matches!(self.surface, Surface::Cone(_)) && uv[1] == 0.0)
-        {
+        if self.pole(uv[1]) {
             uv[0] = 0.0;
         }
         if let Some(fixed) = &self.fixed

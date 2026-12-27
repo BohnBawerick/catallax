@@ -2,8 +2,8 @@
 //!
 //! A display accuracy is a wish. Where two lines of one face pass nearer to
 //! each other than it, the mesher samples both more finely there. Each mesh is
-//! judged by its volume and by the side its flat facets face, which use nothing
-//! of the mesher's own.
+//! judged by its volume and by the side its flat facets face. The allowance for
+//! the volume comes from the accuracy asked for, not from what the mesher says.
 
 use catallax_features::Built;
 use catallax_mesh::{Mesh, MeshOptions, mesh_body};
@@ -24,6 +24,12 @@ fn line(from: P, to: P) -> Value {
 fn arc(center: P, from: P, to: P) -> Value {
     json!({"type":"arc","center":center,"from":from,"to":to,"clockwise":false})
 }
+/// An arc over the line from `a` to `b` of the x axis, back from `b`.
+fn over(a: f64, b: f64, radius: f64) -> Value {
+    let half = (b - a) / 2.0;
+    let below = -(radius * radius - half * half).sqrt();
+    arc([a + half, below], [b, 0.0], [a, 0.0])
+}
 fn bezier(c: [P; 4]) -> Value {
     json!({"type":"bezier","from":c[0],"controls":[c[1],c[2]],"to":c[3]})
 }
@@ -33,6 +39,12 @@ fn circle(center: P, radius: f64) -> Vec<Value> {
 fn profile(id: &str, outer: Vec<Value>, holes: Vec<Vec<Value>>) -> Value {
     json!({"id":id,"op":"profile","plane":"XY","loops":{"outer":outer,"holes":holes}})
 }
+fn prism(outer: Vec<Value>) -> Vec<Value> {
+    vec![
+        profile("p", outer, vec![]),
+        json!({"id":"part","op":"extrude","profile":"p","distance":5.0}),
+    ]
+}
 fn slab(outer: Vec<Value>, hole: Vec<Value>) -> Vec<Value> {
     vec![
         profile("p", outer, vec![hole]),
@@ -41,12 +53,19 @@ fn slab(outer: Vec<Value>, hole: Vec<Value>) -> Vec<Value> {
 }
 /// A body turned about Y, with round tools along Z applied to it in turn.
 fn turned(outer: Vec<Value>, tools: &[(&str, P, f64)]) -> Vec<Value> {
+    let tools: Vec<_> = (tools.iter())
+        .map(|&(kind, center, radius)| (kind, circle(center, radius)))
+        .collect();
+    cut(outer, &tools)
+}
+/// The same with tools of any outline.
+fn cut(outer: Vec<Value>, tools: &[(&str, Vec<Value>)]) -> Vec<Value> {
     let mut steps = vec![
         profile("p", outer, vec![]),
         json!({"id":"b0","op":"revolve","profile":"p","axis_origin":[0,0,0],
                "axis_direction":[0,1,0],"angle_deg":360.0}),
     ];
-    for (i, (kind, center, radius)) in tools.iter().enumerate() {
+    for (i, (kind, outline)) in tools.iter().enumerate() {
         let last = i + 1 == tools.len();
         let id = if last {
             "part".into()
@@ -54,7 +73,7 @@ fn turned(outer: Vec<Value>, tools: &[(&str, P, f64)]) -> Vec<Value> {
             format!("b{}", i + 1)
         };
         steps.extend([
-            profile(&format!("t{i}"), circle(*center, *radius), vec![]),
+            profile(&format!("t{i}"), outline.clone(), vec![]),
             json!({"id":format!("x{i}"),"op":"extrude","profile":format!("t{i}"),"distance":30.0}),
             json!({"id":id,"op":"boolean","kind":kind,"target":format!("b{i}"),"tool":format!("x{i}")}),
         ]);
@@ -114,7 +133,8 @@ fn column([x, y]: P, radius: f64, height: impl Fn(P) -> f64) -> f64 {
 
 /// The mesh is closed already when it is returned. A facet laid outside its
 /// face, or twice, shows as volume or as a flat facet turned inward.
-fn judge(name: &str, built: &Built, mesh: &Mesh, exact: f64) {
+fn judge(name: &str, built: &Built, options: &MeshOptions, exact: f64) -> Mesh {
+    let mesh = draw(name, built, options);
     let cross = |u: [f64; 3], v: [f64; 3]| {
         [
             u[1] * v[2] - u[2] * v[1],
@@ -123,8 +143,13 @@ fn judge(name: &str, built: &Built, mesh: &Mesh, exact: f64) {
         ]
     };
     let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    let (mut volume, mut reach) = (0.0, 0.0);
+    let (mut volume, mut area) = (0.0, 0.0);
     for report in &mesh.faces {
+        assert!(
+            report.max_chord_error <= options.chord_tolerance,
+            "{name}: face {} misses the accuracy",
+            report.face.index()
+        );
         let face = built.model.face(report.face);
         let outward = match built.model.geom().surface(face.surface) {
             Surface::Plane(plane) => {
@@ -142,7 +167,7 @@ fn judge(name: &str, built: &Built, mesh: &Mesh, exact: f64) {
             );
             let twice = dot(n, n).sqrt();
             volume += dot(p, cross(q, r)) / 6.0;
-            reach += twice / 2.0 * report.max_chord_error.to_f64_nearest();
+            area += twice / 2.0;
             let inward = outward.is_some_and(|m| dot(n, m) < -1e-9 * twice.max(1e-9));
             assert!(
                 !inward,
@@ -151,10 +176,12 @@ fn judge(name: &str, built: &Built, mesh: &Mesh, exact: f64) {
             );
         }
     }
+    let reach = area * options.chord_tolerance.to_f64_nearest();
     assert!(
         (volume - exact).abs() <= reach + 1e-3,
         "{name}: volume {volume}, not {exact}"
     );
+    mesh
 }
 
 /// The circle where the groove ends comes out as heights that differ by one
@@ -178,36 +205,38 @@ fn a_ring_draws_whatever_the_last_digits_of_its_groove() {
             options("0.02277", Some(15)),
             options("0.36446", Some(15)),
         ] {
-            judge(last, &built, &draw(last, &built, &options), exact);
+            judge(last, &built, &options, exact);
         }
     }
 }
 
+fn bar() -> Vec<Value> {
+    let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 40.0], [0.0, 40.0]];
+    (0..4)
+        .map(|i| line(outline[i], outline[(i + 1) % 4]))
+        .collect()
+}
+fn ball() -> Vec<Value> {
+    vec![
+        arc([0.0, 20.0], [0.0, 0.0], [0.0, 40.0]),
+        line([0.0, 40.0], [0.0, 0.0]),
+    ]
+}
+/// How high the bar and the ball stand over a point of XY.
+fn on_bar([x, _]: P) -> f64 {
+    (400.0 - x * x).sqrt()
+}
+fn on_ball([x, y]: P) -> f64 {
+    (400.0 - x * x - (y - 20.0) * (y - 20.0)).max(0.0).sqrt()
+}
+const BAR: f64 = 16_000.0 * std::f64::consts::PI;
+const BALL: f64 = 32_000.0 / 3.0 * std::f64::consts::PI;
+
 #[test]
 fn faces_draw_when_their_lines_nearly_touch() {
-    let bar = |tools: &[(&str, P, f64)]| {
-        let outline = [[0.0, 0.0], [20.0, 0.0], [20.0, 40.0], [0.0, 40.0]];
-        turned(
-            (0..4)
-                .map(|i| line(outline[i], outline[(i + 1) % 4]))
-                .collect(),
-            tools,
-        )
-    };
-    let ball = |tools: &[(&str, P, f64)]| {
-        turned(
-            vec![
-                arc([0.0, 20.0], [0.0, 0.0], [0.0, 40.0]),
-                line([0.0, 40.0], [0.0, 0.0]),
-            ],
-            tools,
-        )
-    };
     for g in [0.03, 0.0001] {
         let far = 50.0 - g - 0.01;
         let (sin, cos) = 0.37f64.sin_cos();
-        let on_bar = |[x, _]: P| (400.0 - x * x).sqrt();
-        let on_ball = |[x, y]: P| (400.0 - x * x - (y - 20.0) * (y - 20.0)).sqrt();
         // Volumes of parts cut by two curved surfaces are summed here.
         let cases = [
             (
@@ -246,23 +275,29 @@ fn faces_draw_when_their_lines_nearly_touch() {
             ),
             (
                 "hole by a cylinder's rim",
-                bar(&[("subtract", [0.0, 37.0 - g], 3.0)]),
-                Some(16_000.0 * std::f64::consts::PI - column([0.0, 37.0 - g], 3.0, on_bar)),
+                turned(bar(), &[("subtract", [0.0, 37.0 - g], 3.0)]),
+                Some(BAR - column([0.0, 37.0 - g], 3.0, on_bar)),
             ),
             (
                 "ring on a cylinder",
-                bar(&[
-                    ("intersect", [0.0, 20.0], 10.0 + g),
-                    ("subtract", [0.5, 20.0], 9.5),
-                ]),
+                turned(
+                    bar(),
+                    &[
+                        ("intersect", [0.0, 20.0], 10.0 + g),
+                        ("subtract", [0.5, 20.0], 9.5),
+                    ],
+                ),
                 Some(column([0.0, 20.0], 10.0 + g, on_bar) - column([0.5, 20.0], 9.5, on_bar)),
             ),
             (
                 "ring on a ball",
-                ball(&[
-                    ("intersect", [0.0, 20.0], 10.0 + g),
-                    ("subtract", [0.3, 20.4], 9.5),
-                ]),
+                turned(
+                    ball(),
+                    &[
+                        ("intersect", [0.0, 20.0], 10.0 + g),
+                        ("subtract", [0.3, 20.4], 9.5),
+                    ],
+                ),
                 Some(column([0.0, 20.0], 10.0 + g, on_ball) - column([0.3, 20.4], 9.5, on_ball)),
             ),
         ];
@@ -275,7 +310,136 @@ fn faces_draw_when_their_lines_nearly_touch() {
                 options("0.364", Some(15)),
                 options("0.03", Some(15)),
             ] {
-                judge(name, &built, &draw(name, &built, &options), exact);
+                judge(name, &built, &options, exact);
+            }
+        }
+    }
+}
+
+/// A line and a shallow arc with the same two ends, or two such arcs, are one
+/// and the same chord until one of them is split.
+#[test]
+fn faces_draw_between_lines_with_the_same_ends() {
+    let flat = |a: f64, b: f64| line([a, 0.0], [b, 0.0]);
+    let square = |a: f64, b: f64| {
+        let corners = [[a, a], [b, a], [b, b], [a, b]];
+        (0..4)
+            .map(|i| line(corners[i], corners[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let x: f64 = 10.0 - 0.005;
+    let y = (100.0 - x * x).sqrt();
+    let level = 100.0 - (10_000.0_f64 - 2.25).sqrt();
+    let lens = vec![
+        arc([0.0, 100.0], [-1.5, level], [1.5, level]),
+        arc([0.0, 2.0 * level - 100.0], [1.5, level], [-1.5, level]),
+    ];
+    let sliver = |radius: f64| vec![flat(-1.5, 1.5), over(-1.5, 1.5, radius)];
+    // Tools of the same shape leave a hole between two such lines on a curved
+    // side. The hole on the ball may not take the ball's place.
+    let slot = |width: f64, radius: f64| {
+        let half = width / 2.0;
+        let below = 20.0 - (radius * radius - half * half).sqrt();
+        vec![
+            line([-half, 20.0], [half, 20.0]),
+            arc([0.0, below], [half, 20.0], [-half, 20.0]),
+        ]
+    };
+    // Two thirds of the width times the rise of the arc, half the body deep.
+    let gone = |width: f64, radius: f64| 20.0 * 2.0 / 3.0 * width.powi(3) / (8.0 * radius);
+    let cases = [
+        ("line and arc of 50", prism(sliver(50.0)), None),
+        ("line and arc of 1000", prism(sliver(1000.0)), None),
+        ("two arcs", prism(lens), None),
+        (
+            "sliver as a hole",
+            slab(square(-10.0, 10.0), sliver(1000.0)),
+            None,
+        ),
+        (
+            "flat on a shaft",
+            prism(vec![
+                line([x, -y], [x, y]),
+                arc([0.0, 0.0], [x, y], [x, -y]),
+            ]),
+            None,
+        ),
+        (
+            "slot in a bar",
+            cut(bar(), &[("subtract", slot(3.0, 100.0))]),
+            Some(BAR - gone(3.0, 100.0)),
+        ),
+        (
+            "slot in a ball",
+            cut(ball(), &[("subtract", slot(0.5, 8.0))]),
+            Some(BALL - gone(0.5, 8.0)),
+        ),
+    ];
+    for (name, steps, known) in cases {
+        let built = catallax_features::evaluate(&recipe(steps), &mut Decider::default()).unwrap();
+        let exact = known.unwrap_or_else(|| exact_volume(&built));
+        for options in [
+            options("1", None),
+            options("0.364", Some(15)),
+            options("0.01", None),
+        ] {
+            judge(name, &built, &options, exact);
+        }
+    }
+}
+
+/// A pole of a ball lies inside the face, close to its border. The chart ends
+/// there, and the face does not.
+#[test]
+fn faces_draw_when_a_border_passes_close_to_a_pole() {
+    for (center, radius) in [
+        ([0.0, 20.0], 19.999),
+        ([0.0, 20.0], 19.9),
+        ([0.0, 33.995], 6.0),
+        ([5.001, 40.0], 5.0),
+    ] {
+        let steps = turned(ball(), &[("subtract", center, radius)]);
+        let built = catallax_features::evaluate(&recipe(steps), &mut Decider::default()).unwrap();
+        let exact = BALL - column(center, radius, on_ball);
+        for options in [
+            options("1", None),
+            options("0.36446", Some(15)),
+            options("0.02277", Some(15)),
+            options("0.05", Some(5)),
+        ] {
+            judge("ball", &built, &options, exact);
+        }
+    }
+}
+
+/// A hole far smaller than the accuracy still goes all round, and a long one
+/// takes no more facets than its ends and its turn ask for.
+#[test]
+fn tiny_long_holes_draw() {
+    let center = [3.0, 20.0];
+    for radius in [0.05, 0.001] {
+        for (outline, whole, height) in [
+            (bar(), BAR, on_bar as fn(P) -> f64),
+            (ball(), BALL, on_ball),
+        ] {
+            let steps = turned(outline, &[("subtract", center, radius)]);
+            let built =
+                catallax_features::evaluate(&recipe(steps), &mut Decider::default()).unwrap();
+            let exact = whole - column(center, radius, height);
+            let hole = (built.model.faces_of_body(built.result).into_iter())
+                .find(|&face| {
+                    let surface = built.model.geom().surface(built.model.face(face).surface);
+                    matches!(surface, Surface::Cylinder(c) if c.radius_sq.to_f64() < 1.0)
+                })
+                .unwrap();
+            for options in [
+                options("1", None),
+                options("0.36446", Some(15)),
+                options("0.05", Some(5)),
+            ] {
+                let mesh = judge("tiny hole", &built, &options, exact);
+                let report = mesh.faces.iter().find(|report| report.face == hole);
+                assert!(report.unwrap().triangles.len() < 20_000);
             }
         }
     }

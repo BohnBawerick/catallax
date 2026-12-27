@@ -24,6 +24,7 @@ mod arrangement;
 mod bounds;
 mod broad_phase;
 mod carrier_bounds;
+mod contact;
 mod containment;
 mod curve_pair;
 mod face_queries;
@@ -55,6 +56,7 @@ mod validation;
 mod tests;
 
 pub use arrangement::{PatchSelection, arrange, trim_patch};
+pub use contact::{Contact, Interiors, share_no_interior};
 pub use glue::glue;
 pub use stages::{
     Classification, FaceClass, Imprinted, IntersectionGraph, SectionEdge, Selection, classify,
@@ -608,6 +610,21 @@ fn statistics_delta(before: &DecisionStats, after: &DecisionStats) -> DecisionSt
         max_bits: after.max_bits,
         work: after.work - before.work,
     }
+}
+
+/// Whether two exact solids' boundaries share a point: an edge or a point of
+/// their section. The solids' walls that stand on one curve are compared on
+/// one carrier, as in a Boolean.
+pub fn boundaries_meet(
+    model: &mut Model,
+    a: BodyId,
+    b: BodyId,
+    dec: &mut Decider,
+) -> Answered<bool> {
+    let shared = share_walls(model, [a, b], dec).map_err(|refused| refused.refusal)?;
+    let [a, b] = shared.map_or([a, b], |shared| shared.bodies);
+    Ok(intersect(model, a, b, dec)?
+        .map(|graph| !graph.edges().is_empty() || !graph.points().is_empty()))
 }
 
 /// Whether an exact point is inside, outside or on the boundary of a body.

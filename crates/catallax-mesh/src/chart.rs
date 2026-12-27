@@ -86,6 +86,8 @@ pub(crate) struct Chart {
     sampling: Sampling,
     trims: BTreeMap<EdgeId, Trim>,
     centers: [Option<f64>; 2],
+    /// Border samples on a chart line, with the parameter that line keeps.
+    pub(crate) settled: BTreeMap<usize, [Option<f64>; 2]>,
     hessian: OnceCell<[Rational; 3]>,
     filtered_hessian: OnceCell<[Interval; 3]>,
     guards: RefCell<BTreeMap<([u64; 4], Rational), bool>>,
@@ -163,6 +165,7 @@ impl Chart {
             surface: surface.clone(),
             periodic,
             centers: [None; 2],
+            settled: BTreeMap::new(),
             hessian: OnceCell::new(),
             filtered_hessian: OnceCell::new(),
             guards: RefCell::new(BTreeMap::new()),
@@ -285,6 +288,7 @@ impl Chart {
             surface: Surface::BSpline(support.clone()),
             periodic,
             centers: [None; 2],
+            settled: BTreeMap::new(),
             hessian: OnceCell::new(),
             filtered_hessian: OnceCell::new(),
             guards: RefCell::new(BTreeMap::new()),
@@ -337,12 +341,90 @@ impl Chart {
         }
     }
 
+    /// Takes back [`Self::restrict`].
+    pub(crate) fn release(&mut self) {
+        if matches!(self.surface, Surface::Torus(_)) {
+            self.periodic = [true, true];
+            self.centers = [None; 2];
+        }
+    }
+
     pub(crate) fn restrict(&mut self, dimension: usize, center: f64) {
         self.periodic[dimension] = false;
         self.centers[dimension] = Some(center);
     }
 
+    /// Where a border sample lies in the chart.
+    pub(crate) fn place(&self, sample: usize, p: [f64; 3]) -> Uv {
+        let mut uv = self.whole(p);
+        if let Some(settled) = self.settled.get(&sample) {
+            for (value, settled) in uv.iter_mut().zip(settled) {
+                *value = settled.unwrap_or(*value);
+            }
+        }
+        self.centered(uv)
+    }
+
     pub(crate) fn project(&self, p: [f64; 3]) -> Uv {
+        self.centered(self.whole(p))
+    }
+
+    fn centered(&self, mut uv: Uv) -> Uv {
+        for (value, center) in uv.iter_mut().zip(self.centers) {
+            if let Some(center) = center {
+                *value += libm::round(center - *value);
+            }
+        }
+        uv
+    }
+
+    /// Whether a parameter counts turns rather than millimetres.
+    pub(crate) fn angular(&self, axis: usize) -> bool {
+        axis == 0 && !matches!(self.surface, Surface::Plane(_))
+            || matches!(self.surface, Surface::Sphere(_) | Surface::Torus(_))
+    }
+
+    /// How far rounding can take the parameters of these points from those of
+    /// the exact points they stand for.
+    pub(crate) fn rounding(&self, points: impl Iterator<Item = [f64; 3]>) -> Uv {
+        let analytic = self.analytic();
+        let mut size = analytic
+            .origin
+            .into_iter()
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        let mut arm = f64::INFINITY;
+        for p in points {
+            size = p.into_iter().fold(size, |m, x| m.max(x.abs()));
+            let d = std::array::from_fn(|i| p[i] - analytic.origin[i]);
+            arm = arm.min(libm::hypot(
+                dot(d, analytic.frame[0]),
+                dot(d, analytic.frame[1]),
+            ));
+        }
+        // Three products of a difference, each within a rounding of its
+        // terms, on coordinates within half a rounding of the exact point.
+        let length = 8.0 * f64::EPSILON * size;
+        let turn = |arm: f64| {
+            if arm > length {
+                length / (std::f64::consts::TAU * arm) + 1.0 / (1_u64 << 48) as f64
+            } else {
+                0.0
+            }
+        };
+        let around = match (&self.surface, analytic.ellipse_radii) {
+            (_, Some([_, minor])) => turn(minor),
+            _ => turn(arm),
+        };
+        let across = match &self.surface {
+            Surface::Sphere(s) => turn(s.radius.to_f64()),
+            Surface::Torus(s) => turn(s.minor.to_f64()),
+            _ => length,
+        };
+        [around, across]
+    }
+
+    /// The chart's own parameters of a point, before any restriction.
+    pub(crate) fn whole(&self, p: [f64; 3]) -> Uv {
         let analytic = self.analytic();
         let d = std::array::from_fn(|i| p[i] - analytic.origin[i]);
         let [x, y, z] = analytic.frame.map(|axis| dot(d, axis));
@@ -364,13 +446,17 @@ impl Chart {
             Surface::Torus(s) => angle(z, libm::sqrt(x * x + y * y) - s.major.to_f64()),
             _ => z,
         };
-        let mut uv = [u, v];
-        for (value, center) in uv.iter_mut().zip(self.centers) {
-            if let Some(center) = center {
-                *value += libm::round(center - *value);
-            }
+        [u, v]
+    }
+
+    /// Whether every longitude denotes one point at this height: a pole of a
+    /// sphere or the apex of a cone.
+    pub(crate) fn pole(&self, v: f64) -> bool {
+        match self.surface {
+            Surface::Sphere(_) => v.abs().to_bits() == 0.25_f64.to_bits(),
+            Surface::Cone(_) => v == 0.0,
+            _ => false,
         }
-        uv
     }
 
     pub(crate) fn canonical(&self, mut uv: Uv) -> Uv {
@@ -382,11 +468,7 @@ impl Chart {
                 *x = 0.0;
             }
         }
-        // Every longitude denotes the same pole/apex vertex.
-        if (matches!(self.surface, Surface::Sphere(_))
-            && uv[1].abs().to_bits() == 0.25f64.to_bits())
-            || (matches!(self.surface, Surface::Cone(_)) && uv[1] == 0.0)
-        {
+        if self.pole(uv[1]) {
             uv[0] = 0.0;
         }
         if let Some(fixed) = &self.fixed

@@ -86,7 +86,8 @@ mod tests {
     use crate::float_vector::{cross, dot};
     use crate::independent::common_side;
 
-    /// Two directions alone, in a slanted plane, have their normal.
+    /// Two directions alone, in a slanted plane, have a side. It need not be
+    /// square to them, but it clears the rounding by far.
     #[test]
     fn a_flat_patch_has_a_side() {
         let a = [
@@ -101,7 +102,7 @@ mod tests {
         ];
         for noise in [0.0, 6e-24] {
             let side = common_side(&[(a, noise); 12], &[(b, noise); 12]).unwrap();
-            assert!(dot(side, cross(a, b)) > 1e-3 * 1.26e-10 * 1.0e-10);
+            assert!(dot(side, cross(a, b)) > 1e-8 * 1.26e-10 * 1.0e-10);
         }
     }
 

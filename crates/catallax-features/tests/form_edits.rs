@@ -215,16 +215,44 @@ fn the_mouse_and_the_bottle_are_cut_flat() {
 /// The way on is for any body within a tolerance, not for forms. A twist keeps
 /// the volume, and the bar's middle keeps its shape.
 #[test]
-fn a_twisted_bar_takes_a_cut() {
-    let steps = [
+fn a_twisted_bar_takes_a_cut_and_joins_a_plate() {
+    let bar = [
         block("bar", [-10.0, -10.0, 0.0], [20.0, 20.0, 40.0]),
         json!({"id": "twisted", "op": "twist", "body": "bar",
             "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
             "angle": "20", "length": "40"}),
+    ];
+    let cut = [
         block("tool", [-4.0, -3.0, 30.0], [8.0, 6.0, 20.0]),
         boolean("cut", "subtract", "twisted", "tool"),
     ];
-    let result = build("twisted bar", &steps);
-    let off = volume(&result) / (16_000.0 - 480.0) - 1.0;
+    let plate = [
+        block("plate", [-20.0, -20.0, -5.0], [40.0, 40.0, 10.0]),
+        boolean("joined", "union", "twisted", "plate"),
+    ];
+    for (name, more, expected) in [
+        ("cut", cut, 16_000.0 - 8.0 * 6.0 * 10.0),
+        ("join", plate, 16_000.0 + 40.0 * 40.0 * 10.0 - 400.0 * 5.0),
+    ] {
+        let result = build(name, &[bar.as_slice(), &more].concat());
+        assert_eq!(result.opened().bodies().len(), 1, "{name}");
+        let off = volume(&result) / expected - 1.0;
+        assert!(off.abs() < 1.5e-4, "{name}: {off:e}");
+    }
+}
+
+/// A bend keeps the volume of a plate that lies evenly about its radius.
+#[test]
+fn a_bent_plate_is_cut_to_a_height() {
+    let steps = [
+        block("plate", [-15.0, 19.0, 0.0], [30.0, 2.0, 20.0]),
+        json!({"id": "bent", "op": "bend", "body": "plate",
+            "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+            "toward": ["0", "1", "0"], "radius": "20"}),
+        block("tool", [-50.0, -50.0, 15.0], [100.0, 100.0, 10.0]),
+        boolean("cut", "subtract", "bent", "tool"),
+    ];
+    let result = build("bent plate", &steps);
+    let off = volume(&result) / (30.0 * 2.0 * 15.0) - 1.0;
     assert!(off.abs() < 1.5e-4, "{off:e}");
 }

@@ -248,7 +248,8 @@ def mended(found, state):
                 gap = high - low
                 clear = all(state(add(last['point'], last['axis'], low + gap * i / 12)) == TopAbs_OUT
                             for i in range(1, 12)) if gap > 0 else True
-                if (abs(turn) > 1 - 1e-6 and off < 2e-3 * sizes[1] and abs(sizes[0] - sizes[1]) < 2e-3 * sizes[1]
+                if (abs(turn) > 1 - 1e-6 and abs(hole['slope'] - math.copysign(1, turn) * last['slope']) < 2e-3
+                        and off < 2e-3 * sizes[1] and abs(sizes[0] - sizes[1]) < 2e-3 * sizes[1]
                         and first and second and -1e-3 * sizes[1] <= gap and clear
                         and 2 * gap < along[1] - along[0] + last['high'] - last['low']):
                     if before:

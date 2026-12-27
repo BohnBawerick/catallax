@@ -27,7 +27,7 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCP.TopAbs import TopAbs_SHELL
 from OCP.gp import gp_Ax2, gp_Dir, gp_GTrsf, gp_Pnt
 
-from judge import add, cross, explore, unit
+from judge import add, cross, explore, solids, unit
 
 
 def egg():
@@ -148,6 +148,11 @@ def main():
             writer.Transfer(body, STEPControl_AsIs)
             if writer.Write(str(path)) != IFSelect_RetDone:
                 raise SystemExit(f'{path} was not written')
+            # Some bodies are written wrongly. What reads back must be the part.
+            back = solids(str(path))
+            if len(back) != 1 or abs(volume(back[0]) / volume(body) - 1) > 1e-3:
+                path.unlink()
+                continue
             out.write(json.dumps({'file': str(path), 'holes': truth}) + '\n')
 
 

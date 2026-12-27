@@ -35,7 +35,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     f64::consts::TAU,
 };
 
@@ -494,25 +494,27 @@ impl<'a, F> Reader<'a, F> {
         let (about, lies) = axes
             .entry([a, b, c, d, e, f])
             .or_insert_with(|| (*wall, HashMap::new()));
-        if !lies.contains_key(&face) {
-            let mut border = self.border(face);
-            if border.any(|(point, _)| norm(about.split(point).1) > limit) {
-                return None;
-            }
-            let mut lie = Lie {
-                widest: 0.0,
-                stands: [f64::INFINITY, f64::NEG_INFINITY],
-            };
-            for (point, normal) in self.border(face) {
-                let (along, off) = about.split(point);
-                lie.widest = lie.widest.max(norm(off));
-                if dot(unit(off), normal) > 0.3 {
-                    lie.stands = [lie.stands[0].min(along), lie.stands[1].max(along)];
+        let lie = match lies.entry(face) {
+            Entry::Occupied(known) => *known.get(),
+            Entry::Vacant(place) => {
+                let mut border = self.border(face);
+                if border.any(|(point, _)| norm(about.split(point).1) > limit) {
+                    return None;
                 }
+                let mut lie = Lie {
+                    widest: 0.0,
+                    stands: [f64::INFINITY, f64::NEG_INFINITY],
+                };
+                for (point, normal) in self.border(face) {
+                    let (along, off) = about.split(point);
+                    lie.widest = lie.widest.max(norm(off));
+                    if dot(unit(off), normal) > 0.3 {
+                        lie.stands = [lie.stands[0].min(along), lie.stands[1].max(along)];
+                    }
+                }
+                *place.insert(lie)
             }
-            lies.insert(face, lie);
-        }
-        let lie = lies[&face];
+        };
         if lie.widest > limit {
             return None;
         }

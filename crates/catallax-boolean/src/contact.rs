@@ -276,14 +276,26 @@ fn gap(a: &Box3, b: &Box3) -> Rational {
 enum Meeting {
     /// Not inside both: at most where one of them ends.
     Nowhere,
-    /// At this point, or at any point like it.
-    At(corner::V),
+    /// At any one of these points, or at another like them.
+    At(Vec<corner::V>),
     Unknown,
 }
 
 fn one_plane(p: &Plane, q: &Plane, dec: &mut Decider) -> Result<bool, Refusal> {
     Ok(zero(&p.normal.cross(&q.normal).norm_squared(), dec)?
         && zero(&p.normal.dot(&q.origin.minus(&p.origin)), dec)?)
+}
+
+/// Some points inside a segment.
+fn spread(from: &Point3, to: &Point3) -> Vec<corner::V> {
+    let whole = to.minus(from);
+    [(1, 2), (3, 7), (5, 8)]
+        .into_iter()
+        .map(|(n, d)| {
+            let share = Real::from(Rational::from_ratio(n, d).expect("a positive count"));
+            near(&from.plus(&whole.scaled(&share)))
+        })
+        .collect()
 }
 
 fn near(p: &Point3) -> corner::V {
@@ -377,8 +389,19 @@ impl<'m> Check<'m> {
                     }
                     match self.flat_meeting(p, q, dec)? {
                         Meeting::Nowhere => continue,
-                        Meeting::At(at) if self.cones_apart(solids, p, q, at, dec)? => {}
-                        _ => return Ok(Interiors::Open(round[0], other[0])),
+                        Meeting::At(points) => {
+                            // One point may be a corner of something else.
+                            let mut apart = None;
+                            for at in points {
+                                if apart.is_none() {
+                                    apart = self.cones_apart(solids, p, q, at, dec)?;
+                                }
+                            }
+                            if apart != Some(true) {
+                                return Ok(Interiors::Open(round[0], other[0]));
+                            }
+                        }
+                        Meeting::Unknown => return Ok(Interiors::Open(round[0], other[0])),
                     }
                 }
                 within = within.max(&self.most(round) + &self.most(other));
@@ -653,7 +676,7 @@ impl<'m> Check<'m> {
     /// where the places are apart by less than that.
     fn at(&self, on: bool, point: &Point3) -> Meeting {
         match on {
-            true => Meeting::At(near(point)),
+            true => Meeting::At(vec![near(point)]),
             false if self.room.is_zero() => Meeting::Nowhere,
             false => Meeting::Unknown,
         }
@@ -732,36 +755,41 @@ impl<'m> Check<'m> {
         if self.on_rim(&ends, face, dec)? {
             return Ok(Meeting::Nowhere);
         }
-        let points = match &ends[..] {
-            [from, to] => match self.stretches(from, to, face, dec)? {
-                Some(points) => points,
-                // The middle still tells where it is on the face: what is round
-                // the edge is the same all along it.
-                None => {
-                    let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
-                    let middle = from.plus(&to.minus(from).scaled(&half));
-                    let on = crate::face_contains(&mut self.scratch, face, &middle, dec)?;
-                    return Ok(if on {
-                        Meeting::At(near(&middle))
-                    } else {
-                        Meeting::Unknown
-                    });
-                }
-            },
-            _ => ends,
+        let [from, to] = &ends[..] else {
+            let point = &ends[0];
+            let on = crate::face_contains(&mut self.scratch, face, point, dec)?;
+            return Ok(if on {
+                Meeting::At(vec![near(point)])
+            } else {
+                Meeting::Nowhere
+            });
         };
-        for point in points {
+        let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
+        let middle = |a: &Point3, b: &Point3| a.plus(&b.minus(a).scaled(&half));
+        let Some(stretches) = self.stretches(from, to, face, dec)? else {
+            // The middle still tells where it is on the face: what is round the
+            // edge is the same all along it.
+            let point = middle(from, to);
+            let on = crate::face_contains(&mut self.scratch, face, &point, dec)?;
+            return Ok(if on {
+                Meeting::At(vec![near(&point)])
+            } else {
+                Meeting::Unknown
+            });
+        };
+        for [a, b] in stretches {
+            let point = middle(&a, &b);
             if crate::face_contains(&mut self.scratch, face, &point, dec)?
                 && !self.on_rim(std::slice::from_ref(&point), face, dec)?
             {
-                return Ok(Meeting::At(near(&point)));
+                return Ok(Meeting::At(spread(&a, &b)));
             }
         }
         Ok(Meeting::Nowhere)
     }
 
-    /// A point of each stretch into which the outline of a flat face cuts a
-    /// segment in its plane. Between two cuts it is all on the face or all off.
+    /// The stretches into which the outline of a flat face cuts a segment in its
+    /// plane. Between two cuts it is all on the face or all off.
     /// Nothing where the outline has a curve that may cut it.
     fn stretches(
         &self,
@@ -769,7 +797,7 @@ impl<'m> Check<'m> {
         to: &Point3,
         face: FaceId,
         dec: &mut Decider,
-    ) -> Result<Option<Vec<Point3>>, Refusal> {
+    ) -> Result<Option<Vec<[Point3; 2]>>, Refusal> {
         let along = to.minus(from);
         let whole = along.norm_squared();
         let mut cuts = vec![Real::zero(), Real::one()];
@@ -807,16 +835,13 @@ impl<'m> Check<'m> {
             }
         }
         cuts.sort_by(|x, y| x.to_f64().total_cmp(&y.to_f64()));
-        let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
-        let mut points = Vec::new();
+        let mut stretches = Vec::new();
         for pair in cuts.windows(2) {
-            let wide = &pair[1] - &pair[0];
-            if !zero(&wide, dec)? {
-                let middle = &pair[0] + &(&wide * &half);
-                points.push(from.plus(&along.scaled(&middle)));
+            if !zero(&(&pair[1] - &pair[0]), dec)? {
+                stretches.push([&pair[0], &pair[1]].map(|cut| from.plus(&along.scaled(cut))));
             }
         }
-        Ok(Some(points))
+        Ok(Some(stretches))
     }
 
     /// Whether a segment stays well off a circle in its plane, outside or inside.
@@ -873,7 +898,7 @@ impl<'m> Check<'m> {
             if !zero(&w.cross(&u).norm_squared(), dec)? {
                 return Ok(self.at(false, &a));
             }
-            // One line. The middle of what the two edges share of it, or
+            // One line. What the two edges share of it, or
             // nothing where one ends before the other begins.
             let mut ends = [(Real::zero(), &a), (u.norm_squared(), &b)];
             let mut others = [&c, &d].map(|end| (u.dot(&end.minus(&a)), end));
@@ -889,9 +914,7 @@ impl<'m> Check<'m> {
             if sign(&(&ends[1].0 - &ends[0].0), dec, CODE)? != Sign::Positive {
                 return Ok(Meeting::Nowhere);
             }
-            let half = Real::from(Rational::from_ratio(1, 2).expect("fixed ratio"));
-            let middle = ends[0].1.plus(&ends[1].1.minus(ends[0].1).scaled(&half));
-            return Ok(Meeting::At(near(&middle)));
+            return Ok(Meeting::At(spread(ends[0].1, ends[1].1)));
         }
         if !zero(&w.dot(&common), dec)? {
             return Ok(self.at(false, &a));
@@ -905,7 +928,7 @@ impl<'m> Check<'m> {
             }
         }
         let share = &w.cross(&v).dot(&common) / &turned;
-        Ok(Meeting::At(near(&a.plus(&u.scaled(&share)))))
+        Ok(Meeting::At(vec![near(&a.plus(&u.scaled(&share)))]))
     }
 
     /// Whether two solids share no interior round a point where flat faces of
@@ -918,7 +941,7 @@ impl<'m> Check<'m> {
         q: Place,
         at: corner::V,
         dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
+    ) -> Result<Option<bool>, Refusal> {
         let mut faces: Vec<FaceId> = Vec::new();
         for place in [p, q] {
             faces.extend(&self.rounds[&place]);
@@ -928,18 +951,18 @@ impl<'m> Check<'m> {
         let mut planes: Vec<(corner::V, &Vector3)> = Vec::new();
         for &face in &faces {
             let Surface::Plane(plane) = self.surface(face) else {
-                return Ok(false);
+                return Ok(None);
             };
             let normal = &plane.normal;
             let near = [normal.x.to_f64(), normal.y.to_f64(), normal.z.to_f64()];
             let Some(bounds) = self.place_box(Place::Face(face), dec) else {
-                return dec.check_deadline().map(|()| false);
+                return dec.check_deadline().map(|()| None);
             };
             for side in &bounds {
                 span = span.max((side.hi() - side.lo()).to_f64_nearest());
             }
             let Some(unit) = corner::unit(near) else {
-                return Ok(false);
+                return Ok(None);
             };
             let close = planes.iter().find(|(other, _)| {
                 let turned = corner::cross(unit, *other);
@@ -950,38 +973,38 @@ impl<'m> Check<'m> {
                 Some((_, exact)) => {
                     let one = zero(&normal.cross(exact).norm_squared(), dec);
                     if !settled(one, dec)? {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
             }
         }
         // More planes than this at one point are left open.
         if planes.len() > 8 {
-            return Ok(false);
+            return Ok(None);
         }
         let normals: Vec<corner::V> = planes.iter().map(|(unit, _)| *unit).collect();
         let cones = corner::cones(&normals);
         if cones.thin {
-            return Ok(false);
+            return Ok(None);
         }
         for [i, j, k] in cones.lines {
             let volume = planes[i].1.dot(&planes[j].1.cross(planes[k].1));
             if !settled(zero(&volume, dec), dec)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let Some(radius) = self.alone(solids, [p, q], &faces, at, span, dec)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let far = at.iter().fold(span, |most, x| most.max(x.abs()));
         for (into, height) in cones.into {
             // Far enough into the cone to be on its side of every plane, also
             // with the faces as far off as they may be.
             if height * radius <= 8.0 * loose + far * 1e-12 {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(point) = rational(corner::plus(at, into, radius * 0.9)) else {
-                return Ok(false);
+                return Ok(None);
             };
             let mut both = true;
             for solid in solids {
@@ -992,14 +1015,14 @@ impl<'m> Check<'m> {
                         both = false;
                         break;
                     }
-                    _ => return dec.check_deadline().map(|()| false),
+                    _ => return dec.check_deadline().map(|()| None),
                 }
             }
             if both {
-                return Ok(false);
+                return Ok(Some(false));
             }
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
     /// The radius of a ball round a point that no face of either solid reaches

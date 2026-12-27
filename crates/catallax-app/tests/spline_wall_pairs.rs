@@ -9,7 +9,7 @@ use catallax_features::{Built, evaluate};
 use catallax_measure::Accuracy;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_shapes::{Isometry, Pose, RVector3, Rotation};
+use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
 use catallax_topology::{BodyId, transformed_body};
 use serde_json::{Value, json};
 use spline_parts::*;
@@ -623,5 +623,126 @@ fn mirrored_and_random_spline_prisms_match_an_independent_area() {
             [draw.between(-9.0, 9.0), draw.between(-9.0, 9.0)],
         );
         all_three(&format!("seed {seed}"), (&a, 6.0), (&b, 4.0));
+    }
+}
+
+/// A meshing pair turned together, by angles with roots in them and into a
+/// general position in space, answers as it does upright.
+#[test]
+fn a_gear_pair_turned_together_answers_as_upright() {
+    let mut gears = Gears::new();
+    let zero = || RPoint3::new(Rational::zero(), Rational::zero(), Rational::zero());
+    let up = RVector3::new(Rational::zero(), Rational::zero(), Rational::one());
+    let whole = Rational::from_i64;
+    let turn = |degrees: i64| {
+        Isometry::around_axis(&zero(), &up, &whole(degrees), &mut Decider::default()).unwrap()
+    };
+    let space = Isometry::from(&Pose::from_rational(
+        Rotation::from_quaternion(whole(5), whole(2), whole(-1), whole(3)).unwrap(),
+        RVector3::new(whole(7), whole(-4), whole(11)),
+    ));
+    for (slip, clear) in [(0.0, true), (0.004, false)] {
+        let (bodies, moves) = gears.placed(0.3, slip, 20);
+        let common = 20.0 * gears.common_area(moves);
+        for (name, map) in [
+            ("30", turn(30)),
+            ("45", turn(45)),
+            ("in space", space.clone()),
+        ] {
+            let there = bodies
+                .map(|body| transformed_body(&mut gears.built.model, body, &map, Clone::clone));
+            let name = format!("turned {name}, slip {slip}");
+            match gears.relation(&name, there) {
+                BodyRelation::Clear { gap: found } => {
+                    assert!(clear, "{name}");
+                    let real = gap(gears.outlines.each_ref().map(Vec::as_slice), moves);
+                    close(&name, found.lo.to_f64_nearest(), real, 1e-6);
+                    close(&name, found.hi.to_f64_nearest(), real, 1e-6);
+                }
+                BodyRelation::Clash { overlap } => {
+                    assert!(!clear, "{name}");
+                    close(&name, overlap.lo.to_f64_nearest(), common, 1e-4);
+                }
+                BodyRelation::Contact => panic!("{name}: contact"),
+            }
+        }
+    }
+}
+
+/// A spline prism and its own copy, turned by angles with roots in them, cross
+/// in the area that chords give, within the allowance that the app gives a
+/// request.
+#[test]
+fn walls_turned_by_angles_with_roots_cross() {
+    let mut draw = Draw(4711);
+    for degrees in [15, 30, 45] {
+        for bent in [false, true] {
+            let outline = if bent {
+                vec![
+                    spline([[-6.0, -4.0], [-3.0, -9.0], [4.0, -8.0], [7.0, -3.0]]),
+                    spline([[7.0, -3.0], [10.0, 2.0], [6.0, 7.0], [1.0, 6.0]]),
+                    spline([[1.0, 6.0], [-5.0, 8.0], [-9.0, 2.0], [-6.0, -4.0]]),
+                ]
+            } else {
+                draw.outline(8.0, 12.0)
+            };
+            let steps = prism("a", 6.0, &outline, &[]).to_vec();
+            let recipe = catallax_app::soliddraft::convert(&part(steps, "a"))
+                .unwrap()
+                .recipe;
+            let mut built = evaluate(&recipe, &mut Decider::default()).unwrap();
+            let zero = Rational::zero;
+            let map = Isometry::around_axis(
+                &RPoint3::new(zero(), zero(), zero()),
+                &RVector3::new(zero(), zero(), Rational::one()),
+                &Rational::from_i64(degrees),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            let other = transformed_body(&mut built.model, built.result, &map, Clone::clone);
+            let turned = moved(&outline, (degrees as f64).to_radians(), [0.0; 2]);
+            let expected = 6.0
+                * finer([512, 1024], |n| {
+                    common_area(&chords(&outline, n), &chords(&turned, n))
+                });
+            let name = format!("{degrees}, all splines {bent}");
+            if degrees == 15 && !bent {
+                // Two square roots in the turn and arcs beside the splines are
+                // too much for the exact volume. That the two clash is still
+                // proved.
+                let (answer, _) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+                    body_relation(
+                        &built.model,
+                        built.result,
+                        other,
+                        &Accuracy::default(),
+                        &mut Decider::default(),
+                    )
+                });
+                let found = answer.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                let BodyRelation::Clash { overlap } = found.value else {
+                    panic!("{name}: {:?}", found.value);
+                };
+                assert!(overlap.lo.to_f64_nearest() > 0.0, "{name}");
+                assert!(overlap.lo.to_f64_nearest() <= expected, "{name}");
+                assert!(overlap.hi.to_f64_nearest() >= expected, "{name}");
+                continue;
+            }
+            let start = std::time::Instant::now();
+            let (answer, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
+                catallax_app::queries::overlap_volume(
+                    &built.model,
+                    built.result,
+                    other,
+                    &Accuracy::default(),
+                    &mut Decider::default(),
+                )
+            });
+            eprintln!("{name}: answered in {:?}, {work:?}", start.elapsed());
+            let found = answer
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                .value;
+            close(&name, found.lo.to_f64_nearest(), expected, 1e-4);
+        }
     }
 }

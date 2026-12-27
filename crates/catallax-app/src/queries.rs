@@ -445,6 +445,22 @@ pub(crate) fn perpendicular(normal: &Vector3, dec: &mut Decider) -> Result<Vecto
     ))
 }
 
+/// Two turned bodies where the first was made, in a copy of the model. What
+/// stands between two bodies does not change with a turn that both share, and
+/// their numbers are plainer without it. Nothing for bodies without one.
+fn in_common_frame(
+    model: &Model,
+    bodies: [BodyId; 2],
+    dec: &mut Decider,
+) -> Result<Option<(Model, [BodyId; 2])>, Refusal> {
+    if bodies.iter().any(|&body| model.placement(body).is_none()) {
+        return Ok(None);
+    }
+    let mut scratch = model.clone();
+    let frame = catallax_topology::common_frame(&mut scratch, bodies, dec)?;
+    Ok(frame.map(|frame| (scratch, frame.bodies)))
+}
+
 /// Proved overlap volume by regularised exact intersection and the existing
 /// volume integrator. Empty intersection is a successful zero, never an error.
 /// Volume is an enclosure at the requested accuracy, with all marks retained.
@@ -457,7 +473,9 @@ pub fn overlap_volume(
 ) -> Result<Answer<Enclosure>, QueryRefusal> {
     query(model, &[first, second], || {
         dec.check_deadline()?;
-        let mut scratch = model.clone();
+        let framed = in_common_frame(model, [first, second], dec)?;
+        let (mut scratch, [first, second]) =
+            framed.unwrap_or_else(|| (model.clone(), [first, second]));
         let result =
             boolean(&mut scratch, first, second, BoolOp::Intersect, dec).map_err(|e| e.refusal)?;
         let mut volume = catallax_measure::volume(&scratch, result.body, accuracy, dec)?;
@@ -490,6 +508,9 @@ pub fn overlap_volume(
 /// ([`catallax_measure::clear_gap`]) with every shell outside the other
 /// solid. This holds for any faces in any position.
 ///
+/// Two solids that were turned are compared where the first was made, because
+/// a turn that both share says nothing about the pair.
+///
 /// Only where the path above spends the request, in the Boolean or in the
 /// samples, does its work go back to the allowance and a staged search run
 /// in its place: a sample whose classification spends the request is then
@@ -516,6 +537,10 @@ pub fn body_relation(
                 "accuracy must be nonnegative",
             ));
         }
+        let framed = in_common_frame(model, [first, second], dec)?;
+        let (model, [first, second]) = framed
+            .as_ref()
+            .map_or((model, [first, second]), |(model, bodies)| (model, *bodies));
         let first_faces = model.faces_of_body(first);
         let second_faces = model.faces_of_body(second);
         if first_faces.is_empty() || second_faces.is_empty() {

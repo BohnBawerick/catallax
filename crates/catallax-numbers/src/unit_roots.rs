@@ -240,6 +240,36 @@ impl UnitRoots {
         Ok(None)
     }
 
+    /// Which roots lie in the given open intervals. Nothing where one of them
+    /// does not hold exactly one.
+    pub(crate) fn named(
+        &self,
+        brackets: &[[Rational; 2]],
+        dec: &Decider,
+    ) -> Result<Option<Vec<usize>>, Refusal> {
+        let mut named = Vec::with_capacity(brackets.len());
+        for bracket in brackets {
+            let lines = bracket
+                .each_ref()
+                .map(|end| UPoly::new(vec![-end, Rational::one()]));
+            let mut held = None;
+            for index in 0..self.count() {
+                let mut own = self.root(index);
+                if own.sign_of(&lines[0], dec)? == Sign::Positive
+                    && own.sign_of(&lines[1], dec)? == Sign::Negative
+                    && held.replace(index).is_some()
+                {
+                    return Ok(None);
+                }
+            }
+            let Some(index) = held else {
+                return Ok(None);
+            };
+            named.push(index);
+        }
+        Ok(Some(named))
+    }
+
     /// The root as a number.
     pub fn value(&mut self, index: usize, dec: &mut Decider) -> Result<Real, Refusal> {
         let value = self.read_value(self.read(index), dec)?;
@@ -325,8 +355,8 @@ impl RealPoly {
     }
 
     /// Every root of a nonzero univariate polynomial in the closed unit
-    /// interval, in increasing order. Roots of a rational polynomial anywhere
-    /// else are never looked for.
+    /// interval, in increasing order. Roots anywhere else are never looked for
+    /// where the coefficients are rational or lie in one tower of square roots.
     pub fn unit_roots(&self, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
         if let Some(polynomial) = self.as_rational().and_then(|p| p.to_upoly(0))
             && !polynomial.is_zero()
@@ -346,6 +376,15 @@ impl RealPoly {
                 .chain(inside)
                 .chain(end(Rational::one()))
                 .collect());
+        }
+        // A polynomial with the square roots of a turn in its coefficients is
+        // looked at in the interval alone too. A line or a parabola keeps the
+        // closed form of its roots.
+        if self.as_rational().is_none()
+            && self.total_degree(dec)?.is_some_and(|degree| degree > 2)
+            && let Some(roots) = self.unit_roots_in_tower(dec)?
+        {
+            return Ok(roots);
         }
         let mut inside = Vec::new();
         for root in self.narrow_roots(dec)? {

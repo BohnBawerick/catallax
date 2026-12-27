@@ -494,8 +494,8 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// answer, work). The pairs are those that main answered before the search for
 /// the nearest place was asked first. That search charges almost nothing, so
 /// clear pairs cost a small part of what they did, and gaps that were known in
-/// a wide range are known to the accuracy asked for. The two clashes
-/// pay one unit more, for the check of the deadline after it.
+/// a wide range are known to the accuracy asked for. The clash of the bracket
+/// and the bolt pays one unit more, for the check of the deadline after it.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 4, Exact("24"), 71_119),
@@ -515,7 +515,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 4, 9, Near("155.7150114"), 39_580),
     (3_000_000, 4, 10, Near("141.3374531"), 19_875),
     (3_000_000, 4, 12, Near("45.72163382"), 19_749),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_253_630),
+    (3_000_000, 5, 6, Clash { marked: true }, 1_929_225),
     (3_000_000, 5, 12, Near("43.85594385"), 819),
     (3_000_000, 6, 12, Exact("457/20"), 327),
     (3_000_000, 7, 8, Exact("1/2"), 38_421),
@@ -547,7 +547,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 9, Near("155.7150114"), 39_580),
     (10_000_000, 4, 10, Near("141.3374531"), 19_875),
     (10_000_000, 4, 12, Near("45.72163382"), 19_749),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_253_630),
+    (10_000_000, 5, 6, Clash { marked: true }, 1_929_225),
     (10_000_000, 5, 7, Exact("30"), 97_052),
     (10_000_000, 5, 8, Near("50.58326913"), 76_573),
     (10_000_000, 5, 9, Near("56.35575587"), 20_434),

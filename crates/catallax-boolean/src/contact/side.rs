@@ -9,8 +9,8 @@ use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Cone, Cylinder, Plane, Point3, Sphere, SplineSupport, Surface, Vector3};
 
 /// The side of `surface` its normal points to, or the other one. `give` is how
-/// far a point may lie beyond it: zero for exact entities. A `strict` side is
-/// without the surface itself.
+/// far a point may lie beyond it: zero for exact entities, and below zero how far
+/// it must stay off. A `strict` side is without the surface itself.
 pub(super) struct Side<'s> {
     pub(super) surface: &'s Surface,
     pub(super) positive: bool,
@@ -190,6 +190,24 @@ impl Side<'_> {
         })
     }
 
+    /// Whether points have to stay off the surface by some length.
+    pub(super) fn demands(&self) -> bool {
+        *self.give < Rational::zero()
+    }
+
+    /// Whether every comparison with the surface can take such a length.
+    pub(super) fn measures(&self) -> bool {
+        matches!(self.surface, Surface::Plane(_) | Surface::Cylinder(_))
+    }
+
+    /// The same as [`Self::clear`] for a length.
+    fn clear_length(&self, value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+        if self.demands() {
+            return self.clear(&(value + &Real::from(self.give.clone())), dec);
+        }
+        self.clear(value, dec)
+    }
+
     /// Whether `value`, positive on the surface's outward side, is on this
     /// one. `scale` turns the length `give` into the value's own measure.
     fn holds(
@@ -321,6 +339,11 @@ impl Side<'_> {
         {
             return Ok(true);
         }
+        let c = if self.demands() {
+            &c + &(&Real::from(self.give.clone()) * &self.square_scale())
+        } else {
+            c
+        };
         let least = &(&(&Real::from_i64(4) * &a) * &c) - &b.square();
         self.clear(&least, dec)
     }
@@ -518,10 +541,11 @@ impl Side<'_> {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if !self.positive {
-            return Ok(bounded && self.clear(&(radius - &(distance + tube)), dec)?);
+            return Ok(bounded && self.clear_length(&(radius - &(distance + tube)), dec)?);
         }
         let apart = distance - tube;
-        Ok(self.clear(&(&apart - radius), dec)? || self.clear(&-(&apart + radius), dec)?)
+        Ok(self.clear_length(&(&apart - radius), dec)?
+            || self.clear_length(&-(&apart + radius), dec)?)
     }
 
     fn round_cylinder(
@@ -532,7 +556,9 @@ impl Side<'_> {
     ) -> Result<bool, Refusal> {
         let radius = s.radius_sq.sqrt();
         match other {
-            Surface::Plane(o) if self.positive && zero(&o.normal.dot(&s.axis), dec)? => {
+            Surface::Plane(o)
+                if self.positive && !self.demands() && zero(&o.normal.dot(&s.axis), dec)? =>
+            {
                 let d = o.normal.dot(&s.origin.minus(&o.origin));
                 let far = &d.square() - &(&s.radius_sq * &o.normal.norm_squared());
                 self.clear(&far, dec)
@@ -551,7 +577,7 @@ impl Side<'_> {
                 }
                 let distance = (&w.dot(&common).square() / &turned).sqrt();
                 let far = &(&distance - &tube) - &radius;
-                self.clear(&far, dec)
+                self.clear_length(&far, dec)
             }
             Surface::Sphere(o) => {
                 let distance = across(&o.center.minus(&s.origin), &s.axis)
@@ -562,7 +588,7 @@ impl Side<'_> {
                 } else {
                     &radius - &(&distance + &o.radius)
                 };
-                self.clear(&far, dec)
+                self.clear_length(&far, dec)
             }
             _ => {
                 let Some((center, axis, major, minor, _)) = ring(other) else {
@@ -576,7 +602,7 @@ impl Side<'_> {
                 } else {
                     &radius - &(major + minor)
                 };
-                self.clear(&far, dec)
+                self.clear_length(&far, dec)
             }
         }
     }

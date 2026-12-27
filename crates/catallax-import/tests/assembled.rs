@@ -502,42 +502,75 @@ fn what_a_file_says_of_a_part_goes_where_the_part_goes() {
 #1734=PROPERTY_DEFINITION('geometric validation property','',#1200);
 #1735=PROPERTY_DEFINITION_REPRESENTATION(#1734,#1736);
 #1736=REPRESENTATION('',(#1733),CONTEXT);
-#1740=CAMERA_MODEL_D3('view',#1004,#1741);
+#1740=CAMERA_MODEL_D3('view',#1745,#1741);
 #1741=VIEW_VOLUME(.PARALLEL.,#1001,50.,0.,.F.,0.,.F.,.F.,#1742);
 #1742=PLANAR_BOX('',20.,10.,#1743);
 #1743=AXIS2_PLACEMENT_3D('',#1744,#1002,#1003);
 #1744=CARTESIAN_POINT('',(-10.,-5.,50.));
+#1745=AXIS2_PLACEMENT_3D('',#1746,#1002,#1003);
+#1746=CARTESIAN_POINT('',(0.,0.,0.));
 ";
     let point = |p: [&str; 3]| p.map(r);
-    let source = part(&(used(&related("#1008", "#1009", "#1010")) + said));
-    let read = read_step_pmi(source.as_bytes()).unwrap();
-    let [note] = read.graphics.as_slice() else {
-        panic!("{read:?}");
+    let operator = |axes: &str, scale: &str| {
+        format!(
+            "#1400=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',{axes},#1005,{scale},#1002);\n"
+        )
     };
-    let strokes = [["5", "0", "0"], ["6", "1", "0"]].map(|p| there(point(p)));
-    assert_eq!(note.polylines_mm, [strokes]);
-    assert_eq!(note.planes[0].origin_mm, there(point(["0", "0", "0"])));
-    assert_eq!(note.planes[0].reference, point(["0", "1", "0"]));
-    let [view] = read.pmi.views.as_slice() else {
-        panic!("{read:?}");
-    };
-    let camera = &view.camera;
-    assert_eq!(camera.eye, there(point(["0", "0", "0"])));
-    assert_eq!(camera.up, point(["-1", "0", "0"]));
-    assert_eq!(
-        (&camera.distance, &camera.window),
-        (&r("50"), &[r("20"), r("10")])
-    );
+    let cases: [(String, Move, &str); 3] = [
+        (used(&related("#1008", "#1009", "#1010")), there, "1"),
+        (
+            operator("#1006,#1003", "1.") + &used(&related("#1008", "#1009", "#1400")),
+            |[x, y, z]| [r("10") + y, r("20") + x, r("30") + z],
+            "1",
+        ),
+        (
+            operator("#1003,#1006", "2.") + &used(&related("#1008", "#1009", "#1400")),
+            |p| {
+                let [x, y, z] = p.map(|c| c * r("2"));
+                [r("10") + x, r("20") + y, r("30") + z]
+            },
+            "2",
+        ),
+    ];
+    for (placed, to, scale) in cases {
+        let source = part(&(placed + said));
+        let read = read_step_pmi(source.as_bytes()).unwrap();
+        let [note] = read.graphics.as_slice() else {
+            panic!("{read:?}");
+        };
+        let origin = to(point(["0", "0", "0"]));
+        // Where a direction of the part points.
+        let along = |v: [&str; 3]| {
+            let end = to(point(v));
+            [0, 1, 2].map(|i| (&end[i] - &origin[i]).checked_div(&r(scale)).unwrap())
+        };
+        let strokes = [["5", "0", "0"], ["6", "1", "0"]].map(|p| to(point(p)));
+        assert_eq!(note.polylines_mm, [strokes]);
+        assert_eq!(note.planes[0].origin_mm, origin);
+        assert_eq!(note.planes[0].reference, along(["1", "0", "0"]));
+        let [view] = read.pmi.views.as_slice() else {
+            panic!("{read:?}");
+        };
+        let camera = &view.camera;
+        assert_eq!(camera.eye, origin);
+        assert_eq!(camera.direction, along(["0", "0", "1"]));
+        assert_eq!(camera.up, along(["0", "1", "0"]));
+        let sizes = [&camera.distance, &camera.window[0], &camera.window[1]];
+        assert_eq!(
+            sizes.map(|size| size.checked_div(&r(scale)).unwrap()),
+            point(["50", "20", "10"])
+        );
 
-    let dec = &mut Decider::default();
-    let read = ParsedStep::read(source.as_bytes(), dec).unwrap();
-    let mut centre = |id| {
-        let item = read.representation(id).unwrap().items[0];
-        let units = [r("1"), r("1"), r("1")];
-        read.cartesian_point(item, &units, dec).unwrap()
-    };
-    let written = point(["2", "1.5", "2"]);
-    assert_eq!(centre(1732), there(written.clone()));
-    // The assembly's own is not the part's, though they share a point.
-    assert_eq!(centre(1736), written);
+        let dec = &mut Decider::default();
+        let read = ParsedStep::read(source.as_bytes(), dec).unwrap();
+        let mut centre = |id| {
+            let item = read.representation(id).unwrap().items[0];
+            let units = [r("1"), r("1"), r("1")];
+            read.cartesian_point(item, &units, dec).unwrap()
+        };
+        let written = point(["2", "1.5", "2"]);
+        assert_eq!(centre(1732), to(written.clone()));
+        // The assembly's own is not the part's, though they share a point.
+        assert_eq!(centre(1736), written);
+    }
 }

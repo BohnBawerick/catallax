@@ -26,7 +26,7 @@ use catallax_numbers::Rational;
 
 use super::placed::{
     AXES, CAMERA, DIRECTION, Frames, Motion, OPERATOR, Placing, all_references, field, held, real,
-    references, slot, triple, unit, written,
+    references, slot, unit, written,
 };
 use super::*;
 use crate::assembly::tree::is_shape;
@@ -766,7 +766,7 @@ impl Placing<'_> {
             .iter()
             .any(|(kind, _)| kind.starts_with(CAMERA))
         {
-            self.reshape_camera(to, motion)?;
+            self.reshape_camera([from, to], motion, dec)?;
         }
         match self.source.geometry(from, dec) {
             Ok(Geometry::Curve(Curve::Trimmed(basis, ..))) if motion.angle != Rational::one() => {
@@ -962,7 +962,33 @@ impl Placing<'_> {
         else {
             return Ok(());
         };
-        let Geometry::Axis2Placement3d(_, z, x) = self.source.geometry(frame, dec)? else {
+        let simple = self.graph[&to].parts.len() == 1;
+        let kind = if simple {
+            self.graph[&to].type_name().to_owned()
+        } else {
+            "CONIC".into()
+        };
+        self.turn_frame(
+            [frame, to],
+            (&kind, usize::from(simple)),
+            [-1, 1],
+            motion,
+            dec,
+        )
+    }
+
+    /// Gives an entity its own copy of the image of a frame, with its axis and its
+    /// reference turned round as `signs` says. The field names the frame where
+    /// this graph has it, and `source` is the frame as the file writes it.
+    fn turn_frame(
+        &mut self,
+        [source, to]: [EntityId; 2],
+        (kind, at): (&str, usize),
+        signs: [i64; 2],
+        motion: &Motion,
+        dec: &mut Decider,
+    ) -> Result<(), ImportRefusal> {
+        let Geometry::Axis2Placement3d(_, z, x) = self.source.geometry(source, dec)? else {
             return Err(unsupported(to, &self.graph[&to]));
         };
         let mut ratios = |id: Option<EntityId>| {
@@ -973,14 +999,7 @@ impl Placing<'_> {
         let z = ratios(z)?.unwrap_or_else(|| unit(2));
         let x = crate::recognize::placement_reference(&z, ratios(x)?)
             .ok_or_else(|| malformed(to, "its axes cannot be read"))?;
-        let simple = self.graph[&to].parts.len() == 1;
-        let kind = if simple {
-            self.graph[&to].type_name().to_owned()
-        } else {
-            "CONIC".into()
-        };
-        let at = usize::from(simple);
-        let Some(&Param::Ref(moved)) = self.graph[&to].part(&kind).and_then(|args| args.get(at))
+        let Some(&Param::Ref(moved)) = self.graph[&to].part(kind).and_then(|args| args.get(at))
         else {
             return Err(malformed(to, "its frame cannot be read"));
         };
@@ -991,8 +1010,10 @@ impl Placing<'_> {
         let origin = origin
             .cloned()
             .ok_or_else(|| malformed(to, "its frame cannot be read"))?;
-        let axis = self.add(written(DIRECTION, &motion.turned(&z).map(|c| -&c)));
-        let reference = self.add(written(DIRECTION, &motion.turned(&x)));
+        let [axis, reference] = [(z, signs[0]), (x, signs[1])].map(|(v, sign)| {
+            let sign = Rational::from_i64(sign);
+            self.add(written(DIRECTION, &motion.turned(&v).map(|c| &c * &sign)))
+        });
         let frame = self.add(Entity {
             parts: vec![(
                 AXES.into(),
@@ -1004,7 +1025,7 @@ impl Placing<'_> {
                 ],
             )],
         });
-        if let Some(value) = self.graph.get_mut(&to).and_then(|e| slot(e, &kind, at)) {
+        if let Some(value) = self.graph.get_mut(&to).and_then(|e| slot(e, kind, at)) {
             *value = Param::Ref(frame);
         }
         Ok(())
@@ -1013,46 +1034,30 @@ impl Placing<'_> {
     /// Gives a camera the view of the image: turned round about the way it looks
     /// where a mirror would put it upside down, and with a view volume, which is
     /// in the camera's own frame, of the new size.
-    fn reshape_camera(&mut self, id: EntityId, motion: &Motion) -> Result<(), ImportRefusal> {
-        let found = self.graph[&id].parts.iter().find_map(|(kind, args)| {
-            let first = args.iter().position(|v| tree::as_ref(v).is_some())?;
-            kind.starts_with(CAMERA)
-                .then_some((kind.clone(), args, first))
-        });
-        let Some((kind, args, first)) = found else {
-            return Ok(());
+    fn reshape_camera(
+        &mut self,
+        [from, to]: [EntityId; 2],
+        motion: &Motion,
+        dec: &mut Decider,
+    ) -> Result<(), ImportRefusal> {
+        let field = |entity: &Entity, offset: usize| {
+            entity.parts.iter().find_map(|(kind, args)| {
+                let first = args.iter().position(|v| tree::as_ref(v).is_some())?;
+                let at = first + offset;
+                let held = args.get(at).and_then(tree::as_ref)?;
+                kind.starts_with(CAMERA).then(|| (kind.clone(), at, held))
+            })
         };
-        let [frame, volume] = [first, first + 1].map(|at| args.get(at).and_then(tree::as_ref));
         if motion.mirrored()
-            && let Some(mut entity) = frame.and_then(|id| self.graph.get(&id)).cloned()
-            && let Some(across) = entity
-                .parts
-                .last()
-                .and_then(|(_, args)| tree::as_ref(args.last()?))
-            && let Some(ratios) = triple(&self.graph[&across], DIRECTION, across)
+            && let Some((kind, at, frame)) = field(&self.source.graph[&from], 0)
         {
-            let turned = self.add(written(DIRECTION, &ratios.map(|c| -&c)));
-            if let Some(value) = entity
-                .parts
-                .last_mut()
-                .and_then(|(_, args)| args.last_mut())
-            {
-                *value = Param::Ref(turned);
-            }
-            let frame = self.add(entity);
-            if let Some(value) = self.graph.get_mut(&id).and_then(|e| slot(e, &kind, first)) {
-                *value = Param::Ref(frame);
-            }
+            self.turn_frame([frame, to], (&kind, at), [1, -1], motion, dec)?;
         }
         if motion.scale != Rational::one()
-            && let Some(volume) = volume
+            && let Some((kind, at, volume)) = field(&self.graph[&to], 1)
         {
             let volume = self.resized(volume, &motion.scale, 0)?;
-            if let Some(value) = self
-                .graph
-                .get_mut(&id)
-                .and_then(|e| slot(e, &kind, first + 1))
-            {
+            if let Some(value) = self.graph.get_mut(&to).and_then(|e| slot(e, &kind, at)) {
                 *value = Param::Ref(volume);
             }
         }

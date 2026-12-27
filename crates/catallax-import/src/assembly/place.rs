@@ -34,6 +34,25 @@ pub(crate) struct Place {
     pub scale: Rational,
 }
 
+/// A place in doubles, to compare many.
+#[derive(Clone, Copy)]
+pub(crate) struct PlaceNumbers {
+    turn: [[f64; 3]; 3],
+    shift: [f64; 3],
+    scale: f64,
+}
+
+impl PlaceNumbers {
+    /// Whether two places put a part in one position, but for the digits their
+    /// records leave out.
+    pub fn is_near(&self, other: &Self) -> bool {
+        let near = |a: &[f64], b: &[f64], by| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by);
+        near(&self.shift, &other.shift, 1e-4)
+            && near(self.turn.as_flattened(), other.turn.as_flattened(), 1e-6)
+            && (self.scale - other.scale).abs() <= 1e-6
+    }
+}
+
 fn axis(index: usize) -> Vec3 {
     std::array::from_fn(|i| Rational::from_i64(i64::from(i == index)))
 }
@@ -182,15 +201,17 @@ impl Place {
         *self == Self::identity()
     }
 
-    /// Whether two places put a part in one position, but for the digits their
-    /// records leave out.
+    pub fn numbers(&self) -> PlaceNumbers {
+        let (turn, shift) = self.to_doubles();
+        PlaceNumbers {
+            turn,
+            shift,
+            scale: self.scale.to_f64_nearest(),
+        }
+    }
+
     pub fn is_near(&self, other: &Self) -> bool {
-        let near = |a: &[f64], b: &[f64], by| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by);
-        let ((turn, shift), (other_turn, other_shift)) = (self.to_doubles(), other.to_doubles());
-        let scale = (&self.scale - &other.scale).to_f64_nearest();
-        near(turn.as_flattened(), other_turn.as_flattened(), 1e-6)
-            && near(&shift, &other_shift, 1e-4)
-            && scale.abs() <= 1e-6
+        self.numbers().is_near(&other.numbers())
     }
 
     pub fn mirrored(&self) -> bool {

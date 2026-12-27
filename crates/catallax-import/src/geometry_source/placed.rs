@@ -101,7 +101,7 @@ pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
 
 /// The numbers of a point or a direction, with zeros for those left out, as the
 /// readers fill them.
-pub(super) fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {
+fn triple(entity: &Entity, kind: &str, id: EntityId) -> Option<Vec3> {
     let Some(Param::List(numbers)) = entity.part(kind)?.last() else {
         return None;
     };

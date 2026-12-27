@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use catallax_numbers::{Decider, Rational};
 
 use super::exchange::AXES;
+use super::place::PlaceNumbers;
 use super::{Place, RepresentationLinks, representation_scale};
 use crate::geometry_source::ParsedStep;
 use crate::part21::{Entity, Graph, Param};
@@ -254,12 +255,15 @@ fn placing_links(graph: &Graph, named: &BTreeSet<u64>) -> Vec<Link> {
 }
 
 /// Where a placement puts something, near enough to tell two positions apart.
-fn spot(source: &ParsedStep, placement: Placement, dec: &mut Decider) -> Option<Place> {
+/// Nothing for one that cannot be read, which is like no other.
+type Spot = Option<PlaceNumbers>;
+
+fn spot(source: &ParsedStep, placement: Placement, dec: &mut Decider) -> Spot {
     let unit = |id| representation_scale(source.source_graph(), id).unwrap_or_else(Rational::one);
-    Place::of_child(source, placement, unit, dec)
+    Place::of_child(source, placement, unit, dec).map(|place| place.numbers())
 }
 
-fn same(a: Option<&Place>, b: Option<&Place>) -> bool {
+fn same(a: &Spot, b: &Spot) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a.is_near(b))
 }
 
@@ -269,7 +273,7 @@ struct Shown {
     parent: u64,
     /// The definitions that have the shape.
     children: Vec<u64>,
-    place: Option<Place>,
+    place: Spot,
     spent: bool,
 }
 
@@ -458,20 +462,22 @@ impl Tree {
         }
 
         // What each usage says of itself, and one link that says the same.
-        let mut spots = BTreeMap::<(u64, u64), Vec<Option<Place>>>::new();
+        let mut spots = BTreeMap::<(u64, u64), Vec<Spot>>::new();
         let mut unmatched = Vec::new();
-        let origin = Place::identity();
+        let origin = Some(Place::identity().numbers());
         for (&id, args) in &usages {
             let Some(pair) = ends(args) else { continue };
             let queue = queues.get(&pair).map_or(&[][..], Vec::as_slice);
             let mut placement = Ok(None);
             if let Some(relationships) = transforms.get(&id) {
                 placement = tree.stated(source, relationships, pair, dec);
-                if let Ok(Some(stated)) = placement {
+                if let Ok(Some(stated)) = placement
+                    && !queue.is_empty()
+                {
                     let place = spot(source, stated, dec);
-                    let twin = queue.iter().find(|&&i| {
-                        !shown[i].spent && same(shown[i].place.as_ref(), place.as_ref())
-                    });
+                    let twin = queue
+                        .iter()
+                        .find(|&&i| !shown[i].spent && same(&shown[i].place, &place));
                     match twin {
                         Some(&twin) => shown[twin].spent = true,
                         None => unmatched.push(pair),
@@ -506,9 +512,7 @@ impl Tree {
                     let own = |i: usize| own?.contains(&shown[i].link.inner.parent).then_some(());
                     queue.iter().find(|&&i| !shown[i].spent && own(i).is_some())
                 } else {
-                    let near = |i: usize, place: &Option<Place>| {
-                        same(shown[i].place.as_ref(), place.as_ref())
-                    };
+                    let near = |i: usize, place: &Spot| same(&shown[i].place, place);
                     let mut free = queue.iter().filter(|&&i| !shown[i].spent);
                     free.clone()
                         .find(|&&i| !taken.iter().any(|place| near(i, place)))
@@ -518,10 +522,10 @@ impl Tree {
                     Some(&next) => {
                         shown[next].spent = true;
                         usage.placement = Ok(Some(shown[next].link.inner.placement));
-                        shown[next].place.clone()
+                        shown[next].place
                     }
                     None if own_shape => continue,
-                    None => Some(origin.clone()),
+                    None => origin,
                 };
                 taken.push(place);
             }
@@ -537,7 +541,7 @@ impl Tree {
         for one in shown.iter().filter(|one| !one.spent) {
             let pairs = one.children.iter().map(|&child| (one.parent, child));
             let mut stated = pairs.clone().filter_map(|pair| spots.get(&pair)).flatten();
-            if stated.any(|place| same(place.as_ref(), one.place.as_ref())) {
+            if stated.any(|place| same(place, &one.place)) {
                 continue;
             }
             let Some(pair) = pairs
@@ -548,7 +552,7 @@ impl Tree {
                 continue;
             };
             let entity = one.link.inner.entity;
-            spots.entry(pair).or_default().push(one.place.clone());
+            spots.entry(pair).or_default().push(one.place);
             tree.usages.push(Usage {
                 entity,
                 parent: pair.0,
@@ -718,7 +722,7 @@ impl Tree {
                 continue;
             };
             let [first, next] = [first, next].map(|placement| spot(source, placement, dec));
-            if !same(first.as_ref(), next.as_ref()) {
+            if !same(&first, &next) {
                 return Err("has multiple transforms");
             }
         }

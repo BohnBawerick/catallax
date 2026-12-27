@@ -27,19 +27,28 @@ pub(super) struct Trims {
     /// The paths of each face, and of each edge.
     pub of_face: Vec<Vec<usize>>,
     pub of_edge: Vec<Vec<usize>>,
+    /// The parts of two free borders, each an edge and a chord, that lie on
+    /// each other. The skin goes on there as over a common edge.
+    pub links: Vec<[(usize, usize); 2]>,
 }
 
 const FEWEST: usize = 24;
 const MOST: usize = 768;
 
 impl Trims {
-    pub fn new(skin: &Skin, carriers: &[Carrier], dec: &mut Decider) -> Result<Self, Refusal> {
+    pub fn new(
+        skin: &Skin,
+        carriers: &[Carrier],
+        join: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let mut out = Self {
             rails: Vec::new(),
             at: Vec::new(),
             paths: Vec::new(),
             of_face: vec![Vec::new(); skin.faces.len()],
             of_edge: vec![Vec::new(); skin.edges.len()],
+            links: Vec::new(),
         };
         for edge in &skin.edges {
             let rail = Rail::new(&edge.curve)?;
@@ -91,16 +100,71 @@ impl Trims {
             }
             out.walk(e, skin, carriers, dec)?;
         }
+        out.close(join, dec)?;
         Ok(out)
     }
 
-    /// How far a point is from an edge: from its nearest station on.
-    pub fn away(&self, edge: usize, p: V) -> f64 {
+    /// Finds where free borders lie on each other. Every end of a part of one
+    /// that lies on another links the parts there.
+    fn close(&mut self, join: f64, dec: &mut Decider) -> Result<(), Refusal> {
+        let free: Vec<usize> = (0..self.at.len())
+            .filter(|e| self.of_edge[*e].len() == 1)
+            .collect();
+        let rows: Vec<Vec<V>> = free
+            .iter()
+            .map(|e| self.at[*e].iter().map(|t| self.rails[*e].at(*t)).collect())
+            .collect();
+        // A border is within a step of its stations.
+        let steps: Vec<f64> = rows
+            .iter()
+            .map(|row| {
+                row.windows(2)
+                    .map(|p| norm(sub(p[1], p[0])))
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        for (own, &a) in rows.iter().zip(&free) {
+            for ((other, &b), step) in rows.iter().zip(&free).zip(&steps) {
+                if a == b {
+                    continue;
+                }
+                dec.charge_work(1 + own.len() as u64 / 4)?;
+                for (k, p) in own.iter().enumerate() {
+                    let far = |q: &V| norm(sub(*q, *p));
+                    let near = (0..other.len())
+                        .min_by(|i, j| far(&other[*i]).total_cmp(&far(&other[*j])))
+                        .expect("an edge has stations");
+                    if far(&other[near]) > step + join {
+                        continue;
+                    }
+                    let (away, t) = self.foot(b, near, *p);
+                    if away > join {
+                        continue;
+                    }
+                    let on = |at: &[f64], t: f64| -> Vec<usize> {
+                        let give = 1e-6 * (at[at.len() - 1] - at[0]);
+                        (0..at.len() - 1)
+                            .filter(|i| t >= at[*i] - give && t <= at[*i + 1] + give)
+                            .collect()
+                    };
+                    for i in [k.wrapping_sub(1), k] {
+                        for j in on(&self.at[b], t) {
+                            if i < own.len() - 1 {
+                                self.links.push([(a, i), (b, j)]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The point of an edge nearest to a point, about a station: how far it
+    /// is and where.
+    fn foot(&self, edge: usize, near: usize, p: V) -> (f64, f64) {
         let (row, rail) = (&self.at[edge], &self.rails[edge]);
         let far = |t: f64| norm(sub(rail.at(t), p));
-        let near = (0..row.len())
-            .min_by(|a, b| far(row[*a]).total_cmp(&far(row[*b])))
-            .expect("an edge has stations");
         let mut low = row[near.saturating_sub(1)];
         let mut high = row[(near + 1).min(row.len() - 1)];
         for _ in 0..40 {
@@ -111,7 +175,8 @@ impl Trims {
                 low += third;
             }
         }
-        far(0.5 * (low + high))
+        let t = 0.5 * (low + high);
+        (far(t), t)
     }
 
     /// Puts the edge's stations on its faces, with more stations where a

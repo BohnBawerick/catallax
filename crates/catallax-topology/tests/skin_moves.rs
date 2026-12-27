@@ -311,7 +311,11 @@ fn turned_skins_stop_where_their_radii_say() {
         let largest = largest.expect("a distance that works");
         assert!((0.9 * most..most).contains(&largest), "{largest}");
     }
-    let ball = turned(0.0, 8.0);
+    let mut ball = turned(0.0, 8.0);
+    // A file keeps its poles to so many digits.
+    for (k, row) in ball.faces[0].surface.controls.iter_mut().enumerate() {
+        row[0][2] += 1e-9 * (k % 3) as f64;
+    }
     for r in [2.0, 12.0] {
         let [held, _] = measure(&moved(&ball, r - 8.0).skin);
         close(held, 4.0 / 3.0 * PI * r * r * r, 1e-5);
@@ -355,36 +359,27 @@ fn two_parts_of_a_skin_that_face_each_other_stop_it() {
     moved(&skin, -3.5);
 }
 
-/// Two sheets side by side whose borders lie on each other are not one skin.
+/// Two sheets side by side, each with a border of its own where they meet, and
+/// a step there of a thousandth. They move as they would with a common edge.
 #[test]
-fn faces_that_meet_without_a_common_edge_are_named() {
+fn borders_that_lie_on_each_other_are_no_obstacle() {
     let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-    let row = |from: f64| [0.0, 1.0, 2.0, 3.0].map(|k| [from + 10.0 * k, 0.0]);
-    let mut skin = sheet(&knots, &row(0.0), 20.0);
-    let mut other = sheet(&knots, &row(30.001), 20.0);
+    let row = |from: f64, z: f64| [0.0, 1.0, 2.0, 3.0].map(|k| [from + 10.0 * k, z]);
+    let mut skin = sheet(&knots, &row(0.0, 0.0), 20.0);
+    let mut other = sheet(&knots, &row(30.0, 0.001), 20.0);
     for edge in &mut other.edges {
         edge.ends = edge.ends.map(|v| v + skin.vertices.len());
     }
-    for usage in other
-        .faces
-        .iter_mut()
-        .flat_map(|f| f.loops.iter_mut().flatten())
-    {
-        usage.edge += skin.edges.len();
+    let loops = other.faces.iter_mut().flat_map(|f| f.loops.iter_mut());
+    for used in loops.flatten() {
+        used.edge += skin.edges.len();
     }
     skin.vertices.extend(other.vertices);
     skin.edges.extend(other.edges);
     skin.faces.extend(other.faces);
-    let refusal = move_skin(&skin, 1.0, SkinOptions::default(), &mut Decider::default());
-    let Err(SkinRefusal::Other(refusal)) = refusal else {
-        panic!("two sheets are no skin");
-    };
-    assert_eq!(refusal.code, "surface-body.skin-malformed");
-    assert!(
-        refusal.detail.contains("(30.00, 15.00, 0.00)"),
-        "{}",
-        refusal.detail
-    );
+    for d in [-1.0, 1.0] {
+        assert_eq!(moved(&skin, d).skin.edges.len(), 8);
+    }
 }
 
 /// Two flat parts of one face with a corner between them.

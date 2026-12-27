@@ -79,7 +79,7 @@ The largest such `d` is the reach to that side (Federer, "Curvature measures", 1
 - A side that is one point has a curvature bound too. With `h` the way from that point the surface there is `at + h R`, and `h` divides out of both forms where the directions `R` at the point lie in one plane.
 - A cell that is not decided is halved along the parameter that costs the bound most, or along which the two derivatives of the surface change most. A cell waits for a neighbour that has to be halved first.
 
-**Answers.** `SkinRefusal::TooFar` holds a `WallLimit`: what stops the skin, the faces and points there, and `largest_mm`. That distance is not an estimate: the same proof was run at it. It is about a twentieth below the true limit. It is `None` where the work ran out before a distance was proved; the place is still named. `SkinRefusal::Crease` names an edge, or a line inside a face, where the skin is not tangent. Two free borders that lie on each other within `join_mm` refuse at once with `surface-body.skin-malformed` and the place: sew such faces first. The other two turn into a `Refusal` with the codes `surface-body.skin-too-far` and `surface-body.skin-crease`.
+**Answers.** `SkinRefusal::TooFar` holds a `WallLimit`: what stops the skin, the faces and points there, and `largest_mm`. That distance is not an estimate: the same proof was run at it. It is about a twentieth below the true limit. It is `None` where the work ran out before a distance was proved; the place is still named. `SkinRefusal::Crease` names an edge, or a line inside a face, where the skin is not tangent. Both turn into a `Refusal` with the codes `surface-body.skin-too-far` and `surface-body.skin-crease`.
 
 **Moved faces and edges.** A moved face is a bicubic spline through the true moved points at Greville nodes. A normal keeps one derivative fewer than its surface, so the knot multiplicities follow the source's; `certified_offset` uses simple knots and suits a face that is smooth throughout. With `V` the way from a point to its image, `|V|^2 - d^2` and `V x n` are polynomials that bound the error over the whole face (`MovedSkin::error_mm`, at most `SkinOptions::fit_mm`). An edge is one curve in the source edge's parameter, fitted to the mean of its moved faces, with its largest gap to them as its tolerance.
 
@@ -90,7 +90,8 @@ The largest such `d` is the reach to that side (Federer, "Curvature measures", 1
 - Edge gaps are read at stations and stored with a tenth on top.
 - Faces that meet at a small angle part by the distance times that angle. More than `SkinOptions::join_mm` is a crease.
 - Folds smaller than `fit_mm`, which a pole of an imported face can have, are not excluded. Nor are folds nearer to a pole than a millionth of the distance.
-- The two sides of a narrow notch in a free border count as one sheet.
+- A side of a surface whose controls are within 1e-7 mm of one point is taken as that point.
+- The two sides of a narrow notch in a free border count as one sheet. So do two free borders that lie on each other within `join_mm`: the skin goes on there as over a common edge, and stays slit.
 - The condition is asked of the skin alone. A caller that hollows a body checks the moved skin against the faces it left out.
 
 ## Algorithm choices

@@ -787,6 +787,17 @@ impl<'a> Reach<'a> {
                 }
             }
         }
+        for [a, b] in &self.trims.links {
+            let (Some(own), Some(other)) = (across.get(a), across.get(b)) else {
+                continue;
+            };
+            for &i in own {
+                for &j in other {
+                    out[i].push(j);
+                    out[j].push(i);
+                }
+            }
+        }
         for row in &mut out {
             row.sort_unstable();
             row.dedup();

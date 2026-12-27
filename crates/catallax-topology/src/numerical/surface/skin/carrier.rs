@@ -1,6 +1,8 @@
 //! A spline surface in binary64 as a grid of Bezier pieces, with its normal
 //! and the point of it nearest to a given one.
 
+use std::borrow::Cow;
+
 use super::net::{Bezier, Net, Pole, V, add, cross, dot, mul, norm, sub, unit, vector};
 use super::{SkinCurve, SkinSurface, malformed};
 use catallax_numbers::Refusal;
@@ -216,6 +218,33 @@ impl Piece {
     }
 }
 
+/// How far apart the controls of a side may be that is meant as one point.
+const POINT: f64 = 1e-7;
+
+/// A surface whose sides that are one point but for the last digits of a file
+/// are one point. Left as they are, those digits would be read as a border
+/// that short, with a curvature to match.
+fn pointed(surface: &SkinSurface) -> Cow<'_, SkinSurface> {
+    let mut out = Cow::Borrowed(surface);
+    let last = [surface.controls.len() - 1, surface.controls[0].len() - 1];
+    for (axis, at) in [(0, 0), (0, last[0]), (1, 0), (1, last[1])] {
+        let place = |k: usize| if axis == 0 { [at, k] } else { [k, at] };
+        let count = last[1 - axis] + 1;
+        let row: Vec<V> = (0..count)
+            .map(|k| surface.controls[place(k)[0]][place(k)[1]])
+            .collect();
+        let point = middle(&row);
+        let off = row.iter().map(|p| norm(sub(*p, point))).fold(0.0, f64::max);
+        if off > 0.0 && off <= POINT {
+            for k in 0..count {
+                let [i, j] = place(k);
+                out.to_mut().controls[i][j] = point;
+            }
+        }
+    }
+    out
+}
+
 impl Carrier {
     pub fn new(surface: &SkinSurface) -> Result<Self, Refusal> {
         let degree = surface.degrees;
@@ -247,6 +276,7 @@ impl Carrier {
         }
         let (rows, spans) = breaks(degree[0], &surface.knots[0], count[0])?;
         let (columns, across) = breaks(degree[1], &surface.knots[1], count[1])?;
+        let surface = &pointed(surface);
         let mut pieces = Vec::with_capacity(spans.len() * across.len());
         for &su in &spans {
             for &sv in &across {

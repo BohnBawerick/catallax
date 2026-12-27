@@ -1,0 +1,475 @@
+//! Cuts any number of faces along each other at once.
+//!
+//! A Boolean cuts the faces of one closed body by those of another. The moved
+//! faces of a wall are no body yet: they run past the corners where they will
+//! end, and any of them may meet any other. So every pair is asked for its
+//! shared curve, every curve is cut where a third face goes through it, and
+//! each face is cut along all its curves together. Which parts stay is asked of
+//! the caller, one point of a part at a time. A curve with a free end parts
+//! nothing. A part that should not have stayed, or one that is missing, leaves
+//! edges without a second face, and that is refused.
+
+use super::*;
+
+/// The corners and cuts found so far.
+struct Net<'a> {
+    read: Read<'a>,
+    vertices: Vec<Vertex>,
+    /// Points on each edge: the parameter and the vertex.
+    paves: Vec<Vec<(f64, usize)>>,
+    /// Faces whose surface each edge lies in, and the stretch that does.
+    lies: Vec<Vec<Lie>>,
+}
+
+impl Net<'_> {
+    /// The vertex at a point: one already there, or a new one.
+    fn vertex_at(&mut self, p: V, tol: f64) -> usize {
+        let near = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (dist(v.p, p), i))
+            .filter(|(gap, i)| *gap <= JOIN + tol + self.vertices[*i].tol)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((gap, v)) = near {
+            self.vertices[v].tol = self.vertices[v].tol.max(gap);
+            return v;
+        }
+        self.vertices.push(Vertex { p, tol });
+        self.vertices.len() - 1
+    }
+
+    fn pave(&mut self, edge: usize, t: f64, v: usize) {
+        if self.paves[edge].iter().any(|(_, w)| *w == v) {
+            return;
+        }
+        let gap = dist(
+            self.read.solid.edges[edge].curve.point(t),
+            self.vertices[v].p,
+        );
+        self.vertices[v].tol = self.vertices[v].tol.max(gap);
+        self.paves[edge].push((t, v));
+    }
+
+    fn within(&self, face: usize, p: V, tol: f64) -> bool {
+        self.read.boxes[face].grown(tol).holds(p) && self.read.beside(face, p, tol) != Place::Out
+    }
+}
+
+/// A curve two faces share.
+struct Shares {
+    faces: [usize; 2],
+    edge: Edge,
+    chords: Chords,
+    closed: bool,
+}
+
+/// How far from the curve of two faces a corner on it may be.
+fn aside_at(solid: &Solid, faces: [usize; 2], curve: &Curve, p: V) -> f64 {
+    let surfaces = faces.map(|f| Arc::clone(&solid.faces[f].surface));
+    aside(curve, &surfaces, p)
+}
+
+/// Cuts faces along each other and joins the parts that `keep` keeps into a
+/// closed solid. `apart` tells pairs that are known not to cross. `keep` is
+/// given a face and points inside one part of it, those with the most room
+/// first. With the solid comes the face each of its faces is a part of.
+/// `None` where no part is kept.
+#[allow(clippy::type_complexity)]
+pub(in crate::tolerant::edit) fn arrange(
+    sheets: &Solid,
+    apart: &dyn Fn(usize, usize) -> bool,
+    keep: &mut dyn FnMut(usize, &[V], &mut Decider) -> Result<bool, Refusal>,
+    dec: &mut Decider,
+) -> Result<Option<(Solid, Vec<usize>)>, Refusal> {
+    let count = sheets.faces.len();
+    let mut net = Net {
+        read: Read::new(sheets, dec)?,
+        vertices: sheets.vertices.clone(),
+        paves: sheets
+            .edges
+            .iter()
+            .map(|e| vec![(e.range[0], e.ends[0]), (e.range[1], e.ends[1])])
+            .collect(),
+        lies: vec![Vec::new(); sheets.edges.len()],
+    };
+    // Where an edge goes through another face, or lies in it.
+    for edge in 0..sheets.edges.len() {
+        let e = &sheets.edges[edge];
+        let reach = JOIN + e.tol;
+        let users: Vec<usize> = net.read.users[edge].iter().map(|u| u.0).collect();
+        if users.is_empty() {
+            continue;
+        }
+        let bounds = net.read.chords[edge].bounds.grown(reach);
+        for face in 0..count {
+            if users.iter().any(|own| *own == face || apart(*own, face))
+                || !bounds.meets(&net.read.boxes[face])
+            {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let surface = Arc::clone(&sheets.faces[face].surface);
+            for hit in roots::crossings(&e.curve, e.range, &surface, reach, dec)? {
+                if hit.covers(e.range) || lying(&e.curve, hit.over, &surface, reach) {
+                    net.lies[edge].push((face, hit.over));
+                    for t in hit.over {
+                        let p = e.curve.point(t);
+                        if net.within(face, p, reach) {
+                            let v = net.vertex_at(p, e.tol);
+                            net.pave(edge, t, v);
+                        }
+                    }
+                    continue;
+                }
+                let p = e.curve.point(hit.t);
+                if !net.within(face, p, reach) {
+                    continue;
+                }
+                let v = net.vertex_at(p, e.tol);
+                net.pave(edge, hit.t, v);
+                if let Place::On(crossed) = net.read.beside(face, p, reach) {
+                    let near = net.read.nearest_on(crossed, p);
+                    net.pave(crossed, near.t, v);
+                }
+            }
+        }
+    }
+    // The curves that pairs of faces share.
+    let mut all: Vec<Shares> = Vec::new();
+    for a in 0..count {
+        for b in a + 1..count {
+            if apart(a, b) || !net.read.boxes[a].grown(JOIN).meets(&net.read.boxes[b]) {
+                continue;
+            }
+            dec.charge_work(10)?;
+            let common = net.read.boxes[a].overlap(&net.read.boxes[b]);
+            let (s, t) = (&*sheets.faces[a].surface, &*sheets.faces[b].surface);
+            // Two faces in one surface share no curve. Their boundaries, which
+            // other faces cut, are what parts them.
+            if Arc::ptr_eq(&sheets.faces[a].surface, &sheets.faces[b].surface)
+                || s.same_over(t, &common.grown(JOIN), CONTACT) == Some(true)
+            {
+                continue;
+            }
+            let both = |v: &Vertex| {
+                common.grown(JOIN + v.tol).holds(v.p)
+                    && [s, t]
+                        .iter()
+                        .all(|s| s.foot(v.p, None).signed.abs() <= 2.0 * JOIN + v.tol)
+            };
+            let known: Vec<V> = net
+                .vertices
+                .iter()
+                .filter(|v| both(v))
+                .map(|v| v.p)
+                .collect();
+            let bounds = common.grown(1e-3 + 1e-3 * common.size());
+            let shared = sections(s, t, &bounds, &known, dec)?;
+            for p in shared.corners {
+                if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
+                    net.vertex_at(p, 0.0);
+                }
+            }
+            for section in shared.curves {
+                let edge = Edge {
+                    curve: Arc::new(section.curve),
+                    range: section.range,
+                    ends: [0, 0],
+                    tol: 0.0,
+                };
+                let chords = Chords::of(&edge, net.read.chords.first().map_or(1e-3, |c| c.sag));
+                all.push(Shares {
+                    faces: [a, b],
+                    edge,
+                    chords,
+                    closed: section.closed,
+                });
+            }
+        }
+    }
+    // Where a third face goes through a shared curve, three curves meet.
+    for shares in &all {
+        let [a, b] = shares.faces;
+        let e = &shares.edge;
+        for face in (0..count).filter(|f| *f != a && *f != b) {
+            if !shares
+                .chords
+                .bounds
+                .grown(CONTACT)
+                .meets(&net.read.boxes[face])
+                || apart(a, face)
+                || apart(b, face)
+            {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let surface = Arc::clone(&sheets.faces[face].surface);
+            for hit in roots::crossings(&e.curve, e.range, &surface, CONTACT, dec)? {
+                let ends = if lying(&e.curve, hit.over, &surface, CONTACT) {
+                    hit.over.to_vec()
+                } else {
+                    vec![hit.t]
+                };
+                for t in ends {
+                    let p = e.curve.point(t);
+                    let off = aside_at(sheets, [a, b], &e.curve, p)
+                        .max(aside_at(sheets, [a, face], &e.curve, p))
+                        .max(aside_at(sheets, [b, face], &e.curve, p))
+                        .min(1e-4);
+                    if [a, b, face]
+                        .iter()
+                        .all(|f| net.within(*f, p, CONTACT + off))
+                    {
+                        net.vertex_at(p, off);
+                    }
+                }
+            }
+        }
+    }
+    // Every corner is known. The edges are cut, then the shared curves.
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    for (e, paves) in sheets.edges.iter().zip(&mut net.paves) {
+        paves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut own = Vec::new();
+        for pair in paves.windows(2) {
+            let ([a, b], ends) = ([pair[0].0, pair[1].0], [pair[0].1, pair[1].1]);
+            if ends[0] == ends[1] && paves.len() > 2 && e.curve.length([a, b]) <= 8.0 * JOIN {
+                continue;
+            }
+            own.push(pieces.len());
+            pieces.push(Piece {
+                curve: Arc::clone(&e.curve),
+                range: [a, b],
+                ends,
+                tol: e.tol,
+            });
+        }
+        parts.push(own);
+    }
+    let of_edges = pieces.len();
+    let mut inner: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    for (edge, lies) in net.lies.iter().enumerate() {
+        for &(face, [from, to]) in lies {
+            for &piece in &parts[edge] {
+                let [a, b] = pieces[piece].range;
+                if (from..=to).contains(&(0.5 * (a + b)))
+                    && net
+                        .read
+                        .beside(face, pieces[piece].middle(), JOIN + pieces[piece].tol)
+                        == Place::In
+                {
+                    inner[face].insert(piece);
+                }
+            }
+        }
+    }
+    for shares in &all {
+        dec.charge_work(4)?;
+        cut_curve(&mut net, shares, &mut pieces, &mut inner)?;
+    }
+    // Cut the faces, and ask of each part whether it stays.
+    let mut out = Solid {
+        vertices: net.vertices.clone(),
+        edges: pieces
+            .iter()
+            .map(|p| Edge {
+                curve: Arc::clone(&p.curve),
+                range: p.range,
+                ends: p.ends,
+                tol: p.tol,
+            })
+            .collect(),
+        ..Solid::default()
+    };
+    let mut sources = Vec::new();
+    for (face, cuts) in inner.iter().enumerate() {
+        let f = &sheets.faces[face];
+        let rows: Vec<Vec<Dart>> = f
+            .loops
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .flat_map(|u| {
+                        let mut run: Vec<Dart> = parts[u.edge]
+                            .iter()
+                            .map(|piece| Dart {
+                                piece: *piece,
+                                forward: u.forward,
+                            })
+                            .collect();
+                        if !u.forward {
+                            run.reverse();
+                        }
+                        run
+                    })
+                    .collect()
+            })
+            .filter(|row: &Vec<Dart>| !row.is_empty())
+            .collect();
+        let cuts: Vec<usize> = cuts.iter().copied().collect();
+        dec.charge_work(1 + 4 * cuts.len() as u64)?;
+        let found = regions(
+            &net.read,
+            0,
+            face,
+            &rows,
+            &cuts,
+            &pieces,
+            of_edges,
+            &net.vertices,
+            &f.points,
+            true,
+        )?;
+        for region in found {
+            let inside = points_in(&net.read, &region);
+            if inside.is_empty() {
+                return Err(refuse(
+                    "tolerant.side",
+                    "a part of a moved face is too thin to place",
+                ));
+            }
+            if !keep(face, &inside, dec)? {
+                continue;
+            }
+            sources.push(face);
+            out.faces.push(Face {
+                loops: region
+                    .loops
+                    .iter()
+                    .flat_map(|row| simple_loops(row, &pieces))
+                    .map(|row| {
+                        row.iter()
+                            .map(|d| Use {
+                                edge: d.piece,
+                                forward: d.forward,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+                points: region.points.clone(),
+                ..f.clone()
+            });
+        }
+    }
+    if out.faces.is_empty() {
+        return Ok(None);
+    }
+    if let Some(piece) = open_edge(&out) {
+        let p = pieces[piece].middle();
+        return Err(refuse(
+            "tolerant.section",
+            format!(
+                "the moved faces do not close near ({:.3}, {:.3}, {:.3})",
+                p[0], p[1], p[2]
+            ),
+        ));
+    }
+    finish(&mut out, dec)?;
+    Ok(Some((out, sources)))
+}
+
+/// An edge that does not have as many uses one way as the other.
+fn open_edge(solid: &Solid) -> Option<usize> {
+    let mut uses = vec![0i32; solid.edges.len()];
+    for u in solid.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+        uses[u.edge] += if u.forward { 1 } else { -1 };
+    }
+    uses.iter().position(|n| *n != 0)
+}
+
+/// Cuts a shared curve at the corners on it and gives the parts inside both
+/// faces to them.
+fn cut_curve(
+    net: &mut Net<'_>,
+    shares: &Shares,
+    pieces: &mut Vec<Piece>,
+    inner: &mut [BTreeSet<usize>],
+) -> Result<(), Refusal> {
+    let e = &shares.edge;
+    let solid = net.read.solid;
+    let [low, high] = e.range;
+    let speed = |t: f64| norm(e.curve.at(t).1).max(1e-300);
+    let mut at: Vec<(f64, usize)> = Vec::new();
+    for (i, v) in net.vertices.iter().enumerate() {
+        let loose = 10.0 * JOIN + 2.0 * v.tol;
+        if !shares.chords.bounds.grown(loose + 1e-4).holds(v.p) {
+            continue;
+        }
+        let reach = loose + aside_at(solid, shares.faces, &e.curve, v.p).min(1e-4);
+        let (_, start) = shares.chords.nearest(v.p);
+        let t = e.curve.refine(v.p, start, Some(e.range));
+        let mut own = Vec::new();
+        if dist(e.curve.point(t), v.p) <= reach {
+            own.push(t);
+        }
+        // A curve may come back to the corner it left.
+        for end in [low, high] {
+            if dist(e.curve.point(end), v.p) <= reach {
+                own.retain(|t| (t - end).abs() * speed(end) > 4.0 * reach);
+                own.push(end);
+            }
+        }
+        at.extend(own.into_iter().map(|t| (t, i)));
+    }
+    if shares.closed {
+        // The curve begins somewhere, and that is a corner until the pieces
+        // are joined again.
+        for end in [low, high] {
+            if at.iter().all(|(t, _)| (t - end).abs() * speed(end) > JOIN) {
+                let v = net.vertex_at(e.curve.point(end), 0.0);
+                at.push((end, v));
+            }
+        }
+    }
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    at.dedup_by(|b, a| a.1 == b.1 && (b.0 - a.0) * speed(a.0) <= 40.0 * JOIN);
+    for pair in at.windows(2) {
+        let ([from, to], ends) = ([pair[0].0, pair[1].0], [pair[0].1, pair[1].1]);
+        // The middle first, then ever finer: one point clear of the boundaries
+        // tells for the whole part.
+        let told = |face: usize| {
+            (1..=4).find_map(|depth: i32| {
+                let n = 1 << depth;
+                (1..n).step_by(2).find_map(|k| {
+                    let p = e
+                        .curve
+                        .point(from + (to - from) * f64::from(k) / f64::from(n));
+                    match net.read.beside(face, p, CONTACT) {
+                        Place::In => Some(true),
+                        Place::Out => Some(false),
+                        Place::On(_) => None,
+                    }
+                })
+            })
+        };
+        if shares.faces.iter().any(|f| told(*f) != Some(true)) {
+            continue;
+        }
+        let piece = Piece {
+            curve: Arc::clone(&e.curve),
+            range: [from, to],
+            ends,
+            tol: 0.0,
+        };
+        if piece.length() <= 2.0 * JOIN {
+            continue;
+        }
+        let off = aside_at(solid, shares.faces, &e.curve, piece.middle()).min(1e-4);
+        // Where three faces share one line, it is one piece of all three.
+        let [a, b] = shares.faces;
+        let there = inner[a]
+            .iter()
+            .chain(&inner[b])
+            .copied()
+            .find(|i| runs_with(&piece, &pieces[*i], off).is_some());
+        let own = there.unwrap_or(pieces.len());
+        if there.is_none() {
+            pieces.push(piece);
+        }
+        inner[a].insert(own);
+        inner[b].insert(own);
+    }
+    Ok(())
+}

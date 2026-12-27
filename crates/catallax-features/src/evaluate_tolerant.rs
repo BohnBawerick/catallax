@@ -179,6 +179,7 @@ impl numerical_fillet::Context {
         // by the one Boolean that knows contact and every surface kind.
         let cut_here = match &step.op {
             Operation::Hole { target, .. } => self.has(target),
+            Operation::Shell { body, .. } | Operation::Offset { body, .. } => self.has(body),
             Operation::Boolean { kind, target, .. } => {
                 *kind != BooleanKind::Intersect && self.has_fitted_corner(target)
             }
@@ -372,6 +373,18 @@ impl numerical_fillet::Context {
                 }
                 // The whole row is judged once, against every copy.
                 source.joined_all(&copies, dec)?
+            }
+            Operation::Shell {
+                body,
+                open,
+                thickness,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                source.shell(open, thickness.value().to_f64_nearest(), &step.id, dec)?
+            }
+            Operation::Offset { body, distance } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                source.offset(distance.value().to_f64_nearest(), &step.id, dec)?
             }
             Operation::Mirror {
                 body,

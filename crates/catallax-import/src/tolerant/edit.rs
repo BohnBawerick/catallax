@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
+use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
 use super::{
@@ -40,6 +40,7 @@ mod drill;
 mod gate;
 pub(super) mod geom;
 mod iges;
+mod level;
 mod outline;
 mod read;
 mod roots;
@@ -378,6 +379,74 @@ impl EditSolid {
         }
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
+    }
+
+    /// Hollows the body to a wall of one thickness: what lies within `wall` of
+    /// the faces that are not `open` (RECIPE.md section 4.7). The hollow is
+    /// built as a body and taken out as any other cut.
+    pub fn shell(
+        &self,
+        open: &[FaceRef],
+        wall: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let hollow = Self {
+            solid: self.hollow(open, wall, step, dec)?,
+            kept: None,
+            copies: None,
+        };
+        self.boolean(&hollow, BooleanKind::Subtract, dec)
+    }
+
+    fn hollow(
+        &self,
+        open: &[FaceRef],
+        wall: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Solid, Refusal> {
+        if !(wall.is_finite() && wall > 0.0) {
+            return Err(refuse(
+                "distance.non-positive-thickness",
+                "a wall needs a thickness above zero",
+            ));
+        }
+        let read = solid::Read::new(&self.solid, dec)?;
+        let open = level::chosen(&read, open)?;
+        let kept = (0..self.solid.faces.len()).map(|f| !open.contains(&f));
+        level::Level {
+            kept: kept.collect(),
+            read: &read,
+            by: -wall,
+            step,
+            keeps: false,
+        }
+        .solid(dec)
+    }
+
+    /// The body grown by a distance, or shrunk where it is negative: what lies
+    /// within it of the body, or in the body clear of all outside it
+    /// (RECIPE.md section 4.8).
+    pub fn offset(&self, by: f64, step: &StepId, dec: &mut Decider) -> Result<Self, Refusal> {
+        if by == 0.0 {
+            return Ok(self.clone());
+        }
+        let read = solid::Read::new(&self.solid, dec)?;
+        let solid = level::Level {
+            kept: vec![true; self.solid.faces.len()],
+            read: &read,
+            by,
+            step,
+            keeps: true,
+        }
+        .solid(dec)?;
+        let kept = gate::written(&solid, dec)?;
+        Ok(Self {
+            solid,
+            kept: Some(std::sync::Arc::new(kept)),
+            copies: None,
+        })
     }
 
     /// Refuses a body that is not this one with the chosen edges rounded or

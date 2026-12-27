@@ -1,0 +1,2075 @@
+//! The surface at one distance from some faces of a body.
+//!
+//! A wall is what lies within its thickness of the faces that are kept
+//! (RECIPE.md section 4.7), and a body grown or shrunk is what lies within a
+//! distance of it, or clear of it by one (section 4.8). Both end at the points
+//! whose nearest kept point is exactly that far, so both are one question. The
+//! answer has three kinds of sheet:
+//!
+//! - over the inside of a face, the face moved along its normal;
+//! - round an edge that the moved faces of its sides part at, a pipe about the
+//!   edge, and at the end of a wall that leans over an opening the same;
+//! - about a corner where such pipes end, a ball.
+//!
+//! Neighbours are tangent there and share an edge. At every other edge the
+//! moved faces run through each other, and nothing is known beforehand of what
+//! is left of them: a rounding tighter than the wall leaves nothing, and its
+//! neighbours meet instead. So the sheets are all cut along each other
+//! ([`super::boolean::arrange`]), and a part of one stays where a step away
+//! from the body from it is a step away from every kept face. That test knows
+//! nothing of how the sheets were made. A sheet too many does no harm, and one
+//! too few leaves the result open, which is refused.
+//!
+//! A point where a face is curved more tightly than the distance has nearer
+//! points of the same face beside its own foot (do Carmo, "Differential
+//! Geometry of Curves and Surfaces", 1976, section 3.5), so a face that is so
+//! all over has no sheet. A spline face that is so in a part would need its
+//! sheet cut along itself. [`skin::move_skin`] proves that none is, or names
+//! the place and the largest distance that has none.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{FRAC_PI_4, PI, TAU};
+use std::sync::Arc;
+
+use catallax_numbers::{Decider, Refusal};
+use catallax_recipe::{EdgeName, Origin, Role, StepId, VertexName};
+use catallax_topology::numerical::surface::skin;
+
+use super::boolean::arrange;
+use super::geom::{
+    Bounds, Curve, Frame, Map, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mul,
+    norm, sub, unit,
+};
+use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, patch_range, refuse};
+
+/// How far the moved faces of two neighbours may part at their edge, in mm.
+/// Neighbours that part by less are one skin.
+const JOINED: f64 = 5e-3;
+
+/// How closely a new curve or pipe follows its definition, in mm.
+const FIT: f64 = 1e-6;
+
+/// Refusal code of a wall or an offset that has no room.
+const THICK: &str = "tolerant.too-thick";
+
+fn at(p: V) -> String {
+    format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
+}
+
+/// Three digits, never more than the number.
+fn cut(x: f64) -> f64 {
+    let scale = 10f64.powi(2 - x.log10().floor() as i32);
+    (x * scale).floor() / scale
+}
+
+fn thick(why: &str, largest: Option<f64>) -> Refusal {
+    let most = largest
+        .filter(|most| *most > 1e-3)
+        .map_or(String::new(), |most| {
+            format!("; the largest that works is {} mm", cut(most))
+        });
+    refuse(THICK, format!("too thick: {why}{most}"))
+}
+
+fn tight(p: V, largest: Option<f64>) -> Refusal {
+    thick(
+        &format!("the shape is curved too tightly at {}", at(p)),
+        largest,
+    )
+}
+
+/// A face's outward normal at a point of it.
+fn outward(face: &Face, p: V) -> V {
+    let n = face.surface.foot(p, None).normal;
+    if face.same { n } else { mul(n, -1.0) }
+}
+
+/// The faces that count, and how far a point is from them.
+struct Kept<'a> {
+    read: &'a Read<'a>,
+    faces: Vec<usize>,
+    /// Points of each spline face, from which its nearest one is searched too:
+    /// the nearest of the whole surface may be past the face's border.
+    seeds: Vec<OnceCell<Vec<([f64; 2], V)>>>,
+}
+
+impl Kept<'_> {
+    fn seeds(&self, k: usize) -> &[([f64; 2], V)] {
+        self.seeds[k].get_or_init(|| {
+            let face = self.faces[k];
+            let f = &self.read.solid.faces[face];
+            let Surface::Patch(p) = &*f.surface else {
+                return Vec::new();
+            };
+            let [us, vs] = patch_range(self.read.solid, &self.read.chords, f, p);
+            let domain = p.domain();
+            let mut out = Vec::new();
+            for i in 0..8 {
+                for j in 0..8 {
+                    let share = |[a, b]: [f64; 2], [low, high]: [f64; 2], k: i32| {
+                        (a + (b - a) * (f64::from(k) + 0.5) / 8.0).clamp(low, high)
+                    };
+                    let uv = [share(us, domain[0], i), share(vs, domain[1], j)];
+                    let q = f.surface.point(uv);
+                    if self.read.place(face, q, 1e-7) != Place::Out {
+                        out.push((uv, q));
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// The distance of a point from one of the faces.
+    fn from_face(&self, k: usize, p: V) -> f64 {
+        let face = self.faces[k];
+        let read = self.read;
+        let f = &read.solid.faces[face];
+        let mut best = f64::INFINITY;
+        let mut feet = vec![f.surface.foot(p, None).uv];
+        if matches!(*f.surface, Surface::Patch(_)) {
+            let mut near: Vec<(f64, [f64; 2])> = self
+                .seeds(k)
+                .iter()
+                .map(|(uv, q)| (dist(*q, p), *uv))
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            best = near.first().map_or(best, |n| n.0);
+            feet.extend(
+                near.iter()
+                    .take(2)
+                    .map(|(_, uv)| f.surface.foot(p, Some(*uv)).uv),
+            );
+        }
+        for uv in feet {
+            let q = f.surface.point(uv);
+            let gap = dist(q, p);
+            if gap < best && read.place(face, q, 1e-7) != Place::Out {
+                best = gap;
+            }
+        }
+        for u in f.loops.iter().flatten() {
+            if !read.is_seam(face, u.edge) {
+                let (gap, _) = read.chords[u.edge].nearest(p);
+                if gap <= best + 4.0 * read.chords[u.edge].sag {
+                    best = best.min(read.nearest_on(u.edge, p).gap);
+                }
+            }
+        }
+        for v in &f.points {
+            best = best.min(dist(read.solid.vertices[*v].p, p));
+        }
+        best
+    }
+
+    /// The distance of a point from the nearest of the faces.
+    fn nearest(&self, p: V, dec: &mut Decider) -> Result<f64, Refusal> {
+        let mut order: Vec<(f64, usize)> = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(k, face)| (from_box(&self.read.boxes[*face], p), k))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best = f64::INFINITY;
+        for (least, k) in order {
+            if least >= best {
+                break;
+            }
+            dec.charge_work(4)?;
+            best = best.min(self.from_face(k, p));
+        }
+        Ok(best)
+    }
+}
+
+fn from_box(b: &Bounds, p: V) -> f64 {
+    norm(std::array::from_fn(|i| {
+        (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0)
+    }))
+}
+
+/// A cubic through the points of a function, halved until it follows it.
+fn fitted(of: &dyn Fn(f64) -> V, stops: &[f64], tol: f64) -> Result<Curve, Refusal> {
+    let lift = |t: f64| Some(of(t));
+    fit::<3>(&lift, stops, tol, 8)
+        .map(Curve::Spline)
+        .ok_or_else(|| refuse("tolerant.geometry", "a moved edge could not be followed"))
+}
+
+/// [`fitted`] for points of any size.
+fn fit<const D: usize>(
+    of: &dyn Fn(f64) -> Option<[f64; D]>,
+    stops: &[f64],
+    tol: f64,
+    deep: usize,
+) -> Option<Spline<D>> {
+    let (low, high) = (stops[0], stops[stops.len() - 1]);
+    let node = |t: f64, step: f64| -> Option<Node<D>> {
+        let p = of(t)?;
+        let h = 1e-4 * step;
+        let side = |h: f64| -> Option<[f64; D]> {
+            if t + 2.0 * h < low || t + 2.0 * h > high {
+                return None;
+            }
+            let (q, r) = (of(t + h)?, of(t + 2.0 * h)?);
+            Some(std::array::from_fn(|k| {
+                (4.0 * q[k] - 3.0 * p[k] - r[k]) / (2.0 * h)
+            }))
+        };
+        let (before, after) = (side(-h), side(h));
+        let mut d = [before.or(after)?, after.or(before)?];
+        // The two readings of one derivative differ in the last digits.
+        let size: f64 = d[0].iter().map(|x| x.abs()).sum();
+        if (0..D).all(|k| (d[0][k] - d[1][k]).abs() <= 1e-4 * size) {
+            let mean = std::array::from_fn(|k| 0.5 * (d[0][k] + d[1][k]));
+            d = [mean, mean];
+        }
+        Some(Node { t, p, d })
+    };
+    let step = |i: usize, stops: &[f64]| {
+        let before = if i > 0 {
+            stops[i] - stops[i - 1]
+        } else {
+            f64::INFINITY
+        };
+        let after = stops.get(i + 1).map_or(f64::INFINITY, |t| t - stops[i]);
+        before.min(after)
+    };
+    let mut nodes = (0..stops.len())
+        .map(|i| node(stops[i], step(i, stops)))
+        .collect::<Option<Vec<_>>>()?;
+    for _ in 0..deep {
+        let curve = Spline::hermite(&nodes);
+        let mut next = Vec::with_capacity(nodes.len());
+        let mut grown = false;
+        for pair in nodes.windows(2) {
+            next.push(pair[0]);
+            let (a, b) = (pair[0].t, pair[1].t);
+            let mut off = 0.0f64;
+            for s in [0.25, 0.5, 0.75] {
+                let t = a + s * (b - a);
+                let (have, want) = (curve.at(t).0, of(t)?);
+                off = (0..D).fold(off, |off, k| off.max((have[k] - want[k]).abs()));
+            }
+            if off > tol {
+                next.push(node(0.5 * (a + b), 0.5 * (b - a))?);
+                grown = true;
+            }
+        }
+        next.push(nodes[nodes.len() - 1]);
+        if !grown {
+            return Some(curve);
+        }
+        nodes = next;
+    }
+    None
+}
+
+fn stops(curve: &Curve, range: [f64; 2]) -> Vec<f64> {
+    match curve {
+        Curve::Spline(s) => s.breaks(range),
+        _ => (0..=4)
+            .map(|k| range[0] + (range[1] - range[0]) * f64::from(k) / 4.0)
+            .collect(),
+    }
+}
+
+/// The curve of an edge with each point moved, at the edge's own parameters:
+/// the same kind of curve where it is one.
+fn shifted(e: &Edge, by: &dyn Fn(f64) -> V) -> Result<Curve, Refusal> {
+    let [low, high] = e.range;
+    let some: Vec<f64> = (0..=8)
+        .map(|k| low + (high - low) * f64::from(k) / 8.0)
+        .collect();
+    let first = by(some[0]);
+    if some.iter().all(|t| dist(by(*t), first) <= 1e-9) {
+        let map = Map {
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            shift: first,
+        };
+        return Ok(map.curve(&e.curve));
+    }
+    if let (Curve::Ellipse { f, .. }, Some(_)) = (&*e.curve, e.curve.radius()) {
+        let of = |t: f64| {
+            let l = f.local(add(e.curve.point(t), by(t)));
+            let (s, c) = libm::sincos(t);
+            // Along the radius, square to it, and up.
+            [l[0] * c + l[1] * s, l[1] * c - l[0] * s, l[2]]
+        };
+        let own = of(some[0]);
+        if own[0] > 1e-6
+            && some
+                .iter()
+                .all(|t| dist(of(*t), [own[0], 0.0, own[2]]) <= 1e-9)
+        {
+            let g = Frame {
+                o: along(f.o, f.z, own[2]),
+                ..*f
+            };
+            return Ok(Curve::circle(g, own[0]));
+        }
+    }
+    let of = |t: f64| add(e.curve.point(t), by(t));
+    fitted(&of, &stops(&e.curve, e.range), FIT)
+}
+
+/// What two faces do at an edge between them when they are moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Join {
+    /// They stay together.
+    Smooth,
+    /// They run through each other.
+    Cross,
+    /// They part, by up to this angle.
+    Part(f64),
+    /// One of them is an opening. The other leans over it by up to this angle,
+    /// and past the angle that a level wall is told by.
+    Lean(f64),
+    /// One of them is an opening, and the other is moved past it.
+    Past,
+    /// Nothing is moved past it, or neither is.
+    Free,
+}
+
+/// What becomes of a face.
+enum Fate {
+    /// It is not one of the faces, or it has no sheet.
+    None,
+    Exact(Arc<Surface>),
+    /// A spline, moved with its neighbours.
+    Skin,
+}
+
+/// Which edge of the sheets an edge of the body becomes: one for both its
+/// faces where they stay together, and one for each where not.
+type Key = (usize, usize);
+const BOTH: usize = usize::MAX;
+
+/// The arc a pipe ends in, about a vertex of the body.
+struct End {
+    vertex: usize,
+    edge: usize,
+    /// How many pipes end in it.
+    uses: usize,
+    /// The corners its first pipe takes it from and to.
+    way: [usize; 2],
+}
+
+/// An edge of the sheets that is moved on past an opening.
+struct Past {
+    open: usize,
+    edge: usize,
+    /// The way out of the opening at the two ends, and the corners there.
+    out: [V; 2],
+    ends: [usize; 2],
+}
+
+/// The sheets, before they are cut.
+struct Build<'a> {
+    read: &'a Read<'a>,
+    /// The signed distance along the outward normals.
+    by: f64,
+    out: Solid,
+    joins: Vec<Join>,
+    edges: BTreeMap<Key, usize>,
+    /// The corner each corner of a face becomes, by the group of faces round
+    /// the vertex that stay together there.
+    group: BTreeMap<(usize, usize), (usize, usize)>,
+    corners: BTreeMap<(usize, usize), usize>,
+    kept: &'a [bool],
+    /// Where pipes end.
+    arcs: Vec<End>,
+    /// The far corners of the pipes that end walls: the body's vertex and the
+    /// sheets' own.
+    outer: Vec<(usize, usize)>,
+    /// Sheets that are known not to cross.
+    apart: BTreeSet<(usize, usize)>,
+    step: &'a StepId,
+    /// Whether a moved face keeps the name of its face.
+    keeps: bool,
+}
+
+/// The surface of a face moved along its own normal, and the least radius the
+/// face has towards that side where it is not a spline. `None` for no sheet.
+enum Moved {
+    To(Surface),
+    Gone,
+    Folds(V, f64),
+}
+
+fn moved_surface(face: &Face, some: &[V], s: f64) -> Option<Moved> {
+    // The way each point is from the axis, before and after.
+    let told = |radii: Vec<(f64, f64, V)>, to: Surface| {
+        let good = radii.iter().filter(|r| r.1 > FIT).count();
+        if good == 0 {
+            return Moved::Gone;
+        }
+        if good == radii.len() {
+            return Moved::To(to);
+        }
+        let worst = radii.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+        let worst = worst.expect("a point of the face");
+        // The radius goes down evenly with the distance.
+        let most = s.abs() * worst.0 / (worst.0 - worst.1);
+        Moved::Folds(worst.2, most)
+    };
+    Some(match &*face.surface {
+        Surface::Plane(f) => Moved::To(Surface::Plane(Frame {
+            o: along(f.o, f.z, s),
+            ..*f
+        })),
+        Surface::Cylinder { f, r } => {
+            if r + s <= FIT {
+                Moved::Gone
+            } else {
+                Moved::To(Surface::Cylinder { f: *f, r: r + s })
+            }
+        }
+        Surface::Sphere { f, r } => {
+            if r + s <= FIT {
+                Moved::Gone
+            } else {
+                Moved::To(Surface::Sphere { f: *f, r: r + s })
+            }
+        }
+        Surface::Torus { f, major, minor } => {
+            if minor + s <= FIT {
+                return Some(Moved::Gone);
+            }
+            let radii = some.iter().map(|p| {
+                let l = f.local(*p);
+                let q = l[0].hypot(l[1]);
+                (q, q + s * (q - major) / minor, *p)
+            });
+            told(
+                radii.collect(),
+                Surface::Torus {
+                    f: *f,
+                    major: *major,
+                    minor: minor + s,
+                },
+            )
+        }
+        Surface::Cone { f, r, slope } => {
+            let long = (1.0 + slope * slope).sqrt();
+            let reach = |p: &V| r + slope * f.local(*p)[2];
+            // The face is on one side of the tip.
+            let side = some.iter().map(reach).sum::<f64>().signum();
+            let radii = some.iter().map(|p| {
+                let q = (side * reach(p)).max(0.0);
+                (q, q + s / long, *p)
+            });
+            let to = Surface::Cone {
+                f: *f,
+                r: r + side * s * long,
+                slope: *slope,
+            };
+            // A tip that is a corner of the material stays one.
+            let radii: Vec<_> = radii.filter(|r| r.0 > 1e-7).collect();
+            told(radii, to)
+        }
+        Surface::Patch(_) | Surface::Revolution { .. } => return None,
+    })
+}
+
+fn skin_curve(e: &Edge) -> skin::SkinCurve {
+    let [low, high] = e.range;
+    match e.curve.as_spline(e.range) {
+        Some(s) => skin::SkinCurve {
+            degree: s.degree,
+            knots: s.knots,
+            controls: s.controls,
+            weights: s.weights,
+        },
+        None => skin::SkinCurve {
+            degree: 1,
+            knots: vec![low, low, high, high],
+            controls: vec![e.curve.point(low), e.curve.point(high)],
+            weights: None,
+        },
+    }
+}
+
+/// A spline or turned surface as the skin takes it.
+fn skin_surface(surface: &Surface) -> Option<skin::SkinSurface> {
+    match surface {
+        Surface::Patch(p) => Some(skin::SkinSurface {
+            degrees: p.degree,
+            knots: p.knots.clone(),
+            controls: p.controls.clone(),
+            weights: p.weights.clone(),
+        }),
+        Surface::Revolution { curve, f, range } => {
+            let row = curve.as_spline(*range).unwrap_or_else(|| Spline {
+                degree: 1,
+                knots: vec![range[0], range[0], range[1], range[1]],
+                controls: range.map(|t| curve.point(t)).to_vec(),
+                weights: None,
+            });
+            let mut knots = vec![0.0; 3];
+            for k in 1..=4 {
+                let turn = 0.25 * TAU * f64::from(k);
+                knots.extend(vec![turn; if k == 4 { 3 } else { 2 }]);
+            }
+            let (mut controls, mut weights) = (Vec::new(), Vec::new());
+            for k in 0..9 {
+                let (s, c) = libm::sincos(FRAC_PI_4 * f64::from(k % 8));
+                let w = if k % 2 == 1 {
+                    libm::cos(FRAC_PI_4)
+                } else {
+                    1.0
+                };
+                let turned = |p: &V| {
+                    let l = f.local(*p);
+                    f.point([(l[0] * c - l[1] * s) / w, (l[0] * s + l[1] * c) / w, l[2]])
+                };
+                controls.push(row.controls.iter().map(turned).collect());
+                let own =
+                    (0..row.controls.len()).map(|j| row.weights.as_ref().map_or(1.0, |x| x[j]));
+                weights.push(own.map(|x| x * w).collect());
+            }
+            Some(skin::SkinSurface {
+                degrees: [2, row.degree],
+                knots: [knots, row.knots],
+                controls,
+                weights: Some(weights),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn root(
+    of: &mut BTreeMap<(usize, usize), (usize, usize)>,
+    mut k: (usize, usize),
+) -> (usize, usize) {
+    while let Some(up) = of.get(&k).copied().filter(|up| *up != k) {
+        k = up;
+    }
+    of.entry(k).or_insert(k);
+    k
+}
+
+/// A body's faces, some of them kept, and the distance the level is at: out of
+/// the material where it is positive.
+pub(super) struct Level<'a> {
+    pub read: &'a Read<'a>,
+    pub kept: Vec<bool>,
+    pub by: f64,
+    pub step: &'a StepId,
+    /// Whether a moved face keeps the name of its face.
+    pub keeps: bool,
+}
+
+impl Level<'_> {
+    /// The body that the level bounds: what is left of the material where the
+    /// distance goes into it, and the grown body where it goes out.
+    pub fn solid(&self, dec: &mut Decider) -> Result<Solid, Refusal> {
+        let solid = self.read.solid;
+        let kept = Kept {
+            read: self.read,
+            faces: (0..solid.faces.len()).filter(|f| self.kept[*f]).collect(),
+            seeds: vec![OnceCell::new(); solid.faces.len()],
+        };
+        let mut build = self.sheets(dec)?;
+        let moved = build.out.faces.len();
+        // The openings, as they are.
+        let shift = [build.out.vertices.len(), build.out.edges.len()];
+        let open: Vec<usize> = (0..solid.faces.len()).filter(|f| !self.kept[*f]).collect();
+        if !open.is_empty() {
+            build.out.vertices.extend(solid.vertices.iter().copied());
+            build.out.edges.extend(solid.edges.iter().map(|e| Edge {
+                ends: e.ends.map(|v| v + shift[0]),
+                ..e.clone()
+            }));
+            build.out.faces.extend(open.iter().map(|f| {
+                let face = &solid.faces[*f];
+                let loops = face.loops.iter().map(|row| {
+                    let of = |u: &Use| Use {
+                        edge: u.edge + shift[1],
+                        forward: u.forward,
+                    };
+                    row.iter().map(of).collect()
+                });
+                Face {
+                    loops: loops.collect(),
+                    points: face.points.iter().map(|v| v + shift[0]).collect(),
+                    ..face.clone()
+                }
+            }));
+        }
+        let wall = self.by.abs();
+        let away = self.by.signum();
+        // A step that says which way the distance goes, well over what the
+        // sheets are off by.
+        let step = (1e-3 * wall).clamp(1e-4, 1e-3);
+        let sheets = build.out.clone();
+        let far = |face: usize, p: V| along(p, outward(&sheets.faces[face], p), away * step);
+        let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<bool, Refusal> {
+            let mut last = None;
+            for p in inside.iter().take(12) {
+                if face >= moved {
+                    let gap = kept.nearest(*p, dec)? - wall;
+                    if gap.abs() > step {
+                        return Ok(gap > 0.0);
+                    }
+                    continue;
+                }
+                let q = far(face, *p);
+                let gap = kept.nearest(q, dec)? - wall;
+                if gap <= 0.0 {
+                    return Ok(false);
+                }
+                if gap < 0.5 * step {
+                    continue;
+                }
+                if open.is_empty() {
+                    return Ok(true);
+                }
+                match self.read.contains(q, dec) {
+                    Err(error) if error.code == "tolerant.side" => last = Some(error),
+                    told => return told,
+                }
+            }
+            Err(last.unwrap_or_else(|| {
+                refuse(
+                    "tolerant.side",
+                    format!(
+                        "the wall is too near its limit to tell near {}",
+                        at(inside[0])
+                    ),
+                )
+            }))
+        };
+        let apart = |a: usize, b: usize| {
+            let pair = (a.min(b), a.max(b));
+            pair.0 >= moved || build.apart.contains(&pair)
+        };
+        let Some((level, sources)) = arrange(&sheets, &apart, &mut keep, dec)? else {
+            return Err(self.none_left(&kept, dec)?);
+        };
+        self.agrees(&kept, &level, &sources, moved, dec)?;
+        Ok(level)
+    }
+
+    /// The refusal of a wall that leaves nothing inside it: the widest place
+    /// inside the body and how far its nearest kept face is.
+    fn none_left(&self, kept: &Kept<'_>, dec: &mut Decider) -> Result<Refusal, Refusal> {
+        if kept.faces.is_empty() {
+            return Ok(refuse(
+                "tolerant.empty",
+                "every face is open, so no wall is left",
+            ));
+        }
+        let mut best: Option<(f64, V)> = None;
+        for face in &kept.faces {
+            for p in self.read.points_in(*face).into_iter().take(4) {
+                let way = mul(outward(&self.read.solid.faces[*face], p), -1.0);
+                let Some(passes) = self.read.passes(p, way, 1e-6, dec)? else {
+                    continue;
+                };
+                let Some(first) = passes.first() else {
+                    continue;
+                };
+                let q = along(p, way, 0.5 * first.t);
+                let room = kept.nearest(q, dec)?;
+                if best.is_none_or(|b| room > b.0) {
+                    best = Some((room, q));
+                }
+            }
+        }
+        let Some((mut room, mut p)) = best else {
+            return Ok(thick("nothing is left inside", None));
+        };
+        // Uphill to the widest place, by ever shorter steps.
+        let mut step = 0.5 * room;
+        while step > 1e-3 * room {
+            let mut moved = false;
+            for i in 0..6 {
+                let mut q = p;
+                q[i / 2] += if i % 2 == 0 { step } else { -step };
+                let wide = kept.nearest(q, dec)?;
+                if wide > room && self.read.contains(q, dec).unwrap_or(false) {
+                    (room, p, moved) = (wide, q, true);
+                }
+            }
+            if !moved {
+                step *= 0.5;
+            }
+        }
+        Ok(thick(
+            &format!(
+                "nothing is left inside, not even at the widest place, {}",
+                at(p)
+            ),
+            Some(0.995 * room),
+        ))
+    }
+
+    /// Reads the wall both ways: every point of the level is as far from the
+    /// nearest kept face as asked, and every point of a kept face whose moved
+    /// point is that far from all others has it on the level.
+    fn agrees(
+        &self,
+        kept: &Kept<'_>,
+        level: &Solid,
+        sources: &[usize],
+        moved: usize,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        const OFF: f64 = 1e-4;
+        let read = Read::new(level, dec)?;
+        let wall = self.by.abs();
+        let wrong = |p: V, what: String| {
+            refuse("tolerant.check", format!("the wall near {} {what}", at(p)))
+        };
+        for (i, source) in sources.iter().enumerate() {
+            let face = &level.faces[i];
+            let mut row: Vec<(V, f64)> = read
+                .points_in(i)
+                .into_iter()
+                .take(4)
+                .map(|p| (p, OFF))
+                .collect();
+            for u in face.loops.iter().flatten() {
+                let e = &level.edges[u.edge];
+                for s in [0.25, 0.5, 0.75] {
+                    let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+                    row.push((p, OFF + 2.0 * e.tol));
+                }
+            }
+            for (p, off) in row {
+                let gap = kept.nearest(p, dec)? - wall;
+                if gap < -off || (*source < moved && gap > off) {
+                    return Err(wrong(p, format!("is off by {gap:.1e} mm")));
+                }
+            }
+        }
+        let step = (1e-2 * wall).clamp(1e-3, 1e-2);
+        for (k, face) in kept.faces.iter().enumerate() {
+            let own = &self.read.solid.faces[*face];
+            let mut row = self.read.points_in(*face);
+            row.truncate(8);
+            row.extend(kept.seeds(k).iter().map(|(_, q)| *q));
+            for p in row {
+                let way = mul(outward(own, p), self.by.signum());
+                let far = along(p, way, wall + step);
+                if kept.nearest(far, dec)? < wall + 0.5 * step {
+                    continue;
+                }
+                if self.kept.contains(&false) && !matches!(self.read.contains(far, dec), Ok(true)) {
+                    continue;
+                }
+                let q = along(p, way, wall);
+                let on = (0..level.faces.len()).any(|i| {
+                    read.boxes[i].grown(OFF).holds(q)
+                        && level.faces[i].surface.foot(q, None).signed.abs() <= OFF
+                        && read.beside(i, q, OFF) != Place::Out
+                });
+                if !on {
+                    return Err(wrong(q, "has no inner side".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How each edge's faces part or meet.
+    fn joins(&self) -> Result<Vec<Join>, Refusal> {
+        let solid = self.read.solid;
+        let (wall, away) = (self.by.abs(), self.by.signum());
+        // A wall that leans by less than this is as good as moved past.
+        let level = (4.0 * FIT / wall).sqrt();
+        let mut out = Vec::with_capacity(solid.edges.len());
+        for (edge, e) in solid.edges.iter().enumerate() {
+            let &[(a, fa), (b, fb)] = self.read.users[edge].as_slice() else {
+                out.push(Join::Free);
+                continue;
+            };
+            if a == b || !(self.kept[a] || self.kept[b]) {
+                out.push(Join::Free);
+                continue;
+            }
+            // The first is kept.
+            let ((a, fa), (b, fb)) = if self.kept[a] {
+                ((a, fa), (b, fb))
+            } else {
+                ((b, fb), (a, fa))
+            };
+            let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+            for t in e.curve.samples(e.range) {
+                let (p, Some(way)) = (e.curve.point(t), e.curve.tangent(t)) else {
+                    continue;
+                };
+                let [n, m] = [a, b].map(|f| outward(&solid.faces[f], p));
+                let into =
+                    |n: V, forward: bool| cross(n, if forward { way } else { mul(way, -1.0) });
+                let back = mul(into(n, fa), -1.0);
+                let angle = if self.kept[b] {
+                    // Above zero where the moved faces part.
+                    let turn = libm::atan2(norm(cross(n, m)), dot(n, m));
+                    turn.copysign(away * dot(back, m))
+                } else {
+                    let other = into(m, fb);
+                    libm::atan2(dot(other, back), away * dot(other, n))
+                };
+                span = [span[0].min(angle), span[1].max(angle)];
+            }
+            let near = |x: f64| x.abs() * wall <= JOINED && x.abs() < 0.1;
+            let [low, high] = span;
+            out.push(if low > high {
+                Join::Free
+            } else if !self.kept[b] {
+                if high > level {
+                    Join::Lean(high)
+                } else if high > -0.2 {
+                    Join::Past
+                } else {
+                    Join::Free
+                }
+            } else if near(low) && near(high) {
+                Join::Smooth
+            } else if high * wall <= JOINED {
+                Join::Cross
+            } else if low * wall > JOINED {
+                Join::Part(high)
+            } else {
+                return Err(refuse(
+                    "tolerant.level-edge",
+                    format!(
+                        "the edge near {} runs out into a smooth face or turns from hollow to \
+                         round, and such an edge cannot be moved yet",
+                        at(e.curve.point(e.middle()))
+                    ),
+                ));
+            });
+        }
+        // Edges of an opening that go on into each other end one way.
+        loop {
+            let mut changed = false;
+            for a in 0..out.len() {
+                let Join::Lean(angle) = out[a] else { continue };
+                for b in 0..out.len() {
+                    if out[b] != Join::Past {
+                        continue;
+                    }
+                    let (e, g) = (&solid.edges[a], &solid.edges[b]);
+                    let on = (0..2).any(|i| {
+                        (0..2).any(|j| {
+                            e.ends[i] == g.ends[j]
+                                && match (e.curve.tangent(e.range[i]), g.curve.tangent(g.range[j]))
+                                {
+                                    (Some(s), Some(t)) => norm(cross(s, t)) < 1e-2,
+                                    _ => false,
+                                }
+                        })
+                    });
+                    if on {
+                        out[b] = Join::Lean(angle);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every sheet that the level can have a part of.
+    fn sheets(&self, dec: &mut Decider) -> Result<Build<'_>, Refusal> {
+        let solid = self.read.solid;
+        let joins = self.joins()?;
+        let count = solid.faces.len();
+        dec.charge_work(16 * count as u64 + 32 * solid.edges.len() as u64)?;
+        let mut fates = Vec::with_capacity(count);
+        for (i, face) in solid.faces.iter().enumerate() {
+            if !self.kept[i] {
+                fates.push(Fate::None);
+                continue;
+            }
+            let own = if face.same { self.by } else { -self.by };
+            let mut some = self.read.points_in(i);
+            for u in face.loops.iter().flatten() {
+                let e = &solid.edges[u.edge];
+                some.extend(
+                    e.curve
+                        .samples(e.range)
+                        .into_iter()
+                        .map(|t| e.curve.point(t)),
+                );
+            }
+            fates.push(match moved_surface(face, &some, own) {
+                None => Fate::Skin,
+                Some(Moved::To(surface)) => Fate::Exact(Arc::new(surface)),
+                Some(Moved::Gone) => Fate::None,
+                Some(Moved::Folds(p, most)) => return Err(tight(p, Some(0.995 * most))),
+            });
+        }
+        let mut build = Build {
+            read: self.read,
+            by: self.by,
+            out: Solid::default(),
+            joins,
+            edges: BTreeMap::new(),
+            group: BTreeMap::new(),
+            corners: BTreeMap::new(),
+            kept: &self.kept,
+            arcs: Vec::new(),
+            outer: Vec::new(),
+            apart: BTreeSet::new(),
+            step: self.step,
+            keeps: self.keeps,
+        };
+        let lives = |f: usize| !matches!(fates[f], Fate::None);
+        // Corners of faces that stay together round a vertex are one.
+        for (edge, e) in solid.edges.iter().enumerate() {
+            if build.joins[edge] != Join::Smooth {
+                continue;
+            }
+            let (a, b) = (self.read.users[edge][0].0, self.read.users[edge][1].0);
+            if lives(a) && lives(b) {
+                for v in e.ends {
+                    let (x, y) = (
+                        root(&mut build.group, (a, v)),
+                        root(&mut build.group, (b, v)),
+                    );
+                    build.group.insert(x.max(y), x.min(y));
+                }
+            }
+        }
+        let mut sheet_of: Vec<Option<usize>> = vec![None; count];
+        build.skins(&fates, &mut sheet_of, dec)?;
+        for (i, fate) in fates.iter().enumerate() {
+            if let Fate::Exact(surface) = fate {
+                sheet_of[i] = Some(build.exact(i, surface, &lives)?);
+            }
+        }
+        build.settle();
+        build.pipes(&lives, dec)?;
+        build.settle();
+        build.balls()?;
+        build.past()?;
+        build.settle();
+        build.neighbours();
+        build.out.measure(&|_| true, dec)?;
+        Ok(build)
+    }
+}
+
+impl Build<'_> {
+    fn wall(&self) -> f64 {
+        self.by.abs()
+    }
+
+    /// The way the faces move, against or along their outward normals.
+    fn way(&self) -> f64 {
+        self.by.signum()
+    }
+
+    fn key(&self, edge: usize, face: usize, lives: &dyn Fn(usize) -> bool) -> Key {
+        let smooth = self.joins[edge] == Join::Smooth
+            && self.read.users[edge].iter().all(|(f, _)| lives(*f));
+        (edge, if smooth { BOTH } else { face })
+    }
+
+    /// The corner a face's vertex is moved to.
+    fn corner(&mut self, face: usize, v: usize) -> usize {
+        let key = root(&mut self.group, (face, v));
+        *self.corners.entry(key).or_insert_with(|| {
+            let p = self.read.solid.vertices[v].p;
+            let n = outward(&self.read.solid.faces[face], p);
+            self.out.vertices.push(Vertex {
+                p: along(p, n, self.by),
+                tol: 0.0,
+            });
+            self.out.vertices.len() - 1
+        })
+    }
+
+    fn push_edge(&mut self, curve: Curve, range: [f64; 2], ends: [usize; 2]) -> usize {
+        self.out.edges.push(Edge {
+            curve: Arc::new(curve),
+            range,
+            ends,
+            tol: 0.0,
+        });
+        self.out.edges.len() - 1
+    }
+
+    fn names_of(&self, face: usize) -> Vec<Origin> {
+        let own = &self.read.solid.faces[face].origins;
+        if self.keeps {
+            return own.clone();
+        }
+        let inner = own.iter().map(|of| Origin {
+            step: self.step.clone(),
+            role: Role::Inner {
+                of: Box::new(of.clone()),
+            },
+        });
+        inner.collect()
+    }
+
+    fn push_face(
+        &mut self,
+        surface: Arc<Surface>,
+        same: bool,
+        loops: Vec<Vec<Use>>,
+        points: Vec<usize>,
+        origins: Vec<Origin>,
+    ) -> usize {
+        self.out.faces.push(Face {
+            surface,
+            same,
+            loops,
+            points,
+            origins,
+            tol: 0.0,
+            body: 0,
+        });
+        self.out.faces.len() - 1
+    }
+
+    /// Moves each corner to the middle of the edges that end at it.
+    fn settle(&mut self) {
+        let mut ends: Vec<Vec<V>> = vec![Vec::new(); self.out.vertices.len()];
+        for e in &self.out.edges {
+            for k in 0..2 {
+                ends[e.ends[k]].push(e.curve.point(e.range[k]));
+            }
+        }
+        for (v, ends) in self.out.vertices.iter_mut().zip(ends) {
+            if ends.is_empty() {
+                continue;
+            }
+            let sum = ends.iter().fold([0.0; 3], |sum, p| add(sum, *p));
+            v.p = mul(sum, 1.0 / ends.len() as f64);
+            let off = ends.iter().map(|p| dist(*p, v.p)).fold(0.0, f64::max);
+            v.tol = 1.1 * off + 1e-9;
+        }
+    }
+
+    /// Moves the spline faces, each skin of them that stay together at once.
+    fn skins(
+        &mut self,
+        fates: &[Fate],
+        sheet_of: &mut [Option<usize>],
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let solid = self.read.solid;
+        let spline = |f: usize| matches!(fates[f], Fate::Skin);
+        let lives = |f: usize| !matches!(fates[f], Fate::None);
+        let mut of: Vec<usize> = (0..fates.len()).collect();
+        loop {
+            let mut changed = false;
+            for (edge, users) in self.read.users.iter().enumerate() {
+                if self.joins[edge] != Join::Smooth {
+                    continue;
+                }
+                let [a, b] = [users[0].0, users[1].0];
+                if spline(a) && spline(b) && of[a] != of[b] {
+                    let least = of[a].min(of[b]);
+                    (of[a], of[b]) = (least, least);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut skins: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for f in (0..fates.len()).filter(|f| spline(*f)) {
+            skins.entry(of[f]).or_default().push(f);
+        }
+        // Faces of one skin that also meet at a crease run through each other
+        // beside it. The proof for a whole skin does not allow that, so they
+        // are moved one by one, and what they do to each other is left to the
+        // cuts.
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (_, faces) in skins {
+            let creased = self.read.users.iter().enumerate().any(|(edge, users)| {
+                matches!(self.joins[edge], Join::Cross | Join::Part(_))
+                    && users.iter().all(|(f, _)| faces.contains(f))
+            });
+            if creased {
+                groups.extend(faces.into_iter().map(|f| vec![f]));
+            } else {
+                groups.push(faces);
+            }
+        }
+        for faces in groups {
+            self.skin(&faces, sheet_of, &lives, dec)?;
+        }
+        Ok(())
+    }
+
+    fn skin(
+        &mut self,
+        faces: &[usize],
+        sheet_of: &mut [Option<usize>],
+        lives: &dyn Fn(usize) -> bool,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let solid = self.read.solid;
+        let mut skin = skin::Skin::default();
+        let mut corners: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut edges: BTreeMap<Key, usize> = BTreeMap::new();
+        for &f in faces {
+            let face = &solid.faces[f];
+            let mut loops = Vec::new();
+            for row in &face.loops {
+                let mut uses = Vec::new();
+                for u in row {
+                    let key = self.key(u.edge, f, lives);
+                    let e = &solid.edges[u.edge];
+                    let edge = match edges.get(&key) {
+                        Some(edge) => *edge,
+                        None => {
+                            let ends = e.ends.map(|v| {
+                                let own = self.corner(f, v);
+                                *corners.entry(own).or_insert_with(|| {
+                                    let v = &solid.vertices[v];
+                                    skin.vertices.push(skin::SkinVertex {
+                                        point: v.p,
+                                        tolerance_mm: v.tol,
+                                    });
+                                    skin.vertices.len() - 1
+                                })
+                            });
+                            skin.edges.push(skin::SkinEdge {
+                                curve: skin_curve(e),
+                                range: e.range,
+                                ends,
+                                tolerance_mm: e.tol,
+                            });
+                            edges.insert(key, skin.edges.len() - 1);
+                            skin.edges.len() - 1
+                        }
+                    };
+                    uses.push(skin::SkinUse {
+                        edge,
+                        forward: u.forward,
+                    });
+                }
+                loops.push(uses);
+            }
+            let surface = skin_surface(&face.surface)
+                .ok_or_else(|| refuse("tolerant.geometry", "a face is no spline"))?;
+            skin.faces.push(skin::SkinFace {
+                surface,
+                same: face.same,
+                loops,
+            });
+        }
+        let options = skin::SkinOptions {
+            join_mm: JOINED,
+            ..skin::SkinOptions::default()
+        };
+        let moved =
+            skin::move_skin(&skin, self.by, options, dec).map_err(|refusal| match refusal {
+                skin::SkinRefusal::TooFar(limit) => {
+                    let [p, q] = limit.points;
+                    match limit.why {
+                        skin::WallStop::Curve => tight(p, limit.largest_mm),
+                        skin::WallStop::Meets => thick(
+                            &format!("the two sides at {} and {} would meet", at(p), at(q)),
+                            limit.largest_mm,
+                        ),
+                        skin::WallStop::Unsure => thick(
+                            &format!("it could not be checked near {}", at(p)),
+                            limit.largest_mm,
+                        ),
+                    }
+                }
+                other => other.into(),
+            })?;
+        let back: BTreeMap<usize, usize> = corners.iter().map(|(own, k)| (*k, *own)).collect();
+        for (key, k) in &edges {
+            if self.edges.contains_key(key) {
+                continue;
+            }
+            let e = &moved.skin.edges[*k];
+            let curve = Curve::Spline(Spline {
+                degree: e.curve.degree,
+                knots: e.curve.knots.clone(),
+                controls: e.curve.controls.clone(),
+                weights: e.curve.weights.clone(),
+            });
+            let edge = self.push_edge(curve, e.range, e.ends.map(|v| back[&v]));
+            self.edges.insert(*key, edge);
+        }
+        let first = self.out.faces.len();
+        for (&f, face) in faces.iter().zip(moved.skin.faces) {
+            let surface = Surface::Patch(Patch {
+                degree: face.surface.degrees,
+                knots: face.surface.knots,
+                controls: face.surface.controls,
+                weights: face.surface.weights,
+                samples: Default::default(),
+            });
+            let loops = self.loops(f, lives);
+            let names = self.names_of(f);
+            sheet_of[f] = Some(self.push_face(
+                Arc::new(surface),
+                solid.faces[f].same,
+                loops,
+                Vec::new(),
+                names,
+            ));
+        }
+        for a in first..self.out.faces.len() {
+            for b in a + 1..self.out.faces.len() {
+                self.apart.insert((a, b));
+            }
+        }
+        Ok(())
+    }
+
+    fn loops(&self, face: usize, lives: &dyn Fn(usize) -> bool) -> Vec<Vec<Use>> {
+        let of = |u: &Use| Use {
+            edge: self.edges[&self.key(u.edge, face, lives)],
+            forward: u.forward,
+        };
+        let rows = self.read.solid.faces[face].loops.iter();
+        rows.map(|row| row.iter().map(of).collect()).collect()
+    }
+
+    /// Moves a face that is no spline.
+    fn exact(
+        &mut self,
+        i: usize,
+        surface: &Arc<Surface>,
+        lives: &dyn Fn(usize) -> bool,
+    ) -> Result<usize, Refusal> {
+        let solid = self.read.solid;
+        let face = &solid.faces[i];
+        for u in face.loops.iter().flatten() {
+            let key = self.key(u.edge, i, lives);
+            if self.edges.contains_key(&key) {
+                continue;
+            }
+            let curve = self.moved_edge(u.edge, i)?;
+            let ends = solid.edges[u.edge].ends.map(|v| self.corner(i, v));
+            let edge = self.push_edge(curve, solid.edges[u.edge].range, ends);
+            self.edges.insert(key, edge);
+        }
+        let mut loops = self.loops(i, lives);
+        let mut points = Vec::new();
+        let mut caps = Vec::new();
+        for v in &face.points {
+            let Surface::Cone { f, r, slope } = &**surface else {
+                return Err(refuse(
+                    "tolerant.geometry",
+                    "a corner inside a face is no tip",
+                ));
+            };
+            let tip = solid.vertices[*v].p;
+            // A point of the face beside its tip.
+            let q = self.read.points_in(i).first().copied();
+            let q = q.ok_or_else(|| refuse("tolerant.geometry", "a cone has no point"))?;
+            let line = sub(q, tip);
+            let n = outward(face, q);
+            // Away from the axis the moved cone parts at the tip, and a ball
+            // about the tip closes it.
+            let l = f.local(q);
+            let radial = unit(f.vector([l[0], l[1], 0.0])).unwrap_or(f.x);
+            if dot(n, radial) * self.by < 0.0 {
+                self.out.vertices.push(Vertex {
+                    p: along(f.o, f.z, -r / slope),
+                    tol: 1e-9,
+                });
+                points.push(self.out.vertices.len() - 1);
+                continue;
+            }
+            let start = along(tip, n, self.by);
+            let h = f.local(start);
+            let ring = Frame::new(
+                along(f.o, f.z, h[2]),
+                f.z,
+                Some(sub(start, along(f.o, f.z, h[2]))),
+            )
+            .ok_or_else(|| refuse("tolerant.geometry", "a cone's tip has no ring"))?;
+            self.out.vertices.push(Vertex {
+                p: start,
+                tol: 1e-9,
+            });
+            let v = self.out.vertices.len() - 1;
+            let edge = self.push_edge(Curve::circle(ring, h[0].hypot(h[1])), [0.0, TAU], [v, v]);
+            // The face is on the left of its boundary.
+            let forward = dot(cross(n, ring.y), line) > 0.0;
+            loops.push(vec![Use { edge, forward }]);
+            caps.push((
+                tip,
+                Use {
+                    edge,
+                    forward: !forward,
+                },
+            ));
+        }
+        let names = self.names_of(i);
+        let own = self.push_face(Arc::clone(surface), face.same, loops, points, names);
+        for (tip, u) in caps {
+            let name = VertexName::new(face.origins.iter().take(1).cloned().collect());
+            self.ball(tip, vec![u], name.ok())?;
+        }
+        Ok(own)
+    }
+
+    /// An edge of the body moved with one of its faces.
+    fn moved_edge(&self, edge: usize, face: usize) -> Result<Curve, Refusal> {
+        let e = &self.read.solid.edges[edge];
+        let f = &self.read.solid.faces[face];
+        shifted(e, &|t| mul(outward(f, e.curve.point(t)), self.by))
+    }
+
+    /// A ball about a point, inside a boundary.
+    fn ball(&mut self, centre: V, row: Vec<Use>, name: Option<VertexName>) -> Result<(), Refusal> {
+        let points: Vec<V> = row
+            .iter()
+            .flat_map(|u| {
+                let e = &self.out.edges[u.edge];
+                [0.0, 0.5].map(|s| e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
+            })
+            .collect();
+        let frame = Frame::new(centre, [0.0, 0.0, 1.0], None).expect("a unit axis");
+        let surface = Surface::Sphere {
+            f: frame,
+            r: self.wall(),
+        };
+        let role = name.map(|vertex| Role::RoundCorner { vertex });
+        let origins = role.into_iter().map(|role| Origin {
+            step: self.step.clone(),
+            role,
+        });
+        let origins = origins.collect();
+        let same = self.way() > 0.0;
+        self.push_face(
+            Arc::new(surface.away_from(&points)),
+            same,
+            vec![row],
+            Vec::new(),
+            origins,
+        );
+        Ok(())
+    }
+
+    /// Puts a pipe about every edge that the moved faces part at, and about
+    /// the edge of every opening that a wall leans over.
+    fn pipes(&mut self, lives: &dyn Fn(usize) -> bool, dec: &mut Decider) -> Result<(), Refusal> {
+        let lean = self.joins.iter().filter_map(|join| match join {
+            Join::Lean(angle) => Some(*angle),
+            _ => None,
+        });
+        // Every wall's end goes round equally far, a little past the opening.
+        let far = (lean.fold(0.0, f64::max) + 0.3).min(PI - 0.05);
+        for edge in 0..self.joins.len() {
+            let round = match self.joins[edge] {
+                Join::Part(_) => None,
+                Join::Lean(_) => Some(far),
+                _ => continue,
+            };
+            dec.charge_work(256)?;
+            self.pipe(edge, round, lives)?;
+        }
+        Ok(())
+    }
+
+    /// The rail of a pipe on one of the faces beside it.
+    fn rail(
+        &mut self,
+        edge: usize,
+        face: usize,
+        lives: &dyn Fn(usize) -> bool,
+    ) -> Result<usize, Refusal> {
+        let key = self.key(edge, face, lives);
+        if let Some(own) = self.edges.get(&key) {
+            return Ok(*own);
+        }
+        let e = &self.read.solid.edges[edge];
+        let curve = self.moved_edge(edge, face)?;
+        let ends = e.ends.map(|v| self.corner(face, v));
+        let own = self.push_edge(curve, e.range, ends);
+        self.edges.insert(key, own);
+        Ok(own)
+    }
+
+    /// The far corner of a wall's end about a vertex.
+    fn outer_corner(&mut self, v: usize, p: V) -> usize {
+        let near = |own: &usize| dist(self.out.vertices[*own].p, p) <= JOINED;
+        let found = self.outer.iter().find(|(w, own)| *w == v && near(own));
+        if let Some((_, own)) = found {
+            return *own;
+        }
+        self.out.vertices.push(Vertex { p, tol: 0.0 });
+        self.outer.push((v, self.out.vertices.len() - 1));
+        self.out.vertices.len() - 1
+    }
+
+    /// The pipe about an edge, from one face's rail to the other's, or to
+    /// `far` round where the other face is an opening.
+    fn pipe(
+        &mut self,
+        edge: usize,
+        far: Option<f64>,
+        lives: &dyn Fn(usize) -> bool,
+    ) -> Result<(), Refusal> {
+        let read = self.read;
+        let solid = read.solid;
+        let e = &solid.edges[edge];
+        let users = &read.users[edge];
+        let (first, second) = if self.kept[users[0].0] {
+            (users[0], users[1])
+        } else {
+            (users[1], users[0])
+        };
+        let (a, fa) = first;
+        let b = second.0;
+        let (r, way) = (self.wall(), self.way());
+        let [low, high] = e.range;
+        // The edge's point, the way to the first rail, the way round from it
+        // and how far round.
+        let section = |t: f64| -> Option<(V, V, V, f64)> {
+            let (p, d) = (e.curve.point(t), e.curve.tangent(t)?);
+            let n = outward(&solid.faces[a], p);
+            let from = mul(n, way);
+            let back = cross(if fa { d } else { mul(d, -1.0) }, n);
+            let back = unit(along(back, from, -dot(back, from)))?;
+            let round = match far {
+                Some(far) => far,
+                None => {
+                    let m = mul(outward(&solid.faces[b], p), way);
+                    libm::atan2(dot(m, back), dot(m, from))
+                }
+            };
+            Some((p, from, back, round))
+        };
+        let spoke = |t: f64, share: f64| -> Option<V> {
+            let (_, from, back, round) = section(t)?;
+            let (s, c) = libm::sincos(share * round);
+            Some(add(mul(from, c), mul(back, s)))
+        };
+        let lost = || refuse("tolerant.geometry", "an edge has no direction");
+        let point = |t: f64, share: f64| spoke(t, share).map(|u| along(e.curve.point(t), u, r));
+        let middle = 0.5 * (low + high);
+        let some: Vec<f64> = (0..=16)
+            .map(|k| low + (high - low) * f64::from(k) / 16.0)
+            .collect();
+        // About a circle the ends of the arc stand still beside the axis.
+        let round = match (&*e.curve, e.curve.radius()) {
+            (Curve::Ellipse { f, .. }, Some(big)) => {
+                let angle = |t: f64, share: f64| {
+                    let u = spoke(t, share)?;
+                    let (s, c) = libm::sincos(t);
+                    let l = [dot(u, f.x), dot(u, f.y), dot(u, f.z)];
+                    ((l[1] * c - l[0] * s).abs() <= 1e-9)
+                        .then(|| libm::atan2(l[2], l[0] * c + l[1] * s))
+                };
+                let own = [0.0, 0.5, 1.0].map(|share| angle(low, share));
+                let still = some.iter().all(|t| {
+                    [0.0, 0.5, 1.0].iter().zip(own).all(|(share, own)| {
+                        matches!((angle(*t, *share), own), (Some(x), Some(y)) if (x - y).abs() <= 1e-9)
+                    })
+                });
+                still.then_some((*f, big, own))
+            }
+            _ => None,
+        };
+        // How the points go on along the edge: not at all where the edge bends
+        // as tightly as the pipe is wide.
+        let h = 1e-4 * (high - low);
+        let mut worst: Option<(f64, V)> = None;
+        for t in &some {
+            let t = t.min(high - h);
+            for share in [0.0, 0.5, 1.0] {
+                let (p, d) = e.curve.at(t);
+                let step = sub(
+                    point(t + h, share).ok_or_else(lost)?,
+                    point(t, share).ok_or_else(lost)?,
+                );
+                let runs = dot(step, d) / (h * dot(d, d));
+                if worst.is_none_or(|w| runs < w.0) {
+                    worst = Some((runs, p));
+                }
+            }
+        }
+        let (runs, tightest) = worst.ok_or_else(lost)?;
+        let mut tip = None;
+        let surface = if let Some((f, big, own)) = round {
+            let [x, y, z] = own.map(|x| x.expect("an angle"));
+            // From the first to the last, through the middle.
+            let y = x + libm::remainder(y - x, TAU);
+            let z = y + libm::remainder(z - y, TAU);
+            let wide = |x: f64| big + r * libm::cos(x);
+            let (mut from, mut to) = (x, z);
+            match [wide(x) > FIT, wide(z) > FIT] {
+                [false, false] => return Ok(()),
+                [true, true] if wide(y) > FIT => {}
+                [true, true] => {
+                    return Err(tight(tightest, Some(0.995 * r / (1.0 - runs))));
+                }
+                // The pipe meets itself on the axis and ends there.
+                [first, _] => {
+                    let mut stop = libm::acos(-big / r);
+                    let turned = [stop, -stop]
+                        .into_iter()
+                        .flat_map(|s| (-2..=2).map(move |k| s + TAU * f64::from(k)));
+                    let mid = 0.5 * (x + z);
+                    stop = turned
+                        .min_by(|s, t| (s - mid).abs().total_cmp(&(t - mid).abs()))
+                        .expect("a place on the axis");
+                    if first {
+                        to = stop;
+                    } else {
+                        from = stop;
+                    }
+                    tip = Some((first, along(f.o, f.z, r * libm::sin(stop))));
+                }
+            }
+            if tip.is_none() && r < 0.999 * big {
+                Surface::Torus {
+                    f,
+                    major: big,
+                    minor: r,
+                }
+            } else {
+                let g = Frame::new(along(f.o, f.x, big), cross(f.x, f.z), Some(f.x))
+                    .ok_or_else(lost)?;
+                // The curve's own angle runs the way of x to the axis.
+                let up = dot(g.y, f.z).signum();
+                let mut range = [up * from, up * to];
+                range.sort_by(f64::total_cmp);
+                // A little on past the rails, and never past the axis.
+                for (k, end) in range.iter_mut().enumerate() {
+                    let on = if k == 0 { *end - 0.05 } else { *end + 0.05 };
+                    let steps =
+                        (0..=8).all(|i| wide(*end + (on - *end) * f64::from(i) / 8.0) > FIT);
+                    if steps {
+                        *end = on;
+                    }
+                }
+                Surface::Revolution {
+                    curve: Box::new(Curve::circle(g, r)),
+                    f,
+                    range,
+                }
+            }
+        } else {
+            if runs <= 1e-3 {
+                return Err(tight(tightest, Some(0.995 * r / (1.0 - runs))));
+            }
+            let (o, from, _, _) = section(low).ok_or_else(lost)?;
+            let level = [0.0, 1.0].iter().all(|share| {
+                let first = spoke(low, *share);
+                some.iter().all(|t| match (first, spoke(*t, *share)) {
+                    (Some(u), Some(v)) => dist(u, v) <= 1e-9,
+                    _ => false,
+                })
+            });
+            match &*e.curve {
+                Curve::Line { d, .. } if level => Surface::Cylinder {
+                    f: Frame::new(o, *d, Some(from)).ok_or_else(lost)?,
+                    r,
+                },
+                _ => {
+                    // Two arcs side by side, each a rational quadratic, with
+                    // every control and the weight followed along the edge.
+                    let row = |t: f64| -> Option<[f64; 16]> {
+                        let (p, _, _, round) = section(t)?;
+                        let w = libm::cos(0.25 * round);
+                        let mut out = [0.0; 16];
+                        for k in 0..5 {
+                            let u = spoke(t, 0.25 * k as f64)?;
+                            let c = if k % 2 == 1 {
+                                mul(along(p, u, r / w), w)
+                            } else {
+                                along(p, u, r)
+                            };
+                            out[3 * k..3 * k + 3].copy_from_slice(&c);
+                        }
+                        out[15] = w;
+                        Some(out)
+                    };
+                    let rows =
+                        fit::<16>(&row, &stops(&e.curve, e.range), FIT, 8).ok_or_else(|| {
+                            refuse(
+                                "tolerant.geometry",
+                                "a pipe about an edge could not be followed",
+                            )
+                        })?;
+                    let of = |c: &[f64; 16]| -> Vec<V> {
+                        (0..5)
+                            .map(|k| {
+                                let w = if k % 2 == 1 { c[15] } else { 1.0 };
+                                std::array::from_fn(|i| c[3 * k + i] / w)
+                            })
+                            .collect()
+                    };
+                    Surface::Patch(Patch {
+                        degree: [3, 2],
+                        knots: [rows.knots, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]],
+                        controls: rows.controls.iter().map(of).collect(),
+                        weights: Some(
+                            rows.controls
+                                .iter()
+                                .map(|c| vec![1.0, c[15], 1.0, c[15], 1.0])
+                                .collect(),
+                        ),
+                        samples: Default::default(),
+                    })
+                }
+            }
+        };
+        // A point of the pipe that is not past its tip.
+        let share = match tip {
+            None => 0.5,
+            Some((true, _)) => 0.02,
+            Some((false, _)) => 0.98,
+        };
+        let (u, p) = (
+            spoke(middle, share).ok_or_else(lost)?,
+            point(middle, share).ok_or_else(lost)?,
+        );
+        let same = dot(surface.foot(p, None).normal, u) * way > 0.0;
+        let name = match (
+            solid.faces[a].origins.first(),
+            solid.faces[b].origins.first(),
+        ) {
+            (Some(x), Some(y)) => EdgeName::new(x.clone(), y.clone()).ok(),
+            _ => None,
+        };
+        let names = match name {
+            Some(edge) => vec![Origin {
+                step: self.step.clone(),
+                role: Role::Round { edge },
+            }],
+            None => self.names_of(a),
+        };
+        let near = match tip {
+            Some((false, _)) => None,
+            _ => Some(self.rail(edge, a, lives)?),
+        };
+        let other = match (tip, far) {
+            (Some((true, _)), _) => None,
+            (_, None) => Some(self.rail(edge, b, lives)?),
+            (_, Some(_)) => {
+                let curve = shifted(e, &|t| mul(spoke(t, 1.0).unwrap_or([0.0; 3]), r))?;
+                let ends = [0, 1].map(|k| {
+                    let p = curve.point(e.range[k]);
+                    self.outer_corner(e.ends[k], p)
+                });
+                Some(self.push_edge(curve, e.range, ends))
+            }
+        };
+        let points = match tip {
+            Some((_, p)) => {
+                self.out.vertices.push(Vertex { p, tol: 1e-9 });
+                vec![self.out.vertices.len() - 1]
+            }
+            None => Vec::new(),
+        };
+        // The pipe takes each rail the other way than the face beside it.
+        let near = near.map(|edge| Use { edge, forward: !fa });
+        let other = other.map(|edge| Use { edge, forward: fa });
+        let loops = if e.ends[0] == e.ends[1] {
+            near.into_iter().chain(other).map(|u| vec![u]).collect()
+        } else {
+            let (Some(near), Some(other)) = (near, other) else {
+                return Err(tight(tightest, Some(0.995 * r / (1.0 - runs))));
+            };
+            let last = usize::from(near.forward);
+            let on = self.arc(edge, last, &section, [near.edge, other.edge], false)?;
+            let back = self.arc(edge, 1 - last, &section, [near.edge, other.edge], true)?;
+            vec![vec![near, on, other, back]]
+        };
+        self.push_face(Arc::new(surface), same, loops, points, names);
+        Ok(())
+    }
+
+    /// The arc a pipe ends in at one end of its edge, from its first rail to
+    /// its second or `back`. Two pipes that go on into each other share it.
+    #[allow(clippy::type_complexity)]
+    fn arc(
+        &mut self,
+        edge: usize,
+        end: usize,
+        section: &dyn Fn(f64) -> Option<(V, V, V, f64)>,
+        rails: [usize; 2],
+        back: bool,
+    ) -> Result<Use, Refusal> {
+        let e = &self.read.solid.edges[edge];
+        let (v, r) = (e.ends[end], self.wall());
+        let ends = rails.map(|rail| self.out.edges[rail].ends[end]);
+        let way = if back { [ends[1], ends[0]] } else { ends };
+        let (p, from, to, round) = section(e.range[end])
+            .ok_or_else(|| refuse("tolerant.geometry", "an edge has no direction"))?;
+        let curve = Curve::circle(
+            Frame {
+                o: p,
+                x: from,
+                y: to,
+                z: cross(from, to),
+            },
+            r,
+        );
+        let middle = curve.point(0.5 * round);
+        let found = self.arcs.iter_mut().find(|arc| {
+            let own = &self.out.edges[arc.edge];
+            arc.vertex == v
+                && (own.ends == ends || own.ends == [ends[1], ends[0]])
+                && dist(own.curve.point(own.middle()), middle) <= 2.0 * JOINED
+        });
+        let edge = match found {
+            Some(arc) => {
+                arc.uses += 1;
+                arc.edge
+            }
+            None => {
+                let edge = self.push_edge(curve, [0.0, round], ends);
+                self.arcs.push(End {
+                    vertex: v,
+                    edge,
+                    uses: 1,
+                    way,
+                });
+                edge
+            }
+        };
+        Ok(Use {
+            edge,
+            forward: self.out.edges[edge].ends[0] == way[0],
+        })
+    }
+
+    /// Puts a ball where the ends of pipes about one vertex close a boundary.
+    fn balls(&mut self) -> Result<(), Refusal> {
+        let vertices: BTreeSet<usize> = self.arcs.iter().map(|arc| arc.vertex).collect();
+        for v in vertices {
+            // The ball takes each arc the other way than its pipe.
+            let mut left: Vec<(usize, [usize; 2])> = self
+                .arcs
+                .iter()
+                .filter(|arc| arc.vertex == v && arc.uses == 1)
+                .map(|arc| (arc.edge, [arc.way[1], arc.way[0]]))
+                .collect();
+            let outer: Vec<usize> = self
+                .outer
+                .iter()
+                .filter(|(w, _)| *w == v)
+                .map(|(_, own)| *own)
+                .collect();
+            let centre = self.read.solid.vertices[v].p;
+            while let Some((edge, [start, mut end])) = left.pop() {
+                let mut row = vec![(edge, start)];
+                let mut first = start;
+                while end != first {
+                    if let Some(k) = left.iter().position(|(_, way)| way[0] == end) {
+                        let (edge, way) = left.remove(k);
+                        row.push((edge, way[0]));
+                        end = way[1];
+                    } else if let Some(k) = left.iter().position(|(_, way)| way[1] == first) {
+                        let (edge, way) = left.remove(k);
+                        row.insert(0, (edge, way[0]));
+                        first = way[0];
+                    } else {
+                        break;
+                    }
+                }
+                if end != first {
+                    // Between the far ends of two walls' ends the ball goes on
+                    // over the opening, where nothing is kept of it.
+                    if row.len() < 2 || !outer.contains(&first) || !outer.contains(&end) {
+                        continue;
+                    }
+                    let spokes = [end, first].map(|w| unit(sub(self.out.vertices[w].p, centre)));
+                    let [Some(x), Some(to)] = spokes else {
+                        continue;
+                    };
+                    let Some(y) = unit(along(to, x, -dot(to, x))) else {
+                        continue;
+                    };
+                    let round = libm::atan2(dot(to, y), dot(to, x));
+                    let frame = Frame {
+                        o: centre,
+                        x,
+                        y,
+                        z: cross(x, y),
+                    };
+                    let edge = self.push_edge(
+                        Curve::circle(frame, self.wall()),
+                        [0.0, round],
+                        [end, first],
+                    );
+                    row.push((edge, end));
+                }
+                let uses = row.iter().map(|(edge, from)| Use {
+                    edge: *edge,
+                    forward: self.out.edges[*edge].ends[0] == *from,
+                });
+                let uses = uses.collect();
+                let mut names: Vec<Origin> = Vec::new();
+                for face in &self.read.solid.faces {
+                    let mut on = face.loops.iter().flatten();
+                    if on.any(|u| self.read.solid.edges[u.edge].ends.contains(&v)) {
+                        names.extend(face.origins.first().cloned());
+                    }
+                }
+                names.sort();
+                names.dedup();
+                self.ball(centre, uses, VertexName::new(names).ok())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves the sheets on past every opening that they stand square to, so
+    /// that they go through it and do not end in it.
+    fn past(&mut self) -> Result<(), Refusal> {
+        let solid = self.read.solid;
+        let margin = 0.25 * self.wall();
+        // The edges of the sheets in an opening, with that opening.
+        let mut in_open: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut at_vertex: BTreeMap<usize, usize> = BTreeMap::new();
+        for (edge, join) in self.joins.iter().enumerate() {
+            if *join != Join::Past {
+                continue;
+            }
+            let users = &self.read.users[edge];
+            let (kept, open) = if self.kept[users[0].0] {
+                (users[0].0, users[1].0)
+            } else {
+                (users[1].0, users[0].0)
+            };
+            if let Some(own) = self.edges.get(&(edge, kept)) {
+                in_open.insert(*own, open);
+            }
+            for v in solid.edges[edge].ends {
+                at_vertex.entry(v).or_insert(open);
+            }
+        }
+        for arc in &self.arcs {
+            if let (1, Some(open)) = (arc.uses, at_vertex.get(&arc.vertex)) {
+                in_open.insert(arc.edge, *open);
+            }
+        }
+        if in_open.is_empty() {
+            return Ok(());
+        }
+        // Each corner that is moved on: where it was, the way, where it is and
+        // the edge between.
+        let mut moved: Vec<(usize, V, usize, usize)> = Vec::new();
+        for face in 0..self.out.faces.len() {
+            let rows = self.out.faces[face].loops.clone();
+            if !rows.iter().flatten().any(|u| in_open.contains_key(&u.edge)) {
+                continue;
+            }
+            if let Surface::Patch(p) = &*self.out.faces[face].surface {
+                let longer = p.carried_on(4.0 * margin);
+                self.out.faces[face].surface = Arc::new(Surface::Patch(longer));
+            }
+            let surface = Arc::clone(&self.out.faces[face].surface);
+            let onto = |p: V| surface.point(surface.foot(p, None).uv);
+            let mut loops = Vec::new();
+            for row in rows {
+                let mut on: Vec<Option<Past>> = Vec::new();
+                for u in &row {
+                    let Some(open) = in_open.get(&u.edge).copied() else {
+                        on.push(None);
+                        continue;
+                    };
+                    let e = self.out.edges[u.edge].clone();
+                    let out = |p: V| outward(&solid.faces[open], p);
+                    let by = |t: f64| {
+                        let p = e.curve.point(t);
+                        sub(onto(along(p, out(p), margin)), p)
+                    };
+                    let curve = shifted(&e, &by)?;
+                    let ways = e.range.map(|t| out(e.curve.point(t)));
+                    let mut ends = [0; 2];
+                    for k in 0..2 {
+                        let w = e.ends[k];
+                        let found = moved
+                            .iter()
+                            .find(|m| m.0 == w && dist(m.1, ways[k]) <= 1e-3)
+                            .map(|m| m.2);
+                        ends[k] = match found {
+                            Some(own) => own,
+                            None => {
+                                let p = curve.point(e.range[k]);
+                                self.out.vertices.push(Vertex { p, tol: 0.0 });
+                                let own = self.out.vertices.len() - 1;
+                                let edge = self.line_on(&onto, [w, own])?;
+                                moved.push((w, ways[k], own, edge));
+                                own
+                            }
+                        };
+                    }
+                    let edge = self.push_edge(curve, e.range, ends);
+                    on.push(Some(Past {
+                        open,
+                        edge,
+                        out: ways,
+                        ends,
+                    }));
+                }
+                let mut next = Vec::new();
+                for (i, u) in row.iter().enumerate() {
+                    let Some(own) = &on[i] else {
+                        next.push(*u);
+                        continue;
+                    };
+                    let (first, last) = if u.forward { (0, 1) } else { (1, 0) };
+                    let between = |k: usize| {
+                        let link = moved.iter().find(|m| m.2 == own.ends[k]);
+                        link.expect("a moved corner").3
+                    };
+                    match &on[(i + row.len() - 1) % row.len()] {
+                        None => next.push(Use {
+                            edge: between(first),
+                            forward: true,
+                        }),
+                        Some(before) => {
+                            let turned = usize::from(row[(i + row.len() - 1) % row.len()].forward);
+                            let from = before.ends[turned];
+                            if from != own.ends[first] {
+                                // Past two openings at once, round their corner.
+                                let start = self.out.edges[u.edge].ends[first];
+                                let p = self.out.vertices[start].p;
+                                let p = along(p, before.out[turned], margin);
+                                let p = onto(along(p, own.out[first], margin));
+                                self.out.vertices.push(Vertex { p, tol: 0.0 });
+                                let corner = self.out.vertices.len() - 1;
+                                for ends in [[from, corner], [corner, own.ends[first]]] {
+                                    let edge = self.line_on(&onto, ends)?;
+                                    next.push(Use {
+                                        edge,
+                                        forward: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    next.push(Use {
+                        edge: own.edge,
+                        forward: u.forward,
+                    });
+                    if on[(i + 1) % row.len()].is_none() {
+                        next.push(Use {
+                            edge: between(last),
+                            forward: false,
+                        });
+                    }
+                    debug_assert!(!self.kept[own.open]);
+                }
+                loops.push(next);
+            }
+            self.out.faces[face].loops = loops;
+        }
+        Ok(())
+    }
+
+    /// The shortest edge on a surface between two corners.
+    fn line_on(&mut self, onto: &dyn Fn(V) -> V, ends: [usize; 2]) -> Result<usize, Refusal> {
+        let [p, q] = ends.map(|v| self.out.vertices[v].p);
+        let d = sub(q, p);
+        let of = |s: f64| onto(along(p, d, s));
+        let straight = (0..=8).all(|k| {
+            let s = f64::from(k) / 8.0;
+            dist(of(s), along(p, d, s)) <= 1e-9
+        });
+        let curve = if straight {
+            Curve::Line { o: p, d }
+        } else {
+            fitted(&of, &[0.0, 0.5, 1.0], FIT)?
+        };
+        Ok(self.push_edge(curve, [0.0, 1.0], ends))
+    }
+
+    /// Notes the sheets that are neighbours: those that share an edge, and
+    /// those that together go once round a corner.
+    fn neighbours(&mut self) {
+        let mut users: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.out.edges.len()];
+        for (i, face) in self.out.faces.iter().enumerate() {
+            for u in face.loops.iter().flatten() {
+                users[u.edge].insert(i);
+            }
+        }
+        let mut round: Vec<(BTreeSet<usize>, bool)> =
+            vec![(BTreeSet::new(), true); self.out.vertices.len()];
+        for (e, users) in self.out.edges.iter().zip(&users) {
+            for a in users {
+                self.apart.extend(users.range(a + 1..).map(|b| (*a, *b)));
+            }
+            if users.is_empty() {
+                continue;
+            }
+            for v in e.ends {
+                round[v].0.extend(users);
+                round[v].1 &= users.len() == 2;
+            }
+        }
+        for (faces, whole) in round {
+            if whole {
+                for a in &faces {
+                    self.apart.extend(faces.range(a + 1..).map(|b| (*a, *b)));
+                }
+            }
+        }
+    }
+}
+
+/// The faces that some references name.
+pub(super) fn chosen(
+    read: &Read<'_>,
+    references: &[catallax_recipe::FaceRef],
+) -> Result<BTreeSet<usize>, Refusal> {
+    let solid = read.solid;
+    let mut out = BTreeSet::new();
+    for reference in references {
+        let mut found: Vec<usize> = (0..solid.faces.len())
+            .filter(|f| reference.matches_origins(&solid.faces[*f].origins))
+            .filter(|f| {
+                reference.touching.iter().all(|pattern| {
+                    let mut uses = solid.faces[*f].loops.iter().flatten();
+                    uses.any(|u| {
+                        read.users[u.edge].iter().any(|(g, _)| {
+                            g != f && solid.faces[*g].origins.iter().any(|o| pattern.matches(o))
+                        })
+                    })
+                })
+            })
+            .collect();
+        if let Some(near) = &reference.near
+            && found.len() > 1
+        {
+            let p = near.0.each_ref().map(|x| x.value().to_f64_nearest());
+            let all = Kept {
+                read,
+                faces: found.clone(),
+                seeds: vec![OnceCell::new(); found.len()],
+            };
+            let mut gaps: Vec<(f64, usize)> = (0..found.len())
+                .map(|k| (all.from_face(k, p), found[k]))
+                .collect();
+            gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if gaps[1].0 - gaps[0].0 < 1e-9 {
+                return Err(refuse(
+                    "recipe.ambiguous-reference",
+                    "the near point is as near to two faces",
+                ));
+            }
+            found = vec![gaps[0].1];
+        }
+        if found.is_empty() {
+            return Err(refuse(
+                "tolerant.lost-face",
+                format!("no face matches {reference:?}"),
+            ));
+        }
+        out.extend(found);
+    }
+    Ok(out)
+}

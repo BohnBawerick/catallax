@@ -2379,11 +2379,12 @@ mod tests {
             faces: (0..rod.faces.len()).collect(),
             seeds: vec![OnceCell::new(); rod.faces.len()],
         };
-        let sources: Vec<usize> = (0..rod.faces.len()).collect();
+        let sheets = rod.faces.len();
         let hollow = level(-2.0).solid(dec).unwrap();
         let mut judge = |by: f64, hollow: &Solid| {
+            let sources: Vec<usize> = (0..hollow.faces.len()).collect();
             level(by)
-                .agrees(&kept, hollow, &sources, sources.len(), dec)
+                .agrees(&kept, hollow, &sources, sheets, dec)
                 .map_err(|refusal| refusal.detail)
         };
         judge(-2.0, &hollow).unwrap();

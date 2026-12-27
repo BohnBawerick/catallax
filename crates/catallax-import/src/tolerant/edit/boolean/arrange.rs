@@ -329,7 +329,9 @@ pub(in crate::tolerant::edit) fn arrange(
                     "a part of a moved face is too thin to place",
                 ));
             }
-            if !keep(face, &inside, dec)? {
+            let stays = keep(face, &inside, dec)?;
+            eprintln!("XPROBE region of {face} stays {stays} at {:?} loops {:?}", inside[0], region.loops.iter().map(|l| l.iter().map(|d| (d.piece, d.forward, pieces[d.piece].ends)).collect::<Vec<_>>()).collect::<Vec<_>>()); // XPROBE
+            if !stays {
                 continue;
             }
             sources.push(face);
@@ -405,11 +407,13 @@ fn open_edge(solid: &Solid) -> Option<usize> {
 }
 
 /// A closed curve started again at a corner on it, so that no end of it is a
-/// little beside the corner. `None` where there is none.
+/// little beside the corner. Where there is none it starts half way round: a
+/// search that found it began at the border of a surface, and an edge that ends
+/// beside a border goes a last little way over it.
 fn rolled(net: &Net<'_>, shares: &Shares) -> Option<Shares> {
     let e = &shares.edge;
     let [low, high] = e.range;
-    let (_, t) = net
+    let corner = net
         .vertices
         .iter()
         .filter(|v| shares.chords.bounds.grown(10.0 * JOIN + v.tol).holds(v.p))
@@ -419,7 +423,8 @@ fn rolled(net: &Net<'_>, shares: &Shares) -> Option<Shares> {
             let gap = dist(e.curve.point(t), v.p);
             (gap <= 10.0 * JOIN + 2.0 * v.tol).then_some((gap, t))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let t = corner.map_or(0.5 * (low + high), |(_, t)| t);
     let near = 1e-12 * (high - low);
     let (curve, range) = match &*e.curve {
         Curve::Spline(s) if t > low + near && t < high - near => {

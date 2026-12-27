@@ -175,6 +175,15 @@ impl numerical_fillet::Context {
             .inputs()
             .iter()
             .any(|(id, _)| self.edits.contains_key(*id));
+        // Trial only: a step that reads a form goes on the same way.
+        let reads_form = step.op.inputs().iter().any(|(id, _)| {
+            self.bodies.get(*id).is_some_and(|made| {
+                made.recipe()
+                    .steps
+                    .iter()
+                    .any(|s| &s.id == *id && matches!(s.op, Operation::Form { .. }))
+            })
+        });
         // The tools of a hole, and any tool against a fitted corner, are cut
         // by the one Boolean that knows contact and every surface kind.
         let cut_here = match &step.op {
@@ -184,7 +193,7 @@ impl numerical_fillet::Context {
             }
             _ => false,
         };
-        if !reads_edited && !cut_here {
+        if !reads_edited && !cut_here && !reads_form {
             return Ok(false);
         }
         self.edited_step(step, bodies, model, angles, dec)

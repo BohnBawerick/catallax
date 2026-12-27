@@ -625,3 +625,58 @@ fn mirrored_and_random_spline_prisms_match_an_independent_area() {
         all_three(&format!("seed {seed}"), (&a, 6.0), (&b, 4.0));
     }
 }
+
+/// Two plates that share a curved side, and two stacked on one outline, touch.
+/// The gap search has no answer for spline walls; the places where they meet do.
+#[test]
+fn spline_walls_that_fit_touch() {
+    let bow = [[10.0, -10.0], [13.0, -4.0], [13.0, 4.0], [10.0, 10.0]];
+    let back = [bow[3], bow[2], bow[1], bow[0]];
+    let left = [
+        line([-10.0, -10.0], bow[0]),
+        spline(bow),
+        line(bow[3], [-10.0, 10.0]),
+        line([-10.0, 10.0], [-10.0, -10.0]),
+    ];
+    let right = [
+        spline(back),
+        line(bow[0], [30.0, -10.0]),
+        line([30.0, -10.0], [30.0, 10.0]),
+        line([30.0, 10.0], bow[3]),
+    ];
+    let mut steps = prism("a", 6.0, &left, &[]).to_vec();
+    steps.extend(prism("b", 9.0, &right, &[]));
+    let recipe = catallax_app::soliddraft::convert(&part(steps, "b"))
+        .unwrap()
+        .recipe;
+    let mut built = evaluate(&recipe, &mut Decider::default()).unwrap();
+    let [a, b] = ["a", "b"].map(|name| built.bodies[&StepId::new(name.to_string()).unwrap()]);
+    for (name, other, by, want) in [
+        ("side by side", b, ["0", "0", "0"], "contact"),
+        ("side by side, higher", b, ["0", "0", "2"], "contact"),
+        ("stacked", a, ["0", "0", "6"], "contact"),
+        ("moved apart", b, ["1/2", "0", "0"], "clear"),
+        ("moved in", b, ["-1/2", "0", "0"], "clash"),
+        ("stacked too low", a, ["0", "0", "5"], "clash"),
+    ] {
+        let [x, y, z] = by.map(|v| Rational::parse(v).unwrap());
+        let map = Isometry::translation(RVector3::new(x, y, z));
+        let other = transformed_body(&mut built.model, other, &map, Clone::clone);
+        let (answer, work) = with_operation_budget(WORK, || {
+            body_relation(
+                &built.model,
+                a,
+                other,
+                &Accuracy::default(),
+                &mut Decider::default(),
+            )
+        });
+        let found = match answer.unwrap_or_else(|e| panic!("{name}: {e}")).value {
+            BodyRelation::Contact => "contact",
+            BodyRelation::Clear { .. } => "clear",
+            BodyRelation::Clash { .. } => "clash",
+        };
+        eprintln!("{name}: {found}, {work:?}");
+        assert_eq!(found, want, "{name}");
+    }
+}

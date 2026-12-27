@@ -1060,7 +1060,6 @@ impl Build<'_> {
         sheet_of: &mut [Option<usize>],
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let solid = self.read.solid;
         let spline = |f: usize| matches!(fates[f], Fate::Skin);
         let lives = |f: usize| !matches!(fates[f], Fate::None);
         let mut of: Vec<usize> = (0..fates.len()).collect();

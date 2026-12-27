@@ -336,6 +336,8 @@ pub fn form_solid(
     };
     match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
         EvaluationOutcome::Numerical(form) => Ok(form),
-        EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
+        EvaluationOutcome::Exact(_) | EvaluationOutcome::Tolerant(_) => {
+            unreachable!("a form is admitted with a proved bound")
+        }
     }
 }

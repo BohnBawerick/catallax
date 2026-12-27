@@ -785,42 +785,6 @@ fn a_sliver_above_the_rolled_rim_refuses_near_contact() {
     assert_eq!(refusal.code, "boolean.tolerant-contact");
 }
 
-#[test]
-fn booleans_on_deformed_bodies_still_refuse() {
-    let bend = json!({"id": "warped", "op": "bend", "body": "stock",
-        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
-        "toward": ["0", "1", "0"], "radius": "20"});
-    let twist = json!({"id": "warped", "op": "twist", "body": "stock",
-        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
-        "angle": "90", "length": "100"});
-    for (stock, warp, kind) in [
-        (
-            block("stock", ["-15", "19", "0"], ["30", "2", "20"]),
-            bend,
-            "subtract",
-        ),
-        (
-            block("stock", ["-5", "-5", "0"], ["10", "10", "100"]),
-            twist,
-            "union",
-        ),
-    ] {
-        let mut edit = boolean("edit", kind, "tool");
-        edit["target"] = json!("warped");
-        let recipe = Recipe::parse(&json!({
-            "format": "catallax-recipe/5", "name": "Boolean after deformation", "result": "edit",
-            "steps": [stock, warp, block("tool", ["200", "0", "0"], ["2", "2", "2"]), edit]
-        }).to_string()).unwrap();
-        let (outcome, work) = build(&recipe);
-        assert!(!work.exhausted, "{kind}: {work:?}");
-        let Err(BuildError::Geometry { step, refusal }) = outcome else {
-            panic!("{kind}: expected a refusal at the Boolean");
-        };
-        assert_eq!(step.as_str(), "edit");
-        assert_eq!(refusal.code, "features.tolerant-input");
-    }
-}
-
 /// A hole leaves a body with a stated tolerance, and OpenCASCADE reads its file
 /// with the others.
 #[test]

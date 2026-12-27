@@ -254,7 +254,17 @@ impl ParsedStep {
         &self,
         dec: &mut Decider,
     ) -> Result<Vec<ModelDeclaration>, ImportRefusal> {
+        Ok(self.models_and_representations(dec)?.0)
+    }
+
+    /// [`Self::model_declarations`], and every entity that may be a
+    /// representation, from one walk over the file.
+    pub(crate) fn models_and_representations(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<(Vec<ModelDeclaration>, Vec<EntityId>), ImportRefusal> {
         let mut out = Vec::new();
+        let mut representations = Vec::new();
         for (&id, e) in self.graph.iter() {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;
@@ -278,8 +288,14 @@ impl ParsedStep {
             if let Some(kind) = kind {
                 out.push(ModelDeclaration { entity: id, kind });
             }
+            if e.parts
+                .iter()
+                .any(|(kind, _)| kind.ends_with("REPRESENTATION"))
+            {
+                representations.push(id);
+            }
         }
-        Ok(out)
+        Ok((out, representations))
     }
 
     /// Existing exact-source recognition over the same parsed graph.

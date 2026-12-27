@@ -4,22 +4,51 @@
 
 use super::{along, meetings_along, section_data, sign};
 use crate::plane_spans::{PlanePoint, SpanMeetings, change_of_parameter, span_meetings};
+use crate::turned_spans::{self, TurnedPoint};
 use crate::{BezierSectionPair, Contact};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     BSplineCurve, BezierExtrusion, CurveId, GeomStore, Plane, Point3, Surface, Vector3,
 };
 
-fn number(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
-    if let Some(value) = value.plain_rational() {
-        return Ok(value);
+fn known(value: &Real, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
+    match value.plain_rational() {
+        Some(value) => Ok(Some(value)),
+        None => dec.rational_value(value),
     }
-    dec.rational_value(value)?.ok_or_else(|| {
+}
+
+fn number(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
+    known(value, dec)?.ok_or_else(|| {
         Refusal::new(
             "intersect.bezier-frame",
             "two polynomial profiles have no common frame with rational coordinates",
         )
     })
+}
+
+/// Two spans seen along a direction, in plain numbers or, where one is turned
+/// against the other by an angle with roots in it, in the numbers of the turn.
+pub(crate) enum Seen {
+    Plain([Vec<PlanePoint>; 2]),
+    Turned([Vec<TurnedPoint>; 2]),
+}
+
+impl Seen {
+    /// Everything the two spans have in common.
+    pub(crate) fn meetings(&self, dec: &mut Decider) -> Result<SpanMeetings, Refusal> {
+        match self {
+            Self::Plain([a, b]) => span_meetings(a, b, dec),
+            Self::Turned([a, b]) => turned_spans::span_meetings(a, b, dec),
+        }
+    }
+
+    fn change_of_parameter(&self, dec: &mut Decider) -> Result<Option<[Rational; 2]>, Refusal> {
+        match self {
+            Self::Plain([a, b]) => Ok(change_of_parameter(a, b)),
+            Self::Turned([a, b]) => turned_spans::change_of_parameter(a, b, dec),
+        }
+    }
 }
 
 /// Two sets of points as seen along a direction, and whether a turn seen in
@@ -28,13 +57,13 @@ fn number(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
 ///
 /// Rational points are carried along the direction to a coordinate plane. Any
 /// others are measured from the first profile's start along its chord and
-/// square to it: a rigid motion changes neither product, so they are the
-/// numbers the profile was drawn with.
+/// square to it: a rigid motion changes neither product, so for two profiles
+/// that share a turn they are the numbers the profiles were drawn with.
 pub(crate) fn seen_along(
     direction: &Vector3,
     sets: [&[Point3]; 2],
     dec: &mut Decider,
-) -> Result<([Vec<PlanePoint>; 2], bool), Refusal> {
+) -> Result<(Seen, bool), Refusal> {
     let rational: Option<Vec<Vec<_>>> = sets
         .iter()
         .map(|set| set.iter().map(Point3::as_rational).collect())
@@ -55,23 +84,33 @@ pub(crate) fn seen_along(
                 .collect()
         });
         let both = [sets.next().expect("two"), sets.next().expect("two")];
-        return Ok((both, d[k].sign() == Sign::Positive));
+        return Ok((Seen::Plain(both), d[k].sign() == Sign::Positive));
     }
     let start = &sets[0][0];
     let chord = sets[0][sets[0].len() - 1].minus(start);
     let across = direction.cross(&chord);
-    let mut place = |set: &[Point3]| -> Result<Vec<PlanePoint>, Refusal> {
+    let seen = sets.map(|set| -> Vec<TurnedPoint> {
         set.iter()
             .map(|p| {
                 let offset = p.minus(start);
-                Ok([
-                    number(&offset.dot(&chord), dec)?,
-                    number(&offset.dot(&across), dec)?,
-                ])
+                [offset.dot(&chord), offset.dot(&across)]
             })
             .collect()
-    };
-    Ok(([place(sets[0])?, place(sets[1])?], true))
+    });
+    let mut plain = [Vec::new(), Vec::new()];
+    for (plain, turned) in plain.iter_mut().zip(&seen) {
+        for p in turned {
+            let mut row = [Rational::zero(), Rational::zero()];
+            for (value, x) in row.iter_mut().zip(p) {
+                let Some(found) = known(x, dec)? else {
+                    return Ok((Seen::Turned(seen), true));
+                };
+                *value = found;
+            }
+            plain.push(row);
+        }
+    }
+    Ok((Seen::Plain(plain), true))
 }
 
 pub(crate) fn meetings(
@@ -159,8 +198,8 @@ pub(super) fn prove(
         return Ok(Some(Vec::new()));
     }
     let (first_controls, second_controls) = (controls(first), controls(second));
-    let ([a, b], _) = seen_along(normals[1], [&first_controls, &second_controls], dec)?;
-    let SpanMeetings { stretch, points } = span_meetings(&a, &b, dec)?;
+    let (seen, _) = seen_along(normals[1], [&first_controls, &second_controls], dec)?;
+    let SpanMeetings { stretch, points } = seen.meetings(dec)?;
     if let Some(stretch) = stretch {
         let whole = |ends: &[Rational; 2]| {
             let unit = [Rational::zero(), Rational::one()];
@@ -225,8 +264,8 @@ pub fn wall_change(
     if sign(&up.cross(other).norm_squared(), dec)? != Sign::Zero {
         return Ok(None);
     }
-    let (sets, _) = seen_along(up, [first.controls(), second.controls()], dec)?;
-    let Some(along) = change_of_parameter(&sets[0], &sets[1]) else {
+    let (seen, _) = seen_along(up, [first.controls(), second.controls()], dec)?;
+    let Some(along) = seen.change_of_parameter(dec)? else {
         return Ok(None);
     };
     let square = other.norm_squared();

@@ -180,10 +180,13 @@ impl PlainCurve {
             let off = set_off(run.off, off);
             let region = [run.range, [0.0, 1.0]];
             let mut paid = true;
-            let found = run
-                .strand
-                .net()
-                .search(law, off, region, best, slack, |uv, least| {
+            let found = run.strand.net().search(
+                law,
+                off,
+                region,
+                best.map(|best| (best, None)),
+                slack,
+                |uv, least| {
                     paid = meter.take(price);
                     if !paid {
                         return None;
@@ -195,8 +198,11 @@ impl PlainCurve {
                     }
                     let found = reach(run.parameter(uv[0]), meter);
                     paid = found.is_some();
-                    found.map(Some)
-                });
+                    // The strand of a spline has the curve's own parameters.
+                    let same = run.conic.is_none() && run.on.is_empty();
+                    found.map(|found| Some((found, same.then_some([found.uv[0], 0.0]))))
+                },
+            );
             if !paid {
                 return None;
             }
@@ -277,6 +283,8 @@ impl PlainSurface {
             SurfaceForm::Spline(net) => {
                 let law = Law::Own(target);
                 let price = self.price;
+                let own = |found: Climb| (found, Some(found.uv));
+                let best = best.map(own);
                 let found = net.search(&law, [off; 2], net.domain(), best, slack, |uv, least| {
                     if !meter.take(price) {
                         return None;
@@ -285,7 +293,7 @@ impl PlainSurface {
                     if least.is_some_and(|least| gap >= least) {
                         return Some(None);
                     }
-                    self.climb(target, uv, meter).map(Some)
+                    self.climb(target, uv, meter).map(|found| Some(own(found)))
                 });
                 found.map(|found| sure(found.at, found.at.gap - found.short))
             }

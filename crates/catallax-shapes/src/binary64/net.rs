@@ -4,7 +4,7 @@ use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
     basis::Row,
     climb,
-    nearest::{Law, Piece, ball, search},
+    nearest::{Found, Law, Piece, ball, search, shares},
     roundings,
     vector::*,
 };
@@ -30,6 +30,8 @@ pub struct Net {
 #[derive(Clone, Debug)]
 pub(super) struct Tree {
     pub groups: Vec<Group>,
+    /// What the products of two controls count for ([`shares`]).
+    pub shares: [Vec<f64>; 2],
 }
 #[derive(Clone, Debug)]
 pub(super) struct Group {
@@ -305,7 +307,10 @@ impl Net {
                 [[0, spans[0].len()], [0, spans[1].len()]],
                 &mut groups,
             );
-            Tree { groups }
+            Tree {
+                groups,
+                shares: self.degree.map(shares),
+            }
         })
     }
     /// Adds a group of spans, and its halves after it.
@@ -389,8 +394,9 @@ impl Net {
                 stop,
             )
         };
+        let own = |found: Climb| (found, Some(found.uv));
         let best = match seed {
-            Some(seed) => Some(steps(seed, &mut pay)?),
+            Some(seed) => Some(own(steps(seed, &mut pay)?)),
             None => None,
         };
         let slack = (4.0 * stop).max(SLACK);
@@ -409,7 +415,7 @@ impl Net {
                 if least.is_some_and(|least| length(sub(self.point(uv), target)) >= least) {
                     return Some(None);
                 }
-                steps(uv, &mut pay).map(Some)
+                steps(uv, &mut pay).map(|found| Some(own(found)))
             },
         )
     }
@@ -427,9 +433,9 @@ impl Net {
         law: &Law,
         off: [f64; 2],
         region: [[f64; 2]; 2],
-        best: Option<Climb>,
+        best: Option<Found>,
         slack: f64,
-        reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Climb>>,
+        reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Found>>,
     ) -> Option<Nearest> {
         search(self, law, off, region, best, slack, reach)
     }
@@ -456,7 +462,7 @@ impl Net {
                 if least.is_some_and(|least| law.gap(self.point(uv)) >= least) {
                     return Some(None);
                 }
-                steps(uv[0]).map(Some)
+                steps(uv[0]).map(|found| Some((found, None)))
             },
         )
     }

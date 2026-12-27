@@ -12,9 +12,14 @@
 //! "Computing the minimum distance between a point and a clamped B-spline
 //! surface", Graphical Models 71 (2009), theorem 1, taken to weights. It closes
 //! on the distance with the square of the part's size. A ball round the
-//! controls is asked first, since it costs less.
+//! controls is asked first, since it costs less, and then the plane through the
+//! best point square to the way to it.
+//!
+//! The part that holds the best point has points as near as one likes, so no
+//! bound of that kind closes it before it is tiny. It is closed whole where the
+//! squared distance only grows away from that point ([`Piece::grows_from`]).
 
-use super::{Frame, Jet, Net, Uv, vector::*};
+use super::{Frame, Jet, Net, Uv, bezier, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap};
 
 /// Newton steps of one climb.
@@ -37,6 +42,10 @@ pub struct Climb {
     /// Whether it ended where no small step comes nearer.
     pub settled: bool,
 }
+
+/// Where steps led, with its place on the spline that was searched, where that
+/// is known. A curve or surface made from the spline has places of its own.
+pub type Found = (Climb, Option<Uv>);
 
 /// The nearest point of a carrier.
 #[derive(Clone, Copy, Debug)]
@@ -209,8 +218,21 @@ impl Law {
             }
         }
     }
+    /// The unit vector from the target to a point, in what the distance is
+    /// measured in. `None` for a law that is no distance from a point.
+    fn away(&self, p: V) -> Option<(V, V)> {
+        let (target, d) = match self {
+            Self::Own(target) => (*target, sub(p, *target)),
+            Self::Swept(target, way) => {
+                let d = sub(p, *target);
+                (*target, along(d, *way, -dot(d, *way)))
+            }
+            Self::Turned(..) => return None,
+        };
+        unit(d).map(|n| (target, n))
+    }
     /// A lower bound of the distance over a piece with these controls.
-    fn floor(&self, piece: &Piece) -> f64 {
+    fn floor(&self, piece: &Piece, shares: &[Vec<f64>; 2]) -> f64 {
         let own = |c: &[f64; 4], target: V| sub([c[0], c[1], c[2]], scaled(target, c[3]));
         match self {
             Self::Own(target) => piece.least(
@@ -219,6 +241,7 @@ impl Law {
                     [x, y, z, 0.0]
                 },
                 [1.0; 4],
+                shares,
             ),
             Self::Swept(target, way) => piece.least(
                 |c| {
@@ -227,6 +250,7 @@ impl Law {
                     [x, y, z, 0.0]
                 },
                 [1.0; 4],
+                shares,
             ),
             Self::Turned(f, [out, up]) => {
                 // The distance r from the axis is a root, so it is taken from
@@ -253,6 +277,7 @@ impl Law {
                         [l[0], l[1], l[2] - up * c[3], c[3]]
                     },
                     [square, square, 1.0, out * (out - most)],
+                    shares,
                 )
             }
         }
@@ -270,7 +295,7 @@ pub(super) struct Piece {
 
 /// The shares `C(n, i) C(n, j) / C(2n, i + j)` of a product of two Bernstein
 /// forms.
-fn shares(n: usize) -> Vec<f64> {
+pub(super) fn shares(n: usize) -> Vec<f64> {
     let row = |n: usize| {
         let mut row = vec![1.0; n + 1];
         for k in 1..=n {
@@ -288,25 +313,32 @@ fn shares(n: usize) -> Vec<f64> {
 impl Piece {
     /// The root of the least ratio of the Bernstein coefficients of a square
     /// form in the controls to those of the squared weight.
-    fn least(&self, map: impl Fn(&[f64; 4]) -> [f64; 4], form: [f64; 4]) -> f64 {
+    fn least(
+        &self,
+        map: impl Fn(&[f64; 4]) -> [f64; 4],
+        form: [f64; 4],
+        [us, vs]: &[Vec<f64>; 2],
+    ) -> f64 {
         let [m, n] = self.degree;
         let mapped: Vec<[f64; 4]> = self.controls.iter().map(map).collect();
-        let (us, vs) = (shares(m), shares(n));
         let wide = 2 * n + 1;
         let mut sums = vec![[0.0_f64; 2]; (2 * m + 1) * wide];
+        // A product counts once for either order of its rows.
         for i in 0..=m {
-            for k in 0..=m {
-                let across = us[i * (m + 1) + k];
+            for k in i..=m {
+                let across = us[i * (m + 1) + k] * if k > i { 2.0 } else { 1.0 };
                 for j in 0..=n {
                     let a = i * (n + 1) + j;
+                    let p: [f64; 4] = std::array::from_fn(|x| form[x] * mapped[a][x]);
+                    let weight = self.controls[a][3];
                     for l in 0..=n {
                         let b = k * (n + 1) + l;
                         let share = across * vs[j * (n + 1) + l];
-                        let (p, q) = (&mapped[a], &mapped[b]);
-                        let square: f64 = (0..4).map(|x| form[x] * p[x] * q[x]).sum();
+                        let q = &mapped[b];
+                        let square = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
                         let sum = &mut sums[(i + k) * wide + j + l];
                         sum[0] += share * square;
-                        sum[1] += share * self.controls[a][3] * self.controls[b][3];
+                        sum[1] += share * weight * self.controls[b][3];
                     }
                 }
             }
@@ -316,6 +348,143 @@ impl Piece {
             .fold(f64::INFINITY, f64::min)
             .max(0.0)
             .sqrt()
+    }
+    /// How far the piece is at least from `target` along the unit vector `n`.
+    fn ahead(&self, target: V, n: V) -> f64 {
+        self.controls
+            .iter()
+            .map(|c| dot(sub([c[0], c[1], c[2]], scaled(target, c[3])), n) / c[3])
+            .fold(f64::INFINITY, f64::min)
+    }
+    /// Whether no point of the piece is nearer to `target` than the one at
+    /// `place` by more than `slack`, shown for the piece as a whole.
+    ///
+    /// With `p` that point, `r` the way from it to the target and `M = N - w p` for
+    /// a point `N / w` of the piece, the squared distance is more than at `p` by
+    /// `(|M|^2 - 2 w M . r) / w^2`. From `p` the piece goes on by `A du + B dv`, with
+    /// `A` and `B` means of the slopes of `M`, which lie in the hulls of its
+    /// control differences. `M . r` has no slope at `p` that leads nearer, so it
+    /// is no more than half its second derivatives' greatest values times the
+    /// squares. That leaves a form in `du` and `dv` with constant coefficients.
+    /// It is never negative where its determinant is not.
+    fn grows_from(&self, at: &Climb, place: Uv, target: V, slack: f64) -> bool {
+        const BESIDE: f64 = 1e-9;
+        let [m, n] = self.degree;
+        let inside: Uv = std::array::from_fn(|i| {
+            let [low, high] = self.part[i];
+            (place[i] - low) / (high - low)
+        });
+        if inside.iter().any(|s| !(-BESIDE..=1.0 + BESIDE).contains(s)) {
+            return false;
+        }
+        let inside = inside.map(|s| s.clamp(0.0, 1.0));
+        let r = sub(target, at.p);
+        let moved: Vec<V> = self
+            .controls
+            .iter()
+            .map(|c| sub([c[0], c[1], c[2]], scaled(at.p, c[3])))
+            .collect();
+        let height: Vec<f64> = moved.iter().map(|d| dot(*d, r)).collect();
+        let (light, heavy) = self
+            .controls
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(a, b), c| {
+                (a.min(c[3]), b.max(c[3]))
+            });
+        let index = |i: usize, j: usize| i * (n + 1) + j;
+        // The slopes of the height at the point, by each direction.
+        let rows: Vec<[f64; 2]> = height
+            .chunks(n + 1)
+            .map(|row| {
+                let row: Vec<[f64; 1]> = row.iter().map(|x| [*x]).collect();
+                let [[value], [slope]] = bezier::<1, 2>(&row, inside[1]);
+                [value, slope]
+            })
+            .collect();
+        let [[_, by_v], [by_u, _]] = bezier::<2, 2>(&rows, inside[0]);
+        // The place has to be the point's own.
+        let rows: Vec<V> = moved
+            .chunks(n + 1)
+            .map(|row| {
+                let [point] = bezier::<3, 1>(row, inside[1]);
+                point
+            })
+            .collect();
+        let [beside] = bezier::<3, 1>(&rows, inside[0]);
+        if length(beside) > 0.25 * slack * light {
+            return false;
+        }
+        let gain: f64 = [by_u, by_v]
+            .into_iter()
+            .zip(inside)
+            .map(|(slope, s)| (slope * (1.0 - s)).max(-slope * s))
+            .sum();
+        if heavy * gain > 0.5 * slack * at.gap * light * light {
+            return false;
+        }
+        // The mean of the slopes along a direction, and how far any is from it.
+        let slopes = |pairs: &mut dyn Iterator<Item = (usize, usize)>, degree: usize| {
+            let steps: Vec<V> = pairs
+                .map(|(a, b)| scaled(sub(moved[b], moved[a]), degree as f64))
+                .collect();
+            let mean = scaled(
+                steps.iter().fold([0.0; 3], |sum, d| add(sum, *d)),
+                1.0 / steps.len().max(1) as f64,
+            );
+            let far = steps
+                .iter()
+                .map(|d| length(sub(*d, mean)))
+                .fold(0.0, f64::max);
+            (mean, far)
+        };
+        let grid = |rows: usize, columns: usize| {
+            (0..rows).flat_map(move |i| (0..columns).map(move |j| (i, j)))
+        };
+        let (a, far_a) = slopes(
+            &mut grid(m, n + 1).map(|(i, j)| (index(i, j), index(i + 1, j))),
+            m,
+        );
+        let (b, far_b) = slopes(
+            &mut grid(m + 1, n).map(|(i, j)| (index(i, j), index(i, j + 1))),
+            n,
+        );
+        // The second derivatives of the height at most.
+        let bend = |steps: f64, values: &mut dyn Iterator<Item = f64>| {
+            heavy * steps * values.fold(0.0, f64::max)
+        };
+        let twice = |degree: usize| (degree * degree.saturating_sub(1)) as f64;
+        let h = |i: usize, j: usize| height[index(i, j)];
+        let uu = bend(
+            twice(m),
+            &mut grid(m.saturating_sub(1), n + 1)
+                .map(|(i, j)| h(i + 2, j) - 2.0 * h(i + 1, j) + h(i, j)),
+        );
+        let vv = bend(
+            twice(n),
+            &mut grid(m + 1, n.saturating_sub(1))
+                .map(|(i, j)| h(i, j + 2) - 2.0 * h(i, j + 1) + h(i, j)),
+        );
+        let uv = bend(
+            (m * n) as f64,
+            &mut grid(m, n)
+                .map(|(i, j)| (h(i + 1, j + 1) - h(i + 1, j) - h(i, j + 1) + h(i, j)).abs()),
+        );
+        let (long_a, long_b) = (length(a), length(b));
+        let square = |long: f64, far: f64, bend: f64| {
+            let least = long - far;
+            if least > 0.0 {
+                least * least - bend
+            } else {
+                -1.0
+            }
+        };
+        let (first, second) = (square(long_a, far_a, uu), square(long_b, far_b, vv));
+        let mixed = dot(a, b).abs() + long_a * far_b + long_b * far_a + far_a * far_b + uv;
+        match self.degree {
+            [_, 0] => first >= 0.0,
+            [0, _] => second >= 0.0,
+            _ => first > 0.0 && second > 0.0 && first * second >= mixed * mixed,
+        }
     }
     /// A point no farther than the second number from every point of the piece.
     fn ball(&self) -> (V, f64) {
@@ -421,18 +590,19 @@ impl Ord for Waiting {
     }
 }
 
-/// The nearest place of what `law` makes of a net, or of its points set off by
-/// a length between the two in `off`, inside a `region` of the net's parameters. `reach` climbs from a place of the net and gives
-/// `None` once the work is not paid for. `best` is an answer already known.
-/// A point nearer by less than `slack` is not looked for.
+/// The nearest place of what `law` makes of a net, or of its points set off by a
+/// length between the two in `off`, inside a `region` of the net's parameters.
+/// `reach` climbs from a place of the net and gives `None` once the work is not
+/// paid for. `best` is an answer already known. A point nearer by less than
+/// `slack` is not looked for.
 pub(super) fn search(
     net: &Net,
     law: &Law,
     off: [f64; 2],
     region: [[f64; 2]; 2],
-    mut best: Option<Climb>,
+    mut best: Option<Found>,
     slack: f64,
-    mut reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Climb>>,
+    mut reach: impl FnMut(Uv, Option<f64>) -> Option<Option<Found>>,
 ) -> Option<Nearest> {
     let tree = net.tree();
     // A point set off by a distance is at least the difference away.
@@ -448,6 +618,21 @@ pub(super) fn search(
         let gap = law.gap(middle);
         bound((gap - far).max(0.0), gap + far)
     };
+    let enough = |best: &Option<Found>, floor: f64| {
+        best.as_ref().is_some_and(|(at, _)| floor >= at.gap - slack)
+    };
+    // Whether the best point itself shows that a piece has none nearer.
+    let settles = |best: &Option<Found>, piece: &Piece| {
+        let Some((at, place)) = best.as_ref().filter(|_| !set_off) else {
+            return false;
+        };
+        let Some((target, n)) = law.away(at.p) else {
+            return false;
+        };
+        piece.ahead(target, n) >= at.gap - slack
+            || matches!(law, Law::Own(_))
+                && place.is_some_and(|place| piece.grows_from(at, place, target, slack))
+    };
     let meets = |part: &[[f64; 2]; 2]| {
         (0..2).all(|i| part[i][0] < region[i][1] && part[i][1] > region[i][0])
     };
@@ -460,15 +645,12 @@ pub(super) fn search(
     wait(&mut heap, round(tree.groups[0].ball), Part::Group(0));
     let mut looked = 0;
     while let Some(Waiting { floor, part, .. }) = heap.pop() {
-        let enough = |best: &Option<Climb>, floor: f64| {
-            best.as_ref().is_some_and(|b| floor >= b.gap - slack)
-        };
         if enough(&best, floor) {
             break;
         }
         looked += 1;
         if looked > PARTS
-            && let Some(at) = best
+            && let Some((at, _)) = best
         {
             return Some(Nearest {
                 at,
@@ -497,44 +679,36 @@ pub(super) fn search(
                     let middle = low + 0.5 * (high - low);
                     middle <= low || middle >= high
                 };
-                if piece.part.into_iter().any(done) {
+                // The best point may have come since the piece did.
+                if piece.part.into_iter().any(done) || settles(&best, &piece) {
                     continue;
                 }
                 piece.halves().map(Some)
             }
         };
         for piece in halves.into_iter().flatten() {
-            let least = |piece: &Piece| {
-                let near = law.floor(piece);
-                bound(
-                    near,
-                    if set_off {
-                        law.gap(piece.ball().0) + piece.ball().1
-                    } else {
-                        near
-                    },
-                )
-            };
-            let mut floor = floor.max(round(piece.ball()));
+            let ball = piece.ball();
+            let mut floor = floor.max(round(ball));
+            if enough(&best, floor) || settles(&best, &piece) {
+                continue;
+            }
+            let near = law.floor(&piece, &tree.shares);
+            floor = floor.max(bound(near, law.gap(ball.0) + ball.1));
             if enough(&best, floor) {
                 continue;
             }
-            floor = floor.max(least(&piece));
-            if enough(&best, floor) {
-                continue;
-            }
-            if let Some(found) = reach(piece.middle(), best.map(|b| b.gap))?
-                && best.is_none_or(|b| found.gap < b.gap)
+            if let Some(found) = reach(piece.middle(), best.map(|(at, _)| at.gap))?
+                && best.is_none_or(|(at, _)| found.0.gap < at.gap)
             {
                 best = Some(found);
             }
-            if !enough(&best, floor) {
+            if !enough(&best, floor) && !settles(&best, &piece) {
                 wait(&mut heap, floor, Part::Piece(piece));
             }
         }
     }
     // Nothing is nearer, at a crease too, where no step says so.
-    best.map(|at| Nearest {
+    best.map(|(at, _)| Nearest {
         at: Climb {
             settled: true,
             ..at

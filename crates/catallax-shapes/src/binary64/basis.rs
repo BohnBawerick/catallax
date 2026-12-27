@@ -221,31 +221,36 @@ pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> 
     let degree = controls.len() - 1;
     let knots = &ENDS[MAX_DEGREE - degree..MAX_DEGREE + degree + 2];
     let rows = Axis::taken(degree, knots, &[], degree + 1).rows::<O>(degree, s);
-    rows.map(|row| {
-        let mut sum = [0.0; D];
-        for (control, share) in controls.iter().zip(row) {
-            for x in 0..D {
-                sum[x] += share * control[x];
-            }
-        }
-        sum
-    })
+    rows.map(|row| summed(controls, row))
 }
 
 /// The point of a spline without weights whose controls have `D` numbers, held
 /// to its ends. `None` where the knots are none for so many controls.
 pub fn blend<const D: usize>(knots: &[f64], controls: &[[f64; D]], t: f64) -> Option<[f64; D]> {
+    blends::<D, 1>(knots, controls, t).map(|[point]| point)
+}
+
+/// The same with as many of its derivatives as there are more rows.
+pub fn blends<const D: usize, const O: usize>(
+    knots: &[f64],
+    controls: &[[f64; D]],
+    t: f64,
+) -> Option<[[f64; D]; O]> {
     let degree = knots.len().checked_sub(controls.len() + 1)?;
     let axis = Axis::new(degree, knots, controls.len())?;
     let [low, high] = axis.domain();
     let t = t.max(low).min(high);
     let span = axis.span(t, Knot::Starts);
-    let [shares] = axis.rows::<1>(span, t);
+    let own = &controls[span - degree..=span];
+    Some(axis.rows::<O>(span, t).map(|row| summed(own, row)))
+}
+
+fn summed<const D: usize>(controls: &[[f64; D]], shares: Row) -> [f64; D] {
     let mut sum = [0.0; D];
-    for (control, share) in controls[span - degree..=span].iter().zip(shares) {
+    for (control, share) in controls.iter().zip(shares) {
         for x in 0..D {
             sum[x] += share * control[x];
         }
     }
-    Some(sum)
+    sum
 }

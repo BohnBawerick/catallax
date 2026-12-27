@@ -2445,7 +2445,8 @@ impl Build<'_> {
 /// Makes one corner of those that are no farther apart than what they state and
 /// a touch, as a Boolean does with those of two bodies, and takes away an edge of no
 /// length between two of them. A file may have either, and what goes round a
-/// corner has to find all that is there.
+/// corner has to find all that is there. A turned face that is a cylinder, cone,
+/// ball or ring is stated as one.
 pub(super) fn joined(solid: &mut Solid) {
     const NEAR: f64 = 1e-6;
     let all = &solid.vertices;
@@ -2486,6 +2487,9 @@ pub(super) fn joined(solid: &mut Solid) {
         }
     }
     solid.vertices = left;
+    for face in &mut solid.faces {
+        as_plain(face, &solid.edges, false);
+    }
 }
 
 /// A surface turned from a line or a circle as the plane, cylinder, cone, ball
@@ -2554,25 +2558,35 @@ fn plain(surface: &Surface) -> Option<Surface> {
     }
 }
 
+/// States a turned face as the plain surface it is, and says whether it did. A
+/// plane has no seam, so one is left turned where its seam has to stay.
+fn as_plain(face: &mut Face, edges: &[Edge], flat: bool) -> bool {
+    let Some(surface) = plain(&face.surface) else {
+        return false;
+    };
+    if !flat && matches!(surface, Surface::Plane(_)) {
+        return false;
+    }
+    let p = match face.loops.iter().flatten().next() {
+        Some(u) => {
+            let e = &edges[u.edge];
+            e.curve.point(e.middle())
+        }
+        None => face.surface.point([0.3, 0.3]),
+    };
+    let normals = [&*face.surface, &surface].map(|s| s.foot(p, None).normal);
+    face.same = face.same == (dot(normals[0], normals[1]) > 0.0);
+    face.surface = Arc::new(surface);
+    true
+}
+
 /// The body with no seam on the faces that go round their surface. A seam bounds
 /// nothing. Moved, it would lie on two borders of one surface that are the same
 /// but for their last digits. One that ends at the tip of a cone leaves the tip.
 pub(super) fn unseamed(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for face in &mut out.faces {
-        let turned = matches!(*face.surface, Surface::Revolution { .. });
-        if let Some(surface) = plain(&face.surface) {
-            let p = match face.loops.iter().flatten().next() {
-                Some(u) => {
-                    let e = &solid.edges[u.edge];
-                    e.curve.point(e.middle())
-                }
-                None => face.surface.point([0.3, 0.3]),
-            };
-            let normals = [&*face.surface, &surface].map(|s| s.foot(p, None).normal);
-            face.same = face.same == (dot(normals[0], normals[1]) > 0.0);
-            face.surface = Arc::new(surface);
-        }
+        let turned = as_plain(face, &solid.edges, true);
         let goes_round = match &*face.surface {
             Surface::Plane(_) => turned,
             Surface::Patch(p) => p.closed().contains(&true),

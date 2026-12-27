@@ -41,6 +41,7 @@
 use std::collections::BTreeSet;
 
 use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_shapes::clear_by;
 
 use super::{
     EntityKind, EntityTolerance, PAIR_INFLATION, PairVerdict, fitted_feature_reach_mm, own_fitted,
@@ -1176,6 +1177,9 @@ fn close_pairs(
     // entity of a pair the pair rule decides from a measured distance.
     let mut roundings: Vec<Option<f64>> = vec![None; entities.len()];
     let mut found = Vec::new();
+    // Points that hold each entity, found when a pair first asks. A conic has
+    // none and is always measured.
+    let mut hulls: Vec<Option<Option<Vec<[f64; 3]>>>> = vec![None; entities.len()];
     for (i, j) in candidates {
         let (a, b) = (&entities[i], &entities[j]);
         dec.charge_work(1)?;
@@ -1192,6 +1196,28 @@ fn close_pairs(
             continue;
         }
         let reach = pair_reach(a.tolerance, b.tolerance);
+        // Boxes of long slanted entities overlap far from where they are. A
+        // plane between the two, or none, costs a small part of a measurement.
+        for index in [i, j] {
+            if hulls[index].is_none() {
+                let own = match &entities[index].shape {
+                    Shape::Point(p) => Some(vec![*p]),
+                    Shape::Curve(k) => curves[*k].holding(),
+                    Shape::Face(k) => match (&surfaces[*k], &faces[*k]) {
+                        (Some(surface), _) => surface.holding(rects[*k]),
+                        (None, Some(face)) => face.surface.holding(rects[*k]),
+                        (None, None) => None,
+                    },
+                };
+                hulls[index] = Some(own);
+            }
+        }
+        if let (Some(Some(p)), Some(Some(q))) = (&hulls[i], &hulls[j]) {
+            dec.charge_work(((p.len() + q.len()) as u64).div_ceil(4))?;
+            if clear_by(p, q, reach) {
+                continue;
+            }
+        }
         for shape in [&a.shape, &b.shape] {
             match shape {
                 Shape::Curve(k) if sampled[*k].is_none() => {

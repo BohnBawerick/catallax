@@ -25,7 +25,7 @@ impl RationalPatch {
             normal[2].clone(),
             -offset,
         ];
-        for span in &self.data.spans {
+        for span in self.spans() {
             let mut coefficients = BTreeMap::<Vec<u32>, Real>::new();
             for (coordinate, factor) in span.coordinates.iter().zip(&factors) {
                 for (monomial, coefficient) in coordinate.terms() {

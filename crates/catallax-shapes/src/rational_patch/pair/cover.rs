@@ -84,8 +84,8 @@ impl RetainedSource {
 
     pub(super) fn span(&self, chart: usize, span: usize) -> &Span {
         match self {
-            Self::Patch(patch) => &patch.data.spans[span],
-            Self::Atlas(atlas) => &atlas.charts()[chart].patch().data.spans[span],
+            Self::Patch(patch) => &patch.spans()[span],
+            Self::Atlas(atlas) => &atlas.charts()[chart].patch().spans()[span],
             Self::Original(source) => {
                 assert_eq!(span, 0, "an original source unit contains one tensor span");
                 &source.units[chart].span
@@ -119,8 +119,7 @@ impl<'a> Source<'a> {
             .flat_map(|source| {
                 source.charts().enumerate().flat_map(|(chart, patch)| {
                     patch
-                        .data
-                        .spans
+                        .spans()
                         .iter()
                         .enumerate()
                         .map(move |(index, span)| (chart, index, span))

@@ -24,6 +24,15 @@ struct Copy<'a, F> {
     // Replaced edges whose replacement runs against the source edge.
     reversed: BTreeSet<EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
+    // Names that take the place of the source's own.
+    names: Names,
+}
+
+/// Names by source face and edge.
+#[derive(Default)]
+struct Names {
+    faces: BTreeMap<FaceId, Vec<Origin>>,
+    edges: BTreeMap<EdgeId, Vec<EdgeName>>,
 }
 
 fn reverse(sense: Sense) -> Sense {
@@ -155,15 +164,18 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             end,
             tolerance: edge.tolerance,
         });
-        let constructions = self
-            .model
-            .edge_constructions(id)
-            .iter()
-            .filter_map(|name| {
-                let [a, b] = name.between();
-                EdgeName::new((self.origin)(a), (self.origin)(b)).ok()
-            })
-            .collect();
+        let constructions = match self.names.edges.remove(&id) {
+            Some(names) => names,
+            None => self
+                .model
+                .edge_constructions(id)
+                .iter()
+                .filter_map(|name| {
+                    let [a, b] = name.between();
+                    EdgeName::new((self.origin)(a), (self.origin)(b)).ok()
+                })
+                .collect(),
+        };
         self.model.record_edge_constructions(mapped, constructions);
         self.edges.insert(id, mapped);
         mapped
@@ -200,12 +212,15 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             return *mapped;
         }
         let face = self.model.face(id).clone();
-        let origins = self
-            .model
-            .face_origins(id)
-            .iter()
-            .map(&mut self.origin)
-            .collect();
+        let origins = match self.names.faces.remove(&id) {
+            Some(names) => names,
+            None => self
+                .model
+                .face_origins(id)
+                .iter()
+                .map(&mut self.origin)
+                .collect(),
+        };
         let surface = self.surface(face.surface);
         let loops = face.loops.iter().map(|l| self.loop_(*l)).collect();
         for lp in &face.loops {
@@ -364,6 +379,17 @@ pub fn transformed_body(
     });
     let base = model.blend_base(body).filter(|_| saddle);
     let copy = copied(model, body, map, &mut origin);
+    // A turn is kept, so that a question about two copies can leave out what
+    // both share.
+    if !crate::placement::keeps_axes(map) || model.placement(body).is_some() {
+        model.record_placement(
+            copy,
+            crate::Placement {
+                source: body,
+                map: map.clone(),
+            },
+        );
+    }
     if let Some(base) = base {
         let base = copied(model, base, map, &mut origin);
         model.record_blend_base(copy, base);
@@ -389,6 +415,7 @@ fn copied(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     copy.body(body)
 }
@@ -417,6 +444,7 @@ pub fn substituted_body(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     copy.body(body)
 }
@@ -455,7 +483,71 @@ pub fn rejoined_body(
         edges,
         reversed,
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     let copied = copy.body(body);
     (copied, copy.faces)
+}
+
+/// The faces and the edges of one body with those in the same places of another
+/// that is a moved copy of the same body. `reversed` says that the loops of the two
+/// run opposite ways.
+pub fn counterparts(
+    model: &Model,
+    from: BodyId,
+    to: BodyId,
+    reversed: bool,
+) -> (BTreeMap<FaceId, FaceId>, BTreeMap<EdgeId, EdgeId>) {
+    let mut faces = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    let pairs = model.faces_of_body(from).into_iter();
+    for (a, b) in pairs.zip(model.faces_of_body(to)) {
+        faces.insert(a, b);
+        for (p, q) in model.face(a).loops.iter().zip(&model.face(b).loops) {
+            let (Loop::Coedges(p), Loop::Coedges(q)) = (model.loop_(*p), model.loop_(*q)) else {
+                continue;
+            };
+            let last = q.len().saturating_sub(1);
+            for (i, coedge) in p.iter().enumerate() {
+                if let Some(other) = q.get(if reversed { last - i } else { i }) {
+                    edges.insert(model.coedge(*coedge).edge, model.coedge(*other).edge);
+                }
+            }
+        }
+    }
+    (faces, edges)
+}
+
+/// A moved copy of a source body that keeps the names of `named`, itself a copy of
+/// the same source whose loops run the other way when the flag says so.
+pub(crate) fn placed_copy(
+    model: &mut Model,
+    (source, map): (BodyId, &Isometry),
+    (named, reversed): (BodyId, bool),
+) -> BodyId {
+    let (faces, edges) = counterparts(model, source, named, reversed);
+    let names = Names {
+        faces: faces
+            .into_iter()
+            .map(|(own, face)| (own, model.face_origins(face).to_vec()))
+            .collect(),
+        edges: edges
+            .into_iter()
+            .map(|(own, edge)| (own, model.edge_constructions(edge).to_vec()))
+            .collect(),
+    };
+    let mut copy = Copy {
+        model,
+        map: Some(map),
+        origin: Origin::clone,
+        surfaces: BTreeMap::new(),
+        curves: BTreeMap::new(),
+        points: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        reversed: BTreeSet::new(),
+        faces: BTreeMap::new(),
+        names,
+    };
+    copy.body(source)
 }

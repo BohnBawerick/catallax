@@ -256,6 +256,9 @@ fn boolean_impl(
             ),
         });
     }
+    if let Some(answer) = framed(model, [a, b], op, dec, merge, history.as_deref_mut())? {
+        return Ok(answer);
+    }
     let before = dec.stats().clone();
     let merged = if merge
         && a != b
@@ -374,6 +377,46 @@ fn combine_on_patches(
         }
     }
     Ok((answer, patched.walls))
+}
+
+/// The answer for two turned solids, worked out where the first was made and
+/// moved back. Nothing for solids that have no turn in common.
+fn framed(
+    model: &mut Model,
+    bodies: [BodyId; 2],
+    op: BoolOp,
+    dec: &mut Decider,
+    merge: bool,
+    history: Option<&mut SubtractionHistory>,
+) -> Result<Option<BooleanAnswer>, BooleanRefusal> {
+    let frame =
+        catallax_topology::common_frame(model, bodies, dec).map_err(|refusal| BooleanRefusal {
+            stage: Stage::Intersect,
+            refusal,
+        })?;
+    let Some(frame) = frame else {
+        return Ok(None);
+    };
+    let [a, b] = frame.bodies;
+    let mut own = history.is_some().then(SubtractionHistory::default);
+    let mut answer = boolean_impl(model, a, b, op, dec, merge, own.as_mut())?;
+    let there = catallax_topology::transformed_body(model, answer.body, &frame.back, Clone::clone);
+    if let (Some(history), Some(own)) = (history, own) {
+        let (faces, edges) =
+            catallax_topology::counterparts(model, answer.body, there, frame.back.reversing());
+        for (face, sources) in own.faces {
+            let mut sources: Vec<FaceId> = sources.iter().map(|id| frame.faces[id]).collect();
+            sources.sort();
+            history.faces.insert(faces[&face], sources);
+        }
+        for (edge, sources) in own.edges {
+            let mut sources: Vec<EdgeId> = sources.iter().map(|id| frame.edges[id]).collect();
+            sources.sort();
+            history.edges.insert(edges[&edge], sources);
+        }
+    }
+    answer.body = there;
+    Ok(Some(answer))
 }
 
 /// Both operands with one carrier for the walls that stand on one curve.

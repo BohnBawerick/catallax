@@ -133,7 +133,7 @@ impl RationalPatch {
     ) -> Result<Option<Vec<(Real, Point3)>>, Refusal> {
         let mut found: Vec<(Real, Point3)> = Vec::new();
         let fixed = RealPoly::constant(2, Real::from_rational(u.clone()));
-        for span in &self.data.spans {
+        for span in self.spans() {
             dec.check_deadline()?;
             let [[lo, hi], along] = &span.domain;
             if u <= lo || u >= hi {
@@ -168,7 +168,7 @@ impl RationalPatch {
         dec: &mut Decider,
     ) -> Result<Option<usize>, Refusal> {
         'constant: for constant in 0..2 {
-            for span in &self.data.spans {
+            for span in self.spans() {
                 for (monomial, coefficient) in cutter.equation(span).terms() {
                     if monomial.exponents()[1 - constant] != 0
                         && exact_sign(&coefficient, dec)? != Sign::Zero
@@ -200,7 +200,7 @@ impl RationalPatch {
         at: &[Ball; 2],
         dec: &Decider,
     ) -> Result<bool, Refusal> {
-        for span in &self.data.spans {
+        for span in self.spans() {
             let apart = (0..2).any(|axis| {
                 at[axis].hi() < span.domain[axis][0] || span.domain[axis][1] < at[axis].lo()
             });

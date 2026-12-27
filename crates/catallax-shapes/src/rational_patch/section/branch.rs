@@ -146,11 +146,11 @@ impl PatchSectionBranch {
             .map(|cell| (cell.chart, cell.solved, &cell.domain, &cell.ends))
     }
     fn span(&self, cell: &ArcCell) -> &Span {
-        &self.charts[cell.chart].data.spans[cell.span]
+        &self.charts[cell.chart].spans()[cell.span]
     }
     /// The cut's equation in the parameters of a chart of one span.
     pub(crate) fn chart_equation(&self, chart: usize) -> Option<RealPoly> {
-        (self.charts[chart].data.spans.len() == 1).then(|| self.cut_on(chart, 0))
+        (self.charts[chart].spans().len() == 1).then(|| self.cut_on(chart, 0))
     }
     /// The cut's equation in the parameters of a span.
     fn cut_on(&self, chart: usize, span: usize) -> RealPoly {
@@ -158,7 +158,7 @@ impl PatchSectionBranch {
             Some((charts, surface)) => (charts, surface),
             None => (&self.charts, &self.surface),
         };
-        surface.equation(&charts[chart].data.spans[span])
+        surface.equation(&charts[chart].spans()[span])
     }
     /// Exact cutting surface.
     pub fn surface(&self) -> &SectionSurface {
@@ -504,7 +504,7 @@ impl PatchSectionBranch {
         let [own] = &*self.charts else {
             return None;
         };
-        if own.data.spans.len() != 1 || chart.data.spans.len() != 1 {
+        if own.spans().len() != 1 || chart.spans().len() != 1 {
             return None;
         }
         let cells = self
@@ -873,7 +873,7 @@ pub(crate) fn search_cover(
     let mut points: Vec<CornerContact> = Vec::new();
     for (ci, patch) in cover.charts.iter().enumerate() {
         let [du, dv] = patch.carrier().degrees();
-        for (si, span) in patch.data.spans.iter().enumerate() {
+        for (si, span) in patch.spans().iter().enumerate() {
             let h = patch.carrier().span_bezier_controls(span.indices, dec)?;
             if !surface.retains_span(&h, dec)? {
                 record.empty_cells += 1;

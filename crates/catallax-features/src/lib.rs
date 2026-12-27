@@ -69,6 +69,8 @@ pub mod fillet;
 mod fillet_build;
 /// Exact spherical corners where three perpendicular convex strips meet.
 pub mod fillet_corner;
+/// A smooth closed body from a cage of flat faces.
+pub mod form;
 /// Editable numerical sweeps with guides, twist and helical paths.
 pub mod general_sweep;
 pub mod grade;

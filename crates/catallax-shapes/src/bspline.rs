@@ -708,6 +708,11 @@ impl BSplineSurface {
     pub fn weights(&self) -> &[Real] {
         &self.data.weights
     }
+    /// Whether every weight is the same, so that the surface is a polynomial
+    /// spline of its controls.
+    pub(crate) fn has_constant_weight(&self) -> bool {
+        self.data.constant_weight
+    }
     /// Cheap positive definition identity, not a negative geometry comparison.
     pub fn same_definition(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)

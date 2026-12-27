@@ -162,6 +162,16 @@ impl FramedSurface {
         self.surface.hull(rect)
     }
 
+    /// Points whose hull holds the surface over the u/v rectangle `rect`, where
+    /// it is a spline: the controls that its box is read from.
+    pub(in crate::numerical) fn holding(&self, rect: [[f64; 2]; 2]) -> Option<Vec<[f64; 3]>> {
+        let Surface64::Spline(net) = &self.surface else {
+            return None;
+        };
+        let controls = net.controls_over(rect).into_iter();
+        Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
+    }
+
     /// A box that holds the surface over the u/v rectangle `rect`, or `None`
     /// for a plane, whose faces lie inside the box of their edges. A surface
     /// of revolution is held by the box of its local frame's extent: its
@@ -410,6 +420,19 @@ impl FramedCurve {
                 .into_iter()
                 .map(|t| self.curve.point(t, &mut self.scratch).error)
                 .fold(0.0, f64::max)
+    }
+
+    /// Points whose hull holds the curve over its range: the two ends of a line
+    /// or the controls of a spline. `None` for a conic.
+    pub(in crate::numerical) fn holding(&mut self) -> Option<Vec<[f64; 3]>> {
+        match &self.curve {
+            Curve64::Line { .. } => Some(self.range.map(|t| self.point(t)).to_vec()),
+            Curve64::Spline(spline) => {
+                let controls = spline.controls.iter();
+                Some(controls.map(|[x, y, z, w]| [x / w, y / w, z / w]).collect())
+            }
+            Curve64::Conic { .. } | Curve64::Sampled(_) => None,
+        }
     }
 
     /// A box that holds the curve over its range: the two ends of a line,
@@ -1060,6 +1083,7 @@ pub fn plan(
         evaluations: 0,
         other: 0,
         charged: 0,
+        paid: 0,
     };
     let breaks = breaks(&mut search, hints, dec);
     if breaks.is_err() {
@@ -1098,6 +1122,9 @@ struct Search<'a> {
     /// Work other than residual evaluations: transforms and domain probes.
     other: u64,
     charged: u64,
+    /// What of [`Lifted::owed`] is charged. It is the operation's work and not
+    /// the edge's, as rounding a whole net is.
+    paid: u64,
 }
 
 impl Search<'_> {
@@ -1147,11 +1174,13 @@ impl Search<'_> {
     /// piece, doubling and polish, so the operation allowance is checked that
     /// often.
     fn settle(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
-        let due = self.spent() - self.charged;
+        let owed = self.lifted.owed();
+        let due = self.spent() - self.charged + (owed - self.paid);
         if due == 0 {
             return Ok(());
         }
         self.charged = self.spent();
+        self.paid = owed;
         dec.charge_work(due)
     }
 }
@@ -1257,6 +1286,7 @@ fn under_allowance<T>(
         evaluations: 0,
         other: 0,
         charged: 0,
+        paid: 0,
     };
     let found = run(&mut search, dec);
     *spent = spent.saturating_add(search.spent());

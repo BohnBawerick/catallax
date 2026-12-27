@@ -146,10 +146,14 @@ pub(super) fn between_stations(
 struct Trace {
     uv: Vec<[f64; 2]>,
     points: Vec<NativeSample>,
+    /// The edge is a side of the surface, so nothing between the stations can
+    /// be open.
+    side: bool,
 }
 
 /// Follows the edge along the surface, each station's search starting from the
-/// one before it and the first from `previous`, where the last use ended.
+/// one before it and the first from `previous`, where the last use ended. An
+/// edge that is a side of the surface is read off it ([`PlainSurface::side`]).
 ///
 /// On a surface that closes without a period one point has two places, at
 /// either limit. There the search goes outwards from the middle of the edge,
@@ -163,13 +167,29 @@ fn trace(
     previous: Option<[f64; 2]>,
     meter: &mut Meter,
 ) -> Trace {
-    let start = if surface.closes(meter).contains(&true) {
-        STATIONS / 2
-    } else {
-        0
-    };
+    let closes = surface.closes(meter).contains(&true);
+    let along = |station: usize| if forward { station } else { STATIONS - station };
+    if !closes && let Some(side) = surface.side(&edge.curve, meter) {
+        let uv: Option<Vec<_>> = (0..=STATIONS)
+            .map(|station| side.uv(edge.points[along(station)].0))
+            .collect();
+        if let Some(uv) = uv {
+            let points = (0..=STATIONS)
+                .map(|station| {
+                    let point = edge.points[along(station)].1.point_mm;
+                    sample((point, surface.rounding(point)))
+                })
+                .collect();
+            return Trace {
+                uv,
+                points,
+                side: true,
+            };
+        }
+    }
+    let start = if closes { STATIONS / 2 } else { 0 };
     let mut place = |station: usize, seed: Option<[f64; 2]>| {
-        let (_, target) = edge.points[if forward { station } else { STATIONS - station }];
+        let (_, target) = edge.points[along(station)];
         let nearest = surface.project(target.point_mm, seed, meter);
         let there = sample((nearest.point, surface.rounding(nearest.point)));
         (nearest.uv, there)
@@ -195,7 +215,11 @@ fn trace(
             uv[at][0] = uv[beside][0];
         }
     }
-    Trace { uv, points }
+    Trace {
+        uv,
+        points,
+        side: false,
+    }
 }
 
 /// Gives stations the angle of one beside them where they cannot tell the two
@@ -373,6 +397,7 @@ pub(in super::super) fn check_body(
                 let scope = &body.edges[usage.edge].name;
                 let mut samples = Vec::with_capacity(STATIONS + 1);
                 let mut places = Vec::with_capacity(STATIONS + 1);
+                let side = trace.side;
                 for (station, (uv, there)) in std::iter::zip(trace.uv, trace.points).enumerate() {
                     let index = if usage.forward {
                         station
@@ -417,13 +442,20 @@ pub(in super::super) fn check_body(
                         converged: true,
                     });
                 }
-                let widest = widest(
-                    &edge.curve,
-                    &surface,
-                    &places,
-                    body.options.initial_mm.to_f64_nearest(),
-                    &mut meter,
-                );
+                let widest = if side {
+                    Widest {
+                        gap: places.iter().map(|place| place.gap).fold(0.0, f64::max),
+                        places: 0,
+                    }
+                } else {
+                    widest(
+                        &edge.curve,
+                        &surface,
+                        &places,
+                        body.options.initial_mm.to_f64_nearest(),
+                        &mut meter,
+                    )
+                };
                 meter.charge(dec)?;
                 let residual = widest.gap;
                 tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;

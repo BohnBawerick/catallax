@@ -30,6 +30,7 @@ pub(super) enum TopoOp {
     NamedFace(Face, Vec<Origin>),
     EdgeConstructions(EdgeId, Vec<EdgeName>),
     BlendBase(BodyId, BodyId),
+    Placement(BodyId, std::sync::Arc<crate::Placement>),
     Shell(Shell),
     Lump(Lump),
     Body(Body),
@@ -137,6 +138,7 @@ pub(crate) enum TopoRead {
     FaceOrigins(FaceId),
     EdgeConstructions(EdgeId),
     BlendBase(BodyId),
+    Placement(BodyId),
     EdgeCoedges(EdgeId),
     CoedgeOwner(CoedgeId),
     ChartExpansion(BodyId),
@@ -329,6 +331,14 @@ impl Model {
             TopoRead::BlendBase(body) => {
                 !old(7, body.index()) || base.blend_bases.get(&body) == self.blend_bases.get(&body)
             }
+            TopoRead::Placement(body) => {
+                !old(7, body.index())
+                    || match (base.placements.get(&body), self.placements.get(&body)) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                        _ => false,
+                    }
+            }
             TopoRead::EdgeCoedges(edge) => {
                 !old(1, edge.index())
                     || base.edge_coedges[edge.index() as usize]
@@ -424,6 +434,15 @@ impl Model {
                 }
                 TopoOp::BlendBase(blend, base) => {
                     self.record_blend_base(remap.body(*blend), remap.body(*base));
+                }
+                TopoOp::Placement(copy, placement) => {
+                    self.record_placement(
+                        remap.body(*copy),
+                        crate::Placement {
+                            source: remap.body(placement.source),
+                            map: placement.map.clone(),
+                        },
+                    );
                 }
                 TopoOp::Shell(shell) => {
                     self.add_shell(Shell {

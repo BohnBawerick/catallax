@@ -870,7 +870,7 @@ impl RationalPatch {
     ) -> Result<Option<[Real; 2]>, Refusal> {
         math::validate_point(point, dec)?;
         let mut found: Option<[Real; 2]> = None;
-        for span in &self.data.spans {
+        for span in self.spans() {
             let equations = projected(span, point, &self.data.projection);
             for at in roots(&equations, &span.domain, dec)? {
                 if let Some(previous) = &found {
@@ -1088,7 +1088,7 @@ impl RationalPatch {
             affine::Preimage::Unsupported => {}
         }
         // A turned profile gives its preimages one parameter at a time.
-        if let [span] = self.data.spans.as_slice()
+        if let [span] = self.spans()
             && let Some((eliminant, axis)) = turned_eliminant(self.carrier(), span, point)
             && !eliminant.is_zero(dec)?
         {
@@ -1127,7 +1127,7 @@ impl RationalPatch {
         dec: &mut Decider,
     ) -> Result<Vector3, Refusal> {
         let mut normal: Option<Vector3> = None;
-        for span in &self.data.spans {
+        for span in self.spans() {
             if !contains(&span.domain, at, dec)? {
                 continue;
             }
@@ -1217,7 +1217,7 @@ impl RationalPatch {
         // its parameters is that very point: the certified chart is
         // injective. It is reported as the origin itself, at station zero.
         let start = self.data.placed.get(origin, dec)?.flatten();
-        for span in &self.data.spans {
+        for span in self.spans() {
             let residuals: [RealPoly; 3] = std::array::from_fn(|i| {
                 &span.coordinates[i] - &span.coordinates[3].scale(values[i])
             });
@@ -1279,8 +1279,7 @@ impl RationalPatch {
             return Err(unproven("inverse box precision exceeds caller policy"));
         }
         let mut pending: Vec<_> = self
-            .data
-            .spans
+            .spans()
             .iter()
             .map(|span| (span.domain.clone(), 0u32))
             .collect();

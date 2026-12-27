@@ -364,7 +364,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (0, 2, Exact("1")),              // tray P4 / lattice bracket P6 beside the tray
     (0, 3, Apart("8.99999")),        // tray P4 / housing P5 upright beyond the tray
     (0, 4, Exact("24")),             // tray P4 / pin of radius 7 in the housing bore
-    (0, 5, Wide("3.53864")),         // tray P4 / boss P3 turned beside the tray
+    (0, 5, Near("3.538642535")),     // tray P4 / boss P3 turned beside the tray
     (0, 6, Clash { marked: true }),  // tray P4 / boss P3 turned into the tray corner
     (0, 7, Exact("75")),             // tray P4 / bracket P1
     (0, 8, Exact("173/2")),          // tray P4 / pin of radius 7/2 in the bracket bore
@@ -385,9 +385,9 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (1, 12, Near("15.36374277")), // collar P2 standing in the tray / ball in the lattice bracket's bore
     (2, 3, Wide("19.9999")), // lattice bracket P6 beside the tray / housing P5 upright beyond the tray
     (2, 4, Near("39.95742752")), // lattice bracket P6 beside the tray / pin of radius 7 in the housing bore
-    (2, 5, Wide("27.6767")), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
-    (2, 6, Apart("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
-    (2, 7, Exact("86")),      // lattice bracket P6 beside the tray / bracket P1
+    (2, 5, Near("36.12478373")), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
+    (2, 6, Exact("77/5")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
+    (2, 7, Exact("86")),   // lattice bracket P6 beside the tray / bracket P1
     (2, 8, Near("99.66006979")), // lattice bracket P6 beside the tray / pin of radius 7/2 in the bracket bore
     (2, 9, Near("118.6486689")), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
@@ -402,9 +402,9 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (3, 10, Wide("125.999")), // housing P5 upright beyond the tray / block resting on the bracket plate
     (3, 11, Apart("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
     (3, 12, Wide("23.1499")), // housing P5 upright beyond the tray / ball in the lattice bracket's bore
-    (4, 5, Wide("48.9999")), // pin of radius 7 in the housing bore / boss P3 turned beside the tray
-    (4, 6, Wide("38.9999")), // pin of radius 7 in the housing bore / boss P3 turned into the tray corner
-    (4, 7, Exact("129")),    // pin of radius 7 in the housing bore / bracket P1
+    (4, 5, Near("56.52952069")), // pin of radius 7 in the housing bore / boss P3 turned beside the tray
+    (4, 6, Near("40.07440918")), // pin of radius 7 in the housing bore / boss P3 turned into the tray corner
+    (4, 7, Exact("129")),        // pin of radius 7 in the housing bore / bracket P1
     (4, 8, Exact("281/2")), // pin of radius 7 in the housing bore / pin of radius 7/2 in the bracket bore
     (4, 9, Near("155.7150114")), // pin of radius 7 in the housing bore / bolt of radius 5/2 through a bracket hole
     (4, 10, Near("141.3374531")), // pin of radius 7 in the housing bore / block resting on the bracket plate
@@ -412,17 +412,17 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (4, 12, Near("45.72163382")), // pin of radius 7 in the housing bore / ball in the lattice bracket's bore
     (5, 6, Clash { marked: true }), // boss P3 turned beside the tray / boss P3 turned into the tray corner
     (5, 7, Exact("30")),            // boss P3 turned beside the tray / bracket P1
-    (5, 8, Wide("41.5752")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
-    (5, 9, Wide("55.536")), // boss P3 turned beside the tray / bolt of radius 5/2 through a bracket hole
-    (5, 10, Wide("44.9444")), // boss P3 turned beside the tray / block resting on the bracket plate
-    (5, 11, Wide("63.4182")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
-    (5, 12, Wide("35.5964")), // boss P3 turned beside the tray / ball in the lattice bracket's bore
-    (6, 7, Exact("40")),      // boss P3 turned into the tray corner / bracket P1
-    (6, 8, Wide("51.4999")), // boss P3 turned into the tray corner / pin of radius 7/2 in the bracket bore
-    (6, 9, Wide("65.5305")), // boss P3 turned into the tray corner / bolt of radius 5/2 through a bracket hole
-    (6, 10, Wide("51.9999")), // boss P3 turned into the tray corner / block resting on the bracket plate
-    (6, 11, Wide("45.815")), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
-    (6, 12, Wide("15.1031")), // boss P3 turned into the tray corner / ball in the lattice bracket's bore
+    (5, 8, Near("50.58326913")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
+    (5, 9, Near("56.35575587")), // boss P3 turned beside the tray / bolt of radius 5/2 through a bracket hole
+    (5, 10, Near("57.99999999")), // boss P3 turned beside the tray / block resting on the bracket plate
+    (5, 11, Near("80.80611224")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
+    (5, 12, Near("43.85594385")), // boss P3 turned beside the tray / ball in the lattice bracket's bore
+    (6, 7, Exact("40")),          // boss P3 turned into the tray corner / bracket P1
+    (6, 8, Near("52.40169943")), // boss P3 turned into the tray corner / pin of radius 7/2 in the bracket bore
+    (6, 9, Near("66.2313611")), // boss P3 turned into the tray corner / bolt of radius 5/2 through a bracket hole
+    (6, 10, Near("55.7135531")), // boss P3 turned into the tray corner / block resting on the bracket plate
+    (6, 11, Near("60.80809008")), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
+    (6, 12, Exact("457/20")), // boss P3 turned into the tray corner / ball in the lattice bracket's bore
     (7, 8, Exact("1/2")),     // bracket P1 / pin of radius 7/2 in the bracket bore
     (7, 9, Clash { marked: false }), // bracket P1 / bolt of radius 5/2 through a bracket hole
     (7, 10, Contact),         // bracket P1 / block resting on the bracket plate
@@ -490,98 +490,87 @@ fn every_pair_gets_one_of_three_answers_at_every_thread_count() {
 /// instances main related at a tight allowance.
 const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 
-/// Answers main gave at a tight allowance, with their work: (allowance,
-/// first, second, answer, work). Main refused the pairs not listed. Seven
-/// rows and one shared row carry 220 to 736 units less work than main's
-/// since the P15 third batch, which orders a vertex's halfedges once and
-/// skips faces and carriers that boxes rule out; their answers are main's.
-/// Twelve rows of the tray fell again when a line came to meet a surface through
-/// its own parameter, circles were compared by centre before radius and a turn
-/// kept what it does not move rational (docs/evidence/p8-sloped-walls.md). The shared rows fell
-/// together; the second leaves less for the first to have proved already. The
-/// clash of the two turned bosses keeps main's work, because the comparison of
-/// their boxes in turned frames gives its work back when it finds no gap.
-/// Five rows and one shared row moved when a plane came to order a conic's hits
-/// by itself (docs/evidence/step-write-work.md).
-/// Nineteen rows and one shared row fell once more when face pairs, edges and carriers proved apart
-/// stopped being asked about, by up to two thirds. Settling may spend what the
-/// search before it spent, so four wide answers keep a slightly lower proved
-/// bound: (5, 8), (5, 11), (6, 8) and (6, 11).
+/// Answers at a tight allowance, with their work: (allowance, first, second,
+/// answer, work). The pairs are those that main answered before the search for
+/// the nearest place was asked first. That search charges almost nothing, so
+/// clear pairs cost a small part of what they did, and gaps that were known in
+/// a wide range are known to the accuracy asked for. The clash of the bracket
+/// and the bolt pays one unit more, for the check of the deadline after it.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
-    (3_000_000, 0, 4, Exact("24"), 390_414),
-    (3_000_000, 0, 7, Exact("75"), 788_648),
-    (3_000_000, 0, 8, Exact("173/2"), 390_414),
-    (3_000_000, 0, 10, Exact("87"), 340_960),
-    (3_000_000, 0, 12, Exact("143/20"), 332_509),
-    (3_000_000, 1, 4, Exact("27"), 227_210),
-    (3_000_000, 1, 7, Exact("78"), 620_730),
-    (3_000_000, 1, 8, Exact("179/2"), 227_210),
-    (3_000_000, 1, 9, Near("105.1829144"), 999_649),
-    (3_000_000, 1, 10, Near("90.4890238"), 547_609),
-    (3_000_000, 1, 12, Near("15.36374277"), 180_821),
-    (3_000_000, 4, 6, Wide("38.9999"), 1_515_072),
-    (3_000_000, 4, 7, Exact("129"), 509_290),
-    (3_000_000, 4, 8, Exact("281/2"), 148_798),
-    (3_000_000, 4, 9, Near("155.7150114"), 221_889),
-    (3_000_000, 4, 10, Near("141.3374531"), 105_301),
-    (3_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (3_000_000, 5, 6, Clash { marked: true }, 2_253_629),
-    (3_000_000, 5, 12, Wide("35.5964"), 1_226_705),
-    (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (3_000_000, 7, 8, Exact("1/2"), 521_236),
-    (3_000_000, 7, 9, Clash { marked: false }, 214_858),
-    (3_000_000, 7, 12, Exact("1813/20"), 451_563),
-    (3_000_000, 8, 9, Near("17.85372088"), 183_296),
-    (3_000_000, 8, 10, Exact("13/2"), 61_814),
-    (3_000_000, 8, 12, Near("105.6045099"), 60_196),
-    (3_000_000, 9, 10, Near("28.54834939"), 145_189),
-    (3_000_000, 9, 12, Near("125.2050272"), 63_294),
-    (3_000_000, 10, 12, Near("103.1248758"), 7_454),
-    (10_000_000, 0, 1, Exact("1"), 683_206),
-    (10_000_000, 0, 4, Exact("24"), 390_414),
-    (10_000_000, 0, 7, Exact("75"), 788_648),
-    (10_000_000, 0, 8, Exact("173/2"), 390_414),
-    (10_000_000, 0, 9, Near("100.5319182"), 2_155_580),
-    (10_000_000, 0, 10, Exact("87"), 340_960),
-    (10_000_000, 0, 12, Exact("143/20"), 332_509),
-    (10_000_000, 1, 4, Exact("27"), 227_210),
-    (10_000_000, 1, 7, Exact("78"), 620_730),
-    (10_000_000, 1, 8, Exact("179/2"), 227_210),
-    (10_000_000, 1, 9, Near("105.1829144"), 999_649),
-    (10_000_000, 1, 10, Near("90.4890238"), 547_609),
-    (10_000_000, 1, 12, Near("15.36374277"), 180_821),
-    (10_000_000, 4, 5, Wide("48.9999"), 1_873_903),
-    (10_000_000, 4, 6, Wide("38.9999"), 1_515_072),
-    (10_000_000, 4, 7, Exact("129"), 509_290),
-    (10_000_000, 4, 8, Exact("281/2"), 148_798),
-    (10_000_000, 4, 9, Near("155.7150114"), 221_889),
-    (10_000_000, 4, 10, Near("141.3374531"), 105_301),
-    (10_000_000, 4, 12, Near("45.72163382"), 60_196),
-    (10_000_000, 5, 6, Clash { marked: true }, 2_253_629),
-    (10_000_000, 5, 7, Exact("30"), 2_397_432),
-    (10_000_000, 5, 8, Wide("41.5752"), 2_131_821),
-    (10_000_000, 5, 9, Wide("55.536"), 1_925_343),
-    (10_000_000, 5, 12, Wide("35.5964"), 1_226_705),
-    (10_000_000, 6, 7, Exact("40"), 2_248_955),
-    (10_000_000, 6, 8, Wide("51.4999"), 1_786_426),
-    (10_000_000, 6, 9, Wide("65.5305"), 1_919_374),
-    (10_000_000, 6, 12, Wide("15.1031"), 1_187_822),
-    (10_000_000, 7, 8, Exact("1/2"), 521_236),
-    (10_000_000, 7, 9, Clash { marked: false }, 214_858),
-    (10_000_000, 7, 12, Exact("1813/20"), 451_563),
-    (10_000_000, 8, 9, Near("17.85372088"), 183_296),
-    (10_000_000, 8, 10, Exact("13/2"), 61_814),
-    (10_000_000, 8, 12, Near("105.6045099"), 60_196),
-    (10_000_000, 9, 10, Near("28.54834939"), 145_189),
-    (10_000_000, 9, 12, Near("125.2050272"), 63_294),
-    (10_000_000, 10, 12, Near("103.1248758"), 7_454),
+    (3_000_000, 0, 4, Exact("24"), 71_119),
+    (3_000_000, 0, 7, Exact("75"), 118_615),
+    (3_000_000, 0, 8, Exact("173/2"), 71_763),
+    (3_000_000, 0, 10, Exact("87"), 19_259),
+    (3_000_000, 0, 12, Exact("143/20"), 17_282),
+    (3_000_000, 1, 4, Exact("27"), 76_160),
+    (3_000_000, 1, 7, Exact("78"), 19_362),
+    (3_000_000, 1, 8, Exact("179/2"), 57_313),
+    (3_000_000, 1, 9, Near("105.1829144"), 39_084),
+    (3_000_000, 1, 10, Near("90.4890238"), 19_427),
+    (3_000_000, 1, 12, Near("15.36374277"), 3_583),
+    (3_000_000, 4, 6, Near("40.07440918"), 74_845),
+    (3_000_000, 4, 7, Exact("129"), 19_886),
+    (3_000_000, 4, 8, Exact("281/2"), 67_634),
+    (3_000_000, 4, 9, Near("155.7150114"), 39_580),
+    (3_000_000, 4, 10, Near("141.3374531"), 19_875),
+    (3_000_000, 4, 12, Near("45.72163382"), 19_749),
+    (3_000_000, 5, 6, Clash { marked: true }, 1_929_225),
+    (3_000_000, 5, 12, Near("43.85594385"), 819),
+    (3_000_000, 6, 12, Exact("457/20"), 327),
+    (3_000_000, 7, 8, Exact("1/2"), 38_421),
+    (3_000_000, 7, 9, Clash { marked: false }, 214_859),
+    (3_000_000, 7, 12, Exact("1813/20"), 308),
+    (3_000_000, 8, 9, Near("17.85372088"), 39_577),
+    (3_000_000, 8, 10, Exact("13/2"), 19_960),
+    (3_000_000, 8, 12, Near("105.6045099"), 19_745),
+    (3_000_000, 9, 10, Near("28.54834939"), 20_419),
+    (3_000_000, 9, 12, Near("125.2050272"), 20_288),
+    (3_000_000, 10, 12, Near("103.1248758"), 826),
+    (10_000_000, 0, 1, Exact("1"), 39_938),
+    (10_000_000, 0, 4, Exact("24"), 71_119),
+    (10_000_000, 0, 7, Exact("75"), 118_615),
+    (10_000_000, 0, 8, Exact("173/2"), 71_763),
+    (10_000_000, 0, 9, Near("100.5319182"), 24_375),
+    (10_000_000, 0, 10, Exact("87"), 19_259),
+    (10_000_000, 0, 12, Exact("143/20"), 17_282),
+    (10_000_000, 1, 4, Exact("27"), 76_160),
+    (10_000_000, 1, 7, Exact("78"), 19_362),
+    (10_000_000, 1, 8, Exact("179/2"), 57_313),
+    (10_000_000, 1, 9, Near("105.1829144"), 39_084),
+    (10_000_000, 1, 10, Near("90.4890238"), 19_427),
+    (10_000_000, 1, 12, Near("15.36374277"), 3_583),
+    (10_000_000, 4, 5, Near("56.52952069"), 19_941),
+    (10_000_000, 4, 6, Near("40.07440918"), 74_845),
+    (10_000_000, 4, 7, Exact("129"), 19_886),
+    (10_000_000, 4, 8, Exact("281/2"), 67_634),
+    (10_000_000, 4, 9, Near("155.7150114"), 39_580),
+    (10_000_000, 4, 10, Near("141.3374531"), 19_875),
+    (10_000_000, 4, 12, Near("45.72163382"), 19_749),
+    (10_000_000, 5, 6, Clash { marked: true }, 1_929_225),
+    (10_000_000, 5, 7, Exact("30"), 97_052),
+    (10_000_000, 5, 8, Near("50.58326913"), 76_573),
+    (10_000_000, 5, 9, Near("56.35575587"), 20_434),
+    (10_000_000, 5, 12, Near("43.85594385"), 819),
+    (10_000_000, 6, 7, Exact("40"), 96_039),
+    (10_000_000, 6, 8, Near("52.40169943"), 19_899),
+    (10_000_000, 6, 9, Near("66.2313611"), 20_433),
+    (10_000_000, 6, 12, Exact("457/20"), 327),
+    (10_000_000, 7, 8, Exact("1/2"), 38_421),
+    (10_000_000, 7, 9, Clash { marked: false }, 214_859),
+    (10_000_000, 7, 12, Exact("1813/20"), 308),
+    (10_000_000, 8, 9, Near("17.85372088"), 39_577),
+    (10_000_000, 8, 10, Exact("13/2"), 19_960),
+    (10_000_000, 8, 12, Near("105.6045099"), 19_745),
+    (10_000_000, 9, 10, Near("28.54834939"), 20_419),
+    (10_000_000, 9, 12, Near("125.2050272"), 20_288),
+    (10_000_000, 10, 12, Near("103.1248758"), 826),
 ];
 
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 683_206), (0, 4, Exact("24"), 390_414)];
+    [(0, 1, Exact("1"), 39_938), (0, 4, Exact("24"), 71_119)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

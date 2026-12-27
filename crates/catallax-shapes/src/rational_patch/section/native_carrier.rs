@@ -20,7 +20,7 @@ impl RationalAtlas {
         for chart in self.charts() {
             dec.check_deadline()?;
             let patch = chart.patch();
-            for span in &patch.data.spans {
+            for span in patch.spans() {
                 // Atlas charts are certified Bezier extractions, not copies
                 // of the uncut tensor. Local span indices are not identities.
                 if let [Some(x), Some(y), Some(z), Some(w)] =

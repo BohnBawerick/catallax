@@ -12,7 +12,9 @@ mod revolution;
 mod section;
 mod segment;
 mod separation;
-use crate::rational_patch::{BallBounds, MAX_PROOF_CELLS, PolynomialBounds};
+use crate::rational_patch::{
+    BallBounds, Directions, MAX_PROOF_CELLS, PolynomialBounds, cell_directions,
+};
 use crate::{BSplineSurface, RationalPatch, RollingEnvelope, SplineBoundary};
 pub use query::EnclosedCarrier;
 pub use revolution::RevolutionChart;
@@ -46,6 +48,10 @@ struct Data {
     charts: Vec<AtlasChart>,
     periodic: [bool; 2],
     bounds: Bounds,
+    /// Whether the charts cover the source's whole domain. An older record
+    /// does not say, and a reader then looks.
+    #[transfer(since = 6)]
+    whole: bool,
     /// The source's revolution chart, when it has one.
     #[transfer(skip)]
     revolution: std::sync::OnceLock<Option<RevolutionChart>>,
@@ -89,6 +95,7 @@ struct AlgebraicJoins<'a> {
 
 enum CoverProof<'a> {
     General,
+    Directions(&'a Directions),
     Polynomial(&'a BTreeMap<[usize; 2], PolynomialBounds>),
     Balls(&'a BTreeMap<[usize; 2], BallBounds>),
     Graph(&'a [crate::Vector3; 2]),
@@ -178,7 +185,9 @@ fn cover(
     let widths = source.domain().map(|[lo, hi]| hi - lo);
     loop {
         dec.check_deadline()?;
-        let mut failed = None;
+        // The first cell without a proof, and the direction to cut it across
+        // where its proof names one.
+        let mut failed: Option<(usize, usize, Option<usize>)> = None;
         'rows: for (i, ub) in u.iter().enumerate() {
             for (j, vb) in v.iter().enumerate() {
                 let slot = &mut cells[i * v.len() + j];
@@ -186,11 +195,33 @@ fn cover(
                     continue;
                 }
                 let bounds = domain(ub, vb);
-                let carrier = source.bezier_patch(
-                    [ub.source_span, vb.source_span],
-                    bounds.each_ref().map(|x| x.each_ref()),
-                    dec,
-                )?;
+                let span = [ub.source_span, vb.source_span];
+                if let CoverProof::Directions(directions) = proof {
+                    dec.charge_work(1)?;
+                    let side = match directions.span(span) {
+                        Some(side) => Ok(*side),
+                        None => {
+                            let carrier = source.bezier_patch(
+                                span,
+                                bounds.each_ref().map(|x| x.each_ref()),
+                                dec,
+                            )?;
+                            cell_directions(&carrier, dec)?
+                        }
+                    };
+                    match side {
+                        Ok(side) => {
+                            *slot = Some(RationalPatch::proved_cell(source, span, bounds, &side)?);
+                        }
+                        Err(axis) => {
+                            failed = Some((i, j, Some(axis)));
+                            break 'rows;
+                        }
+                    }
+                    continue;
+                }
+                let carrier =
+                    source.bezier_patch(span, bounds.each_ref().map(|x| x.each_ref()), dec)?;
                 let carrier = match proof {
                     CoverProof::Balls(_) => reduced(carrier, dec)?,
                     _ => carrier,
@@ -199,34 +230,32 @@ fn cover(
                     CoverProof::Polynomial(bounds) => {
                         RationalPatch::new_cell_with_polynomial_bounds(
                             carrier,
-                            bounds
-                                .get(&[ub.source_span, vb.source_span])
-                                .expect("precomputed source span"),
+                            bounds.get(&span).expect("precomputed source span"),
                             dec,
                         )
                     }
                     CoverProof::Balls(bounds) => RationalPatch::new_cell_with_ball_bounds(
                         carrier,
-                        bounds
-                            .get(&[ub.source_span, vb.source_span])
-                            .expect("precomputed source span"),
+                        bounds.get(&span).expect("precomputed source span"),
                         dec,
                     ),
                     CoverProof::Graph(frame) => RationalPatch::graph_cell(carrier, frame, dec),
                     CoverProof::RollingEnvelope => RationalPatch::new_regular_cell(carrier, dec),
-                    CoverProof::General => RationalPatch::new_cell(carrier, dec),
+                    CoverProof::General | CoverProof::Directions(_) => {
+                        RationalPatch::new_cell(carrier, dec)
+                    }
                 };
                 match result {
                     Ok(patch) => *slot = Some(patch),
                     Err(error) if error.code == "shapes.rational-patch-unproven" => {
-                        failed = Some((i, j));
+                        failed = Some((i, j, None));
                         break 'rows;
                     }
                     Err(error) => return Err(error),
                 }
             }
         }
-        let Some((i, j)) = failed else {
+        let Some((i, j, across)) = failed else {
             return Ok((
                 u,
                 v,
@@ -236,10 +265,12 @@ fn cover(
                     .collect(),
             ));
         };
-        let axis = usize::from(
-            &(&v[j].bounds[1] - &v[j].bounds[0]) * &widths[0]
-                > &(&u[i].bounds[1] - &u[i].bounds[0]) * &widths[1],
-        );
+        let axis = across.unwrap_or_else(|| {
+            usize::from(
+                &(&v[j].bounds[1] - &v[j].bounds[0]) * &widths[0]
+                    > &(&u[i].bounds[1] - &u[i].bounds[0]) * &widths[1],
+            )
+        });
         let count = if axis == 0 {
             (u.len() + 1) * v.len()
         } else {
@@ -353,20 +384,27 @@ impl RationalAtlas {
         )
     }
 
-    /// Opt-in admission from exact rational homogeneous span coefficients.
-    /// Unit Bezier controls avoid a global-to-local polynomial round trip.
-    /// Derivative cancellation, projection, complete cover and exact C0/G1
-    /// joins are unchanged. Non-rational coefficients refuse, never approximate.
+    /// Admission from exact rational coefficients, which refuses any other.
+    ///
+    /// A polynomial spline is proved from its control differences, one test
+    /// for as many spans as one projection serves ([`Directions`]). Where the
+    /// weights differ, each span's derivative numerators are formed exactly
+    /// and enclosed for each cell. The complete cover and the exact C0/G1
+    /// joins are the same for both.
     pub fn partition_with_polynomial_bounds(
         source: BSplineSurface,
         periodic: [bool; 2],
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
-        let mut bounds = BTreeMap::new();
-        for indices in source.span_indices() {
-            bounds.insert(indices, PolynomialBounds::from_span(&source, indices, dec)?);
-        }
-        let cover = cover(&source, CoverProof::Polynomial(&bounds), dec)?;
+        let cover = if let Some(directions) = Directions::new(&source, dec)? {
+            cover(&source, CoverProof::Directions(&directions), dec)?
+        } else {
+            let mut bounds = BTreeMap::new();
+            for indices in source.span_indices() {
+                bounds.insert(indices, PolynomialBounds::from_span(&source, indices, dec)?);
+            }
+            cover(&source, CoverProof::Polynomial(&bounds), dec)?
+        };
         Self::joined(
             source,
             periodic,
@@ -519,6 +557,7 @@ impl RationalAtlas {
                 }
             }
             members.sort_unstable();
+            let whole = members.len() == patches.len();
             let mut local = vec![usize::MAX; patches.len()];
             for (index, global) in members.iter().enumerate() {
                 local[*global] = index;
@@ -536,6 +575,7 @@ impl RationalAtlas {
                     charts,
                     periodic,
                     bounds,
+                    whole,
                     revolution: std::sync::OnceLock::new(),
                 }),
             });
@@ -550,6 +590,12 @@ impl RationalAtlas {
     /// Complete regular chart cover of this logical face.
     pub fn charts(&self) -> &[AtlasChart] {
         &self.data.charts
+    }
+    /// Whether the charts cover the source's whole domain, which is a
+    /// rectangle. A crease splits a source into atlases that each cover a
+    /// part.
+    pub fn covers_source(&self) -> bool {
+        self.data.whole
     }
     /// Whether the source's u end rows are identified by an exact position proof.
     pub fn periodic_u(&self) -> bool {

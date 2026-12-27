@@ -20,6 +20,11 @@
 //! nothing of how the sheets were made. A sheet too many does no harm, and one
 //! too few leaves the result open, which is refused.
 //!
+//! The openings are cut in the same go. What is clear of the wall closes the
+//! hollow, and what is left is the wall's rim. So the wall is the body's own
+//! faces, the rims and the hollow's faces turned over, and no surface is cut a
+//! second time where it touches what it was moved from.
+//!
 //! A point where a face is curved more tightly than the distance has nearer
 //! points of the same face beside its own foot (do Carmo, "Differential
 //! Geometry of Curves and Surfaces", 1976, section 3.5), so a face that is so
@@ -2702,6 +2707,26 @@ pub(super) fn chosen(
 mod tests {
     use super::super::drill::{DrillBand, solid};
     use super::*;
+
+    /// A file may give a circle two radii a last digit apart, and turn it about
+    /// an axis where it could say ring.
+    #[test]
+    fn a_turned_circle_is_a_ring_to_rounding() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
+        let across = Frame::new([22.5, 0.0, 7.0], [0.0, 1.0, 0.0], None).unwrap();
+        let turned = |a: f64, b: f64| Surface::Revolution {
+            curve: Box::new(Curve::Ellipse { f: across, a, b }),
+            f,
+            range: [0.0, TAU],
+        };
+        let ring = plain(&turned(1.5, 1.500_000_000_000_000_2));
+        let Some(Surface::Torus { f, major, minor }) = ring else {
+            panic!("no ring: {ring:?}");
+        };
+        assert!(dist(f.o, [0.0, 0.0, 7.0]) < 1e-12);
+        assert!((major - 22.5).abs() < 1e-12 && (minor - 1.5).abs() < 1e-12);
+        assert!(plain(&turned(1.5, 1.501)).is_none());
+    }
 
     /// A hollow that is a hundredth too deep, and one that is missing a part,
     /// are both found.

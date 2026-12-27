@@ -1518,7 +1518,7 @@ Every file given out is judged. A body that no judged step made as it stands is 
 
 | Where | What the inner side is |
 |---|---|
-| Inside a face | The face moved along its normal. A plane, cylinder, cone, ball or ring stays one. A spline or turned face is a spline within 0.00001 mm of its true place. |
+| Inside a face | The face moved along its normal. A plane, cylinder, cone, ball or ring stays one, and a circle or line turned about an axis is the ring, ball, cylinder, cone or plane it makes. Any other turned face stays turned, with its profile moved. A spline face is a spline. Both are within 0.00001 mm of their true place. |
 | At an edge the wall is on the outer side of, such as a box's | The moved faces cut each other, and the corner is sharp. |
 | At an edge the other way round, such as the foot of a boss | A pipe about the edge. |
 | At a corner of such edges, or the tip of a drilled hole | A ball about the corner. |
@@ -1526,7 +1526,7 @@ Every file given out is judged. A body that no judged step made as it stands is 
 | Round a pin or in a rib thinner than twice the wall | Nothing is hollow, and it stays whole. |
 | At an opening | The wall ends in the opening's own face. Where it leans over the opening, or the opening is at the foot of a standing wall or runs on smoothly from it, the wall ends in a pipe about the edge. |
 
-Each face of the inner side is named `inner.of`, `round.edge` or `round_corner.vertex`, as those sections say. The hollow is built as a body and cut out as any other tool, so the result is judged as any cut is. Before that, the hollow is read both ways: points of it, and of every edge of it, are as far from the nearest kept face as asked within 0.0001 mm and what the edges state, and the moved point of every sampled point of a kept face that no other is nearer to is on it. These are samples and no proof.
+Each face of the inner side is named `inner.of`, `round.edge` or `round_corner.vertex`, as those sections say. The wall is the body with the hollow taken out of it, and the result is judged as that cut is. Its outer faces are the body's own. Before that, the hollow is read both ways: points of it, and of every edge of it, are as far from the nearest kept face as asked within 0.0001 mm and what the edges state, and the moved point of every sampled point of a kept face that no other is nearer to is on it. These are samples and no proof.
 
 A wall that does not fit is refused with `tolerant.too-thick`, the place, and the largest wall that works where one was found: where a spline face is curved too tightly, where two sides of one smooth skin would meet, and where nothing is left inside. For a skin of spline faces that figure is [proved](SURFACE-BODIES.md#moving-a-whole-skin), and it is 5 to 15 % under the true limit. Other refusals: `tolerant.level-edge` for an edge that runs out into a smooth face or turns from hollow to round, `tolerant.lost-face` for an opening that names no face, and `tolerant.section` where the moved faces do not close.
 

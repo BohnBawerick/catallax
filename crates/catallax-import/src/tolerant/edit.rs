@@ -42,6 +42,7 @@ pub(super) mod geom;
 mod iges;
 mod outline;
 mod read;
+mod roll;
 mod roots;
 mod section;
 mod series;

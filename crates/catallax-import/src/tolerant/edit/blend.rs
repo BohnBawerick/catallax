@@ -16,9 +16,10 @@ use catallax_recipe::{EdgeSelection, OriginPattern, StepId};
 use super::apart::{Border, meeting};
 use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
 use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
+use super::roll::pieces;
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
 use super::solid::{Edge, Face, Read, Solid, Use, Vertex, refuse};
-use super::strip::{Side, Supports, Wedge, stretches};
+use super::strip::{Side, Supports, Wedge};
 use super::wedge::{Asked, Sharp};
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
@@ -48,11 +49,28 @@ impl Blend {
             Self::Bevel([a, b]) => a.max(*b),
         }
     }
+    /// A share of the same.
+    pub(super) fn sized(&self, share: f64) -> Self {
+        match self {
+            Self::Round(r) => Self::Round(share * r),
+            Self::Bevel(far) => Self::Bevel(far.map(|x| share * x)),
+        }
+    }
     pub(super) fn end(&self, detail: impl Into<String>) -> Refusal {
         refuse(
             self.code("fillet.tolerant-end", "chamfer.tolerant-end"),
             detail,
         )
+    }
+    /// Whether a refusal says that the strips of a run could not be made or do
+    /// not meet.
+    pub(super) fn misses(&self, refusal: &Refusal) -> bool {
+        [
+            self.code("fillet.tolerant-end", "chamfer.tolerant-end"),
+            self.code("fillet.radius-too-large", "chamfer.tolerant-clearance"),
+            self.code("fillet.tolerant-support", "chamfer.tolerant-support"),
+        ]
+        .contains(&refusal.code)
     }
     pub(super) fn large(&self, detail: impl Into<String>) -> Refusal {
         refuse(
@@ -1013,7 +1031,7 @@ fn column(
     Ok(Err(why))
 }
 
-/// The wedge of each chosen edge, in stretches by the faces its strip rests on.
+/// The wedge of each chosen edge, in pieces by the faces its strip rests on.
 fn wedges_of(
     read: &Read<'_>,
     supports: &Supports<'_>,
@@ -1021,19 +1039,24 @@ fn wedges_of(
     kind: Blend,
     dec: &mut Decider,
 ) -> Result<Vec<Wedge>, Refusal> {
+    // An edge whose two faces run on smoothly has no wedge.
+    let angled: Vec<Chosen> = chosen
+        .iter()
+        .filter(|(edge, _)| match read.users[*edge][..] {
+            [(a, _), (b, _)] => Side::new(supports, *edge, [a, b], kind).is_some(),
+            _ => false,
+        })
+        .copied()
+        .collect();
     let mut out = Vec::new();
-    for (edge, first) in chosen {
-        let [(a, _), (b, _)] = read.users[*edge][..] else {
-            continue;
-        };
-        // The first setback is on the chosen face.
-        let faces = if a == *first { [a, b] } else { [b, a] };
-        let Some(side) = Side::new(supports, *edge, faces, kind) else {
-            continue;
-        };
-        if let Some(all) = stretches(&side, dec)? {
-            out.extend(all.iter().map(Wedge::of));
-        }
+    for run in runs(read, supports, &angled, kind) {
+        let found = pieces(supports, &run, &BTreeSet::new(), kind, dec)?;
+        out.extend(
+            found
+                .all
+                .iter()
+                .map(|piece| Wedge::of(&piece.side, piece.range)),
+        );
     }
     Ok(out)
 }

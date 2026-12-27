@@ -542,6 +542,7 @@ pub(crate) fn whole_edges(source: &Solid) -> Solid {
 
 /// Replaces the chosen edges of one lump, and adds what that asks of them to
 /// `asked`.
+#[allow(clippy::too_many_arguments)]
 fn replace(
     mut lump: Solid,
     wants: &[Want],

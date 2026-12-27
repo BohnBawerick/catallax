@@ -242,12 +242,17 @@ pub(super) fn run(
     if let (Err(refusal), Some(context)) = (&result, modes.numerical.as_deref_mut())
         && refusal.undecided().is_none()
         && context.goes_on_from_file(step, recipe)
-        && context
-            .edited_step(step, inputs.bodies, model, inputs.angles, dec)
-            .is_ok_and(|built| built)
     {
-        changes = Changes::default();
-        result = Ok(Value::Numerical);
+        match context.edited_step(step, inputs.bodies, model, inputs.angles, dec) {
+            Ok(true) => {
+                changes = Changes::default();
+                result = Ok(Value::Numerical);
+            }
+            // The place and the largest wall say more than that the exact step
+            // has no construction.
+            Err(thick) if thick.code == "tolerant.too-thick" => result = Err(thick),
+            Ok(false) | Err(_) => {}
+        }
     }
     span.finish(
         dec,

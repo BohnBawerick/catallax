@@ -215,8 +215,7 @@ pub(in crate::tolerant::edit) fn arrange(
                     let p = e.curve.point(t);
                     let off = aside_at(sheets, [a, b], &e.curve, p)
                         .max(aside_at(sheets, [a, face], &e.curve, p))
-                        .max(aside_at(sheets, [b, face], &e.curve, p))
-                        .min(1e-4);
+                        .max(aside_at(sheets, [b, face], &e.curve, p));
                     if [a, b, face]
                         .iter()
                         .all(|f| net.within(*f, p, CONTACT + off))
@@ -357,6 +356,32 @@ pub(in crate::tolerant::edit) fn arrange(
         return Ok(None);
     }
     if let Some(piece) = open_edge(&out) {
+        for s in &all {
+            let c = &s.edge;
+            let n = pieces[of_edges..]
+                .iter()
+                .filter(|p| Arc::ptr_eq(&p.curve, &c.curve))
+                .count();
+            eprintln!(
+                "XPROBE curve {:?} closed {} {:?} -> {:?} pieces {n}",
+                s.faces,
+                s.closed,
+                c.curve.point(c.range[0]),
+                c.curve.point(c.range[1])
+            );
+        } // XPROBE
+        for (i, f) in sheets.faces.iter().enumerate() {
+            eprintln!(
+                "XPROBE face {i} {} kept {} box {:?} {:?}",
+                format!("{:?}", f.surface)
+                    .chars()
+                    .take(12)
+                    .collect::<String>(),
+                sources.iter().filter(|s| **s == i).count(),
+                net.read.boxes[i].low,
+                net.read.boxes[i].high
+            );
+        } // XPROBE
         let p = pieces[piece].middle();
         return Err(refuse(
             "tolerant.section",
@@ -379,6 +404,46 @@ fn open_edge(solid: &Solid) -> Option<usize> {
     uses.iter().position(|n| *n != 0)
 }
 
+/// A closed curve started again at a corner on it, so that no end of it is a
+/// little beside the corner. `None` where there is none.
+fn rolled(net: &Net<'_>, shares: &Shares) -> Option<Shares> {
+    let e = &shares.edge;
+    let [low, high] = e.range;
+    let (_, t) = net
+        .vertices
+        .iter()
+        .filter(|v| shares.chords.bounds.grown(10.0 * JOIN + v.tol).holds(v.p))
+        .filter_map(|v| {
+            let (_, start) = shares.chords.nearest(v.p);
+            let t = e.curve.refine(v.p, start, Some(e.range));
+            let gap = dist(e.curve.point(t), v.p);
+            (gap <= 10.0 * JOIN + 2.0 * v.tol).then_some((gap, t))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let near = 1e-12 * (high - low);
+    let (curve, range) = match &*e.curve {
+        Curve::Spline(s) if t > low + near && t < high - near => {
+            let s = s.rolled(t);
+            let range = s.domain();
+            (Arc::new(Curve::Spline(s)), range)
+        }
+        Curve::Ellipse { .. } => (Arc::clone(&e.curve), [t, t + high - low]),
+        _ => return None,
+    };
+    let edge = Edge {
+        curve,
+        range,
+        ends: e.ends,
+        tol: e.tol,
+    };
+    Some(Shares {
+        faces: shares.faces,
+        chords: Chords::of(&edge, shares.chords.sag),
+        edge,
+        closed: true,
+    })
+}
+
 /// Cuts a shared curve at the corners on it and gives the parts inside both
 /// faces to them.
 fn cut_curve(
@@ -387,17 +452,24 @@ fn cut_curve(
     pieces: &mut Vec<Piece>,
     inner: &mut [BTreeSet<usize>],
 ) -> Result<(), Refusal> {
-    let e = &shares.edge;
     let solid = net.read.solid;
+    let rolled = shares.closed.then(|| rolled(net, shares)).flatten();
+    let shares = rolled.as_ref().unwrap_or(shares);
+    let e = &shares.edge;
     let [low, high] = e.range;
     let speed = |t: f64| norm(e.curve.at(t).1).max(1e-300);
     let mut at: Vec<(f64, usize)> = Vec::new();
     for (i, v) in net.vertices.iter().enumerate() {
         let loose = 10.0 * JOIN + 2.0 * v.tol;
-        if !shares.chords.bounds.grown(loose + 1e-4).holds(v.p) {
+        if !shares
+            .chords
+            .bounds
+            .grown(loose + 4.0 * FIT / 1e-3)
+            .holds(v.p)
+        {
             continue;
         }
-        let reach = loose + aside_at(solid, shares.faces, &e.curve, v.p).min(1e-4);
+        let reach = loose + aside_at(solid, shares.faces, &e.curve, v.p);
         let (_, start) = shares.chords.nearest(v.p);
         let t = e.curve.refine(v.p, start, Some(e.range));
         let mut own = Vec::new();
@@ -456,7 +528,7 @@ fn cut_curve(
         if piece.length() <= 2.0 * JOIN {
             continue;
         }
-        let off = aside_at(solid, shares.faces, &e.curve, piece.middle()).min(1e-4);
+        let off = aside_at(solid, shares.faces, &e.curve, piece.middle());
         // Where three faces share one line, it is one piece of all three.
         let [a, b] = shares.faces;
         let there = inner[a]

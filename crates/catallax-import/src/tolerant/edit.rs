@@ -417,7 +417,8 @@ impl EditSolid {
                 "a wall needs a thickness above zero",
             ));
         }
-        let read = solid::Read::new(&self.solid, dec)?;
+        let own = level::unseamed(&self.solid);
+        let read = solid::Read::new(&own, dec)?;
         let open = level::chosen(&read, open)?;
         let kept = (0..self.solid.faces.len()).map(|f| !open.contains(&f));
         level::Level {
@@ -437,7 +438,8 @@ impl EditSolid {
         if by == 0.0 {
             return Ok(self.clone());
         }
-        let read = solid::Read::new(&self.solid, dec)?;
+        let own = level::unseamed(&self.solid);
+        let read = solid::Read::new(&own, dec)?;
         let solid = level::Level {
             kept: vec![true; self.solid.faces.len()],
             read: &read,

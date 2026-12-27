@@ -394,7 +394,8 @@ enum Join {
 enum Fate {
     /// It is not one of the faces, or it has no sheet.
     None,
-    Exact(Arc<Surface>),
+    /// Moved by itself, without some of its boundaries.
+    Exact(Arc<Surface>, Vec<usize>),
     /// A spline, moved with its neighbours.
     Skin,
 }
@@ -452,11 +453,15 @@ struct Build<'a> {
 /// face has towards that side where it is not a spline. `None` for no sheet.
 enum Moved {
     To(Surface),
+    /// The same, without some of the face's boundaries: the moved cone comes to
+    /// its tip before it reaches them.
+    Tip(Surface, Vec<usize>),
     Gone,
     Folds(V, f64),
 }
 
-fn moved_surface(face: &Face, some: &[V], s: f64) -> Option<Moved> {
+fn moved_surface(face: &Face, rows: &[Vec<V>], s: f64) -> Option<Moved> {
+    let some = || rows.iter().flatten();
     // The way each point is from the axis, before and after.
     let told = |radii: Vec<(f64, f64, V)>, to: Surface| {
         let good = radii.iter().filter(|r| r.1 > FIT).count();
@@ -495,7 +500,7 @@ fn moved_surface(face: &Face, some: &[V], s: f64) -> Option<Moved> {
             if minor + s <= FIT {
                 return Some(Moved::Gone);
             }
-            let radii = some.iter().map(|p| {
+            let radii = some().map(|p| {
                 let l = f.local(*p);
                 let q = l[0].hypot(l[1]);
                 (q, q + s * (q - major) / minor, *p)
@@ -513,19 +518,30 @@ fn moved_surface(face: &Face, some: &[V], s: f64) -> Option<Moved> {
             let long = (1.0 + slope * slope).sqrt();
             let reach = |p: &V| r + slope * f.local(*p)[2];
             // The face is on one side of the tip.
-            let side = some.iter().map(reach).sum::<f64>().signum();
-            let radii = some.iter().map(|p| {
-                let q = (side * reach(p)).max(0.0);
-                (q, q + s / long, *p)
-            });
+            let side = some().map(reach).sum::<f64>().signum();
             let to = Surface::Cone {
                 f: *f,
                 r: r + side * s * long,
                 slope: *slope,
             };
-            // A tip that is a corner of the material stays one.
-            let radii: Vec<_> = radii.filter(|r| r.0 > 1e-7).collect();
-            told(radii, to)
+            let mut gone = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                let radii = row.iter().map(|p| {
+                    let q = (side * reach(p)).max(0.0);
+                    (q, q + s / long, *p)
+                });
+                let radii: Vec<_> = radii.collect();
+                match told(radii, to.clone()) {
+                    Moved::Gone => gone.push(i),
+                    Moved::Folds(p, most) => return Some(Moved::Folds(p, most)),
+                    _ => {}
+                }
+            }
+            if gone.len() == rows.len() {
+                Moved::Gone
+            } else {
+                Moved::Tip(to, gone)
+            }
         }
         Surface::Patch(_) | Surface::Revolution { .. } => return None,
     })
@@ -957,19 +973,22 @@ impl Level<'_> {
                 continue;
             }
             let own = if face.same { self.by } else { -self.by };
-            let mut some = self.read.points_in(i);
-            for u in face.loops.iter().flatten() {
+            let points = |u: &Use| {
                 let e = &solid.edges[u.edge];
-                some.extend(
-                    e.curve
-                        .samples(e.range)
-                        .into_iter()
-                        .map(|t| e.curve.point(t)),
-                );
+                let at = e.curve.samples(e.range).into_iter();
+                at.map(|t| e.curve.point(t)).collect::<Vec<V>>()
+            };
+            let rows = face.loops.iter();
+            let mut rows: Vec<Vec<V>> = rows
+                .map(|row| row.iter().flat_map(points).collect())
+                .collect();
+            if rows.is_empty() {
+                rows.push(self.read.points_in(i));
             }
-            fates.push(match moved_surface(face, &some, own) {
+            fates.push(match moved_surface(face, &rows, own) {
                 None => Fate::Skin,
-                Some(Moved::To(surface)) => Fate::Exact(Arc::new(surface)),
+                Some(Moved::To(surface)) => Fate::Exact(Arc::new(surface), Vec::new()),
+                Some(Moved::Tip(surface, gone)) => Fate::Exact(Arc::new(surface), gone),
                 Some(Moved::Gone) => Fate::None,
                 Some(Moved::Folds(p, most)) => return Err(tight(p, Some(0.995 * most))),
             });
@@ -1009,8 +1028,8 @@ impl Level<'_> {
         let mut sheet_of: Vec<Option<usize>> = vec![None; count];
         build.skins(&fates, &mut sheet_of, dec)?;
         for (i, fate) in fates.iter().enumerate() {
-            if let Fate::Exact(surface) = fate {
-                sheet_of[i] = Some(build.exact(i, surface, &lives)?);
+            if let Fate::Exact(surface, gone) = fate {
+                sheet_of[i] = Some(build.exact(i, surface, gone, &lives)?);
             }
         }
         build.settle();
@@ -1275,7 +1294,8 @@ impl Build<'_> {
                 weights: face.surface.weights,
                 samples: Default::default(),
             });
-            let loops = self.loops(f, lives);
+            let rows = solid.faces[f].loops.iter();
+            let loops = rows.map(|row| self.row(row, f, lives)).collect();
             let names = self.names_of(f);
             sheet_of[f] = Some(self.push_face(
                 Arc::new(surface),
@@ -1293,13 +1313,12 @@ impl Build<'_> {
         Ok(())
     }
 
-    fn loops(&self, face: usize, lives: &dyn Fn(usize) -> bool) -> Vec<Vec<Use>> {
+    fn row(&self, row: &[Use], face: usize, lives: &dyn Fn(usize) -> bool) -> Vec<Use> {
         let of = |u: &Use| Use {
             edge: self.edges[&self.key(u.edge, face, lives)],
             forward: u.forward,
         };
-        let rows = self.read.solid.faces[face].loops.iter();
-        rows.map(|row| row.iter().map(of).collect()).collect()
+        row.iter().map(of).collect()
     }
 
     /// Moves a face that is no spline.
@@ -1307,11 +1326,16 @@ impl Build<'_> {
         &mut self,
         i: usize,
         surface: &Arc<Surface>,
+        gone: &[usize],
         lives: &dyn Fn(usize) -> bool,
     ) -> Result<usize, Refusal> {
         let solid = self.read.solid;
         let face = &solid.faces[i];
-        for u in face.loops.iter().flatten() {
+        let stays = |k: &usize| !gone.contains(k);
+        for u in (0..face.loops.len())
+            .filter(stays)
+            .flat_map(|k| &face.loops[k])
+        {
             let key = self.key(u.edge, i, lives);
             if self.edges.contains_key(&key) {
                 continue;
@@ -1321,11 +1345,13 @@ impl Build<'_> {
             let edge = self.push_edge(curve, solid.edges[u.edge].range, ends);
             self.edges.insert(key, edge);
         }
-        let mut loops = self.loops(i, lives);
+        let rows = (0..face.loops.len()).filter(stays);
+        let mut loops: Vec<Vec<Use>> = rows.map(|k| self.row(&face.loops[k], i, lives)).collect();
         let mut points = Vec::new();
+        let mut tip = !gone.is_empty();
         let mut caps = Vec::new();
         for v in &face.points {
-            let Surface::Cone { f, r, slope } = &**surface else {
+            let Surface::Cone { f, .. } = &**surface else {
                 return Err(refuse(
                     "tolerant.geometry",
                     "a corner inside a face is no tip",
@@ -1342,11 +1368,7 @@ impl Build<'_> {
             let l = f.local(q);
             let radial = unit(f.vector([l[0], l[1], 0.0])).unwrap_or(f.x);
             if dot(n, radial) * self.by < 0.0 {
-                self.out.vertices.push(Vertex {
-                    p: along(f.o, f.z, -r / slope),
-                    tol: 1e-9,
-                });
-                points.push(self.out.vertices.len() - 1);
+                tip = true;
                 continue;
             }
             let start = along(tip, n, self.by);
@@ -1373,6 +1395,13 @@ impl Build<'_> {
                     forward: !forward,
                 },
             ));
+        }
+        if let (true, Surface::Cone { f, r, slope }) = (tip, &**surface) {
+            self.out.vertices.push(Vertex {
+                p: along(f.o, f.z, -r / slope),
+                tol: 1e-9,
+            });
+            points.push(self.out.vertices.len() - 1);
         }
         let names = self.names_of(i);
         let own = self.push_face(Arc::clone(surface), face.same, loops, points, names);
@@ -2102,6 +2131,62 @@ impl Build<'_> {
             }
         }
     }
+}
+
+/// The body with no seam on its round faces. A seam bounds nothing, and one that
+/// ends at the tip of a cone leaves the tip.
+pub(super) fn unseamed(solid: &Solid) -> Solid {
+    let mut out = solid.clone();
+    for face in &mut out.faces {
+        if matches!(
+            *face.surface,
+            Surface::Plane(_) | Surface::Patch(_) | Surface::Revolution { .. }
+        ) {
+            continue;
+        }
+        let mut loops = Vec::new();
+        let mut points = std::mem::take(&mut face.points);
+        for row in std::mem::take(&mut face.loops) {
+            let seam = |u: &Use| row.iter().filter(|w| w.edge == u.edge).count() > 1;
+            if !row.iter().any(seam) {
+                loops.push(row);
+                continue;
+            }
+            // What is left between the seam's uses, joined at its corners.
+            let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
+            let mut used: BTreeSet<usize> = BTreeSet::new();
+            while !left.is_empty() {
+                let mut next = vec![left.remove(0)];
+                let start = solid.run(next[0])[0];
+                loop {
+                    let end = solid.run(next[next.len() - 1])[1];
+                    used.insert(end);
+                    if end == start {
+                        break;
+                    }
+                    let Some(k) = left.iter().position(|u| solid.run(*u)[0] == end) else {
+                        break;
+                    };
+                    next.push(left.remove(k));
+                }
+                loops.push(next);
+            }
+            let Surface::Cone { f, r, slope } = &*face.surface else {
+                continue;
+            };
+            let tip = along(f.o, f.z, -r / slope);
+            for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
+                let own = &solid.vertices[v];
+                if !used.contains(&v) && !points.contains(&v) && dist(own.p, tip) <= 1e-6 + own.tol
+                {
+                    points.push(v);
+                }
+            }
+        }
+        face.loops = loops;
+        face.points = points;
+    }
+    out
 }
 
 /// The faces that some references name.

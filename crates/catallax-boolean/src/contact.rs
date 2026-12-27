@@ -1398,10 +1398,54 @@ impl<'m> Check<'m> {
             if settled(value, dec)?.is_some_and(|value| !value.contains_zero()) {
                 continue;
             }
+            if self.off_flat(face, point, give, dec)? {
+                continue;
+            }
             self.cut_up(face, dec)?;
             let pieces = &self.pieces[&face];
             if pieces.is_empty() || pieces.iter().any(|piece| gap(piece, &at) <= *give) {
                 return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether a point is farther than `give` from a flat face whose plane may
+    /// pass through it: the nearest point of the face is then on its outline.
+    fn off_flat(
+        &mut self,
+        face: FaceId,
+        point: &Point3,
+        give: &Rational,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let Surface::Plane(plane) = self.surface(face) else {
+            return Ok(false);
+        };
+        let height = &point.minus(&plane.origin).dot(&plane.normal) / &plane.normal.norm_squared();
+        let foot = point.plus(&plane.normal.scaled(&-height));
+        let on = crate::face_contains(&mut self.scratch, face, &foot, dec);
+        if settled(on.map(Some), dec)? != Some(false) {
+            return Ok(false);
+        }
+        let give = Real::from(give.clone());
+        for &lp in &self.model.face(face).loops {
+            let Loop::Coedges(coedges) = self.model.loop_(lp) else {
+                return Ok(false);
+            };
+            for &coedge in coedges {
+                let curve = self.model.edge(self.model.coedge(coedge).edge).curve;
+                let form = curve_form(self.model.geom(), curve, dec);
+                let Some(away) = form
+                    .ok()
+                    .and_then(|form| side::curve_distance(&form, point))
+                else {
+                    return dec.check_deadline().map(|()| false);
+                };
+                let found = sign(&(&away - &give), dec, CODE);
+                if settled(found.map(Some), dec)? != Some(Sign::Positive) {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)

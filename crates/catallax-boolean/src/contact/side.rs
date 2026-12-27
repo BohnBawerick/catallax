@@ -4,6 +4,7 @@
 use super::{CODE, zero};
 use crate::geometry::sign;
 use crate::trim_bounds::Box3;
+use catallax_intersect::CurveForm;
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Cone, Cylinder, Plane, Point3, Sphere, SplineSupport, Surface, Vector3};
 
@@ -140,6 +141,27 @@ pub(super) fn flat(surface: &Surface, dec: &mut Decider) -> Result<Option<Plane>
         normal,
         ref_dir: along,
     }))
+}
+
+/// The distance of a point from a whole line or circle.
+pub(super) fn curve_distance(form: &CurveForm, p: &Point3) -> Option<Real> {
+    match form {
+        CurveForm::Line { origin, dir } => {
+            Some(across(&p.minus(origin), dir).norm_squared().sqrt())
+        }
+        CurveForm::Circle {
+            center,
+            normal,
+            radius_sq,
+            ..
+        } => {
+            let w = p.minus(center);
+            let out = across(&w, normal).norm_squared();
+            let height = &w.norm_squared() - &out;
+            Some((&(&out.sqrt() - &radius_sq.sqrt()).square() + &height).sqrt())
+        }
+        _ => None,
+    }
 }
 
 /// Whether a point is on a segment.

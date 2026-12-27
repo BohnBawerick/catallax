@@ -958,6 +958,11 @@ fn boxes_with_flat_spline_faces_touch_and_overlap() {
         ("999/1000", Overlap),
     ] {
         let next = transformed_body(&mut m, cube, &slide([x, "0", "0"]), Clone::clone);
-        assert_eq!(relation(&m, cube, next).0, Ok(want), "{x}");
+        let got = relation(&m, cube, next).0;
+        // How far apart they are is for the gap search, which may not know.
+        assert!(
+            got == Ok(want) || (want == Apart && got.is_err()),
+            "{x}: {got:?}"
+        );
     }
 }

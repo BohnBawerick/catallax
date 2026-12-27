@@ -2016,7 +2016,22 @@ impl Build<'_> {
         }
         for arc in &self.arcs {
             if let (1, Some(open)) = (arc.uses, at_vertex.get(&arc.vertex)) {
-                in_open.insert(arc.edge, *open);
+                // Not where the pipe goes away from the opening, up from a step.
+                let e = &self.out.edges[arc.edge];
+                let p = e.curve.point(e.middle());
+                let mut pipes = self.out.faces.iter().filter_map(|f| {
+                    let mut uses = f.loops.iter().flatten();
+                    let u = uses.find(|u| u.edge == arc.edge)?;
+                    let way = e.curve.tangent(e.middle())?;
+                    Some(cross(
+                        outward(f, p),
+                        if u.forward { way } else { mul(way, -1.0) },
+                    ))
+                });
+                let out = outward(&solid.faces[*open], p);
+                if pipes.next().is_some_and(|into| dot(into, out) < 0.0) {
+                    in_open.insert(arc.edge, *open);
+                }
             }
         }
         if in_open.is_empty() {
@@ -2079,24 +2094,35 @@ impl Build<'_> {
                         ends,
                     }));
                 }
+                let short = self.shortened(&row, &on, &moved);
                 let mut next = Vec::new();
                 for (i, u) in row.iter().enumerate() {
                     let Some(own) = &on[i] else {
-                        next.push(*u);
+                        next.push(Use {
+                            edge: short[i].map_or(u.edge, |(edge, _)| edge),
+                            forward: u.forward,
+                        });
                         continue;
+                    };
+                    let (prior, later) = ((i + row.len() - 1) % row.len(), (i + 1) % row.len());
+                    // Whether the border beside it at an end already starts
+                    // where this one is moved to.
+                    let meets = |k: usize, end: usize| {
+                        short[k].is_some_and(|(_, ends)| ends.contains(&own.ends[end]))
                     };
                     let (first, last) = if u.forward { (0, 1) } else { (1, 0) };
                     let between = |k: usize| {
                         let link = moved.iter().find(|m| m.2 == own.ends[k]);
                         link.expect("a moved corner").3
                     };
-                    match &on[(i + row.len() - 1) % row.len()] {
+                    match &on[prior] {
+                        None if meets(prior, first) => {}
                         None => next.push(Use {
                             edge: between(first),
                             forward: true,
                         }),
                         Some(before) => {
-                            let turned = usize::from(row[(i + row.len() - 1) % row.len()].forward);
+                            let turned = usize::from(row[prior].forward);
                             let from = before.ends[turned];
                             if from != own.ends[first] {
                                 // Past two openings at once, round their corner.
@@ -2120,7 +2146,7 @@ impl Build<'_> {
                         edge: own.edge,
                         forward: u.forward,
                     });
-                    if on[(i + 1) % row.len()].is_none() {
+                    if on[later].is_none() && !meets(later, last) {
                         next.push(Use {
                             edge: between(last),
                             forward: false,
@@ -2133,6 +2159,52 @@ impl Build<'_> {
             self.out.faces[face].loops = loops;
         }
         Ok(())
+    }
+
+    /// The edges of a boundary that lie along the way a corner of theirs is
+    /// moved on, as at the inner corner of a wall beside a step that is open.
+    /// What is moved on covers the first part of such an edge, so it starts
+    /// where that ends. With each comes its corners.
+    fn shortened(
+        &mut self,
+        row: &[Use],
+        on: &[Option<Past>],
+        moved: &[(usize, V, usize, usize)],
+    ) -> Vec<Option<(usize, [usize; 2])>> {
+        let mut out = vec![None; row.len()];
+        for (i, u) in row.iter().enumerate() {
+            if on[i].is_some() {
+                continue;
+            }
+            let beside = [(i + row.len() - 1) % row.len(), (i + 1) % row.len()];
+            let mut e = self.out.edges[u.edge].clone();
+            let mut cut = false;
+            for own in beside.iter().filter_map(|k| on[*k].as_ref()) {
+                for k in 0..2 {
+                    let link = own
+                        .ends
+                        .iter()
+                        .find_map(|end| moved.iter().find(|m| m.0 == e.ends[k] && m.2 == *end));
+                    let Some(&(from, _, to, _)) = link else {
+                        continue;
+                    };
+                    let [p, q] = [from, to].map(|v| self.out.vertices[v].p);
+                    let t = e.curve.refine(q, e.range[k], Some(e.range));
+                    let inside = t > e.range[0] && t < e.range[1];
+                    if inside && dist(e.curve.point(t), q) <= 1e-3 * dist(p, q) {
+                        e.range[k] = t;
+                        e.ends[k] = to;
+                        cut = true;
+                    }
+                }
+            }
+            if cut {
+                let ends = e.ends;
+                self.out.edges.push(e);
+                out[i] = Some((self.out.edges.len() - 1, ends));
+            }
+        }
+        out
     }
 
     /// The shortest edge on a surface between two corners.

@@ -307,7 +307,7 @@ impl SectionSurface {
     /// The cut equation in a span's absolute knot parameters, homogeneous of
     /// this surface's degree in the patch coordinates. Its zero set in the
     /// span is the section, and its sign is the side on positive weights.
-    pub(super) fn equation(&self, span: &Span) -> RealPoly {
+    pub(in crate::rational_patch) fn equation(&self, span: &Span) -> RealPoly {
         self.equation_in(&span.coordinates, 2, &self.quadratic_form())
     }
 

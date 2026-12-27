@@ -42,7 +42,7 @@ impl PatchSectionBranch {
                 return Ok(None);
             }
             let span = self.span(cell);
-            let equation = self.surface.equation(span);
+            let equation = self.cut_on(cell.chart, cell.span);
             let line = axis_polynomial(&equation.substitute(0, &fixed), 1, dec)?;
             if line.is_zero(dec)? {
                 return Ok(None);
@@ -109,8 +109,7 @@ impl PatchSectionBranch {
             });
             if !apart
                 && self
-                    .surface
-                    .equation(self.span(cell))
+                    .cut_on(cell.chart, cell.span)
                     .eval_ball(at, dec)?
                     .contains_zero()
             {

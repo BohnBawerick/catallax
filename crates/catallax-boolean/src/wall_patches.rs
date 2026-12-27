@@ -11,7 +11,9 @@
 //! curve in a later one is an extruded wall again.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_shapes::{BezierExtrusion, Curve, RationalPatch, SplineSupport, Surface, SurfaceId};
+use catallax_shapes::{
+    BezierExtrusion, Curve, CurveId, RationalPatch, SplineSupport, Surface, SurfaceId,
+};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, substituted_body};
 use std::collections::BTreeMap;
 
@@ -171,9 +173,54 @@ pub(crate) fn trimmed(model: &Model, bodies: [BodyId; 2]) -> Walls {
         .collect()
 }
 
+/// Writes each section edge of a patch face by its places on that very patch.
+/// Where two walls of one curve met, as in a part and its mirror image, an edge
+/// can come from the one and bound a face of the other. Every later reader looks
+/// for it on the face's own patch.
+fn settle(
+    model: &mut Model,
+    faces: &[FaceId],
+    own: &BTreeMap<SurfaceId, SurfaceId>,
+    curves: &mut BTreeMap<CurveId, CurveId>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    for face in faces {
+        let face = model.face(*face).clone();
+        let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
+            model.geom().surface(face.surface)
+        else {
+            continue;
+        };
+        if own.contains_key(&face.surface) {
+            continue;
+        }
+        let patch = patch.clone();
+        for lp in &face.loops {
+            let Loop::Coedges(coedges) = model.loop_(*lp).clone() else {
+                continue;
+            };
+            for coedge in coedges {
+                let curve = model.edge(model.coedge(coedge).edge).curve;
+                if curves.contains_key(&curve) {
+                    continue;
+                }
+                let Curve::PatchSection(branch) = model.geom().curve(curve) else {
+                    continue;
+                };
+                let branch = branch.clone();
+                if let Some(here) = catallax_intersect::section_on_patch(&patch, &branch, dec)? {
+                    let here = model.geom_mut().add_curve(Curve::PatchSection(here));
+                    curves.insert(curve, here);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `body` with each of the `patches` that keeps only sides of its own as an
 /// extruded wall again. The copy keeps the order of its faces and edges.
-/// `None` where every patch stays.
+/// `None` where nothing changes.
 pub(crate) fn restored(
     model: &mut Model,
     body: BodyId,
@@ -182,6 +229,7 @@ pub(crate) fn restored(
 ) -> Result<Option<BodyId>, Refusal> {
     let faces = model.faces_of_body(body);
     let mut own = BTreeMap::new();
+    let mut curves = BTreeMap::new();
     'patches: for (surface, known) in patches {
         let Surface::BSpline(SplineSupport::RationalPatch(patch)) = model.geom().surface(*surface)
         else {
@@ -189,6 +237,7 @@ pub(crate) fn restored(
         };
         let mut used = false;
         let mut wall = None;
+        let mut lines = BTreeMap::new();
         for face in &faces {
             let face = model.face(*face);
             if face.surface != *surface {
@@ -208,8 +257,12 @@ pub(crate) fn restored(
                 };
                 for coedge in coedges {
                     let curve = model.edge(model.coedge(*coedge).edge).curve;
-                    if !wall.has_side(model.geom().curve(curve), dec)? {
+                    let written = model.geom().curve(curve);
+                    let Some(side) = wall.own_side(written, dec)? else {
                         continue 'patches;
+                    };
+                    if !side.same_definition(written) {
+                        lines.insert(curve, side);
                     }
                 }
             }
@@ -220,8 +273,14 @@ pub(crate) fn restored(
                 model.geom_mut().add_surface(Surface::BSpline(support))
             });
             own.insert(*surface, wall);
+            for (curve, line) in lines {
+                curves
+                    .entry(curve)
+                    .or_insert_with(|| model.geom_mut().add_curve(line));
+            }
         }
     }
-    Ok((!own.is_empty())
-        .then(|| substituted_body(model, body, own, BTreeMap::new(), BTreeMap::new())))
+    settle(model, &faces, &own, &mut curves, dec)?;
+    Ok((!own.is_empty() || !curves.is_empty())
+        .then(|| substituted_body(model, body, own, curves, BTreeMap::new())))
 }

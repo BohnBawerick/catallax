@@ -279,18 +279,28 @@ impl BezierExtrusion {
         }
     }
 
-    /// Whether an edge of a face on this wall runs along one of the wall's own
-    /// directions: a line along the extrusion, or the profile at one height. The
-    /// curve is on the wall.
-    pub fn has_side(&self, curve: &crate::Curve, dec: &mut Decider) -> Result<bool, Refusal> {
-        match curve {
-            crate::Curve::Line(line) => {
-                let across = line.dir.cross(self.direction()).norm_squared();
-                Ok(exact_sign(&across, dec)? == Sign::Zero)
+    /// The curve of an edge of a face on this wall as the wall itself writes it,
+    /// where it runs along one of the wall's own directions: a line along the
+    /// extrusion, or the profile at one height. A patch writes such a line as a
+    /// spline of degree one. The curve is on the wall.
+    pub fn own_side(
+        &self,
+        curve: &crate::Curve,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::Curve>, Refusal> {
+        let line = match curve {
+            crate::Curve::Line(line) => line.clone(),
+            crate::Curve::BSpline(section) if section.control_count() == 2 => crate::Line {
+                origin: section.control(0).clone(),
+                dir: section.control(1).minus(section.control(0)),
+            },
+            crate::Curve::BSpline(section) => {
+                return Ok(self.section_parameter(section, dec)?.map(|_| curve.clone()));
             }
-            crate::Curve::BSpline(section) => Ok(self.section_parameter(section, dec)?.is_some()),
-            _ => Ok(false),
-        }
+            _ => return Ok(None),
+        };
+        let across = line.dir.cross(self.direction()).norm_squared();
+        Ok((exact_sign(&across, dec)? == Sign::Zero).then_some(crate::Curve::Line(line)))
     }
 
     pub(crate) fn same_patch(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {

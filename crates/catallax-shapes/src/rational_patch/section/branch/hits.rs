@@ -137,7 +137,10 @@ impl PatchSectionBranch {
         let mut contained = 0;
         for cell in self.cells.iter() {
             let span = self.span(cell);
-            if proportional(&self.surface.equation(span), &other.equation(span), dec)? {
+            if self
+                .cut_on(cell.chart, cell.span)
+                .has_multiple(&other.equation(span), dec)?
+            {
                 contained += 1;
             }
         }
@@ -177,7 +180,7 @@ impl PatchSectionBranch {
         for (index, cell) in self.cells.iter().enumerate() {
             let patch = &self.charts[cell.chart];
             let span = self.span(cell);
-            let equations = [self.surface.equation(span), other.equation(span)];
+            let equations = [self.cut_on(cell.chart, cell.span), other.equation(span)];
             let (Some(own), Some(cut)) = (equations[0].as_rational(), equations[1].as_rational())
             else {
                 algebraic = true;
@@ -398,8 +401,9 @@ impl PatchSectionBranch {
         let mut contacts = Vec::with_capacity(points.len());
         for (index, hit) in ordered.iter().enumerate() {
             let touches = uncertified && {
-                let span = self.span(&self.cells[hit.cell]);
-                let [own, cut] = [self.surface.equation(span), other.equation(span)];
+                let cell = &self.cells[hit.cell];
+                let own = self.cut_on(cell.chart, cell.span);
+                let cut = other.equation(self.span(cell));
                 let jacobian =
                     &own.partial(0) * &cut.partial(1) - &own.partial(1) * &cut.partial(0);
                 exact_sign(&jacobian.eval_real(&hit.at), dec)? == Sign::Zero
@@ -563,22 +567,6 @@ fn halves(domain: Domain) -> [Domain; 2] {
     low[axis][1] = middle.clone();
     high[axis][0] = middle;
     [low, high]
-}
-
-/// Whether `b` is a constant multiple of the nonzero polynomial `a`.
-fn proportional(a: &RealPoly, b: &RealPoly, dec: &mut Decider) -> Result<bool, Refusal> {
-    let terms = b.terms();
-    for (monomial, ca) in a.terms() {
-        if exact_sign(&ca, dec)? == Sign::Zero {
-            continue;
-        }
-        let cb = terms
-            .iter()
-            .find(|(m, _)| m.exponents() == monomial.exponents())
-            .map_or_else(Real::zero, |(_, c)| c.clone());
-        return (&b.scale(&ca) - &a.scale(&cb)).is_zero(dec);
-    }
-    Ok(false)
 }
 
 fn overlaps(a: &Domain, b: &Domain) -> bool {

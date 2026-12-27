@@ -45,6 +45,11 @@ pub struct PatchSectionBranch {
     surface: SectionSurface,
     cells: Arc<[ArcCell]>,
     closed: bool,
+    /// The charts and the cutting surface before a motion with coordinates that
+    /// are not rational. The cut has one equation in the parameters before and
+    /// after it, and its coefficients are plain numbers only there.
+    #[transfer(skip)]
+    unmoved: Option<Arc<(Arc<[RationalPatch]>, SectionSurface)>>,
     /// Where the branch has already placed a point, shared by its clones.
     #[transfer(skip)]
     placed: Arc<crate::rational_patch::Placed<Place>>,
@@ -70,6 +75,13 @@ impl PatchSectionBranch {
             surface: self.surface.mapped(mover.map()),
             cells: self.cells.clone(),
             closed: self.closed,
+            unmoved: if mover.map().rational_matrix().is_some() {
+                self.unmoved.clone()
+            } else {
+                self.unmoved
+                    .clone()
+                    .or_else(|| Some(Arc::new((self.charts.clone(), self.surface.clone()))))
+            },
             // Places are found from points in space, which moved.
             placed: Arc::default(),
         }
@@ -138,10 +150,15 @@ impl PatchSectionBranch {
     }
     /// The cut's equation in the parameters of a chart of one span.
     pub(crate) fn chart_equation(&self, chart: usize) -> Option<RealPoly> {
-        match self.charts[chart].data.spans.as_slice() {
-            [span] => Some(self.surface.equation(span)),
-            _ => None,
-        }
+        (self.charts[chart].data.spans.len() == 1).then(|| self.cut_on(chart, 0))
+    }
+    /// The cut's equation in the parameters of a span.
+    fn cut_on(&self, chart: usize, span: usize) -> RealPoly {
+        let (charts, surface) = match self.unmoved.as_deref() {
+            Some((charts, surface)) => (charts, surface),
+            None => (&self.charts, &self.surface),
+        };
+        surface.equation(&charts[chart].data.spans[span])
     }
     /// Exact cutting surface.
     pub fn surface(&self) -> &SectionSurface {
@@ -195,7 +212,7 @@ impl PatchSectionBranch {
     /// patch-normal. The cutting surface's normal is its equation gradient.
     pub fn follows_surface_first(&self, dec: &mut Decider) -> Result<bool, Refusal> {
         let cell = &self.cells[0];
-        let equation = self.surface.equation(self.span(cell));
+        let equation = self.cut_on(cell.chart, cell.span);
         let derivative = equation.partial(cell.solved).eval_real(&cell.ends[0]);
         let delta = &cell.ends[1][1 - cell.solved] - &cell.ends[0][1 - cell.solved];
         let sense = exact_sign(&(&derivative * &delta), dec)?;
@@ -229,6 +246,32 @@ impl PatchSectionBranch {
             return Ok(false);
         }
         Ok(exact_sign(&gap.norm_squared(), dec)? == Sign::Zero)
+    }
+    /// The points in traversal order, each with what came with it. A closed
+    /// component starts at its seam.
+    pub fn in_order<T>(
+        &self,
+        points: Vec<(Point3, T)>,
+        dec: &mut Decider,
+    ) -> Result<Vec<(Point3, T)>, Refusal> {
+        let mut found: Vec<(usize, Real, (Point3, T))> = Vec::with_capacity(points.len());
+        for (point, with) in points {
+            let (cell, fraction, _) = self
+                .locate(&point, dec)?
+                .ok_or_else(|| failure("order point is outside the patch branch"))?;
+            let mut at = found.len();
+            while at > 0 {
+                let (before, reached, _) = &found[at - 1];
+                if *before < cell
+                    || *before == cell && exact_sign(&(&fraction - reached), dec)? != Sign::Negative
+                {
+                    break;
+                }
+                at -= 1;
+            }
+            found.insert(at, (cell, fraction, (point, with)));
+        }
+        Ok(found.into_iter().map(|(_, _, point)| point).collect())
     }
     fn locate_anew(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
         for (i, cell) in self.cells.iter().enumerate() {
@@ -332,7 +375,7 @@ impl PatchSectionBranch {
         let cell = &self.cells[index];
         let axis = 1 - cell.solved;
         let span = self.span(cell);
-        let restricted = self.surface.equation(span).substitute(
+        let restricted = self.cut_on(cell.chart, cell.span).substitute(
             axis,
             &RealPoly::constant(2, Real::from_rational(value.clone())),
         );
@@ -446,9 +489,8 @@ impl PatchSectionBranch {
                 continue;
             }
             seen.push((cell.chart, cell.span));
-            let span = self.span(cell);
-            let ours = self.surface.equation(span);
-            if !ours.is_multiple(&other.surface.equation(span), dec)? {
+            let ours = self.cut_on(cell.chart, cell.span);
+            if !ours.has_multiple(&other.cut_on(cell.chart, cell.span), dec)? {
                 return Ok(false);
             }
         }
@@ -490,6 +532,7 @@ impl PatchSectionBranch {
             surface: self.surface.clone(),
             cells: cells.into(),
             closed: self.closed,
+            unmoved: None,
             placed: Arc::default(),
         })
     }
@@ -556,8 +599,7 @@ impl PatchSectionBranch {
         for cell in self.cells.iter() {
             let span = self.span(cell);
             for end in 0..2 {
-                let at = &cell.ends[end];
-                if Self::is_end(&span.point(at), point, dec)? {
+                if Self::is_end(&span.point(&cell.ends[end]), point, dec)? {
                     let tangent = self.cell_tangent(cell, &cell.ends[end]);
                     if end == 0 {
                         leaving = Some(tangent);
@@ -574,7 +616,7 @@ impl PatchSectionBranch {
                 let (i, _, at) = self
                     .locate(point, dec)?
                     .ok_or_else(|| failure("tangent point is outside the patch branch"))?;
-                let at = at.expect("cell ends were matched above");
+                let at = at.ok_or_else(|| failure("a cell end was not matched as one"))?;
                 let tangent = self.cell_tangent(&self.cells[i], &at);
                 Ok([tangent.clone(), tangent])
             }
@@ -582,7 +624,7 @@ impl PatchSectionBranch {
     }
     fn cell_tangent(&self, cell: &ArcCell, at: &[Real; 2]) -> Vector3 {
         let span = self.span(cell);
-        let equation = self.surface.equation(span);
+        let equation = self.cut_on(cell.chart, cell.span);
         let fu = equation.partial(0).eval_real(at);
         let fv = equation.partial(1).eval_real(at);
         let free = 1 - cell.solved;
@@ -1091,6 +1133,7 @@ pub(crate) fn search_cover(
             surface: surface.clone(),
             cells: ordered.into(),
             closed: here == start,
+            unmoved: None,
             placed: Arc::default(),
         });
     }
@@ -1218,6 +1261,76 @@ mod tests {
         assert!(dec.sign(&point.x).is_coincident());
         assert!(dec.sign(&point.y).is_coincident());
         assert!(dec.sign(&point.z).is_coincident());
+    }
+
+    #[test]
+    fn one_round_written_twice_cuts_one_section() {
+        let mut dec = Decider::default();
+        let q = |n, d| Real::from(Rational::from_ratio(n, d).unwrap());
+        let knots = |degree: usize| {
+            std::iter::repeat_n(Rational::zero(), degree + 1)
+                .chain(std::iter::repeat_n(Rational::one(), degree + 1))
+                .collect::<Vec<_>>()
+        };
+        // The wall z = 2x - x^2/2 from y = `low` to `low + long`.
+        let wall = |low: i64, long: i64, dec: &mut Decider| {
+            let points = [[0, 0], [2, 4], [4, 0]]
+                .into_iter()
+                .flat_map(|[x, z]| {
+                    [low, low + long].map(|y| Point3::new(x.into(), y.into(), z.into()))
+                })
+                .collect();
+            let carrier = BSplineSurface::new(
+                [2, 1],
+                [knots(2), knots(1)],
+                [3, 2],
+                points,
+                vec![Real::one(); 6],
+                dec,
+            )?;
+            RationalPatch::new(carrier, dec)
+        };
+        let round = |height: i64, radius: (i64, i64)| {
+            SectionSurface::Cylinder(Cylinder {
+                origin: Point3::new(q(21, 10), q(19, 10), height.into()),
+                axis: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+                radius_sq: q(radius.0, radius.1),
+                ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+            })
+        };
+        let patch = wall(0, 4, &mut dec).unwrap();
+        let ring = |patch: &RationalPatch, cut: &SectionSurface, dec: &mut Decider| {
+            let section = search(patch, cut, dec).unwrap();
+            let [branch] = section.branches() else {
+                panic!("one ring");
+            };
+            branch.clone()
+        };
+        let first = ring(&patch, &round(6, (1, 4)), &mut dec);
+        let shifted = ring(&patch, &round(8, (1, 4)), &mut dec);
+        assert_eq!(
+            first.same_component(&shifted, &mut dec).unwrap(),
+            Some(true)
+        );
+        assert!(first.same_section(&shifted, &mut dec).unwrap());
+        let narrower = ring(&patch, &round(8, (1, 5)), &mut dec);
+        assert_eq!(
+            first.same_component(&narrower, &mut dec).unwrap(),
+            Some(false)
+        );
+        // The same ring known by its places on a longer wall of the curve.
+        let long = wall(-4, 8, &mut dec).unwrap();
+        let there = ring(&long, &round(6, (1, 4)), &mut dec);
+        assert_eq!(first.same_component(&there, &mut dec).unwrap(), None);
+        let same = [Rational::one(), Rational::zero()];
+        let half = Rational::from_ratio(1, 2).unwrap();
+        let moved = first
+            .rebased(&long, [&same, &[half.clone(), half]])
+            .unwrap();
+        assert_eq!(moved.same_component(&there, &mut dec).unwrap(), Some(true));
+        for (a, b) in first.witnesses().zip(moved.witnesses()) {
+            assert!(dec.sign(&a.minus(&b).norm_squared()).is_coincident());
+        }
     }
 
     #[test]

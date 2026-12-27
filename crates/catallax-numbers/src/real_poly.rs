@@ -736,26 +736,22 @@ impl RealPoly {
         (self - other).is_zero(dec)
     }
 
-    /// Certifies whether two nonzero polynomials are constant multiples of each
-    /// other, so that they have the same zeros. `false` where no coefficient
-    /// is plainly nonzero.
-    pub fn is_multiple(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+    /// Certifies whether `other` is a constant multiple of this nonzero
+    /// polynomial.
+    pub fn has_multiple(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
         assert_eq!(self.nvars(), other.nvars());
-        let Some((monomial, ours)) = self
-            .terms()
-            .into_iter()
-            .find(|(_, value)| value.approx().sign().is_some())
-        else {
-            return Ok(false);
-        };
-        let Some((_, theirs)) = other
-            .terms()
-            .into_iter()
-            .find(|(place, _)| *place == monomial)
-        else {
-            return Ok(false);
-        };
-        Ok(nonzero(&theirs, dec)? && self.scale(&theirs).equals(&other.scale(&ours), dec)?)
+        let theirs = other.terms();
+        for (monomial, ours) in self.terms() {
+            if !nonzero(&ours, dec)? {
+                continue;
+            }
+            let theirs = theirs
+                .iter()
+                .find(|(place, _)| *place == monomial)
+                .map_or_else(Real::zero, |(_, value)| value.clone());
+            return (&other.scale(&ours) - &self.scale(&theirs)).is_zero(dec);
+        }
+        Ok(false)
     }
 
     /// Sylvester resultant after certifying all coefficient zeros and degrees.

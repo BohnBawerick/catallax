@@ -251,10 +251,10 @@ pub(crate) fn same_patch_point(
     for cut in cuts {
         let mut shared = false;
         for other in &others {
-            shared = shared || cut.is_multiple(other, dec)?;
+            shared = shared || cut.has_multiple(other, dec)?;
         }
         for known in &common {
-            shared = shared && !cut.is_multiple(known, dec)?;
+            shared = shared && !cut.has_multiple(known, dec)?;
         }
         if shared {
             common.push(cut);

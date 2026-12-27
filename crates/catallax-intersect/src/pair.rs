@@ -23,6 +23,27 @@ pub(crate) enum WallMeeting {
     },
 }
 
+/// The lines in which a plane that runs along a wall cuts it, each by one of its
+/// points and with how the plane meets the wall there. The caller has proved
+/// that the plane runs along the wall.
+pub(crate) fn plane_along_wall(
+    plane: &Plane,
+    wall: &catallax_shapes::BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<Vec<(Point3, Contact)>, Refusal> {
+    Ok(lines(bezier::plane(plane, wall, false, dec)?.curves))
+}
+
+fn lines(curves: Vec<Spec>) -> Vec<(Point3, Contact)> {
+    curves
+        .into_iter()
+        .filter_map(|spec| match spec.form {
+            CurveForm::Line { origin, .. } => Some((origin, spec.contact)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The meeting of two walls. Walls along different directions keep the refusal
 /// `intersect.unsupported-pair`.
 pub(crate) fn walls(
@@ -35,14 +56,7 @@ pub(crate) fn walls(
         return Ok(WallMeeting::Same);
     }
     Ok(WallMeeting::Apart {
-        lines: plan
-            .curves
-            .into_iter()
-            .filter_map(|spec| match spec.form {
-                CurveForm::Line { origin, .. } => Some((origin, spec.contact)),
-                _ => None,
-            })
-            .collect(),
+        lines: lines(plan.curves),
         points: plan.points,
     })
 }
@@ -995,6 +1009,9 @@ fn uncached_plan(
         };
         match spline {
             Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch)) => {
+                if let Some(plan) = rational_patch::along_wall(&surface, patch, swap, dec)? {
+                    return Ok(plan);
+                }
                 return rational_patch::section(&surface, patch, swap, dec);
             }
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)) => {

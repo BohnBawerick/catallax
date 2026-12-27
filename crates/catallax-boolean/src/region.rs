@@ -1002,8 +1002,11 @@ impl RegionCache {
         for &l in &f.loops {
             match model.loop_(l) {
                 Loop::Vertex(v) => {
-                    if crate::geometry::coincident(
-                        model.geom().same_point(model.vertex(*v).point, point, dec),
+                    if crate::geometry::same_point(
+                        model,
+                        model.vertex(*v).point,
+                        point,
+                        dec,
                         "boolean.classify-ambiguous",
                     )? {
                         return Ok(Location::Boundary);
@@ -1465,8 +1468,11 @@ pub(crate) fn on_face_edge(
     for &l in &model.face(face).loops {
         match model.loop_(l) {
             Loop::Vertex(v) => {
-                if crate::geometry::coincident(
-                    model.geom().same_point(model.vertex(*v).point, point, dec),
+                if crate::geometry::same_point(
+                    model,
+                    model.vertex(*v).point,
+                    point,
+                    dec,
                     "boolean.classify-ambiguous",
                 )? {
                     return Ok(true);

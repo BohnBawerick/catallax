@@ -15,8 +15,8 @@ use crate::geometry::{natural_ends, on_arc};
 use crate::region::Location;
 use catallax_numbers::{Ball, Decider, FactKind, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
-    Curve, GeomKey, PatchSectionBranch, Point3, PointDef, PointId, RationalPatch, SectionSurface,
-    SplineBoundary, SplineSupport, Surface, SurfaceId,
+    BezierExtrusion, Curve, GeomKey, PatchSectionBranch, Plane, Point3, PointDef, PointId,
+    RationalPatch, SectionSurface, SplineBoundary, SplineSupport, Surface, SurfaceId,
 };
 use catallax_topology::{BodyId, Coedge, EdgeId, FaceId, Loop, Model, Sense};
 
@@ -100,6 +100,52 @@ pub enum EdgeOnPatch {
     },
 }
 
+/// The parameter that an edge of a wall's patch keeps constant: 0 along the
+/// wall, 1 square to it. `None` for any other edge, and for a patch that is no
+/// wall.
+fn row_of(
+    model: &Model,
+    patch: &RationalPatch,
+    edge: EdgeId,
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    let curve = model.geom().curve(model.edge(edge).curve);
+    if !matches!(curve, Curve::Line(_) | Curve::BSpline(_)) {
+        return Ok(None);
+    }
+    let Some(wall) = BezierExtrusion::of_patch(patch, dec)? else {
+        return Ok(None);
+    };
+    Ok(wall
+        .own_side(curve, dec)?
+        .map(|side| usize::from(!matches!(side, Curve::Line(_)))))
+}
+
+/// A plane that cuts a wall's patch in the edge alone, where the edge runs along
+/// the wall: the plane through it square to the wall's chord, along which the
+/// profile only advances.
+fn plane_along(
+    model: &Model,
+    patch: &RationalPatch,
+    edge: EdgeId,
+    dec: &mut Decider,
+) -> Result<Option<SectionSurface>, Refusal> {
+    if row_of(model, patch, edge, dec)? != Some(0) {
+        return Ok(None);
+    }
+    let (Some(wall), (Some(from), _)) = (
+        BezierExtrusion::of_patch(patch, dec)?,
+        natural_ends(model, edge),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(SectionSurface::Plane(Plane {
+        origin: model.geom().position(from),
+        normal: wall.chord().clone(),
+        ref_dir: wall.direction().clone(),
+    })))
+}
+
 /// Where an edge between a plane and a patch runs in the patch's parameters.
 /// `None` where no plane beside the edge cuts the patch in one arc through both
 /// its ends.
@@ -114,6 +160,16 @@ pub fn edge_on_patch(
         return Ok(None);
     };
     let ends = [from, to].map(|point| model.geom().position(point));
+    // An edge along a wall, or square to it, needs no surface beside it. The
+    // face beside may be another wall.
+    if let Some(axis) = row_of(model, patch, edge, dec)? {
+        return Ok(patch
+            .parameters_at(&ends[0], dec)?
+            .map(|at| EdgeOnPatch::Row {
+                axis,
+                at: at[axis].clone(),
+            }));
+    }
     for cutter in cutters(model, edge, surface) {
         let cutter = model.geom().surface(cutter);
         if !matches!(cutter, Surface::Plane(_)) {
@@ -222,10 +278,14 @@ fn uses(
                 } else if let Some((side, ends)) = side_of(model, patch, edge, dec)? {
                     Kind::Side { side, ends }
                 } else {
-                    let Some(cutter) = cutters(model, edge, surface)
+                    let beside = cutters(model, edge, surface)
                         .into_iter()
-                        .find_map(|s| SectionSurface::of(model.geom().surface(s)))
-                    else {
+                        .find_map(|s| SectionSurface::of(model.geom().surface(s)));
+                    let cutter = match beside {
+                        Some(cutter) => Some(cutter),
+                        None => plane_along(model, patch, edge, dec)?,
+                    };
+                    let Some(cutter) = cutter else {
                         return Ok(None);
                     };
                     Kind::Cut(cutter)
@@ -386,7 +446,7 @@ fn side_at(
                 continue;
             }
             for end in [a, b].into_iter().flatten() {
-                if crate::geometry::coincident(model.geom().same_point(end, point, dec), CODE)? {
+                if crate::geometry::same_point(model, end, point, dec, CODE)? {
                     return Ok(None);
                 }
             }

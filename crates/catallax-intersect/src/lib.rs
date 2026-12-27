@@ -53,7 +53,7 @@ pub use spline_line::{
     NumericalSplineLineMeetings, NumericalSplineLinePoint, native_spline_line_points,
     numerical_spline_line_points,
 };
-pub use wall_section::section_on_one_wall;
+pub use wall_section::{section_on_one_wall, section_on_patch};
 
 /// How two objects meet along a component or at a point.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

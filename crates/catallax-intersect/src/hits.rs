@@ -1609,9 +1609,15 @@ fn intersect_with(
             CurveSurface::Meets(hits)
         }));
     }
-    if let Curve::PatchSection(branch) = geom.curve(c)
-        && let Some(found) = crate::wall_section::meetings(branch, geom.surface(s), dec)?
-    {
+    let on_wall = match geom.curve(c) {
+        Curve::PatchSection(branch) => {
+            let branch = branch.clone();
+            crate::wall_section::meetings(&branch, geom.surface(s), dec)?
+        }
+        _ => crate::wall_section::conic_meetings(geom, c, s, dec)?
+            .map(crate::wall_section::Meetings::Points),
+    };
+    if let Some(found) = on_wall {
         let contacts = match found {
             crate::wall_section::Meetings::Contained => {
                 return Ok(Answer::exact(CurveSurface::Contained));

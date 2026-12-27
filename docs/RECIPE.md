@@ -520,7 +520,9 @@ In `catallax-recipe/6`, `extrude_from` takes `target`, `profile`, `start`, a non
 
 Both caps and the walls belong to the extrusion step. `start` names the cap on the selected face, `end` names its translated copy, and `side.segment` names each wall by its profile segment. The operation returns a new solid. A subsequent `boolean` can unite it with or subtract it from a target. The B-rep evaluator handles this operation.
 
-A round that starts or ends on an extruded spline wall joins and cuts that wall. The Boolean first asks the wall in its own form, which answers planes along or square to its generators. Where that form has no answer, both bodies are read again with their spline walls as rational patches: the same points at the same parameters. A wall that no section bounds afterwards gets its own form back. When the patches have no answer either, the refusal keeps the first code and names both reasons.
+A round that starts or ends on an extruded spline wall joins and cuts that wall. The Boolean first asks the wall in its own form, which answers planes along or square to its generators. Where that form has no answer, both bodies are read again with their spline walls as rational patches: the same points at the same parameters. Walls of both bodies that run along one curve are first written on one patch that holds them all. A wall whose every edge afterwards runs along it or square to it gets its own form back, also when an earlier step cut it. When the patches have no answer either, the refusal keeps the first code and names both reasons; when the patches ran out of time or work, that is the refusal.
+
+A step that leaves a solid with a cut patch face measures its volume once, coarsely. A solid with no volume, or whose edges do not bound its faces in the patch's parameters, is refused with `feature.no-volume` and the reason. A solid that a time, work or precision limit leaves unmeasured is not judged.
 
 #### 4.1.3 Tapered extrusion
 

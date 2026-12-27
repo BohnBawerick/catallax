@@ -638,3 +638,31 @@ fn a_lost_search_is_named_and_bounds_its_gap_up_to_the_cap() {
         assert!(tolerance.contains(&found), "rim {rim}: {found}");
     }
 }
+
+/// The written parameters of a face's boundaries are one sheet only where
+/// each use goes on from the one before it. A file that writes one edge up to
+/// a whole turn and the next from nought has not written one, although every
+/// use is smooth in itself and all of them fit in a turn.
+#[test]
+fn a_jump_between_two_uses_is_no_single_sheet() {
+    let turn = std::f64::consts::TAU;
+    let steps = |from: f64, to: f64| -> Vec<f64> {
+        (0..=4)
+            .map(|k| from + (to - from) * f64::from(k) / 4.0)
+            .collect()
+    };
+    // One boundary across the line where the turn starts, written two ways.
+    let jumps = [(0, steps(5.3, turn)), (0, steps(0.0, 1.0))];
+    assert!(!on_one_sheet(turn, &jumps));
+    let goes_on = [(0, steps(5.3 - turn, 0.0)), (0, steps(0.0, 1.0))];
+    assert!(on_one_sheet(turn, &goes_on));
+    // Two boundaries of one face may lie well apart on the sheet.
+    let two = [(0, steps(0.1, 0.4)), (1, steps(5.0, 5.3))];
+    assert!(on_one_sheet(turn, &two));
+    // A jump inside a use, and uses over more than a turn, are none either.
+    assert!(!on_one_sheet(turn, &[(0, vec![0.1, 0.2, 5.9, 6.0])]));
+    assert!(!on_one_sheet(
+        turn,
+        &[(0, steps(0.0, 3.0)), (0, steps(3.0, 6.5))]
+    ));
+}

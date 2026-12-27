@@ -109,6 +109,9 @@ pub struct Face {
     pub loops: Vec<Vec<(usize, bool)>>,
     /// The loop round the outside, where one is.
     pub outer: Option<usize>,
+    /// Loops of one vertex each: the tip of a cone, or the pole that a
+    /// closed face with no edge is given.
+    pub points: Vec<usize>,
     /// The colour and layer.
     pub style: Option<FaceStyle>,
 }
@@ -215,9 +218,13 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
     let edges = graph.add(504, 1, rows);
     let mut faces = Vec::with_capacity(body.faces.len());
     for face in &body.faces {
-        if face.loops.is_empty() {
+        // A face of an IGES solid has at least one loop. A whole ball or
+        // ring that its file gives neither an edge nor a pole has none, and
+        // this writer makes none up.
+        if face.loops.is_empty() && face.points.is_empty() {
             return Err(IgesError::UnrepresentableDefinition(
-                "a closed face without an edge",
+                "a closed face with no edge and no corner, such as a whole ball or ring, \
+                 has no boundary to write",
             ));
         }
         let support = surface(graph, &face.surface)?;
@@ -225,7 +232,7 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
         order.extend((0..face.loops.len()).filter(|k| Some(*k) != face.outer));
         let mut rows = vec![
             support.into(),
-            order.len().into(),
+            (order.len() + face.points.len()).into(),
             usize::from(face.outer.is_some()).into(),
         ];
         for k in order {
@@ -247,6 +254,19 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
                     0usize.into(),
                 ]);
             }
+            rows.push(graph.add(508, 1, row).into());
+        }
+        for point in &face.points {
+            // A loop of one vertex: its kind, the vertex list and the place
+            // in it, and no curve in the surface's parameters.
+            let row = vec![
+                1usize.into(),
+                1usize.into(),
+                vertices.into(),
+                (point + 1).into(),
+                1usize.into(),
+                0usize.into(),
+            ];
             rows.push(graph.add(508, 1, row).into());
         }
         let id = graph.add(510, 1, rows);
@@ -415,4 +435,55 @@ fn surface(graph: &mut Graph, surface: &Surface) -> Result<usize, IgesError> {
 fn point_rows(mut point: Vec<Value>) -> Vec<Value> {
     point.push(0usize.into());
     point
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        Frame {
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        }
+    }
+
+    fn ball(points: Vec<usize>) -> Body {
+        Body {
+            name: None,
+            vertices: vec![[0.0, 0.0, 2.0]],
+            edges: Vec::new(),
+            faces: vec![Face {
+                surface: Surface::Sphere(frame(), 2.0),
+                outward: true,
+                loops: Vec::new(),
+                outer: None,
+                points,
+                style: None,
+            }],
+            solids: vec![vec![vec![0]]],
+        }
+    }
+
+    /// A closed face is hung from a loop of one vertex, as a cone's face is
+    /// from its tip. One that its body gives no vertex is refused in words,
+    /// and nothing is written.
+    #[test]
+    fn a_face_with_no_edge_needs_a_vertex() {
+        let mut file = Vec::new();
+        let report = write(&[ball(vec![0])], 1e-3, &mut file).unwrap();
+        assert_eq!((report.solids, report.faces, report.vertices), (1, 1, 1));
+        let text = String::from_utf8(file).unwrap();
+        // One loop, of the kind that is a vertex.
+        assert!(text.contains("508,1,1,"), "{text}");
+        let mut file = Vec::new();
+        let refused = write(&[ball(Vec::new())], 1e-3, &mut file).unwrap_err();
+        let IgesError::UnrepresentableDefinition(why) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.contains("whole ball"), "{why}");
+        assert!(file.is_empty());
+    }
 }

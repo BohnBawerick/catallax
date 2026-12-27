@@ -1,9 +1,11 @@
 //! Where the edges of a skin run in the parameters of its faces, and what
 //! part of a surface its face covers.
 
+use std::collections::BTreeMap;
+
 use super::carrier::{Carrier, Rail, Uv};
-use super::net::{V, norm, sub};
-use super::{Skin, malformed, near};
+use super::net::{V, mul, norm, sub};
+use super::{Skin, SkinRefusal, malformed, near};
 use catallax_numbers::{Decider, Refusal};
 
 /// One use of an edge: its path across the face, as chords.
@@ -30,18 +32,32 @@ pub(super) struct Trims {
     /// The parts of two free borders, each an edge and a chord, that lie on
     /// each other. The skin goes on there as over a common edge.
     pub links: Vec<[(usize, usize); 2]>,
+    /// The chords of each edge that lie on another free border.
+    joined: Vec<Vec<bool>>,
+}
+
+/// How far, and by how much of a turn, two faces miss each other where they
+/// meet.
+#[derive(Default)]
+pub(super) struct Misses(BTreeMap<[usize; 2], [f64; 2]>);
+
+impl Misses {
+    pub fn note(&mut self, mut faces: [usize; 2], gap: f64, turn: f64) {
+        faces.sort_unstable();
+        let own = self.0.entry(faces).or_default();
+        *own = [own[0].max(gap), own[1].max(turn)];
+    }
+    pub fn of(&self, mut faces: [usize; 2]) -> [f64; 2] {
+        faces.sort_unstable();
+        self.0.get(&faces).copied().unwrap_or_default()
+    }
 }
 
 const FEWEST: usize = 24;
 const MOST: usize = 768;
 
 impl Trims {
-    pub fn new(
-        skin: &Skin,
-        carriers: &[Carrier],
-        join: f64,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
+    pub fn new(skin: &Skin, carriers: &[Carrier], dec: &mut Decider) -> Result<Self, Refusal> {
         let mut out = Self {
             rails: Vec::new(),
             at: Vec::new(),
@@ -49,6 +65,7 @@ impl Trims {
             of_face: vec![Vec::new(); skin.faces.len()],
             of_edge: vec![Vec::new(); skin.edges.len()],
             links: Vec::new(),
+            joined: Vec::new(),
         };
         for edge in &skin.edges {
             let rail = Rail::new(&edge.curve)?;
@@ -98,66 +115,166 @@ impl Trims {
             if out.of_edge[e].len() > 2 {
                 return Err(malformed("an edge belongs to more than two faces"));
             }
+            if out.of_edge[e].is_empty() {
+                return Err(malformed("an edge belongs to no face"));
+            }
             out.walk(e, skin, carriers, dec)?;
         }
-        out.close(join, dec)?;
         Ok(out)
     }
 
-    /// Finds where free borders lie on each other. Every end of a part of one
-    /// that lies on another links the parts there.
-    fn close(&mut self, join: f64, dec: &mut Decider) -> Result<(), Refusal> {
+    /// Whether a chord is a border of the skin: its edge belongs to one face
+    /// and lies on no other.
+    pub fn free(&self, (path, k): (usize, usize)) -> bool {
+        let edge = self.paths[path].edge;
+        self.of_edge[edge].len() == 1 && !self.joined[edge][k]
+    }
+
+    /// Finds where free borders lie on each other along a length. The skin
+    /// goes on there as over a common edge, if it is tangent there as over a
+    /// common edge. Borders that only touch at a point stay borders.
+    pub fn close(
+        &mut self,
+        skin: &Skin,
+        carriers: &[Carrier],
+        distance: f64,
+        join: f64,
+        misses: &mut Misses,
+        dec: &mut Decider,
+    ) -> Result<(), SkinRefusal> {
+        self.joined = self.at.iter().map(|at| vec![false; at.len() - 1]).collect();
         let free: Vec<usize> = (0..self.at.len())
             .filter(|e| self.of_edge[*e].len() == 1)
             .collect();
-        let rows: Vec<Vec<V>> = free
-            .iter()
-            .map(|e| self.at[*e].iter().map(|t| self.rails[*e].at(*t)).collect())
-            .collect();
-        // A border is within a step of its stations.
-        let steps: Vec<f64> = rows
-            .iter()
-            .map(|row| {
-                row.windows(2)
-                    .map(|p| norm(sub(p[1], p[0])))
-                    .fold(0.0, f64::max)
-            })
-            .collect();
-        for (own, &a) in rows.iter().zip(&free) {
-            for ((other, &b), step) in rows.iter().zip(&free).zip(&steps) {
+        let rows = |trims: &Self| -> Vec<(Vec<V>, f64)> {
+            let points = free.iter().map(|e| {
+                let rail = &trims.rails[*e];
+                let row: Vec<V> = trims.at[*e].iter().map(|t| rail.at(*t)).collect();
+                let steps = row.windows(2).map(|p| norm(sub(p[1], p[0])));
+                let step = steps.fold(0.0, f64::max);
+                (row, step)
+            });
+            points.collect()
+        };
+        // A border's parts end where another border ends on it.
+        let first = rows(self);
+        for (own, &a) in first.iter().zip(&free) {
+            let mut at = self.at[a].clone();
+            let give = 1e-6 * (at[at.len() - 1] - at[0]);
+            for ((other, _), &b) in first.iter().zip(&free) {
+                dec.charge_work(1 + own.0.len() as u64 / 4)?;
                 if a == b {
                     continue;
                 }
-                dec.charge_work(1 + own.len() as u64 / 4)?;
-                for (k, p) in own.iter().enumerate() {
-                    let far = |q: &V| norm(sub(*q, *p));
-                    let near = (0..other.len())
-                        .min_by(|i, j| far(&other[*i]).total_cmp(&far(&other[*j])))
-                        .expect("an edge has stations");
-                    if far(&other[near]) > step + join {
-                        continue;
+                for p in [other[0], other[other.len() - 1]] {
+                    if let Some((away, t)) = self.nearest(a, own, p, join)
+                        && away <= join
+                        && at.iter().all(|s| (s - t).abs() > give)
+                    {
+                        at.push(t);
                     }
-                    let (away, t) = self.foot(b, near, *p);
-                    if away > join {
-                        continue;
-                    }
-                    let on = |at: &[f64], t: f64| -> Vec<usize> {
-                        let give = 1e-6 * (at[at.len() - 1] - at[0]);
-                        (0..at.len() - 1)
-                            .filter(|i| t >= at[*i] - give && t <= at[*i + 1] + give)
-                            .collect()
-                    };
-                    for i in [k.wrapping_sub(1), k] {
-                        for j in on(&self.at[b], t) {
-                            if i < own.len() - 1 {
-                                self.links.push([(a, i), (b, j)]);
-                            }
+                }
+            }
+            if at.len() > self.at[a].len() {
+                at.sort_by(f64::total_cmp);
+                self.at[a] = at;
+                self.walk(a, skin, carriers, dec)?;
+                self.joined[a] = vec![false; self.at[a].len() - 1];
+            }
+        }
+        let rows = rows(self);
+        for ((own, _), &a) in rows.iter().zip(&free) {
+            let long: f64 = own.windows(2).map(|p| norm(sub(p[1], p[0]))).sum();
+            if long <= 4.0 * join {
+                continue;
+            }
+            for k in 0..own.len() - 1 {
+                let [low, high] = [self.at[a][k], self.at[a][k + 1]];
+                let mut found = Vec::new();
+                for share in [0.02, 0.5, 0.98] {
+                    let t = low + share * (high - low);
+                    let p = self.rails[a].at(t);
+                    let mut best: Option<(f64, usize, f64)> = None;
+                    for (other, &b) in rows.iter().zip(&free) {
+                        dec.charge_work(1 + other.0.len() as u64 / 4)?;
+                        if a == b {
+                            continue;
+                        }
+                        if let Some((away, s)) = self.nearest(b, other, p, join)
+                            && away <= join
+                            && best.is_none_or(|(least, ..)| away < least)
+                        {
+                            best = Some((away, b, s));
                         }
                     }
+                    let Some((_, b, s)) = best else { break };
+                    found.push((t, b, s));
+                }
+                if found.len() < 3 {
+                    continue;
+                }
+                for &(t, b, s) in &found {
+                    let [own, other] =
+                        [(a, t), (b, s)].map(|(e, t)| self.side(skin, carriers, e, t));
+                    let (Some((f, p, m)), Some((g, q, n))) = (own, other) else {
+                        continue;
+                    };
+                    let turn = norm(sub(m, n));
+                    if turn * distance.abs() > join {
+                        return Err(SkinRefusal::Crease {
+                            edge: Some(a),
+                            face: f,
+                            point: p,
+                            parts_mm: turn * distance.abs(),
+                        });
+                    }
+                    misses.note([f, g], norm(sub(p, q)), turn);
+                }
+                self.joined[a][k] = true;
+                for (_, b, s) in found {
+                    let last = self.at[b].len() - 2;
+                    let j = self.at[b]
+                        .partition_point(|t| *t <= s)
+                        .saturating_sub(1)
+                        .min(last);
+                    self.links.push([(a, k), (b, j)]);
                 }
             }
         }
         Ok(())
+    }
+
+    /// The face an edge of one face is on, the edge's point at a parameter on
+    /// it, and the face's outward normal there.
+    fn side(&self, skin: &Skin, carriers: &[Carrier], e: usize, t: f64) -> Option<(usize, V, V)> {
+        let path = &self.paths[self.of_edge[e][0]];
+        let at = &self.at[e];
+        let k = at[1..at.len() - 1].partition_point(|s| *s <= t);
+        let s = (t - at[k]) / (at[k + 1] - at[k]);
+        let start =
+            std::array::from_fn(|i| path.uv[k][i] + s * (path.uv[k + 1][i] - path.uv[k][i]));
+        let carrier = &carriers[path.face];
+        let (uv, _) = carrier.foot(self.rails[e].at(t), Some(start));
+        let side = if skin.faces[path.face].same {
+            1.0
+        } else {
+            -1.0
+        };
+        Some((path.face, carrier.at(uv), mul(carrier.normal(uv)?, side)))
+    }
+
+    /// The point of an edge nearest to a point and how far it is, if it can be
+    /// within a distance: the stations tell.
+    fn nearest(
+        &self,
+        edge: usize,
+        (row, step): &(Vec<V>, f64),
+        p: V,
+        far: f64,
+    ) -> Option<(f64, f64)> {
+        let away = |i: &usize| norm(sub(row[*i], p));
+        let near = (0..row.len()).min_by(|i, j| away(i).total_cmp(&away(j)))?;
+        (away(&near) <= step + far).then(|| self.foot(edge, near, p))
     }
 
     /// The point of an edge nearest to a point, about a station: how far it
@@ -374,36 +491,75 @@ impl Trims {
             .flat_map(|path| (0..self.paths[*path].slack.len()).map(move |k| (*path, k)))
     }
 
-    /// Whether a point of the surface is in the face: a path from it first
-    /// meets the boundary from the side the face is on.
+    /// Whether a point of the surface is in the face. A straight way from it to
+    /// the middle of a chord first meets the boundary from the side the face
+    /// is on, or from the other.
     pub fn holds(&self, face: usize, same: bool, at: Uv) -> bool {
-        for axis in 0..2 {
-            for way in [1.0, -1.0] {
-                let other = 1 - axis;
-                let mut best: Option<(f64, bool)> = None;
-                for (path, k) in self.chords(face) {
-                    let row = &self.paths[path];
-                    let (a, b) = (row.uv[k], row.uv[k + 1]);
-                    if (a[other] > at[other]) == (b[other] > at[other]) {
-                        continue;
-                    }
-                    let s = (at[other] - a[other]) / (b[other] - a[other]);
-                    let far = way * (a[axis] + s * (b[axis] - a[axis]) - at[axis]);
-                    if far < 0.0 || best.is_some_and(|(least, _)| far >= least) {
-                        continue;
-                    }
-                    let turn = if row.forward == same { 1.0 } else { -1.0 };
-                    let d = [turn * (b[0] - a[0]), turn * (b[1] - a[1])];
-                    let left = [-d[1], d[0]];
-                    // From the crossing back to the point.
-                    best = Some((far, -way * left[axis] > 0.0));
+        let ends = |(path, k): (usize, usize)| {
+            let row = &self.paths[path];
+            (row.uv[k], row.uv[k + 1], row.forward == same)
+        };
+        for goal in self.chords(face) {
+            let (a, b, _) = ends(goal);
+            let way: Uv = std::array::from_fn(|i| 0.5 * (a[i] + b[i]) - at[i]);
+            // Left of the way, or not: a point on it is on one side.
+            let left = |p: Uv| way[0] * (p[1] - at[1]) - way[1] * (p[0] - at[0]);
+            let mut best: Option<(f64, f64)> = None;
+            for chord in self.chords(face) {
+                let (a, b, forward) = ends(chord);
+                let (s, t) = (left(a), left(b));
+                if (s > 0.0) == (t > 0.0) {
+                    continue;
                 }
-                if let Some((_, inside)) = best {
-                    return inside;
+                let share = s / (s - t);
+                let on: Uv = std::array::from_fn(|i| a[i] + share * (b[i] - a[i]) - at[i]);
+                let far = on[0] * way[0] + on[1] * way[1];
+                if far < 0.0 || best.is_some_and(|(least, _)| far >= least) {
+                    continue;
                 }
+                let turn = if forward { 1.0 } else { -1.0 };
+                let d = [b[0] - a[0], b[1] - a[1]];
+                best = Some((far, turn * (d[1] * on[0] - d[0] * on[1])));
+            }
+            if let Some((_, side)) = best
+                && side.abs() > 0.0
+            {
+                return side > 0.0;
             }
         }
+        // A face without a border is all of its surface.
         true
+    }
+
+    /// The parts of a line of one parameter that are in a face, as ranges of
+    /// the other.
+    pub fn inside(
+        &self,
+        face: usize,
+        same: bool,
+        axis: usize,
+        at: f64,
+        all: [f64; 2],
+    ) -> Vec<[f64; 2]> {
+        let other = 1 - axis;
+        let mut stops = all.to_vec();
+        for (path, k) in self.chords(face) {
+            let row = &self.paths[path];
+            let (a, b) = (row.uv[k], row.uv[k + 1]);
+            if (a[axis] > at) != (b[axis] > at) {
+                let s = (at - a[axis]) / (b[axis] - a[axis]);
+                stops.push((a[other] + s * (b[other] - a[other])).clamp(all[0], all[1]));
+            }
+        }
+        stops.sort_by(f64::total_cmp);
+        let parts = stops.windows(2).map(|p| [p[0], p[1]]);
+        parts
+            .filter(|[a, b]| {
+                let mut uv = [0.5 * (a + b); 2];
+                uv[axis] = at;
+                b - a > 1e-9 * (all[1] - all[0]) && self.holds(face, same, uv)
+            })
+            .collect()
     }
 }
 

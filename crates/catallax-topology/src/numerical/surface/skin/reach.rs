@@ -17,11 +17,13 @@
 //! that what cancels does so first. It cannot decide for cells that touch,
 //! where both of its terms go to zero. There a sheet decides: where the skin
 //! that goes on from a cell over a rectangle has normals near the cell's, and
-//! a curvature `k` with `d k < cos` of the angle between them, it is one
-//! graph over the rectangle, and a plane section of it is too flat to come
-//! back into a circle of radius `d` that touches it (Meusnier; Blaschke's
-//! rolling theorem). Cells that are not decided are halved. A halved cell is
-//! kept, so that what is far from a cell is decided once for a large one.
+//! a curvature `k` with `d k < cos` of the angle between them, and no border
+//! of the skin lies over the rectangle, it is one graph over all of it, and a
+//! plane section of it is too flat to come back into a circle of radius `d`
+//! that touches it (Meusnier; Blaschke's rolling theorem). By a border two
+//! cells of one face are compared along the straight way in its parameters.
+//! Cells that are not decided are halved. A halved cell is kept, so that what
+//! is far from a cell is decided once for a large one.
 //!
 //! How tight the bounds are decides whether the search ends. So a cell is
 //! measured from its own middle and in the frame there, a side that is one
@@ -34,7 +36,7 @@ use std::collections::BTreeMap;
 use super::carrier::{Carrier, Uv, frame};
 use super::model::{Jet, Model, VModel, crosses, dots, scale, sum};
 use super::net::{Bezier, Pole, V, add, cross, dot, mul, norm, point, sub, unit};
-use super::trim::Trims;
+use super::trim::{Misses, Trims};
 use super::{Skin, WallStop};
 use catallax_numbers::{Decider, Refusal};
 
@@ -78,6 +80,8 @@ struct Cell {
     inside: bool,
     /// The chords of the face's boundary that touch it.
     chords: Vec<(usize, usize)>,
+    /// Whether one of them is a border of the skin.
+    border: bool,
     bounds: [V; 2],
     /// `None` where the normals are too far apart to say anything.
     shape: Option<Shape>,
@@ -291,6 +295,7 @@ impl Cell {
         side: f64,
         inside: bool,
         chords: Vec<(usize, usize)>,
+        border: bool,
     ) -> Self {
         let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
         for p in net.hull() {
@@ -352,6 +357,7 @@ impl Cell {
             net,
             inside,
             chords,
+            border,
             bounds,
             shape,
             turns: usize::from(score[1][by] > score[0][by]),
@@ -359,7 +365,8 @@ impl Cell {
         }
     }
 
-    /// The point of the skin in the middle, and its normal to the side.
+    /// The point of the skin in the middle, its normal to the side and its
+    /// largest curvature to it.
     fn sample(&self) -> Option<(V, V, f64)> {
         let shape = self.shape.as_ref().filter(|_| self.inside)?;
         Some((shape.c, shape.axes[2], shape.middle))
@@ -641,6 +648,7 @@ type Halves = Option<[Option<usize>; 2]>;
 /// The skin's cells, and what is proved of them so far.
 pub(super) struct Reach<'a> {
     skin: &'a Skin,
+    carriers: &'a [Carrier],
     trims: &'a Trims,
     /// To which side of each surface the skin moves.
     sides: Vec<f64>,
@@ -648,10 +656,14 @@ pub(super) struct Reach<'a> {
     halves: Vec<Halves>,
     /// The boxes of the cells the skin was first cut into.
     tree: Tree,
-    /// Folds in a cell no larger than this are let be.
+    /// How far what is built may be off. A cell without a normal that is no
+    /// larger is let be.
+    fit: f64,
+    /// How far a point may be inside a ball. It ends the search where faces and
+    /// borders of the skin come together in a corner, and is small enough to
+    /// hide no tight place.
     least: f64,
-    /// How far, and at what angle, two faces miss each other at an edge.
-    loose: [f64; 2],
+    misses: &'a Misses,
 }
 
 /// What a search came to: the distance that is proved, and what kept it from
@@ -664,11 +676,11 @@ pub(super) struct Found {
 impl<'a> Reach<'a> {
     pub fn new(
         skin: &'a Skin,
-        carriers: &[Carrier],
+        carriers: &'a [Carrier],
         trims: &'a Trims,
         outward: f64,
-        least: f64,
-        loose: [f64; 2],
+        fit: f64,
+        misses: &'a Misses,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let sides: Vec<f64> = skin
@@ -681,26 +693,29 @@ impl<'a> Reach<'a> {
             let [m, n] = carrier.counts();
             for i in 0..m {
                 for j in 0..n {
-                    dec.charge_work(32)?;
+                    dec.charge_work(32 + trims.chords(f).count() as u64 / 16)?;
                     let part = carrier.span([i, j]);
                     let (chords, through) = trims.touching(part, trims.chords(f));
                     let inside = trims.holds(f, skin.faces[f].same, middle(part));
                     if through || inside {
                         let net = carrier.pieces[i * n + j].net.clone();
-                        cells.push(Cell::new(f, part, net, sides[f], inside, chords));
+                        let border = chords.iter().any(|c| trims.free(*c));
+                        cells.push(Cell::new(f, part, net, sides[f], inside, chords, border));
                     }
                 }
             }
         }
         Ok(Self {
             skin,
+            carriers,
             trims,
             sides,
             halves: vec![None; cells.len()],
             tree: Tree::new(&cells),
             cells,
-            least,
-            loose,
+            fit,
+            least: 0.01 * fit,
+            misses,
         })
     }
 
@@ -722,7 +737,8 @@ impl<'a> Reach<'a> {
             (through || inside).then(|| {
                 let net = cell.net.part(axis, own);
                 let side = self.sides[cell.face];
-                let mut half = Cell::new(cell.face, part, net, side, inside, chords);
+                let border = chords.iter().any(|c| self.trims.free(*c));
+                let mut half = Cell::new(cell.face, part, net, side, inside, chords, border);
                 half.proved = cell.proved;
                 // What bounds a cell bounds its parts.
                 if let (Some(own), Some(whole)) = (&mut half.shape, &cell.shape) {
@@ -744,7 +760,7 @@ impl<'a> Reach<'a> {
 
     /// The cells each uncut cell goes on to: those beside it on its face, and
     /// those along the other side of an edge.
-    fn beside(&self) -> Vec<Vec<usize>> {
+    fn beside(&self, dec: &mut Decider) -> Result<Vec<Vec<usize>>, Refusal> {
         let mut out = vec![Vec::new(); self.cells.len()];
         let mut faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut across: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
@@ -763,22 +779,74 @@ impl<'a> Reach<'a> {
             }
         }
         let part = |i: usize| self.cells[i].part;
-        for row in faces.values_mut() {
+        let mut looks = 0;
+        for (face, row) in &mut faces {
+            // In bands along one parameter, each swept along the other.
+            let domain = self.carriers[*face].domain();
+            let [low, high] = domain[1];
+            let bands = ((row.len() as f64 / 4.0).sqrt() as usize).clamp(1, 512);
+            let band = |x: f64| {
+                let k = (x - low) / (high - low) * bands as f64;
+                (k.max(0.0) as usize).min(bands - 1)
+            };
             row.sort_by(|a, b| part(*a)[0][0].total_cmp(&part(*b)[0][0]));
-            for (k, &i) in row.iter().enumerate() {
-                let own = part(i);
-                for &j in &row[k + 1..] {
-                    let other = part(j);
-                    if other[0][0] > own[0][1] {
-                        break;
+            let mut rows = vec![Vec::new(); bands];
+            for &i in row.iter() {
+                let [a, b] = part(i)[1];
+                for own in &mut rows[band(a)..=band(b)] {
+                    own.push(i);
+                }
+            }
+            for row in &rows {
+                for (k, &i) in row.iter().enumerate() {
+                    let own = part(i);
+                    for &j in &row[k + 1..] {
+                        let other = part(j);
+                        looks += 1;
+                        if other[0][0] > own[0][1] {
+                            break;
+                        }
+                        if own[1][0] <= other[1][1] && other[1][0] <= own[1][1] {
+                            out[i].push(j);
+                            out[j].push(i);
+                        }
                     }
-                    if own[1][0] <= other[1][1] && other[1][0] <= own[1][1] {
-                        out[i].push(j);
-                        out[j].push(i);
+                }
+            }
+            // Where the surface closes and no edge says so.
+            for axis in 0..2 {
+                if !self.carriers[*face].closed[axis] {
+                    continue;
+                }
+                let [low, high] = domain[axis];
+                let bare = |i: usize, at: f64| {
+                    self.cells[i].chords.iter().all(|(path, k)| {
+                        let uv = &self.trims.paths[*path].uv;
+                        let give = 1e-7 * (high - low);
+                        (uv[*k][axis] - at).abs() > give || (uv[k + 1][axis] - at).abs() > give
+                    })
+                };
+                let first = row
+                    .iter()
+                    .filter(|i| part(**i)[axis][0] <= low && bare(**i, low));
+                let first: Vec<usize> = first.copied().collect();
+                for &i in row.iter() {
+                    if part(i)[axis][1] < high || !bare(i, high) {
+                        continue;
+                    }
+                    let own = part(i)[1 - axis];
+                    looks += first.len() as u64;
+                    for &j in &first {
+                        let other = part(j)[1 - axis];
+                        if i != j && own[0] <= other[1] && other[0] <= own[1] {
+                            out[i].push(j);
+                            out[j].push(i);
+                        }
                     }
                 }
             }
         }
+        dec.charge_work(looks / 16)?;
         for row in across.values() {
             for (k, &i) in row.iter().enumerate() {
                 for &j in &row[k + 1..] {
@@ -798,18 +866,114 @@ impl<'a> Reach<'a> {
                 }
             }
         }
+        dec.charge_work(out.iter().map(|row| row.len() as u64).sum::<u64>() / 16)?;
         for row in &mut out {
             row.sort_unstable();
             row.dedup();
         }
-        out
+        Ok(out)
+    }
+
+    /// What the condition may miss for two cells: a point is let be as far
+    /// inside a ball as what is built is off, and two faces that meet as far
+    /// as they miss each other there.
+    fn slack(&self, i: usize, j: usize, d: f64) -> f64 {
+        let [gap, turn] = self.misses.of([self.cells[i].face, self.cells[j].face]);
+        2.0 * d * (self.least + gap) + (d * turn).powi(2)
+    }
+
+    /// Whether the condition holds for any two points of a surface between and
+    /// about two cells of one face, whether the face covers it or not.
+    ///
+    /// The way from one to the other is straight in the parameters. With `T`
+    /// the derivatives there and `y` the way, the points are the integral of
+    /// `T y` apart, and that is off the first one's tangent plane by the
+    /// integral of `(1 - t) S''[y, y].m`. So the condition is a quadratic in
+    /// `y` that is bounded from below by the ranges of both.
+    fn together(&self, i: usize, j: usize, d: f64) -> bool {
+        let (own, other) = (&self.cells[i], &self.cells[j]);
+        let Some(shape) = own.shape.as_ref().filter(|s| s.lean < 1.0) else {
+            return false;
+        };
+        let carrier = &self.carriers[own.face];
+        let all: [[f64; 2]; 2] = std::array::from_fn(|k| {
+            let [a, b] = [own.part[k], other.part[k]];
+            [a[0].min(b[0]), a[1].max(b[1])]
+        });
+        let whole = all.map(|[a, b]| b - a);
+        let counts = carrier.counts();
+        let over: [Vec<usize>; 2] = std::array::from_fn(|k| {
+            let span = |n: usize| [carrier.breaks[k][n].at, carrier.breaks[k][n + 1].at];
+            (0..counts[k])
+                .filter(|n| span(*n)[0] < all[k][1] && span(*n)[1] > all[k][0])
+                .collect()
+        });
+        if over[0].len() * over[1].len() > 9 {
+            return false;
+        }
+        // The least and the most of the two derivatives and the three second
+        // ones, over the ways across the whole.
+        let mut first = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 2];
+        let mut second = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 3];
+        for &m in &over[0] {
+            for &n in &over[1] {
+                let span = carrier.span([m, n]);
+                let mut net = carrier.pieces[m * counts[1] + n].net.clone();
+                let mut scale = [1.0; 2];
+                for k in 0..2 {
+                    let wide = span[k][1] - span[k][0];
+                    let low = all[k][0].max(span[k][0]);
+                    let high = all[k][1].min(span[k][1]);
+                    net = net.part(k, [(low - span[k][0]) / wide, (high - span[k][0]) / wide]);
+                    scale[k] = whole[k] / (high - low);
+                }
+                let Some(jet) = Jet::of(&net.seen(shape.c, &shape.axes)) else {
+                    return false;
+                };
+                let widen = |range: &mut [f64; 2], x: &Model, s: f64| {
+                    let (middle, half) = (s * x.c[0], s * x.spread());
+                    *range = [range[0].min(middle - half), range[1].max(middle + half)];
+                };
+                for c in 0..3 {
+                    for a in 0..2 {
+                        widen(&mut first[a][c], &jet.first[a][c], scale[a]);
+                    }
+                    for (k, (a, b)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                        widen(&mut second[k][c], &jet.second[k][c], scale[a] * scale[b]);
+                    }
+                }
+            }
+        }
+        let middle = |r: [f64; 2]| 0.5 * (r[0] + r[1]);
+        let half = |r: [f64; 2]| 0.5 * (r[1] - r[0]);
+        let along = first.map(|t| [middle(t[0]), middle(t[1])]);
+        let off = first.map(|t| half(t[0]).hypot(half(t[1])));
+        let size = along.map(|t| t[0].hypot(t[1]));
+        let up = 1.0 / shape.lean.hypot(1.0);
+        let bend = second.map(|s| middle(s[2]));
+        let miss = second.map(|s| {
+            let flat = middle(s[0]).hypot(middle(s[1])) + half(s[0]).hypot(half(s[1]));
+            half(s[2]) + middle(s[2]).abs() * (1.0 - up) + flat * shape.lean
+        });
+        let form = |a: usize, b: usize| {
+            let k = a + b;
+            let even = along[a][0] * along[b][0] + along[a][1] * along[b][1] - d * bend[k];
+            (even, size[a] * off[b] + off[a] * size[b] + d * miss[k])
+        };
+        let least = |k: usize| {
+            let (even, off) = form(k, k);
+            even - off - MARGIN * size[k] * size[k]
+        };
+        let (even, off) = form(0, 1);
+        let mixed = even.abs() + off;
+        least(0) > 0.0 && least(1) > 0.0 && least(0) * least(1) > mixed * mixed
     }
 
     /// Whether a cell is no more than a point to the wall.
     fn small(&self, cell: &Cell, d: f64) -> bool {
         match &cell.shape {
-            Some(shape) => cell.width() + d * shape.lean <= self.least,
-            None => cell.width() <= 1e-3 * self.least,
+            Some(shape) => cell.width() + d * shape.lean <= self.fit,
+            None => cell.width() <= 1e-3 * self.fit,
         }
     }
 
@@ -848,7 +1012,7 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let weighed = weigh(cell, other, d);
-            if weighed.low > 0.0 {
+            if weighed.low > -self.slack(i, j, d) {
                 continue;
             }
             match self.halves[j] {
@@ -884,11 +1048,22 @@ impl<'a> Reach<'a> {
                 own
             });
         };
-        if !self.flat(cell, shape.axes[2], d) {
+        let flat = self.flat(cell, shape.axes[2], d);
+        if !flat {
             self.witness(i, i, d, worst);
-            return Ok(own);
+            // A cell this small may be clear for its size alone.
+            if cell.width() > 8.0 * self.slack(i, i, d).sqrt() {
+                return Ok(own);
+            }
         }
         let close = self.close(i, d, dec)?;
+        if !flat {
+            return Ok(if close.is_empty() {
+                Verdict::Proved
+            } else {
+                own
+            });
+        }
         // The rectangle over which a sheet would settle them all.
         let mut size = [0.0f64; 2];
         for (j, _) in &close {
@@ -897,8 +1072,10 @@ impl<'a> Reach<'a> {
                 size[k] = size[k].max(1.001 * over[k][0].abs().max(over[k][1].abs()));
             }
         }
-        // What the cell goes on to over it, and the cells that are not flat
-        // enough for a sheet.
+        // What the cell goes on to over it, and what ends the sheet there: cells
+        // that are not flat enough, and borders of the skin. Only what has no
+        // border over a rectangle is one graph over all of it. Past a border
+        // the way round could come to another storey.
         let spread = |size: [f64; 2], marks: &mut Marks| {
             let seen = marks.fresh();
             let (mut stops, mut stack, mut visits) = (Vec::new(), vec![i], 0);
@@ -915,7 +1092,7 @@ impl<'a> Reach<'a> {
                         continue;
                     }
                     marks.of[k] = seen;
-                    if self.flat(&self.cells[k], shape.axes[2], d) {
+                    if !self.cells[k].border && self.flat(&self.cells[k], shape.axes[2], d) {
                         stack.push(k);
                     } else {
                         stops.push((away, k));
@@ -940,7 +1117,8 @@ impl<'a> Reach<'a> {
         let wide: Vec<(usize, usize)> = stops
             .iter()
             .filter(|(away, k)| {
-                away[0].max(away[1]) <= 0.0 && self.cells[*k].width() > cell.width()
+                let other = &self.cells[*k];
+                away[0].max(away[1]) <= 0.0 && !other.border && other.width() > cell.width()
             })
             .map(|(_, k)| (*k, self.cells[*k].turns))
             .collect();
@@ -958,7 +1136,8 @@ impl<'a> Reach<'a> {
             let over = cell.shadow(shape);
             (0..2).all(|k| -over[k][0] < size[k] && over[k][1] < size[k])
         };
-        let sheet = covered(cell);
+        let sheet = !cell.border && covered(cell);
+        let edged = cell.border || stops.iter().any(|(_, k)| self.cells[*k].border);
         if sheet && !stops.is_empty() {
             dec.charge_work(spread(size, marks).1 / 8)?;
         }
@@ -966,6 +1145,13 @@ impl<'a> Reach<'a> {
         for (j, most) in close {
             if sheet && marks.of[j] == marks.last && covered(&self.cells[j]) {
                 continue;
+            }
+            // By a border the surface itself may say it.
+            if edged && cell.face == self.cells[j].face {
+                dec.charge_work(8)?;
+                if self.together(i, j, d) {
+                    continue;
+                }
             }
             self.witness(i, j, d, worst);
             open = true;
@@ -985,33 +1171,38 @@ impl<'a> Reach<'a> {
     /// Notes a place where a ball of radius `d` holds the middle of another
     /// cell, or where the skin is curved too tightly.
     fn witness(&self, i: usize, j: usize, d: f64, worst: &mut Option<Stop>) {
-        let (Some((p, m, curved)), Some((q, n, _))) =
+        let (Some((p, m, curved)), Some((q, n, other))) =
             (self.cells[i].sample(), self.cells[j].sample())
         else {
             return;
         };
         let (radius, why) = if i == j {
-            (1.0 / curved.max(1e-300), WallStop::Curve)
+            // Over less than this it takes no point far enough in to count.
+            let radius = 1.0 / curved.max(1e-300);
+            if self.cells[i].width() < 4.0 * (self.least * radius).sqrt() {
+                return;
+            }
+            (radius, WallStop::Curve)
         } else {
             // Two faces miss each other a little at their edge, which says
             // nothing of the wall.
             let v = sub(q, p);
             let (rounding, one_way) = (1e-13 * (1.0 + norm(p)), dot(n, m) > 0.0);
-            let loose = if one_way {
-                self.loose[0] + self.loose[1] * norm(v)
-            } else {
-                0.0
-            };
-            let toward = dot(v, m) - rounding - loose;
+            let faces = [self.cells[i].face, self.cells[j].face];
+            let [gap, turn] = self.misses.of(faces);
+            let loose = if one_way { gap + turn * norm(v) } else { 0.0 };
+            let toward = dot(v, m) - rounding - loose - self.least;
             if toward <= 0.0 {
                 return;
             }
-            let why = if one_way {
+            // Two places on one bend, or two parts of the skin.
+            let radius = dot(v, v) / (2.0 * toward);
+            let why = if one_way && curved.max(other) * radius > 0.5 {
                 WallStop::Curve
             } else {
                 WallStop::Meets
             };
-            (dot(v, v) / (2.0 * toward), why)
+            (radius, why)
         };
         if radius < d && worst.is_none_or(|w| radius < w.radius) {
             *worst = Some(Stop {
@@ -1037,7 +1228,7 @@ impl<'a> Reach<'a> {
             Err(refusal)
                 if matches!(
                     refusal.code,
-                    "numbers.operation-budget" | "numbers.deadline"
+                    "numbers.operation-budget" | "numbers.budget-exhausted" | "numbers.deadline"
                 ) && stop.is_some_and(|stop| stop.why != WallStop::Unsure) =>
             {
                 Ok(Found {
@@ -1088,7 +1279,7 @@ impl<'a> Reach<'a> {
                 (most, rounds) = (self.cells.len() + CELLS / 4, ROUNDS / 4);
             }
             rounds -= 1;
-            let beside = self.beside();
+            let beside = self.beside(dec)?;
             dec.charge_work(self.cells.len() as u64 / 4)?;
             let mut marks = Marks {
                 of: vec![0; self.cells.len()],

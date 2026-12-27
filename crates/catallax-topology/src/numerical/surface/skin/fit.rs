@@ -13,8 +13,7 @@
 
 use super::carrier::{Break, Carrier, Uv, middle};
 use super::net::{
-    Bezier, Net, V, VNet, add, along, choose, cross, crosses, dot, mul, norm, point, sub, unit,
-    vector,
+    Bezier, Net, V, VNet, add, along, choose, crosses, dot, mul, norm, point, sub, unit, vector,
 };
 use super::reach::middle as centre;
 use super::trim::Trims;
@@ -54,8 +53,28 @@ struct Row {
     nodes: Vec<f64>,
     /// The factors of the matrix of the cubics at the nodes, by rows, with
     /// the order the rows were taken in.
-    matrix: Vec<Vec<f64>>,
+    matrix: Vec<Band>,
     order: Vec<usize>,
+}
+
+/// The part of a matrix row about its diagonal: all that is not zero.
+#[derive(Clone)]
+struct Band {
+    from: usize,
+    row: [f64; 2 * REACH],
+}
+
+/// A row is moved by six places at most and filled up to twelve past it.
+const REACH: usize = 24;
+
+impl Band {
+    fn at(&self, column: usize) -> f64 {
+        let k = (column + REACH).wrapping_sub(self.from);
+        self.row.get(k).copied().unwrap_or(0.0)
+    }
+    fn put(&mut self, column: usize, value: f64) {
+        self.row[column + REACH - self.from] = value;
+    }
 }
 
 impl Row {
@@ -77,17 +96,24 @@ impl Row {
                 if c <= a { a } else { (a + b + c) / 3.0 }
             })
             .collect();
-        let mut matrix = vec![vec![0.0; count]; count];
-        for (row, t) in matrix.iter_mut().zip(&nodes) {
+        let mut matrix = Vec::with_capacity(count);
+        for (from, t) in nodes.iter().enumerate() {
+            let mut band = Band {
+                from,
+                row: [0.0; 2 * REACH],
+            };
             let (first, values) = cubics(&knots, *t);
-            row[first..first + 4].copy_from_slice(&values);
+            for (k, value) in values.into_iter().enumerate() {
+                band.put(first + k, value);
+            }
+            matrix.push(band);
         }
         let mut order: Vec<usize> = (0..count).collect();
         for k in 0..count {
             let end = (k + 7).min(count);
-            let best =
-                (k..end).max_by(|a, b| matrix[*a][k].abs().total_cmp(&matrix[*b][k].abs()))?;
-            if matrix[best][k].abs() < 1e-12 {
+            let best = (k..end)
+                .max_by(|a, b| matrix[*a].at(k).abs().total_cmp(&matrix[*b].at(k).abs()))?;
+            if matrix[best].at(k).abs() < 1e-12 {
                 return None;
             }
             matrix.swap(k, best);
@@ -95,14 +121,14 @@ impl Row {
             let (above, below) = matrix.split_at_mut(k + 1);
             let pivot = &above[k];
             for row in &mut below[..end - k - 1] {
-                let s = row[k] / pivot[k];
+                let s = row.at(k) / pivot.at(k);
                 if s.abs() > 0.0 {
                     let last = (k + 12).min(count);
                     for j in k + 1..last {
-                        row[j] -= s * pivot[j];
+                        row.put(j, row.at(j) - s * pivot.at(j));
                     }
                 }
-                row[k] = s;
+                row.put(k, s);
             }
         }
         Some(Self {
@@ -118,14 +144,14 @@ impl Row {
         let mut out: Vec<V> = self.order.iter().map(|i| values[*i]).collect();
         for k in 0..count {
             for j in k.saturating_sub(12)..k {
-                out[k] = sub(out[k], mul(out[j], self.matrix[k][j]));
+                out[k] = sub(out[k], mul(out[j], self.matrix[k].at(j)));
             }
         }
         for k in (0..count).rev() {
             for j in k + 1..(k + 12).min(count) {
-                out[k] = sub(out[k], mul(out[j], self.matrix[k][j]));
+                out[k] = sub(out[k], mul(out[j], self.matrix[k].at(j)));
             }
-            out[k] = mul(out[k], 1.0 / self.matrix[k][k]);
+            out[k] = mul(out[k], 1.0 / self.matrix[k].at(k));
         }
         out
     }
@@ -153,6 +179,15 @@ fn halved(breaks: &[Break], flags: &[bool]) -> Vec<Break> {
     out
 }
 
+/// A line inside a face along which its normal jumps a little: the parameter
+/// that is constant, where, and how far the moved face would part there. What
+/// is built stays whole and is off by no more than that beside the line.
+pub(super) struct Kink {
+    pub axis: usize,
+    pub at: f64,
+    pub parts: f64,
+}
+
 /// A moved face and the bound on its error.
 pub(super) struct MovedFace {
     pub surface: SkinSurface,
@@ -168,6 +203,7 @@ pub(super) fn face(
     source: &Carrier,
     d: f64,
     fit: f64,
+    kinks: &[Kink],
     dec: &mut Decider,
 ) -> Result<MovedFace, Refusal> {
     // The spans of the surface that the face is on.
@@ -217,6 +253,7 @@ pub(super) fn face(
             break;
         };
         dec.charge_work((u.nodes.len() * v.nodes.len()) as u64 / 2 + 1)?;
+        let chords = trims.chords(f).count() as u64;
         // Along the first parameter for each node of the second, then along
         // the second.
         let columns: Vec<Vec<V>> = v
@@ -245,8 +282,12 @@ pub(super) fn face(
                 {
                     continue;
                 }
-                dec.charge_work(2)?;
+                dec.charge_work(if whole { 2 } else { 2 + chords / 16 })?;
                 let made = &carrier.pieces[i * counts[1] + j].net;
+                let beside = kinks
+                    .iter()
+                    .filter(|kink| part[kink.axis].contains(&kink.at));
+                let fit = fit + beside.map(|kink| 1.5 * kink.parts).sum::<f64>();
                 let found = bound(source, part, &made.x, d, fit);
                 match found {
                     Some(e) if e <= fit => error = error.max(e),
@@ -521,9 +562,10 @@ pub(super) fn edge(
             }),
     );
     breaks.push(Break { at: b, count: 4 });
+    let most = 600.max(16 * breaks.len());
     let mut best: Option<(f64, MovedEdge)> = None;
     for _ in 0..ROUNDS {
-        if breaks.len() > 600 {
+        if breaks.len() > most {
             break;
         }
         let Some(row) = Row::new(&breaks) else { break };
@@ -558,16 +600,7 @@ pub(super) fn edge(
         }
         breaks = halved(&breaks, &flags);
     }
-    best.map(|(_, edge)| edge)
+    best.filter(|(off, _)| *off <= 20.0 * fit)
+        .map(|(_, edge)| edge)
         .ok_or_else(|| failure("a moved edge could not be fitted"))
-}
-
-/// The signed distance between two normals at an edge, as the sine of the
-/// angle between them.
-pub(super) fn turn(a: V, b: V) -> f64 {
-    if dot(a, b) > 0.0 {
-        norm(cross(a, b))
-    } else {
-        2.0
-    }
 }

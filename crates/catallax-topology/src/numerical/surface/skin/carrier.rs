@@ -84,6 +84,13 @@ impl Rail {
         if curve.weights.as_ref().is_some_and(|w| w.len() != count) {
             return Err(malformed("a curve's weights do not fit its controls"));
         }
+        if !curve.controls.iter().flatten().all(|x| x.is_finite())
+            || !(0..count).all(|i| weight(i).is_finite() && weight(i) > 0.0)
+        {
+            return Err(malformed(
+                "a curve has a control or a weight that is no good",
+            ));
+        }
         let degree = curve.degree;
         let mut pieces = Vec::new();
         for &span in &spans {
@@ -421,51 +428,103 @@ impl Carrier {
         let (piece, s, _) = self.local(uv);
         piece.normal(s)
     }
-    /// Where the surface may have more than one normal: along knots that keep
-    /// no derivative, and at sides that are one point. For each place its
-    /// parameters and the normals read there.
-    pub fn doubtful(&self) -> Vec<(Uv, Vec<V>)> {
+    /// The lines inside the surface along which it may turn at once: of each the
+    /// parameter that is constant, the break, and where that is.
+    pub fn lines(&self) -> Vec<(usize, usize, f64)> {
+        let lines = (0..2).flat_map(|axis| {
+            let own = &self.breaks[axis];
+            (1..own.len() - 1)
+                .filter(move |k| own[*k].count >= self.degree[axis])
+                .map(move |k| (axis, k, own[k].at))
+        });
+        lines.collect()
+    }
+    /// The normals on both sides of a break at a place of the other parameter.
+    pub fn sides(&self, axis: usize, k: usize, other: f64) -> Option<[V; 2]> {
+        Some([
+            self.at_end(axis, k - 1, 1.0, other)?,
+            self.at_end(axis, k, 0.0, other)?,
+        ])
+    }
+    /// The normals on both sides of the line where a surface closes.
+    pub fn closing(&self, axis: usize, other: f64) -> Option<[V; 2]> {
+        let last = self.counts()[axis] - 1;
+        Some([
+            self.at_end(axis, last, 1.0, other)?,
+            self.at_end(axis, 0, 0.0, other)?,
+        ])
+    }
+    /// The normal at an end of a span.
+    fn at_end(&self, axis: usize, k: usize, end: f64, other: f64) -> Option<V> {
+        let mut at = [find(&self.breaks[1 - axis], other); 2];
+        at[axis] = k;
+        let [a, b] = self.span(at)[1 - axis];
+        let mut s = [(other - a) / (b - a); 2];
+        s[axis] = end;
+        self.pieces[at[0] * self.counts()[1] + at[1]].normal(s)
+    }
+    /// Places in every span along a part of a line of one parameter.
+    pub fn places(&self, axis: usize, [low, high]: [f64; 2]) -> Vec<f64> {
+        let mut out = Vec::new();
+        for pair in self.breaks[axis].windows(2) {
+            let (a, b) = (pair[0].at.max(low), pair[1].at.min(high));
+            if a < b {
+                out.extend([0.02, 0.25, 0.5, 0.75, 0.98].map(|s| a + s * (b - a)));
+            }
+        }
+        out
+    }
+    /// Whether the surface has no border: it closes, or ends in a point.
+    pub fn endless(&self) -> bool {
         let counts = self.counts();
-        let steps = [0.05, 0.3, 0.5, 0.7, 0.95];
-        let piece = |axis: usize, k: usize, other: usize| {
-            let at = if axis == 0 { [k, other] } else { [other, k] };
-            (&self.pieces[at[0] * counts[1] + at[1]], self.span(at))
-        };
-        let on = |axis: usize, end: f64, s: f64| {
-            let mut uv = [s; 2];
-            uv[axis] = end;
-            uv
-        };
-        let place = |span: [[f64; 2]; 2], s: Uv| -> Uv {
-            std::array::from_fn(|k| span[k][0] + s[k] * (span[k][1] - span[k][0]))
-        };
-        let mut out: Vec<(Uv, Vec<V>)> = Vec::new();
+        (0..2).all(|axis| {
+            self.closed[axis]
+                || [0, counts[axis] - 1].into_iter().all(|k| {
+                    (0..counts[1 - axis]).all(|other| {
+                        let at = if axis == 0 { [k, other] } else { [other, k] };
+                        let piece = &self.pieces[at[0] * counts[1] + at[1]];
+                        let end = usize::from(k > 0);
+                        // One span has both its ends.
+                        let ends = if counts[axis] == 1 {
+                            vec![0, 1]
+                        } else {
+                            vec![end]
+                        };
+                        let point =
+                            |end| piece.poles.iter().any(|p| p.axis == axis && p.end == end);
+                        ends.into_iter().all(point)
+                    })
+                })
+        })
+    }
+    /// The sides that are one point: a place on each, and the normals there
+    /// from all around.
+    pub fn tips(&self) -> Vec<(Uv, Vec<V>)> {
+        let counts = self.counts();
+        let mut out = Vec::new();
         for axis in 0..2 {
             for other in 0..counts[1 - axis] {
-                for k in 1..counts[axis] {
-                    if self.breaks[axis][k].count < self.degree[axis] {
-                        continue;
-                    }
-                    let (before, span) = piece(axis, k - 1, other);
-                    let (after, _) = piece(axis, k, other);
-                    for s in steps {
-                        let normals = [(before, 1.0), (after, 0.0)]
-                            .into_iter()
-                            .filter_map(|(p, end)| p.normal(on(axis, end, s)));
-                        out.push((place(span, on(axis, 1.0, s)), normals.collect()));
-                    }
-                }
                 for k in [0, counts[axis] - 1] {
-                    let (own, span) = piece(axis, k, other);
+                    let at = if axis == 0 { [k, other] } else { [other, k] };
+                    let (own, span) = (&self.pieces[at[0] * counts[1] + at[1]], self.span(at));
                     for pole in own.poles.iter().filter(|p| p.axis == axis) {
-                        let end = pole.end as f64;
-                        let normals = steps.iter().filter_map(|s| own.normal(on(axis, end, *s)));
-                        out.push((place(span, on(axis, end, 0.5)), normals.collect()));
+                        let on = |s: f64| {
+                            let mut uv = [s; 2];
+                            uv[axis] = pole.end as f64;
+                            uv
+                        };
+                        let steps = [0.05, 0.3, 0.5, 0.7, 0.95];
+                        let normals: Vec<V> =
+                            steps.iter().filter_map(|s| own.normal(on(*s))).collect();
+                        if normals.len() > 1 {
+                            let s = on(0.5);
+                            let place = |k: usize| span[k][0] + s[k] * (span[k][1] - span[k][0]);
+                            out.push(([place(0), place(1)], normals));
+                        }
                     }
                 }
             }
         }
-        out.retain(|(_, normals)| normals.len() > 1);
         out
     }
     /// The nearest point of the surface to `p`, from a start or from the

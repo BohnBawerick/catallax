@@ -18,8 +18,7 @@
 //!
 //! The numbers are binary64 with a margin for rounding. Not claimed: folds
 //! smaller than the fit or nearer to a pole than a millionth of the distance,
-//! which an imported face can have, and a narrow notch in a free border, whose
-//! two sides count as one sheet.
+//! which an imported face can have.
 
 mod carrier;
 mod fit;
@@ -28,12 +27,13 @@ mod net;
 mod reach;
 mod trim;
 
-use super::guarded;
+use crate::numerical::DEFAULT_WORK;
 use carrier::{Carrier, Uv, middle};
-use catallax_numbers::{Decider, Refusal};
-use net::{V, add, mul, norm, sub};
+use catallax_numbers::{Decider, Refusal, operation_budget_active, with_operation_budget};
+use fit::Kink;
+use net::{V, mul, norm, sub};
 use reach::Reach;
-use trim::Trims;
+use trim::{Misses, Trims};
 
 /// A spline surface, with full knot rows and one row of controls for each
 /// step of the first parameter.
@@ -266,10 +266,11 @@ pub fn move_skin(
     options: SkinOptions,
     dec: &mut Decider,
 ) -> Result<MovedSkin, SkinRefusal> {
-    guarded(|| match moved(skin, distance_mm, options, dec) {
-        Err(SkinRefusal::Other(refusal)) => Err(refusal),
-        answer => Ok(answer),
-    })?
+    if operation_budget_active() {
+        return moved(skin, distance_mm, options, dec);
+    }
+    // What was found before the work ran out is still told.
+    with_operation_budget(DEFAULT_WORK, || moved(skin, distance_mm, options, dec)).0
 }
 
 fn moved(
@@ -298,8 +299,21 @@ fn moved(
         .map(|face| Carrier::new(&face.surface))
         .collect::<Result<Vec<_>, _>>()?;
     dec.charge_work(carriers.iter().map(|c| 16 * c.pieces.len() as u64).sum())?;
-    let trims = Trims::new(skin, &carriers, options.join_mm, dec)?;
-    let loose = tangent(skin, &carriers, &trims, distance_mm, options.join_mm, dec)?;
+    if let Some(f) = (0..carriers.len())
+        .find(|f| skin.faces[*f].loops.iter().all(Vec::is_empty) && !carriers[*f].endless())
+    {
+        return Err(malformed(format!("face {f} has no border and its surface has")).into());
+    }
+    let mut trims = Trims::new(skin, &carriers, dec)?;
+    let (mut misses, kinks) = tangent(skin, &carriers, &trims, distance_mm, options.join_mm, dec)?;
+    trims.close(
+        skin,
+        &carriers,
+        distance_mm,
+        options.join_mm,
+        &mut misses,
+        dec,
+    )?;
     let d = distance_mm.abs();
     let mut reach = Reach::new(
         skin,
@@ -307,7 +321,7 @@ fn moved(
         &trims,
         distance_mm.signum(),
         options.fit_mm,
-        loose,
+        &misses,
         dec,
     )?;
     let found = reach.search(d, dec)?;
@@ -319,11 +333,18 @@ fn moved(
             largest_mm: found.distance.map(cut),
         }));
     }
-    build(skin, &carriers, &trims, distance_mm, options, dec)
+    build(skin, &carriers, &trims, &kinks, distance_mm, options, dec)
+}
+
+/// How far two faces may be apart at an edge, besides what is let be anywhere:
+/// what the edge says, as far as the wall is much thicker.
+fn step(skin: &Skin, edge: usize, distance: f64) -> f64 {
+    skin.edges[edge].tolerance_mm.min(0.1 * distance.abs())
 }
 
 /// Checks that the skin has one tangent plane along every line inside it, and
-/// says how far and at what angle its faces miss each other.
+/// says how far and at what angle its faces miss each other, and where a face
+/// turns a little inside itself.
 fn tangent(
     skin: &Skin,
     carriers: &[Carrier],
@@ -331,12 +352,13 @@ fn tangent(
     distance: f64,
     join: f64,
     dec: &mut Decider,
-) -> Result<[f64; 2], SkinRefusal> {
+) -> Result<(Misses, Vec<Vec<Kink>>), SkinRefusal> {
+    let d = distance.abs();
     let outward = |f: usize, uv: Uv| {
         let side = if skin.faces[f].same { 1.0 } else { -1.0 };
         carriers[f].normal(uv).map(|n| mul(n, side))
     };
-    let mut loose = [0.0f64; 2];
+    let mut misses = Misses::default();
     for (e, paths) in trims.of_edge.iter().enumerate() {
         let &[a, b] = paths.as_slice() else { continue };
         let (a, b) = (&trims.paths[a], &trims.paths[b]);
@@ -346,46 +368,98 @@ fn tangent(
                 continue;
             };
             let (at, other) = (carriers[a.face].at(*p), carriers[b.face].at(*q));
-            let parts = norm(sub(add(at, mul(m, distance)), add(other, mul(n, distance))));
-            if parts > join {
+            let (gap, turn) = (norm(sub(at, other)), norm(sub(m, n)));
+            if turn * d > join {
                 return Err(SkinRefusal::Crease {
                     edge: Some(e),
                     face: a.face,
                     point: at,
-                    parts_mm: parts,
+                    parts_mm: turn * d,
                 });
             }
-            loose = [
-                loose[0].max(norm(sub(at, other))),
-                loose[1].max(fit::turn(m, n)),
-            ];
+            if gap > join + step(skin, e, distance) {
+                return Err(malformed(format!(
+                    "two faces are {gap:.3} mm apart at their edge near {}",
+                    near(at)
+                ))
+                .into());
+            }
+            misses.note([a.face, b.face], gap, turn);
         }
     }
-    // Lines inside a face where its surface keeps no derivative, and sides
-    // that are one point.
+    let mut kinks: Vec<Vec<Kink>> = carriers.iter().map(|_| Vec::new()).collect();
     for (f, carrier) in carriers.iter().enumerate() {
-        for (uv, rows) in carrier.doubtful() {
-            let spread = rows
+        let same = skin.faces[f].same;
+        // Lines inside the face where its surface may keep no derivative, and
+        // the one where it closes.
+        let mut lines: Vec<(usize, Option<usize>, f64)> = carrier
+            .lines()
+            .into_iter()
+            .map(|(axis, k, at)| (axis, Some(k), at))
+            .collect();
+        let domain = carrier.domain();
+        lines.extend(
+            (0..2)
+                .filter(|k| carrier.closed[*k])
+                .map(|axis| (axis, None, domain[axis][0])),
+        );
+        for (axis, k, at) in lines {
+            dec.charge_work(1 + trims.chords(f).count() as u64 / 4)?;
+            let mut most = 0.0f64;
+            for part in trims.inside(f, same, axis, at, domain[1 - axis]) {
+                for v in carrier.places(1 - axis, part) {
+                    let sides = match k {
+                        Some(k) => carrier.sides(axis, k, v),
+                        None => carrier.closing(axis, v),
+                    };
+                    let Some([m, n]) = sides else { continue };
+                    let turn = norm(sub(m, n));
+                    if turn * d > join {
+                        let mut uv = [v; 2];
+                        uv[axis] = at;
+                        return Err(SkinRefusal::Crease {
+                            edge: None,
+                            face: f,
+                            point: carrier.at(uv),
+                            parts_mm: turn * d,
+                        });
+                    }
+                    most = most.max(turn);
+                }
+            }
+            misses.note([f, f], 0.0, most);
+            if most > 0.0 && k.is_some() {
+                kinks[f].push(Kink {
+                    axis,
+                    at,
+                    parts: most * d,
+                });
+            }
+        }
+        // Sides that are one point.
+        for (uv, normals) in carrier.tips() {
+            let turn = normals
                 .iter()
-                .map(|n| norm(sub(*n, rows[0])) * distance.abs())
+                .map(|n| norm(sub(*n, normals[0])))
                 .fold(0.0, f64::max);
-            if spread > join && trims.holds(f, skin.faces[f].same, uv) {
+            if turn * d > join && trims.holds(f, same, uv) {
                 return Err(SkinRefusal::Crease {
                     edge: None,
                     face: f,
                     point: carrier.at(uv),
-                    parts_mm: spread,
+                    parts_mm: turn * d,
                 });
             }
         }
     }
-    Ok(loose)
+    Ok((misses, kinks))
 }
 
 fn build(
     skin: &Skin,
     carriers: &[Carrier],
     trims: &Trims,
+    kinks: &[Vec<Kink>],
     distance: f64,
     options: SkinOptions,
     dec: &mut Decider,
@@ -400,6 +474,7 @@ fn build(
             &carriers[f],
             along,
             options.fit_mm,
+            &kinks[f],
             dec,
         )?);
     }
@@ -407,7 +482,7 @@ fn build(
     let mut ends: Vec<Vec<V>> = vec![Vec::new(); skin.vertices.len()];
     for (e, edge) in skin.edges.iter().enumerate() {
         let made = fit::edge(skin, e, carriers, &moved, trims, options.fit_mm, dec)?;
-        if made.gap > options.join_mm + edge.tolerance_mm {
+        if made.gap > 2.0 * options.join_mm + step(skin, e, distance) {
             return Err(SkinRefusal::Crease {
                 edge: Some(e),
                 face: trims.of_edge[e].first().map_or(0, |p| trims.paths[*p].face),

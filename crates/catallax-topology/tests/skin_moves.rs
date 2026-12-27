@@ -359,26 +359,289 @@ fn two_parts_of_a_skin_that_face_each_other_stop_it() {
     moved(&skin, -3.5);
 }
 
-/// Two sheets side by side, each with a border of its own where they meet, and
-/// a step there of a thousandth. They move as they would with a common edge.
+/// Two skins as one that share nothing.
+fn both(mut a: Skin, b: Skin) -> Skin {
+    let (vertices, edges) = (a.vertices.len(), a.edges.len());
+    a.vertices.extend(b.vertices);
+    a.edges.extend(b.edges.into_iter().map(|mut edge| {
+        edge.ends = edge.ends.map(|v| v + vertices);
+        edge
+    }));
+    a.faces.extend(b.faces.into_iter().map(|mut face| {
+        for used in face.loops.iter_mut().flatten() {
+            used.edge += edges;
+        }
+        face
+    }));
+    a
+}
+
+/// A flat sheet over a line in the xz plane.
+fn flat(a: [f64; 2], b: [f64; 2]) -> Skin {
+    let part = |k: usize, i: usize| a[i] + (b[i] - a[i]) * k as f64 / 3.0;
+    let row: Vec<[f64; 2]> = (0..4).map(|k| [part(k, 0), part(k, 1)]).collect();
+    sheet(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &row, 20.0)
+}
+
+fn refused(skin: &Skin, distance: f64) -> SkinRefusal {
+    move_skin(
+        skin,
+        distance,
+        SkinOptions::default(),
+        &mut Decider::default(),
+    )
+    .expect_err("a skin that does not move")
+}
+
+/// Two sheets side by side, each with a border of its own where they meet. In
+/// line they move as with a common edge, a step of a thousandth or not. At an
+/// angle they are a crease as with a common edge.
 #[test]
-fn borders_that_lie_on_each_other_are_no_obstacle() {
-    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-    let row = |from: f64, z: f64| [0.0, 1.0, 2.0, 3.0].map(|k| [from + 10.0 * k, z]);
-    let mut skin = sheet(&knots, &row(0.0, 0.0), 20.0);
-    let mut other = sheet(&knots, &row(30.0, 0.001), 20.0);
-    for edge in &mut other.edges {
-        edge.ends = edge.ends.map(|v| v + skin.vertices.len());
+fn borders_that_lie_on_each_other_go_on_only_where_they_are_tangent() {
+    for step in [0.0, 0.001] {
+        let skin = both(
+            flat([0.0, 0.0], [10.0, 0.0]),
+            flat([10.0, step], [20.0, step]),
+        );
+        for d in [-1.0, 1.0] {
+            assert_eq!(moved(&skin, d).skin.edges.len(), 8);
+        }
     }
-    let loops = other.faces.iter_mut().flat_map(|f| f.loops.iter_mut());
-    for used in loops.flatten() {
-        used.edge += skin.edges.len();
+    for degrees in [1.0f64, 45.0, 85.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let end = [10.0 + 10.0 * c, 10.0 * s];
+        let skin = both(flat([0.0, 0.0], [10.0, 0.0]), flat([10.0, 0.0], end));
+        for d in [-2.0, 0.5] {
+            let SkinRefusal::Crease { point, .. } = refused(&skin, d) else {
+                panic!("{degrees} {d}");
+            };
+            assert!((point[0] - 10.0).abs() < 1e-6 && point[2].abs() < 1e-6);
+        }
     }
-    skin.vertices.extend(other.vertices);
-    skin.edges.extend(other.edges);
-    skin.faces.extend(other.faces);
-    for d in [-1.0, 1.0] {
-        assert_eq!(moved(&skin, d).skin.edges.len(), 8);
+}
+
+/// Two sheets at an angle that touch at one corner and nowhere else. To the
+/// side they face each other on they are as good as in contact.
+#[test]
+fn sheets_that_touch_at_a_corner_are_not_one() {
+    let mut other = flat([10.0, 0.0], [17.0, 7.0]);
+    for y in [
+        other
+            .vertices
+            .iter_mut()
+            .map(|v| &mut v.point[1])
+            .collect::<Vec<_>>(),
+        other
+            .edges
+            .iter_mut()
+            .flat_map(|e| &mut e.curve.controls)
+            .map(|p| &mut p[1])
+            .collect(),
+        other.faces[0]
+            .surface
+            .controls
+            .iter_mut()
+            .flatten()
+            .map(|p| &mut p[1])
+            .collect(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *y += 20.0;
+    }
+    let skin = both(flat([0.0, 0.0], [10.0, 0.0]), other);
+    let answers =
+        [-0.3, 0.3].map(|d| move_skin(&skin, d, SkinOptions::default(), &mut Decider::default()));
+    assert!(
+        answers.iter().any(Result::is_err),
+        "a corner joins two sheets"
+    );
+}
+
+/// A ramp of one face that rises 2.5 a turn, open all round. Its second turn
+/// is not the sheet of the first.
+#[test]
+fn a_ramp_stops_at_its_next_turn() {
+    let (knots, row) = arcs(5);
+    let count = row.len();
+    let at = |k: usize, r: f64| [r * row[k].0[0], r * row[k].0[1], 2.51 * k as f64 / 8.0];
+    let weights: Vec<f64> = row.iter().map(|(_, w)| *w).collect();
+    let across = vec![0.0, 0.0, 1.0, 1.0];
+    let helix = |r: f64, ends: [usize; 2]| SkinEdge {
+        curve: SkinCurve {
+            degree: 2,
+            knots: knots.clone(),
+            controls: (0..count).map(|k| at(k, r)).collect(),
+            weights: Some(weights.clone()),
+        },
+        range: [0.0, 5.0],
+        ends,
+        tolerance_mm: 0.0,
+    };
+    let corners = [
+        at(0, 4.0),
+        at(0, 5.0),
+        at(count - 1, 5.0),
+        at(count - 1, 4.0),
+    ];
+    let ruling = |ends: [usize; 2]| SkinEdge {
+        curve: SkinCurve {
+            degree: 1,
+            knots: across.clone(),
+            controls: ends.map(|k| corners[k]).to_vec(),
+            weights: None,
+        },
+        range: [0.0, 1.0],
+        ends,
+        tolerance_mm: 0.0,
+    };
+    let skin = Skin {
+        vertices: corners
+            .map(|point| SkinVertex {
+                point,
+                tolerance_mm: 0.0,
+            })
+            .to_vec(),
+        edges: vec![
+            helix(4.0, [0, 3]),
+            ruling([0, 1]),
+            helix(5.0, [1, 2]),
+            ruling([3, 2]),
+        ],
+        faces: vec![SkinFace {
+            surface: SkinSurface {
+                degrees: [2, 1],
+                knots: [knots.clone(), across.clone()],
+                controls: (0..count).map(|k| vec![at(k, 4.0), at(k, 5.0)]).collect(),
+                weights: Some(weights.iter().map(|w| vec![*w; 2]).collect()),
+            },
+            same: true,
+            loops: vec![
+                [(0, true), (3, true), (2, false), (1, false)]
+                    .map(usage)
+                    .to_vec(),
+            ],
+        }],
+    };
+    for d in [2.0, 14.0, -14.0] {
+        let limit = stopped(&skin, d);
+        assert_eq!(limit.why, WallStop::Meets);
+        assert!(
+            limit
+                .largest_mm
+                .is_none_or(|most| (1.0..1.26).contains(&most))
+        );
+    }
+    moved(&skin, 1.0);
+}
+
+/// An edge of many waves keeps its fit, and a turn too small to see inside a
+/// face is no obstacle.
+#[test]
+fn long_edges_and_small_turns_are_no_obstacle() {
+    let count = 323;
+    let row: Vec<[f64; 2]> = (0..count)
+        .map(|k| [2.0 * k as f64, (k as f64 * PI / 4.0).sin()])
+        .collect();
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=count - 3).map(|k| k as f64));
+    knots.extend([(count - 3) as f64; 3]);
+    let out = moved(&sheet(&knots, &row, 20.0), 3.0);
+    assert!(out.skin.edges.iter().all(|e| e.tolerance_mm < 1e-4));
+    for turn in [1e-5, 1e-3] {
+        let row =
+            [0.0, 3.0, 7.0, 10.0, 13.0, 17.0, 20.0].map(|x: f64| [x, turn * (x - 10.0).max(0.0)]);
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let out = moved(&sheet(&knots, &row, 10.0), 1.0);
+        assert!(out.error_mm[0] <= 1.2e-5 + 1.2 * turn);
+    }
+}
+
+/// A small flat face on a surface that is folded tight where the face is not.
+#[test]
+fn what_is_off_a_face_does_not_stop_it() {
+    let row = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [20.0, 0.0],
+        [30.0, 0.0],
+        [31.0, 0.0],
+        [31.0, 1.0],
+        [30.0, 1.0],
+    ];
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=4).map(f64::from));
+    knots.extend([4.0; 3]);
+    let mut skin = sheet(&knots, &row, 20.0);
+    let small = flat([1.0, 0.0], [5.0, 0.0]);
+    skin.vertices = small.vertices;
+    skin.edges = small.edges;
+    for p in skin.vertices.iter_mut().map(|v| &mut v.point) {
+        p[1] = if p[1] > 1.0 { 6.0 } else { 2.0 };
+    }
+    for p in skin.edges.iter_mut().flat_map(|e| &mut e.curve.controls) {
+        p[1] = if p[1] > 1.0 { 6.0 } else { 2.0 };
+    }
+    moved(&skin, 2.0);
+    moved(&skin, -2.0);
+}
+
+/// A tube closes on itself whether an edge says so or not.
+#[test]
+fn a_tube_needs_no_edge_where_it_closes() {
+    let (round, wide) = arcs(4);
+    let circle = |z: f64, v: usize| SkinEdge {
+        curve: SkinCurve {
+            degree: 2,
+            knots: round.clone(),
+            controls: wide
+                .iter()
+                .map(|([c, s], _)| [10.0 * c, 10.0 * s, z])
+                .collect(),
+            weights: Some(wide.iter().map(|(_, w)| *w).collect()),
+        },
+        range: [0.0, 4.0],
+        ends: [v, v],
+        tolerance_mm: 0.0,
+    };
+    let point = |z| SkinVertex {
+        point: [10.0, 0.0, z],
+        tolerance_mm: 0.0,
+    };
+    let across = |[c, s]: [f64; 2]| vec![[10.0 * c, 10.0 * s, 0.0], [10.0 * c, 10.0 * s, 20.0]];
+    let skin = Skin {
+        vertices: vec![point(0.0), point(20.0)],
+        edges: vec![circle(0.0, 0), circle(20.0, 1)],
+        faces: vec![SkinFace {
+            surface: SkinSurface {
+                degrees: [2, 1],
+                knots: [round.clone(), vec![0.0, 0.0, 1.0, 1.0]],
+                controls: wide.iter().map(|(p, _)| across(*p)).collect(),
+                weights: Some(wide.iter().map(|(_, w)| vec![*w; 2]).collect()),
+            },
+            same: true,
+            loops: vec![vec![usage((0, true))], vec![usage((1, false))]],
+        }],
+    };
+    moved(&skin, 1.0);
+    moved(&skin, -5.0);
+    assert_eq!(stopped(&skin, -11.0).why, WallStop::Curve);
+}
+
+/// Input that is no skin is told so.
+#[test]
+fn a_bad_edge_is_no_answer() {
+    let base = flat([0.0, 0.0], [10.0, 0.0]);
+    let mut unused = base.clone();
+    unused.edges.push(base.edges[1].clone());
+    let mut empty = base;
+    empty.edges[1].curve.controls[0][2] = f64::NAN;
+    for skin in [unused, empty] {
+        let SkinRefusal::Other(refusal) = refused(&skin, 1.0) else {
+            panic!("a wall for a skin that is none");
+        };
+        assert_eq!(refusal.code, "surface-body.skin-malformed");
     }
 }
 

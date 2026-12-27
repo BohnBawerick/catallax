@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 catallax-boolean.workspace = true
+catallax-iges.workspace = true
 catallax-intersect.workspace = true
 catallax-measure.workspace = true
 catallax-numbers.workspace = true
@@ -28,5 +29,4 @@ workspace = true
 
 [dev-dependencies]
 catallax-step = { workspace = true, features = ["test-winding-work"] }
-catallax-iges.workspace = true
 catallax-numbers = { workspace = true, features = ["test-deadline"] }

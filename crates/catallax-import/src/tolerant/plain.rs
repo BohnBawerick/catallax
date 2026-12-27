@@ -30,6 +30,7 @@ use crate::geometry_source::{
 };
 
 mod boxes;
+mod carry;
 mod gap;
 mod pieces;
 use boxes::Boxes;
@@ -402,6 +403,10 @@ impl PlainCurve {
             CurveForm::Offset(..) | CurveForm::Pieces(_) => 48,
         }
     }
+    /// Whether it runs against its parameter.
+    pub(super) fn runs_back(&self) -> bool {
+        self.back
+    }
     /// A whole turn, unless a trim leaves less of it.
     pub(super) fn period(&self) -> Option<f64> {
         self.turn().filter(|_| self.arc().is_none())
@@ -421,6 +426,17 @@ impl PlainCurve {
             CurveForm::Pieces(parts) => parts.last().map(|(_, on)| [0.0, on.whole[1]]),
             _ => None,
         })
+    }
+    /// Whether it is a straight line or a circle, which its parameter runs at
+    /// an even pace.
+    pub(super) fn is_even(&self) -> bool {
+        match &self.form {
+            CurveForm::Line(..) => true,
+            CurveForm::Ellipse(_, a, b) => {
+                (norm(*a) - norm(*b)).abs() <= 1e-12 * (norm(*a) + norm(*b))
+            }
+            _ => false,
+        }
     }
     /// The half of a closed profile that sweeps the whole of its surface, where
     /// the profile is its own mirror image across the axis. It then has every
@@ -902,6 +918,20 @@ impl PlainSurface {
         let arm = self.arm(point).filter(|arm| *arm > AXIS_MM)?;
         Some(4.0 * self.rounding(point) / (arm * self.angle))
     }
+    /// Whether it is a ball.
+    pub(super) fn is_ball(&self) -> bool {
+        matches!(self.form, SurfaceForm::Sphere(..))
+    }
+    /// Whether it is a cylinder, a cone, a ball or a ring.
+    pub(super) fn is_round(&self) -> bool {
+        matches!(
+            self.form,
+            SurfaceForm::Cylinder(..)
+                | SurfaceForm::Cone(..)
+                | SurfaceForm::Sphere(..)
+                | SurfaceForm::Torus(..)
+        )
+    }
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         let turn = Some(std::f64::consts::TAU / self.angle);
         match &self.form {
@@ -1256,6 +1286,26 @@ impl PlainSurface {
         }
     }
     /// A bound on what binary64 loses at a point of the surface.
+    /// The point at the surface's own parameters.
+    pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
+        self.evaluate(uv, meter)[0]
+    }
+
+    /// Whether a straight line in its parameters, going the way `d`, is a
+    /// straight line or a circle in space, run at an even pace: any line of a
+    /// plane, and a line that holds one parameter of a cylinder, a cone, a
+    /// sphere or a ring.
+    pub(super) fn line_is_even(&self, d: [f64; 2]) -> bool {
+        match &self.form {
+            SurfaceForm::Plane(_) => true,
+            SurfaceForm::Cylinder(..)
+            | SurfaceForm::Cone(..)
+            | SurfaceForm::Sphere(..)
+            | SurfaceForm::Torus(..) => d.contains(&0.0),
+            _ => false,
+        }
+    }
+
     pub(super) fn rounding(&self, point: V3) -> f64 {
         rounding(self.size + norm(point))
     }

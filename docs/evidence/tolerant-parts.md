@@ -227,6 +227,48 @@ The wall pairs at 0 to 0.01 mm give 497 right of 1,320, against 495, and 61 of a
 
 The review's table of moved files took OpenCASCADE's reading of its own file as the right volume for the first three parts above. By the formulas the 15 results it flags are right now, and "4023.04 for 3989.53 after a drill far from the boss" was right before: it is 4030.89 less the drill.
 
+## What the second review found
+
+An independent review of the whole change found no wrong cut, hole or join in 2,700 steps, and four faults beside them. Each was a fault of a class, and each fix is the rule for the class.
+
+| Fault | Root cause | Class | Rule now | Test on a sibling |
+|---|---|---|---|---|
+| A round or a bevel on an edge written in pieces left the part as it was, or rounded one arc of a rim, and reported success. | The step named its edges by the address of their curve and the place of their middle, and then rewrote the edges: joining two pieces keeps the first piece's curve over both stretches. | An identity that does not survive a rewrite. | Pieces are joined before any edge is chosen. A chosen edge is found again by the points of its curve. An edge that no lump has refuses, and the result is asked for every chosen edge at three places. | The block's top edge in pieces of 4.8 and 11.2 mm, and its bore rim in arcs of 100, 50 and 210 degrees, loose and exact, against the formula of the rounded block along 400 lines each. |
+| The judgement passed a body that had lost a ball hollow, a ring hollow or a whole ball. | A face was read at a point beside one of its edges. A whole ball or ring has no edge but its seams, so it had no point, and a face or a shell without a point was passed over. | A missing reading taken for a pass. | A face that only seams cut is read at points inside it by its parameters. A shell that no line reads refuses, and so does a face the step made or lost that has a point and no telling line. | A ball hollow, a ring hollow and a second lump far from the tool: the cut that lost each is refused, and so is the body that has each as a cut of the part without. |
+| A thin tube with its inner rim in two arcs refused every step. | Which way a file's loops run was read from areas by 12 chords an edge, so a rim in two arcs measured larger than the same rim in one, by more than the tube's wall. | A sum or a comparison of areas that depends on how a boundary is cut into edges. | Each edge gives its share of the area by its own curve: a line and a conic in closed form, a spline by Gauss's rule between its knots. The loop round the outside of a written face is found the same way. | Tubes of 10 / 9.9, 30 / 29.5 and 10 / 9 mm with the inner rim in 1, 2, 3 and 4 arcs: a cut, a join and a hole against the formula along lines, and a mirror image. |
+| A bevel with its two distances given both ways round was built for one order of the references. | An edge already chosen was skipped without a look at which face took the first distance. | An answer that depends on the order of a list. | The second reference refuses with `chamfer.conflicting-distances`, as the exact builders do. | Both orders, on the loose and on the exact block. |
+
+The same review read the code for what else could give a wrong answer. Each of these is fixed where the answer is made, and has a test of its own:
+
+- **Pairs that pass for parallel** were measured at their surfaces' origins, which can be far from where the faces meet. A wall tilted by 5e-8 from a rod's axis is 0.00005 mm nearer it a metre on, 25 times the distance at which two surfaces touch. The offset is taken where the place is, for a plane beside a cylinder, two cylinders, and every pair read as profiles about one axis.
+- **A plane through a cone's tip** was a touch or two lines by its angle alone. A wall drawn tangent to a cone, its normal off by 1e-10, gave two lines 0.0005 mm apart for a depth of 0.000000002 mm. It is now held to the rule of every pair that can touch, read at the far end of the place.
+- **Whether a stretch of an edge is clear of a face** was decided by a length taken from the curve's speed at three points, with a tenth more. A curve of degree five can run faster in between: one that dips 0.05 mm under a wall between two readings was passed as clear. The length is now bounded from above, by the hull of the curve's derivative, or of its controls for a spline with weights.
+- **The written sheet of a face** was accepted where each use was smooth in itself, though one use ended a whole turn from where the next began.
+- **A mitre given up half way** left the edges it had marked as lying on the body's faces, whose numbers the next edges took.
+- **Where a body touches itself after a round** was copied from the body before.
+- **The second construction's refusal** of a round or bevel on an opened exact part was thrown away, also where it had run out of work, so the step was reported as impossible by the exact builders alone.
+- **An import that no step changed** gave no bodies and no edge names where its file opened numerical, and no face name for a ball the opening had joined from its parts.
+- **Loops that grow with the square of a part** ran outside the work limit: every place of a moved copy against every corner and face of its file, every pair of stretches of a face's outline, and every chord of a face's boundary for every point asked of the face.
+
+**The trade-offs.**
+
+- **More is refused by the judgement, on purpose.** A result with a shell or a new face that no line could read was passed before. On the 976 review cases, the 1,320 wall pairs and the public files run so far, no result that was right is refused by this.
+- **Work is higher for the same result.** Reading where a point is on a face was not charged, and now is, at 256 chords to a unit. On the review cases the work of a step is 1.6 % higher in all (half of them by less than 1.9 %, one by 31 %). On the steps of the public files that were right before and after it is 5.9 % higher: 20 % on fillets, 7 % on chamfers and on slots through the part, 2 % on cuts, 1.4 % on bosses, mirrors and rows. Fillets rise most because they read faces most: they took up to ten times the run time of a cut for one unit of work. A step that stood within that of the limit of 20 million units runs out now: seven of the 1,827 right steps on the first 184 public files, which stood at 91 to 99.7 % of the limit (aut-001 cut0, gas-003 pattern, nir-008 fillet and chamfer, and the patterns of nir-012, nir-017 and nir-018). Two real savings went in against this and did not bring those seven back: the judgement makes its tables of the written body once where it made them three times, and a place of a moved copy is looked up among the file's edges where every edge of every face near it was searched. None of the seven is lost to a rule: each still builds with more allowance.
+
+**Measured** with OpenCASCADE 8.0.1.1, as before:
+
+| Set | Before the review's fixes | Now |
+|---|---|---|
+| 976 review cases | 855 right, 98 refused, 23 flagged | the same, case by case |
+| wall pairs at 0 to 0.01 mm, 1,320 | 497 right, 61 flagged | 499 right, 61 flagged: two tools that opened as "not closed" open now, since their loops are told by their areas; none lost |
+| 7 files moved, mirrored, copied, drilled (35 rows) | 35 valid | 35 valid |
+| the first 184 of the 422 public files, 2,119 steps | 1,827 right | 1,820 right: 7 out of work as above, none lost to the judgement |
+
+The sets and the pairs were run one commit before the two savings and the merge of main at batch 966, none of which changes an answer. The run over all 422 public files at the last state was still going when this was written.
+
+Each new test was also run against the code before the fixes, where all of them fail: the edge in pieces comes back with the wrong shape in all eight cases, the body that lost its hollow passes, every step on the tubes with two and three arcs refuses, one edge takes two bevels, a touch on a wall that is gone is still listed, and the cone's tip is not in the IGES file.
+
+
 ## What is left
 
 - **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.
@@ -239,6 +281,7 @@ The review's table of moved files took OpenCASCADE's reading of its own file as 
 - **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
 - **A face in two parts** is written as a face for each part, each with one boundary round it and both with the face's name. It is no longer refused.
 - **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
+- **Steps at the work limit.** Reading a face's boundary is charged now, and steps that stood within a few percent of the limit run out. A point is still held against every chord of a face: an index over the chords, as the outline's second reading has now, would take that work away and not only count it.
 - **Fillets and chamfers.** 99 are refused on the public files ([what is left](tolerant-blends.md#what-is-left)).
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Faces that keep within a touch of each other** over a strip, a band or an area are one contact at any size. What is still refused is a pair whose curves leave or cross each other at so small an angle that their corners cannot be told apart.

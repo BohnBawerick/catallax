@@ -21,6 +21,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::Surface;
 use catallax_topology::{EdgeId, FaceId, Loop, Model};
 
@@ -68,12 +69,13 @@ impl<'a> Wishes<'a> {
         model: &Model,
         face: FaceId,
         boundaries: &Boundaries,
-    ) -> BTreeSet<[usize; 2]> {
+        dec: &mut Decider,
+    ) -> Result<BTreeSet<[usize; 2]>, Refusal> {
         let mut chords = self.chords.take();
         if self.tangled.take() {
-            chords.extend(near_chords(model, face, boundaries));
+            chords.extend(near_chords(model, face, boundaries, dec)?);
         }
-        chords
+        Ok(chords)
     }
 }
 
@@ -90,26 +92,40 @@ fn chords(model: &Model, face: FaceId, boundaries: &Boundaries) -> Vec<[usize; 2
     chords
 }
 
-fn near_chords(model: &Model, face: FaceId, boundaries: &Boundaries) -> Vec<[usize; 2]> {
+fn near_chords(
+    model: &Model,
+    face: FaceId,
+    boundaries: &Boundaries,
+    dec: &mut Decider,
+) -> Result<Vec<[usize; 2]>, Refusal> {
     let positions = &boundaries.mesh.positions;
     let chords = chords(model, face, boundaries);
-    let samples: BTreeSet<usize> = chords.iter().flatten().copied().collect();
+    let mut samples: Vec<usize> = chords.iter().flatten().copied().collect();
+    samples.sort_unstable();
+    samples.dedup();
+    samples.sort_by(|&a, &b| positions[a][0].total_cmp(&positions[b][0]));
     let mut near = Vec::new();
     for [a, b] in chords {
         let pair = [a.min(b), a.max(b)];
         let Some(&(_, reach)) = boundaries.owners.get(&pair) else {
             continue;
         };
-        let behind = |&sample: &usize| {
-            sample != a
-                && sample != b
-                && off_segment(positions[sample], [positions[a], positions[b]]) <= reach
-        };
-        if samples.iter().any(behind) {
-            near.push(pair);
+        let ends = [positions[a], positions[b]];
+        let low = ends[0][0].min(ends[1][0]) - reach;
+        let high = ends[0][0].max(ends[1][0]) + reach;
+        let first = samples.partition_point(|&sample| positions[sample][0] < low);
+        for &sample in &samples[first..] {
+            dec.charge_traversal(1)?;
+            if positions[sample][0] > high {
+                break;
+            }
+            if sample != a && sample != b && off_segment(positions[sample], ends) <= reach {
+                near.push(pair);
+                break;
+            }
         }
     }
-    near
+    Ok(near)
 }
 
 fn off_segment(p: [f64; 3], [a, b]: [[f64; 3]; 2]) -> f64 {

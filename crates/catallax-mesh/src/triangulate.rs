@@ -3539,7 +3539,7 @@ fn prepare_junction(
             let mut draft = FaceDraft::new(&boundaries, assembly.base(), &mut enclosures);
             let plan = Plan { options, ..plan };
             if let Err(refusal) = build_face(shared, face, &mut charts, &mut draft, plan, dec) {
-                let chords = draft.wishes.take(model, face, &boundaries);
+                let chords = draft.wishes.take(model, face, &boundaries, dec)?;
                 if chords.is_empty() {
                     return Err(refusal);
                 }

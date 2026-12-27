@@ -98,7 +98,7 @@ pub(crate) struct Boundaries {
 }
 
 /// Chords of shared edges that can be split, by their ends, smaller index
-/// first: the edge, and how far at most it runs from its polyline.
+/// first: the edge, and how far at most it runs from the chord.
 pub(crate) type Owners = BTreeMap<[usize; 2], (EdgeId, f64)>;
 
 impl Boundaries {
@@ -206,10 +206,10 @@ impl Boundaries {
             let Some(leaves) = self.leaves.get(&edge.edge) else {
                 continue;
             };
-            let reach = edge.max_chord_error.to_f64_nearest().next_up();
             for ends in edge.vertices.windows(2) {
                 let pair = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-                if leaves.contains_key(&pair) {
+                if let Some(leaf) = leaves.get(&pair) {
+                    let reach = leaf.bound.to_f64_nearest().next_up();
                     self.owners.insert(pair, (edge.edge, reach));
                 }
             }
@@ -384,6 +384,8 @@ struct Leaf {
     indices: [usize; 2],
     endpoints: [Arc<EdgePoint>; 2],
     depth: u32,
+    /// How far at most the edge runs from this chord.
+    bound: Rational,
 }
 
 struct Sampler<'a, 'span> {
@@ -652,6 +654,7 @@ impl Sampler<'_, '_> {
                         indices,
                         endpoints: [a.clone(), b.clone()],
                         depth,
+                        bound: bound.clone(),
                     },
                 );
             }

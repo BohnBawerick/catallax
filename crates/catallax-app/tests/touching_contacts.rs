@@ -148,6 +148,11 @@ fn arrangements() -> Vec<Arrangement> {
         vec![(rest, Touch), (up, Apart), (down, Overlap)],
     ));
     all.push((
+        "a ball inside a plate against its top",
+        Box::new(|m| [plate(m), sphere(m, q("5"), &at(["1", "2", "-5"])).unwrap()]),
+        vec![(rest, Overlap), (up, Overlap)],
+    ));
+    all.push((
         "a ball in a hole of its size",
         Box::new(|m| {
             [

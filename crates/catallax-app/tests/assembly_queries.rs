@@ -361,7 +361,7 @@ fn a_construction_bound_widens_a_gap_and_an_overlap_and_a_contact_says_so() {
     // The bound may hide a gap or an overlap of its own size, so the two are
     // in contact to within it. A larger ball in both still proves a clash.
     for (x, within) in [("2", true), ("1.9995", true), ("0", false)] {
-        let answer = moved(x).unwrap();
+        let answer = moved(x).unwrap_or_else(|e| panic!("{x}: {e}"));
         let mark = answer.marks.iter().find(|m| m.code == CONTACT_WITHIN);
         assert_eq!(mark.map(|m| m.bound.clone()), within.then(|| q("0.001")));
         assert_eq!(matches!(answer.value, BodyRelation::Contact), within);

@@ -90,6 +90,32 @@ pub(super) fn crosses(plane: &Plane, other: &Surface, dec: &mut Decider) -> Resu
     })
 }
 
+/// The two points of an ellipse, or a circle, whose heights over a plane are
+/// the least and the largest. None where it lies level.
+pub(super) fn farthest(
+    plane: &Plane,
+    center: &Point3,
+    normal: &Vector3,
+    major: &Vector3,
+    [major_sq, minor_sq]: [&Real; 2],
+    dec: &mut Decider,
+) -> Result<Vec<Point3>, Refusal> {
+    let [major, minor] = [unit(major), unit(&normal.cross(major))];
+    let climb = [plane.normal.dot(&major), plane.normal.dot(&minor)];
+    let square = &(major_sq * &climb[0].square()) + &(minor_sq * &climb[1].square());
+    if zero(&square, dec)? {
+        return Ok(Vec::new());
+    }
+    let share = Real::one() / square.sqrt();
+    let step = major
+        .scaled(&(&(major_sq * &climb[0]) * &share))
+        .plus(&minor.scaled(&(&(minor_sq * &climb[1]) * &share)));
+    Ok(vec![
+        center.plus(&step),
+        center.plus(&step.scaled(&Real::from_i64(-1))),
+    ])
+}
+
 impl Side<'_> {
     /// Whether a value that is positive beyond doubt on this side allows it.
     fn clear(&self, value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {

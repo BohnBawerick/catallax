@@ -319,9 +319,7 @@ impl<'m> Check<'m> {
                     if self.beside(solids, p, round, q, other, dec)? {
                         continue;
                     }
-                    if let (Place::Face(f), Place::Face(g)) = (p, q)
-                        && self.end_between(solids, f, g, dec)?
-                    {
+                    if self.end_between(solids, p, q, dec)? {
                         continue;
                     }
                     return Ok(Interiors::Open(round[0], other[0]));
@@ -449,7 +447,10 @@ impl<'m> Check<'m> {
         if !agree {
             return Ok(true);
         }
-        for surface in self.dividers(solids, f, g) {
+        for surface in self
+            .dividers(solids, Place::Face(f), Place::Face(g))
+            .into_keys()
+        {
             if !self.same(surface, x.surface, dec)? && self.divides(surface, f, g, dec)? {
                 return Ok(true);
             }
@@ -457,14 +458,19 @@ impl<'m> Check<'m> {
         Ok(false)
     }
 
-    /// The surfaces of the faces next to two faces.
-    fn dividers(&self, solids: &[Solid; 2], f: FaceId, g: FaceId) -> BTreeSet<SurfaceId> {
-        let mut round = solids[0].neighbours(f);
-        round.extend(solids[1].neighbours(g));
-        round
-            .into_iter()
-            .map(|face| self.model.face(face).surface)
-            .collect()
+    /// The surfaces of the faces at and next to two places, and whether one may
+    /// lie off the surface it stands for.
+    fn dividers(&self, solids: &[Solid; 2], p: Place, q: Place) -> BTreeMap<SurfaceId, bool> {
+        let mut dividers = BTreeMap::new();
+        for (solid, place) in solids.iter().zip([p, q]) {
+            for &face in &self.rounds[&place] {
+                for next in solid.neighbours(face).into_iter().chain([face]) {
+                    let soft = !self.give[&next].is_zero();
+                    *dividers.entry(self.model.face(next).surface).or_default() |= soft;
+                }
+            }
+        }
+        dividers
     }
 
     /// Whether `surface` has one of two faces on each side.
@@ -483,28 +489,87 @@ impl<'m> Check<'m> {
         Ok(false)
     }
 
-    /// Whether two faces can meet only at the edges of one of them: a plane
-    /// next to them has one on each side, and one of the two carriers crosses
-    /// that plane wherever it reaches it. The insides of the faces then share
-    /// no point, and the places at the edges are told apart on their own.
+    /// Whether two places can meet only where one of them ends: a plane next to
+    /// them has one on each side, and one of the two reaches it only there. Its
+    /// ends are places of their own.
     fn end_between(
         &mut self,
         solids: &[Solid; 2],
-        f: FaceId,
-        g: FaceId,
+        p: Place,
+        q: Place,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        for surface in self.dividers(solids, f, g) {
+        for surface in self.dividers(solids, p, q).into_keys() {
             let Surface::Plane(plane) = self.model.geom().surface(surface) else {
                 continue;
             };
-            let mut crosses = false;
-            for face in [f, g] {
-                let found = side::crosses(plane, self.surface(face), dec);
-                crosses = crosses || settled(found, dec)?;
+            for (one, two) in [(p, q), (q, p)] {
+                for positive in [true, false] {
+                    if self.place_keeps(surface, one, positive, Reach::Closed, dec)?
+                        && self.place_keeps(surface, two, !positive, Reach::Closed, dec)?
+                    {
+                        for place in [one, two] {
+                            let ends = self.ends_at(plane, place, dec);
+                            if settled(ends, dec)? {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
             }
-            if crosses && self.divides(surface, f, g, dec)? {
-                return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Whether a place that keeps to one side of a plane reaches it only at its
+    /// own ends.
+    fn ends_at(&self, plane: &Plane, place: Place, dec: &mut Decider) -> Result<bool, Refusal> {
+        let edge = match place {
+            Place::Face(face) => return side::crosses(plane, self.surface(face), dec),
+            Place::Vertex(_) => return Ok(false),
+            Place::Edge(edge) => self.model.edge(edge),
+        };
+        let farthest = match curve_form(self.model.geom(), edge.curve, dec)? {
+            CurveForm::Line { dir, .. } => return Ok(!zero(&plane.normal.dot(&dir), dec)?),
+            CurveForm::Circle {
+                center,
+                normal,
+                radius_sq,
+                ref_dir,
+            } => side::farthest(
+                plane,
+                &center,
+                &normal,
+                &ref_dir,
+                [&radius_sq, &radius_sq],
+                dec,
+            )?,
+            CurveForm::Ellipse {
+                center,
+                normal,
+                major_dir,
+                major_sq,
+                minor_sq,
+            } => side::farthest(
+                plane,
+                &center,
+                &normal,
+                &major_dir,
+                [&major_sq, &minor_sq],
+                dec,
+            )?,
+            _ => return Ok(false),
+        };
+        // The curve touches the plane at one of these two points or nowhere.
+        for point in farthest {
+            if !zero(&plane.normal.dot(&point.minus(&plane.origin)), dec)? {
+                continue;
+            }
+            for end in [edge.start, edge.end].into_iter().flatten() {
+                let end = self.model.geom().position(self.model.vertex(end).point);
+                if zero(&end.minus(&point).norm_squared(), dec)? {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -562,16 +627,7 @@ impl<'m> Check<'m> {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let give = &self.most(round) + &self.most(other);
-        let mut dividers: BTreeMap<SurfaceId, bool> = BTreeMap::new();
-        for (solid, faces) in solids.iter().zip([round, other]) {
-            for &face in faces {
-                for next in solid.neighbours(face) {
-                    let soft = !self.give[&next].is_zero();
-                    *dividers.entry(self.model.face(next).surface).or_default() |= soft;
-                }
-            }
-        }
-        for (surface, soft) in dividers {
+        for (surface, soft) in self.dividers(solids, p, q) {
             let reach = if give.is_zero() && !soft {
                 Reach::Strict
             } else {
@@ -764,6 +820,15 @@ impl<'m> Check<'m> {
         dec.check_deadline().map(|()| false)
     }
 
+    /// Finds the boxes of a spline face's pieces, once.
+    fn cut_up(&mut self, face: FaceId, dec: &mut Decider) -> Result<(), Refusal> {
+        if !self.pieces.contains_key(&face) {
+            let found = settled(pieces(self.surface(face), dec), dec)?;
+            self.pieces.insert(face, found);
+        }
+        Ok(())
+    }
+
     /// The same for a spline face by the boxes of its pieces.
     fn pieces_clear(
         &mut self,
@@ -772,10 +837,7 @@ impl<'m> Check<'m> {
         room: &Rational,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        if !self.pieces.contains_key(&face) {
-            let found = settled(pieces(self.surface(face), dec), dec)?;
-            self.pieces.insert(face, found);
-        }
+        self.cut_up(face, dec)?;
         let pieces = &self.pieces[&face];
         for piece in pieces {
             if !settled(side.strictly(&grown(piece, room), dec), dec)? {
@@ -969,26 +1031,53 @@ impl<'m> Check<'m> {
             }
         }
         dec.check_deadline()?;
-        if !give.is_zero() {
-            return Ok(false);
-        }
-        let mut samples: Vec<Point3> = vertices
-            .into_iter()
-            .map(|v| self.model.geom().position(self.model.vertex(v).point))
-            .collect();
-        for &face in shell {
-            if let Some(p) = self.sample(face, dec)? {
-                samples.push(p);
-            }
-        }
-        for point in samples {
+        let vertices = vertices.into_iter().map(Place::Vertex);
+        for place in vertices.chain(shell.iter().map(|&face| Place::Face(face))) {
+            let Some(point) = self.point_in(place, dec)? else {
+                continue;
+            };
             match crate::containment::faces(&mut self.scratch, other, &point, dec) {
-                Outcome::Proven(Containment::Outside) => return Ok(true),
+                Outcome::Proven(Containment::Outside) => {
+                    if give.is_zero() || self.far_from(&point, other, give, dec)? {
+                        return Ok(true);
+                    }
+                }
                 Outcome::Proven(Containment::Inside) => return Ok(false),
                 _ => dec.check_deadline()?,
             }
         }
         Ok(false)
+    }
+
+    /// Whether a point is farther than `give` from every one of some faces.
+    fn far_from(
+        &mut self,
+        point: &Point3,
+        faces: &[FaceId],
+        give: &Rational,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let Some(at) = TrimBounds::point(point, dec) else {
+            return dec.check_deadline().map(|()| false);
+        };
+        let round = grown(&at, give);
+        for &face in faces {
+            if let Some(bounds) = self.place_box(Place::Face(face), dec)
+                && gap(&bounds, &at) > *give
+            {
+                continue;
+            }
+            let value = crate::bounds::support_box(self.surface(face), &round, dec);
+            if settled(value, dec)?.is_some_and(|value| !value.contains_zero()) {
+                continue;
+            }
+            self.cut_up(face, dec)?;
+            let pieces = &self.pieces[&face];
+            if pieces.is_empty() || pieces.iter().any(|piece| gap(piece, &at) <= *give) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn sample(&mut self, face: FaceId, dec: &mut Decider) -> Result<Option<Point3>, Refusal> {

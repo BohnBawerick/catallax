@@ -19,13 +19,13 @@ pub(super) fn branch(
         .iter()
         .map(|c| spline::net(c.carrier(), origin))
         .collect::<Option<Vec<_>>>()?;
-    let mut patches = nets
+    let patches = nets
         .iter()
         .map(spline::Patch::new)
         .collect::<Option<Vec<_>>>()?;
     let mut points = Vec::new();
     for (chart, solved, bounds, parameters) in branch.display_cells() {
-        let patch = &mut patches[chart];
+        let patch = &patches[chart];
         let ends = parameters.each_ref().map(|uv| uv.each_ref().map(scalar));
         if ends.iter().flatten().any(|t| !t.is_finite()) {
             return None;
@@ -77,14 +77,14 @@ pub(super) fn fillet_cap(
     tolerance: f64,
     max: usize,
 ) -> Option<Vec<Xyz>> {
-    let mut patch = spline::Patch::new(spline)?;
+    let patch = spline::Patch::new(spline)?;
     let interval = ends.map(|p| patch.project(p, None, [None; 2])[1]);
     if interval[0].partial_cmp(&interval[1]) == Some(Ordering::Equal) {
         return None;
     }
     let range = patch.bounds[0];
     let mut at =
-        |v| root_point(&mut patch, plane, 0, v, range, tolerance * 0.001).unwrap_or([f64::NAN; 3]);
+        |v| root_point(&patch, plane, 0, v, range, tolerance * 0.001).unwrap_or([f64::NAN; 3]);
     let mut points = vec![ends[0]];
     sample_span(&mut at, interval, ends, tolerance, &mut |_, p| {
         (points.len() < max).then(|| points.push(p))
@@ -93,7 +93,7 @@ pub(super) fn fillet_cap(
 }
 
 fn root_point(
-    patch: &mut spline::Patch<'_>,
+    patch: &spline::Patch,
     cutting: &DisplaySurface,
     solved: usize,
     t: f64,

@@ -19,6 +19,7 @@ use crate::{
     EdgeMesh, FaceLevel, FaceMesh, Mesh, Triangle, UnavailableControl,
     edges::{Boundaries, Position, Rails},
     failure,
+    trims::Wishes,
 };
 
 /// Pairs of shared boundary vertices, smaller index first.
@@ -119,6 +120,8 @@ pub(crate) struct FaceDraft<'a> {
     pub(crate) enclosures: &'a mut BTreeMap<usize, [Ball; 3]>,
     pub(crate) rails: &'a Rails,
     pub(crate) lower: [Option<FaceVariant>; 2],
+    /// Shared chords this face needs split before it can be built.
+    pub(crate) wishes: Wishes<'a>,
 }
 
 impl<'a> FaceDraft<'a> {
@@ -142,6 +145,7 @@ impl<'a> FaceDraft<'a> {
             enclosures,
             rails: &shared.rails,
             lower: [None, None],
+            wishes: Wishes::new(&shared.owners),
         }
     }
 
@@ -339,6 +343,33 @@ impl Assembly {
         }
     }
 
+    /// The faces placed so far, to be placed again behind finer edges.
+    pub(crate) fn into_faces(self) -> Vec<FaceResult> {
+        self.faces
+    }
+
+    pub(crate) fn faces(&self) -> &[FaceResult] {
+        &self.faces
+    }
+
+    /// Renumbers a face built on fewer boundary samples. The samples it knows
+    /// kept their indices, since finer edges only append to them.
+    pub(crate) fn renumber(&self, face: &mut FaceResult) {
+        let (old, new) = (face.base, self.next);
+        // Below its own vertices a face only names samples of the edges.
+        let boundary = old;
+        let lower = face.lower.iter_mut().flatten().map(|variant| {
+            variant.local_slots.clear();
+            &mut variant.triangles
+        });
+        for triangle in std::iter::once(&mut face.triangles).chain(lower).flatten() {
+            triangle.vertices = triangle
+                .vertices
+                .map(|vertex| place_vertex(vertex, boundary, old, new));
+        }
+        face.base = new;
+    }
+
     /// The index the next face's first own vertex receives.
     pub(crate) fn base(&self) -> usize {
         self.next
@@ -524,17 +555,14 @@ mod tests {
         )
         .unwrap();
         let faces = model.faces_of_body(body);
-        let shared = Boundaries {
-            mesh: Mesh {
+        let shared = Boundaries::fixed(
+            Mesh {
                 positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
                 ..Mesh::default()
             },
-            edges: BTreeMap::new(),
-            vertices: BTreeMap::new(),
-            exact_positions: BTreeMap::new(),
-            rails: Rails::default(),
-            marks: MarkLog::new(),
-        };
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
         let mut assembly = Assembly::new(&shared);
         // Two faces drafted against the same empty prefix, as workers would.
         let first = face(faces[0], 4, &[[5.0; 3]], &[[0, 1, 2], [0, 2, 3]]);

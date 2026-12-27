@@ -1090,11 +1090,15 @@ fn checked_admit_under(
         work: edge_work,
         refused: None,
     };
-    let admission =
-        numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec);
+    // The parts of an assembly are admitted one by one. Together, one that is not
+    // exact would cost the others their proof, and one that is hard their work.
+    let together = !(parsed.is_assembly() && result.bodies.len() > 1);
+    let admission = together
+        .then(|| numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec));
     result.file_admission_work_used = current_operation_work().used.saturating_sub(before);
     match admission {
-        Ok(admitted) => {
+        None => {}
+        Some(Ok(admitted)) => {
             let count = match &admitted {
                 StepImport::Certified(a) => a.bodies().len(),
                 StepImport::Numerical(a) => a.bodies().len(),
@@ -1125,7 +1129,7 @@ fn checked_admit_under(
                 .into(),
             );
         }
-        Err(error) => {
+        Some(Err(error)) => {
             // The file's solids and the source's bodies are the same
             // entities under the same names.
             if let Some(solid) = cap.refused.take()

@@ -24,6 +24,7 @@ use catallax_step::pmi::{
 
 use crate::ImportRefusal;
 use crate::assembly::RepresentationLinks;
+use crate::geometry_source::ParsedStep;
 use crate::part21::{Entity, Graph, Param, parse};
 use crate::recognize::{
     Vec3, leaves, length_measure, placement_reference, si_length_scales, si_millimetres,
@@ -4920,10 +4921,17 @@ impl<'a> Reader<'a> {
 /// in millimetres or degrees; the caller decides what to do when the geometry
 /// disagrees.
 ///
+/// Coordinates are those the bodies open in: what belongs to a part that an
+/// assembly places is where the part's first body is.
+///
 /// Refuses only a file that is not readable Part 21 text. What cannot be
 /// represented is listed in [`StepPmi::skipped`].
 pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
-    Ok(read_pmi(&Reader::new(&parse(bytes)?)))
+    let source = ParsedStep::from_graph(parse(bytes)?);
+    // A file whose assembly cannot be read has no bodies, and still its notes.
+    let placed = source.assembled(None, false, &mut Decider::default());
+    let source = placed.unwrap_or(source);
+    Ok(read_pmi(&Reader::new(source.source_graph())))
 }
 
 fn read_pmi(reader: &Reader<'_>) -> StepPmi {

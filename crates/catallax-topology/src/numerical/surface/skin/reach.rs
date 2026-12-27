@@ -48,6 +48,9 @@ const CLOSE: f64 = 0.95;
 /// The share of its terms every decision leaves for the rounding of binary64.
 const MARGIN: f64 = 1e-9;
 
+/// Ends a search at a place that lets no wall through at all.
+const NO_WALL: &str = "surface-body.no-wall";
+
 /// What a cell's points and normals do over its square, from -1 to 1 in both
 /// parameters: for each term of a [`Model`] but the first, how it moves them.
 #[derive(Clone, Debug)]
@@ -821,9 +824,9 @@ impl<'a> Reach<'a> {
                 let [low, high] = domain[axis];
                 let bare = |i: usize, at: f64| {
                     self.cells[i].chords.iter().all(|(path, k)| {
-                        let uv = &self.trims.paths[*path].uv;
+                        let chord = &self.trims.paths[*path].chords[*k];
                         let give = 1e-7 * (high - low);
-                        (uv[*k][axis] - at).abs() > give || (uv[k + 1][axis] - at).abs() > give
+                        chord.iter().any(|uv| (uv[axis] - at).abs() > give)
                     })
                 };
                 let first = row
@@ -1228,8 +1231,13 @@ impl<'a> Reach<'a> {
             Err(refusal)
                 if matches!(
                     refusal.code,
-                    "numbers.operation-budget" | "numbers.budget-exhausted" | "numbers.deadline"
-                ) && stop.is_some_and(|stop| stop.why != WallStop::Unsure) =>
+                    "numbers.operation-budget"
+                        | "numbers.budget-exhausted"
+                        | "numbers.deadline"
+                        | NO_WALL
+                ) && stop.is_some_and(|stop| {
+                    stop.why != WallStop::Unsure || refusal.code == NO_WALL
+                }) =>
             {
                 Ok(Found {
                     distance: None,
@@ -1277,6 +1285,10 @@ impl<'a> Reach<'a> {
                     why: WallStop::Unsure,
                 });
                 (most, rounds) = (self.cells.len() + CELLS / 4, ROUNDS / 4);
+            }
+            if stop.is_some() && *distance <= 100.0 * self.fit {
+                // The place lets no wall through that is one.
+                return Err(Refusal::new(NO_WALL, "no wall is thin enough"));
             }
             rounds -= 1;
             let beside = self.beside(dec)?;

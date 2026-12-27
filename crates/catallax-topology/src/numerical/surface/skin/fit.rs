@@ -542,9 +542,7 @@ pub(super) fn edge(
             .iter()
             .map(|path| {
                 let path = &trims.paths[*path];
-                let start = std::array::from_fn(|i| {
-                    path.uv[k][i] + s * (path.uv[k + 1][i] - path.uv[k][i])
-                });
+                let start = path.at(k, s);
                 let (uv, _) = carriers[path.face].foot(p, Some(start));
                 moved[path.face].carrier.at(uv)
             })

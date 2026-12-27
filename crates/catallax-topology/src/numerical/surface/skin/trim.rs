@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::carrier::{Carrier, Rail, Uv};
-use super::net::{V, mul, norm, sub};
-use super::{Skin, SkinRefusal, malformed, near};
+use super::net::{V, cross, dot, mul, norm, sub};
+use super::{Skin, SkinRefusal, WallLimit, WallStop, malformed, near};
 use catallax_numbers::{Decider, Refusal};
 
 /// One use of an edge: its path across the face, as chords.
@@ -15,9 +15,40 @@ pub(super) struct Path {
     pub face: usize,
     /// Whether the chords run the way the loop does.
     forward: bool,
-    pub uv: Vec<Uv>,
+    /// Each from one station to the next, inside the surface's parameters.
+    pub chords: Vec<[Uv; 2]>,
     /// How far the path leaves each chord, in parameters.
     slack: Vec<[f64; 2]>,
+}
+
+/// What is at a place of a border: the face there with its outward normal, and
+/// the way into it.
+struct Side {
+    edge: usize,
+    chord: usize,
+    face: usize,
+    point: V,
+    normal: V,
+    inward: V,
+}
+
+impl Path {
+    /// The way from the path into its face: left of the way the loop runs, seen
+    /// from outside.
+    pub fn inward(&self, normal: V, way: V) -> V {
+        let left = cross(normal, way);
+        if self.forward { left } else { mul(left, -1.0) }
+    }
+    /// A place on a chord, by the share of it before.
+    pub fn at(&self, k: usize, share: f64) -> Uv {
+        let [a, b] = self.chords[k];
+        std::array::from_fn(|i| a[i] + share * (b[i] - a[i]))
+    }
+    /// The path at every station.
+    pub fn stations(&self) -> impl Iterator<Item = Uv> + '_ {
+        let last = self.chords.last().map(|chord| chord[1]);
+        self.chords.iter().map(|chord| chord[0]).chain(last)
+    }
 }
 
 /// The edges of a skin at their stations, and their paths on the faces.
@@ -106,7 +137,7 @@ impl Trims {
                     edge: u.edge,
                     face: f,
                     forward: u.forward,
-                    uv: Vec::new(),
+                    chords: Vec::new(),
                     slack: Vec::new(),
                 });
             }
@@ -184,10 +215,8 @@ impl Trims {
         }
         let rows = rows(self);
         for ((own, _), &a) in rows.iter().zip(&free) {
-            let long: f64 = own.windows(2).map(|p| norm(sub(p[1], p[0]))).sum();
-            if long <= 4.0 * join {
-                continue;
-            }
+            // The chords that lie on another border, and what is there.
+            let mut lies: Vec<Option<Vec<[Side; 2]>>> = Vec::new();
             for k in 0..own.len() - 1 {
                 let [low, high] = [self.at[a][k], self.at[a][k + 1]];
                 let mut found = Vec::new();
@@ -202,65 +231,135 @@ impl Trims {
                         }
                         if let Some((away, s)) = self.nearest(b, other, p, join)
                             && away <= join
+                            && self.across(b, s, p)
                             && best.is_none_or(|(least, ..)| away < least)
                         {
                             best = Some((away, b, s));
                         }
                     }
                     let Some((_, b, s)) = best else { break };
-                    found.push((t, b, s));
-                }
-                if found.len() < 3 {
-                    continue;
-                }
-                for &(t, b, s) in &found {
-                    let [own, other] =
-                        [(a, t), (b, s)].map(|(e, t)| self.side(skin, carriers, e, t));
-                    let (Some((f, p, m)), Some((g, q, n))) = (own, other) else {
-                        continue;
+                    let sides = [(a, t), (b, s)].map(|(e, t)| self.side(skin, carriers, e, t));
+                    let [Some(own), Some(other)] = sides else {
+                        break;
                     };
-                    let turn = norm(sub(m, n));
-                    if turn * distance.abs() > join {
-                        return Err(SkinRefusal::Crease {
-                            edge: Some(a),
-                            face: f,
-                            point: p,
-                            parts_mm: turn * distance.abs(),
-                        });
+                    found.push([own, other]);
+                }
+                lies.push((found.len() == 3).then_some(found));
+            }
+            // A run of them no longer than the join says nothing.
+            let step = |k: usize| norm(sub(own[k + 1], own[k]));
+            let mut k = 0;
+            while k < lies.len() {
+                let end = (k..lies.len())
+                    .find(|j| lies[*j].is_none())
+                    .unwrap_or(lies.len());
+                let long: f64 = (k..end).map(step).sum();
+                if long > 4.0 * join {
+                    for j in k..end {
+                        self.join_part(
+                            a,
+                            j,
+                            lies[j].take().unwrap_or_default(),
+                            (distance, join),
+                            misses,
+                        )?;
                     }
-                    misses.note([f, g], norm(sub(p, q)), turn);
                 }
-                self.joined[a][k] = true;
-                for (_, b, s) in found {
-                    let last = self.at[b].len() - 2;
-                    let j = self.at[b]
-                        .partition_point(|t| *t <= s)
-                        .saturating_sub(1)
-                        .min(last);
-                    self.links.push([(a, k), (b, j)]);
-                }
+                k = end + 1;
             }
         }
         Ok(())
     }
 
-    /// The face an edge of one face is on, the edge's point at a parameter on
-    /// it, and the face's outward normal there.
-    fn side(&self, skin: &Skin, carriers: &[Carrier], e: usize, t: f64) -> Option<(usize, V, V)> {
-        let path = &self.paths[self.of_edge[e][0]];
-        let at = &self.at[e];
-        let k = at[1..at.len() - 1].partition_point(|s| *s <= t);
-        let s = (t - at[k]) / (at[k + 1] - at[k]);
-        let start =
-            std::array::from_fn(|i| path.uv[k][i] + s * (path.uv[k + 1][i] - path.uv[k][i]));
+    /// Joins a chord of a border to the borders it lies on, if the skin goes on
+    /// there: the other face is on the other side, and tangent.
+    fn join_part(
+        &mut self,
+        a: usize,
+        k: usize,
+        found: Vec<[Side; 2]>,
+        (distance, join): (f64, f64),
+        misses: &mut Misses,
+    ) -> Result<(), SkinRefusal> {
+        // Two faces that face one way on one side of a border lie over each
+        // other there and touch: whatever the side, one is in the other's way.
+        let over = |[own, other]: &&[Side; 2]| {
+            dot(own.normal, other.normal) > 0.0 && dot(own.inward, other.inward) > 0.0
+        };
+        if let Some([own, other]) = found.iter().find(over) {
+            return Err(SkinRefusal::TooFar(WallLimit {
+                why: WallStop::Meets,
+                faces: [own.face, other.face],
+                points: [own.point, other.point],
+                largest_mm: None,
+            }));
+        }
+        for [own, other] in &found {
+            let turn = norm(sub(own.normal, other.normal));
+            if turn * distance.abs() > join {
+                return Err(SkinRefusal::Crease {
+                    edge: Some(a),
+                    face: own.face,
+                    point: own.point,
+                    parts_mm: turn * distance.abs(),
+                });
+            }
+            misses.note(
+                [own.face, other.face],
+                norm(sub(own.point, other.point)),
+                turn,
+            );
+        }
+        self.joined[a][k] = true;
+        for [_, other] in found {
+            self.links.push([(a, k), (other.edge, other.chord)]);
+        }
+        Ok(())
+    }
+
+    /// Whether the way from an edge's point to a point runs across the edge:
+    /// it is beside it and not past its end.
+    fn across(&self, edge: usize, t: f64, p: V) -> bool {
+        let way = self.way(edge, t);
+        let gap = sub(p, self.rails[edge].at(t));
+        let along = dot(gap, way) / norm(way).max(1e-300);
+        along.abs() <= 1e-6 + 0.05 * norm(gap)
+    }
+
+    /// What is at a place of an edge of one face.
+    fn side(&self, skin: &Skin, carriers: &[Carrier], edge: usize, t: f64) -> Option<Side> {
+        let path = &self.paths[self.of_edge[edge][0]];
+        let at = &self.at[edge];
+        let chord = at[1..at.len() - 1].partition_point(|s| *s <= t);
+        let share = (t - at[chord]) / (at[chord + 1] - at[chord]);
         let carrier = &carriers[path.face];
-        let (uv, _) = carrier.foot(self.rails[e].at(t), Some(start));
+        let p = self.rails[edge].at(t);
+        let (uv, _) = carrier.foot(p, Some(path.at(chord, share)));
         let side = if skin.faces[path.face].same {
             1.0
         } else {
             -1.0
         };
-        Some((path.face, carrier.at(uv), mul(carrier.normal(uv)?, side)))
+        let normal = mul(carrier.normal(uv)?, side);
+        Some(Side {
+            edge,
+            chord,
+            face: path.face,
+            point: carrier.at(uv),
+            normal,
+            inward: path.inward(normal, self.way(edge, t)),
+        })
+    }
+
+    /// The way an edge runs at a parameter.
+    pub fn way(&self, edge: usize, t: f64) -> V {
+        let (at, rail) = (&self.at[edge], &self.rails[edge]);
+        let (first, last) = (at[0], at[at.len() - 1]);
+        let step = 1e-4 * (last - first);
+        sub(
+            rail.at((t + step).min(last)),
+            rail.at((t - step).max(first)),
+        )
     }
 
     /// The point of an edge nearest to a point and how far it is, if it can be
@@ -296,8 +395,12 @@ impl Trims {
         (far(t), t)
     }
 
-    /// Puts the edge's stations on its faces, with more stations where a
-    /// path bends.
+    /// Puts the edge's stations on its faces, with more stations where a path
+    /// bends, and one wherever a path crosses the line where a surface closes.
+    ///
+    /// A path is followed without a jump: on a surface that closes its
+    /// parameter runs on past the end. Each chord is then put back as a whole,
+    /// so that none runs across the surface from one end to the other.
     fn walk(
         &mut self,
         e: usize,
@@ -307,12 +410,12 @@ impl Trims {
     ) -> Result<(), Refusal> {
         let own = self.of_edge[e].clone();
         let allowed = skin.edges[e].tolerance_mm + 0.05;
-        let seam = own.len() == 2 && self.paths[own[0]].face == self.paths[own[1]].face;
         let place = |t: f64, path: &Path, before: Option<Uv>| -> Result<Uv, Refusal> {
             let carrier = &carriers[path.face];
             let p = self.rails[e].at(t);
-            let mut found = carrier.foot(p, before);
-            if before.is_some() && found.1 > 1e-7 {
+            let start = before.map(|uv| carrier.wrapped(uv));
+            let mut found = carrier.foot(p, start);
+            if start.is_some() && found.1 > 1e-7 {
                 let fresh = carrier.foot(p, None);
                 if fresh.1 < found.1 {
                     found = fresh;
@@ -325,57 +428,94 @@ impl Trims {
                     near(p)
                 )));
             }
-            Ok(found.0)
+            Ok(before.map_or(found.0, |before| carrier.onward(found.0, before)))
         };
         let mut rows = Vec::new();
         for &k in &own {
             let path = &self.paths[k];
             let mut before = None;
-            let mut row = Vec::new();
+            let mut row: Vec<Uv> = Vec::new();
             for t in &self.at[e] {
                 dec.charge_work(4)?;
-                let mut uv = place(*t, path, before)?;
-                self.near_side(&mut uv, before, &carriers[path.face]);
+                let uv = place(*t, path, before)?;
                 before = Some(uv);
                 row.push(uv);
             }
+            // The first place at a point where a side is one has the
+            // parameter of the next.
+            let carrier = &carriers[path.face];
+            if let Some(axis) = carrier.free_at(row[0]) {
+                row[0][axis] = row[1][axis];
+                for k in 1..row.len() {
+                    row[k] = carrier.onward(row[k], row[k - 1]);
+                }
+            }
             rows.push(row);
         }
-        // Halve the stations where a path is off its chord.
+        // Halve the stations where a path is off its chord, and cut it where it
+        // crosses a closing line.
         let mut at = self.at[e].clone();
         loop {
+            let full = at.len() * 2 > MOST;
             let mut bent = Vec::new();
             for k in 0..at.len() - 1 {
-                let t = 0.5 * (at[k] + at[k + 1]);
+                let crossing = own
+                    .iter()
+                    .zip(&rows)
+                    .enumerate()
+                    .find_map(|(n, (path, row))| {
+                        let carrier = &carriers[self.paths[*path].face];
+                        let (axis, line) = carrier.crossed(row[k], row[k + 1])?;
+                        Some((n, axis, line))
+                    });
+                let mut t = 0.5 * (at[k] + at[k + 1]);
+                if let Some((n, axis, line)) = crossing {
+                    let (mut low, mut high) = (at[k], at[k + 1]);
+                    let rises = rows[n][k + 1][axis] > rows[n][k][axis];
+                    for _ in 0..40 {
+                        dec.charge_work(4)?;
+                        t = 0.5 * (low + high);
+                        let uv = place(t, &self.paths[own[n]], Some(rows[n][k]))?;
+                        if (uv[axis] < line) == rises {
+                            low = t;
+                        } else {
+                            high = t;
+                        }
+                    }
+                }
                 let mut middles = Vec::new();
-                let mut off = false;
-                for (&path, row) in own.iter().zip(&rows) {
+                let mut off = crossing.is_some();
+                for (n, (&path, row)) in own.iter().zip(&rows).enumerate() {
                     dec.charge_work(4)?;
                     let carrier = &carriers[self.paths[path].face];
                     let mut uv = place(t, &self.paths[path], Some(row[k]))?;
-                    self.near_side(&mut uv, Some(row[k]), carrier);
+                    if let Some((_, axis, line)) = crossing.filter(|(m, ..)| *m == n) {
+                        uv[axis] = line;
+                    }
                     let domain = carrier.domain();
-                    off |= (0..2).any(|i| {
-                        (uv[i] - 0.5 * (row[k][i] + row[k + 1][i])).abs()
-                            > 1e-4 * (domain[i][1] - domain[i][0])
-                    });
-                    middles.push(uv);
+                    let share = (t - at[k]) / (at[k + 1] - at[k]);
+                    off |= !full
+                        && (0..2).any(|i| {
+                            let chord = row[k][i] + share * (row[k + 1][i] - row[k][i]);
+                            (uv[i] - chord).abs() > 1e-4 * (domain[i][1] - domain[i][0])
+                        });
+                    middles.push((uv, share));
                 }
                 bent.push((off, t, middles));
             }
-            if at.len() * 2 > MOST || !bent.iter().any(|(off, ..)| *off) {
+            if !bent.iter().any(|(off, ..)| *off) {
                 for ((n, &path), row) in own.iter().enumerate().zip(&rows) {
-                    let slack = bent
-                        .iter()
-                        .enumerate()
-                        .map(|(k, (_, _, middles))| {
-                            std::array::from_fn(|i| {
-                                1.5 * (middles[n][i] - 0.5 * (row[k][i] + row[k + 1][i])).abs()
-                            })
+                    let carrier = &carriers[self.paths[path].face];
+                    let left = self.paths[path].forward == skin.faces[self.paths[path].face].same;
+                    let slack = bent.iter().enumerate().map(|(k, (_, _, middles))| {
+                        let (uv, share) = middles[n];
+                        std::array::from_fn(|i| {
+                            1.5 * (uv[i] - row[k][i] - share * (row[k + 1][i] - row[k][i])).abs()
                         })
-                        .collect();
-                    self.paths[path].uv = row.clone();
-                    self.paths[path].slack = slack;
+                    });
+                    self.paths[path].slack = slack.collect();
+                    let chords = row.windows(2).map(|p| carrier.placed([p[0], p[1]], left));
+                    self.paths[path].chords = chords.collect();
                 }
                 break;
             }
@@ -388,7 +528,7 @@ impl Trims {
                 }
                 if let Some((true, t, middles)) = bent.get(k) {
                     next.push(*t);
-                    for (uv, out) in middles.iter().zip(&mut longer) {
+                    for ((uv, _), out) in middles.iter().zip(&mut longer) {
                         out.push(*uv);
                     }
                 }
@@ -397,56 +537,7 @@ impl Trims {
             rows = longer;
         }
         self.at[e] = at;
-        if seam {
-            self.part_seam(&own, &skin.faces[self.paths[own[0]].face].same, carriers);
-        }
         Ok(())
-    }
-
-    /// On a surface that closes on itself a point of the closing line has two
-    /// places. A path keeps to the one it came along.
-    fn near_side(&self, uv: &mut Uv, before: Option<Uv>, carrier: &Carrier) {
-        let Some(before) = before else { return };
-        let domain = carrier.domain();
-        for k in 0..2 {
-            let [a, b] = domain[k];
-            if carrier.closed[k] && (uv[k] - before[k]).abs() > 0.5 * (b - a) {
-                if uv[k] <= a + 1e-7 * (b - a) {
-                    uv[k] = b;
-                } else if uv[k] >= b - 1e-7 * (b - a) {
-                    uv[k] = a;
-                }
-            }
-        }
-    }
-
-    /// A face that uses an edge twice is cut there: each use runs along the
-    /// side that has the face on its left.
-    fn part_seam(&mut self, own: &[usize], same: &bool, carriers: &[Carrier]) {
-        for &k in own {
-            let carrier = &carriers[self.paths[k].face];
-            let domain = carrier.domain();
-            let row = &self.paths[k].uv;
-            let way = if self.paths[k].forward == *same {
-                1.0
-            } else {
-                -1.0
-            };
-            let turn: Uv = std::array::from_fn(|i| way * (row[row.len() - 1][i] - row[0][i]));
-            for axis in 0..2 {
-                let [a, b] = domain[axis];
-                let on = |x: f64| x <= a + 1e-7 * (b - a) || x >= b - 1e-7 * (b - a);
-                if carrier.closed[axis] && row.iter().all(|uv| on(uv[axis])) {
-                    // Left of the way is (-dv, du).
-                    let inward = if axis == 0 { -turn[1] } else { turn[0] };
-                    let side = if inward > 0.0 { a } else { b };
-                    for uv in &mut self.paths[k].uv {
-                        uv[axis] = side;
-                    }
-                    break;
-                }
-            }
-        }
     }
 
     /// The chords that touch a rectangle, and whether one runs through its
@@ -463,7 +554,7 @@ impl Trims {
         let mut through = false;
         for (path, k) in from {
             let row = &self.paths[path];
-            let (a, b, slack) = (row.uv[k], row.uv[k + 1], row.slack[k]);
+            let ([a, b], slack) = (row.chords[k], row.slack[k]);
             if meets(a, b, part, std::array::from_fn(|i| slack[i] + give[i])) {
                 out.push((path, k));
                 through |= meets(
@@ -497,7 +588,7 @@ impl Trims {
     pub fn holds(&self, face: usize, same: bool, at: Uv) -> bool {
         let ends = |(path, k): (usize, usize)| {
             let row = &self.paths[path];
-            (row.uv[k], row.uv[k + 1], row.forward == same)
+            (row.chords[k][0], row.chords[k][1], row.forward == same)
         };
         for goal in self.chords(face) {
             let (a, b, _) = ends(goal);
@@ -545,7 +636,7 @@ impl Trims {
         let mut stops = all.to_vec();
         for (path, k) in self.chords(face) {
             let row = &self.paths[path];
-            let (a, b) = (row.uv[k], row.uv[k + 1]);
+            let [a, b] = row.chords[k];
             if (a[axis] > at) != (b[axis] > at) {
                 let s = (at - a[axis]) / (b[axis] - a[axis]);
                 stops.push((a[other] + s * (b[other] - a[other])).clamp(all[0], all[1]));

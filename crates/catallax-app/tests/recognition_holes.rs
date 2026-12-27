@@ -1,10 +1,14 @@
 //! Every hole a person would call one, on parts made here with known holes,
 //! and none where there is only an outside round, a groove or a notch.
 
-use catallax_app::recognition::{Recognised, recognise};
+use catallax_app::recognition::{Recognised, recognise, recognise_numerical, recognise_tolerant};
 use catallax_features::evaluate;
-use catallax_numbers::Decider;
-use catallax_recipe::Recipe;
+use catallax_import::{
+    sha256_hex,
+    tolerant::opened::{BodyView, open_step},
+};
+use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::{Recipe, StepId};
 
 /// Along z, and turned so that z runs along x.
 const UP: [&str; 4] = ["1", "0", "0", "0"];
@@ -118,11 +122,15 @@ fn the_holes_of_a_round_flange_are_found_as_those_of_a_plate_are() {
     assert!(near(blind.direction, [0.0, 0.0, -1.0]), "{blind:?}");
 }
 
+/// What it is, the base, the tools, and each hole's diameter and whether it
+/// goes through.
+type Case<'a> = (&'a str, String, Vec<String>, Vec<(f64, bool)>);
+
 #[test]
 fn holes_are_found_wherever_they_start_and_end() {
     let plate = block(["40", "20", "10"], ["0", "0", "0"]);
     let small = block(["20", "10", "6"], ["0", "0", "0"]);
-    let cases: Vec<(&str, String, Vec<String>, Vec<(f64, bool)>)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "through and into the side of a rod",
             drill("20", "40", ["0", "0", "0"], UP),
@@ -217,4 +225,44 @@ fn a_notch_and_a_groove_round_a_boss_are_no_holes() {
     );
     assert!(groove.holes.is_empty(), "{groove:?}");
     assert_eq!(groove.bosses.len(), 1, "{groove:?}");
+}
+
+/// A rod with a counterbored hole in its side, slightly off square, every face
+/// and edge written as a spline. Made by `tools/hole-finder/make_parts.py`.
+#[test]
+fn walls_written_as_splines_are_read_on_an_opened_part() {
+    let step = include_bytes!("fixtures/counterbored-rod-as-splines.step");
+    let mut dec = Decider::default();
+    let opened = with_operation_budget(20_000_000, || {
+        let id = StepId::new("part").unwrap();
+        open_step(step, &sha256_hex(step), &id, Default::default(), &mut dec)
+    })
+    .0
+    .unwrap();
+    assert_eq!(opened.bodies().len(), 1);
+    let sizes = |found: Vec<(f64, bool, bool)>| {
+        let mut sizes: Vec<_> = found
+            .into_iter()
+            .map(|(diameter, through, tapered)| {
+                ((diameter * 100.0).round() / 100.0, through, tapered)
+            })
+            .collect();
+        sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sizes
+    };
+    fn read<F>(found: &Recognised<F>) -> Vec<(f64, bool, bool)> {
+        let holes = found.holes.iter();
+        holes
+            .map(|hole| (hole.diameter, hole.through, hole.tapered))
+            .collect()
+    }
+    let found = match opened.body(0).unwrap() {
+        BodyView::Certified { model, body } => read(&recognise(model, body).unwrap()),
+        BodyView::Numerical(body) => read(&recognise_numerical(body).unwrap()),
+        BodyView::Tolerant { import, body } => {
+            read(&recognise_tolerant(import, body, &mut dec).unwrap())
+        }
+        BodyView::Surfaces { .. } => panic!("the part opens as a solid"),
+    };
+    assert_eq!(sizes(found), [(4.5, false, false), (8.1, false, false)]);
 }

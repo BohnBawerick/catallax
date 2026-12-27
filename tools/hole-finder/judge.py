@@ -11,9 +11,11 @@ points. It is a hole when, taken over its length,
 - the middle is free for at least half of the length, and
 - past one end the way in is free.
 
-Usage: judge.py FOUND.jsonl [--truth KNOWN.jsonl] [--label NAME] [--out ROWS.jsonl] [--jobs N]
+Usage: judge.py FOUND.jsonl [--truth KNOWN.jsonl] [--save KNOWN.jsonl] [--label NAME]
+                [--out ROWS.jsonl] [--jobs N]
 
-With --truth the holes are those make_parts.py drilled, and nothing is judged.
+With --truth the holes are read from a file, such as make_parts.py writes, and
+nothing is judged. --save writes what was judged as such a file.
 FOUND.jsonl is what the find_holes example prints. Install cadquery-ocp.
 """
 import argparse
@@ -290,7 +292,7 @@ def judge(task):
             told.append({**hole, 'kind': body['kind']})
     pairs = [[matches(hole, other) for other in told] for hole in true]
     return {
-        **out, 'judged': len(true), 'told': len(told),
+        **out, 'holes': true, 'judged': len(true), 'told': len(told),
         'found': sum(any(line) for line in pairs),
         'missed': [hole for hole, line in zip(true, pairs) if not any(line)],
         'false': [other for i, other in enumerate(told) if not any(line[i] for line in pairs)],
@@ -301,6 +303,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('found')
     parser.add_argument('--truth')
+    parser.add_argument('--save')
     parser.add_argument('--label', default='holes')
     parser.add_argument('--out')
     parser.add_argument('--jobs', type=int, default=4)
@@ -311,9 +314,14 @@ def main():
     if args.truth:
         with open(args.truth, encoding='utf-8') as lines:
             known = {row['file']: row['holes'] for row in map(json.loads, lines)}
+        rows = [row for row in rows if row['file'] in known]
     tasks = [(row, known.get(row['file'])) for row in rows]
     with Pool(args.jobs, maxtasksperchild=8) as pool:
         judged = pool.map(judge, tasks, chunksize=1)
+    if args.save:
+        with open(args.save, 'w', encoding='utf-8') as out:
+            out.writelines(json.dumps({'file': row['file'], 'holes': row['holes']}) + '\n'
+                           for row in judged if 'holes' in row)
     if args.out:
         with open(args.out, 'w', encoding='utf-8') as out:
             out.writelines(json.dumps(row) + '\n' for row in judged)

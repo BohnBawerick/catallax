@@ -1453,8 +1453,8 @@ impl Build<'_> {
                 p: start,
                 tol: 1e-9,
             });
-            let v = self.out.vertices.len() - 1;
-            let edge = self.push_edge(Curve::circle(ring, h[0].hypot(h[1])), [0.0, TAU], [v, v]);
+            let ends = [self.out.vertices.len() - 1; 2];
+            let edge = self.push_edge(Curve::circle(ring, h[0].hypot(h[1])), [0.0, TAU], ends);
             // The face is on the left of its boundary.
             let forward = dot(cross(n, ring.y), line) > 0.0;
             loops.push(vec![Use { edge, forward }]);

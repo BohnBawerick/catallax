@@ -2864,28 +2864,33 @@ mod tests {
     }
 
     /// A ring wider than its circle meets its own axis. Its outside is an arc
-    /// turned from the axis to the axis.
+    /// turned from the axis to the axis, which its writer counts from zero.
     #[test]
     fn an_arc_from_axis_to_axis_has_its_nearest_point_all_along() {
-        for (centre, x, axis, range) in [
-            (
-                [-80.292_893_218_813_43, 28.292_893_218_813_457, 4.0],
-                [0.707_106_781_186_551, -0.707_106_781_186_544, 0.0],
-                [-80.999_999_999_999_99, 29.0, 4.0],
-                [4.544_940_901_165_001, 8.021_429_713_194_173],
-            ),
-            (
-                [1.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0; 3],
-                [4.544_940_901_165_005, 8.021_429_713_194_166],
-            ),
+        let half = libm::acos(-1.0 / 6.0);
+        let (s, c) = libm::sincos(half);
+        for (o, z, x) in [
+            ([-81.0, 29.0, 4.0], [0.0, 0.0, -1.0], [0.6, -0.8, 0.0]),
+            ([-81.0, 29.0, 4.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+            ([3.0, -7.0, 11.0], [1.0, 2.0, 2.0], [2.0, 1.0, -2.0]),
         ] {
-            let down = [0.0, 0.0, -1.0];
-            let circle = Frame::new(centre, cross(x, down), Some(x)).expect("a frame");
-            for start in [x, [0.0, 1.0, 0.0]] {
-                let f = Frame::new(axis, down, Some(start)).expect("a frame");
-                let turned = Surface::Revolution {
+            let f = Frame::new(o, z, Some(x)).expect("a frame");
+            for (turned, range) in [(false, [0.0, 2.0 * half]), (true, [-half, half])] {
+                let (x, y) = if turned {
+                    (f.x, f.z)
+                } else {
+                    (
+                        add(mul(f.x, c), mul(f.z, -s)),
+                        add(mul(f.x, s), mul(f.z, c)),
+                    )
+                };
+                let circle = Frame {
+                    o: add(f.o, f.x),
+                    x,
+                    y,
+                    z: cross(x, y),
+                };
+                let ring = Surface::Revolution {
                     curve: Box::new(Curve::circle(circle, 6.0)),
                     f,
                     range,
@@ -2893,10 +2898,9 @@ mod tests {
                 for i in 0..=60 {
                     for j in 0..40 {
                         let v = range[0] + (range[1] - range[0]) * f64::from(i) / 60.0;
-                        let u = 0.157 * f64::from(j);
-                        let q = turned.point([u, v]);
-                        let foot = turned.foot(q, None);
-                        assert!(dist(turned.point(foot.uv), q) < 1e-9, "{u} {v}: {foot:?}");
+                        let q = ring.point([0.157 * f64::from(j), v]);
+                        let foot = ring.foot(q, None);
+                        assert!(dist(ring.point(foot.uv), q) < 1e-9, "{j} {v}: {foot:?}");
                     }
                 }
             }

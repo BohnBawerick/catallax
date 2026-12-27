@@ -19,6 +19,7 @@ mod tolerant;
 mod turning;
 pub use imported::{StepPreview, preview_step};
 pub use tolerant::preview_tolerant_body;
+pub(crate) use tolerant::tolerant_skin;
 pub(crate) mod strips;
 
 /// Visual sampling targets, not promised deviation bounds.

@@ -51,6 +51,7 @@ mod rational_atlas;
 mod reuse;
 pub use reuse::FaceCache;
 mod ruled;
+pub mod skin;
 mod triangulate;
 
 /// Evidence used when building a face display.

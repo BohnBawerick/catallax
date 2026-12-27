@@ -4,8 +4,8 @@
 //! The expected records are those the bracket's drawing names, and the same
 //! ones quiddity 0.5.4 reports on the bracket's STEP file.
 
+use catallax_app::recognition::{Recognised, recognise};
 use catallax_features::evaluate;
-use catallax_measure::recognition::{Recognised, recognise};
 use catallax_numbers::Decider;
 use catallax_numbers::{Fact, FactKind, FactOrigin, Real};
 use catallax_recipe::Recipe;
@@ -20,7 +20,7 @@ fn is(size: f64, expected: f64) -> bool {
 fn bracket() -> Recognised {
     let recipe = Recipe::parse(include_str!("../../../parts/P1-bracket.json")).unwrap();
     let built = evaluate(&recipe, &mut Decider::default()).unwrap();
-    recognise(&built.model, built.result, &mut Decider::default()).unwrap()
+    recognise(&built.model, built.result).unwrap()
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn block_with(cuts: &[&str]) -> Recognised {
         &mut Decider::default(),
     )
     .unwrap();
-    recognise(&built.model, built.result, &mut Decider::default()).unwrap()
+    recognise(&built.model, built.result).unwrap()
 }
 
 /// The recipe of [`block_with`].
@@ -172,7 +172,7 @@ fn a_cylinder_on_a_face_is_a_boss_and_a_bare_cylinder_is_not() {
         cylinder("3", "4", ["0", "0", "0"])
     );
     let built = evaluate(&Recipe::parse(&text).unwrap(), &mut Decider::default()).unwrap();
-    let found = recognise(&built.model, built.result, &mut Decider::default()).unwrap();
+    let found = recognise(&built.model, built.result).unwrap();
     assert_eq!(
         found,
         Recognised::default(),
@@ -302,7 +302,7 @@ fn a_hole_wall_split_into_two_faces_that_meet_is_one_hole() {
     });
     assert!(model.check(body).is_empty(), "{:?}", model.check(body));
 
-    let found = recognise(model, body, &mut Decider::default()).unwrap();
+    let found = recognise(model, body).unwrap();
     assert_eq!(found.holes.len(), 1, "{found:?}");
     let hole = &found.holes[0];
     assert_eq!(

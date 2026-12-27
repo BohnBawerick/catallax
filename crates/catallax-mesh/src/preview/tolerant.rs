@@ -9,10 +9,10 @@ use std::{
 };
 
 use catallax_import::{
-    Curve,
+    Curve, Surface,
     geometry_source::Topology,
     tolerant::{
-        TolerantFace, TolerantUse,
+        TolerantBody, TolerantFace, TolerantUse,
         admission::{NativeTrim, TolerantImport},
         native::{DisplayCurve, DisplaySurface, NativeLocation, NativeSurface},
     },
@@ -29,6 +29,8 @@ use super::{
     shell::settle,
     turning::{Closure, Turning, closes},
 };
+use crate::float::evaluate::{scale, unit};
+use crate::skin::{Reach, Skin, SkinFace, SkinUse, Wall, fitted};
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
@@ -189,6 +191,35 @@ enum EdgeCarrier {
     Line([P; 2]),
 }
 impl EdgeCarrier {
+    /// The retained curve of an edge that is not straight.
+    fn of(
+        import: &TolerantImport,
+        edge: &str,
+        trim: &NativeTrim,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let curve = match topology(import, edge, dec)? {
+            Some(Topology::Edge {
+                curve: Some(curve), ..
+            }) => import.native_curve(curve),
+            _ => None,
+        }
+        .ok_or_else(|| failure("active edge has no retained native carrier"))?
+        .for_display(dec)
+        .map(Box::new)
+        .map_err(source_error)?;
+        let first = trim.samples.first().unwrap().curve.parameters[0];
+        let last = trim.samples.last().unwrap().curve.parameters[0];
+        Ok(Self::Native(
+            curve,
+            if trim.forward {
+                [first, last]
+            } else {
+                [last, first]
+            },
+        ))
+    }
+
     fn sample(&self, fraction: f64, dec: &mut Decider) -> Result<P, Refusal> {
         match self {
             Self::Native(curve, range) => {
@@ -203,6 +234,191 @@ impl EdgeCarrier {
             })),
         }
     }
+}
+
+/// What the source file says of an edge or face, by its name in the body.
+fn topology(
+    import: &TolerantImport,
+    name: &str,
+    dec: &mut Decider,
+) -> Result<Option<Topology>, Refusal> {
+    name.strip_prefix('#')
+        .and_then(|name| name.parse().ok())
+        .map(|entity| import.parsed_source().topology(entity, dec))
+        .transpose()
+        .map_err(|error| failure(format!("{error:?}")))
+}
+
+/// A face's surface as the file has it, if the body still uses that.
+fn face_surface<'a>(
+    import: &'a TolerantImport,
+    face: &TolerantFace,
+    dec: &mut Decider,
+) -> Result<Option<&'a NativeSurface>, Refusal> {
+    Ok(match topology(import, &face.name, dec)? {
+        Some(Topology::Face {
+            surface: Some(surface),
+            ..
+        }) => import.native_surface(surface),
+        _ => None,
+    })
+}
+
+/// The most the body records for a face's own edges and vertices.
+fn recorded_tolerance(body: &TolerantBody, face: &TolerantFace) -> f64 {
+    face.loops
+        .iter()
+        .flat_map(|boundary| &boundary.edges)
+        .map(|usage| &body.edges()[usage.edge])
+        .flat_map(|edge| {
+            let ends = edge
+                .vertices
+                .map(|vertex| body.vertices()[vertex].tolerance_mm());
+            ends.into_iter().chain([edge.tolerance_mm()])
+        })
+        .map(Rational::to_f64_nearest)
+        .fold(0.0, f64::max)
+}
+
+/// The boundary of a body for [`crate::skin`]: the points of its edges, and
+/// the surfaces' own normals where the recorded trims put those points.
+pub(crate) fn tolerant_skin(
+    import: &TolerantImport,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<Skin<String>, Refusal> {
+    let body = import
+        .bodies()
+        .get(index)
+        .ok_or_else(|| failure("body index is out of range"))?
+        .definition();
+    import.compile_carriers(index, dec).map_err(source_error)?;
+    let (first_trim, face_trims) = body_trims(import, body.name());
+    let options = PreviewOptions::default();
+    let mut rows = Vec::with_capacity(body.edges().len());
+    for edge in body.edges() {
+        let row = |dec: &mut Decider| -> Result<Vec<(f64, P)>, Refusal> {
+            if edge.degenerate {
+                return Ok(Vec::new());
+            }
+            if matches!(edge.curve, Curve::Line(..)) {
+                let [a, b] = edge
+                    .vertices
+                    .map(|v| point(&body.vertices()[v].source.point));
+                let line = EdgeCarrier::Line([a?, b?]);
+                return (0..=4_u32)
+                    .map(|i| f64::from(i) / 4.0)
+                    .map(|fraction| Ok((fraction, line.sample(fraction, dec)?)))
+                    .collect();
+            }
+            let trim = first_trim
+                .get(edge.name.as_str())
+                .ok_or_else(|| failure("native trim evidence is missing"))?;
+            let carrier = EdgeCarrier::of(import, &edge.name, trim, dec)?;
+            edge_samples(&carrier, 8, &options, dec)
+        };
+        rows.push(optional(row(dec))?.unwrap_or_default());
+    }
+    let mut skin = Skin {
+        origin: [0.0; 3],
+        edges: rows
+            .iter()
+            .map(|row| row.iter().map(|(_, point)| *point).collect())
+            .collect(),
+        faces: Vec::new(),
+        unread: Vec::new(),
+    };
+    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+        let read = |dec: &mut Decider| -> Result<SkinFace<String>, Refusal> {
+            let carrier = match face_surface(import, face, dec)? {
+                Some(source) => {
+                    let recorded = recorded_tolerance(body, face);
+                    Carrier::Native(NativeChart::new(source, recorded, dec)?)
+                }
+                None => Carrier::Inferred(SourceChart::new(&face.surface, dec)?),
+            };
+            let (periods, _) = carrier.charts();
+            let turn = if face.same_sense == carrier.faces_back() {
+                -1.0
+            } else {
+                1.0
+            };
+            let normal = |uv: Uv, dec: &mut Decider| -> Result<P, Refusal> {
+                let normal = optional(carrier.normal(uv, dec))?.and_then(unit);
+                Ok(normal.map_or([0.0; 3], |n| scale(n, turn)))
+            };
+            let mut reach = Reach::default();
+            let mut uses = Vec::new();
+            for (boundary_index, boundary) in face.loops.iter().enumerate() {
+                if boundary.edges.is_empty() {
+                    continue;
+                }
+                let trims = face_trims
+                    .get(&(face.name.as_str(), boundary_index))
+                    .filter(|trims| trims.len() == boundary.edges.len())
+                    .ok_or_else(|| failure("native trim evidence is missing"))?;
+                for (usage, trim) in boundary.edges.iter().zip(trims) {
+                    let edge = &body.edges()[usage.edge];
+                    if edge.degenerate {
+                        continue;
+                    }
+                    let row = &rows[usage.edge];
+                    if row.is_empty() {
+                        return Err(failure(format!("edge {} has no points", edge.name)));
+                    }
+                    let mut normals = Vec::with_capacity(row.len());
+                    for &(fraction, _) in row {
+                        let along = if usage.forward {
+                            fraction
+                        } else {
+                            1.0 - fraction
+                        };
+                        let uv = trim_seed(trim, along, periods).parameters;
+                        reach.take(uv);
+                        normals.push(normal(uv, dec)?);
+                    }
+                    uses.push(SkinUse {
+                        edge: usage.edge,
+                        normals,
+                    });
+                }
+            }
+            let wall = match &face.surface {
+                Surface::Cylinder(place, radius) => {
+                    let axis = point(&place.axis)?;
+                    Some(Wall {
+                        point: point(&place.origin)?,
+                        axis: unit(axis).ok_or_else(|| failure("a cylinder has no axis"))?,
+                        radius: radius.to_f64_nearest(),
+                        slope: 0.0,
+                    })
+                }
+                Surface::Plane(_)
+                | Surface::Sphere(..)
+                | Surface::Torus(..)
+                | Surface::TorusSheet(..) => None,
+                _ => {
+                    let mut inner = Vec::new();
+                    for uv in reach.inner() {
+                        if let Some(place) = optional(carrier.position(uv, dec))? {
+                            inner.push((place, normal(uv, dec)?));
+                        }
+                    }
+                    fitted(&skin.edges, &uses, inner)
+                }
+            };
+            Ok(SkinFace {
+                face: face.name.clone(),
+                wall,
+                uses,
+            })
+        };
+        match optional(read(dec))? {
+            Some(read) => skin.faces.push(read),
+            None => skin.unread.push(face.name.clone()),
+        }
+    }
+    Ok(skin)
 }
 
 /// Samples an edge until its chords follow the curve within an eighth of the
@@ -735,34 +951,7 @@ fn build_once(
             let carrier = if straight {
                 EdgeCarrier::Line(ends.map(|index| mesh.positions[index]))
             } else {
-                let source_id = edge
-                    .name
-                    .strip_prefix('#')
-                    .and_then(|name| name.parse().ok());
-                let curve = match source_id
-                    .map(|entity| import.parsed_source().topology(entity, dec))
-                    .transpose()
-                    .map_err(|error| failure(format!("{error:?}")))?
-                {
-                    Some(Topology::Edge {
-                        curve: Some(curve), ..
-                    }) => import.native_curve(curve),
-                    _ => None,
-                }
-                .ok_or_else(|| failure("active edge has no retained native carrier"))?
-                .for_display(dec)
-                .map(Box::new)
-                .map_err(source_error)?;
-                let first = trim.samples.first().unwrap().curve.parameters[0];
-                let last = trim.samples.last().unwrap().curve.parameters[0];
-                EdgeCarrier::Native(
-                    curve,
-                    if trim.forward {
-                        [first, last]
-                    } else {
-                        [last, first]
-                    },
-                )
+                EdgeCarrier::of(import, &edge.name, trim, dec)?
             };
             if row.is_empty() {
                 let pieces = if straight { 1 } else { pieces[index] };
@@ -826,36 +1015,10 @@ fn build_once(
                 .filter(|edge| edge.degenerate)
                 .flat_map(|edge| edge.vertices.map(|vertex| vertices[vertex]))
                 .collect::<BTreeSet<_>>();
-            let source_id = face
-                .name
-                .strip_prefix('#')
-                .and_then(|name| name.parse().ok());
-            let surface = match source_id
-                .map(|entity| import.parsed_source().topology(entity, dec))
-                .transpose()
-                .map_err(|error| failure(format!("{error:?}")))?
-            {
-                Some(Topology::Face {
-                    surface: Some(surface),
-                    ..
-                }) => import.native_surface(surface),
-                _ => None,
-            };
+            let surface = face_surface(import, face, dec)?;
             let chord = options.chord_tolerance.to_f64_nearest();
             // What the body records for the face's own edges and vertices.
-            let recorded = face
-                .loops
-                .iter()
-                .flat_map(|boundary| &boundary.edges)
-                .map(|usage| &body.edges()[usage.edge])
-                .flat_map(|edge| {
-                    let ends = edge
-                        .vertices
-                        .map(|vertex| body.vertices()[vertex].tolerance_mm());
-                    ends.into_iter().chain([edge.tolerance_mm()])
-                })
-                .map(Rational::to_f64_nearest)
-                .fold(0.0, f64::max);
+            let recorded = recorded_tolerance(body, face);
             let natural = import
                 .evidence()
                 .native_domains

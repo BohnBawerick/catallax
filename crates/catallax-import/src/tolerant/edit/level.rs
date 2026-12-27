@@ -565,6 +565,122 @@ fn moved_surface(face: &Face, rows: &[Vec<V>], s: f64) -> Option<Moved> {
     })
 }
 
+/// A turned face moved: the same turning of its profile, moved in its own
+/// plane. `beyond` is how far past the face it goes on. `None` where the
+/// profile is in no plane with the axis.
+fn moved_turned(
+    face: &Face,
+    rows: &[Vec<V>],
+    s: f64,
+    beyond: f64,
+) -> Result<Option<Moved>, Refusal> {
+    let Surface::Revolution { curve, f, range } = &*face.surface else {
+        return Ok(None);
+    };
+    let local = |t: f64| f.local(curve.point(t));
+    let steps =
+        |[low, high]: [f64; 2]| (0..=64).map(move |k| low + (high - low) * f64::from(k) / 64.0);
+    // The plane of the profile, by its point farthest from the axis.
+    let wide = |l: V| l[0].hypot(l[1]);
+    let far = steps(*range).map(local);
+    let far = far.max_by(|a, b| wide(*a).total_cmp(&wide(*b)));
+    let far = far.expect("a point of the profile");
+    let Some(x) = unit([far[0], far[1], 0.0]) else {
+        return Ok(None);
+    };
+    let flat =
+        |l: V| (l[1] * x[0] - l[0] * x[1]).abs() <= 1e-7 && l[0] * x[0] + l[1] * x[1] >= -1e-7;
+    if !steps(*range).all(|t| flat(local(t))) {
+        return Ok(None);
+    }
+    // The part of the profile that the face is on.
+    let mut own = [f64::INFINITY, f64::NEG_INFINITY];
+    for p in rows.iter().flatten() {
+        let v = face.surface.foot(*p, None).uv[1];
+        own = [own[0].min(v), own[1].max(v)];
+    }
+    if own[0] > own[1] {
+        return Ok(None);
+    }
+    let whole = curve
+        .period()
+        .is_some_and(|turn| range[1] - range[0] >= turn * (1.0 - 1e-9));
+    // A boundary that goes round a face with a pole leaves the pole out.
+    for (end, at) in range.iter().enumerate() {
+        if wide(local(*at)) <= 1e-6 && !face.points.is_empty() {
+            own[end] = *at;
+        }
+    }
+    if whole {
+        own = *range;
+    }
+    let normal = |t: f64| {
+        // Square to the profile in its plane, on the side of the surface's own
+        // normal: the way round crossed with the way along.
+        let l = f.vector([x[0], x[1], 0.0]);
+        unit(cross(cross(f.z, l), curve.at(t).1)).unwrap_or(l)
+    };
+    // How the profile and the ring round the axis go on when it is moved.
+    let h = 1e-4 * (own[1] - own[0]).max(1e-9);
+    let mut shares: Vec<(f64, V)> = Vec::new();
+    for t in steps(own) {
+        let t = t.min(own[1] - h).max(own[0]);
+        let (p, d) = curve.at(t);
+        let [a, b] = [t, t + h].map(|t| along(curve.point(t), normal(t), s));
+        shares.push((dot(sub(b, a), d) / (h * dot(d, d)), p));
+        let q = wide(f.local(p));
+        if q > 1e-3 {
+            shares.push((wide_moved(f, a, &x) / q, p));
+        }
+    }
+    let good = shares.iter().filter(|share| share.0 > 1e-6).count();
+    if good == 0 {
+        return Ok(Some(Moved::Gone));
+    }
+    let worst = shares.iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((share, p)) = worst.filter(|_| good < shares.len()) {
+        // What is left of a length goes down evenly with the distance.
+        return Ok(Some(Moved::Folds(*p, s.abs() / (1.0 - share))));
+    }
+    let moved = Edge {
+        curve: Arc::new((**curve).clone()),
+        range: own,
+        ends: [0, 0],
+        tol: 0.0,
+    };
+    let curve = shifted(&moved, &[], &|t| mul(normal(t), s))?;
+    // On past the face, as far as it keeps off the axis.
+    let mut long = own;
+    if !whole {
+        for (k, end) in long.iter_mut().enumerate() {
+            let speed = norm(curve.at(own[k]).1).max(1e-12);
+            let on = *end + if k == 0 { -beyond } else { beyond } / speed;
+            let clear = (0..=8).all(|i| {
+                let t = own[k] + (on - own[k]) * f64::from(i) / 8.0;
+                wide_moved(f, curve.point(t), &x) > FIT
+            });
+            if clear {
+                *end = on;
+            }
+        }
+    }
+    let curve = match curve {
+        Curve::Spline(s) => Curve::Spline(s.carried_to(long)),
+        other => other,
+    };
+    Ok(Some(Moved::To(Surface::Revolution {
+        curve: Box::new(curve),
+        f: *f,
+        range: long,
+    })))
+}
+
+/// How far a point of a profile is from the axis, below zero past it.
+fn wide_moved(f: &Frame, p: V, x: &V) -> f64 {
+    let l = f.local(p);
+    l[0] * x[0] + l[1] * x[1]
+}
+
 fn skin_curve(e: &Edge) -> skin::SkinCurve {
     let [low, high] = e.range;
     match e.curve.as_spline(e.range) {
@@ -1034,7 +1150,8 @@ impl Level<'_> {
             if rows.is_empty() {
                 rows.push(self.read.points_in(i));
             }
-            fates.push(match moved_surface(face, &rows, own) {
+            let turned = moved_turned(face, &rows, own, 2.0 * self.by.abs())?;
+            fates.push(match turned.or_else(|| moved_surface(face, &rows, own)) {
                 None => Fate::Skin,
                 Some(Moved::To(surface)) => Fate::Exact(Arc::new(surface), Vec::new()),
                 Some(Moved::Tip(surface, gone)) => Fate::Exact(Arc::new(surface), gone),
@@ -1413,6 +1530,23 @@ impl Build<'_> {
         let mut pointed = !gone.is_empty();
         let mut rings = Vec::new();
         for v in &face.points {
+            // The smooth end of a turned face on its axis is moved along it.
+            if let Surface::Revolution { f, .. } = &**surface {
+                let p = solid.vertices[*v].p;
+                let n = outward(face, p);
+                if norm(cross(n, f.z)) > 1e-4 {
+                    return Err(refuse(
+                        "tolerant.geometry",
+                        format!("a turned face comes to a point at {}", at(p)),
+                    ));
+                }
+                self.out.vertices.push(Vertex {
+                    p: along(p, n, self.by),
+                    tol: 1e-9,
+                });
+                points.push(self.out.vertices.len() - 1);
+                continue;
+            }
             let Surface::Cone { f, .. } = &**surface else {
                 return Err(refuse(
                     "tolerant.geometry",
@@ -2293,14 +2427,19 @@ pub(super) fn unseamed(solid: &Solid) -> Solid {
                 }
                 loops.push(next);
             }
-            let Surface::Cone { f, r, slope } = &*face.surface else {
-                continue;
+            // Where the surface comes to its axis.
+            let axis = |f: &Frame, p: V| {
+                let l = f.local(p);
+                l[0].hypot(l[1])
             };
-            let tip = along(f.o, f.z, -r / slope);
+            let tip = |p: V| match &*face.surface {
+                Surface::Cone { f, r, slope } => dist(p, along(f.o, f.z, -r / slope)),
+                Surface::Revolution { f, .. } => axis(f, p),
+                _ => f64::INFINITY,
+            };
             for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
                 let own = &solid.vertices[v];
-                if !used.contains(&v) && !points.contains(&v) && dist(own.p, tip) <= 1e-6 + own.tol
-                {
+                if !used.contains(&v) && !points.contains(&v) && tip(own.p) <= 1e-6 + own.tol {
                     points.push(v);
                 }
             }

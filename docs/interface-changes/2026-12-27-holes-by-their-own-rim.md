@@ -1,0 +1,6 @@
+## 2026-12-27: holes are read at their own rim, on every kind of body
+
+Pieces: 6, catallax-mesh, catallax-app; SolidDraft adapter
+Change: `catallax_measure::recognition` is now `catallax_app::recognition`. `recognise(model, body)` takes no decider and answers in binary64. `recognise_numerical(body)` and `recognise_tolerant(import, index, dec)` are new. `Recognised`, `Hole`, `Boss` and `Slot` take the type of a face's name, `FaceId` by default. `Hole` gains `tapered`, `origin` and `direction`; `Recognised` gains `unread`. `catallax_mesh::skin` is new.
+Why: A hole's end was judged by the corners of the face beside it. A face bounded by whole circles has none, so every bolt hole of a round flange was left out, as was any hole in a rod's side made here. The rim itself says whether the face leads away from the hole or closes it.
+Migration: Change the path and drop the decider. A caller that added the holes of round flanges by its own rule can delete that rule. `opens_onto` no longer names a face that only breaks into the middle of a wall, such as the wall of a cross hole. A wall cut open along its length by less than half a turn, such as a bore with a keyway, is now a hole. A tapered hole is one too: check `tapered` before taking its wall for a cylinder. Equal holes with countersinks or rounded rims are now a pattern.

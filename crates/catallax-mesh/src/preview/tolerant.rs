@@ -9,7 +9,7 @@ use std::{
 };
 
 use catallax_import::{
-    Curve, Surface,
+    Curve, Placement, Surface,
     geometry_source::Topology,
     tolerant::{
         TolerantBody, TolerantFace, TolerantUse,
@@ -29,7 +29,7 @@ use super::{
     shell::settle,
     turning::{Closure, Turning, closes},
 };
-use crate::float::evaluate::{scale, unit};
+use crate::float::evaluate::{dot, scale, sub, unit};
 use crate::skin::{Reach, Skin, SkinFace, SkinUse, Wall, fitted};
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -169,6 +169,14 @@ impl Carrier {
             Self::Inferred(chart) => chart.faces_back(),
         }
     }
+    /// The parameters of a point, sought from a place near it, and how far off
+    /// the surface it is. A surface made from what the file says is not sought.
+    fn near(&self, point: P, near: Uv, dec: &mut Decider) -> Result<Option<(Uv, f64)>, Refusal> {
+        match self {
+            Self::Native(chart) => optional(chart.project(point, Some(near), dec)),
+            Self::Inferred(_) => Ok(None),
+        }
+    }
 }
 impl SurfaceSamples for Carrier {
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
@@ -280,6 +288,76 @@ fn recorded_tolerance(body: &TolerantBody, face: &TolerantFace) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// A surface whose normal at a point needs no parameters.
+enum Plain {
+    Plane(P),
+    /// A cylinder or cone.
+    Round(Wall),
+    Sphere(P),
+    /// Its centre, axis and larger radius.
+    Torus(P, P, f64),
+}
+impl Plain {
+    fn of(surface: &Surface) -> Option<Self> {
+        let axis = |place: &Placement| unit(point(&place.axis).ok()?);
+        let round = |place: &Placement, radius: &Rational, slope: f64| {
+            Some(Self::Round(Wall {
+                point: point(&place.origin).ok()?,
+                axis: axis(place)?,
+                radius: radius.to_f64_nearest(),
+                slope,
+            }))
+        };
+        match surface {
+            Surface::Plane(place) => axis(place).map(Self::Plane),
+            Surface::Cylinder(place, radius) => round(place, radius, 0.0),
+            Surface::Cone45(place, radius) => round(place, radius, 1.0),
+            Surface::Cone(place, radius, angle) => {
+                let written = angle.value.to_f64_nearest();
+                let angle = if angle.degrees {
+                    written.to_radians()
+                } else {
+                    written
+                };
+                round(place, radius, libm::tan(angle))
+            }
+            Surface::Sphere(place, _) => Some(Self::Sphere(point(&place.origin).ok()?)),
+            Surface::Torus(place, major, _) | Surface::TorusSheet(place, major, _) => {
+                Some(Self::Torus(
+                    point(&place.origin).ok()?,
+                    axis(place)?,
+                    major.to_f64_nearest(),
+                ))
+            }
+            Surface::Retained(_) | Surface::BSpline(_) => None,
+        }
+    }
+
+    fn wall(&self) -> Option<Wall> {
+        match self {
+            Self::Round(wall) => Some(*wall),
+            _ => None,
+        }
+    }
+
+    /// The normal of the surface itself, away from its axis or centre.
+    fn normal(&self, place: P) -> Option<P> {
+        match self {
+            Self::Plane(normal) => Some(*normal),
+            Self::Round(wall) => {
+                let off = unit(wall.split(place).1)?;
+                Some(sub(off, scale(wall.axis, wall.slope)))
+            }
+            Self::Sphere(centre) => Some(sub(place, *centre)),
+            Self::Torus(centre, axis, major) => {
+                let from = sub(place, *centre);
+                let level = sub(from, scale(*axis, dot(from, *axis)));
+                Some(sub(from, scale(unit(level)?, *major)))
+            }
+        }
+    }
+}
+
 /// The boundary of a body for [`crate::skin`]: the points of its edges, and
 /// the surfaces' own normals where the recorded trims put those points.
 pub(crate) fn tolerant_skin(
@@ -330,34 +408,33 @@ pub(crate) fn tolerant_skin(
     };
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         let read = |dec: &mut Decider| -> Result<SkinFace<String>, Refusal> {
-            let carrier = match face_surface(import, face, dec)? {
-                Some(source) => {
-                    let recorded = recorded_tolerance(body, face);
-                    Carrier::Native(NativeChart::new(source, recorded, dec)?)
+            // A simple surface has its normal at a point; another is asked
+            // where the point lies on it.
+            let plain = Plain::of(&face.surface);
+            let recorded = recorded_tolerance(body, face);
+            let carrier = match (&plain, face_surface(import, face, dec)?) {
+                (Some(_), _) => None,
+                (None, Some(source)) => {
+                    Some(Carrier::Native(NativeChart::new(source, recorded, dec)?))
                 }
-                None => Carrier::Inferred(SourceChart::new(&face.surface, dec)?),
+                (None, None) => Some(Carrier::Inferred(SourceChart::new(&face.surface, dec)?)),
             };
-            let (periods, _) = carrier.charts();
-            let turn = if face.same_sense == carrier.faces_back() {
+            let against = carrier.as_ref().is_some_and(Carrier::faces_back);
+            let turn = if face.same_sense == against {
                 -1.0
             } else {
                 1.0
             };
-            let normal = |uv: Uv, dec: &mut Decider| -> Result<P, Refusal> {
-                let normal = optional(carrier.normal(uv, dec))?.and_then(unit);
-                Ok(normal.map_or([0.0; 3], |n| scale(n, turn)))
+            let outward = |normal: Option<P>| {
+                normal
+                    .and_then(unit)
+                    .map_or([0.0; 3], |normal| scale(normal, turn))
             };
             let mut reach = Reach::default();
             let mut uses = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
-                if boundary.edges.is_empty() {
-                    continue;
-                }
-                let trims = face_trims
-                    .get(&(face.name.as_str(), boundary_index))
-                    .filter(|trims| trims.len() == boundary.edges.len())
-                    .ok_or_else(|| failure("native trim evidence is missing"))?;
-                for (usage, trim) in boundary.edges.iter().zip(trims) {
+                let trims = face_trims.get(&(face.name.as_str(), boundary_index));
+                for (index, usage) in boundary.edges.iter().enumerate() {
                     let edge = &body.edges()[usage.edge];
                     if edge.degenerate {
                         continue;
@@ -367,15 +444,35 @@ pub(crate) fn tolerant_skin(
                         return Err(failure(format!("edge {} has no points", edge.name)));
                     }
                     let mut normals = Vec::with_capacity(row.len());
-                    for &(fraction, _) in row {
+                    let mut last = None;
+                    for &(fraction, place) in row {
+                        let Some(carrier) = &carrier else {
+                            normals.push(outward(plain.as_ref().and_then(|p| p.normal(place))));
+                            continue;
+                        };
+                        let trim = trims
+                            .and_then(|trims| trims.get(index))
+                            .ok_or_else(|| failure("native trim evidence is missing"))?;
                         let along = if usage.forward {
                             fraction
                         } else {
                             1.0 - fraction
                         };
-                        let uv = trim_seed(trim, along, periods).parameters;
+                        let seed = trim_seed(trim, along, carrier.charts().0).parameters;
+                        let uv = carrier.near(place, last.unwrap_or(seed), dec)?;
+                        let uv = match (uv, last) {
+                            (Some((uv, off)), Some(_)) if off > 0.01 + recorded => {
+                                let other = carrier.near(place, seed, dec)?;
+                                other
+                                    .filter(|(_, least)| *least < off)
+                                    .map_or(uv, |(uv, _)| uv)
+                            }
+                            (Some((uv, _)), _) => uv,
+                            (None, _) => seed,
+                        };
+                        last = Some(uv);
                         reach.take(uv);
-                        normals.push(normal(uv, dec)?);
+                        normals.push(outward(optional(carrier.normal(uv, dec))?));
                     }
                     uses.push(SkinUse {
                         edge: usage.edge,
@@ -384,29 +481,18 @@ pub(crate) fn tolerant_skin(
                     });
                 }
             }
-            let wall = match &face.surface {
-                Surface::Cylinder(place, radius) => {
-                    let axis = point(&place.axis)?;
-                    Some(Wall {
-                        point: point(&place.origin)?,
-                        axis: unit(axis).ok_or_else(|| failure("a cylinder has no axis"))?,
-                        radius: radius.to_f64_nearest(),
-                        slope: 0.0,
-                    })
-                }
-                Surface::Plane(_)
-                | Surface::Sphere(..)
-                | Surface::Torus(..)
-                | Surface::TorusSheet(..) => None,
-                _ => {
+            let wall = match (&plain, &carrier) {
+                (Some(plain), _) => plain.wall(),
+                (None, Some(carrier)) => {
                     let mut inner = Vec::new();
                     for uv in reach.inner() {
                         if let Some(place) = optional(carrier.position(uv, dec))? {
-                            inner.push((place, normal(uv, dec)?));
+                            inner.push((place, outward(optional(carrier.normal(uv, dec))?)));
                         }
                     }
                     fitted(&skin.edges, &uses, inner)
                 }
+                (None, None) => None,
             };
             Ok(SkinFace {
                 face: face.name.clone(),

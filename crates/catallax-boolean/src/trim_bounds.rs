@@ -592,7 +592,18 @@ impl TrimBounds {
         Ok(bounds)
     }
 
-    fn face(&mut self, model: &Model, face: FaceId, dec: &mut Decider) -> Option<Box3> {
+    /// A box of an edge, or none when it cannot be bounded.
+    pub(crate) fn edge(&mut self, model: &Model, edge: EdgeId, dec: &mut Decider) -> Option<Box3> {
+        edge_box(model, edge, self, dec).ok().flatten()
+    }
+
+    /// A box of a point.
+    pub(crate) fn point(point: &Point3, dec: &mut Decider) -> Option<Box3> {
+        point_box(point, dec).ok()
+    }
+
+    /// A box of a face, or none when it cannot be bounded.
+    pub(crate) fn face(&mut self, model: &Model, face: FaceId, dec: &mut Decider) -> Option<Box3> {
         #[cfg(feature = "work-span")]
         {
             let (kind, owner, index) = self.span_face(face);

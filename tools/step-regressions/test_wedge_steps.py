@@ -18,11 +18,12 @@ import test_partial_periodic_trims as periodic
 FIXTURES = Path(__file__).resolve().parents[2] / 'crates/catallax-cli/tests/fixtures'
 # Raw-valid reference exports: the flush pair has D1 affine pcurves, and half-circle
 # edges whose direction follows the order in which a join finds their ends. That
-# order moves when curves of faces that cannot meet are left out; the part does
-# not. The two narrow fixtures keep the bytes from before wedge repair.
+# order moves when curves of faces that cannot meet are left out, or a stretch
+# that is no piece of the section is dropped; the part does not. The two narrow
+# fixtures keep the bytes from before wedge repair.
 STEP_DIGESTS = {
-    'soliddraft-flush-bracket': 'f56baf17d568aef478a2f10f3bcbc49fc3eb3acd4399823fc5ab4cdb25d81035',
-    'soliddraft-flush-minimal': '067a38993ed8818dc8e30c3ea9e9a98b4d7c4a56f0805d50cd81cb5be4264257',
+    'soliddraft-flush-bracket': 'f11ea8a7004d9e993dd8c915e98c7b59caaeaf2126781e88d880222f8681d792',
+    'soliddraft-flush-minimal': '210ba61f8d288e8273ac4360b7dbdb6ec07c47a2220ac392dd508cde0e5de708',
     'soliddraft-narrow': 'b052c2ab1a8b8825081880b9126c21ebe7ae124d4cc2eb7253ed7b51c2dc653e',
     'soliddraft-narrow-just-under':
         'e2597e2cc18ec5c3a63ec8af0f9139b62a3c59a8f0df3346e39b13acc4ce428e',

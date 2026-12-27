@@ -42,7 +42,7 @@ use catallax_numbers::{Decider, Rational, Refusal};
 
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
-use super::geom::{Bounds, V, add, along, cross, dist, dot, mid, mul, sub, unit};
+use super::geom::{Bounds, BoxTree, V, add, along, cross, dist, dot, mid, mul, sub, unit};
 use super::read;
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use crate::geometry_source::{
@@ -1195,8 +1195,31 @@ fn outlines(
             }
             out
         };
-        for (i, (row, k, a)) in stretches.iter().enumerate() {
-            for (other, n, b) in &stretches[i + 1..] {
+        // Two stretches can cross only where their spans of the first
+        // parameter meet. So they are taken in the order they start there,
+        // and each is held against those that start before it ends: a face
+        // with a thousand holes has a million stretches' pairs, and few of
+        // them side by side.
+        let span = |i: usize| {
+            let [from, to] = stretches[i].2;
+            [from[0].min(to[0]), from[0].max(to[0])]
+        };
+        let mut order: Vec<usize> = (0..stretches.len()).collect();
+        order.sort_by(|a, b| span(*a)[0].total_cmp(&span(*b)[0]));
+        let mut held = 0u64;
+        for (first, one) in order.iter().enumerate() {
+            let ends = span(*one)[1];
+            if held >= 64 {
+                dec.charge_work(held / 64)?;
+                held %= 64;
+            }
+            for two in &order[first + 1..] {
+                if span(*two)[0] > ends {
+                    break;
+                }
+                held += 1;
+                let ((row, k, a), (other, n, b)) =
+                    (&stretches[*one.min(two)], &stretches[*one.max(two)]);
                 if !crossing(*a, *b) {
                     continue;
                 }
@@ -1303,19 +1326,32 @@ fn outlines(
         // The outline by its finer readings: a curve that bends between two
         // readings, as the end of a slot does, is farther from the straight
         // way between them than a point beside it is put.
-        let outline: Vec<[[f64; 2]; 2]> = stretches
+        let mut outline: Vec<[[f64; 2]; 2]> = stretches
             .iter()
             .flat_map(|(row, k, ends)| {
                 let fine = finer(*row, *k, *ends);
                 fine.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()
             })
             .collect();
+        // In the order they start along the second parameter, with how far
+        // the longest of them goes on along it: a line out from a point can
+        // cross only the stretches that start no farther than that below
+        // it, and the others are not asked.
+        let low = |[x, y]: &[[f64; 2]; 2]| x[1].min(y[1]);
+        outline.sort_by(|a, b| low(a).total_cmp(&low(b)));
+        let tallest = outline
+            .iter()
+            .map(|[x, y]| (x[1] - y[1]).abs())
+            .fold(0.0, f64::max);
+        let asked = std::cell::Cell::new(0u64);
         let inside = |p: [f64; 2]| {
             turns(0).into_iter().any(|a| {
                 turns(1).into_iter().any(|b| {
                     let p = [p[0] + a, p[1] + b];
                     let mut odd = false;
-                    for [x, y] in &outline {
+                    let from = outline.partition_point(|s| low(s) < p[1] - tallest);
+                    for [x, y] in outline[from..].iter().take_while(|s| low(s) <= p[1]) {
+                        asked.set(asked.get() + 1);
                         if (x[1] > p[1]) != (y[1] > p[1])
                             && p[0] < x[0] + (p[1] - x[1]) / (y[1] - x[1]) * (y[0] - x[0])
                         {
@@ -1410,6 +1446,9 @@ fn outlines(
                 }
             }
         }
+        if asked.get() >= 64 {
+            dec.charge_work(asked.get() / 64)?;
+        }
         meter.charge(dec).map_err(super::from_import)?;
     }
     Ok(probes)
@@ -1426,16 +1465,18 @@ fn agree(
     stated: f64,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    // The probes name their faces by the file's entities. Where the faces
+    // read are not those entities in their order, no probe can be placed, and
+    // the second reading would be left out without a word.
+    let lost = || failed("the faces read back are not the written file's faces in their order");
     if names.len() != read.solid.faces.len() {
-        return Ok(());
+        return Err(lost());
     }
     let allow = 1.5 * stated + 1e-3;
     let index: BTreeMap<EntityId, usize> =
         names.iter().enumerate().map(|(k, id)| (*id, k)).collect();
     for probe in probes {
-        let Some(face) = index.get(&probe.face) else {
-            continue;
-        };
+        let face = index.get(&probe.face).ok_or_else(lost)?;
         dec.charge_work(2)?;
         let by_edges = match read.beside(*face, probe.at, allow.min(0.25 * probe.off)) {
             Place::In => true,
@@ -1449,7 +1490,7 @@ fn agree(
             )));
         }
     }
-    Ok(())
+    read.charge(dec)
 }
 
 /// Every body of an opened result as one solid, each read from the file's own
@@ -1593,6 +1634,9 @@ pub(super) fn judge_read(
         fresh: &fresh,
     });
     membership(&reads, kind, given, &mut judged, dec)?;
+    for read in reads.iter().copied().chain(&read) {
+        read.charge(dec)?;
+    }
     drop(read);
     Ok((judged, kept, back))
 }
@@ -1634,29 +1678,24 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
         of: &none,
         fresh: &all,
     };
-    // A face of every shell, and of the rest as many as a part of middling
-    // size has, spread over the body.
-    let mut faces: Vec<usize> = back
-        .shells()
-        .into_iter()
-        .filter_map(|shell| shell.first().copied())
-        .collect();
+    let mut line = |p: V, way: V, dec: &mut Decider| {
+        along_line(&[&own], Kind::Unite, Some(result), p, way, dec).map(|told| told.is_some())
+    };
+    // As many faces as a part of middling size has, spread over the body,
+    // and then a face of every shell that none of those is in.
     let step = back.faces.len().div_ceil(FACES_READ).max(1);
-    faces.extend((0..back.faces.len()).step_by(step));
-    faces.sort_unstable();
-    faces.dedup();
-    for face in faces {
-        let Some(p) = face_point(&read, face) else {
-            continue;
-        };
-        dec.charge_work(4)?;
-        for way in WAYS {
-            let Some(way) = unit(way) else { continue };
-            if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
-                break;
-            }
+    let mut told: BTreeSet<usize> = BTreeSet::new();
+    for face in (0..back.faces.len()).step_by(step) {
+        if read_face(&read, face, &mut line, dec)? == Some(true) {
+            told.insert(face);
         }
     }
+    for shell in back.shells() {
+        if shell.iter().all(|face| !told.contains(face)) {
+            read_shell(&read, &shell, &mut line, dec)?;
+        }
+    }
+    read.charge(dec)?;
     Ok(kept)
 }
 
@@ -1699,6 +1738,30 @@ pub(super) fn moved(
             place(p)
         ))
     };
+    // The file's corners and faces by their boxes, each as wide as the
+    // loosest corner or edge of any part may be off. A part has as many of
+    // each as the file, so asking every one for every place would grow with
+    // the square of the part.
+    let loose = |tol: &dyn Fn(&Solid) -> f64| {
+        let parts = parts.iter().map(|(source, _)| tol(source));
+        reach(parts.fold(0.0, f64::max))
+    };
+    let by = loose(&|source| source.vertices.iter().map(|v| v.tol).fold(0.0, f64::max));
+    let corner_boxes: Vec<Bounds> = back
+        .vertices
+        .iter()
+        .map(|w| {
+            Bounds {
+                low: w.p,
+                high: w.p,
+            }
+            .grown(by + w.tol)
+        })
+        .collect();
+    let by = loose(&|source| source.edges.iter().map(|e| e.tol).fold(0.0, f64::max));
+    let face_boxes: Vec<Bounds> = read.boxes.iter().map(|b| b.grown(by)).collect();
+    let (corners, faces_near) = (BoxTree::new(&corner_boxes), BoxTree::new(&face_boxes));
+    let mut asked = 0;
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
         dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
@@ -1715,13 +1778,18 @@ pub(super) fn moved(
         }
         for (v, _) in source.vertices.iter().zip(&used).filter(|(_, used)| **used) {
             let p = map.point(v.p);
-            if !back
-                .vertices
-                .iter()
-                .any(|w| dist(w.p, p) <= reach(v.tol + w.tol))
-            {
+            let (near, more) = corners.holding(&corner_boxes, p);
+            asked += more;
+            if !near.iter().any(|w| {
+                let w = &back.vertices[*w];
+                dist(w.p, p) <= reach(v.tol + w.tol)
+            }) {
                 return Err(lost("a corner", p));
             }
+        }
+        if asked >= 16 {
+            dec.charge_work(asked / 16)?;
+            asked %= 16;
         }
         for (edge, e) in source.edges.iter().enumerate() {
             // An edge no face uses is none of the body's.
@@ -1736,10 +1804,14 @@ pub(super) fn moved(
                 // The place is on their boundary, so they are not asked
                 // whether it is in them: on a spline face that question
                 // alone took a mirror of 34 faces from 0.2 s to 25.
-                let faces: Vec<usize> = (0..back.faces.len())
+                let (boxed, more) = faces_near.holding(&face_boxes, p);
+                asked += more;
+                let faces: Vec<usize> = boxed
+                    .into_iter()
                     .filter(|g| read.boxes[*g].grown(near).holds(p))
                     .filter(|g| {
                         back.faces[*g].loops.iter().flatten().any(|u| {
+                            asked += 1;
                             read.nearest_on(u.edge, p).gap <= near + back.edges[u.edge].tol
                         })
                     })
@@ -1755,6 +1827,10 @@ pub(super) fn moved(
                     }
                 }
             }
+            if asked >= 16 {
+                dec.charge_work(asked / 16)?;
+                asked %= 16;
+            }
         }
     }
     // A line through every shell: the file is where the body is, and no
@@ -1767,18 +1843,13 @@ pub(super) fn moved(
         of: &none,
         fresh: &all,
     };
+    let mut line = |p: V, way: V, dec: &mut Decider| {
+        along_line(&[&own], Kind::Unite, Some(result), p, way, dec).map(|told| told.is_some())
+    };
     for shell in back.shells() {
-        let Some(p) = shell.iter().find_map(|face| face_point(&read, *face)) else {
-            continue;
-        };
-        dec.charge_work(4)?;
-        for way in WAYS {
-            let Some(way) = unit(way) else { continue };
-            if along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?.is_some() {
-                break;
-            }
-        }
+        read_shell(&read, &shell, &mut line, dec)?;
     }
+    read.charge(dec)?;
     Ok(kept)
 }
 
@@ -2348,18 +2419,6 @@ const WAYS: [V; 12] = [
     [-0.1647, -0.2933, 0.9417],
 ];
 
-/// How far along its line a pass may be off.
-fn slack(read: &Read<'_>, pass: &Pass) -> f64 {
-    let face = &read.solid.faces[pass.face];
-    let loose = face
-        .loops
-        .iter()
-        .flatten()
-        .map(|u| read.solid.edges[u.edge].tol)
-        .fold(face.tol, f64::max);
-    (4.0 * JOIN + 2.0 * loose) / pass.lean.abs().max(1e-9)
-}
-
 /// The body read back, and for each input the faces of the body that are the
 /// input's own, by the input's face. Such a face is written as the input's
 /// face is, entity for entity, so where a line goes through the one it goes
@@ -2412,27 +2471,10 @@ fn along_line(
         }
         passes.push((back.read, found));
     }
-    // The stretches between passes that are longer than the passes may be off.
-    let mut at: Vec<[f64; 2]> = passes
-        .iter()
-        .flat_map(|(read, found)| {
-            found.iter().map(|pass| {
-                let off = slack(read, pass);
-                [pass.t - off, pass.t + off]
-            })
-        })
-        .collect();
-    at.sort_by(|x, y| x[0].total_cmp(&y[0]));
-    let mut end = f64::INFINITY;
-    let mut middles = Vec::new();
-    for [low, high] in at {
-        if low > end {
-            middles.push(0.5 * (low + end));
-            end = high;
-        }
-        end = if end.is_finite() { end.max(high) } else { high };
-    }
-    for t in middles {
+    // The stretches between passes that are longer than the passes may be
+    // off, by the builder's own rule: the two judges choose their lines
+    // apart, and must agree on how far a pass may be off.
+    for t in super::check::between(&passes) {
         let deep = |i: usize| depth(&passes[i].1, t);
         let ins: Vec<_> = (0..inputs.len()).map(deep).collect();
         let wanted = match kind {
@@ -2609,36 +2651,105 @@ fn through(bodies: [&Read<'_>; 2], count: usize) -> Vec<[V; 2]> {
         .collect()
 }
 
-/// A point of a face clear of its edges: a little to the left of the middle
-/// of one of its edges, where the face is.
-fn face_point(read: &Read<'_>, face: usize) -> Option<V> {
+/// A point of a face clear of its edges beside one of them: a little to the
+/// left of the edge's middle, where the face is. A seam has the face on both
+/// sides and bounds nothing, so it gives none.
+fn beside_edge(read: &Read<'_>, face: usize, u: super::solid::Use) -> Option<V> {
+    if read.is_seam(face, u.edge) {
+        return None;
+    }
     let f = &read.solid.faces[face];
-    for u in f.loops.iter().flatten() {
-        if read.is_seam(face, u.edge) {
-            continue;
-        }
-        let e = &read.solid.edges[u.edge];
-        let p = e.curve.point(e.middle());
-        let Some(way) = e.curve.tangent(e.middle()) else {
-            continue;
-        };
-        let way = if u.forward { way } else { mul(way, -1.0) };
-        let Some(left) = unit(cross(read.normal(face, p), way)) else {
-            continue;
-        };
-        let long = dist(p, e.curve.point(e.range[0])).max(dist(p, e.curve.point(e.range[1])));
-        for part in [0.25, 0.05, 0.01] {
-            let foot = f.surface.foot(along(p, left, part * long), None);
-            if foot.border {
-                continue;
-            }
-            let q = f.surface.point(foot.uv);
-            if dist(q, p) > 16.0 * JOIN && clear(read, face, q) {
-                return Some(q);
+    let e = &read.solid.edges[u.edge];
+    let p = e.curve.point(e.middle());
+    let way = e.curve.tangent(e.middle())?;
+    let way = if u.forward { way } else { mul(way, -1.0) };
+    let left = unit(cross(read.normal(face, p), way))?;
+    let long = dist(p, e.curve.point(e.range[0])).max(dist(p, e.curve.point(e.range[1])));
+    [0.25, 0.05, 0.01].into_iter().find_map(|part| {
+        let foot = f.surface.foot(along(p, left, part * long), None);
+        let q = f.surface.point(foot.uv);
+        (!foot.border && dist(q, p) > 16.0 * JOIN && clear(read, face, q)).then_some(q)
+    })
+}
+
+/// How many points beside its edges, and how many inside it by its
+/// parameters, a face is read at before no line through it tells.
+const POINTS: usize = 8;
+
+/// Puts lines through a face until one tells: through points beside its
+/// edges, and then through points inside it by its parameters, which a face
+/// that only seams cut, a whole ball or a ring, has alone. `line` says whether
+/// a line through a point one way tells.
+///
+/// `None` where the face has no point clear of its edges: it is nowhere wider
+/// than its edges are loose, and no line can read it. `Some(false)` where it
+/// has points and no line through any of them tells.
+fn read_face(
+    read: &Read<'_>,
+    face: usize,
+    line: &mut dyn FnMut(V, V, &mut Decider) -> Result<bool, Refusal>,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
+    let f = &read.solid.faces[face];
+    let beside = f
+        .loops
+        .iter()
+        .flatten()
+        .filter_map(|u| beside_edge(read, face, *u))
+        .take(POINTS);
+    let inside = std::iter::once_with(|| read.points_in(face))
+        .flatten()
+        .filter(|q| clear(read, face, *q))
+        .take(POINTS);
+    let mut any = false;
+    for p in beside.chain(inside) {
+        any = true;
+        dec.charge_work(4)?;
+        for way in WAYS {
+            if let Some(way) = unit(way)
+                && line(p, way, dec)?
+            {
+                return Ok(Some(true));
             }
         }
     }
-    None
+    Ok(any.then_some(false))
+}
+
+/// The refusal for a face or a shell that no line could read.
+fn unread(read: &Read<'_>, face: usize, what: &str) -> Refusal {
+    let f = &read.solid.faces[face];
+    let p = match f.loops.iter().flatten().next() {
+        Some(u) => {
+            let e = &read.solid.edges[u.edge];
+            e.curve.point(e.middle())
+        }
+        None => f.surface.point([0.0, 0.0]),
+    };
+    failed(format!(
+        "no line through {what} tells whether the written result is right near {}",
+        place(p)
+    ))
+}
+
+/// Puts a line that tells through one face of a shell, whichever face gives
+/// one. A shell that no line reads is refused: a hollow or a body could be
+/// lost or made there unseen.
+fn read_shell(
+    read: &Read<'_>,
+    shell: &[usize],
+    line: &mut dyn FnMut(V, V, &mut Decider) -> Result<bool, Refusal>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    for face in shell {
+        if read_face(read, *face, line, dec)? == Some(true) {
+            return Ok(());
+        }
+    }
+    Err(match shell.first() {
+        Some(face) => unread(read, *face, "a shell"),
+        None => failed("a shell of the written result has no face"),
+    })
 }
 
 /// Lines through what the pairs of faces that come near each other do not
@@ -2647,6 +2758,10 @@ fn face_point(read: &Read<'_>, face: usize) -> Option<V> {
 /// every shell of the result and of the inputs, so that every body and every
 /// hollow is read, however far from where the bodies meet. A hollow lost or
 /// made, or a body left out or put in, away from the tool, has such a face.
+///
+/// None of these is passed over. A face that has a point and no line that
+/// tells refuses, and so does a shell with no face that a line reads: what
+/// was not read is not known to be right.
 fn cover(
     inputs: &[&Read<'_>],
     kind: Kind,
@@ -2654,38 +2769,35 @@ fn cover(
     judged: &mut Judged,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let mut points: Vec<V> = Vec::new();
-    let mut take = |read: &Read<'_>, faces: &mut dyn Iterator<Item = usize>, most: usize| {
-        let mut found = 0;
-        for face in faces {
-            if found == most {
-                break;
-            }
-            if let Some(p) = face_point(read, face) {
-                points.push(p);
-                found += 1;
-            }
-        }
+    let mut line = |p: V, way: V, dec: &mut Decider| {
+        along_line(inputs, kind, Some(back), p, way, dec).map(|told| told.is_some())
     };
-    take(back.read, &mut back.fresh.iter().copied(), usize::MAX);
+    // The bodies in turn, the result first, each with the faces to read one
+    // by one. A face with no point clear of its edges is nowhere wider than
+    // its edges are loose, and is left to the lines through its neighbours.
+    let mut bodies: Vec<(&Read<'_>, Vec<usize>)> = vec![(back.read, back.fresh.to_vec())];
     for (i, read) in inputs.iter().enumerate() {
         let kept = back.of.get(i);
-        let mut lost = (0..read.solid.faces.len())
+        let lost = (0..read.solid.faces.len())
             .filter(|face| kept.is_none_or(|kept| !kept.contains_key(face)));
-        take(read, &mut lost, usize::MAX);
+        bodies.push((read, lost.collect()));
     }
-    for read in std::iter::once(back.read).chain(inputs.iter().copied()) {
-        for shell in read.solid.shells() {
-            take(read, &mut shell.into_iter(), 1);
+    for (read, faces) in bodies {
+        let mut told: BTreeSet<usize> = BTreeSet::new();
+        for face in faces {
+            match read_face(read, face, &mut line, dec)? {
+                Some(true) => {
+                    judged.lines += 1;
+                    told.insert(face);
+                }
+                Some(false) => return Err(unread(read, face, "a face")),
+                None => {}
+            }
         }
-    }
-    for p in points {
-        dec.charge_work(4)?;
-        for way in WAYS {
-            let Some(way) = unit(way) else { continue };
-            if along_line(inputs, kind, Some(back), p, way, dec)?.is_some() {
+        for shell in read.solid.shells() {
+            if shell.iter().all(|face| !told.contains(face)) {
+                read_shell(read, &shell, &mut line, dec)?;
                 judged.lines += 1;
-                break;
             }
         }
     }

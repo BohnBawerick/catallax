@@ -7,7 +7,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Origin;
 
-use super::chart::{Chart, Side};
+use super::chart::{Chart, Side, Visits};
 use super::geom::{
     Bounds, Curve, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
@@ -163,6 +163,9 @@ pub(crate) struct Read<'a> {
     pub users: Vec<Vec<(usize, bool)>>,
     pub bounds: Bounds,
     charts: Vec<OnceCell<Chart>>,
+    /// The chords of boundaries read by questions that have no budget at
+    /// hand, until a step pays for them ([`Self::charge`]).
+    pub visits: Visits,
 }
 
 impl<'a> Read<'a> {
@@ -200,7 +203,25 @@ impl<'a> Read<'a> {
             users,
             bounds,
             charts: vec![OnceCell::new(); solid.faces.len()],
+            visits: Visits::default(),
         })
+    }
+
+    /// Charges what was read of the faces' boundaries since the last time:
+    /// one unit for every 64 chords that a point or a path was held against.
+    /// Where a point is on a face is asked without a budget, and a face with
+    /// many edges is read all round for every point, so this cost grows with
+    /// the square of a part. Every search along a line pays it, and so does
+    /// each step that asks without one.
+    pub fn charge(&self, dec: &mut Decider) -> Result<(), Refusal> {
+        const CHORDS: u64 = 64;
+        let order = std::sync::atomic::Ordering::Relaxed;
+        let read = self.visits.swap(0, order);
+        self.visits.fetch_add(read % CHORDS, order);
+        if read >= CHORDS {
+            dec.charge_work(read / CHORDS)?;
+        }
+        Ok(())
     }
 
     /// Whether a face uses an edge twice: a cut of its own chart, and no
@@ -248,7 +269,13 @@ impl<'a> Read<'a> {
                 let ends = self.solid.edges[edge].ends;
                 ends.map(|v| (v, self.solid.vertices[v].tol))
             };
-            Chart::new(&self.solid.faces[face], pieces, sides, &corners)
+            Chart::new(
+                &self.solid.faces[face],
+                pieces,
+                sides,
+                &corners,
+                &self.visits,
+            )
         })
     }
 
@@ -274,11 +301,15 @@ impl<'a> Read<'a> {
             return Place::In;
         }
         let mut uses: Vec<(f64, Use)> = Vec::new();
+        let mut read = 0;
         for u in f.loops.iter().flatten() {
             if !self.is_seam(face, u.edge) {
+                read += self.chords[u.edge].p.len() as u64;
                 uses.push((self.chords[u.edge].nearest(q).0, *u));
             }
         }
+        self.visits
+            .fetch_add(read, std::sync::atomic::Ordering::Relaxed);
         let Some(least) = uses.iter().map(|(gap, _)| *gap).min_by(f64::total_cmp) else {
             return Place::In;
         };
@@ -439,6 +470,7 @@ impl<'a> Read<'a> {
     ) -> Result<Option<Vec<Pass>>, Refusal> {
         let path = Curve::Line { o, d: dir };
         let mut out: Vec<Pass> = Vec::new();
+        self.charge(dec)?;
         for face in faces {
             let f = &self.solid.faces[face];
             let Some([low, high]) = self.boxes[face].grown(1e-6).clip(o, dir) else {
@@ -469,6 +501,7 @@ impl<'a> Read<'a> {
             }
         }
         out.sort_by(|a, b| a.t.total_cmp(&b.t));
+        self.charge(dec)?;
         Ok(Some(out))
     }
 

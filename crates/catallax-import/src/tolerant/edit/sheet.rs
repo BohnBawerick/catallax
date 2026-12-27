@@ -1339,11 +1339,16 @@ impl<'a> Builder<'a> {
             let k = [end_of(&pieces[n], true), end_of(&pieces[m], false)];
             let mut made = None;
             if matches!(stops[n][k[0]], Stop::Mitre(_)) {
+                // Everything a mitre writes, so that one given up half way
+                // leaves nothing behind: the edges it marked as lying on the
+                // body's faces would be the numbers of the next edges made.
                 let before = (
                     make.solid.clone(),
                     make.settled.len(),
                     make.stops.len(),
                     make.walls.len(),
+                    make.on.clone(),
+                    make.rounds.len(),
                 );
                 made = make.mitre([n, m], &pieces, &strips, dec)?;
                 if made.is_none() {
@@ -1351,6 +1356,8 @@ impl<'a> Builder<'a> {
                     make.settled.truncate(before.1);
                     make.stops.truncate(before.2);
                     make.walls.truncate(before.3);
+                    make.on = before.4;
+                    make.rounds.truncate(before.5);
                 }
             }
             let [a, b] = match made {

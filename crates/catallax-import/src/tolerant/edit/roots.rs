@@ -59,7 +59,9 @@ struct Reading {
 /// A signed distance changes no faster than the length of the path, so a
 /// stretch is clear when its ends are farther from the surface than its
 /// length reaches (Hart, "Sphere tracing", 1996, uses the same bound for a
-/// ray). What is left is halved until the distance is smooth over it, which the
+/// ray). The length is taken from above ([`longest`]): a speed read at a
+/// few points says nothing of a curve of high degree between them.
+/// What is left is halved until the distance is smooth over it, which the
 /// surface says ([`Surface::smooth_way`]), and the cubic through its ends, with
 /// their slopes, also gives its middle; the cubic then says where the distance
 /// turns. No size of a feature is assumed, so none is too small to find.
@@ -144,12 +146,15 @@ pub(crate) fn crossings_known_to(
         dec.charge_work(1)?;
         let m = read(0.5 * (a.t + b.t));
         let step = b.t - a.t;
-        // The length of either half, with room for a speed that changes.
-        let half = 0.55 * step * a.speed.max(m.speed).max(b.speed);
+        // The length of each half, from above, and of the longer.
+        let halves = [longest(curve, [a.t, m.t]), longest(curve, [m.t, b.t])];
+        let half = halves[0].max(halves[1]);
         // The sign says nothing here: past the border of a surface, and in its
         // tangent plane there, it is no more than rounding.
-        let clear = |x: &Reading, y: &Reading| 0.5 * (x.signed.abs() + y.signed.abs() - half) > tol;
-        if clear(&a, &m) && clear(&m, &b) {
+        let clear = |x: &Reading, y: &Reading, long: f64| {
+            0.5 * (x.signed.abs() + y.signed.abs() - long) > tol
+        };
+        if clear(&a, &m, halves[0]) && clear(&m, &b, halves[1]) {
             continue;
         }
         // The same bound says when all of a stretch is near.
@@ -299,6 +304,47 @@ pub(crate) fn crossings_known_to(
         same
     });
     Ok(hits)
+}
+
+/// The length of a part of a curve, from above.
+///
+/// A Bezier curve is no longer than its controls joined by straight lines. A
+/// plane cuts the curve no more often than it cuts that polygon, and the
+/// length of a path is the mean number of times the planes of space cut it
+/// (the Cauchy-Crofton formula), so the polygon is the longer. Weights change
+/// neither while they are positive. A line's length is exact, a conic is
+/// taken as its rational pieces, and a spline's part must lie between two of
+/// its knots; past its ends a spline runs on straight.
+fn longest(curve: &Curve, [low, high]: [f64; 2]) -> f64 {
+    let polygon = |piece: &[[f64; 4]]| -> f64 {
+        // Without positive weights nothing holds the curve to its controls.
+        if piece
+            .iter()
+            .any(|p| p[3].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater))
+        {
+            return f64::INFINITY;
+        }
+        let at = |p: &[f64; 4]| [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+        piece.windows(2).map(|w| dist(at(&w[0]), at(&w[1]))).sum()
+    };
+    match curve {
+        Curve::Line { d, .. } => norm(*d) * (high - low),
+        Curve::Spline(s) => {
+            let [from, to] = s.domain();
+            let inside = [low.clamp(from, to), high.clamp(from, to)];
+            let before = norm(curve.at(low).1) * (inside[0] - low);
+            let after = norm(curve.at(high).1) * (high - inside[1]);
+            let own = if inside[0] < inside[1] {
+                polygon(&s.piece(inside))
+            } else {
+                0.0
+            };
+            before + own + after
+        }
+        _ => super::bound::pieces(curve, [low, high]).map_or(f64::INFINITY, |pieces| {
+            pieces.iter().map(|piece| polygon(piece)).sum()
+        }),
+    }
 }
 
 /// Adds a stretch that lies on the surface to the one before it.
@@ -508,6 +554,38 @@ mod tests {
                 "{deep:e}: {through:?}"
             );
         }
+    }
+
+    /// A curve of high degree may run fast between the places it is read at.
+    /// One span of degree five that starts and ends two millimetres over a
+    /// wall, and dips a twentieth under it in between, goes through it twice.
+    #[test]
+    fn a_dip_between_readings_of_a_curve_of_high_degree_is_found() {
+        let dec = &mut Decider::default();
+        let wall = Surface::Plane(Frame::new([0.0; 3], [0.0, 1.0, 0.0], None).unwrap());
+        let heights = [2.281, 2.247, 1.138, -3.126, 1.65, 1.856];
+        let mut knots = vec![0.0; 6];
+        knots.extend([1.0; 6]);
+        let edge = Curve::Spline(crate::tolerant::edit::geom::Spline {
+            degree: 5,
+            knots,
+            controls: (0..6).map(|i| [0.01 * i as f64, heights[i], 0.0]).collect(),
+            weights: None,
+        });
+        let hits = crossings(&edge, [0.0, 1.0], &wall, 1e-6, dec).unwrap();
+        let through: Vec<f64> = hits.iter().filter(|h| h.through).map(|h| h.t).collect();
+        assert_eq!(through.len(), 2, "{hits:?}");
+        assert!((through[0] - 0.544).abs() < 2e-3, "{through:?}");
+        assert!((through[1] - 0.647).abs() < 2e-3, "{through:?}");
+        // The bound is no shorter than the curve, and exact for a line.
+        let chords: f64 = (0..1000)
+            .map(|k| {
+                let at = |k: i32| edge.point(f64::from(k) / 1000.0);
+                dist(at(k), at(k + 1))
+            })
+            .sum();
+        assert!(longest(&edge, [0.0, 1.0]) >= chords);
+        assert!(longest(&edge, [0.25, 0.5]) + longest(&edge, [0.5, 1.0]) >= 0.75 * chords);
     }
 
     /// A circle that touches a wall, or lies in it, does not go through it,

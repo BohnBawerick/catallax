@@ -34,8 +34,9 @@ fn slack(read: &Read<'_>, pass: &Pass) -> f64 {
 }
 
 /// The middles of the stretches between the passes of some bodies along one
-/// line that are longer than the passes may be off.
-fn between(passes: &[(&Read<'_>, Vec<Pass>)]) -> Vec<f64> {
+/// line that are longer than the passes may be off. The judgement of the
+/// written file reads its lines by this too.
+pub(super) fn between(passes: &[(&Read<'_>, Vec<Pass>)]) -> Vec<f64> {
     let mut at: Vec<[f64; 2]> = passes
         .iter()
         .flat_map(|(read, passes)| {

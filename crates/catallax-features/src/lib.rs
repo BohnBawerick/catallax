@@ -124,8 +124,6 @@ mod tapered_fit;
 mod wrap;
 
 pub use angle_plan::{AnglePlan, BuiltAngle};
-/// How [`TolerantEvaluation::bodies`] gives each body.
-pub use catallax_import::tolerant::opened::BodyView;
 pub use certified::{
     BodyCertificate, CertificateKey, CertifiedBuilt, EnvelopeRegion, JunctionCertificate,
     PrismTarget, SaddleRegion, SphereBandRegion, certify_junction,

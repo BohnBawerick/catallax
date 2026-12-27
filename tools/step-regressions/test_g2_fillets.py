@@ -165,16 +165,42 @@ CORNERS = {
     'g2-bar-corner.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
     'rolling-corner-curvature.step': (10, 5.0, 48000 - 120 * BALL * 25),
     'rolling-corner-tight.step': (10, 3.0, 24000 - 90 * BALL * 9),
-    'rolling-box-cut.step': (14, 3.0, 24000 - 90 * BALL * 9 - 80 * math.pi),
+    'rolling-box-cut.step': (11, 3.0, 24000 - 90 * BALL * 9 - 80 * math.pi),
     'rolling-reduce.step': (10, 2.0, 12000 - 105 * BALL * 4),
     'rolling-taper.step': (10, 2.0, 12000 - 105 * BALL * 4),
     'g2-residue.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
-    'g2-residue-cut.step': (15, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
+    'g2-residue-cut.step': (12, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
     'rolling-bar.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
-    'rolling-bar-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
+    'rolling-bar-cut.step': (12, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
     'rolling-residue.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
-    'rolling-residue-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
+    'rolling-residue-cut.step': (12, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
 }
+
+# The bores of radius 2 in the drilled ones: centre and length. The wall is one
+# face that goes all the way round.
+BORES = {
+    'rolling-box-cut.step': ((20, 15), 20),
+    'g2-residue-cut.step': ((20, 8), 10),
+    'rolling-bar-cut.step': ((20, 8), 10),
+    'rolling-residue-cut.step': ((20, 8), 10),
+}
+
+
+def bore_walls(shape, centre):
+    """The areas of the round walls of radius 2 upright on `centre`."""
+    areas = []
+    for face in items(shape, TopAbs_FACE):
+        surface = BRepAdaptor_Surface(TopoDS.Face(face))
+        if surface.GetType() != GeomAbs_Cylinder:
+            continue
+        axis = surface.Cylinder().Axis()
+        at, way = axis.Location(), axis.Direction()
+        if (abs(way.Z()) > 1 - 1e-12 and abs(surface.Cylinder().Radius() - 2) < 1e-9
+                and math.hypot(at.X() - centre[0], at.Y() - centre[1]) < 1e-9):
+            properties = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, properties)
+            areas.append(properties.Mass())
+    return areas
 
 
 def read_step(path):
@@ -442,6 +468,11 @@ class G2FilletOracles(unittest.TestCase):
         for name, (faces, radius, whole) in CORNERS.items():
             with self.subTest(file=name):
                 volumes[name] = check_corner(self, self.proof / name, faces, radius, whole)
+        for name, (centre, length) in BORES.items():
+            with self.subTest(wall=name):
+                walls = bore_walls(read_step(self.proof / name), centre)
+                self.assertEqual(len(walls), 1, walls)
+                self.assertAlmostEqual(walls[0], 4 * math.pi * length, delta=1e-6)
         # Only taper preserves the longer transitions, removing less stock.
         self.assertGreater(volumes['rolling-taper.step'], volumes['rolling-reduce.step'])
         removed = volumes['rolling-corner-tight.step'] - volumes['rolling-box-cut.step']

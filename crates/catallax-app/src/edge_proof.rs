@@ -30,5 +30,16 @@ pub fn prove_edge_gaps(
         EvaluatedApplicationOutcome::Numerical(body) => {
             prove_numerical_edges(body.body(), limit, work_cap, cancel)
         }
+        // These edges are measured at samples, so none has a whole-edge bound.
+        EvaluatedApplicationOutcome::Tolerant(body) => EdgeProofReport {
+            edges: body
+                .edge_names()
+                .map(|name| EdgeProof {
+                    edge: EdgeProofKey::Numerical(name),
+                    outcome: EdgeProofOutcome::CouldNotProve(EdgeProofFailure::Unsupported),
+                })
+                .collect(),
+            work: 0,
+        },
     }
 }

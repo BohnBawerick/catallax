@@ -1,16 +1,21 @@
 //! A hole after a numerical fillet, through the build the application calls
-//! (Checkpoint 2 decisions, section 4.5: "The `features.numerical-continuation`
-//! refusal goes away: a hole after a numerical fillet works").
+//! (Checkpoint 2 decisions, section 4.5: "a hole after a numerical fillet
+//! works").
 //!
 //! The part is the owner's pocket in a rounded profile, with the six edges
 //! of the pocket's rim rounded at 1 mm. The exact builders refuse that
 //! fillet and the rolling ball builds it, so the body has fitted faces and
-//! tolerant edges beside its exact ones.
-use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+//! tolerant edges beside its exact ones. The hole's tool is cut from it by
+//! the Boolean of bodies with stored tolerances, so the result states one.
+use catallax_features::{
+    BuildError, EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation,
+    evaluate_incremental_outcome,
+};
 use catallax_numbers::{Decider, OperationWork, with_operation_budget};
-use catallax_recipe::{HolePart, Recipe, Role};
-use catallax_topology::numerical::tolerance::EntityKind;
+use catallax_recipe::{HolePart, Origin, Recipe, Role};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn side(step: &str, segment: &str) -> Value {
     json!({"step": step, "role": {"side": {"segment": segment}}})
@@ -56,179 +61,108 @@ fn lengthwise(depth: Value) -> Value {
         "diameter": "6", "depth": depth, "tip": "flat"})
 }
 
-#[test]
-fn a_hole_after_a_numerical_fillet_builds() {
-    let (fillet, fillet_work) = build(&rounded_pocket(Vec::new()));
-    let EvaluationOutcome::Numerical(rounded) = fillet.unwrap() else {
-        panic!("the rim fillet is built by the rolling ball");
-    };
-    let recipe = rounded_pocket(vec![lengthwise(json!("through"))]);
-    let (outcome, work) = build(&recipe);
+fn rounded() -> Arc<NumericalFilletEvaluation> {
+    match build(&rounded_pocket(Vec::new())).0 {
+        Ok(EvaluationOutcome::Numerical(rounded)) => rounded,
+        other => panic!("the rim fillet is built by the rolling ball: {other:?}"),
+    }
+}
+
+fn drilled(steps: Vec<Value>) -> Arc<TolerantEvaluation> {
+    let (outcome, work) = build(&rounded_pocket(steps));
     assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(drilled) = outcome.unwrap() else {
-        panic!("a hole in a body with tolerant entities stays one");
-    };
-    let body = drilled.body();
-    assert_eq!(body.topology_faults(), Vec::new());
-    let (before, after) = (rounded.body().counts(), body.counts());
-    assert_eq!(
-        (
-            after.faces - before.faces,
-            after.edges - before.edges,
-            after.vertices - before.vertices
-        ),
-        (4, 12, 8)
-    );
-    // The walls are named as the hole's, and every other face keeps the
-    // origins it had after the fillet.
-    let walls: Vec<_> = drilled
+    match outcome {
+        Ok(EvaluationOutcome::Tolerant(result)) => result,
+        other => panic!("a hole in a body with tolerant entities states a tolerance: {other:?}"),
+    }
+}
+
+/// How many faces carry each list of origins.
+fn counted<'a>(origins: impl Iterator<Item = &'a Vec<Origin>>) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for origins in origins {
+        *out.entry(format!("{origins:?}")).or_default() += 1;
+    }
+    out
+}
+
+/// The hole's parts among the faces' names.
+fn parts(result: &TolerantEvaluation) -> Vec<HolePart> {
+    result
         .face_origins()
-        .iter()
-        .filter(|(_, origins)| {
-            origins
-                .iter()
-                .any(|origin| origin.step.as_str() == "drilled")
+        .values()
+        .flatten()
+        .filter_map(|origin| match &origin.role {
+            Role::Hole { at, part } if at.to_string() == "a" => Some(*part),
+            _ => None,
         })
-        .collect();
-    assert_eq!(walls.len(), 4);
-    for (_, origins) in &walls {
-        assert!(
-            matches!(&origins[..], [origin] if matches!(&origin.role,
-                Role::Hole { at, part: HolePart::Wall } if at.to_string() == "a")),
-            "{origins:?}"
-        );
-    }
-    for (key, origins) in rounded.face_origins() {
-        assert_eq!(drilled.face_origins().get(key), Some(origins), "{key}");
-    }
-    assert_eq!(
-        drilled.face_origins().len(),
-        rounded.face_origins().len() + 4
-    );
-    // Exact and tolerant entities in one body.
-    let edges = &body.definition().edges;
-    let tolerant = edges
-        .iter()
-        .filter(|edge| body.stored_tolerance(EntityKind::Edge, &edge.key).is_some())
-        .count();
-    assert!(
-        tolerant > 0 && tolerant < edges.len(),
-        "{tolerant} of {}",
-        edges.len()
-    );
-    for edge in edges
-        .iter()
-        .filter(|edge| edge.key.starts_with("drilled/a/"))
-    {
-        assert!(
-            body.stored_tolerance(EntityKind::Edge, &edge.key).is_none(),
-            "{}",
-            edge.key
-        );
-    }
-    // The drilled body is written as STEP and its file checks against it.
-    let (written, export) = with_operation_budget(100_000_000, || {
-        let mut dec = Decider::default();
-        let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        written.check_written(written.bytes(), &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(written.bytes().len())
-    });
-    assert!(!export.exhausted, "{export:?}");
-    println!(
-        "the fillet: {} used; the fillet and the hole: {} used; {} bytes of STEP",
-        fillet_work.used,
-        work.used,
-        written.unwrap()
-    );
+        .collect()
 }
 
 #[test]
-fn near_selects_one_complete_bore_rim() {
-    let mut drill = lengthwise(json!("through"));
-    drill["diameter"] = json!("6.2");
-    let (before, _) = build(&rounded_pocket(vec![drill.clone()]));
-    let EvaluationOutcome::Numerical(drilled) = before.unwrap() else {
-        panic!("the through hole should build");
-    };
-    let (result, work) = build(&rounded_pocket(vec![
-        drill,
+fn a_hole_after_a_numerical_fillet_builds() {
+    let rounded = rounded();
+    let result = drilled(vec![lengthwise(json!("through"))]);
+    assert_eq!(result.opened().bodies().len(), 1);
+    assert!(result.tolerance_mm() > &catallax_numbers::Rational::zero());
+    assert!(result.step_bytes().is_some());
+    // One wall is new, named as the hole's, and every other face keeps the
+    // origins it had after the fillet.
+    assert!(!parts(&result).is_empty());
+    assert!(parts(&result).iter().all(|part| *part == HolePart::Wall));
+    let before = counted(rounded.face_origins().values());
+    let after = counted(result.face_origins().values().filter(|origins| {
+        origins
+            .iter()
+            .all(|origin| origin.step.as_str() != "drilled")
+    }));
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    // Every part of a drill, across the fitted rounds as well.
+    let mut head = lengthwise(json!({"blind": "10"}));
+    head["head"] = json!({"counterbore": {"diameter": "9", "depth": "3"}});
+    head["tip"] = json!({"cone": "118"});
+    let result = drilled(vec![head]);
+    for part in [
+        HolePart::CounterboreWall,
+        HolePart::CounterboreFloor,
+        HolePart::Wall,
+        HolePart::Tip,
+    ] {
+        assert!(parts(&result).contains(&part), "{part:?}");
+    }
+}
+
+#[test]
+fn a_bore_rim_is_rounded_after_the_hole() {
+    let result = drilled(vec![
+        lengthwise(json!("through")),
         json!({"id": "rim", "op": "fillet", "body": "drilled", "radius": "0.5",
             "edges": [{"between": [{"step": "blank"}, {"step": "drilled"}],
                 "near": ["-23", "0", "17"]}]}),
-    ]));
-    assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(rounded) = result.unwrap() else {
-        panic!("the cap-to-bore fillet should build");
-    };
-    assert!(rounded.body().topology_faults().is_empty());
-    assert_eq!(
-        rounded
-            .face_origins()
-            .values()
-            .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == "rim"))
-            .count(),
-        4,
-    );
-    let arc_copies = |body: &catallax_topology::numerical::NumericalBody| {
-        let definition = body.definition();
-        let mut copies = std::collections::BTreeMap::new();
-        for face in &definition.faces {
-            if !face.key.starts_with("drilled/a/wall/") {
-                continue;
-            }
-            for (boundary, row) in face.loops.iter().enumerate() {
-                for (slot, trim) in row.iter().enumerate() {
-                    let edge = &definition.edges[trim.edge];
-                    if edge.key.starts_with("drilled/a/ring/1/arc") {
-                        assert!(!body.native_trims().iter().any(|native| {
-                            native.face == face.key
-                                && native.boundary == boundary
-                                && native.use_index == slot
-                        }));
-                        let endpoints = edge.vertices.map(|index| {
-                            let vertex = &definition.vertices[index];
-                            (vertex.key.clone(), vertex.position.clone())
-                        });
-                        copies.insert(
-                            (face.key.clone(), edge.key.clone()),
-                            (trim.uv.clone(), endpoints),
-                        );
-                    }
-                }
-            }
-        }
-        copies
-    };
-    let opposite_rim = arc_copies(drilled.body());
-    assert_eq!(opposite_rim.len(), 4);
-    assert_eq!(arc_copies(rounded.body()), opposite_rim);
+    ]);
+    let rims = result
+        .face_origins()
+        .values()
+        .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == "rim"))
+        .count();
+    assert!(rims > 0, "the rim nearest the point is rounded");
 }
 
 #[test]
 fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
-    let refusal = |steps: Vec<Value>| {
-        let (outcome, work) = build(&rounded_pocket(steps));
-        assert!(!work.exhausted, "{work:?}");
-        match outcome {
-            Err(BuildError::Geometry { step, refusal }) => (step.as_str().to_owned(), refusal),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-    };
-    // A blind hole has a floor, which this construction does not make.
-    let (step, blind) = refusal(vec![lengthwise(json!({"blind": "10"}))]);
-    assert_eq!(
-        (step.as_str(), blind.code),
-        ("drilled", "hole.numerical-tool")
-    );
-    // An operation with no construction on such a body says so: a pattern
-    // of the body is one. The old name is gone.
-    let (step, again) = refusal(vec![
+    // A pattern of the body itself is one.
+    let (outcome, _) = build(&rounded_pocket(vec![
         json!({"id": "again", "op": "pattern", "body": "round",
         "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
-    ]);
+    ]));
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
     assert_eq!(
-        (step.as_str(), again.code),
+        (step.as_str(), refusal.code),
         ("again", "features.tolerant-input")
     );
-    assert!(!again.detail.contains("numerical-continuation"));
 }

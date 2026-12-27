@@ -801,6 +801,7 @@ impl Level<'_> {
             seeds: vec![OnceCell::new(); solid.faces.len()],
         };
         let mut build = self.sheets(&kept, dec)?;
+        for (i, f) in build.out.faces.iter().enumerate() { eprintln!("XPROBE sheet {i} {} {:?}", format!("{:?}", f.surface).chars().take(150).collect::<String>(), f.origins.iter().map(|o| format!("{:?}", o.role).chars().take(60).collect::<String>()).collect::<Vec<_>>()); } // XPROBE
         let moved = build.out.faces.len();
         // The openings, as they are.
         let shift = [build.out.vertices.len(), build.out.edges.len()];
@@ -1082,6 +1083,7 @@ impl Level<'_> {
             } else if low * wall > JOINED {
                 Join::Part(high)
             } else {
+                eprintln!("XPROBE edge {edge} {low} {high} {:?} {:?} {:?}", solid.faces[a].surface, solid.faces[b].surface, e.curve); // XPROBE
                 return Err(refuse(
                     "tolerant.level-edge",
                     format!(

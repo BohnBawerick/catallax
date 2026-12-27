@@ -246,7 +246,12 @@ pub(in crate::tolerant::edit) fn arrange(
                 .map(|v| v.p)
                 .collect();
             let bounds = common.grown(1e-3 + 1e-3 * common.size());
-            let shared = sections(s, t, &bounds, &known, dec)?;
+            let shared = sections(s, t, &bounds, &known, dec); // XPROBE
+            if let Err(e) = &shared { // XPROBE
+                let vs = |f: usize| sheets.faces[f].loops.iter().flatten().flat_map(|u| sheets.edges[u.edge].ends).collect::<BTreeSet<_>>(); // XPROBE
+                eprintln!("XPROBE pair {a} {b} common corners {:?} known {known:?} {e:?}\n   {}\n   {}", vs(a).intersection(&vs(b)).map(|v| sheets.vertices[*v].p).collect::<Vec<_>>(), format!("{s:?}").chars().take(260).collect::<String>(), format!("{t:?}").chars().take(260).collect::<String>()); // XPROBE
+            } // XPROBE
+            let shared = shared?;
             for p in shared.corners {
                 if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
                     net.contact_at(p, [s, t]);
@@ -410,7 +415,13 @@ pub(in crate::tolerant::edit) fn arrange(
             &net.vertices,
             &f.points,
             true,
-        )?;
+        );
+        if let Err(e) = &found { // XPROBE
+            eprintln!("XPROBE regions of {face} {}: {e:?}", format!("{:?}", f.surface).chars().take(260).collect::<String>()); // XPROBE
+            let near: Vec<f64> = e.detail.split('(').nth(1).unwrap_or("").split(')').next().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect(); // XPROBE
+            if near.len() == 3 { for (k, p) in pieces.iter().enumerate() { let own = cuts.contains(&k) || rows.iter().flatten().any(|d| d.piece == k); for t in p.range { let q = p.curve.point(t); if own && dist(q, [near[0], near[1], near[2]]) < 2e-3 { eprintln!("XPROBE  piece {k} inner {} others {:?} ends {:?} {:?} -> {:?} tols {:?} {}", cuts.contains(&k), (0..count).filter(|g| *g != face && (inner[*g].contains(&k) || sheets.faces[*g].loops.iter().flatten().any(|u| parts[u.edge].contains(&k)))).collect::<Vec<_>>(), p.ends, p.curve.point(p.range[0]), p.curve.point(p.range[1]), p.ends.map(|v| net.vertices[v].tol), format!("{:?}", p.curve).chars().take(12).collect::<String>()); break; } } } } // XPROBE
+        } // XPROBE
+        let found = found?;
         for region in found {
             let inside = points_in(&net.read, &region);
             if inside.is_empty() {
@@ -447,6 +458,7 @@ pub(in crate::tolerant::edit) fn arrange(
         return Ok(None);
     }
     if let Some(piece) = open_edge(&out) {
+        for (i, f) in out.faces.iter().enumerate() { for u in f.loops.iter().flatten() { let mut n = 0i32; for w in out.faces.iter().flat_map(|f| f.loops.iter().flatten()) { if w.edge == u.edge { n += if w.forward { 1 } else { -1 }; } } if n != 0 { eprintln!("XPROBE open edge {} of sheet {} {} ends {:?} {:?} {:?}", u.edge, sources[i], format!("{:?}", f.surface).chars().take(200).collect::<String>(), out.edges[u.edge].ends, out.edges[u.edge].curve.point(out.edges[u.edge].range[0]), out.edges[u.edge].curve.point(out.edges[u.edge].range[1])); } } } // XPROBE
         let p = pieces[piece].middle();
         return Err(refuse(
             "tolerant.section",

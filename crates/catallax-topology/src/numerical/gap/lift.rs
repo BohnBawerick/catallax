@@ -16,6 +16,8 @@ use super::{
 use crate::numerical::BITS;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Point3, Surface, Vector3};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A spline curve with homogeneous controls; the last coordinate is the weight.
 pub(super) struct Spline<const D: usize> {
@@ -34,8 +36,20 @@ pub(super) struct Net {
     pub knots: [Vec<f64>; 2],
     low: [Vec<f64>; 2],
     pub count: [usize; 2],
-    controls: Vec<[f64; 4]>,
-    reach: Vec<f64>,
+    /// Each control, and the largest magnitude of its Cartesian coordinates.
+    controls: Vec<OnceLock<([f64; 4], f64)>>,
+    /// Where controls not yet rounded come from. A long face has far more of
+    /// them than one edge reads.
+    late: Option<Late>,
+    even: bool,
+}
+
+/// A net of rational controls, rounded one by one as they are read.
+struct Late {
+    source: BSplineSurface,
+    origin: [Rational; 3],
+    /// How many controls have been rounded.
+    read: AtomicU64,
 }
 
 pub(super) enum Curve64 {
@@ -265,20 +279,10 @@ fn net(source: &BSplineSurface, origin: &[Rational; 3], dec: &mut Decider) -> Re
     let knots = source.knots();
     dec.charge_work((knots[0].len() + knots[1].len() + 4 * count[0] * count[1]) as u64)?;
     let mut controls = Vec::with_capacity(count[0] * count[1]);
-    let mut reach = Vec::with_capacity(controls.capacity());
     for (point, weight) in source.controls().iter().zip(source.weights()) {
         let weight = rational(weight, dec)?;
         let point = rational_point(point, dec)?;
-        let mut control = [0.0; 4];
-        let mut size = 0.0_f64;
-        for axis in 0..3 {
-            let local = &point[axis] - &origin[axis];
-            size = size.max(local.to_f64_nearest().abs());
-            control[axis] = (&local * &weight).to_f64_nearest();
-        }
-        control[3] = weight.to_f64_nearest();
-        controls.push(control);
-        reach.push(size);
+        controls.push(rounded_control(point.each_ref(), &weight, origin));
     }
     let (u, v) = (split(knots[0].iter()), split(knots[1].iter()));
     Ok(Net {
@@ -286,9 +290,69 @@ fn net(source: &BSplineSurface, origin: &[Rational; 3], dec: &mut Decider) -> Re
         knots: [u.0, v.0],
         low: [u.1, v.1],
         count,
-        controls,
-        reach,
+        even: one_weight(controls.iter().map(|(control, _)| control[3])),
+        controls: controls.into_iter().map(OnceLock::from).collect(),
+        late: None,
     })
+}
+
+/// [`net`] for the search of one edge. Rational controls are rounded when an
+/// evaluation first reads them, and [`Net::owed`] tells their price.
+fn net_as_read(
+    source: &BSplineSurface,
+    origin: &[Rational; 3],
+    dec: &mut Decider,
+) -> Result<Net, Refusal> {
+    let weights = source.weights();
+    let rational = |value: &Real| value.rational_ref().is_some();
+    if !source
+        .controls()
+        .iter()
+        .all(|p| rational(&p.x) && rational(&p.y) && rational(&p.z))
+        || !weights.iter().all(rational)
+    {
+        return net(source, origin, dec);
+    }
+    let knots = source.knots();
+    dec.charge_work((knots[0].len() + knots[1].len()) as u64)?;
+    let (u, v) = (split(knots[0].iter()), split(knots[1].iter()));
+    let first = weights[0].rational_ref();
+    Ok(Net {
+        degrees: source.degrees(),
+        knots: [u.0, v.0],
+        low: [u.1, v.1],
+        count: source.control_count(),
+        even: weights.iter().all(|weight| weight.rational_ref() == first)
+            || one_weight(
+                weights
+                    .iter()
+                    .filter_map(Real::rational_ref)
+                    .map(Rational::to_f64_nearest),
+            ),
+        controls: weights.iter().map(|_| OnceLock::new()).collect(),
+        late: Some(Late {
+            source: source.clone(),
+            origin: origin.clone(),
+            read: AtomicU64::new(0),
+        }),
+    })
+}
+
+/// A control about `origin`, times its weight, with its largest coordinate.
+fn rounded_control(
+    point: [&Rational; 3],
+    weight: &Rational,
+    origin: &[Rational; 3],
+) -> ([f64; 4], f64) {
+    let mut control = [0.0; 4];
+    let mut size = 0.0_f64;
+    for axis in 0..3 {
+        let local = point[axis] - &origin[axis];
+        size = size.max(local.to_f64_nearest().abs());
+        control[axis] = (&local * weight).to_f64_nearest();
+    }
+    control[3] = weight.to_f64_nearest();
+    (control, size)
 }
 
 /// The face copy's u/v at the first edge parameter, as exact rationals. It is
@@ -304,8 +368,24 @@ fn face_start(copies: &EdgeCopies<'_>, dec: &mut Decider) -> Result<[Rational; 2
     })
 }
 
-/// Rounds both copies and the surface to binary64 about a local origin.
+/// Rounds both copies and the surface to binary64 about a local origin. A
+/// spline surface's controls are rounded as they are read, and whoever reads
+/// them charges what [`Lifted::owed`] says.
 pub(super) fn lift(copies: &EdgeCopies<'_>, dec: &mut Decider) -> Result<Lifted, Refusal> {
+    lift_with(copies, net_as_read, dec)
+}
+
+/// [`lift`] with every control rounded and charged at once, for a reader that
+/// goes anywhere on the surface.
+pub(super) fn lift_whole(copies: &EdgeCopies<'_>, dec: &mut Decider) -> Result<Lifted, Refusal> {
+    lift_with(copies, net, dec)
+}
+
+fn lift_with(
+    copies: &EdgeCopies<'_>,
+    net: impl Fn(&BSplineSurface, &[Rational; 3], &mut Decider) -> Result<Net, Refusal>,
+    dec: &mut Decider,
+) -> Result<Lifted, Refusal> {
     let source = match (copies.curve, copies.surface) {
         (GapCurve::Sampled(curve), GapSurface::Sampled(surface)) => {
             return lift_sampled(copies, curve, surface, dec);
@@ -599,7 +679,29 @@ impl<const D: usize> Spline<D> {
 impl Net {
     /// Whether the surface is a polynomial between its knots.
     pub(super) fn even(&self) -> bool {
-        one_weight(self.controls.iter().map(|control| control[3]))
+        self.even
+    }
+
+    /// A control and the largest magnitude of its Cartesian coordinates.
+    fn control(&self, index: usize) -> &([f64; 4], f64) {
+        self.controls[index].get_or_init(|| {
+            let late = self.late.as_ref().expect("a net without a source is full");
+            late.read.fetch_add(1, Ordering::Relaxed);
+            let point = &late.source.controls()[index];
+            let exact = |value: &'_ Real| value.rational_ref().expect("checked when made").clone();
+            let point = [exact(&point.x), exact(&point.y), exact(&point.z)];
+            let weight = exact(&late.source.weights()[index]);
+            rounded_control(point.each_ref(), &weight, &late.origin)
+        })
+    }
+
+    /// The price of what has been rounded so far: four units a control, and
+    /// one for each sixteen looked over, never more than a full net's.
+    fn owed(&self) -> u64 {
+        let all = self.controls.len() as u64;
+        self.late.as_ref().map_or(0, |late| {
+            (4 * late.read.load(Ordering::Relaxed) + all / 16).min(4 * all)
+        })
     }
 
     /// The surface point at `(u, v)`, continuing the end spans past the border.
@@ -632,12 +734,12 @@ impl Net {
             let row = (su - du + i) * self.count[1] + (sv - dv);
             for (j, share_v) in scratch.v.iter().enumerate() {
                 let share = share_u * share_v;
-                let control = &self.controls[row + j];
+                let (control, size) = self.control(row + j);
                 for axis in 0..4 {
                     sum[axis] += share * control[axis];
                 }
                 spread += share.abs() * control[3];
-                reach = reach.max(self.reach[row + j]);
+                reach = reach.max(*size);
             }
         }
         Bounded {
@@ -663,7 +765,7 @@ impl Net {
         let mut out = Vec::new();
         for i in spans[0][0]..=spans[0][1] {
             for j in spans[1][0]..=spans[1][1] {
-                out.push(self.controls[i * self.count[1] + j]);
+                out.push(self.control(i * self.count[1] + j).0);
             }
         }
         out
@@ -873,8 +975,10 @@ impl Net {
         let columns: Vec<Vec<[f64; 4]>> = (0..=self.degrees[0])
             .map(|i| {
                 let row = (first_u + i) * self.count[1] + first_v;
-                let controls = &self.controls[row..=row + self.degrees[1]];
-                self.restricted(1, first_v, controls, rect[1])
+                let controls: Vec<[f64; 4]> = (row..=row + self.degrees[1])
+                    .map(|index| self.control(index).0)
+                    .collect();
+                self.restricted(1, first_v, &controls, rect[1])
             })
             .collect();
         (0..=self.degrees[1])
@@ -1098,6 +1202,14 @@ impl Curve64 {
 }
 
 impl Lifted {
+    /// The price of the surface's controls read so far.
+    pub(super) fn owed(&self) -> u64 {
+        match &self.surface {
+            Surface64::Spline(net) => net.owed(),
+            _ => 0,
+        }
+    }
+
     /// Edge parameters in ascending order.
     pub(super) fn range(&self) -> [f64; 2] {
         let [a, b] = self.parameters;
@@ -1463,4 +1575,79 @@ pub(super) fn framed_surface(
 /// A retained u/v curve in binary64, unshifted.
 pub(super) fn uv_curve(source: &BSplineCurve, dec: &mut Decider) -> Result<Spline<3>, Refusal> {
     spline_curve(source, &[Rational::zero(), Rational::zero()], dec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A net rounded as it is read gives the bits of one rounded whole, and an
+    /// edge along one side of it pays for the rows beside that side.
+    #[test]
+    fn an_edge_rounds_only_the_controls_it_reads() {
+        let count = 13_i64;
+        let knots = || -> Vec<Rational> {
+            let inner = (1..count - 3).map(|k| Rational::from_ratio(k, count - 3).unwrap());
+            std::iter::repeat_n(Rational::zero(), 4)
+                .chain(inner)
+                .chain(std::iter::repeat_n(Rational::one(), 4))
+                .collect()
+        };
+        for weighted in [false, true] {
+            let mut dec = Decider::default();
+            let at = |i: i64, j: i64| {
+                Point3::new(
+                    Rational::from_ratio(10 * i + j, 7).unwrap().into(),
+                    Rational::from_ratio(10 * j - i, 3).unwrap().into(),
+                    Rational::from_ratio(i * j, 11).unwrap().into(),
+                )
+            };
+            let weight =
+                |i: i64, j: i64| Real::from_i64(if weighted { 1 + (i + j) % 3 } else { 1 });
+            let all = || (0..count).flat_map(|i| (0..count).map(move |j| (i, j)));
+            let source = BSplineSurface::new(
+                [3, 3],
+                [knots(), knots()],
+                [count as usize; 2],
+                all().map(|(i, j)| at(i, j)).collect(),
+                all().map(|(i, j)| weight(i, j)).collect(),
+                &mut dec,
+            )
+            .unwrap();
+            let curve = Curve::BSpline(
+                BSplineCurve::new(
+                    3,
+                    knots(),
+                    (0..count).map(|i| at(i, count - 1)).collect(),
+                    (0..count).map(|i| weight(i, count - 1)).collect(),
+                    &mut dec,
+                )
+                .unwrap(),
+            );
+            let (zero, one) = (Rational::zero(), Rational::one());
+            let ends = [[zero.clone(), one.clone()], [one.clone(), one.clone()]];
+            let copies = EdgeCopies {
+                curve: GapCurve::Kernel(&curve),
+                parameters: [&zero, &one],
+                surface: GapSurface::Carrier(&source),
+                face_copy: FaceCopyRef::Linear(&ends),
+            };
+            let read = lift(&copies, &mut dec).unwrap();
+            let whole = lift_whole(&copies, &mut dec).unwrap();
+            let mut scratch = Scratch::default();
+            for step in 0..=40 {
+                let t = f64::from(step) / 40.0;
+                let [a, b] = [&read, &whole].map(|lifted| lifted.residual(t, &mut scratch));
+                assert_eq!(a.value.map(f64::to_bits), b.value.map(f64::to_bits));
+                assert_eq!(a.error.to_bits(), b.error.to_bits());
+                assert!(a.value.iter().all(|x| x.abs() <= 1e-12), "{:?}", a.value);
+            }
+            let (Surface64::Spline(some), Surface64::Spline(all)) = (&read.surface, &whole.surface)
+            else {
+                panic!("a spline surface")
+            };
+            assert_eq!([some.even(), all.even()], [!weighted; 2]);
+            assert_eq!([read.owed(), whole.owed()], [4 * 4 * 13 + 169 / 16, 0]);
+        }
+    }
 }

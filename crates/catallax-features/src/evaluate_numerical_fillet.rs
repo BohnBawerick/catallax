@@ -823,6 +823,29 @@ impl Context {
         )
     }
 
+    /// Builds the solid of a cage.
+    pub(super) fn form(
+        &mut self,
+        cage: &catallax_recipe::Cage,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let (body, origins) = crate::form::admit(cage, step, dec)?;
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body,
+                origins,
+                deformation: None,
+                provenance: None,
+                offset: None,
+            }),
+        );
+        Ok(())
+    }
+
     /// Bends or twists a body with tolerant entities: the body's own
     /// definition is the source of the refit, and its faces keep their keys
     /// and origins.

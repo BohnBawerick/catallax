@@ -169,7 +169,7 @@ pub(super) fn section(
     surface.validate(dec)?;
     let mut curves = Vec::new();
     let mut known = Vec::new();
-    for span in &patch.data.spans {
+    for span in patch.spans() {
         let Some(rows) = boundary_rows(&surface.equation(span), &span.domain, dec)? else {
             return Ok(None);
         };

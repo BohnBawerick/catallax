@@ -236,6 +236,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "normal",
         Kind::Uncharged,
     ),
+    // The controls and span polynomials of a patch that names what they are
+    // written out from: exact arithmetic without a decision, and uncharged.
+    (
+        "catallax-shapes/src/rational_patch.rs",
+        "value",
+        Kind::Uncharged,
+    ),
     // A one-span patch's control-net hull in hardware intervals, from each
     // value's cached enclosure: no decision and no ball or rational
     // arithmetic.

@@ -42,22 +42,16 @@ impl ParsedStep {
     pub(crate) fn model_unit_contexts(
         &self,
         models: &[ModelDeclaration],
+        representations: &[EntityId],
         dec: &mut Decider,
     ) -> Result<Option<Vec<EntityId>>, ImportRefusal> {
         let roots: std::collections::BTreeSet<_> =
             models.iter().map(|model| model.entity).collect();
         let mut covered = std::collections::BTreeSet::new();
         let mut contexts = std::collections::BTreeSet::new();
-        for (&id, entity) in self.graph.iter() {
+        for &id in representations {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;
-            if !entity
-                .parts
-                .iter()
-                .any(|(kind, _)| kind.ends_with("REPRESENTATION"))
-            {
-                continue;
-            }
             let Ok(representation) = self.representation(id) else {
                 continue;
             };

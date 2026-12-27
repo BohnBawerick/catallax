@@ -806,6 +806,32 @@ enum SurfaceForm {
     Patches(Vec<Patch>),
 }
 
+/// Where a curve lies on a spline surface that has it for one of its sides:
+/// one parameter keeps its limit, and the other is the curve's own, or runs
+/// against it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Side {
+    /// The parameter that runs along the curve.
+    along: usize,
+    /// The limit the other one keeps.
+    at: f64,
+    /// The limits of the curve.
+    limits: [f64; 2],
+    backwards: bool,
+}
+impl Side {
+    /// The place of the curve's point at `t`, if the curve has one there.
+    pub(super) fn uv(&self, t: f64) -> Option<[f64; 2]> {
+        let [low, high] = self.limits;
+        if !(low..=high).contains(&t) {
+            return None;
+        }
+        let mut uv = [self.at; 2];
+        uv[self.along] = if self.backwards { low + high - t } else { t };
+        Some(uv)
+    }
+}
+
 /// A nearest point found on a surface.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Nearest {
@@ -982,6 +1008,79 @@ impl PlainSurface {
                 })
             })
         })
+    }
+    /// The side of this surface that `curve` is, control for control.
+    ///
+    /// Where the knots at a limit are repeated in full, the surface there is
+    /// the spline of its first or last row of controls (Piegl and Tiller, "The
+    /// NURBS Book", section 3.4). A curve with the same knots and the same
+    /// controls is that side, point for point, and needs no search. A curve
+    /// that is two of the sides says nothing of which one an edge means.
+    pub(super) fn side(&self, curve: &PlainCurve, meter: &mut Meter) -> Option<Side> {
+        let (SurfaceForm::Spline(knots, controls), CurveForm::Spline(own, row)) =
+            (&self.form, &curve.form)
+        else {
+            return None;
+        };
+        if curve.run.is_some() {
+            return None;
+        }
+        let limits = own.domain();
+        let count = own.count;
+        let mut found = None;
+        for along in 0..2 {
+            let (run, across) = (&knots[along], &knots[1 - along]);
+            if run.degree != own.degree || run.count != count {
+                continue;
+            }
+            meter.add(8 * count);
+            let same = run.knots == own.knots;
+            let mirrored = run.domain() == limits
+                && std::iter::zip(&run.knots, own.knots.iter().rev())
+                    .all(|(knot, other)| *knot == limits[0] + limits[1] - other);
+            let ends = [
+                (0, across.knots[0], across.knots[across.degree]),
+                (
+                    across.count - 1,
+                    across.knots[across.count + across.degree],
+                    across.knots[across.count],
+                ),
+            ];
+            for (line, outer, at) in ends {
+                if outer != at {
+                    continue;
+                }
+                let control = |index: usize| {
+                    &controls[if along == 0 {
+                        index * across.count + line
+                    } else {
+                        line * count + index
+                    }]
+                };
+                let sides = [
+                    (false, same && (0..count).all(|i| *control(i) == row[i])),
+                    (
+                        true,
+                        mirrored && (0..count).all(|i| *control(count - 1 - i) == row[i]),
+                    ),
+                ];
+                for (backwards, holds) in sides {
+                    if holds
+                        && found
+                            .replace(Side {
+                                along,
+                                at,
+                                limits,
+                                backwards,
+                            })
+                            .is_some()
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        found
     }
     /// The limits of a parameter where a whole trace lies on them.
     pub(super) fn on_seam(&self, axis: usize, trace: &[[f64; 2]]) -> Option<[f64; 2]> {
@@ -2221,6 +2320,92 @@ END-ISO-10303-21;
         );
         let ((point, paid), work) = read(32);
         assert!(point.iter().all(|x| x.is_nan()) && !paid && work.exhausted);
+    }
+
+    /// The four sides of a net, each way round, are found where a search finds
+    /// them. A curve one control off, and one that is two sides, are not.
+    #[test]
+    fn a_side_of_a_spline_surface_is_known_without_a_search() {
+        let knots = |degree: usize, inner: &[f64], count: usize| {
+            let knots: Vec<f64> = std::iter::repeat_n(0.0, degree + 1)
+                .chain(inner.iter().copied())
+                .chain(std::iter::repeat_n(4.0, degree + 1))
+                .collect();
+            Knots {
+                degree,
+                spans: (degree..count)
+                    .filter(|&at| knots[at] < knots[at + 1])
+                    .collect(),
+                knots,
+                count,
+            }
+        };
+        let axes = || [knots(3, &[1.0, 1.5], 6), knots(2, &[2.0, 2.0], 5)];
+        let net: Vec<[f64; 4]> = (0..30)
+            .map(|at| {
+                let (i, j) = ((at / 5) as f64, (at % 5) as f64);
+                let weight = 1.0 + 0.1 * j;
+                [i, j + 0.1 * i * i, 0.3 * i * j].map(|x| x * weight)
+            })
+            .zip(0..)
+            .map(|([x, y, z], at)| [x, y, z, 1.0 + 0.1 * f64::from(at % 5)])
+            .collect();
+        let surface = PlainSurface::new(SurfaceForm::Spline(axes(), net.clone()), 1.0, 1.0, 10.0);
+        let mirror = |knots: Knots| Knots {
+            knots: knots.knots.iter().rev().map(|knot| 4.0 - knot).collect(),
+            ..knots
+        };
+        let mut meter = Meter::default();
+        for (along, line) in [(0, 0), (0, 4), (1, 0), (1, 5)] {
+            let row: Vec<[f64; 4]> = if along == 0 {
+                (0..6).map(|i| net[5 * i + line]).collect()
+            } else {
+                (0..5).map(|j| net[5 * line + j]).collect()
+            };
+            let [u, v] = axes();
+            let own = || if along == 0 { &u } else { &v };
+            let copy = || Knots {
+                knots: own().knots.clone(),
+                spans: own().spans.clone(),
+                ..*own()
+            };
+            for backwards in [false, true] {
+                let (knots, controls) = if backwards {
+                    let mut knots = mirror(copy());
+                    knots.spans = (knots.degree..knots.count)
+                        .filter(|&at| knots.knots[at] < knots.knots[at + 1])
+                        .collect();
+                    (knots, row.iter().rev().copied().collect())
+                } else {
+                    (copy(), row.clone())
+                };
+                let curve = PlainCurve::new(CurveForm::Spline(knots, controls), 1.0, 10.0);
+                let side = surface.side(&curve, &mut meter).expect("a side");
+                for step in 0..=16 {
+                    let t = f64::from(step) / 4.0;
+                    let uv = side.uv(t).unwrap();
+                    let [there, _] = curve.evaluate(t, &mut meter);
+                    let [here, ..] = surface.evaluate(uv, &mut meter);
+                    assert!(norm(sub(here, there)) < 1e-14, "{along} {line} at {t}");
+                    let sought = surface.project(there, Some(uv), &mut meter);
+                    assert!((0..2).all(|k| (sought.uv[k] - uv[k]).abs() < 1e-9));
+                }
+                assert!(side.uv(4.5).is_none());
+            }
+            let mut off = row.clone();
+            off[2][1] = off[2][1].next_up();
+            let curve = PlainCurve::new(CurveForm::Spline(copy(), off), 1.0, 10.0);
+            assert!(surface.side(&curve, &mut meter).is_none());
+        }
+        let mut tube = net.clone();
+        for i in 0..6 {
+            tube[5 * i + 4] = tube[5 * i];
+        }
+        let row = (0..6).map(|i| net[5 * i]).collect();
+        let [u, _] = axes();
+        let curve = PlainCurve::new(CurveForm::Spline(u, row), 1.0, 10.0);
+        let tube = PlainSurface::new(SurfaceForm::Spline(axes(), tube), 1.0, 1.0, 10.0);
+        assert!(tube.side(&curve, &mut meter).is_none());
     }
 
     /// The points are where the native charts put the same parameters, in the

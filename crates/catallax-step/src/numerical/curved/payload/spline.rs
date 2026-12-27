@@ -497,11 +497,19 @@ pub(super) fn atlas(
     let basis = continuity_basis(source.source(), dec)?;
     let carrier = surface(&basis, errors, options, dec)?;
     let mut wanted = Vec::with_capacity(source.charts().len());
+    // The charts of a row or a column share their limits.
+    let mut limits = std::collections::BTreeMap::new();
     for chart in source.charts() {
         let mut domain = chart.patch().domain().clone();
         for value in domain.iter_mut().flatten() {
-            dec.charge_work(1)?;
-            *value = written(value, options)?;
+            let written = match limits.entry(value.clone()) {
+                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::btree_map::Entry::Vacant(new) => {
+                    dec.charge_work(1)?;
+                    new.insert(written(value, options)?)
+                }
+            };
+            *value = written.clone();
         }
         wanted.push(domain);
     }

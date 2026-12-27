@@ -1060,6 +1060,7 @@ pub fn plan(
         evaluations: 0,
         other: 0,
         charged: 0,
+        paid: 0,
     };
     let breaks = breaks(&mut search, hints, dec);
     if breaks.is_err() {
@@ -1098,6 +1099,9 @@ struct Search<'a> {
     /// Work other than residual evaluations: transforms and domain probes.
     other: u64,
     charged: u64,
+    /// What of [`Lifted::owed`] is charged. It is the operation's work and not
+    /// the edge's, as rounding a whole net is.
+    paid: u64,
 }
 
 impl Search<'_> {
@@ -1147,11 +1151,13 @@ impl Search<'_> {
     /// piece, doubling and polish, so the operation allowance is checked that
     /// often.
     fn settle(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
-        let due = self.spent() - self.charged;
+        let owed = self.lifted.owed();
+        let due = self.spent() - self.charged + (owed - self.paid);
         if due == 0 {
             return Ok(());
         }
         self.charged = self.spent();
+        self.paid = owed;
         dec.charge_work(due)
     }
 }
@@ -1257,6 +1263,7 @@ fn under_allowance<T>(
         evaluations: 0,
         other: 0,
         charged: 0,
+        paid: 0,
     };
     let found = run(&mut search, dec);
     *spent = spent.saturating_add(search.spent());

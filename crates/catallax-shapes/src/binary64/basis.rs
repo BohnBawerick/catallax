@@ -206,6 +206,32 @@ pub fn roundings(degree: usize) -> f64 {
     (3 * degree + 2 * (degree + 1) + 3) as f64
 }
 
+/// A Bezier piece from zero to one: the sum over its controls and as many of its
+/// derivatives as there are more rows. At most [`MAX_DEGREE`] and one controls.
+pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> [[f64; D]; O] {
+    const ENDS: [f64; 2 * MAX_DEGREE + 2] = {
+        let mut ends = [0.0; 2 * MAX_DEGREE + 2];
+        let mut i = MAX_DEGREE + 1;
+        while i < ends.len() {
+            ends[i] = 1.0;
+            i += 1;
+        }
+        ends
+    };
+    let degree = controls.len() - 1;
+    let knots = &ENDS[MAX_DEGREE - degree..MAX_DEGREE + degree + 2];
+    let rows = Axis::taken(degree, knots, &[], degree + 1).rows::<O>(degree, s);
+    rows.map(|row| {
+        let mut sum = [0.0; D];
+        for (control, share) in controls.iter().zip(row) {
+            for x in 0..D {
+                sum[x] += share * control[x];
+            }
+        }
+        sum
+    })
+}
+
 /// The point of a spline without weights whose controls have `D` numbers, held
 /// to its ends. `None` where the knots are none for so many controls.
 pub fn blend<const D: usize>(knots: &[f64], controls: &[[f64; D]], t: f64) -> Option<[f64; D]> {

@@ -35,10 +35,8 @@ pub(super) struct Context<'a> {
     pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
     /// Where each surface asked about closes ([`Self::closed`]).
     closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
-    /// Binary64 readings of source curves and surfaces for the gap rule.
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
-    /// What searching again for nearest points has used in this file.
     /// What the file's own writer knows of it, in the request that wrote it.
     pub(super) written: Option<&'a super::Written>,
 }

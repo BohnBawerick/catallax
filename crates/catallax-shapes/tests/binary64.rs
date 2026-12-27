@@ -472,7 +472,7 @@ fn no_place_of_a_spline_is_nearer_than_the_one_found() {
                 };
                 proved(
                     "turned",
-                    strand.nearest_turned(target, &f, false, || true),
+                    strand.nearest_turned(strand.domain(), target, &f, false, || true),
                     line(&turned),
                 );
             }

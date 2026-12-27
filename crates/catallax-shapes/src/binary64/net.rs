@@ -191,6 +191,10 @@ impl Net {
     pub fn jet(&self, uv: Uv, knot: Knot) -> Jet {
         self.sum::<3>(self.held(uv), knot)
     }
+    /// The point with its first derivatives, held to the domain.
+    pub fn slopes(&self, uv: Uv, knot: Knot) -> Jet {
+        self.sum::<2>(self.held(uv), knot)
+    }
     /// The point alone, held to the domain, which costs less.
     pub fn point(&self, uv: Uv) -> V {
         self.sum::<1>(self.held(uv), Knot::Starts).p
@@ -269,6 +273,11 @@ impl Net {
             let [low, high] = part[i];
             self.axis(i).span(low + 0.5 * (high - low), Knot::Starts)
         });
+        self.piece_on(spans, part)
+    }
+    /// The controls a span's polynomial has between any parameters, in the span
+    /// or not.
+    pub fn piece_on(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<[f64; 4]> {
         let first: [usize; 2] = std::array::from_fn(|i| spans[i] - self.degree[i]);
         let cut = |i: usize, controls: Vec<[f64; 4]>| {
             self.axis(i).restricted(spans[i], &controls, part[i])
@@ -428,6 +437,7 @@ impl Net {
     fn nearest_by(
         &self,
         law: &Law,
+        range: [f64; 2],
         slack: f64,
         mut pay: impl FnMut() -> bool,
         mut steps: impl FnMut(f64) -> Option<Climb>,
@@ -436,7 +446,7 @@ impl Net {
             self,
             law,
             [0.0; 2],
-            self.domain(),
+            [range, [0.0, 1.0]],
             None,
             slack,
             |uv, least| {
@@ -587,6 +597,7 @@ impl Strand {
         let flat = |d: V| along(d, way, -dot(d, way));
         self.nearest_plane(
             &Law::Swept(target, way),
+            self.domain(),
             target,
             round,
             pay,
@@ -600,9 +611,11 @@ impl Strand {
         )
     }
     /// The parameter whose point, turned about the frame's axis as far as it
-    /// takes, comes nearest. The point given is that one before it is turned.
+    /// takes, comes nearest, between two of the curve's parameters. The point given is that
+    /// one before it is turned.
     pub fn nearest_turned(
         &self,
+        range: [f64; 2],
         target: V,
         f: &Frame,
         round: bool,
@@ -613,6 +626,7 @@ impl Strand {
         // In the half plane of the axis: how far out, and how high.
         self.nearest_plane(
             &Law::Turned(*f, there),
+            range,
             target,
             round,
             pay,
@@ -640,16 +654,18 @@ impl Strand {
     fn nearest_plane(
         &self,
         law: &Law,
+        range: [f64; 2],
         target: V,
         round: bool,
         mut pay: impl FnMut() -> bool,
         map: impl Fn(Jet) -> Jet,
         aim: V,
     ) -> Option<Nearest> {
-        let (limits, stop) = ([Some(self.domain()), None], self.0.grain(target));
+        let (limits, stop) = ([Some(range), None], self.0.grain(target));
         let paid = std::cell::RefCell::new(&mut pay);
         let found = self.0.nearest_by(
             law,
+            range,
             (4.0 * stop).max(SLACK),
             || (paid.borrow_mut())(),
             |t| {

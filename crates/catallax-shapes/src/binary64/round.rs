@@ -79,8 +79,33 @@ pub enum Round {
 const ROUNDINGS: f64 = 20.0;
 
 impl Round {
+    /// The outward direction at a place, in the frame. It has one at a pole and
+    /// on the axis too.
+    pub fn outward(&self, [u, v]: Uv) -> V {
+        let around = |out: f64, up: f64| {
+            let (s, c) = libm::sincos(u);
+            [out * c, out * s, up]
+        };
+        match *self {
+            Self::Plane => [0.0, 0.0, 1.0],
+            Self::Cylinder(r) => around(r.signum(), 0.0),
+            Self::EllipticCylinder([a, b]) => {
+                let (s, c) = libm::sincos(u);
+                let size = (b * c).hypot(a * s);
+                [b * c / size, a * s / size, 0.0]
+            }
+            Self::Cone { r, slope } => {
+                let side = (r + v * slope).signum() / slope.hypot(1.0);
+                around(side, -slope * side)
+            }
+            Self::Sphere(_) | Self::Torus { .. } => {
+                let (s, c) = libm::sincos(v);
+                around(c, s)
+            }
+        }
+    }
     /// A place's coordinates in the frame.
-    fn place(&self, [u, v]: Uv) -> V {
+    pub fn place(&self, [u, v]: Uv) -> V {
         let around = |a: f64, b: f64, h: f64| {
             let (s, c) = libm::sincos(u);
             [a * c, b * s, h]

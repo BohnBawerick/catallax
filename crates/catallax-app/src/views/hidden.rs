@@ -230,7 +230,7 @@ fn spline_carrier(
         ctrl.push([w * p[0], w * p[1], w * p[2], w]);
     }
     let geo = Geo::Spline {
-        spans: geo::decompose(spline.degree(), &knots, &ctrl),
+        spans: geo::decompose(spline.degree(), &knots, &ctrl)?,
     };
     let closed = curve_is_closed(scratch.geom(), curve, dec)?;
     Ok(Carrier {

@@ -10,6 +10,9 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use catallax_numbers::Refusal;
+use catallax_shapes::binary64::{Conic, MAX_DEGREE, Strand, bezier};
+
 use super::super::float::{above, dot, unit};
 
 pub(in crate::views) type V3 = [f64; 3];
@@ -40,28 +43,6 @@ pub(in crate::views) struct Span {
     pub ctrl: Vec<[f64; 4]>,
 }
 
-/// De Casteljau's algorithm on homogeneous controls (Farin, "Curves and
-/// Surfaces for CAGD", 5th ed., section 3.1): the value at `s` and the
-/// derivative in `s`.
-pub(super) fn casteljau(ctrl: &[[f64; 4]], s: f64) -> ([f64; 4], [f64; 4]) {
-    let n = ctrl.len() - 1;
-    if n == 0 {
-        return (ctrl[0], [0.0; 4]);
-    }
-    let mut level = ctrl.to_vec();
-    for round in 1..n {
-        for i in 0..=n - round {
-            for k in 0..4 {
-                level[i][k] += s * (level[i + 1][k] - level[i][k]);
-            }
-        }
-    }
-    let (a, b) = (level[0], level[1]);
-    let value = std::array::from_fn(|k| a[k] + s * (b[k] - a[k]));
-    let derivative = std::array::from_fn(|k| n as f64 * (b[k] - a[k]));
-    (value, derivative)
-}
-
 /// The two halves of homogeneous Bezier controls at `s`.
 pub(super) fn split<const D: usize>(ctrl: &[[f64; D]], s: f64) -> (Vec<[f64; D]>, Vec<[f64; D]>) {
     let n = ctrl.len();
@@ -89,8 +70,19 @@ pub(in crate::views) fn restrict(ctrl: &[[f64; 4]], a: f64, b: f64) -> Vec<[f64;
 }
 
 /// Decomposes a B-spline of degree `p` with knots `u` and homogeneous
-/// controls into its Bezier spans (Piegl and Tiller, algorithm A5.6).
-pub(in crate::views) fn decompose(p: usize, u: &[f64], pw: &[[f64; 4]]) -> Vec<Span> {
+/// controls into its Bezier spans (Piegl and Tiller, algorithm A5.6). It
+/// refuses a degree that no point can be worked out for.
+pub(in crate::views) fn decompose(
+    p: usize,
+    u: &[f64],
+    pw: &[[f64; 4]],
+) -> Result<Vec<Span>, Refusal> {
+    if p > MAX_DEGREE {
+        return Err(Refusal::new(
+            "app.view-curve",
+            format!("a B-spline of degree {p} is over the highest that can be drawn, {MAX_DEGREE}"),
+        ));
+    }
     let m = u.len() - 1;
     let mut spans = Vec::new();
     let mut a = p;
@@ -141,7 +133,7 @@ pub(in crate::views) fn decompose(p: usize, u: &[f64], pw: &[[f64; 4]]) -> Vec<S
             b += 1;
         }
     }
-    spans
+    Ok(spans)
 }
 
 /// How the native parameter follows a piece's Bezier parameter `s`.
@@ -193,15 +185,13 @@ impl Geo {
         match self {
             Geo::Line { o, v } => (add(*o, scale(*v, t)), *v),
             Geo::Conic { c, u, w } => {
-                let (sin, cos) = t.sin_cos();
-                (
-                    add(*c, add(scale(*u, cos), scale(*w, sin))),
-                    add(scale(*u, -sin), scale(*w, cos)),
-                )
+                let on = |[x, y]: [f64; 2]| add(scale(*u, x), scale(*w, y));
+                let [p, d, _] = Conic::Ellipse([1.0; 2]).jet(t);
+                (add(*c, on(p)), on(d))
             }
             Geo::Spline { spans } => {
                 let (span, s) = Self::span(spans, t);
-                let (h, dh) = casteljau(&span.ctrl, s);
+                let [h, dh] = bezier(&span.ctrl, s);
                 let point = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
                 let speed = 1.0 / (span.hi - span.lo);
                 let derivative =
@@ -221,41 +211,36 @@ impl Geo {
             Geo::Line { o, v } => dot(sub(p, *o), *v) / dot(*v, *v),
             Geo::Conic { c, u, w } => {
                 let r = sub(p, *c);
-                (dot(r, *w) / dot(*w, *w)).atan2(dot(r, *u) / dot(*u, *u))
+                let [a, b] = [u, w].map(|axis| dot(*axis, *axis).sqrt());
+                let (x, y) = (dot(r, *u) / a, dot(r, *w) / b);
+                if (a - b).abs() <= 4.0 * f64::EPSILON * a {
+                    y.atan2(x)
+                } else {
+                    Conic::Ellipse([a, b]).foot([x, y])
+                }
             }
             Geo::Spline { spans } => {
-                // The nearest of each span's ends and middle, then
-                // Gauss-Newton steps on |P(t) - p|^2 (Piegl and Tiller,
-                // section 6.1, point inversion), which converge
-                // quadratically for a point on the curve.
-                let mut best = (f64::INFINITY, spans[0].lo);
-                for span in spans {
-                    for t in [span.lo, (span.lo + span.hi) / 2.0, span.hi] {
-                        let d = distance(self.point(t), p);
-                        if d < best.0 {
-                            best = (d, t);
-                        }
-                    }
-                }
-                let (lo, hi) = (spans[0].lo, spans[spans.len() - 1].hi);
-                let mut t = best.1;
-                for _ in 0..super::cross::SOLVE_STEPS {
-                    let (q, dq) = self.jet(t);
-                    let f = dot(sub(q, p), dq);
-                    let df = dot(dq, dq);
-                    if df == 0.0 || !df.is_finite() {
-                        break;
-                    }
-                    let next = (t - f / df).clamp(lo, hi);
-                    if (next - t).abs() <= f64::EPSILON * hi.abs().max(lo.abs()) {
-                        t = next;
-                        break;
-                    }
-                    t = next;
-                }
-                t
+                let lo = spans[0].lo;
+                // A closed curve has its joint at both ends: it is the first.
+                let joint = (distance(self.point(lo), p) < 1e-9).then_some(lo);
+                Self::strand(spans)
+                    .and_then(|strand| strand.nearest(p, joint, false, || true))
+                    .map_or(lo, |found| found.at.uv[0])
             }
         }
+    }
+
+    /// The spans as one spline.
+    fn strand(spans: &[Span]) -> Option<Strand> {
+        let degree = spans[0].ctrl.len() - 1;
+        let mut knots = vec![spans[0].lo; degree + 1];
+        let mut controls = spans[0].ctrl.clone();
+        for (span, next) in spans.iter().zip(&spans[1..]) {
+            knots.extend(std::iter::repeat_n(span.hi, degree));
+            controls.extend_from_slice(&next.ctrl[1..]);
+        }
+        knots.extend(std::iter::repeat_n(spans[spans.len() - 1].hi, degree + 1));
+        Strand::new(degree, knots, controls)
     }
 
     /// The image under the binary64 isometry `p -> m p + t`, with the same
@@ -500,7 +485,7 @@ mod tests {
             .iter()
             .map(|p| [p[0], p[1], 0.0, 1.0])
             .collect();
-        let spans = decompose(3, &u, &pw);
+        let spans = decompose(3, &u, &pw).unwrap();
         assert_eq!(spans.len(), 2);
         assert_eq!(
             (spans[0].lo, spans[0].hi, spans[1].lo, spans[1].hi),
@@ -536,7 +521,7 @@ mod tests {
         assert!((lo - 2.0).abs() < 1e-15 && (hi - 4.0).abs() < 1e-15);
         for piece in geo.pieces(0.3, 2.9) {
             for s in [0.0, 0.25, 0.5, 1.0] {
-                let (h, _) = casteljau(&piece.ctrl, s);
+                let [h] = bezier(&piece.ctrl, s);
                 let p = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
                 let q = geo.point(piece.map.native(s));
                 assert!(distance(p, q) < 1e-14, "{s}: {p:?} {q:?}");

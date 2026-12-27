@@ -24,7 +24,7 @@ use super::{
     imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
         Limits, Region, TURN_DEPTH, bends, control, distance, draw, draw_other, failure,
-        fewest_chords, follows, optional, turns_far,
+        fewest_chords, follows, turns_far,
     },
     shell::settle,
     turning::{Closure, Turning, closes},

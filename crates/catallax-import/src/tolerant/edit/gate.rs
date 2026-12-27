@@ -1732,26 +1732,24 @@ pub(super) fn moved(
                 let at = e.curve.point(e.range[0] + part * (e.range[1] - e.range[0]));
                 let p = map.point(at);
                 let near = reach(e.tol);
-                // The faces of the file that may hold the place, and their
-                // edges.
+                // The faces of the file with an edge through the place.
+                // The place is on their boundary, so they are not asked
+                // whether it is in them: on a spline face that question
+                // alone took a mirror of 34 faces from 0.2 s to 25.
                 let faces: Vec<usize> = (0..back.faces.len())
                     .filter(|g| read.boxes[*g].grown(near).holds(p))
-                    .collect();
-                let on_edge =
-                    faces.iter().any(|g| {
+                    .filter(|g| {
                         back.faces[*g].loops.iter().flatten().any(|u| {
                             read.nearest_on(u.edge, p).gap <= near + back.edges[u.edge].tol
                         })
-                    });
-                if !on_edge {
+                    })
+                    .collect();
+                if faces.is_empty() {
                     return Err(lost("an edge", p));
                 }
                 for (face, _) in &from.users[edge] {
                     let looks = map.vector(from.normal(*face, at));
-                    let there = faces.iter().any(|g| {
-                        read.beside(*g, p, near) != Place::Out
-                            && dot(read.normal(*g, p), looks) > 0.9
-                    });
+                    let there = faces.iter().any(|g| dot(read.normal(*g, p), looks) > 0.9);
                     if !there {
                         return Err(lost("a face", p));
                     }

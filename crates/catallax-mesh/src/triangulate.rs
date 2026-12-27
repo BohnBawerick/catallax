@@ -1058,11 +1058,10 @@ impl FaceBuilder<'_, '_> {
         rows: &[f64],
     ) -> Result<BTreeSet<[u64; 2]>, Refusal> {
         let mut protected = BTreeSet::new();
-        for edge in self.cdt.undirected_edges() {
+        for edge in (self.cdt.undirected_edges()).filter(|edge| {
+            edge.is_constraint_edge() && !self.on_pole(edge.vertices().map(|v| v.data().uv))
+        }) {
             self.dec.check_deadline()?;
-            if !edge.is_constraint_edge() || self.on_pole(edge.vertices().map(|v| v.data().uv)) {
-                continue;
-            }
             let [a, b] = edge.positions();
             let radius = libm::hypot(a.x - b.x, a.y - b.y) * 0.5;
             let [x, y] = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
@@ -1884,11 +1883,9 @@ impl FaceBuilder<'_, '_> {
             let labels = self.labels()?;
             let mut pending = BTreeMap::new();
             let mut triangles = Vec::new();
-            for triangle in self.cdt.inner_faces() {
+            // The facets between the border and the frame are no part of the face.
+            for triangle in (self.cdt.inner_faces()).filter(|facet| labels[facet.index()]) {
                 self.dec.check_deadline()?;
-                if !labels[triangle.index()] {
-                    continue;
-                }
                 let uv = triangle.vertices().map(|v| [v.data().uv.x, v.data().uv.y]);
                 let center = std::array::from_fn(|i| (uv[0][i] + uv[1][i] + uv[2][i]) / 3.0);
                 if !self.central(uv) {
@@ -2066,7 +2063,7 @@ impl FaceBuilder<'_, '_> {
                 .filter(|lower| lower[1].is_none())
                 .map(|_| EarlierRound::default());
             for f in self.cdt.inner_faces() {
-                if protect_band {
+                if protect_band && labels[f.index()] {
                     self.dec.charge_traversal(1)?;
                 }
                 if let Some(region) = seeded

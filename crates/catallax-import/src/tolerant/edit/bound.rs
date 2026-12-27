@@ -79,7 +79,15 @@ fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
         // No more than a tenth above what was read of the piece so far.
         let close = |far: &f64| *far <= 1.1 * read + 1e-9;
         let far = Some(foot.signed.abs() + reach).filter(close).or_else(|| {
-            let near = surface.turns_near(o, reach, foot.signed, foot.normal);
+            // Any parameters give a bound, and those the feet are in a good one.
+            let all = match surface {
+                Surface::Patch(patch) => patch.beside(foot.uv, foot.signed.abs() + 2.0 * reach),
+                _ => None,
+            }
+            .or_else(|| {
+                let near = surface.turns_near(o, reach, foot.signed, foot.normal);
+                near.over
+            })?;
             let row = piece
                 .iter()
                 .map(|c| std::array::from_fn(|i| if i < 3 { c[i] - o[i] * c[3] } else { c[3] }));
@@ -90,7 +98,7 @@ fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
                 along,
                 order: series::ORDER,
             };
-            beside_feet(&sheet, o, surface, foot.uv, near.over?).filter(close)
+            beside_feet(&sheet, o, surface, foot.uv, all).filter(close)
         });
         match far {
             Some(far) => most = most.max(far),

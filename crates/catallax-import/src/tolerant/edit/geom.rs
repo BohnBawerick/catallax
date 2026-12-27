@@ -2367,6 +2367,28 @@ impl Patch {
             .collect()
     }
 
+    /// The parameters a way of the length `far` from a place of the patch
+    /// leads over, by its slopes there. `None` where it has none.
+    pub(super) fn beside(&self, uv: Uv, far: f64) -> Option<Part> {
+        let (_, du, dv) = self.at(uv);
+        let (long, area) = ([norm(du), norm(dv)], norm(cross(du, dv)));
+        let (domain, closed) = (self.domain(), self.closed());
+        let part: Part = std::array::from_fn(|i| {
+            let wide = far * long[1 - i] / area;
+            let own = [uv[i] - wide, uv[i] + wide];
+            if closed[i] {
+                own
+            } else {
+                own.map(|t| t.clamp(domain[i][0], domain[i][1]))
+            }
+        });
+        let holds = (0..2).all(|i| {
+            let wide = part[i][1] - part[i][0];
+            wide > 0.0 && wide <= domain[i][1] - domain[i][0]
+        });
+        holds.then_some(part)
+    }
+
     /// The pieces of the patch that come within `far` of a point: how far
     /// their normals may lean from `normal`, and the parameters they are in. No
     /// lean where the normals of such a piece are not held in a cone.

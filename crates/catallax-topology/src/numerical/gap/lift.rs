@@ -94,7 +94,7 @@ pub(super) enum Surface64 {
         /// Radius; slope; radius; major and minor; major and minor semi-axis.
         sizes: [f64; 2],
     },
-    Spline(Net),
+    Spline(Box<Net>),
     /// A surface with no kernel form, read through its own evaluator in the
     /// frame that evaluator works in.
     Sampled(SampledSurface),
@@ -461,9 +461,9 @@ fn lift_with(
         })
     };
     let surface = match copies.surface {
-        GapSurface::Carrier(carrier) => Surface64::Spline(net(carrier, &origin, dec)?),
+        GapSurface::Carrier(carrier) => Surface64::Spline(Box::new(net(carrier, &origin, dec)?)),
         GapSurface::Kernel(Surface::BSpline(support)) => {
-            Surface64::Spline(net(support.carrier(), &origin, dec)?)
+            Surface64::Spline(Box::new(net(support.carrier(), &origin, dec)?))
         }
         GapSurface::Kernel(Surface::Plane(plane)) => {
             shift = start;
@@ -1505,7 +1505,9 @@ pub(super) fn framed_surface(
         })
     };
     Ok(match surface {
-        Surface::BSpline(support) => Surface64::Spline(net(support.carrier(), origin, dec)?),
+        Surface::BSpline(support) => {
+            Surface64::Spline(Box::new(net(support.carrier(), origin, dec)?))
+        }
         Surface::Plane(plane) => {
             let frame = frame(&plane.normal, &plane.ref_dir, dec)?;
             let point = rational_point(&plane.origin, dec)?;

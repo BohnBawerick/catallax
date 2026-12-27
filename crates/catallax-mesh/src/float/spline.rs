@@ -1,6 +1,10 @@
 use std::cmp::Ordering;
 
-use catallax_shapes::{BSplineCurve, BSplineSurface};
+use catallax_numbers::Rational;
+use catallax_shapes::{
+    BSplineCurve, BSplineSurface,
+    spline_tools::{RationalSplineCurve, RationalSplineSurface},
+};
 
 use super::{DisplaySpline, Xyz, evaluate::*};
 
@@ -66,6 +70,28 @@ pub(super) fn net(s: &BSplineSurface, origin: Xyz) -> Option<DisplaySpline> {
             .iter()
             .all(|w| w.partial_cmp(&weights[0]) == Some(Ordering::Equal)))
         .then_some(weights),
+    })
+}
+
+/// A net as a STEP file writes it, in millimetres.
+pub(crate) fn step_net(s: &RationalSplineSurface) -> Option<DisplaySpline> {
+    let [nu, nv] = s.control_count();
+    let from = |i: usize| s.controls()[i].each_ref().map(Rational::to_f64_nearest);
+    let order = (0..nv).flat_map(|v| (0..nu).map(move |u| u * nv + v));
+    let weights: Vec<f64> = order
+        .clone()
+        .map(|i| positive(s.weights()[i].to_f64_nearest()))
+        .collect::<Option<_>>()?;
+    let [u, v] = s.knots();
+    Some(DisplaySpline {
+        degree: s.degrees(),
+        knots: [
+            knots(u.iter().map(Rational::to_f64_nearest))?,
+            knots(v.iter().map(Rational::to_f64_nearest))?,
+        ],
+        size: [nu, nv],
+        points: order.map(from).collect(),
+        weights: Some(weights),
     })
 }
 
@@ -254,7 +280,7 @@ impl<'a> Patch<'a> {
     }
 }
 
-pub(super) struct SplineEdge {
+pub(crate) struct SplineEdge {
     degree: usize,
     knots: Vec<f64>,
     points: Vec<Xyz>,
@@ -277,7 +303,25 @@ impl SplineEdge {
         })
     }
 
-    pub(super) fn evaluator(&self) -> impl FnMut(f64) -> Xyz + '_ {
+    /// A curve as a STEP file writes it, in millimetres.
+    pub(crate) fn step(curve: &RationalSplineCurve) -> Option<Self> {
+        Some(Self {
+            degree: curve.degree(),
+            knots: knots(curve.knots().iter().map(Rational::to_f64_nearest))?,
+            points: curve
+                .controls()
+                .iter()
+                .map(|p| p.each_ref().map(Rational::to_f64_nearest))
+                .collect(),
+            weights: curve
+                .weights()
+                .iter()
+                .map(|w| positive(w.to_f64_nearest()))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    pub(crate) fn evaluator(&self) -> impl FnMut(f64) -> Xyz + '_ {
         let count = self.points.len();
         let [lo, hi] = [self.knots[self.degree], self.knots[count]];
         let mut axis = Axis::new(&self.knots, self.degree, count);
@@ -294,7 +338,7 @@ impl SplineEdge {
         }
     }
 
-    pub(super) fn breaks(&self) -> &[f64] {
+    pub(crate) fn breaks(&self) -> &[f64] {
         &self.knots[self.degree..=self.points.len()]
     }
 

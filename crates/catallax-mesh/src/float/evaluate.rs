@@ -59,7 +59,7 @@ pub(super) fn angle(y: f64, x: f64) -> f64 {
     libm::atan2(y, x) / TAU
 }
 
-pub(super) fn align(x: f64, near: f64, period: f64) -> f64 {
+pub(crate) fn align(x: f64, near: f64, period: f64) -> f64 {
     x + libm::round((near - x) / period) * period
 }
 
@@ -202,7 +202,7 @@ impl<'a> Projector<'a> {
         uv
     }
 
-    pub(super) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
+    pub(crate) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
         use DisplaySurface as D;
         let previous = previous.map(|uv| self.canonical(uv));
         if let Some(patch) = &mut self.spline {

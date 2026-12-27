@@ -11,7 +11,7 @@ pub(crate) mod evaluate;
 pub(crate) mod grid;
 mod numerical;
 mod sections;
-mod spline;
+pub(crate) mod spline;
 #[doc(hidden)]
 #[path = "trimmed.rs"]
 pub mod trim;

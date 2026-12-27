@@ -272,6 +272,19 @@ impl Reach {
         }
     }
 
+    /// The same, with the whole of an axis the boundary only names one place
+    /// on, as a rim recorded by its two ends does.
+    pub(crate) fn or(mut self, whole: [Option<[f64; 2]>; 2]) -> Self {
+        for (range, whole) in self.0.iter_mut().zip(whole) {
+            if let Some([low, high]) = whole
+                && range[1] - range[0] <= 1e-6 * (high - low)
+            {
+                *range = [low, high];
+            }
+        }
+        self
+    }
+
     /// A few places spread over it, none on its border.
     pub(crate) fn inner(self) -> impl Iterator<Item = [f64; 2]> {
         let place =

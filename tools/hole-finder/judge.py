@@ -45,7 +45,9 @@ IS_POINT = getattr(BRep_Tool, 'Degenerated_s', None) or BRep_Tool.Degenerated
 
 AROUND = 24
 LEVELS = 7
-STEP = 0.02
+# How far to each side of the radius to ask, as a share of it. A slot's flats
+# still look round for a little past its end, and less so the nearer this is.
+STEP = 0.005
 SECONDS = 240
 
 

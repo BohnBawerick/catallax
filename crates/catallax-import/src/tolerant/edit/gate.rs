@@ -1740,10 +1740,17 @@ pub(super) fn moved(
             place(p)
         ))
     };
-    // The file's corners and faces by their boxes, each as wide as the
+    // The file's corners and edges by their boxes, each as wide as the
     // loosest corner or edge of any part may be off. A part has as many of
     // each as the file, so asking every one for every place would grow with
-    // the square of the part.
+    // the square of the part, and so would asking every edge of a face with
+    // many holes for every place on it.
+    //
+    // What is read is counted in boxes and charged at the rate of a face's
+    // chords, 256 to a unit of work. A search for the nearest point of an
+    // edge reads its chords and then steps along its curve, and counts as 64.
+    const BOXES: u64 = 256;
+    const SEARCH: u64 = 64;
     let loose = |tol: &dyn Fn(&Solid) -> f64| {
         let parts = parts.iter().map(|(source, _)| tol(source));
         reach(parts.fold(0.0, f64::max))
@@ -1761,8 +1768,10 @@ pub(super) fn moved(
         })
         .collect();
     let by = loose(&|source| source.edges.iter().map(|e| e.tol).fold(0.0, f64::max));
-    let face_boxes: Vec<Bounds> = read.boxes.iter().map(|b| b.grown(by)).collect();
-    let (corners, faces_near) = (BoxTree::new(&corner_boxes), BoxTree::new(&face_boxes));
+    let edge_boxes: Vec<Bounds> = (0..back.edges.len())
+        .map(|edge| read.chords[edge].bounds.grown(by + back.edges[edge].tol))
+        .collect();
+    let (corners, edges_near) = (BoxTree::new(&corner_boxes), BoxTree::new(&edge_boxes));
     let mut asked = 0;
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
@@ -1789,9 +1798,9 @@ pub(super) fn moved(
                 return Err(lost("a corner", p));
             }
         }
-        if asked >= 16 {
-            dec.charge_work(asked / 16)?;
-            asked %= 16;
+        if asked >= BOXES {
+            dec.charge_work(asked / BOXES)?;
+            asked %= BOXES;
         }
         for (edge, e) in source.edges.iter().enumerate() {
             // An edge no face uses is none of the body's.
@@ -1802,22 +1811,21 @@ pub(super) fn moved(
                 let at = e.curve.point(e.range[0] + part * (e.range[1] - e.range[0]));
                 let p = map.point(at);
                 let near = reach(e.tol);
-                // The faces of the file with an edge through the place.
-                // The place is on their boundary, so they are not asked
-                // whether it is in them: on a spline face that question
-                // alone took a mirror of 34 faces from 0.2 s to 25.
-                let (boxed, more) = faces_near.holding(&face_boxes, p);
+                // The faces of the file with an edge through the place:
+                // the edges whose boxes hold it are searched, and the
+                // faces are theirs. The place is on the faces' boundary, so
+                // they are not asked whether it is in them: on a spline
+                // face that question alone took a mirror of 34 faces from
+                // 0.2 s to 25.
+                let (boxed, more) = edges_near.holding(&edge_boxes, p);
                 asked += more;
-                let faces: Vec<usize> = boxed
-                    .into_iter()
-                    .filter(|g| read.boxes[*g].grown(near).holds(p))
-                    .filter(|g| {
-                        back.faces[*g].loops.iter().flatten().any(|u| {
-                            asked += 1;
-                            read.nearest_on(u.edge, p).gap <= near + back.edges[u.edge].tol
-                        })
-                    })
-                    .collect();
+                let mut faces: Vec<usize> = Vec::new();
+                for found in boxed {
+                    asked += SEARCH;
+                    if read.nearest_on(found, p).gap <= near + back.edges[found].tol {
+                        faces.extend(read.users[found].iter().map(|(face, _)| *face));
+                    }
+                }
                 if faces.is_empty() {
                     return Err(lost("an edge", p));
                 }
@@ -1829,9 +1837,9 @@ pub(super) fn moved(
                     }
                 }
             }
-            if asked >= 16 {
-                dec.charge_work(asked / 16)?;
-                asked %= 16;
+            if asked >= BOXES {
+                dec.charge_work(asked / BOXES)?;
+                asked %= BOXES;
             }
         }
     }

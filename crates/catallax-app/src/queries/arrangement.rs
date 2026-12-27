@@ -126,18 +126,16 @@ fn box_corners(b: &catallax_measure::BoundingBox) -> Corners {
 impl Side {
     fn new(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         let accuracy = box_accuracy();
-        let corners = catallax_measure::bounding_box(model, body, &accuracy, dec)
-            .ok()
-            .filter(|b| b.marks.is_empty())
-            .and_then(|b| b.value)
-            .map(|b| box_corners(&b));
+        let corners = super::separation::proven_box(model, body, dec).map(|b| box_corners(&b));
         dec.check_deadline()?;
         let mut faces = Vec::new();
         for face in model.faces_of_body(body) {
             let bounds = catallax_measure::face_bounding_box(model, face, &accuracy, dec)
                 .ok()
                 .filter(|b| b.marks.is_empty())
-                .map(|b| box_corners(&b.value));
+                .map(|b| b.value)
+                .or_else(|| super::separation::outer_box(model, face, dec))
+                .map(|b| box_corners(&b));
             dec.check_deadline()?;
             faces.push((face, bounds));
         }
@@ -614,6 +612,9 @@ struct Arrangement<'m> {
     contact: bool,
     /// The staged search's refunds of samples that spend the request.
     refunds: Option<Refunds>,
+    /// How far the two solids may lie from those they stand for. A ball inside
+    /// both counts with its radius less this.
+    slack: Rational,
 }
 
 impl Arrangement<'_> {
@@ -864,7 +865,7 @@ impl Arrangement<'_> {
                 Some(&step),
                 dec,
             )?;
-            if rho.sign() == Sign::Positive {
+            if rho > self.slack {
                 return Ok(Some(rho));
             }
         }
@@ -919,7 +920,7 @@ impl Arrangement<'_> {
                         dec,
                     )?);
                 }
-                if let Some(r) = r.filter(|r| r.sign() == Sign::Positive) {
+                if let Some(r) = r.filter(|r| *r > self.slack) {
                     return Ok(self.bounded(&r, accuracy));
                 }
             }
@@ -935,9 +936,10 @@ impl Arrangement<'_> {
         };
         let hi = (0..3).fold(Rational::from_i64(1), |v, i| {
             let side = (&a[i][1]).min(&b[i][1]) - (&a[i][0]).max(&b[i][0]);
-            v * side.max(Rational::zero())
+            v * (side.max(Rational::zero()) + self.slack.mul_pow2(1))
         });
-        let lo = Rational::from_i64(4) * r.clone() * r.clone() * r.clone();
+        let r = r - &self.slack;
+        let lo = Rational::from_i64(4) * r.clone() * r.clone() * r;
         let overlap = Enclosure { lo, hi };
         let mut marks = self.model.body(self.sides[0].body).marks.clone();
         marks.extend(&self.model.body(self.sides[1].body).marks);
@@ -949,6 +951,41 @@ impl Arrangement<'_> {
         );
         Some(Answer::with_marks(BodyRelation::Clash { overlap }, marks))
     }
+}
+
+/// Clash for two solids that may lie `slack` off those they stand for: a ball
+/// larger than that inside both.
+pub(super) fn deeper_than(
+    model: &Model,
+    bodies: [BodyId; 2],
+    slack: &Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<Option<Answer<BodyRelation>>, Refusal> {
+    let mut search = Arrangement {
+        model,
+        scratch: model.clone(),
+        sides: [
+            Side::new(model, bodies[0], dec)?,
+            Side::new(model, bodies[1], dec)?,
+        ],
+        faces: Faces::default(),
+        witnesses: Vec::new(),
+        contact: false,
+        refunds: None,
+        slack: slack.clone(),
+    };
+    if !search.vertices(dec)? {
+        search.face_points(dec)?;
+    }
+    for (x, sample) in &std::mem::take(&mut search.witnesses) {
+        if let Some(r) = search.ball(*x, sample, dec)?
+            && let Some(answer) = search.bounded(&r, accuracy)
+        {
+            return Ok(Some(answer));
+        }
+    }
+    search.grid(accuracy, dec)
 }
 
 /// Clash or clear where the overlap Boolean refused with `refused`. Pairs
@@ -982,6 +1019,7 @@ pub(super) fn relation(
             from: catallax_numbers::current_operation_work().refunded,
             left,
         }),
+        slack: Rational::zero(),
     };
     // Boundary samples: vertices, as OpenCASCADE, then one point inside each
     // face, as SMLib.
@@ -1063,17 +1101,6 @@ pub(super) fn relation(
         }
         why
     };
-    // A through passage proves disjoint interiors, not a contact witness.
-    // Let the ordinary gap solver distinguish a sliding fit from clearance.
-    if !overlapping
-        && !crossing
-        && let Some(floor) =
-            super::separation::passage(model, &mut search.scratch, first, second, dec)
-    {
-        let mut marks = model.body(first).marks.clone();
-        marks.extend(&model.body(second).marks);
-        return gap_relation(model, first, second, marks, Some(&floor), accuracy, dec);
-    }
     dec.check_deadline()?;
     refused.detail = format!("{}; arrangement: {why}", refused.detail);
     Err(refused)

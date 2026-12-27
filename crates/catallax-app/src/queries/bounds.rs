@@ -19,17 +19,19 @@
 
 use std::collections::BTreeMap;
 
-use catallax_boolean::{BoolOp, boolean, face_point};
+use catallax_boolean::{BoolOp, Interiors, boolean, face_point, share_no_interior};
 use catallax_features::Built;
 use catallax_measure::{Accuracy, Enclosure};
-use catallax_numbers::{Answer, Answered, Ball, Decider, MarkLog, Rational, Refusal};
+use catallax_numbers::{
+    Answer, Answered, Ball, BoundKind, Decider, Mark, MarkLog, Rational, Refusal,
+};
 use catallax_recipe::{BooleanKind, Operation, StepId};
 use catallax_shapes::{Isometry, Point3};
-use catallax_topology::{BodyId, Loop, Model, transformed_body};
+use catallax_topology::{BodyId, FaceId, Loop, Model, transformed_body};
 
 use super::{
-    BodyRelation, QueryRefusal, body_relation, envelope_steps, mark_width, query,
-    separation::separation,
+    BodyRelation, CONTACT_WITHIN, QueryRefusal, Slack, arrangement, body_relation, envelope_steps,
+    mark_width, query, separation::separation,
 };
 
 /// What the B-rep holds of one placed part's material.
@@ -285,48 +287,96 @@ pub fn relation_within_bounds(
     })
 }
 
-/// Clear for two solids, one at least with a construction distance bound,
-/// that are proven apart by more than `slack`, the two bodies' bounds
-/// together. The gap's lower end is the separation less the slack; its upper
-/// end is the nearest pair of boundary samples, vertices or else one point
-/// inside each face, plus the slack. Otherwise the pair refuses
-/// `app.relation-construction-bound`.
+/// The relation of two solids, one at least with a construction distance
+/// bound. Solids proven apart by more than `slack`, the two bodies' bounds
+/// together, are clear. The gap's lower end is the separation less the slack;
+/// its upper end is the nearest pair of boundary samples, vertices or else one
+/// point inside each face, plus the slack. Nearer solids are in contact where
+/// the places where they meet prove it, with the bounds of the faces there,
+/// and clash where a ball larger than the slack lies inside both. Otherwise the
+/// pair refuses `app.relation-construction-bound`.
 pub(super) fn tolerant_relation(
     model: &Model,
     first: BodyId,
     second: BodyId,
-    slack: &Rational,
-    what: &str,
+    slack: &Slack,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<BodyRelation> {
+    let Slack { total, what, .. } = slack;
     let refuse = |why: &str| {
         Err(Refusal::new(
             "app.relation-construction-bound",
             format!(
                 "{what}; the definition lies within {} mm of the built faces, and {why}",
-                slack.to_decimal_bounds(10).1
+                total.to_decimal_bounds(10).1
             ),
         ))
     };
     let mut scratch = model.clone();
     let floor = separation(model, &mut scratch, first, second, true, dec)?;
-    let floor = floor.filter(|f| f > slack).or_else(|| {
-        super::separation::passage(model, &mut scratch, first, second, dec).filter(|f| f > slack)
+    let floor = floor.filter(|f| f > total).or_else(|| {
+        super::separation::passage(model, &mut scratch, first, second, dec).filter(|f| f > total)
     });
     dec.check_deadline()?;
+    let mut marks = model.body(first).marks.clone();
+    marks.extend(&model.body(second).marks);
     let Some(floor) = floor else {
-        return refuse("the solids are not proven apart by more than that");
+        let bounds = slack.faces(model);
+        let bound = |face: FaceId| bounds[&face].clone();
+        let contact = share_no_interior(model, first, second, &bound, dec)?;
+        let Interiors::Disjoint(contact) = contact else {
+            return match arrangement::deeper_than(model, [first, second], total, accuracy, dec)? {
+                Some(clash) => Ok(clash),
+                None => refuse("the solids are not proven apart by more than that"),
+            };
+        };
+        let gap = if contact.touching {
+            Ok(Answer::exact(Enclosure {
+                lo: Rational::zero(),
+                hi: Rational::zero(),
+            }))
+        } else {
+            catallax_measure::solid_gap(model, first, second, accuracy, dec)
+        };
+        dec.check_deadline()?;
+        // Nearer than the faces that meet are known, the parts touch as far as
+        // anyone can say.
+        if gap.as_ref().is_ok_and(|gap| gap.value.hi <= contact.within) {
+            if !contact.within.is_zero() {
+                marks.push(Mark::new(
+                    CONTACT_WITHIN,
+                    BoundKind::Distance,
+                    contact.within,
+                    "the parts touch; faces that meet there are known to within this distance",
+                ));
+            }
+            return Ok(Answer::with_marks(BodyRelation::Contact, marks));
+        }
+        return match gap {
+            Ok(gap) if gap.value.lo > *total => {
+                let gap = Enclosure {
+                    lo: &gap.value.lo - total,
+                    hi: &gap.value.hi + total,
+                };
+                mark_width(
+                    &mut marks,
+                    &gap,
+                    accuracy,
+                    "minimum gap of the built solids, widened by the construction bound",
+                );
+                Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
+            }
+            _ => refuse("the gap is not proven larger than that"),
+        };
     };
     let Some(nearest) = nearest_samples(&mut scratch, first, second, dec)? else {
         return refuse("no boundary sample bounds the gap from above");
     };
     let gap = Enclosure {
-        lo: &floor - slack,
-        hi: &nearest + slack,
+        lo: &floor - total,
+        hi: &nearest + total,
     };
-    let mut marks = model.body(first).marks.clone();
-    marks.extend(&model.body(second).marks);
     mark_width(
         &mut marks,
         &gap,

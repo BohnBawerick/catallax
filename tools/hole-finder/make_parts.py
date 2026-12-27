@@ -24,9 +24,10 @@ from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+from OCP.TopAbs import TopAbs_SHELL
 from OCP.gp import gp_Ax2, gp_Dir, gp_GTrsf, gp_Pnt
 
-from judge import add, cross, unit
+from judge import add, cross, explore, unit
 
 
 def egg():
@@ -116,8 +117,10 @@ def make(rng):
             walls[0][4] = deep - 6
             walls.append([radius + lean * end, -lean, end, True, 6])
         cut = BRepAlgoAPI_Cut(body, tool).Shape()
-        # A cut now and then keeps the plug and drops the part. Leave that out.
-        if not 0.5 * volume(body) < volume(cut) < volume(body):
+        # A cut now and then keeps the plug and drops the part, or shuts the
+        # hole up inside it. Leave that out.
+        shells = sum(1 for _ in explore(cut, TopAbs_SHELL))
+        if shells != 1 or not 0.5 * volume(body) < volume(cut) < volume(body):
             continue
         body = cut
         square = angle == 0 and kind in ('plate', 'disc')

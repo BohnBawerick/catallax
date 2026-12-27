@@ -480,8 +480,10 @@ impl<'a, F> Reader<'a, F> {
         Some(scale(cross(normal, run), if forward { 1.0 } else { -1.0 }))
     }
 
-    /// How a face lies about a wall's axis, as the wall counts along it.
-    fn lie(&self, wall: &Wall, face: usize) -> Lie {
+    /// How a face lies about a wall's axis, as the wall counts along it. `None`
+    /// where it goes farther from it than `limit`, which its first such point
+    /// tells.
+    fn lie(&self, wall: &Wall, face: usize, limit: f64) -> Option<Lie> {
         let turn = wall.axis.iter().find(|x| x.abs() > 1e-6);
         let axis = scale(wall.axis, turn.map_or(1.0, |x| x.signum()));
         let foot = sub(wall.point, scale(axis, dot(wall.point, axis)));
@@ -492,7 +494,11 @@ impl<'a, F> Reader<'a, F> {
         let (about, lies) = axes
             .entry([a, b, c, d, e, f])
             .or_insert_with(|| (*wall, HashMap::new()));
-        let lie = *lies.entry(face).or_insert_with(|| {
+        if !lies.contains_key(&face) {
+            let mut border = self.border(face);
+            if border.any(|(point, _)| norm(about.split(point).1) > limit) {
+                return None;
+            }
             let mut lie = Lie {
                 widest: 0.0,
                 stands: [f64::INFINITY, f64::NEG_INFINITY],
@@ -504,15 +510,19 @@ impl<'a, F> Reader<'a, F> {
                     lie.stands = [lie.stands[0].min(along), lie.stands[1].max(along)];
                 }
             }
-            lie
-        });
+            lies.insert(face, lie);
+        }
+        let lie = lies[&face];
+        if lie.widest > limit {
+            return None;
+        }
         let turn = dot(about.axis, wall.axis).signum();
         let from = wall.split(about.point).0;
         let [low, high] = lie.stands.map(|along| turn * along + from);
-        Lie {
+        Some(Lie {
             stands: if turn < 0.0 { [high, low] } else { [low, high] },
             ..lie
-        }
+        })
     }
 
     /// The normal of a face halfway along one chord of an edge.
@@ -789,8 +799,10 @@ impl<'a, F> Reader<'a, F> {
                     if seen.contains(&next) {
                         continue;
                     }
-                    let lie = self.lie(wall, next);
-                    if lie.widest > limit || self.lead(wall, edge, next) > STRAIGHT_ON {
+                    let Some(lie) = self.lie(wall, next, limit) else {
+                        continue;
+                    };
+                    if self.lead(wall, edge, next) > STRAIGHT_ON {
                         continue;
                     }
                     if !self.skin.faces[next].sought {
@@ -919,9 +931,34 @@ impl<'a, F> Reader<'a, F> {
         [-1.0, 1.0].map(|way| Some((-b + way * libm::sqrt(square)) / a))
     }
 
-    /// The faces a hole comes out on past its countersinks, rounded rims and
+    /// The faces each hole comes out on past its countersinks, rounded rims and
     /// counterbores, at both ends.
-    fn mouths(&self, round: &Round, of: &[Option<&Round>]) -> BTreeSet<usize> {
+    fn mouths(
+        &self,
+        holes: &[&Round],
+        of: &[Option<&Round>],
+        dec: &Decider,
+    ) -> Result<Vec<BTreeSet<usize>>, Refusal> {
+        // Widest first, so that a step asks the next one what it found.
+        let mut order: Vec<usize> = (0..holes.len()).collect();
+        order.sort_by(|a, b| holes[*b].radius().total_cmp(&holes[*a].radius()));
+        let mut mouths = vec![BTreeSet::new(); holes.len()];
+        let mut known: HashMap<usize, usize> = HashMap::new();
+        for index in order {
+            dec.check_deadline()?;
+            let wider = |round: &Round| known.get(round.faces.first()?).map(|at| &mouths[*at]);
+            mouths[index] = self.mouths_of(holes[index], of, wider);
+            known.extend(holes[index].faces.first().map(|face| (*face, index)));
+        }
+        Ok(mouths)
+    }
+
+    fn mouths_of<'b>(
+        &self,
+        round: &Round,
+        of: &[Option<&Round>],
+        known: impl Fn(&Round) -> Option<&'b BTreeSet<usize>>,
+    ) -> BTreeSet<usize> {
         let mut mouths = BTreeSet::new();
         let mut seen = round.faces.clone();
         // Each face with the radius up to which the hole has already led.
@@ -945,7 +982,10 @@ impl<'a, F> Reader<'a, F> {
             };
             if let Some(next) = wider(face).filter(|next| next.is_cylinder()) {
                 seen.extend(&next.faces);
-                out(next, &mut stack);
+                match known(next) {
+                    Some(found) => mouths.extend(found),
+                    None => out(next, &mut stack),
+                }
                 continue;
             }
             let flat = self.flat[face]
@@ -1334,11 +1374,7 @@ fn read<F: Clone>(
         .copied()
         .collect();
     open.retain(|round| round.faces.is_disjoint(&within));
-    let mut mouths = Vec::with_capacity(holes.len());
-    for round in &holes {
-        dec.check_deadline()?;
-        mouths.push(reader.mouths(round, &of));
-    }
+    let mouths = reader.mouths(&holes, &of, dec)?;
     let slots = reader.slots(&open);
     let holes: Vec<Hole<usize>> = holes.iter().map(|round| hole(round, skin.origin)).collect();
     let hole_patterns = patterns(&holes, mouths);

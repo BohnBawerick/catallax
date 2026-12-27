@@ -238,21 +238,28 @@ pub(super) fn run(
     let mut result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
     // The exact steps have no construction for many edges of an opened part.
     // The part is a solid like any other, so the step goes on within a stated
-    // tolerance, as it does on a part that opened with one.
-    if let (Err(refusal), Some(context)) = (&result, modes.numerical.as_deref_mut())
-        && refusal.undecided().is_none()
-        && context.goes_on_from_file(step, recipe)
-    {
-        match context.edited_step(step, inputs.bodies, model, inputs.angles, dec) {
-            Ok(true) => {
-                changes = Changes::default();
-                result = Ok(Value::Numerical);
-            }
-            // The place and the largest wall say more than that the exact step
-            // has no construction.
-            Err(thick) if thick.code == "tolerant.too-thick" => result = Err(thick),
-            Ok(false) | Err(_) => {}
+    // tolerance, as it does on a part that opened with one. A request that
+    // contradicts itself is refused whatever builds it, and is not tried again.
+    let again = match (&result, modes.numerical.as_deref_mut()) {
+        (Err(refusal), Some(context))
+            if refusal.undecided().is_none()
+                && !own_fault(refusal)
+                && context.goes_on_from_file(step, recipe) =>
+        {
+            Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
         }
+        _ => None,
+    };
+    match again {
+        Some(Ok(true)) => {
+            changes = Changes::default();
+            result = Ok(Value::Numerical);
+        }
+        Some(Err(within)) => {
+            let within = tolerant::from_edit(within, step);
+            result = result.map_err(|exact| neither(exact, within));
+        }
+        Some(Ok(false)) | None => {}
     }
     span.finish(
         dec,
@@ -272,6 +279,52 @@ pub(super) fn run(
         },
         changes,
     })
+}
+
+/// Whether a step was refused for what it asks, which no other construction can
+/// make good: a reference that names two edges as well, an edge given its two
+/// distances both ways, a size that is not positive.
+fn own_fault(refusal: &Refusal) -> bool {
+    matches!(
+        refusal.code,
+        "recipe.ambiguous-reference"
+            | "fillet.ambiguous-edge"
+            | "chamfer.ambiguous-order"
+            | "chamfer.conflicting-distances"
+            | "fillet.non-positive-radius"
+            | "chamfer.non-positive-distance"
+            | "distance.non-positive-thickness"
+    )
+}
+
+/// The refusal of a step that the exact builders refused and the
+/// construction within a tolerance refused too.
+///
+/// An attempt that ran out of work or time decided nothing, and is reported
+/// as it is: the exact refusal before it would say the step cannot be built.
+/// A strip or a wall too large for the part is the request's own limit, found at a
+/// place, so its code and place stand, with the exact refusal before them.
+/// For any other the exact code stands, as it does without an opened file,
+/// and the detail says what the second construction found.
+fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
+    if within.undecided().is_some() {
+        return within;
+    }
+    if matches!(
+        within.code,
+        "fillet.radius-too-large" | "chamfer.tolerant-clearance" | "tolerant.too-thick"
+    ) {
+        within.detail = format!(
+            "exact path refused {}: {}; within a tolerance: {}",
+            exact.code, exact.detail, within.detail
+        );
+        return within;
+    }
+    exact.detail = format!(
+        "{}; within a tolerance the step refused {}: {}",
+        exact.detail, within.code, within.detail
+    );
+    exact
 }
 
 /// Runs a fillet's exact builders, and with the numerical continuation hands
@@ -2245,5 +2298,38 @@ mod tests {
                 "{step}"
             );
         }
+    }
+
+    /// What a step says when both of its constructions refuse.
+    #[test]
+    fn a_second_refusal_is_not_thrown_away() {
+        let exact = || Refusal::new("fillet.unsupported-topology", "no exact strip");
+        // An attempt that ran out decided nothing, and says so.
+        let spent = catallax_numbers::NotExact {
+            bound: Rational::from_i64(1),
+            code: "numbers.budget-exhausted",
+            detail: "out of work".into(),
+        };
+        let ran_out = Refusal::from(spent);
+        let both = neither(exact(), ran_out.clone());
+        assert_eq!(both, ran_out);
+        assert!(both.undecided().is_some());
+        // A strip too large keeps its code and its place.
+        let large = Refusal::new("fillet.radius-too-large", "near (1.0000, 2.0000, 3.0000)");
+        let both = neither(exact(), large);
+        assert_eq!(both.code, "fillet.radius-too-large");
+        assert!(both.detail.contains("fillet.unsupported-topology"));
+        assert!(both.detail.ends_with("near (1.0000, 2.0000, 3.0000)"));
+        // Any other leaves the exact code and adds what it found.
+        let other = Refusal::new("tolerant.gate", "a face crosses itself");
+        let both = neither(exact(), other);
+        assert_eq!(both.code, "fillet.unsupported-topology");
+        assert!(both.detail.contains("tolerant.gate: a face crosses itself"));
+        // A request that contradicts itself is not built another way.
+        assert!(own_fault(&Refusal::new(
+            "chamfer.conflicting-distances",
+            ""
+        )));
+        assert!(!own_fault(&exact()));
     }
 }

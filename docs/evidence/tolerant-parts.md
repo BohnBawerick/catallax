@@ -76,7 +76,7 @@ On the version that was reviewed, 18 of the 82 results of the first family that 
 
 ## The 422 public files
 
-Each file took two cuts, a slot through the whole part, a boss, a mirrored copy, a row of three, and up to five fillets and five chamfers, at the default allowance of 20 million. Only fillets and chamfers that OpenCASCADE completes were tried. 386 files open with a tolerance, and 36 open exact and take the exact steps as before. The rows for fillets and chamfers are the count before [strips became sheets](tolerant-blends.md).
+Each file took two cuts, a slot through the whole part, a boss, a mirrored copy, a row of three, and up to five fillets and five chamfers, at the default allowance of 20 million. Only fillets and chamfers that OpenCASCADE completes were tried. 386 files open with a tolerance, and 36 open exact and take the exact steps as before. The rows for fillets and chamfers are the count before [strips became sheets](tolerant-blends.md). That document's table starts from 761 fillets and not 776: its first run died on two exact parts, whose 23 steps gave no answer, and 15 of those are fillets built here and 8 are steps refused here.
 
 | Step | Tried | Built | Refused | Files that take it | Built before the review |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -237,7 +237,7 @@ The review's table of moved files took OpenCASCADE's reading of its own file as 
 - **A step on an opened part leaves the corners of the lines its ball faces were cut along on the edges they crossed**, where the opened face is not joined again, as on a face that is not a ball's.
 
 - **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
-- **A face in two parts** is written as one face with two boundaries round it, and refused.
+- **A face in two parts** is written as a face for each part, each with one boundary round it and both with the face's name. It is no longer refused.
 - **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
 - **Fillets and chamfers.** 99 are refused on the public files ([what is left](tolerant-blends.md#what-is-left)).
 - **Work.** Rows and mirrors of the largest parts run out.

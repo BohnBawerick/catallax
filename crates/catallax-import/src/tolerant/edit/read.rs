@@ -8,7 +8,7 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul, sub};
+use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep, rules};
@@ -453,24 +453,17 @@ fn settle(solid: &mut Solid) -> Result<(), Refusal> {
         let Some(f) = face.surface.plane_frame() else {
             continue;
         };
+        // The area inside the face's loops, each edge's share as its curve
+        // gives it. A ring's area is what its outer loop holds less what its
+        // hole does, and in a thin ring the two differ by little: chords
+        // would make a rim in two arcs larger than the same rim in one, and
+        // by more than the ring is wide.
         let mut area = [0.0; 3];
         for u in face.loops.iter().flatten() {
             let e = &solid.edges[u.edge];
-            let n = if matches!(*e.curve, Curve::Line { .. }) {
-                1
-            } else {
-                12
-            };
-            for k in 0..n {
-                let at = |k: i32| {
-                    let s = f64::from(k) / f64::from(n);
-                    let p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
-                    sub(p, f.o)
-                };
-                let c = cross(at(k), at(k + 1));
-                let c = if u.forward { c } else { mul(c, -1.0) };
-                area = super::geom::add(area, c);
-            }
+            let c = e.curve.swept(e.range, f.o);
+            let c = if u.forward { c } else { mul(c, -1.0) };
+            area = super::geom::add(area, c);
         }
         let own = dot(area, f.z);
         let outward = if face.same { own } else { -own };

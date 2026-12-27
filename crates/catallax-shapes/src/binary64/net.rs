@@ -607,7 +607,6 @@ impl Strand {
                 dd: jet.dd.map(flat),
                 ..jet
             },
-            target,
         )
     }
     /// The parameter whose point, turned about the frame's axis as far as it
@@ -624,32 +623,24 @@ impl Strand {
         let l = f.local(target);
         let there = [l[0].hypot(l[1]), l[2]];
         // In the half plane of the axis: how far out, and how high.
-        self.nearest_plane(
-            &Law::Turned(*f, there),
-            range,
-            target,
-            round,
-            pay,
-            |jet| {
-                let own = |d: V| [dot(d, f.x), dot(d, f.y), dot(d, f.z)];
-                let (p, d, e) = (f.local(jet.p), own(jet.d[0]), own(jet.dd[0]));
-                let out = p[0].hypot(p[1]);
-                let (first, second) = if out > 0.0 {
-                    let first = (p[0] * d[0] + p[1] * d[1]) / out;
-                    let turn = (p[0] * d[1] - p[1] * d[0]) / out;
-                    (first, (p[0] * e[0] + p[1] * e[1] + turn * turn) / out)
-                } else {
-                    (d[0].hypot(d[1]), 0.0)
-                };
-                Jet {
-                    p: [out, p[2], 0.0],
-                    d: [[first, d[2], 0.0], [0.0; 3]],
-                    dd: [[second, e[2], 0.0], [0.0; 3], [0.0; 3]],
-                    ..jet
-                }
-            },
-            [there[0], there[1], 0.0],
-        )
+        self.nearest_plane(&Law::Turned(*f, there), range, target, round, pay, |jet| {
+            let own = |d: V| [dot(d, f.x), dot(d, f.y), dot(d, f.z)];
+            let (p, d, e) = (f.local(jet.p), own(jet.d[0]), own(jet.dd[0]));
+            let out = p[0].hypot(p[1]);
+            let (first, second) = if out > 0.0 {
+                let first = (p[0] * d[0] + p[1] * d[1]) / out;
+                let turn = (p[0] * d[1] - p[1] * d[0]) / out;
+                (first, (p[0] * e[0] + p[1] * e[1] + turn * turn) / out)
+            } else {
+                (d[0].hypot(d[1]), 0.0)
+            };
+            Jet {
+                p: [out, p[2], 0.0],
+                d: [[first, d[2], 0.0], [0.0; 3]],
+                dd: [[second, e[2], 0.0], [0.0; 3], [0.0; 3]],
+                ..jet
+            }
+        })
     }
     fn nearest_plane(
         &self,
@@ -659,8 +650,11 @@ impl Strand {
         round: bool,
         mut pay: impl FnMut() -> bool,
         map: impl Fn(Jet) -> Jet,
-        aim: V,
     ) -> Option<Nearest> {
+        let aim = match law {
+            Law::Own(aim) | Law::Swept(aim, _) => *aim,
+            Law::Turned(_, [out, up]) => [*out, *up, 0.0],
+        };
         let (limits, stop) = ([Some(range), None], self.0.grain(target));
         let paid = std::cell::RefCell::new(&mut pay);
         let found = self.0.nearest_by(

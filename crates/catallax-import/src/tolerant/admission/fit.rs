@@ -2049,6 +2049,8 @@ pub(super) fn check_recorded_body(
             let first_trim = evidence.native_trims.len();
             // The u/v of every sample as the file wrote it.
             let mut written_uv: Vec<Vec<[f64; 2]>> = Vec::new();
+            // Whether the face's side has said how far a loop turns at a pole.
+            let mut poled = false;
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
                 let mut previous: Option<NativeLocation> = None;
                 // The last two places of the use before.
@@ -2142,6 +2144,7 @@ pub(super) fn check_recorded_body(
                                     )?,
                                     _ => None,
                                 };
+                                poled |= over_a_pole.is_some();
                                 let aligned = over_a_pole.unwrap_or_else(|| {
                                     surface.align_parameters(
                                         written,
@@ -2197,7 +2200,10 @@ pub(super) fn check_recorded_body(
                     });
                 }
             }
-            if let Some(surface) = surface.as_ref().filter(|_| plane.is_none()) {
+            // Where a loop turns at a pole the face's side has placed it, and
+            // what the file wrote there says nothing: its curves may each be
+            // on a turn of their own and still fit in one turn together.
+            if let Some(surface) = surface.as_ref().filter(|_| plane.is_none() && !poled) {
                 keep_written_sheet(
                     surface,
                     &mut evidence.native_trims[first_trim..],
@@ -2278,10 +2284,11 @@ pub(super) fn check_recorded_body(
 /// Takes a face's u/v curves on the sheet its file wrote them on, where
 /// lining each one up with the one before it has moved them apart.
 ///
-/// A loop through a pole jumps in the angle there, and two loops of one face
-/// keep their places only on the sheet they were written on. The written
-/// sheet counts where it is one: every use follows its own curve without a
-/// jump, each goes on from the last or from a pole, and all fit in one turn.
+/// Two loops of one face keep their places only on the sheet they were
+/// written on. The written sheet counts where it is one: every use follows
+/// its own curve without a jump, each goes on from the last, and all fit in
+/// one turn. A face with a loop that turns at a pole is not asked: there the
+/// face's side says how far the loop turns ("poles::turned_over").
 fn keep_written_sheet(
     surface: &NativeSurface,
     trims: &mut [NativeTrim],

@@ -22,7 +22,7 @@ use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 mod arrange;
-pub(super) use arrange::arrange;
+pub(super) use arrange::{Arranged, Stay, arrange};
 
 /// Which of the two solids' material is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

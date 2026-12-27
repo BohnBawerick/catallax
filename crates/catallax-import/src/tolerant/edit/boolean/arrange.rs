@@ -99,20 +99,44 @@ fn aside_at(solid: &Solid, faces: [usize; 2], curve: &Curve, p: V) -> f64 {
     aside(curve, &surfaces, p)
 }
 
+/// What becomes of a part of a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tolerant::edit) enum Stay {
+    Gone,
+    /// It is a face of the solid.
+    Kept,
+    /// It is a face of what is left round the solid.
+    Rim,
+}
+
+/// The solid that faces close, and what is left round it.
+pub(in crate::tolerant::edit) struct Arranged {
+    pub solid: Solid,
+    /// The face each face of the solid is a part of.
+    pub sources: Vec<usize>,
+    /// The outer faces, the rims and the solid's faces from their other side.
+    pub round: Solid,
+}
+
 /// Cuts faces along each other and joins the parts that `keep` keeps into a
 /// closed solid. `apart` tells pairs that are known not to cross, and `laid`
 /// the edges that lie in a face beside those of its own. `keep` is
-/// given a face and points inside one part of it, those with the most room
-/// first. With the solid comes the face each of its faces is a part of.
+/// given
+/// a face and points inside one part of it, those with the most room first.
 /// `None` where no part is kept.
-#[allow(clippy::type_complexity)]
+///
+/// Each part that is `Rim` and the `outer` faces, which nothing here cuts, make
+/// a second solid with the kept parts turned over: what is left of a body that
+/// the first is taken out of.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::tolerant::edit) fn arrange(
     sheets: &Solid,
     apart: &dyn Fn(usize, usize) -> bool,
     laid: &[(usize, usize)],
-    keep: &mut dyn FnMut(usize, &[V], &mut Decider) -> Result<bool, Refusal>,
+    outer: &[Face],
+    keep: &mut dyn FnMut(usize, &[V], &mut Decider) -> Result<Stay, Refusal>,
     dec: &mut Decider,
-) -> Result<Option<(Solid, Vec<usize>)>, Refusal> {
+) -> Result<Option<Arranged>, Refusal> {
     let count = sheets.faces.len();
     let mut net = Net {
         read: Read::new(sheets, dec)?,
@@ -246,12 +270,7 @@ pub(in crate::tolerant::edit) fn arrange(
                 .map(|v| v.p)
                 .collect();
             let bounds = common.grown(1e-3 + 1e-3 * common.size());
-            let shared = sections(s, t, &bounds, &known, dec); // XPROBE
-            if let Err(e) = &shared { // XPROBE
-                let vs = |f: usize| sheets.faces[f].loops.iter().flatten().flat_map(|u| sheets.edges[u.edge].ends).collect::<BTreeSet<_>>(); // XPROBE
-                eprintln!("XPROBE pair {a} {b} common corners {:?} known {known:?} {e:?}\n   {}\n   {}", vs(a).intersection(&vs(b)).map(|v| sheets.vertices[*v].p).collect::<Vec<_>>(), format!("{s:?}").chars().take(260).collect::<String>(), format!("{t:?}").chars().take(260).collect::<String>()); // XPROBE
-            } // XPROBE
-            let shared = shared?;
+            let shared = sections(s, t, &bounds, &known, dec)?;
             for p in shared.corners {
                 if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
                     net.contact_at(p, [s, t]);
@@ -377,30 +396,14 @@ pub(in crate::tolerant::edit) fn arrange(
             .collect(),
         ..Solid::default()
     };
-    let mut sources = Vec::new();
+    let (mut sources, mut rims) = (Vec::new(), Vec::new());
     for (face, cuts) in inner.iter().enumerate() {
         let f = &sheets.faces[face];
         let rows: Vec<Vec<Dart>> = f
             .loops
             .iter()
-            .map(|row| {
-                row.iter()
-                    .flat_map(|u| {
-                        let mut run: Vec<Dart> = parts[u.edge]
-                            .iter()
-                            .map(|piece| Dart {
-                                piece: *piece,
-                                forward: u.forward,
-                            })
-                            .collect();
-                        if !u.forward {
-                            run.reverse();
-                        }
-                        run
-                    })
-                    .collect()
-            })
-            .filter(|row: &Vec<Dart>| !row.is_empty())
+            .map(|row| darts(row, &parts))
+            .filter(|row| !row.is_empty())
             .collect();
         let cuts: Vec<usize> = cuts.iter().copied().collect();
         dec.charge_work(1 + 4 * cuts.len() as u64)?;
@@ -415,13 +418,7 @@ pub(in crate::tolerant::edit) fn arrange(
             &net.vertices,
             &f.points,
             true,
-        );
-        if let Err(e) = &found { // XPROBE
-            eprintln!("XPROBE regions of {face} {}: {e:?}", format!("{:?}", f.surface).chars().take(260).collect::<String>()); // XPROBE
-            let near: Vec<f64> = e.detail.split('(').nth(1).unwrap_or("").split(')').next().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect(); // XPROBE
-            if near.len() == 3 { for (k, p) in pieces.iter().enumerate() { let own = cuts.contains(&k) || rows.iter().flatten().any(|d| d.piece == k); for t in p.range { let q = p.curve.point(t); if own && dist(q, [near[0], near[1], near[2]]) < 2e-3 { eprintln!("XPROBE  piece {k} inner {} others {:?} ends {:?} {:?} -> {:?} tols {:?} {}", cuts.contains(&k), (0..count).filter(|g| *g != face && (inner[*g].contains(&k) || sheets.faces[*g].loops.iter().flatten().any(|u| parts[u.edge].contains(&k)))).collect::<Vec<_>>(), p.ends, p.curve.point(p.range[0]), p.curve.point(p.range[1]), p.ends.map(|v| net.vertices[v].tol), format!("{:?}", p.curve).chars().take(12).collect::<String>()); break; } } } } // XPROBE
-        } // XPROBE
-        let found = found?;
+        )?;
         for region in found {
             let inside = points_in(&net.read, &region);
             if inside.is_empty() {
@@ -431,11 +428,10 @@ pub(in crate::tolerant::edit) fn arrange(
                 ));
             }
             let stays = keep(face, &inside, dec)?;
-            if !stays {
+            if stays == Stay::Gone {
                 continue;
             }
-            sources.push(face);
-            out.faces.push(Face {
+            let part = Face {
                 loops: region
                     .loops
                     .iter()
@@ -451,25 +447,87 @@ pub(in crate::tolerant::edit) fn arrange(
                     .collect(),
                 points: region.points.clone(),
                 ..f.clone()
-            });
+            };
+            if stays == Stay::Kept {
+                sources.push(face);
+                out.faces.push(part);
+            } else {
+                rims.push(part);
+            }
         }
     }
     if out.faces.is_empty() {
         return Ok(None);
     }
     if let Some(piece) = open_edge(&out) {
-        for (i, f) in out.faces.iter().enumerate() { for u in f.loops.iter().flatten() { let mut n = 0i32; for w in out.faces.iter().flat_map(|f| f.loops.iter().flatten()) { if w.edge == u.edge { n += if w.forward { 1 } else { -1 }; } } if n != 0 { eprintln!("XPROBE open edge {} of sheet {} {} ends {:?} {:?} {:?}", u.edge, sources[i], format!("{:?}", f.surface).chars().take(200).collect::<String>(), out.edges[u.edge].ends, out.edges[u.edge].curve.point(out.edges[u.edge].range[0]), out.edges[u.edge].curve.point(out.edges[u.edge].range[1])); } } } // XPROBE
-        let p = pieces[piece].middle();
-        return Err(refuse(
-            "tolerant.section",
-            format!(
-                "the moved faces do not close near ({:.3}, {:.3}, {:.3})",
-                p[0], p[1], p[2]
-            ),
-        ));
+        return Err(open_at(pieces[piece].middle()));
+    }
+    let mut round = Solid {
+        vertices: out.vertices.clone(),
+        edges: out.edges.clone(),
+        ..Solid::default()
+    };
+    if !outer.is_empty() {
+        round.faces.extend(outer.iter().map(|face| {
+            Face {
+                loops: face
+                    .loops
+                    .iter()
+                    .map(|row| {
+                        let of = |d: Dart| Use {
+                            edge: d.piece,
+                            forward: d.forward,
+                        };
+                        darts(row, &parts).into_iter().map(of).collect()
+                    })
+                    .collect(),
+                ..face.clone()
+            }
+        }));
+        round.faces.extend(rims);
+        round.faces.extend(out.faces.iter().map(|face| {
+            let mut face = face.clone();
+            face.turn_over();
+            face
+        }));
+        if let Some(piece) = open_edge(&round) {
+            return Err(open_at(pieces[piece].middle()));
+        }
+        finish(&mut round, dec)?;
     }
     finish(&mut out, dec)?;
-    Ok(Some((out, sources)))
+    Ok(Some(Arranged {
+        solid: out,
+        sources,
+        round,
+    }))
+}
+
+fn open_at(p: V) -> Refusal {
+    refuse(
+        "tolerant.section",
+        format!(
+            "the moved faces do not close near ({:.3}, {:.3}, {:.3})",
+            p[0], p[1], p[2]
+        ),
+    )
+}
+
+/// A boundary along the pieces that its edges were cut into.
+fn darts(row: &[Use], parts: &[Vec<usize>]) -> Vec<Dart> {
+    let mut out = Vec::new();
+    for u in row {
+        let run = parts[u.edge].iter().map(|piece| Dart {
+            piece: *piece,
+            forward: u.forward,
+        });
+        if u.forward {
+            out.extend(run);
+        } else {
+            out.extend(run.rev());
+        }
+    }
+    out
 }
 
 /// An edge that does not have as many uses one way as the other.

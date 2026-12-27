@@ -36,7 +36,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::{EdgeName, Origin, Role, StepId, VertexName};
 use catallax_topology::numerical::surface::skin;
 
-use super::boolean::arrange;
+use super::boolean::{Arranged, Stay, arrange};
 use super::geom::{
     Bounds, Curve, Frame, Map, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mul,
     norm, sub, unit,
@@ -783,6 +783,9 @@ fn root(
 /// the material where it is positive.
 pub(super) struct Level<'a> {
     pub read: &'a Read<'a>,
+    /// The faces as they were given, for what is left round a hollow. The body
+    /// that is read has the same in the same order, without their seams.
+    pub given: &'a [Face],
     pub kept: Vec<bool>,
     pub by: f64,
     pub step: &'a StepId,
@@ -792,8 +795,9 @@ pub(super) struct Level<'a> {
 
 impl Level<'_> {
     /// The body that the level bounds: what is left of the material where the
-    /// distance goes into it, and the grown body where it goes out.
-    pub fn solid(&self, dec: &mut Decider) -> Result<Solid, Refusal> {
+    /// distance goes into it, and the grown body where it goes out. With it
+    /// comes the wall round it, where it is a hollow.
+    pub fn solid(&self, dec: &mut Decider) -> Result<[Solid; 2], Refusal> {
         let solid = self.read.solid;
         let kept = Kept {
             read: self.read,
@@ -801,19 +805,19 @@ impl Level<'_> {
             seeds: vec![OnceCell::new(); solid.faces.len()],
         };
         let mut build = self.sheets(&kept, dec)?;
-        for (i, f) in build.out.faces.iter().enumerate() { eprintln!("XPROBE sheet {i} {} {:?}", format!("{:?}", f.surface).chars().take(150).collect::<String>(), f.origins.iter().map(|o| format!("{:?}", o.role).chars().take(60).collect::<String>()).collect::<Vec<_>>()); } // XPROBE
         let moved = build.out.faces.len();
-        // The openings, as they are.
+        // The openings, as they are, and the other faces of the body, which are
+        // the outer side of the wall.
         let shift = [build.out.vertices.len(), build.out.edges.len()];
         let open: Vec<usize> = (0..solid.faces.len()).filter(|f| !self.kept[*f]).collect();
-        if !open.is_empty() {
+        let mut outer = Vec::new();
+        if !self.keeps {
             build.out.vertices.extend(solid.vertices.iter().copied());
             build.out.edges.extend(solid.edges.iter().map(|e| Edge {
                 ends: e.ends.map(|v| v + shift[0]),
                 ..e.clone()
             }));
-            build.out.faces.extend(open.iter().map(|f| {
-                let face = &solid.faces[*f];
+            let shifted = |face: &Face| {
                 let loops = face.loops.iter().map(|row| {
                     let of = |u: &Use| Use {
                         edge: u.edge + shift[1],
@@ -826,7 +830,12 @@ impl Level<'_> {
                     points: face.points.iter().map(|v| v + shift[0]).collect(),
                     ..face.clone()
                 }
-            }));
+            };
+            build
+                .out
+                .faces
+                .extend(open.iter().map(|f| shifted(&solid.faces[*f])));
+            outer.extend(kept.faces.iter().map(|f| shifted(&self.given[*f])));
         }
         let wall = self.by.abs();
         let away = self.by.signum();
@@ -846,33 +855,37 @@ impl Level<'_> {
                 _ => 1e-9,
             })
             .collect();
-        let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<bool, Refusal> {
+        let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<Stay, Refusal> {
             let mut last = None;
             for p in inside.iter().take(12) {
                 if face >= moved {
                     let gap = kept.nearest(*p, dec)? - wall;
+                    // An opening is the hollow's as far as it is clear of the
+                    // wall, and the wall's rim beside it.
                     if gap.abs() > step {
-                        return Ok(gap > 0.0);
+                        return Ok(if gap > 0.0 { Stay::Kept } else { Stay::Rim });
                     }
                     continue;
                 }
                 if kept.nearest(*p, dec)? - wall < -off[face] {
-                    return Ok(false);
+                    return Ok(Stay::Gone);
                 }
                 let q = far(face, *p);
                 let gap = kept.nearest(q, dec)? - wall;
                 if gap <= 0.0 {
-                    return Ok(false);
+                    return Ok(Stay::Gone);
                 }
                 if gap < 0.5 * step {
                     continue;
                 }
                 if open.is_empty() {
-                    return Ok(true);
+                    return Ok(Stay::Kept);
                 }
                 match self.read.contains(q, dec) {
                     Err(error) if error.code == "tolerant.side" => last = Some(error),
-                    told => return told,
+                    Ok(true) => return Ok(Stay::Kept),
+                    Ok(false) => return Ok(Stay::Gone),
+                    Err(error) => return Err(error),
                 }
             }
             Err(last.unwrap_or_else(|| {
@@ -889,12 +902,17 @@ impl Level<'_> {
             let pair = (a.min(b), a.max(b));
             pair.0 >= moved || build.apart.contains(&pair)
         };
-        let level = arrange(&sheets, &apart, &build.laid, &mut keep, dec)?;
-        let Some((level, sources)) = level else {
+        let level = arrange(&sheets, &apart, &build.laid, &outer, &mut keep, dec)?;
+        let Some(Arranged {
+            solid,
+            sources,
+            round,
+        }) = level
+        else {
             return Err(self.none_left(&kept, dec)?);
         };
-        self.agrees(&kept, &level, &sources, moved, dec)?;
-        Ok(level)
+        self.agrees(&kept, &solid, &sources, moved, dec)?;
+        Ok([solid, round])
     }
 
     /// The refusal of a wall that leaves nothing inside it: the widest place
@@ -1083,7 +1101,6 @@ impl Level<'_> {
             } else if low * wall > JOINED {
                 Join::Part(high)
             } else {
-                eprintln!("XPROBE edge {edge} {low} {high} {:?} {:?} {:?}", solid.faces[a].surface, solid.faces[b].surface, e.curve); // XPROBE
                 return Err(refuse(
                     "tolerant.level-edge",
                     format!(
@@ -1209,8 +1226,7 @@ impl Level<'_> {
         build.past()?;
         build.settle();
         build.neighbours();
-        build.joined();
-        for (i, v) in build.out.vertices.iter().enumerate() { if !self.read.bounds.grown(3.0 * self.by.abs()).holds(v.p) { eprintln!("XPROBE far vertex {i} {v:?}"); for (k, e) in build.out.edges.iter().enumerate() { if e.ends.contains(&i) { eprintln!("XPROBE   edge {k} {:?} {:?} {:?} {}", e.range, e.curve.point(e.range[0]), e.curve.point(e.range[1]), format!("{:?}", e.curve).chars().take(700).collect::<String>()); } } } } // XPROBE
+        joined(&mut build.out);
         build.out.measure(&|_| true, dec)?;
         Ok(build)
     }
@@ -1270,6 +1286,7 @@ impl Build<'_> {
         inner.collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_face(
         &mut self,
         surface: Arc<Surface>,
@@ -1277,6 +1294,7 @@ impl Build<'_> {
         loops: Vec<Vec<Use>>,
         points: Vec<usize>,
         origins: Vec<Origin>,
+        over: usize,
     ) -> usize {
         self.about.push(BTreeSet::new());
         self.out.faces.push(Face {
@@ -1286,7 +1304,7 @@ impl Build<'_> {
             points,
             origins,
             tol: 0.0,
-            body: 0,
+            body: self.read.solid.faces[over].body,
         });
         self.out.faces.len() - 1
     }
@@ -1420,7 +1438,7 @@ impl Build<'_> {
             ..skin::SkinOptions::default()
         };
         let moved =
-            skin::move_skin(&skin, self.by, options, dec).map_err(|e| { eprintln!("XPROBE skin {faces:?} {} edges {:?}", format!("{e:?}").chars().take(200).collect::<String>(), skin.edges.iter().map(|e| (e.range, e.curve.degree, e.curve.controls.len(), e.curve.controls[0], *e.curve.controls.last().unwrap())).collect::<Vec<_>>()); for f in &skin.faces { eprintln!("XPROBE skin face {:?} {:?} {:?} {:?}", f.surface.degrees, f.surface.knots, f.surface.controls, f.surface.weights); } e }).map_err(|refusal| match refusal { // XPROBE
+            skin::move_skin(&skin, self.by, options, dec).map_err(|refusal| match refusal {
                 skin::SkinRefusal::TooFar(limit) => {
                     let [p, q] = limit.points;
                     match limit.why {
@@ -1474,6 +1492,7 @@ impl Build<'_> {
                 loops,
                 Vec::new(),
                 names,
+                f,
             );
             self.about[own] = self.around(f);
         }
@@ -1598,7 +1617,7 @@ impl Build<'_> {
             points.push(self.out.vertices.len() - 1);
         }
         let names = self.names_of(i);
-        let own = self.push_face(Arc::clone(surface), face.same, loops, points, names);
+        let own = self.push_face(Arc::clone(surface), face.same, loops, points, names, i);
         self.tips.extend(rings);
         self.about[own] = self.around(i);
         Ok(())
@@ -1675,12 +1694,14 @@ impl Build<'_> {
             return Ok(());
         }
         let mut names: Vec<Origin> = Vec::new();
-        for face in &self.read.solid.faces {
+        let mut over = 0;
+        for (i, face) in self.read.solid.faces.iter().enumerate() {
             let mut on = face.loops.iter().flatten();
             if face.points.contains(&v)
                 || on.any(|u| self.read.solid.edges[u.edge].ends.contains(&v))
             {
                 names.extend(face.origins.first().cloned());
+                over = i;
             }
         }
         names.sort();
@@ -1702,6 +1723,7 @@ impl Build<'_> {
             Vec::new(),
             Vec::new(),
             origins,
+            over,
         );
         self.laid.extend(laid.iter().map(|edge| (*edge, own)));
         // No sheet over a face or an edge at the vertex comes nearer to it than
@@ -2050,7 +2072,7 @@ impl Build<'_> {
             let back = self.arc(edge, 1 - last, &section, [near.edge, other.edge], true)?;
             vec![vec![near, on, other, back]]
         };
-        let own = self.push_face(Arc::new(surface), same, loops, points, names);
+        let own = self.push_face(Arc::new(surface), same, loops, points, names, a);
         self.about[own] = e.ends.into_iter().collect();
         Ok(())
     }
@@ -2356,33 +2378,6 @@ impl Build<'_> {
         Ok(self.push_edge(curve, [0.0, 1.0], ends))
     }
 
-    /// Makes one corner of those that fall together. A file may have two at one
-    /// place with an edge of no length between them.
-    fn joined(&mut self) {
-        const NEAR: f64 = 1e-6;
-        let all = &self.out.vertices;
-        let mut stands: Vec<usize> = (0..all.len()).collect();
-        for i in 0..all.len() {
-            let found = (0..i).find(|k| stands[*k] == *k && dist(all[*k].p, all[i].p) <= NEAR);
-            stands[i] = found.unwrap_or(i);
-        }
-        let mut none = vec![false; self.out.edges.len()];
-        for (e, none) in self.out.edges.iter_mut().zip(&mut none) {
-            let closed = e.ends[0] == e.ends[1];
-            e.ends = e.ends.map(|v| stands[v]);
-            *none = !closed && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * NEAR;
-        }
-        for face in &mut self.out.faces {
-            for row in &mut face.loops {
-                row.retain(|u| !none[u.edge]);
-            }
-            face.loops.retain(|row| !row.is_empty());
-            for v in &mut face.points {
-                *v = stands[*v];
-            }
-        }
-    }
-
     /// Notes the sheets that are neighbours: those that share an edge, and
     /// those that together go once round a corner.
     fn neighbours(&mut self) {
@@ -2415,6 +2410,34 @@ impl Build<'_> {
                     self.apart.extend(faces.range(a + 1..).map(|b| (*a, *b)));
                 }
             }
+        }
+    }
+}
+
+/// Makes one corner of those that fall together, and takes away an edge of no
+/// length between two of them. A file may have either, and what goes round a
+/// corner has to find all that is there.
+pub(super) fn joined(solid: &mut Solid) {
+    const NEAR: f64 = 1e-6;
+    let all = &solid.vertices;
+    let mut stands: Vec<usize> = (0..all.len()).collect();
+    for i in 0..all.len() {
+        let found = (0..i).find(|k| stands[*k] == *k && dist(all[*k].p, all[i].p) <= NEAR);
+        stands[i] = found.unwrap_or(i);
+    }
+    let mut none = vec![false; solid.edges.len()];
+    for (e, none) in solid.edges.iter_mut().zip(&mut none) {
+        let closed = e.ends[0] == e.ends[1];
+        e.ends = e.ends.map(|v| stands[v]);
+        *none = !closed && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * NEAR;
+    }
+    for face in &mut solid.faces {
+        for row in &mut face.loops {
+            row.retain(|u| !none[u.edge]);
+        }
+        face.loops.retain(|row| !row.is_empty());
+        for v in &mut face.points {
+            *v = stands[*v];
         }
     }
 }
@@ -2636,6 +2659,7 @@ mod tests {
         let step = StepId::new("wall").unwrap();
         let level = |by: f64| Level {
             read: &read,
+            given: &rod.faces,
             kept: vec![true; rod.faces.len()],
             by,
             step: &step,
@@ -2647,7 +2671,7 @@ mod tests {
             seeds: vec![OnceCell::new(); rod.faces.len()],
         };
         let sheets = rod.faces.len();
-        let hollow = level(-2.0).solid(dec).unwrap();
+        let [hollow, _] = level(-2.0).solid(dec).unwrap();
         let mut judge = |by: f64, hollow: &Solid| {
             let sources: Vec<usize> = (0..hollow.faces.len()).collect();
             level(by)

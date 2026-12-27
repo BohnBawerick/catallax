@@ -382,8 +382,8 @@ impl EditSolid {
     }
 
     /// Hollows the body to a wall of one thickness: what lies within `wall` of
-    /// the faces that are not `open` (RECIPE.md section 4.7). The hollow is
-    /// built as a body and taken out as any other cut.
+    /// the faces that are not `open` (RECIPE.md section 4.7). The wall is judged
+    /// as the ordinary cut of the hollow out of the body.
     pub fn shell(
         &self,
         open: &[FaceRef],
@@ -391,39 +391,35 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let hollow = Self {
-            solid: self.hollow(open, wall, step, dec)?,
-            kept: None,
-            copies: None,
-        };
-        self.boolean(&hollow, BooleanKind::Subtract, dec)
-    }
-
-    fn hollow(
-        &self,
-        open: &[FaceRef],
-        wall: f64,
-        step: &StepId,
-        dec: &mut Decider,
-    ) -> Result<Solid, Refusal> {
         if !(wall.is_finite() && wall > 0.0) {
             return Err(refuse(
                 "distance.non-positive-thickness",
                 "a wall needs a thickness above zero",
             ));
         }
-        let own = level::unseamed(&self.solid);
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
         let open = level::chosen(&read, open)?;
-        let kept = (0..self.solid.faces.len()).map(|f| !open.contains(&f));
-        level::Level {
+        let kept = (0..own.faces.len()).map(|f| !open.contains(&f));
+        let [hollow, mut round] = level::Level {
             kept: kept.collect(),
             read: &read,
+            given: &given.faces,
             by: -wall,
             step,
             keeps: false,
         }
-        .solid(dec)
+        .solid(dec)?;
+        round.touches.clone_from(&self.solid.touches);
+        let parts = [&self.solid, &hollow];
+        let (_, kept) = gate::judge(&parts, BooleanKind::Subtract, Some(&round), dec)?;
+        Ok(Self {
+            solid: round,
+            kept: kept.map(std::sync::Arc::new),
+            copies: None,
+        })
     }
 
     /// The body grown by a distance, or shrunk where it is negative: what lies
@@ -433,11 +429,14 @@ impl EditSolid {
         if by == 0.0 {
             return Ok(self.clone());
         }
-        let own = level::unseamed(&self.solid);
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
-        let solid = level::Level {
-            kept: vec![true; self.solid.faces.len()],
+        let [solid, _] = level::Level {
+            kept: vec![true; own.faces.len()],
             read: &read,
+            given: &given.faces,
             by,
             step,
             keeps: true,

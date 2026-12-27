@@ -673,7 +673,8 @@ impl<'a, F> Reader<'a, F> {
             let turned = flat
                 || self.border(face).all(|(point, normal)| {
                     let off = unit(round.wall.split(point).1);
-                    dot(normal, cross(round.wall.axis, off)).abs() < 1e-2
+                    let known = dot(normal, normal) > 0.5;
+                    known && dot(normal, cross(round.wall.axis, off)).abs() < 1e-2
                 });
             let mut next = Vec::new();
             let mut leads_on = turned;

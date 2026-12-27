@@ -358,6 +358,77 @@ impl Plain {
     }
 }
 
+/// A face's surface, ready to be asked for normals out of the material.
+struct Side {
+    plain: Option<Plain>,
+    /// The surface itself where it is not a plain one.
+    carrier: Option<Carrier>,
+    /// One, or minus one where the face looks against its surface.
+    turn: f64,
+    /// Whether it is a cylinder or cone, or looks like one between its edges.
+    round: bool,
+}
+impl Side {
+    fn of(
+        import: &TolerantImport,
+        face: &TolerantFace,
+        trims: &FaceTrims<'_>,
+        recorded: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let plain = Plain::of(&face.surface);
+        let carrier = match (&plain, face_surface(import, face, dec)?) {
+            (Some(_), _) => None,
+            (None, Some(source)) => Some(Carrier::Native(NativeChart::new(source, recorded, dec)?)),
+            (None, None) => Some(Carrier::Inferred(SourceChart::new(&face.surface, dec)?)),
+        };
+        let against = carrier.as_ref().is_some_and(Carrier::faces_back);
+        let mut side = Self {
+            round: plain.as_ref().is_some_and(|plain| plain.wall().is_some()),
+            plain,
+            carrier,
+            turn: if face.same_sense == against {
+                -1.0
+            } else {
+                1.0
+            },
+        };
+        if side.carrier.is_some() {
+            let mut reach = Reach::default();
+            for boundary in 0..face.loops.len() {
+                let rows = trims.get(&(face.name.as_str(), boundary));
+                for sample in rows.into_iter().flatten().flat_map(|trim| &trim.samples) {
+                    reach.take(sample.surface.parameters);
+                }
+            }
+            side.round = Wall::through(&side.inner(reach, dec)?).is_some();
+        }
+        Ok(side)
+    }
+
+    fn outward(&self, normal: Option<P>) -> P {
+        normal
+            .and_then(unit)
+            .map_or([0.0; 3], |normal| scale(normal, self.turn))
+    }
+
+    /// A few places of the surface between a face's edges, with the normals.
+    fn inner(&self, reach: Reach, dec: &mut Decider) -> Result<Vec<(P, P)>, Refusal> {
+        let mut inner = Vec::new();
+        let Some(carrier) = &self.carrier else {
+            return Ok(inner);
+        };
+        for uv in reach.inner() {
+            if let Some(place) = optional(carrier.position(uv, dec))?
+                && let Some(normal) = optional(carrier.normal(uv, dec))?
+            {
+                inner.push((place, self.outward(Some(normal))));
+            }
+        }
+        Ok(inner)
+    }
+}
+
 /// The boundary of a body for [`crate::skin`]: the points of its edges, and
 /// the surfaces' own normals where the recorded trims put those points.
 pub(crate) fn tolerant_skin(
@@ -372,7 +443,11 @@ pub(crate) fn tolerant_skin(
         .definition();
     import.compile_carriers(index, dec).map_err(source_error)?;
     let (first_trim, face_trims) = body_trims(import, body.name());
-    let options = PreviewOptions::default();
+    // The points are the curve's own at any spacing. This one keeps the turns.
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("2/5").expect("constant"),
+        ..PreviewOptions::default()
+    };
     let mut rows = Vec::with_capacity(body.edges().len());
     for edge in body.edges() {
         let row = |dec: &mut Decider| -> Result<Vec<(f64, P)>, Refusal> {
@@ -406,30 +481,39 @@ pub(crate) fn tolerant_skin(
         faces: Vec::new(),
         unread: Vec::new(),
     };
-    for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+    let faces: Vec<&TolerantFace> = body
+        .shells()
+        .iter()
+        .flat_map(|shell| &shell.faces)
+        .collect();
+    let mut sides = Vec::with_capacity(faces.len());
+    let mut beside_wall = vec![false; rows.len()];
+    for face in &faces {
+        let recorded = recorded_tolerance(body, face);
+        let side = optional(Side::of(import, face, &face_trims, recorded, dec))?;
+        if side.as_ref().is_some_and(|side| side.round) {
+            for usage in face.loops.iter().flat_map(|boundary| &boundary.edges) {
+                beside_wall[usage.edge] = true;
+            }
+        }
+        sides.push(side.map(|side| (side, recorded)));
+    }
+    for (face, side) in faces.into_iter().zip(sides) {
+        let Some((side, recorded)) = side else {
+            skin.unread.push(face.name.clone());
+            continue;
+        };
+        let Side { plain, carrier, .. } = &side;
+        // Finding a point on a spline is dear, and only a round wall and the
+        // faces beside one are ever asked for their normals.
+        let asked = plain.is_some()
+            || face
+                .loops
+                .iter()
+                .flat_map(|boundary| &boundary.edges)
+                .any(|usage| beside_wall[usage.edge]);
         let read = |dec: &mut Decider| -> Result<SkinFace<String>, Refusal> {
-            // A simple surface has its normal at a point; another is asked
-            // where the point lies on it.
-            let plain = Plain::of(&face.surface);
-            let recorded = recorded_tolerance(body, face);
-            let carrier = match (&plain, face_surface(import, face, dec)?) {
-                (Some(_), _) => None,
-                (None, Some(source)) => {
-                    Some(Carrier::Native(NativeChart::new(source, recorded, dec)?))
-                }
-                (None, None) => Some(Carrier::Inferred(SourceChart::new(&face.surface, dec)?)),
-            };
-            let against = carrier.as_ref().is_some_and(Carrier::faces_back);
-            let turn = if face.same_sense == against {
-                -1.0
-            } else {
-                1.0
-            };
-            let outward = |normal: Option<P>| {
-                normal
-                    .and_then(unit)
-                    .map_or([0.0; 3], |normal| scale(normal, turn))
-            };
+            let outward = |normal: Option<P>| side.outward(normal);
             let mut reach = Reach::default();
             let mut uses = Vec::new();
             for (boundary_index, boundary) in face.loops.iter().enumerate() {
@@ -446,7 +530,11 @@ pub(crate) fn tolerant_skin(
                     let mut normals = Vec::with_capacity(row.len());
                     let mut last = None;
                     for &(fraction, place) in row {
-                        let Some(carrier) = &carrier else {
+                        if !asked {
+                            normals.push([0.0; 3]);
+                            continue;
+                        }
+                        let Some(carrier) = carrier else {
                             normals.push(outward(plain.as_ref().and_then(|p| p.normal(place))));
                             continue;
                         };
@@ -481,18 +569,12 @@ pub(crate) fn tolerant_skin(
                     });
                 }
             }
-            let wall = match (&plain, &carrier) {
+            let wall = match (plain, carrier) {
                 (Some(plain), _) => plain.wall(),
-                (None, Some(carrier)) => {
-                    let mut inner = Vec::new();
-                    for uv in reach.inner() {
-                        if let Some(place) = optional(carrier.position(uv, dec))? {
-                            inner.push((place, outward(optional(carrier.normal(uv, dec))?)));
-                        }
-                    }
-                    fitted(&skin.edges, &uses, inner)
+                (None, Some(_)) if side.round => {
+                    fitted(&skin.edges, &uses, side.inner(reach, dec)?)
                 }
-                (None, None) => None,
+                _ => None,
             };
             Ok(SkinFace {
                 face: face.name.clone(),

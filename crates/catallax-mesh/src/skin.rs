@@ -52,7 +52,8 @@ pub struct SkinUse {
     /// is to its left.
     pub forward: bool,
     /// The unit normal out of the material at each of the edge's points, in
-    /// the order of those points. Zero where the surface has none.
+    /// the order of those points. Zero where the surface has none, and on a
+    /// face that is neither a wall nor beside one, where it may not be sought.
     pub normals: Vec<Xyz>,
 }
 

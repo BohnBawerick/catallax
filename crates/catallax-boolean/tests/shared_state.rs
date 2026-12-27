@@ -433,6 +433,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         Kind::Uncharged,
     ),
     ("catallax-step/src/fit.rs", "WEIGHTS", Kind::Uncharged),
+    // Which faces of a body meet at each edge and vertex. Reading the handles
+    // makes no decision and runs no arithmetic.
+    (
+        "catallax-topology/src/model/incidence.rs",
+        "Incidences",
+        Kind::Uncharged,
+    ),
 ];
 
 const MARKERS: [&str; 9] = [

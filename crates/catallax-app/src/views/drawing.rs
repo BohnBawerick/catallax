@@ -1029,7 +1029,7 @@ pub fn edge_drawing(
 ) -> Result<Answer<DrawnCurve>, QueryRefusal> {
     drawing_query(model, &[body], || {
         dec.check_deadline()?;
-        if !model.edges_of_body(body).contains(&edge) {
+        if model.incidence(body).faces_at_edge(edge).is_none() {
             return Err(Refusal::new(
                 "app.curve-edge",
                 "edge is not in the queried body",
@@ -1052,7 +1052,7 @@ pub fn face_drawing_loops(
 ) -> Result<Answer<Vec<Vec<DrawnEdge>>>, QueryRefusal> {
     drawing_query(model, &[body], || {
         dec.check_deadline()?;
-        if !model.faces_of_body(body).contains(&face) {
+        if !model.incidence(body).has_face(face) {
             return Err(Refusal::new(
                 "app.loop-face",
                 "face is not in the queried body",

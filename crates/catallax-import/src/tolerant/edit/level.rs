@@ -208,7 +208,10 @@ fn fit<const D: usize>(
     let (low, high) = (stops[0], stops[stops.len() - 1]);
     let node = |t: f64, step: f64| -> Option<Node<D>> {
         let p = of(t)?;
-        let h = 1e-4 * step;
+        // Wide enough that the last digits of a point found on a spline do not
+        // count, and still far inside the span: what this leaves out of the
+        // slope goes down with the third power of the span, as the cubic does.
+        let h = 5e-3 * step;
         let side = |h: f64| -> Option<[f64; D]> {
             if t + 2.0 * h < low || t + 2.0 * h > high {
                 return None;

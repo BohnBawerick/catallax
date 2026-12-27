@@ -16,7 +16,12 @@ use crate::{
 };
 
 mod exchange;
-mod tree;
+mod place;
+pub(crate) mod tree;
+
+pub(crate) use exchange::lists_items;
+pub(crate) use place::Place;
+pub(crate) use tree::Tree;
 
 pub use exchange::{
     StepAssembly, StepComponent, StepContent, StepDefinition, StepProblem, compose_step_assembly,
@@ -48,16 +53,17 @@ pub fn read_step_assembly(
     bytes: &[u8],
     dec: &mut Decider,
 ) -> Result<Assembly<Part>, ImportRefusal> {
-    let graph = parse(bytes)?;
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let graph = source.source_graph();
     dec.charge_work(graph.len() as u64)
         .map_err(crate::recognize::source_error)?;
-    let scale = source_length_scale(&graph, dec)?;
+    let scale = source_length_scale(graph, dec)?;
 
-    let (leaf_relationships, relationship_error) = RepresentationLinks::read(&graph);
+    let (leaf_relationships, relationship_error) = RepresentationLinks::read(graph);
     if let Some(error) = relationship_error {
         return Err(error);
     }
-    let tree = tree::Tree::read(&graph);
+    let tree = tree::Tree::read(&source, dec);
     let mut representations = BTreeMap::new();
     for (&id, definition) in &tree.definitions {
         match definition.shapes.as_slice() {
@@ -79,9 +85,9 @@ pub fn read_step_assembly(
         }
     }
     let mut styles = BTreeMap::<u64, Vec<u64>>::new();
-    for (&id, entry) in &graph {
+    for (&id, entry) in graph {
         if entry.type_name() == "STYLED_ITEM" {
-            let fields = fields(&graph, id, "STYLED_ITEM")?;
+            let fields = fields(graph, id, "STYLED_ITEM")?;
             styles
                 .entry(reference(fields, 2)?)
                 .or_default()
@@ -100,10 +106,10 @@ pub fn read_step_assembly(
         .collect();
     let mut representation_items = BTreeMap::new();
     for id in representation_ids {
-        let (frames, geometry): (BTreeSet<_>, BTreeSet<_>) = items(&graph, id)?
+        let (frames, geometry): (BTreeSet<_>, BTreeSet<_>) = items(graph, id)?
             .into_iter()
             .filter(|item| !tree.mapped.contains(item))
-            .partition(|item| is_frame(&graph, *item));
+            .partition(|item| is_frame(graph, *item));
         representation_items.insert(id, (frames, geometry));
     }
     let mut child_definitions = BTreeSet::new();
@@ -119,6 +125,7 @@ pub fn read_step_assembly(
         }
         let placement = usage
             .placement
+            .and_then(|placement| placement.ok_or("has no transform"))
             .map_err(|reason| invalid(format!("occurrence #{id} {reason}")))?;
         if !placement.listed {
             return Err(invalid(format!(
@@ -126,8 +133,8 @@ pub fn read_step_assembly(
             )));
         }
         let mut pose = |frame: tree::Frame| {
-            let scale = representation_scale(&graph, frame.representation).unwrap_or(scale.clone());
-            let placement = source_placement(&graph, frame.item, &scale, dec)?;
+            let scale = representation_scale(graph, frame.representation).unwrap_or(scale.clone());
+            let placement = source_placement(graph, frame.item, &scale, dec)?;
             let vector = |[x, y, z]: crate::Vec3| RVector3::new(x, y, z);
             let rotation = Rotation::from_frame(
                 &vector(placement.axis).to_real(),
@@ -169,7 +176,7 @@ pub fn read_step_assembly(
         .filter(|(definition, _)| !children.contains_key(definition))
         .map(|(&definition, rep)| (rep.shape, definition))
         .collect();
-    let mut pmi = read_assembly_pmi(&graph, &leaf_shapes)?;
+    let mut pmi = read_assembly_pmi(graph, &leaf_shapes)?;
     let mut products = Vec::new();
     for (&id, rep) in &representations {
         let name = tree.definitions[&id]
@@ -225,7 +232,7 @@ pub fn read_step_assembly(
                     "part #{id} has unsupported representation items"
                 )));
             }
-            let colour = part_colour(&graph, &styles, &geometry_items)?;
+            let colour = part_colour(graph, &styles, &geometry_items)?;
             let pmi = pmi.remove(&rep.shape).expect("indexed leaf PMI");
             let faces: BTreeSet<_> = geometry
                 .named_faces()
@@ -316,6 +323,9 @@ fn representation_scale(graph: &Graph, representation: u64) -> Option<Rational> 
 pub(crate) struct RepresentationLinks {
     links: BTreeMap<u64, BTreeSet<u64>>,
     owners: BTreeMap<u64, BTreeSet<u64>>,
+    /// The representations a mapped item or a transformation puts in one or it in
+    /// them.
+    apart: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl RepresentationLinks {
@@ -336,9 +346,48 @@ impl RepresentationLinks {
                 owners.entry(*representation).or_default().insert(*shape);
             }
         }
+        // One a usage names says where a part is used, not that two shapes are one.
+        let used: BTreeSet<u64> = graph
+            .values()
+            .filter_map(|entry| {
+                let usage = entry.part("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")?;
+                reference(usage, 0).ok()
+            })
+            .collect();
+        // Nor are two shapes one where a mapped item or a transformation puts
+        // one of them in the other.
+        let mut apart = BTreeMap::<u64, BTreeSet<u64>>::new();
+        let mut part = |a: u64, b: u64| {
+            apart.entry(a).or_default().insert(b);
+            apart.entry(b).or_default().insert(a);
+        };
+        for (&id, entry) in graph {
+            if entry
+                .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                .is_some()
+                && let Some((a, b, _)) = tree::related(graph, id)
+            {
+                part(a, b);
+            }
+        }
+        if graph
+            .values()
+            .any(|entry| entry.part("MAPPED_ITEM").is_some())
+        {
+            for &using in graph.keys() {
+                let items = tree::representation(graph, using).map_or_else(Vec::new, |r| r.0);
+                for inner in items
+                    .into_iter()
+                    .filter_map(|item| tree::mapped_item(graph, using, item))
+                {
+                    part(using, inner.child);
+                }
+            }
+        }
         let mut error = None;
-        for entry in graph.values() {
-            if entry.part("SHAPE_REPRESENTATION_RELATIONSHIP").is_none()
+        for (id, entry) in graph {
+            if used.contains(id)
+                || entry.part("SHAPE_REPRESENTATION_RELATIONSHIP").is_none()
                 || entry
                     .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                     .is_some()
@@ -349,6 +398,7 @@ impl RepresentationLinks {
                 .part("REPRESENTATION_RELATIONSHIP")
                 .unwrap_or(&entry.parts[0].1);
             match reference(relation, 2).and_then(|a| Ok((a, reference(relation, 3)?))) {
+                Ok((a, b)) if apart.get(&a).is_some_and(|apart| apart.contains(&b)) => {}
                 Ok((a, b)) => {
                     if let (Some(a_owners), Some(b_owners)) = (owners.get(&a), owners.get(&b))
                         && a_owners != b_owners
@@ -380,7 +430,12 @@ impl RepresentationLinks {
                 }
             }
         }
-        (Self { links, owners }, error)
+        let links = Self {
+            links,
+            owners,
+            apart,
+        };
+        (links, error)
     }
 
     pub(crate) fn reaches_outside(&self, owner: u64, selected: &BTreeSet<u64>) -> bool {
@@ -397,6 +452,26 @@ impl RepresentationLinks {
 
     pub(crate) fn related(&self, root: u64) -> impl Iterator<Item = u64> + '_ {
         std::iter::once(root).chain(self.links.get(&root).into_iter().flatten().copied())
+    }
+
+    /// The representations that place this one or that it places.
+    pub(crate) fn apart(&self, id: u64) -> impl Iterator<Item = u64> + '_ {
+        self.apart.get(&id).into_iter().flatten().copied()
+    }
+
+    /// The representation and all that belong with it, directly or through others.
+    pub(crate) fn all_related(&self, root: u64) -> Vec<u64> {
+        let mut found = vec![root];
+        let mut next = 0;
+        while let Some(&id) = found.get(next) {
+            next += 1;
+            for other in self.related(id) {
+                if !found.contains(&other) {
+                    found.push(other);
+                }
+            }
+        }
+        found
     }
 }
 
@@ -515,17 +590,19 @@ fn side_colours(
 /// lists the face. Colours of shells, solids and parts are not given to
 /// faces here; [`read_step_assembly`] reads part colours.
 pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
-    let graph = parse(bytes)?;
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let source = source.assembled(None, false, &mut Decider::default())?;
+    let graph = source.source_graph();
     let mut styled = BTreeMap::<u64, Vec<u64>>::new();
     let mut layers = BTreeMap::<u64, String>::new();
-    for (&id, entry) in &graph {
+    for (&id, entry) in graph {
         let kind = entry.type_name();
         if kind == "STYLED_ITEM" || kind == "OVER_RIDING_STYLED_ITEM" {
-            let fields = fields(&graph, id, kind)?;
+            let fields = fields(graph, id, kind)?;
             // A later styling of the same item replaces an earlier one.
             styled.insert(reference(fields, 2)?, references(fields, 1)?);
         } else if kind == "PRESENTATION_LAYER_ASSIGNMENT" {
-            let fields = fields(&graph, id, kind)?;
+            let fields = fields(graph, id, kind)?;
             let Some(Param::Str(name)) = fields.first() else {
                 return Err(invalid("a layer assignment needs a name"));
             };
@@ -535,13 +612,13 @@ pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, Imp
         }
     }
     let mut out = BTreeMap::new();
-    for (&id, entry) in &graph {
+    for (&id, entry) in graph {
         if entry.part("ADVANCED_FACE").is_none() && entry.part("FACE_SURFACE").is_none() {
             continue;
         }
         let colour = match styled.get(&id) {
             Some(assignments) => {
-                let ([positive, negative], _) = side_colours(&graph, assignments)?;
+                let ([positive, negative], _) = side_colours(graph, assignments)?;
                 if positive != negative {
                     return Err(invalid(format!(
                         "the colour of face #{id} differs between its sides"

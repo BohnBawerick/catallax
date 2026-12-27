@@ -798,7 +798,8 @@ fn read_with_document(
         actual,
         bytes.len() as u64,
         crate::recorded::written_tolerance(bytes),
-    );
+        dec,
+    )?;
     let file = match parsed.certified_view(dec) {
         Ok(file) => from_file(file, expected_sha256, options, dec)?,
         Err(ImportRefusal::Unsupported { .. }) => {

@@ -181,7 +181,7 @@ impl Motion {
 
 /// A curve in space.
 #[derive(Debug)]
-pub(super) struct PlainCurve {
+pub(crate) struct PlainCurve {
     form: CurveForm,
     /// What one of the file's parameters is in a conic's own.
     rate: f64,
@@ -614,7 +614,7 @@ pub(super) struct Nearest {
 }
 
 #[derive(Debug)]
-pub(super) struct PlainSurface {
+pub(crate) struct PlainSurface {
     form: SurfaceForm,
     angle: f64,
     /// Millimetres for one of the file's lengths.

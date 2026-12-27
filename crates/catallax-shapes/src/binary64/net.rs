@@ -265,28 +265,13 @@ impl Net {
     /// The controls of the part between parameters of one span each way: the
     /// blossom at the part's ends (Ramshaw, "Blossoms are polar forms", 1989).
     pub fn piece(&self, part: [[f64; 2]; 2]) -> Vec<[f64; 4]> {
-        let first: [usize; 2] = std::array::from_fn(|i| {
+        let spans: [usize; 2] = std::array::from_fn(|i| {
             let [low, high] = part[i];
-            self.axis(i).span(low + 0.5 * (high - low), Knot::Starts) - self.degree[i]
+            self.axis(i).span(low + 0.5 * (high - low), Knot::Starts)
         });
-        let cut = |i: usize, controls: Vec<[f64; 4]>| -> Vec<[f64; 4]> {
-            let (axis, degree, [from, to]) = (self.axis(i), self.degree[i], part[i]);
-            (0..=degree)
-                .map(|late| {
-                    let mut points = controls.clone();
-                    for round in 1..=degree {
-                        let t = if round <= late { to } else { from };
-                        for j in (round..=degree).rev() {
-                            let (low, high) = (first[i] + j, first[i] + j + degree + 1 - round);
-                            let share = axis.past(low, t) / axis.width(low, high);
-                            points[j] = std::array::from_fn(|x| {
-                                (1.0 - share) * points[j - 1][x] + share * points[j][x]
-                            });
-                        }
-                    }
-                    points[degree]
-                })
-                .collect()
+        let first: [usize; 2] = std::array::from_fn(|i| spans[i] - self.degree[i]);
+        let cut = |i: usize, controls: Vec<[f64; 4]>| {
+            self.axis(i).restricted(spans[i], &controls, part[i])
         };
         let [m, n] = self.degree;
         let rows: Vec<Vec<[f64; 4]>> = (0..=m)

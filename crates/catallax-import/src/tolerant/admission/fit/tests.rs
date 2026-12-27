@@ -181,8 +181,7 @@ fn a_file_uv_curve_at_another_speed_is_given_the_parameter_of_its_edge() {
     let (surface, edge) = speeds_use(&parsed, &scale, &mut dec);
     let mut context = Context::new(&parsed, &scale, AngleUnit::Radians, BTreeMap::new(), 0.01);
     let mut read = |entity: u64, dec: &mut Decider| {
-        let pcurve =
-            NativeUvCurve::from_source(&parsed, entity, &scale, AngleUnit::Radians, dec).unwrap();
+        let pcurve = NativeUvCurve::from_source(&parsed, entity, AngleUnit::Radians, dec).unwrap();
         import_gap::read_use(
             &mut context,
             &import_gap::FileUse {

@@ -49,6 +49,13 @@ fn set_off([least, most]: [f64; 2], by: f64) -> [f64; 2] {
     [(least - by).max(by - most).max(0.0), most + by]
 }
 
+/// A place that is only the nearest one known, where the search stopped with
+/// something left that could be as near as `unseen`.
+fn sure(mut at: Climb, unseen: f64) -> Climb {
+    at.settled &= at.gap - unseen <= SURE_MM;
+    at
+}
+
 impl PlainCurve {
     /// Whether it has ends or repeats.
     fn is_bounded(&self) -> bool {
@@ -168,6 +175,7 @@ impl PlainCurve {
             &own
         };
         let price = self.price;
+        let mut unseen = f64::INFINITY;
         for run in runs {
             let off = set_off(run.off, off);
             let region = [run.range, [0.0, 1.0]];
@@ -192,9 +200,12 @@ impl PlainCurve {
             if !paid {
                 return None;
             }
-            best = found.map(|found| found.at).or(best);
+            if let Some(found) = found {
+                unseen = unseen.min(found.at.gap - found.short);
+                best = Some(found.at);
+            }
         }
-        best
+        best.map(|best| sure(best, unseen))
     }
     /// The nearest point of the curve.
     pub(super) fn nearest(&self, target: V3, meter: &mut Meter) -> Option<Climb> {
@@ -276,7 +287,7 @@ impl PlainSurface {
                     }
                     self.climb(target, uv, meter).map(Some)
                 });
-                found.map(|found| found.at)
+                found.map(|found| sure(found.at, found.at.gap - found.short))
             }
             SurfaceForm::Extrusion(curve, sweep) => {
                 let way = unit(*sweep)?;

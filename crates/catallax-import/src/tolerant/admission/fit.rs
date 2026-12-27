@@ -36,8 +36,6 @@ pub(super) struct Context<'a> {
     /// Where each surface asked about closes ([`Self::closed`]).
     closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
     /// Binary64 readings of source curves and surfaces for the gap rule.
-    curves64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
-    surfaces64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
     /// What searching again for nearest points has used in this file.
@@ -66,8 +64,6 @@ impl<'a> Context<'a> {
             surfaces: BTreeMap::new(),
             pcurves: BTreeMap::new(),
             closed: BTreeMap::new(),
-            curves64: BTreeMap::new(),
-            surfaces64: BTreeMap::new(),
             repair_cap,
             stage: super::NativeStage::BodyBuild,
             written: None,

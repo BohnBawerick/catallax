@@ -7,14 +7,15 @@
 //! anything is rounded to binary64. A gap of 1e-5 mm at 1e12 mm from the
 //! world origin is then measured at the scale of the edge.
 
-use super::numeric::{
-    TRIG_ROUNDINGS, UNIT_ROUNDOFF, basis_functions, find_span, roundings, sin_cos,
-};
+use super::numeric::sin_cos;
 use super::{
     EdgeCopies, FaceCopyRef, GapCurve, GapSurface, SampledCurve, SampledSurface, unsupported,
 };
 use crate::numerical::BITS;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
+use catallax_shapes::binary64::{
+    Axis, Conic, Frame, Knot, Round, Tube, UNIT_ROUNDOFF, climb, differenced, roundings,
+};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Point3, Surface, Vector3};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,6 +81,23 @@ pub(super) enum Revolved {
     EllipticCylinder,
 }
 
+impl Revolved {
+    /// The chart with its sizes, which is the kernel's (`Surface::evaluate`).
+    fn round(self, [a, b]: [f64; 2]) -> Round {
+        match self {
+            Self::Cylinder => Round::Cylinder(a),
+            Self::EllipticCylinder => Round::EllipticCylinder([a, b]),
+            Self::Cone => Round::Cone { r: 0.0, slope: a },
+            Self::Sphere => Round::Sphere(a),
+            Self::Torus => Round::Torus {
+                major: a,
+                minor: b,
+                tube: Tube::Whole,
+            },
+        }
+    }
+}
+
 pub(super) enum Surface64 {
     /// `origin + u e1 + v e2`, with `origin` already at the u/v shift.
     Plane {
@@ -125,14 +143,6 @@ pub(super) struct Lifted {
     low: [f64; 2],
     /// The exact u/v shift subtracted from the face's parameters.
     pub shift: [Rational; 2],
-}
-
-/// Reusable basis-function storage.
-#[derive(Default)]
-pub(super) struct Scratch {
-    u: Vec<f64>,
-    v: Vec<f64>,
-    work: Vec<f64>,
 }
 
 /// A value with the size of its binary64 rounding error.
@@ -640,24 +650,22 @@ impl<const D: usize> Spline<D> {
         one_weight(self.controls.iter().map(|control| control[D - 1]))
     }
 
+    /// The knots, with what their rounding left out.
+    pub(super) fn axis(&self) -> Axis<'_> {
+        Axis::taken(self.degree, &self.knots, &self.low, self.controls.len())
+    }
+
     /// The Cartesian point at `t`. Past either end the end span's polynomial
     /// continues.
     /// Source: Piegl and Tiller, algorithms A3.1 and A4.1.
-    pub(super) fn point(&self, t: f64, scratch: &mut Scratch) -> Bounded<[f64; D]> {
-        let span = find_span(&self.knots, self.degree, self.controls.len(), t);
-        basis_functions(
-            &self.knots,
-            &self.low,
-            self.degree,
-            span,
-            t,
-            &mut scratch.u,
-            &mut scratch.work,
-        );
+    pub(super) fn point(&self, t: f64) -> Bounded<[f64; D]> {
+        let axis = self.axis();
+        let span = axis.span(t, Knot::Starts);
+        let [shares] = axis.rows::<1>(span, t);
         let first = span - self.degree;
         let mut sum = [0.0; D];
         let (mut reach, mut spread) = (0.0_f64, 0.0);
-        for (i, share) in scratch.u.iter().enumerate() {
+        for (i, share) in shares.iter().enumerate().take(self.degree + 1) {
             let control = &self.controls[first + i];
             for axis in 0..D {
                 sum[axis] += share * control[axis];
@@ -708,35 +716,22 @@ impl Net {
         })
     }
 
+    fn axis(&self, i: usize) -> Axis<'_> {
+        Axis::taken(self.degrees[i], &self.knots[i], &self.low[i], self.count[i])
+    }
+
     /// The surface point at `(u, v)`, continuing the end spans past the border.
     /// Source: Piegl and Tiller, algorithms A3.5 and A4.3.
-    fn point(&self, u: f64, v: f64, scratch: &mut Scratch) -> Bounded<[f64; 3]> {
+    fn point(&self, u: f64, v: f64) -> Bounded<[f64; 3]> {
         let [du, dv] = self.degrees;
-        let su = find_span(&self.knots[0], du, self.count[0], u);
-        let sv = find_span(&self.knots[1], dv, self.count[1], v);
-        basis_functions(
-            &self.knots[0],
-            &self.low[0],
-            du,
-            su,
-            u,
-            &mut scratch.u,
-            &mut scratch.work,
-        );
-        basis_functions(
-            &self.knots[1],
-            &self.low[1],
-            dv,
-            sv,
-            v,
-            &mut scratch.v,
-            &mut scratch.work,
-        );
+        let axes = [self.axis(0), self.axis(1)];
+        let [su, sv] = [axes[0].span(u, Knot::Starts), axes[1].span(v, Knot::Starts)];
+        let ([along], [across]) = (axes[0].rows::<1>(su, u), axes[1].rows::<1>(sv, v));
         let mut sum = [0.0; 4];
         let (mut reach, mut spread) = (0.0_f64, 0.0);
-        for (i, share_u) in scratch.u.iter().enumerate() {
+        for (i, share_u) in along.iter().enumerate().take(du + 1) {
             let row = (su - du + i) * self.count[1] + (sv - dv);
-            for (j, share_v) in scratch.v.iter().enumerate() {
+            for (j, share_v) in across.iter().enumerate().take(dv + 1) {
                 let share = share_u * share_v;
                 let (control, size) = self.control(row + j);
                 for axis in 0..4 {
@@ -758,13 +753,8 @@ impl Net {
     /// and Tiller, "The NURBS Book", section 2.2: local support), so their hull holds the surface there.
     pub(super) fn controls_over(&self, rect: [[f64; 2]; 2]) -> Vec<[f64; 4]> {
         let spans: [[usize; 2]; 2] = std::array::from_fn(|axis| {
-            let [lo, hi] = rect[axis];
-            let d = self.degrees[axis];
-            let (knots, count) = (&self.knots[axis], self.count[axis]);
-            [
-                find_span(knots, d, count, lo) - d,
-                find_span(knots, d, count, hi),
-            ]
+            let ends = rect[axis].map(|t| self.axis(axis).span(t, Knot::Starts));
+            [ends[0] - self.degrees[axis], ends[1]]
         });
         let mut out = Vec::new();
         for i in spans[0][0]..=spans[0][1] {
@@ -801,11 +791,15 @@ const OUTSIDE_ROUNDINGS: f64 = 16.0;
 /// two sums per frame term, three terms, over the rounded frame and sizes.
 const CHART_ROUNDINGS: f64 = 12.0;
 
+/// Source: `libm` states an error under one unit for a sine or a cosine, and
+/// the products with it round again.
+const TRIG_ROUNDINGS: f64 = 4.0;
+
 impl Surface64 {
     /// The point at `uv`.
-    pub(super) fn point(&self, uv: [f64; 2], scratch: &mut Scratch) -> Bounded<[f64; 3]> {
+    pub(super) fn point(&self, uv: [f64; 2]) -> Bounded<[f64; 3]> {
         match self {
-            Self::Spline(net) => net.point(uv[0], uv[1], scratch),
+            Self::Spline(net) => net.point(uv[0], uv[1]),
             Self::Sampled(sampled) => {
                 let (value, error) = (sampled.point)(uv);
                 Bounded { value, error }
@@ -828,37 +822,15 @@ impl Surface64 {
                 frame,
                 sizes,
             } => {
-                let (sin_u, cos_u) = sin_cos(uv[0]);
-                let v = uv[1];
-                // The kernel's charts, `Surface::evaluate`.
-                let [a, b, c] = match kind {
-                    Revolved::Cylinder => [sizes[0] * cos_u, sizes[0] * sin_u, v],
-                    Revolved::EllipticCylinder => [sizes[0] * cos_u, sizes[1] * sin_u, v],
-                    Revolved::Cone => {
-                        let radial = v * sizes[0];
-                        [radial * cos_u, radial * sin_u, v]
-                    }
-                    Revolved::Sphere => {
-                        let (sin_v, cos_v) = sin_cos(v);
-                        let radial = sizes[0] * cos_v;
-                        [radial * cos_u, radial * sin_u, sizes[0] * sin_v]
-                    }
-                    Revolved::Torus => {
-                        let (sin_v, cos_v) = sin_cos(v);
-                        let radial = sizes[0] + sizes[1] * cos_v;
-                        [radial * cos_u, radial * sin_u, sizes[1] * sin_v]
-                    }
+                let [x, y, z] = *frame;
+                let frame = Frame {
+                    o: *origin,
+                    x,
+                    y,
+                    z,
                 };
-                let value = std::array::from_fn(|axis| {
-                    origin[axis] + a * frame[0][axis] + b * frame[1][axis] + c * frame[2][axis]
-                });
-                let reach = origin
-                    .iter()
-                    .fold(a.abs() + b.abs() + c.abs(), |sum, x| sum.max(x.abs()));
-                Bounded {
-                    value,
-                    error: UNIT_ROUNDOFF * (CHART_ROUNDINGS + 2.0 * TRIG_ROUNDINGS) * reach,
-                }
+                let (value, error) = kind.round(*sizes).point(&frame, uv);
+                Bounded { value, error }
             }
         }
     }
@@ -873,10 +845,9 @@ impl Surface64 {
         &self,
         target: &[f64; 3],
         seed: [f64; 2],
-        scratch: &mut Scratch,
         spend: impl FnMut() -> Option<()>,
     ) -> Option<[f64; 2]> {
-        nearest_within(|uv| self.point(uv, scratch).value, target, seed, spend)
+        nearest_within(|uv| self.point(uv).value, target, seed, spend)
     }
 
     /// [`Self::foot_spending`] under an allowance: each evaluation of the
@@ -886,56 +857,32 @@ impl Surface64 {
         &self,
         target: &[f64; 3],
         seed: [f64; 2],
-        scratch: &mut Scratch,
         left: &mut u64,
     ) -> Option<[f64; 2]> {
-        self.foot_spending(target, seed, scratch, || self.spend(left))
+        self.foot_spending(target, seed, || self.spend(left))
     }
 }
 
-/// The two parameters at which `map` is nearest `target`, from a seed:
-/// Gauss-Newton on the squared distance with forward-difference partials, as
-/// [`Lifted::allowance`] takes them (Dennis and Schnabel 1983, sections 5.4
-/// and 10.1). `spend` is asked before each evaluation of `map`. Where it
-/// gives `None` that evaluation is not made, nor any after it, and the search
-/// gives `None`.
+/// The two parameters that steps from a seed lead to toward the point of `map`
+/// nearest `target`. `map` has no ends. `spend` is asked before each
+/// evaluation of it. Where it gives `None` that evaluation is not made, nor
+/// any after it, and the search gives `None`.
 pub(in crate::numerical) fn nearest_within(
     mut map: impl FnMut([f64; 2]) -> [f64; 3],
     target: &[f64; 3],
     seed: [f64; 2],
     mut spend: impl FnMut() -> Option<()>,
 ) -> Option<[f64; 2]> {
-    let mut uv = seed;
-    for _ in 0..FOOT_STEPS {
-        spend()?;
-        let base = map(uv);
-        let r: [f64; 3] = std::array::from_fn(|k| target[k] - base[k]);
-        let mut partial = [[0.0; 3]; 2];
-        for (axis, column) in partial.iter_mut().enumerate() {
-            let step = f64::EPSILON.sqrt() * uv[axis].abs().max(1.0);
-            let mut moved = uv;
-            moved[axis] += step;
-            spend()?;
-            let there = map(moved);
-            *column = std::array::from_fn(|k| (there[k] - base[k]) / step);
-        }
-        let (a, b, c) = (
-            dot(&partial[0], &partial[0]),
-            dot(&partial[0], &partial[1]),
-            dot(&partial[1], &partial[1]),
-        );
-        let (g0, g1) = (dot(&partial[0], &r), dot(&partial[1], &r));
-        let det = a * c - b * b;
-        if det == 0.0 || !det.is_finite() {
-            break;
-        }
-        let d = [(c * g0 - b * g1) / det, (a * g1 - b * g0) / det];
-        uv = [uv[0] + d[0], uv[1] + d[1]];
-        if d[0].abs() + d[1].abs() <= f64::EPSILON * (uv[0].abs() + uv[1].abs()).max(1.0) {
-            break;
-        }
-    }
-    Some(uv)
+    let far = target.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+    let found = climb(
+        |uv| differenced(|uv| spend().map(|()| map(uv)), uv),
+        *target,
+        seed,
+        [None; 2],
+        [false; 2],
+        4.0 * f64::EPSILON * far,
+    )?;
+    Some(found.uv)
 }
 
 /// Takes one evaluation from what is left of an allowance.
@@ -971,52 +918,24 @@ impl Net {
     /// way, as a patch of its own. Each is the blossom at the rectangle's ends
     /// (Ramshaw, "Blossoms are polar forms", 1989).
     fn patch(&self, rect: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
-        let [first_u, first_v] = std::array::from_fn(|axis| {
+        let spans: [usize; 2] = std::array::from_fn(|axis| {
             let [lo, hi] = rect[axis];
-            let (knots, degree) = (&self.knots[axis], self.degrees[axis]);
-            find_span(knots, degree, self.count[axis], lo + (hi - lo) / 2.0) - degree
+            self.axis(axis).span(lo + (hi - lo) / 2.0, Knot::Starts)
         });
+        let [first_u, first_v] = [spans[0] - self.degrees[0], spans[1] - self.degrees[1]];
         let columns: Vec<Vec<[f64; 4]>> = (0..=self.degrees[0])
             .map(|i| {
                 let row = (first_u + i) * self.count[1] + first_v;
                 let controls: Vec<[f64; 4]> = (row..=row + self.degrees[1])
                     .map(|index| self.control(index).0)
                     .collect();
-                self.restricted(1, first_v, &controls, rect[1])
+                self.axis(1).restricted(spans[1], &controls, rect[1])
             })
             .collect();
         (0..=self.degrees[1])
             .map(|j| {
                 let across: Vec<[f64; 4]> = columns.iter().map(|column| column[j]).collect();
-                self.restricted(0, first_u, &across, rect[0])
-            })
-            .collect()
-    }
-
-    /// The controls of one curve of the net between two parameters of the span
-    /// whose first control is `first`.
-    fn restricted(
-        &self,
-        axis: usize,
-        first: usize,
-        controls: &[[f64; 4]],
-        [from, to]: [f64; 2],
-    ) -> Vec<[f64; 4]> {
-        let (knots, degree) = (&self.knots[axis], self.degrees[axis]);
-        (0..=degree)
-            .map(|late| {
-                let mut points = controls.to_vec();
-                for round in 1..=degree {
-                    let t = if round <= late { to } else { from };
-                    for j in (round..=degree).rev() {
-                        let low = knots[first + j];
-                        let share = (t - low) / (knots[first + j + degree + 1 - round] - low);
-                        points[j] = std::array::from_fn(|k| {
-                            points[j - 1][k] + share * (points[j][k] - points[j - 1][k])
-                        });
-                    }
-                }
-                points[degree]
+                self.axis(0).restricted(spans[0], &across, rect[0])
             })
             .collect()
     }
@@ -1163,7 +1082,7 @@ impl Curve64 {
         spend_units(left, self.work().checked_add(1)?)
     }
 
-    pub(super) fn point(&self, t: f64, scratch: &mut Scratch) -> Bounded<[f64; 3]> {
+    pub(super) fn point(&self, t: f64) -> Bounded<[f64; 3]> {
         match self {
             Self::Line { origin, dir } => {
                 let value = std::array::from_fn(|axis| origin[axis] + t * dir[axis]);
@@ -1178,10 +1097,9 @@ impl Curve64 {
                 major,
                 minor,
             } => {
-                let (sine, cosine) = sin_cos(t);
-                let value = std::array::from_fn(|axis| {
-                    center[axis] + cosine * major[axis] + sine * minor[axis]
-                });
+                let [[x, y], ..] = Conic::Ellipse([1.0; 2]).jet(t);
+                let value =
+                    std::array::from_fn(|axis| center[axis] + x * major[axis] + y * minor[axis]);
                 let reach = (0..3).fold(0.0_f64, |sum, axis| {
                     sum.max(major[axis].abs() + minor[axis].abs())
                 });
@@ -1191,7 +1109,7 @@ impl Curve64 {
                 }
             }
             Self::Spline(spline) => {
-                let Bounded { value, error } = spline.point(t, scratch);
+                let Bounded { value, error } = spline.point(t);
                 Bounded {
                     value: [value[0], value[1], value[2]],
                     error,
@@ -1241,10 +1159,10 @@ impl Lifted {
 
     /// The face copy's u/v at `t`, in the shifted parameters. `None` for a
     /// projected copy, which has no u/v of its own.
-    pub(super) fn face_at(&self, t: f64, scratch: &mut Scratch) -> Option<Bounded<[f64; 2]>> {
+    pub(super) fn face_at(&self, t: f64) -> Option<Bounded<[f64; 2]>> {
         match &self.face {
             Face64::Native(spline) => {
-                let Bounded { value, error } = spline.point(t, scratch);
+                let Bounded { value, error } = spline.point(t);
                 Some(Bounded {
                     value: [value[0], value[1]],
                     error,
@@ -1273,9 +1191,9 @@ impl Lifted {
     /// The residual `C(t) - S(p(t))` with an estimate of its rounding error.
     /// The surface's sensitivity to the face copy's own rounding is left to
     /// [`Lifted::allowance`], which is evaluated once at the reported point.
-    pub(super) fn residual(&self, t: f64, scratch: &mut Scratch) -> Bounded<[f64; 3]> {
-        let on_curve = self.curve.point(t, scratch);
-        let Some(uv) = self.face_at(t, scratch) else {
+    pub(super) fn residual(&self, t: f64) -> Bounded<[f64; 3]> {
+        let on_curve = self.curve.point(t);
+        let Some(uv) = self.face_at(t) else {
             let Surface64::Plane { origin, frame } = &self.surface else {
                 unreachable!("lift admits a projected copy on a plane only")
             };
@@ -1286,7 +1204,7 @@ impl Lifted {
                 error: on_curve.error * CHART_ROUNDINGS,
             };
         };
-        let on_surface = self.surface.point(uv.value, scratch);
+        let on_surface = self.surface.point(uv.value);
         Bounded {
             value: std::array::from_fn(|axis| on_curve.value[axis] - on_surface.value[axis]),
             error: on_curve.error + on_surface.error,
@@ -1311,27 +1229,27 @@ impl Lifted {
     /// that overstates the slope; at a kink it is the slope.
     ///
     /// Returns the allowance and the evaluations it spent.
-    pub(super) fn allowance(&self, t: f64, reach: f64, scratch: &mut Scratch) -> (f64, u64) {
-        let here = self.residual(t, scratch);
+    pub(super) fn allowance(&self, t: f64, reach: f64) -> (f64, u64) {
+        let here = self.residual(t);
         let length = |r: &[f64; 3]| dot(r, r).sqrt();
         let gap = length(&here.value);
         let slope = [t - reach, t + reach]
             .iter()
             .fold(0.0_f64, |steepest, near| {
-                let there = length(&self.residual(*near, scratch).value);
+                let there = length(&self.residual(*near).value);
                 steepest.max((there - gap).abs() / reach)
             });
         let resolution = UNIT_ROUNDOFF * t.abs() * slope;
-        let Some(uv) = self.face_at(t, scratch) else {
+        let Some(uv) = self.face_at(t) else {
             return (here.error + resolution, ALLOWANCE_EVALUATIONS);
         };
-        let base = self.surface.point(uv.value, scratch).value;
+        let base = self.surface.point(uv.value).value;
         let mut rate = 0.0_f64;
         for axis in 0..2 {
             let step = f64::EPSILON.sqrt() * uv.value[axis].abs().max(1.0);
             let mut moved = uv.value;
             moved[axis] += step;
-            let there = self.surface.point(moved, scratch).value;
+            let there = self.surface.point(moved).value;
             let change: [f64; 3] = std::array::from_fn(|k| there[k] - base[k]);
             rate = rate.max(dot(&change, &change).sqrt() / step);
         }
@@ -1347,31 +1265,20 @@ impl Lifted {
     /// (Dennis and Schnabel 1983, sections 5.4 and 10.1). The evaluation of
     /// the 3D curve and each evaluation of the surface is taken from `left`
     /// before it is made. `None` when `left` runs out.
-    pub(super) fn foot_within(
-        &self,
-        t: f64,
-        seed: [f64; 2],
-        scratch: &mut Scratch,
-        left: &mut u64,
-    ) -> Option<[f64; 2]> {
+    pub(super) fn foot_within(&self, t: f64, seed: [f64; 2], left: &mut u64) -> Option<[f64; 2]> {
         self.curve.spend(left)?;
-        let target = self.curve.point(t, scratch).value;
-        self.surface.foot_within(&target, seed, scratch, left)
+        let target = self.curve.point(t).value;
+        self.surface.foot_within(&target, seed, left)
     }
 
     /// Whether the face copy is outside a spline surface's domain at `t`.
-    pub(super) fn outside(&self, t: f64, scratch: &mut Scratch) -> bool {
-        match (&self.surface, self.face_at(t, scratch)) {
+    pub(super) fn outside(&self, t: f64) -> bool {
+        match (&self.surface, self.face_at(t)) {
             (Surface64::Spline(net), Some(uv)) => net.outside(uv.value),
             _ => false,
         }
     }
 }
-
-/// Source: Dennis and Schnabel 1983, section 10.1: Gauss-Newton converges
-/// fast from a seed near a foot whose residual is small; eight steps settle a
-/// seed already within the tolerance, and more cannot help a stalled one.
-const FOOT_STEPS: usize = 8;
 
 /// Source: a count of [`Lifted::allowance`]: the residual at the point and
 /// on either side of it, and the surface at two shifted parameters.
@@ -1640,10 +1547,9 @@ mod tests {
             };
             let read = lift(&copies, &mut dec).unwrap();
             let whole = lift_whole(&copies, &mut dec).unwrap();
-            let mut scratch = Scratch::default();
             for step in 0..=40 {
                 let t = f64::from(step) / 40.0;
-                let [a, b] = [&read, &whole].map(|lifted| lifted.residual(t, &mut scratch));
+                let [a, b] = [&read, &whole].map(|lifted| lifted.residual(t));
                 assert_eq!(a.value.map(f64::to_bits), b.value.map(f64::to_bits));
                 assert_eq!(a.error.to_bits(), b.error.to_bits());
                 assert!(a.value.iter().all(|x| x.abs() <= 1e-12), "{:?}", a.value);

@@ -63,14 +63,6 @@ pub struct NativeProjection {
     pub settled: bool,
 }
 
-impl NativeProjection {
-    /// Whether this is a better answer than `other`: nearer, and not a point
-    /// where a search gave up in place of a nearest point.
-    fn replaces(&self, other: &Self) -> bool {
-        self.residual_mm < other.residual_mm && (self.settled || !other.settled)
-    }
-}
-
 impl NativeLocation {
     /// Whether both name the same span and the same parameter bits, so a
     /// sample at either is the same sample.

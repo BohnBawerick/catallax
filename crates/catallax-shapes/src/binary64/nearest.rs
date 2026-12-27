@@ -161,6 +161,26 @@ pub fn climb(
     })
 }
 
+/// The jet of a surface that is only known by its points: slopes by steps
+/// forward of half the digits (Dennis and Schnabel, "Numerical Methods for
+/// Unconstrained Optimization", 1983, section 5.4), and no bends. `None` once
+/// `map` gives none.
+pub fn differenced(mut map: impl FnMut(Uv) -> Option<V>, uv: Uv) -> Option<Jet> {
+    let p = map(uv)?;
+    let mut d = [[0.0; 3]; 2];
+    for (i, slope) in d.iter_mut().enumerate() {
+        let step = f64::EPSILON.sqrt() * uv[i].abs().max(1.0);
+        let mut beside = uv;
+        beside[i] += step;
+        *slope = scaled(sub(map(beside)?, p), 1.0 / step);
+    }
+    Some(Jet {
+        p,
+        d,
+        ..Jet::default()
+    })
+}
+
 /// What the distance to a place depends on, for a carrier made from a spline.
 #[derive(Clone, Copy, Debug)]
 pub enum Law {

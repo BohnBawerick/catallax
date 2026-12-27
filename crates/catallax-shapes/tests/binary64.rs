@@ -3,7 +3,7 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real};
 use catallax_shapes::binary64::{
-    Conic, Frame, Knot, Nearest, Net, Round, Strand, Tube, Uv, vector::*,
+    Axis, Conic, Frame, Knot, Nearest, Net, Round, Strand, Tube, Uv, vector::*,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line,
@@ -546,4 +546,38 @@ fn a_search_is_paid_for_and_says_what_it_did_not_finish() {
         (found.at.gap - 5.0).abs() < 1e-12 && found.short < 1e-2,
         "{found:?}"
     );
+}
+
+/// A hat 2^-40 wide whose three knots are not binary64 numbers. With what their
+/// rounding leaves out its value is right to rounding. Without it the knots
+/// are known to a few percent of the span. Past the border the functions go on
+/// and still add up to one.
+#[test]
+fn narrow_spans_keep_their_width_and_end_spans_go_on() {
+    let (centre, step) = (2.2, 2.0_f64.powi(-41));
+    let third = 2.0_f64.powi(-43) / 3.0;
+    let knots = [0.0, 0.0, centre - step, centre, centre + step, 4.0, 4.0];
+    let low = [0.0, 0.0, third, -third, third, 0.0, 0.0];
+    let t = centre - step / 4.0;
+    let axis = Axis::new(1, &knots, 5).unwrap();
+    let expected = (step * 0.75 - third) / (step - 2.0 * third);
+    let [near] = axis.rows::<1>(2, t);
+    let [exact] = axis.with_low(&low).rows::<1>(2, t);
+    assert!((exact[1] - expected).abs() <= 4.0 * f64::EPSILON);
+    assert!((near[1] - expected).abs() > 1e-3);
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0];
+    let axis = Axis::new(3, &knots, 6).unwrap();
+    for t in [0.0, 0.1, 0.3, 0.5, 0.7, 0.99, 1.0, 1.2, -0.2] {
+        let [shares, slopes] = axis.rows::<2>(axis.span(t, Knot::Starts), t);
+        assert!((shares.iter().sum::<f64>() - 1.0).abs() < 1e-14, "{t}");
+        assert!(slopes.iter().sum::<f64>().abs() < 1e-12, "{t}");
+    }
+    assert_eq!(
+        [1.0, 1.2, -0.2, 0.3].map(|t| axis.span(t, Knot::Starts)),
+        [5, 5, 3, 4]
+    );
+    assert_eq!(axis.span(0.3, Knot::Ends), 3);
+    for broken in [[1.0, 0.0, 1.0, 1.0], [0.0; 4], [0.0, 0.0, f64::NAN, 1.0]] {
+        assert!(Axis::new(1, &broken, 2).is_none());
+    }
 }

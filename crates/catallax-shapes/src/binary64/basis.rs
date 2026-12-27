@@ -44,6 +44,18 @@ impl<'a> Axis<'a> {
                 count,
             })
     }
+    /// Knots that [`Self::new`] has taken once, with what each one's rounding left
+    /// out, or nothing.
+    pub fn taken(degree: usize, knots: &'a [f64], low: &'a [f64], count: usize) -> Self {
+        debug_assert!(Self::new(degree, knots, count).is_some());
+        debug_assert!(low.is_empty() || low.len() == knots.len());
+        Self {
+            degree,
+            knots,
+            low,
+            count,
+        }
+    }
     /// The same with what each knot's rounding left out, so that a narrow span
     /// far from zero keeps its width.
     pub fn with_low(self, low: &'a [f64]) -> Self {
@@ -133,6 +145,33 @@ impl<'a> Axis<'a> {
             }
         }
         rows
+    }
+    /// The Bezier controls of the part of a span between two parameters, from the
+    /// controls the span is made of: the blossom at the part's ends (Ramshaw,
+    /// "Blossoms are polar forms", 1989).
+    pub fn restricted<const D: usize>(
+        &self,
+        span: usize,
+        controls: &[[f64; D]],
+        [from, to]: [f64; 2],
+    ) -> Vec<[f64; D]> {
+        let (degree, first) = (self.degree, span - self.degree);
+        (0..=degree)
+            .map(|late| {
+                let mut points = controls.to_vec();
+                for round in 1..=degree {
+                    let t = if round <= late { to } else { from };
+                    for j in (round..=degree).rev() {
+                        let (low, high) = (first + j, first + j + degree + 1 - round);
+                        let share = self.past(low, t) / self.width(low, high);
+                        points[j] = std::array::from_fn(|x| {
+                            (1.0 - share) * points[j - 1][x] + share * points[j][x]
+                        });
+                    }
+                }
+                points[degree]
+            })
+            .collect()
     }
     /// The derivatives of the functions of one degree from those one below.
     fn slopes(&self, span: usize, degree: usize, lower: &Row) -> Row {

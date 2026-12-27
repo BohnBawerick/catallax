@@ -127,37 +127,6 @@ fn surface_degree(parsed: &ParsedStep, entity: u64, dec: &mut Decider) -> Result
     })
 }
 
-impl Context<'_> {
-    /// The binary64 reading of a source curve, compiled once.
-    fn curve64(
-        &mut self,
-        curve: &NativeCurve,
-        dec: &mut Decider,
-    ) -> Result<Arc<Binary64Carrier>, Error> {
-        if let Some(found) = self.curves64.get(&curve.source()) {
-            return Ok(Arc::clone(found));
-        }
-        let compiled = Arc::new(curve.binary64());
-        self.curves64.insert(curve.source(), Arc::clone(&compiled));
-        Ok(compiled)
-    }
-
-    /// The binary64 reading of a source surface, compiled once.
-    fn surface64(
-        &mut self,
-        surface: &NativeSurface,
-        dec: &mut Decider,
-    ) -> Result<Arc<Binary64Carrier>, Error> {
-        if let Some(found) = self.surfaces64.get(&surface.source()) {
-            return Ok(Arc::clone(found));
-        }
-        let compiled = Arc::new(surface.binary64());
-        self.surfaces64
-            .insert(surface.source(), Arc::clone(&compiled));
-        Ok(compiled)
-    }
-}
-
 /// The file's u/v curve as the checker reads it, or why it does not.
 fn file_copy(
     parsed: &ParsedStep,
@@ -409,7 +378,7 @@ pub(super) fn sampled_use(
     }
     let curve = match &edge.carrier {
         PhysicalCurve::Native(native) => {
-            let reading = context.curve64(native, dec)?;
+            let reading = Arc::new(native.binary64());
             let evaluator = Arc::clone(&reading);
             gap::SampledCurve {
                 point: Arc::new(move |t: f64| evaluator.evaluate([t, 0.0])),
@@ -434,7 +403,7 @@ pub(super) fn sampled_use(
         }
         PhysicalCurve::Point(_) => return Ok(Err("its edge is a point")),
     };
-    let surface64 = context.surface64(surface, dec)?;
+    let surface64 = Arc::new(surface.binary64());
     let extent = [surface64.extent(0), surface64.extent(1)];
     let evaluator = Arc::clone(&surface64);
     let lifted = gap::SampledSurface {

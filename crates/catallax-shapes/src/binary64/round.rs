@@ -79,6 +79,37 @@ pub enum Round {
 const ROUNDINGS: f64 = 20.0;
 
 impl Round {
+    /// A place's coordinates in the frame.
+    fn place(&self, [u, v]: Uv) -> V {
+        let around = |a: f64, b: f64, h: f64| {
+            let (s, c) = libm::sincos(u);
+            [a * c, b * s, h]
+        };
+        match *self {
+            Self::Plane => [u, v, 0.0],
+            Self::Cylinder(r) => around(r, r, v),
+            Self::EllipticCylinder([a, b]) => around(a, b, v),
+            Self::Cone { r, slope } => around(r + v * slope, r + v * slope, v),
+            Self::Sphere(r) => {
+                let (s, c) = libm::sincos(v);
+                around(r * c, r * c, r * s)
+            }
+            Self::Torus { major, minor, .. } => {
+                let (s, c) = libm::sincos(v);
+                around(major + minor * c, major + minor * c, minor * s)
+            }
+        }
+    }
+    /// What a point with these coordinates may have lost.
+    fn lost(f: &Frame, p: V) -> f64 {
+        let own = p[0].abs() + p[1].abs() + p[2].abs();
+        UNIT_ROUNDOFF * ROUNDINGS * f.o.iter().fold(own, |most, x| most.max(x.abs()))
+    }
+    /// The point alone, and what it may have lost.
+    pub fn point(&self, f: &Frame, uv: Uv) -> (V, f64) {
+        let p = self.place(uv);
+        (f.point(p), Self::lost(f, p))
+    }
     /// The point and its derivatives at a place.
     pub fn jet(&self, f: &Frame, [u, v]: Uv) -> Jet {
         let zero = [0.0; 3];
@@ -128,16 +159,11 @@ impl Round {
             }
         };
         let [p, du, dv, uu, uv, vv] = own;
-        let reach =
-            f.o.iter()
-                .fold(p[0].abs() + p[1].abs() + p[2].abs(), |most, x| {
-                    most.max(x.abs())
-                });
         Jet {
             p: f.point(p),
             d: [f.vector(du), f.vector(dv)],
             dd: [f.vector(uu), f.vector(uv), f.vector(vv)],
-            lost: UNIT_ROUNDOFF * ROUNDINGS * reach,
+            lost: Self::lost(f, p),
         }
     }
     /// The place of the nearest point to one with these coordinates in the

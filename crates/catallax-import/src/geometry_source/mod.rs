@@ -6,7 +6,6 @@
 pub(crate) mod adapter;
 mod decode;
 mod definitions;
-mod enclosure;
 mod expression;
 mod fitting;
 mod mapping;
@@ -17,12 +16,10 @@ mod tolerant_step;
 mod topology;
 mod units;
 pub use definitions::*;
-pub(crate) use enclosure::{EnclosingChart, KEPT, Patch};
 pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
-pub(crate) use parametric::AnalyticProjection;
-pub use parametric::{AngleUnit, Binary64Chart, CoordinateSpace, ParameterChart};
+pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub(crate) use tolerant_step::{
     StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
 };

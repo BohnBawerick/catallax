@@ -502,7 +502,7 @@ pub(super) fn meeting(
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
     let Some(border) = border else {
-        return kept(reads, faces, None, dec);
+        return kept(reads, faces, None, MOST, dec);
     };
     // A point of the second tells which side to try first.
     let first = &reads[0].solid.faces[faces[0]].surface;
@@ -510,11 +510,22 @@ pub(super) fn meeting(
     let offs = points.map(|p| first.foot(p, None).signed);
     let off = offs.fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
     let side = if off > 0.0 { 1.0 } else { -1.0 };
-    let met = kept(reads, faces, Some((border, side)), dec)?;
+    let met = kept(reads, faces, Some((border, side)), MOST, dec)?;
     if met.is_none() {
         return Ok(None);
     }
-    Ok(kept(reads, faces, Some((border, -side)), dec)?.and(met))
+    Ok(kept(reads, faces, Some((border, -side)), MOST, dec)?.and(met))
+}
+
+/// Whether two faces of one body are soon proved to keep apart. Faces that touch
+/// anywhere are not, and take no longer than those that hardly miss each other.
+pub(super) fn clear(
+    read: &Read<'_>,
+    faces: [usize; 2],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    const FEW: usize = 4_000;
+    Ok(kept([read, read], faces, None, FEW, dec)?.is_none())
 }
 
 /// [`meeting`] with the side of the first surface that the second is to keep to
@@ -523,6 +534,7 @@ fn kept(
     reads: [&Read<'_>; 2],
     faces: [usize; 2],
     border: Option<(Border, f64)>,
+    most: usize,
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
     let (border, side) = (border.map(|b| b.0), border.map_or(0.0, |b| b.1));
@@ -649,7 +661,7 @@ fn kept(
         }
         let i = usize::from(!first);
         let (part, middle, reach) = (cells[pair[i]].part, a.middle, cells[pair[i]].reach);
-        if reach < 1e-6 || count > MOST {
+        if reach < 1e-6 || count > most {
             return Ok(Some(middle));
         }
         if halves[pair[i]].is_none() {

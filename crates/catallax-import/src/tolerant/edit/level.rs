@@ -2429,15 +2429,29 @@ pub(super) fn joined(solid: &mut Solid) {
         let loose = NEAR + all[a].tol + all[b].tol;
         *none = a != b && e.ends[0] == e.ends[1] && e.curve.length(e.range) <= 4.0 * loose;
     }
+    // No corner stays that another stands for: a point found there later would
+    // be put on it.
+    let mut place = vec![0; stands.len()];
+    let mut left = Vec::new();
+    for (i, own) in stands.iter().enumerate() {
+        if *own == i {
+            place[i] = left.len();
+            left.push(solid.vertices[i]);
+        }
+    }
+    for e in &mut solid.edges {
+        e.ends = e.ends.map(|v| place[v]);
+    }
     for face in &mut solid.faces {
         for row in &mut face.loops {
             row.retain(|u| !none[u.edge]);
         }
         face.loops.retain(|row| !row.is_empty());
         for v in &mut face.points {
-            *v = stands[*v];
+            *v = place[stands[*v]];
         }
     }
+    solid.vertices = left;
 }
 
 /// A surface turned from a line or a circle as the plane, cylinder, cone, ball

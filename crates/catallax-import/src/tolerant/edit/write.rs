@@ -850,6 +850,11 @@ pub(crate) fn lumps(
                     if !read.boxes[a].meets(&read.boxes[b]) {
                         continue;
                     }
+                    // The surfaces may touch far from both faces, and what they
+                    // share there need not be found.
+                    if super::apart::clear(&read, [a, b], dec)? {
+                        continue;
+                    }
                     if let Some(p) = super::boolean::through(&read, [a, b], &read.bounds, dec)? {
                         return Err(refuse(
                             "tolerant.void",

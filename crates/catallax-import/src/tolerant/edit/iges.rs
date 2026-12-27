@@ -99,6 +99,7 @@ pub(crate) fn body(
                 .map(|row| row.iter().map(|u| (u.edge, u.forward)).collect())
                 .collect(),
             outer: outer_loop(&solid, i),
+            points: face.points.clone(),
             style: face.origins.first().and_then(|origin| match &origin.role {
                 Role::Imported { key } => style(key),
                 _ => None,

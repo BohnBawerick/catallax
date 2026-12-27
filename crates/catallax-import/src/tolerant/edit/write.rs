@@ -1385,19 +1385,14 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
     let frame = f.surface.plane_frame()?;
     let mut best: Option<(f64, usize)> = None;
     for (k, row) in f.loops.iter().enumerate() {
+        // The area each loop holds, as its curves give it: a hole nearly as
+        // large as its face, and cut into more edges, must not come out the
+        // larger.
         let mut area = 0.0;
         for u in row {
             let e = &solid.edges[u.edge];
-            let n = 12;
-            for i in 0..n {
-                let at = |i: i32| {
-                    let s = f64::from(i) / f64::from(n);
-                    frame.local(e.curve.point(e.range[0] + s * (e.range[1] - e.range[0])))
-                };
-                let (a, b) = (at(i), at(i + 1));
-                let own = a[0] * b[1] - a[1] * b[0];
-                area += if u.forward { own } else { -own };
-            }
+            let own = dot(e.curve.swept(e.range, frame.o), frame.z);
+            area += if u.forward { own } else { -own };
         }
         let area = area.abs();
         if best.is_none_or(|b| area > b.0) {

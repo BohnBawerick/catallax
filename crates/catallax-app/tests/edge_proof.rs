@@ -45,8 +45,9 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         let expected = match &part {
-            EvaluatedApplicationOutcome::Tolerant(body) => {
-                body.edge_names().map(EdgeProofKey::Numerical).collect()
+            // None of these goes on from an opened file.
+            EvaluatedApplicationOutcome::Tolerant(_) => {
+                panic!("{name} came out with stored tolerances")
             }
             EvaluatedApplicationOutcome::Exact(body) => {
                 assert_ne!(name, "loft-smooth-fillet-r1_10");

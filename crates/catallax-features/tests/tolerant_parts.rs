@@ -634,7 +634,7 @@ fn a_boolean_is_one_of_intervals_along_every_line() {
     }
     // Two of the unions leave a face in two parts. Each part is written as
     // a face of its own, with one boundary round it.
-    right_or_refused(wrong, 4);
+    right_or_refused(wrong, &[]);
 }
 
 fn random_pairs(random: &mut Random) -> Vec<(&'static str, EditSolid, EditSolid)> {
@@ -697,19 +697,25 @@ fn read(bytes: &[u8]) -> EditSolid {
 }
 
 /// Holds a set of steps to this: none gave a wrong result, and the judgement
-/// of the written file refused no more of them than it is known to. Each of
+/// of the written file refused the ones it is known to refuse, each by its
+/// name, and no other: a new refusal cannot take the place of one that has
+/// gone. Each of
 /// those is a result that is right along lines, written with a face whose
 /// outline in its surface's parameters the judgement could not confirm as
 /// one a reader takes without repair: a point beside a boundary that the
 /// file's curves and its edges place on different sides, a boundary that
 /// does not go on there, or one over more than a turn. A refusal says so; a
 /// wrong result would say nothing.
-fn right_or_refused(found: Vec<String>, most: usize) {
+fn right_or_refused(found: Vec<String>, known: &[&str]) {
     let (refused, wrong): (Vec<String>, Vec<String>) = found
         .into_iter()
         .partition(|why| why.contains("code: \"tolerant.gate\""));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(refused.len() <= most, "{refused:#?}");
+    let named: Vec<&str> = refused
+        .iter()
+        .map(|why| why.split(": ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(named, known, "{refused:#?}");
 }
 
 /// All three Booleans of two solids, judged along lines.
@@ -754,8 +760,15 @@ fn walls_may_touch_where_they_also_cross() {
     }
     // In seven of these a face is pinched to nothing at a corner. It is
     // written as the parts it lies in, each with a boundary that passes the
-    // corner once.
-    right_or_refused(wrong, 2);
+    // corner once. Where the ring crosses the bore's seam, the boundary
+    // comes back to a corner, which OpenCASCADE takes for broken.
+    right_or_refused(
+        wrong,
+        &[
+            "a ring across the bore Unite",
+            "a ring across the bore Subtract",
+        ],
+    );
 }
 
 /// Two bores that touch along a line have no edge there. A third wall may go
@@ -1140,7 +1153,7 @@ fn a_drill_tip_may_lie_on_a_wall() {
     ] {
         judged(name, target, tool, &mut wrong);
     }
-    right_or_refused(wrong, 1);
+    right_or_refused(wrong, &[]);
 }
 
 /// A strip may go all the way round a slanted end, where it starts and ends at
@@ -1201,7 +1214,7 @@ fn a_rim_may_run_along_its_wall() {
         let tool = turn(&sink, along, [39.0 + off, 0.0, 0.0]);
         judged(&format!("{off} off"), &post, &tool, &mut wrong);
     }
-    right_or_refused(wrong, 4);
+    right_or_refused(wrong, &[]);
 }
 
 /// The volume of a solid from its parts along upright lines.
@@ -1957,6 +1970,498 @@ fn a_round_too_large_for_its_faces_refuses() {
     };
     assert_eq!(step.as_str(), "round");
     assert_eq!(refusal.code, "fillet.radius-too-large");
+}
+
+/// A hollow or a lump far from the tool is part of what a cut must give. A
+/// body that lost one is refused, whatever the hollow's face is: a whole ball
+/// and a whole ring have no edge but their seams, and are read at points
+/// inside them.
+#[test]
+fn a_hollow_lost_far_from_the_tool_is_refused() {
+    let dec = &mut Decider::default();
+    let bored = read(SAMPLED);
+    let pocket = tool_solid(&cube(["7", "4", "3"], ["4", "5", "4"]));
+    let plain = bored.boolean(&pocket, BooleanKind::Subtract, dec).unwrap();
+    let ring = json!({"id": "tool", "op": "torus", "major": "2", "minor": "0.8",
+        "pose": turned(UP, ["-6.5", "0", "3"])});
+    for (name, tool, kind) in [
+        (
+            "a ball hollow",
+            ball(["-6.5", "0", "3"], "1.5"),
+            BooleanKind::Subtract,
+        ),
+        ("a ring hollow", ring, BooleanKind::Subtract),
+        (
+            "a second lump",
+            ball(["30", "0", "3"], "1.5"),
+            BooleanKind::Unite,
+        ),
+    ] {
+        let with = bored.boolean(&tool_solid(&tool), kind, dec).unwrap();
+        let right = with.boolean(&pocket, BooleanKind::Subtract, dec).unwrap();
+        right
+            .judged_against([&with, &pocket], BooleanKind::Subtract, dec)
+            .unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
+        // The cut of the part that never had it is the cut that lost it.
+        let refusal = plain
+            .judged_against([&with, &pocket], BooleanKind::Subtract, dec)
+            .expect_err(name);
+        assert_eq!(refusal.code, "tolerant.gate", "{name}: {refusal:?}");
+        // And the part with it is no cut of the part without.
+        let refusal = right
+            .judged_against([&bored, &pocket], BooleanKind::Subtract, dec)
+            .expect_err(name);
+        assert_eq!(refusal.code, "tolerant.gate", "{name}: {refusal:?}");
+    }
+}
+
+/// A tube about the z axis from z = 0 to 8. Each outer rim is one circle and
+/// each inner rim is cut into `arcs` equal arcs, and one corner stands 0.002 mm
+/// off its faces.
+fn tube([outer, inner]: [f64; 2], arcs: usize) -> Vec<u8> {
+    const HIGH: f64 = 8.0;
+    let mut file = step_file::File::default();
+    let radius = |r: f64| format!("{r:?}");
+    let circle = |file: &mut step_file::File, z: f64, r: f64| {
+        file.on(
+            "CIRCLE",
+            [[0.0, 0.0, z], step_file::Z, step_file::X],
+            &radius(r),
+        )
+    };
+    // The outer wall: a rim at each end and the seam between them.
+    let ends = [
+        file.vertex([outer, 0.0, 0.0]),
+        file.vertex([outer, 0.0, HIGH + 0.002]),
+    ];
+    let rims = [0.0, HIGH].map(|z| circle(&mut file, z, outer));
+    let rims = [0, 1].map(|k| file.edge(ends[k], ends[k], rims[k]));
+    let seam = file.segment((ends[0], [outer, 0.0, 0.0]), (ends[1], [outer, 0.0, HIGH]));
+    // The inner wall, its rims in arcs from the seam round.
+    let at = |k: usize, z: f64| {
+        let (sine, cosine) = (std::f64::consts::TAU * k as f64 / arcs as f64).sin_cos();
+        [inner * cosine, inner * sine, z]
+    };
+    let corners = [0.0, HIGH].map(|z| {
+        (0..arcs)
+            .map(|k| file.vertex(at(k, z)))
+            .collect::<Vec<usize>>()
+    });
+    let inner_rims = [0.0, HIGH].map(|z| {
+        let end = usize::from(z > 0.0);
+        (0..arcs)
+            .map(|k| {
+                let curve = circle(&mut file, z, inner);
+                file.edge(corners[end][k], corners[end][(k + 1) % arcs], curve)
+            })
+            .collect::<Vec<usize>>()
+    });
+    let inner_seam = file.segment((corners[0][0], at(0, 0.0)), (corners[1][0], at(0, HIGH)));
+    let wall = |file: &mut step_file::File, r: f64| {
+        let frame = [[0.0; 3], step_file::Z, step_file::X];
+        file.on("CYLINDRICAL_SURFACE", frame, &radius(r))
+    };
+    let forward = |edges: &[usize]| -> Vec<(usize, bool)> {
+        edges.iter().map(|edge| (*edge, true)).collect()
+    };
+    let back = |edges: &[usize]| -> Vec<(usize, bool)> {
+        edges.iter().rev().map(|edge| (*edge, false)).collect()
+    };
+    let mut faces = Vec::new();
+    let surface = wall(&mut file, outer);
+    let ring = vec![
+        (rims[0], true),
+        (seam, true),
+        (rims[1], false),
+        (seam, false),
+    ];
+    faces.push(file.face(surface, &[ring], true));
+    let surface = wall(&mut file, inner);
+    let mut ring = back(&inner_rims[0]);
+    ring.push((inner_seam, true));
+    ring.extend(forward(&inner_rims[1]));
+    ring.push((inner_seam, false));
+    faces.push(file.face(surface, &[ring], false));
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    let bounds = [vec![(rims[0], false)], forward(&inner_rims[0])];
+    faces.push(file.face(base, &bounds, true));
+    let top = file.on("PLANE", [[0.0, 0.0, HIGH], step_file::Z, step_file::X], "");
+    let bounds = [vec![(rims[1], true)], back(&inner_rims[1])];
+    faces.push(file.face(top, &bounds, true));
+    file.solid(&faces)
+}
+
+/// A step on the thin tube: its recipe steps, the box that the lines go
+/// through, and the right body by a formula, positive inside by about the
+/// distance to its boundary.
+struct TubeStep {
+    name: &'static str,
+    steps: Vec<Value>,
+    around: [[f64; 3]; 2],
+    inside: Box<dyn Fn([f64; 3]) -> f64>,
+}
+
+/// Which way a file's loops run is read from the areas they go round, and the
+/// area of a rim does not depend on how many arcs it is written in. A tube
+/// with a wall a hundredth of its radius takes a cut, a join, a hole and a
+/// mirror image whether its inner rim is one circle or several arcs.
+#[test]
+fn a_thin_tube_takes_every_step_however_its_rims_are_cut() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    for (radii, arcs) in [
+        ([10.0, 9.9], 1),
+        ([10.0, 9.9], 2),
+        ([10.0, 9.9], 3),
+        ([30.0, 29.5], 2),
+        ([10.0, 9.0], 4),
+    ] {
+        let part = part(tube(radii, arcs).leak());
+        let [outer, inner] = radii;
+        let far = outer as i32;
+        // A block through the wall where it crosses the y axis, a hole there
+        // on the other side, and a mirror image beside the tube.
+        let tool = block("tool", [-1, far - 1, 2], [2, 2, 3]);
+        let low = [-1.0, outer - 1.0, 2.0];
+        let cube = move |p: [f64; 3]| within(p, low, [low[0] + 2.0, low[1] + 2.0, low[2] + 3.0]);
+        let shell = move |p: [f64; 3]| {
+            let from_axis = p[0].hypot(p[1]);
+            (outer - from_axis)
+                .min(from_axis - inner)
+                .min(p[2])
+                .min(8.0 - p[2])
+        };
+        let around = [[-2.0, outer - 2.0, 1.0], [2.0, outer + 2.0, 6.0]];
+        let below = [[-2.0, -outer - 2.0, 2.0], [2.0, 2.0 - outer, 6.0]];
+        let hole = json!({"id": "drilled", "op": "hole", "target": "part", "diameter": "2",
+            "depth": {"blind": "3"}, "tip": "flat",
+            "at": [{"id": "h", "point": ["0", (-far - 1).to_string(), "4"],
+                "direction": ["0", "1", "0"]}]});
+        let drill = move |p: [f64; 3]| {
+            (1.0 - p[0].hypot(p[2] - 4.0))
+                .min(p[1] + outer + 1.0)
+                .min(2.0 - outer - p[1])
+        };
+        let cases = [
+            TubeStep {
+                name: "cut",
+                steps: vec![tool.clone(), boolean("cut", "subtract", "part", "tool")],
+                around,
+                inside: Box::new(move |p| shell(p).min(-cube(p))),
+            },
+            TubeStep {
+                name: "join",
+                steps: vec![tool, boolean("boss", "union", "part", "tool")],
+                around,
+                inside: Box::new(move |p| shell(p).max(cube(p))),
+            },
+            TubeStep {
+                name: "hole",
+                steps: vec![hole],
+                around: below,
+                inside: Box::new(move |p| shell(p).min(-drill(p))),
+            },
+        ];
+        for TubeStep {
+            name,
+            steps,
+            around,
+            inside,
+        } in cases
+        {
+            let name = format!("{name} of {outer} / {inner} in {arcs}");
+            let (built, _) = part.build(&steps);
+            let result = match built {
+                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                other => {
+                    wrong.push(format!("{name}: {other:?}"));
+                    continue;
+                }
+            };
+            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                .unwrap();
+            wrong.extend(wrong_place(&made, around, inside).map(|why| format!("{name}: {why}")));
+        }
+        let (built, _) = part.build(&[json!({"id": "pair", "op": "mirror", "body": "part",
+            "keep_original": true,
+            "plane": {"point": [(far + 5).to_string(), "0", "0"], "normal": ["1", "0", "0"]}})]);
+        match built {
+            Ok(EvaluationOutcome::Tolerant(result)) if result.opened().bodies().len() == 2 => {}
+            other => wrong.push(format!("mirror of {outer} / {inner} in {arcs}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Where a body has no wall thickness is read on the body a round leaves,
+/// not copied from the one before: a contact on a wall that the round takes
+/// away is gone, and a strip that comes to lie against a bore is one.
+#[test]
+fn a_round_says_where_its_body_touches_itself() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let square = |[a, b]: [[f64; 2]; 2]| [a, [b[0], a[1]], b, [a[0], b[1]]];
+    let plate = read(&prism(&square([[0.0, 0.0], [40.0, 40.0]]), [0.0, 30.0]));
+    // The upright edge at the corner between the walls y = 0 and x = 0.
+    let corner = edges_of(&plate, 3, &[0]);
+    let round = Blend::Round(5.0);
+    // A bore that touches the wall x = 0, where the round takes the wall away.
+    let bore = rod_at("1", "40", STILL, [1.0, 2.5, -5.0]);
+    let bored = plate.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+    assert!(!bored.touches().is_empty());
+    match bored.blend(&corner, round, false, &step, dec) {
+        Ok(made) => assert!(made.touches().is_empty(), "{:?}", made.touches()),
+        Err(refusal) => assert_eq!(refusal.code, "fillet.radius-too-large", "{refusal:?}"),
+    }
+    // A bore clear of both walls that the strip is tangent to: 4 mm from the
+    // strip's axis at (5, 5), and 1 mm across.
+    let at = 5.0 - 4.0 * 0.5f64.sqrt();
+    let bore = rod_at("1", "40", STILL, [at, at, -5.0]);
+    let bored = plate.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+    assert!(bored.touches().is_empty(), "{:?}", bored.touches());
+    match bored.blend(&corner, round, false, &step, dec) {
+        Ok(made) => {
+            let line = 5.0 - 5.0 * 0.5f64.sqrt();
+            let on_line = |p: &[f64; 3]| (p[0] - line).hypot(p[1] - line) < 1e-3;
+            assert!(made.touches().iter().any(on_line), "{:?}", made.touches());
+        }
+        Err(refusal) => assert_eq!(refusal.code, "fillet.radius-too-large", "{refusal:?}"),
+    }
+}
+
+/// An import that no step changed is its file as it opened, whatever kind
+/// its bodies are: every body, every edge and every face of the file has its
+/// entry, and a face that the opening joined from several of the file's has
+/// one for each of them.
+#[test]
+fn an_unchanged_import_keeps_its_bodies_and_names() {
+    for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
+        let result = part(bytes).tolerant(which, &[]);
+        assert_eq!(result.views().count(), 1, "{which}");
+        assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
+        assert_eq!(result.edge_names().count(), edges, "{which}");
+        assert_eq!(result.face_origins().len(), 7, "{which}");
+    }
+    // A ball on a block is written in parts, which open as one face.
+    let dec = &mut Decider::default();
+    let block = tool_solid(&cube(["0", "0", "0"], ["20", "20", "10"]));
+    let boss = tool_solid(&ball(["10", "0", "11"], "2"));
+    let file = block
+        .boolean(&boss, BooleanKind::Unite, dec)
+        .unwrap()
+        .publish(dec)
+        .unwrap();
+    let written = std::str::from_utf8(&file.bytes)
+        .unwrap()
+        .matches("=ADVANCED_FACE(")
+        .count();
+    let result = part(file.bytes.leak()).tolerant("ball", &[]);
+    assert_eq!(result.face_origins().len(), written);
+}
+
+/// A cone that its file hangs from a loop of one vertex at its tip keeps the
+/// tip in the IGES written from it, as a loop of one vertex there too.
+#[test]
+fn a_cone_keeps_its_tip_in_iges() {
+    use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
+    let mut file = step_file::File::default();
+    let rim = file.rim(0.0, 2.0);
+    // From its tip 3 mm up, opening downwards to a radius of 2 mm.
+    let tip = [0.0, 0.0, 3.0];
+    let cone = file.on(
+        "CONICAL_SURFACE",
+        [tip, step_file::DOWN, step_file::X],
+        &format!("0.,{:?}", (2.0f64 / 3.0).atan()),
+    );
+    let wall = file.face_closed(cone, &[vec![(rim, true)]], Some(tip), true);
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    let floor = file.face(base, &[vec![(rim, false)]], true);
+    let part = part(file.solid(&[wall, floor]).leak());
+    let mut out = Vec::new();
+    let report = write_iges(
+        &part.opened,
+        &IgesAppearance::default(),
+        &mut Decider::default(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!((report.solids, report.faces), (1, 2));
+    // A loop of one entry, of the kind that is a vertex.
+    assert!(String::from_utf8_lossy(&out).contains("508,1,1,"));
+    catallax_import::read_iges(&out).unwrap();
+}
+
+/// The split-rim block with one of its edges written in unequal pieces: the
+/// top edge at x = 10 as 4.8 and 11.2 mm of one line, or the bore's upper rim
+/// as arcs of 100, 50 and 210 degrees of one circle. Without `loose` the corner
+/// is on its faces and the part opens exact.
+fn in_pieces(rim: bool, loose: bool) -> &'static [u8] {
+    let mut text = String::from_utf8(SAMPLED.to_vec()).unwrap();
+    let mut swap = |old: &str, new: &str| {
+        assert!(text.contains(old), "{old}");
+        text = text.replace(old, new);
+    };
+    if !loose {
+        swap("(-10.,-8.,6.003)", "(-10.,-8.,6.)");
+    }
+    let more = if rim {
+        let at = |degrees: f64| {
+            let (sine, cosine) = degrees.to_radians().sin_cos();
+            format!("({:?},{:?},6.)", 3.0 * cosine, 3.0 * sine)
+        };
+        swap(
+            "#134=EDGE_LOOP('',(#132,#133));",
+            "#134=EDGE_LOOP('',(#311,#312,#313));",
+        );
+        swap(
+            "#195=EDGE_LOOP('',(#190,#191,#192,#193,#194));",
+            "#195=EDGE_LOOP('',(#190,#191,#314,#315,#316,#194));",
+        );
+        format!(
+            "#301=CARTESIAN_POINT('',{});\n#302=VERTEX_POINT('',#301);\n\
+             #303=CARTESIAN_POINT('',{});\n#304=VERTEX_POINT('',#303);\n\
+             #305=EDGE_CURVE('',#80,#302,#93,.T.);\n#306=EDGE_CURVE('',#302,#304,#93,.T.);\n\
+             #307=EDGE_CURVE('',#304,#80,#93,.T.);\n\
+             #311=ORIENTED_EDGE('',*,*,#307,.F.);\n#312=ORIENTED_EDGE('',*,*,#306,.F.);\n\
+             #313=ORIENTED_EDGE('',*,*,#305,.F.);\n#314=ORIENTED_EDGE('',*,*,#305,.T.);\n\
+             #315=ORIENTED_EDGE('',*,*,#306,.T.);\n#316=ORIENTED_EDGE('',*,*,#307,.T.);\n",
+            at(100.0),
+            at(150.0)
+        )
+    } else {
+        swap(
+            "#130=EDGE_LOOP('',(#126,#127,#128,#129));",
+            "#130=EDGE_LOOP('',(#126,#305,#306,#128,#129));",
+        );
+        swap(
+            "#158=EDGE_LOOP('',(#154,#155,#156,#157));",
+            "#158=EDGE_LOOP('',(#154,#155,#307,#308,#157));",
+        );
+        "#301=CARTESIAN_POINT('',(10.,-3.2,6.));\n#302=VERTEX_POINT('',#301);\n\
+         #303=EDGE_CURVE('',#12,#302,#45,.T.);\n#304=EDGE_CURVE('',#302,#14,#45,.T.);\n\
+         #305=ORIENTED_EDGE('',*,*,#303,.T.);\n#306=ORIENTED_EDGE('',*,*,#304,.T.);\n\
+         #307=ORIENTED_EDGE('',*,*,#304,.F.);\n#308=ORIENTED_EDGE('',*,*,#303,.F.);\n"
+            .to_string()
+    };
+    swap(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        &format!("{more}ENDSEC;\nEND-ISO-10303-21;"),
+    );
+    text.into_bytes().leak()
+}
+
+/// The bored block with the edge of [`in_pieces`] rounded or bevelled: positive
+/// inside, by about the distance to the boundary.
+fn block_blended(rim: bool, blend: Blend, p: [f64; 3]) -> f64 {
+    let [x, y, z] = p;
+    let bored = within(p, [-10.0, -8.0, 0.0], [10.0, 8.0, 6.0]).min(x.hypot(y) - 3.0);
+    // How far in from the edge's two faces: from the wall, and from the top.
+    let [in_wall, below] = if rim {
+        [x.hypot(y) - 3.0, 6.0 - z]
+    } else {
+        [10.0 - x, 6.0 - z]
+    };
+    let strip = match blend {
+        Blend::Bevel([a, b]) => (in_wall / a + below / b - 1.0) * a.min(b) * 0.5f64.sqrt(),
+        Blend::Round(r) if in_wall < r && below < r => r - (r - in_wall).hypot(r - below),
+        Blend::Round(_) => f64::MAX,
+    };
+    bored.min(strip)
+}
+
+/// An edge that its file writes in pieces is one edge to round or bevel. Every
+/// piece of it goes, whichever piece the others are joined to, on a part that
+/// is loose and on one that opens exact and whose exact builder refuses.
+#[test]
+fn an_edge_in_pieces_is_rounded_whole() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    for (rim, loose) in [(false, true), (true, true), (false, false), (true, false)] {
+        let part = part(in_pieces(rim, loose));
+        let (faces, size, around) = if rim {
+            (["#136", "#197"], 0.5, [[-4.5, -4.5, 4.5], [4.5, 4.5, 6.5]])
+        } else {
+            (["#136", "#160"], 1.0, [[8.0, -9.0, 4.0], [10.5, 9.0, 6.5]])
+        };
+        for (op, key, blend) in [
+            ("chamfer", "distance", Blend::Bevel([size, size])),
+            ("fillet", "radius", Blend::Round(size)),
+        ] {
+            let name = format!("{op}, rim {rim}, loose {loose}");
+            let mut strip = json!({"id": "strip", "op": op, "body": "part", "edges": edge(faces)});
+            strip[key] = json!(size.to_string());
+            let result = part.tolerant(&name, &[strip]);
+            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                .unwrap();
+            let why = wrong_place(&made, around, |p| block_blended(rim, blend, p));
+            wrong.extend(why.map(|why| format!("{name}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A body handed back with a chosen edge still on it is no round and no bevel
+/// of that edge, although nothing of it changed outside the edge's wedge.
+#[test]
+fn a_round_that_leaves_its_edge_is_refused() {
+    let dec = &mut Decider::default();
+    for rim in [false, true] {
+        let body = read(in_pieces(rim, true));
+        // The faces in the file's order: the top, the wall at x = 10, the bore.
+        let edges = edges_of(&body, 1, &[if rim { 6 } else { 3 }]);
+        for blend in [Blend::Round(0.5), Blend::Bevel([0.5, 0.5])] {
+            let refusal = body
+                .blended_within(&edges, blend, false, &body, dec)
+                .unwrap_err();
+            assert_eq!(refusal.code, "tolerant.check", "{blend:?}");
+            assert!(
+                refusal.detail.contains("leaves its chosen edge"),
+                "{refusal:?}"
+            );
+        }
+        // The other edge of the top rounded is not this one rounded.
+        let other = edges_of(&body, 1, &[if rim { 3 } else { 6 }]);
+        let made = body
+            .blend(
+                &other,
+                Blend::Round(0.5),
+                false,
+                &StepId::new("strip").unwrap(),
+                dec,
+            )
+            .unwrap();
+        let refusal = body
+            .blended_within(&edges, Blend::Round(0.5), false, &made, dec)
+            .unwrap_err();
+        assert_eq!(refusal.code, "tolerant.check");
+    }
+}
+
+/// Two references that give one edge its two distances the other way round ask
+/// for two bevels. Whichever comes first, none is built, on a loose part and
+/// on one that opens exact.
+#[test]
+fn two_distances_the_other_way_round_refuse_in_either_order() {
+    let key = |name: &str| json!({"step": "part", "role": {"imported": {"key": name}}});
+    let [top, front] = SAMPLED_FACES.map(key);
+    for loose in [true, false] {
+        let text = String::from_utf8(SAMPLED.to_vec()).unwrap();
+        let text = if loose {
+            text
+        } else {
+            text.replace("(-10.,-8.,6.003)", "(-10.,-8.,6.)")
+        };
+        let part = part(text.into_bytes().leak());
+        for [first, second] in [[&top, &front], [&front, &top]] {
+            let edges = json!([{"between": [first, second]}, {"between": [second, first]}]);
+            let (built, _) = part.build(&[json!({"id": "bevel", "op": "chamfer", "body": "part",
+                "distance": "1", "other_distance": "2", "edges": edges})]);
+            let Err(BuildError::Geometry { refusal, .. }) = built else {
+                panic!("one edge took two bevels, loose {loose}");
+            };
+            assert_eq!(refusal.code, "chamfer.conflicting-distances", "{refusal:?}");
+        }
+    }
 }
 
 /// A prism over an outline, counterclockwise from above. Its faces are the

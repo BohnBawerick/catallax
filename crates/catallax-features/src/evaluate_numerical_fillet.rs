@@ -193,9 +193,9 @@ impl Context {
             }
             match &step.op {
                 Operation::Fillet { .. } => return true,
-                Operation::Hole { target, .. } | Operation::Boolean { target, .. } => {
-                    ancestor = target
-                }
+                // A hole in such a body is cut within a tolerance and is no
+                // numerical body any more, so none is an ancestor here.
+                Operation::Boolean { target, .. } => ancestor = target,
                 Operation::Chamfer { body, .. } => ancestor = body,
                 _ => return false,
             }

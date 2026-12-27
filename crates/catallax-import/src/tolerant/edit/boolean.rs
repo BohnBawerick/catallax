@@ -1129,7 +1129,13 @@ fn regions(
     });
     let sides = darts.iter().map(|d| d.side()).collect();
     let corners = |piece: usize| pieces[piece].ends.map(|v| (v, vertices[v].tol));
-    let chart = Arc::new(Chart::new(&read.solid.faces[face], used, sides, &corners));
+    let chart = Arc::new(Chart::new(
+        &read.solid.faces[face],
+        used,
+        sides,
+        &corners,
+        &read.visits,
+    ));
     let bounds: Vec<Vec<Side>> = cycles
         .iter()
         .map(|cycle| cycle.iter().map(|d| d.side()).collect())
@@ -1242,9 +1248,22 @@ pub(crate) fn boolean(
     if all.faces.is_empty() {
         return Err(refuse("tolerant.empty", "nothing is left of the body"));
     }
+    touching(&mut all, near, dec)?;
+    Ok(all)
+}
+
+/// Sets where a finished body touches itself: of the places where it may, a
+/// few points for each contact, and of those it had before, the ones at which
+/// separate sheets of its boundary still meet. A step may take a contact away
+/// with the wall it was on, so none is carried over unread.
+pub(super) fn touching(
+    all: &mut Solid,
+    mut near: Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     near.extend(all.touches.drain(..).map(|p| vec![p]));
     if !near.is_empty() {
-        let read = Read::new(&all, dec)?;
+        let read = Read::new(all, dec)?;
         let mut touches: Vec<V> = Vec::new();
         for points in near {
             dec.charge_work(4 * points.len() as u64)?;
@@ -1253,7 +1272,7 @@ pub(crate) fn boolean(
         }
         all.touches = touches;
     }
-    Ok(all)
+    Ok(())
 }
 
 /// The union of the lumps of two bodies.
@@ -1395,7 +1414,7 @@ impl Cuts<'_> {
         let across = &across[..];
         let shift = if side == 0 { 0 } else { work.starts[0] };
         let points: Vec<usize> = f.points.iter().map(|p| work.stand(p + shift)).collect();
-        regions(
+        let parts = regions(
             &work.reads[side],
             side,
             face,
@@ -1406,7 +1425,11 @@ impl Cuts<'_> {
             &work.vertices,
             &points,
             self.open && side == 0,
-        )
+        )?;
+        // Telling which boundaries bound one part reads every chord of the
+        // face for each of them.
+        work.reads[side].charge(dec)?;
+        Ok(parts)
     }
 
     /// The pieces as edges, with the vertices they end at.
@@ -1900,9 +1923,10 @@ impl Sheet {
 
 /// What a sheet makes of a body.
 pub(super) enum Glued {
-    /// The body, which of its faces are parts of the sheet's faces, and what
-    /// stands where the sheet took a face away.
-    Done(Solid, Vec<(usize, usize)>, Vec<Stand>),
+    /// The body, which of its faces are parts of the sheet's faces, what
+    /// stands where the sheet took a face away, and where the sheet may touch
+    /// the body without a shared edge: a few points for each contact.
+    Done(Solid, Vec<(usize, usize)>, Vec<Stand>, Vec<Vec<V>>),
     /// A border of the sheet stops inside the body, near a point.
     Short(V),
     /// The sheet meets a face beside it off their common border, or no proof
@@ -2293,7 +2317,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     out.faces
         .extend(discs.into_iter().map(|disc| Face { body: own, ..disc }));
     finish(&mut out, dec)?;
-    Ok(Glued::Done(out, made, feet))
+    Ok(Glued::Done(out, made, feet, near))
 }
 
 /// How far a curve two faces share may be from a corner on it. Off the

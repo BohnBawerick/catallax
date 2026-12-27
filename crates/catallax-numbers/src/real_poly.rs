@@ -736,6 +736,28 @@ impl RealPoly {
         (self - other).is_zero(dec)
     }
 
+    /// Certifies whether two nonzero polynomials are constant multiples of each
+    /// other, so that they have the same zeros. `false` where no coefficient
+    /// is plainly nonzero.
+    pub fn is_multiple(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        assert_eq!(self.nvars(), other.nvars());
+        let Some((monomial, ours)) = self
+            .terms()
+            .into_iter()
+            .find(|(_, value)| value.approx().sign().is_some())
+        else {
+            return Ok(false);
+        };
+        let Some((_, theirs)) = other
+            .terms()
+            .into_iter()
+            .find(|(place, _)| *place == monomial)
+        else {
+            return Ok(false);
+        };
+        Ok(nonzero(&theirs, dec)? && self.scale(&theirs).equals(&other.scale(&ours), dec)?)
+    }
+
     /// Sylvester resultant after certifying all coefficient zeros and degrees.
     /// Rational inputs retain the existing fraction-free determinant algorithm.
     pub fn resultant(&self, other: &Self, var: usize, dec: &mut Decider) -> Result<Self, Refusal> {

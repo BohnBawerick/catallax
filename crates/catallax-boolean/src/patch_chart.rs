@@ -18,7 +18,7 @@ use catallax_shapes::{
     Curve, GeomKey, PatchSectionBranch, Point3, PointDef, PointId, RationalPatch, SectionSurface,
     SplineBoundary, SplineSupport, Surface, SurfaceId,
 };
-use catallax_topology::{Coedge, EdgeId, FaceId, Loop, Model, Sense};
+use catallax_topology::{BodyId, Coedge, EdgeId, FaceId, Loop, Model, Sense};
 
 const CODE: &str = "boolean.classify-ambiguous";
 
@@ -139,17 +139,13 @@ pub fn edge_on_patch(
             {
                 continue;
             }
-            let along = match branch.compare(&ends[0], &ends[1], dec)? {
-                Sign::Negative => true,
-                Sign::Positive => false,
-                Sign::Zero => return Ok(None),
-            };
-            let [from, to] = ends;
-            return Ok(Some(EdgeOnPatch::Section {
-                branch: Box::new(branch),
-                ends: if along { [from, to] } else { [to, from] },
-                along,
-            }));
+            return Ok(branch
+                .ordered(ends, dec)?
+                .map(|(ends, along)| EdgeOnPatch::Section {
+                    branch: Box::new(branch),
+                    ends,
+                    along,
+                }));
         }
     }
     Ok(None)
@@ -435,6 +431,60 @@ fn side_at(
     } else {
         Location::Outside
     }))
+}
+
+/// Whether a face is a patch that lines, splines and sections cut on one chart:
+/// the faces whose size and place are read in the patch's parameters.
+fn is_cut(model: &Model, face: FaceId) -> bool {
+    let definition = model.face(face);
+    if !matches!(
+        model.geom().surface(definition.surface),
+        Surface::BSpline(SplineSupport::RationalPatch(_))
+    ) {
+        return false;
+    }
+    let mut cut = definition.loops.len() != 1;
+    for lp in &definition.loops {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            return false;
+        };
+        cut |= coedges.len() != 4;
+        for coedge in coedges {
+            match model
+                .geom()
+                .curve(model.edge(model.coedge(*coedge).edge).curve)
+            {
+                Curve::PatchSection(branch) if branch.charts().len() == 1 => cut = true,
+                Curve::Line(_) | Curve::BSpline(_) => {}
+                _ => return false,
+            }
+        }
+    }
+    cut
+}
+
+/// Whether a body has a face cut from a rational patch.
+pub fn has_cut_patch(model: &Model, body: BodyId) -> bool {
+    model
+        .faces_of_body(body)
+        .into_iter()
+        .any(|face| is_cut(model, face))
+}
+
+/// Why the edges of a cut patch face do not bound a region of its parameters.
+/// `None` for a face that they do bound, and for any other face.
+pub(crate) fn unread(
+    model: &Model,
+    face: FaceId,
+    dec: &mut Decider,
+) -> Result<Option<&'static str>, Refusal> {
+    if !is_cut(model, face) {
+        return Ok(None);
+    }
+    Ok(match PatchRegion::of_face(model, face, dec)? {
+        Some(_) => None,
+        None => Some("an edge has no place in its surface's parameters"),
+    })
 }
 
 /// A face cut from a rational patch, as a region of the patch's parameters.

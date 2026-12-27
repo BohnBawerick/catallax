@@ -106,62 +106,64 @@ pub fn face_loops(
     face: FaceId,
     decider: &mut Decider,
 ) -> Result<FaceLoops, Refusal> {
-    decider.check_deadline()?;
-    if !model.incidence(body).has_face(face) {
-        return Err(Refusal::new(
-            "app.loop-face",
-            "face is not in the queried body",
-        ));
-    }
-    let stored = model.face(face);
-    let mut edges: BTreeMap<EdgeId, EdgeCurve> = BTreeMap::new();
-    let mut loops = Vec::with_capacity(stored.loops.len());
-    for &id in &stored.loops {
+    crate::measured(|| {
         decider.check_deadline()?;
-        loops.push(match model.loop_(id) {
-            Loop::Vertex(vertex) => {
-                let point = model.vertex(*vertex).point;
-                FaceLoop::Vertex {
-                    id,
-                    endpoint: Box::new(CurveEndpoint {
-                        vertex: *vertex,
-                        point,
-                        definition: model.geom().point(point).clone(),
-                        position: model.geom().position(point),
-                    }),
-                    name: model.vertex_name(body, *vertex),
-                }
-            }
-            Loop::Coedges(cycle) => {
-                let mut coedges = Vec::with_capacity(cycle.len());
-                for &coedge in cycle {
-                    let use_ = model.coedge(coedge);
-                    if let Entry::Vacant(slot) = edges.entry(use_.edge) {
-                        slot.insert(edge_curve(model, body, use_.edge, decider)?);
+        if !model.incidence(body).has_face(face) {
+            return Err(Refusal::new(
+                "app.loop-face",
+                "face is not in the queried body",
+            ));
+        }
+        let stored = model.face(face);
+        let mut edges: BTreeMap<EdgeId, EdgeCurve> = BTreeMap::new();
+        let mut loops = Vec::with_capacity(stored.loops.len());
+        for &id in &stored.loops {
+            decider.check_deadline()?;
+            loops.push(match model.loop_(id) {
+                Loop::Vertex(vertex) => {
+                    let point = model.vertex(*vertex).point;
+                    FaceLoop::Vertex {
+                        id,
+                        endpoint: Box::new(CurveEndpoint {
+                            vertex: *vertex,
+                            point,
+                            definition: model.geom().point(point).clone(),
+                            position: model.geom().position(point),
+                        }),
+                        name: model.vertex_name(body, *vertex),
                     }
-                    let source = model.edge(use_.edge);
-                    let (start, end) = match use_.sense {
-                        Sense::Same => (source.start, source.end),
-                        Sense::Reversed => (source.end, source.start),
-                    };
-                    coedges.push(LoopCoedge {
-                        coedge,
-                        sense: use_.sense,
-                        edge: edges[&use_.edge].clone(),
-                        start,
-                        end,
-                    });
                 }
-                FaceLoop::Coedges { id, coedges }
-            }
-        });
-    }
-    Ok(FaceLoops {
-        face,
-        surface: stored.surface,
-        sense: stored.sense,
-        origins: model.face_origins(face).to_vec(),
-        loops,
+                Loop::Coedges(cycle) => {
+                    let mut coedges = Vec::with_capacity(cycle.len());
+                    for &coedge in cycle {
+                        let use_ = model.coedge(coedge);
+                        if let Entry::Vacant(slot) = edges.entry(use_.edge) {
+                            slot.insert(edge_curve(model, body, use_.edge, decider)?);
+                        }
+                        let source = model.edge(use_.edge);
+                        let (start, end) = match use_.sense {
+                            Sense::Same => (source.start, source.end),
+                            Sense::Reversed => (source.end, source.start),
+                        };
+                        coedges.push(LoopCoedge {
+                            coedge,
+                            sense: use_.sense,
+                            edge: edges[&use_.edge].clone(),
+                            start,
+                            end,
+                        });
+                    }
+                    FaceLoop::Coedges { id, coedges }
+                }
+            });
+        }
+        Ok(FaceLoops {
+            face,
+            surface: stored.surface,
+            sense: stored.sense,
+            origins: model.face_origins(face).to_vec(),
+            loops,
+        })
     })
 }
 

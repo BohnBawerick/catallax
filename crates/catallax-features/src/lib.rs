@@ -112,6 +112,7 @@ mod rounded_polyhedron;
 pub mod sharp_planar;
 /// Sharp selected-face normal images and their exact projection sectors.
 pub mod sharp_thicken;
+mod sized;
 /// Envelope stand-in bodies for field-only features (PRD section 7).
 pub mod stand_in;
 mod stock;

@@ -8,8 +8,12 @@ use crate::Refusal;
 /// Verification tools count it as a crash, never as a geometric refusal.
 pub const INTERNAL_FAULT: &str = "kernel.internal-fault";
 
-/// Runs one request and answers a panic inside it with a refusal, so that no
-/// input can end the calling program.
+/// Runs one request and answers a panic inside it with a refusal, so that a
+/// failed check does not end the calling program.
+///
+/// It needs a build whose panics unwind. Where a panic aborts, as on the usual
+/// WebAssembly targets, and for a stack overflow or a failed allocation on any
+/// target, there is nothing to catch and the program still ends.
 ///
 /// The caller must drop whatever the request was building: a value the panic
 /// interrupted may be half made. The panic hook still reports the place, as it

@@ -1900,7 +1900,14 @@ impl<'a> Exporter<'a> {
         let cut = Rc::clone(&self.cut_refusal);
         self.build_written(bodies, envelope)
             .map_err(|refusal| match cut.get() {
-                Some(first) if !refusal.code.starts_with("numbers.") => first.clone(),
+                Some(first) if !refusal.code.starts_with("numbers.") => {
+                    let mut first = first.clone();
+                    first.detail = format!(
+                        "{}; as a trimmed face, {}: {}",
+                        first.detail, refusal.code, refusal.detail
+                    );
+                    first
+                }
                 _ => refusal,
             })
     }

@@ -388,88 +388,90 @@ pub fn expand_feature(
     instances: &[FeatureInstance],
     dec: &mut Decider,
 ) -> Result<Recipe, Refusal> {
-    recipe.check().map_err(|e| bad(e.to_string()))?;
-    let ids = graph.iter().collect::<BTreeSet<_>>();
-    if ids.len() != graph.len() || !ids.contains(result) {
-        return Err(bad("graph repeats an id or omits its result"));
-    }
-    let source = graph
-        .iter()
-        .map(|id| {
-            recipe
-                .step(id)
-                .ok_or_else(|| bad(format!("unknown graph step {id}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let local_profiles = source
-        .iter()
-        .filter_map(|step| match &step.op {
-            Operation::ExtrudeOnFace { profile, .. } => Some(profile),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    // shortcut: carrier copies and shared local/world profiles need frame rebasing first.
-    for step in &source {
-        if let Operation::ExtrudeOnFace { body, .. } = &step.op {
-            if ids.contains(body) {
+    crate::measured(|| {
+        recipe.check().map_err(|e| bad(e.to_string()))?;
+        let ids = graph.iter().collect::<BTreeSet<_>>();
+        if ids.len() != graph.len() || !ids.contains(result) {
+            return Err(bad("graph repeats an id or omits its result"));
+        }
+        let source = graph
+            .iter()
+            .map(|id| {
+                recipe
+                    .step(id)
+                    .ok_or_else(|| bad(format!("unknown graph step {id}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let local_profiles = source
+            .iter()
+            .filter_map(|step| match &step.op {
+                Operation::ExtrudeOnFace { profile, .. } => Some(profile),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        // shortcut: carrier copies and shared local/world profiles need frame rebasing first.
+        for step in &source {
+            if let Operation::ExtrudeOnFace { body, .. } = &step.op {
+                if ids.contains(body) {
+                    return Err(bad(
+                        "a face-mounted feature needs an external support context",
+                    ));
+                }
+            } else if step
+                .op
+                .inputs()
+                .iter()
+                .any(|(input, _)| local_profiles.contains(input))
+            {
                 return Err(bad(
-                    "a face-mounted feature needs an external support context",
+                    "a face-mounted profile cannot also drive a world-space feature",
                 ));
             }
-        } else if step
-            .op
-            .inputs()
-            .iter()
-            .any(|(input, _)| local_profiles.contains(input))
-        {
-            return Err(bad(
-                "a face-mounted profile cannot also drive a world-space feature",
-            ));
         }
-    }
-    let mut expanded = recipe.clone();
-    for instance in instances {
-        let placement = instance.placement.reduced(dec)?;
-        let reflected_blocks = source
-            .iter()
-            .filter(|step| {
-                instance.placement.reversing() && matches!(step.op, Operation::Block { .. })
-            })
-            .map(|step| &step.id)
-            .collect();
-        if instance.steps.keys().collect::<BTreeSet<_>>() != ids {
-            return Err(bad("instance step ids must cover exactly the source graph"));
-        }
-        let mut bindings = instance.inputs.clone();
-        let mut references = instance.origins.clone();
-        for (a, b) in &instance.steps {
-            if bindings.insert(a.clone(), b.clone()).is_some()
-                || references.insert(a.clone(), b.clone()).is_some()
-            {
-                return Err(bad("internal step has a conflicting external binding"));
+        let mut expanded = recipe.clone();
+        for instance in instances {
+            let placement = instance.placement.reduced(dec)?;
+            let reflected_blocks = source
+                .iter()
+                .filter(|step| {
+                    instance.placement.reversing() && matches!(step.op, Operation::Block { .. })
+                })
+                .map(|step| &step.id)
+                .collect();
+            if instance.steps.keys().collect::<BTreeSet<_>>() != ids {
+                return Err(bad("instance step ids must cover exactly the source graph"));
             }
-        }
-        for step in &source {
-            let mut op = step.op.clone();
-            if !local_profiles.contains(&step.id) {
-                geometry(&mut op, recipe, &placement)?;
+            let mut bindings = instance.inputs.clone();
+            let mut references = instance.origins.clone();
+            for (a, b) in &instance.steps {
+                if bindings.insert(a.clone(), b.clone()).is_some()
+                    || references.insert(a.clone(), b.clone()).is_some()
+                {
+                    return Err(bad("internal step has a conflicting external binding"));
+                }
             }
-            let mut saved = serde_json::to_value(op).expect("operation serialises");
-            rewrite(
-                &mut saved,
-                &bindings,
-                &references,
-                &placement,
-                &reflected_blocks,
-            )?;
-            let op = serde_json::from_value(saved).map_err(|e| bad(e.to_string()))?;
-            expanded.steps.push(Step {
-                id: instance.steps[&step.id].clone(),
-                op,
-            });
+            for step in &source {
+                let mut op = step.op.clone();
+                if !local_profiles.contains(&step.id) {
+                    geometry(&mut op, recipe, &placement)?;
+                }
+                let mut saved = serde_json::to_value(op).expect("operation serialises");
+                rewrite(
+                    &mut saved,
+                    &bindings,
+                    &references,
+                    &placement,
+                    &reflected_blocks,
+                )?;
+                let op = serde_json::from_value(saved).map_err(|e| bad(e.to_string()))?;
+                expanded.steps.push(Step {
+                    id: instance.steps[&step.id].clone(),
+                    op,
+                });
+            }
+            expanded.result = instance.steps[result].clone();
+            expanded.check().map_err(|e| bad(e.to_string()))?;
         }
-        expanded.result = instance.steps[result].clone();
-        expanded.check().map_err(|e| bad(e.to_string()))?;
-    }
-    Ok(expanded)
+        Ok(expanded)
+    })
 }

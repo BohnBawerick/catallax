@@ -5,19 +5,24 @@
 //! plane square to them, by its profile alone. Any other surface cuts it in a
 //! curve of both parameters, which only the patch search finds. The patch has
 //! the same points at the same parameters, so changing the form changes no
-//! geometry. A wall that no such curve bounds afterwards gets its own form
-//! back, which later steps read more cheaply.
+//! geometry. A wall whose every edge afterwards runs along it or square to it
+//! gets its own form back, which later steps read more cheaply and a file can
+//! state. That is decided for each Boolean, so a wall that loses its last such
+//! curve in a later one is an extruded wall again.
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_shapes::{Curve, RationalPatch, SplineSupport, Surface, SurfaceId};
+use catallax_shapes::{BezierExtrusion, Curve, RationalPatch, SplineSupport, Surface, SurfaceId};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, substituted_body};
 use std::collections::BTreeMap;
+
+/// Surfaces written as patches, each with its wall where that is known.
+pub(crate) type Walls = BTreeMap<SurfaceId, Option<SurfaceId>>;
 
 /// The operands with their walls as patches.
 pub(crate) struct Patched {
     pub bodies: [BodyId; 2],
     /// Each patch's wall.
-    walls: BTreeMap<SurfaceId, SurfaceId>,
+    pub walls: Walls,
     /// Each copied face and edge, with its source.
     pub faces: BTreeMap<FaceId, FaceId>,
     pub edges: BTreeMap<EdgeId, EdgeId>,
@@ -32,10 +37,13 @@ pub(crate) fn asks_for_patches(refusal: &Refusal) -> bool {
 }
 
 /// The refusal of a Boolean that has no answer on the patches either: the first
-/// code, which callers know, with both reasons. A request that is itself over
-/// its time or its allowance stands as that.
-pub(crate) fn neither(mut first: Refusal, second: Refusal) -> Refusal {
-    if second.code == "numbers.deadline" || catallax_numbers::current_operation_work().exhausted {
+/// code, which callers know, with both reasons. Where the patches have an answer
+/// but the time or the allowance ran out before it, that is the reason.
+pub(crate) fn neither(mut first: Refusal, mut second: Refusal) -> Refusal {
+    if matches!(second.code, "numbers.deadline" | "numbers.operation-budget")
+        || catallax_numbers::current_operation_work().exhausted
+    {
+        second.detail = format!("{}, with the wall as a patch", second.detail);
         return second;
     }
     first.detail = format!(
@@ -99,7 +107,10 @@ pub(crate) fn patched(
     }
     let mut result = Patched {
         bodies,
-        walls: forms.iter().map(|(wall, form)| (*form, *wall)).collect(),
+        walls: forms
+            .iter()
+            .map(|(wall, form)| (*form, Some(*wall)))
+            .collect(),
         faces: BTreeMap::new(),
         edges: BTreeMap::new(),
     };
@@ -129,35 +140,88 @@ pub(crate) fn patched(
     Ok(Some(result))
 }
 
-impl Patched {
-    /// The walls of `body` that keep only sides of their own, in their own
-    /// form again. The copy keeps the order of its faces and edges. `None` where
-    /// every wall needs its patch.
-    pub(crate) fn restored(&self, model: &mut Model, body: BodyId) -> Option<BodyId> {
-        let mut own = self.walls.clone();
-        for face in model.faces_of_body(body) {
-            let face = model.face(face);
-            let cut = own.contains_key(&face.surface)
-                && face.loops.iter().any(|lp| {
-                    let Loop::Coedges(coedges) = model.loop_(*lp) else {
-                        return false;
-                    };
-                    coedges.iter().any(|coedge| {
-                        let curve = model.edge(model.coedge(*coedge).edge).curve;
-                        matches!(
-                            model.geom().curve(curve),
-                            Curve::PatchSection(_) | Curve::PatchPair(_)
-                        )
-                    })
-                });
-            if cut {
-                own.remove(&face.surface);
+/// The patches of both bodies that a cut or a hole trims.
+pub(crate) fn trimmed(model: &Model, bodies: [BodyId; 2]) -> Walls {
+    bodies
+        .into_iter()
+        .flat_map(|body| model.faces_of_body(body))
+        .filter(|face| {
+            let face = model.face(*face);
+            matches!(
+                model.geom().surface(face.surface),
+                Surface::BSpline(SplineSupport::RationalPatch(_))
+            ) && match face.loops.as_slice() {
+                [only] => match model.loop_(*only) {
+                    Loop::Coedges(coedges) => {
+                        coedges.len() != 4
+                            || coedges.iter().any(|coedge| {
+                                let curve = model.edge(model.coedge(*coedge).edge).curve;
+                                matches!(
+                                    model.geom().curve(curve),
+                                    Curve::PatchSection(_) | Curve::PatchPair(_)
+                                )
+                            })
+                    }
+                    Loop::Vertex(_) => false,
+                },
+                _ => true,
+            }
+        })
+        .map(|face| (model.face(face).surface, None))
+        .collect()
+}
+
+/// `body` with each of the `patches` that keeps only sides of its own as an
+/// extruded wall again. The copy keeps the order of its faces and edges.
+/// `None` where every patch stays.
+pub(crate) fn restored(
+    model: &mut Model,
+    body: BodyId,
+    patches: &Walls,
+    dec: &mut Decider,
+) -> Result<Option<BodyId>, Refusal> {
+    let faces = model.faces_of_body(body);
+    let mut own = BTreeMap::new();
+    'patches: for (surface, known) in patches {
+        let Surface::BSpline(SplineSupport::RationalPatch(patch)) = model.geom().surface(*surface)
+        else {
+            continue;
+        };
+        let mut used = false;
+        let mut wall = None;
+        for face in &faces {
+            let face = model.face(*face);
+            if face.surface != *surface {
+                continue;
+            }
+            used = true;
+            if wall.is_none() {
+                let Some(found) = BezierExtrusion::of_patch(patch, dec)? else {
+                    continue 'patches;
+                };
+                wall = Some(found);
+            }
+            let Some(wall) = &wall else { continue };
+            for lp in &face.loops {
+                let Loop::Coedges(coedges) = model.loop_(*lp) else {
+                    continue 'patches;
+                };
+                for coedge in coedges {
+                    let curve = model.edge(model.coedge(*coedge).edge).curve;
+                    if !wall.has_side(model.geom().curve(curve), dec)? {
+                        continue 'patches;
+                    }
+                }
             }
         }
-        let used = model
-            .faces_of_body(body)
-            .iter()
-            .any(|face| own.contains_key(&model.face(*face).surface));
-        used.then(|| substituted_body(model, body, own, BTreeMap::new(), BTreeMap::new()))
+        if let (true, Some(wall)) = (used, wall) {
+            let wall = known.unwrap_or_else(|| {
+                let support = SplineSupport::BezierExtrusion(wall);
+                model.geom_mut().add_surface(Surface::BSpline(support))
+            });
+            own.insert(*surface, wall);
+        }
     }
+    Ok((!own.is_empty())
+        .then(|| substituted_body(model, body, own, BTreeMap::new(), BTreeMap::new())))
 }

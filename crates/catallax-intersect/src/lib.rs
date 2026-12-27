@@ -41,6 +41,7 @@ mod spline_line;
 pub use spline_ends::{native_spline_end_meetings, native_translation_meetings};
 pub use spline_germ::native_spline_normal_acceleration;
 mod spline_plane;
+mod wall_section;
 pub use pair::traced::numerical::{
     NumericalCylinderIntersection, NumericalIntersectionPiece, NumericalNativeCylinderSource,
     NumericalNativeIntersection, NumericalNativeWindows, NumericalNativeWork,
@@ -52,6 +53,7 @@ pub use spline_line::{
     NumericalSplineLineMeetings, NumericalSplineLinePoint, native_spline_line_points,
     numerical_spline_line_points,
 };
+pub use wall_section::section_on_one_wall;
 
 /// How two objects meet along a component or at a point.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

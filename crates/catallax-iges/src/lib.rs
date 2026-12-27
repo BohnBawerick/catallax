@@ -171,7 +171,9 @@ pub fn write_iges_styled<W: Write>(
             "no allowance for export proof",
         )));
     }
-    let (file, report) = export::prepare(model, bodies, options, appearance, dec)?;
+    let (file, report) =
+        catallax_numbers::guard(|| export::prepare(model, bodies, options, appearance, dec))
+            .unwrap_or_else(|fault| Err(IgesError::Decision(fault)))?;
     out.write_all(file.as_bytes()).map_err(IgesError::Io)?;
     Ok(report)
 }

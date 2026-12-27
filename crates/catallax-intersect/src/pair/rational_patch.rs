@@ -4,7 +4,7 @@ use super::{Contact, CurveForm, Plan, Spec};
 use crate::math::sign;
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_shapes::{
-    AtlasPairMeeting, BSplineCurve, BezierExtrusion, PatchSectionBranch, Point3, RationalAtlas,
+    AtlasPairMeeting, BSplineCurve, BezierExtrusion, PatchSectionBranch, RationalAtlas,
     RationalPatch, SectionSurface, Surface,
 };
 
@@ -205,48 +205,6 @@ pub(super) fn extrusion_atlas(
     })
 }
 
-/// The patch as an extruded wall, where it is one: a polynomial profile of
-/// degree two or three moved straight along the second parameter.
-fn as_wall(patch: &RationalPatch, dec: &mut Decider) -> Result<Option<BezierExtrusion>, Refusal> {
-    let carrier = patch.carrier();
-    let [degree, sweep] = carrier.degrees();
-    if !(2..=3).contains(&degree) || sweep != 1 || carrier.control_count() != [degree + 1, 2] {
-        return Ok(None);
-    }
-    let weight = carrier.weights().first().and_then(Real::rational_ref);
-    if weight.is_none()
-        || carrier
-            .weights()
-            .iter()
-            .any(|other| other.rational_ref() != weight)
-    {
-        return Ok(None);
-    }
-    let Some(controls) = carrier
-        .controls()
-        .iter()
-        .map(Point3::as_rational)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
-    };
-    let direction = controls[1].minus(&controls[0]);
-    if controls
-        .chunks(2)
-        .any(|row| row[1].minus(&row[0]) != direction)
-    {
-        return Ok(None);
-    }
-    let profile = controls.iter().step_by(2).cloned().collect();
-    match BezierExtrusion::new(profile, direction, dec) {
-        Ok(wall) => Ok(Some(wall)),
-        // A sweep that is not square to its profile, or one that folds over its
-        // chord, is met as a patch.
-        Err(refusal) if refusal.code.starts_with("shapes.") => Ok(None),
-        Err(refusal) => Err(refusal),
-    }
-}
-
 /// Two single patches. Control nets that stay apart settle most pairs of one
 /// body's copies. Two walls along one direction meet in straight lines, by
 /// their profiles. Any other pair takes the complete cell search.
@@ -258,7 +216,10 @@ pub(super) fn patch_pair(
     if first.proves_apart_from(second, dec)? {
         return Ok(Plan::disjoint());
     }
-    if let (Some(a), Some(b)) = (as_wall(first, dec)?, as_wall(second, dec)?) {
+    if let (Some(a), Some(b)) = (
+        BezierExtrusion::of_patch(first, dec)?,
+        BezierExtrusion::of_patch(second, dec)?,
+    ) {
         match super::bezier::walls(&a, &b, dec) {
             Err(refusal) if refusal.code == super::refused_pair().code => {}
             answer => return answer,

@@ -10,6 +10,43 @@ use catallax_shapes::{
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 mod bezier;
+
+/// Where two walls along one direction meet.
+pub(crate) enum WallMeeting {
+    /// They are one wall.
+    Same,
+    /// Along lines through these points, each with how the walls meet there, and
+    /// at isolated points where one wall ends at the other's end.
+    Apart {
+        lines: Vec<(Point3, Contact)>,
+        points: Vec<Point3>,
+    },
+}
+
+/// The meeting of two walls. Walls along different directions keep the refusal
+/// `intersect.unsupported-pair`.
+pub(crate) fn walls(
+    a: &catallax_shapes::BezierExtrusion,
+    b: &catallax_shapes::BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<WallMeeting, Refusal> {
+    let plan = bezier::walls(a, b, dec)?;
+    if let Some(SurfacePair::Coincident { .. }) = plan.terminal {
+        return Ok(WallMeeting::Same);
+    }
+    Ok(WallMeeting::Apart {
+        lines: plan
+            .curves
+            .into_iter()
+            .filter_map(|spec| match spec.form {
+                CurveForm::Line { origin, .. } => Some((origin, spec.contact)),
+                _ => None,
+            })
+            .collect(),
+        points: plan.points,
+    })
+}
+
 pub(super) mod cone_torus;
 mod conics;
 mod cylinder_torus;

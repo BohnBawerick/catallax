@@ -579,7 +579,9 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
         }
     }
     if let (Curve::PatchSection(x), Curve::PatchSection(y)) = (geom.curve(a), geom.curve(b)) {
-        match x.same_component(y, dec) {
+        let same = crate::section_on_one_wall(x, y, dec)
+            .and_then(|on_one| x.same_component(on_one.as_ref().unwrap_or(y), dec));
+        match same {
             Ok(Some(true)) => {
                 return Outcome::ProvenCoincident(catallax_numbers::Coincidence {
                     proof: catallax_numbers::ZeroProof::Algebraic,

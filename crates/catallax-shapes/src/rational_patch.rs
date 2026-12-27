@@ -1304,6 +1304,14 @@ impl RationalPatch {
     pub fn shares_definition_nodes(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
     }
+    /// The equation of a cut in the parameters of a patch of one span. `None`
+    /// for a patch of several spans.
+    pub fn cut_equation(&self, cut: &SectionSurface) -> Option<RealPoly> {
+        match self.data.spans.as_slice() {
+            [span] => Some(cut.equation(span)),
+            _ => None,
+        }
+    }
     pub(crate) fn definition_address(&self) -> usize {
         crate::mover::address(&self.data)
     }

@@ -72,7 +72,7 @@ use catallax_shapes::{Point3, RPoint3};
 use catallax_topology::{Body, BodyId, BodyKind, EdgeId, FaceId, Model};
 
 pub use face_queries::PreparedFaceQueries;
-pub use patch_chart::{EdgeOnPatch, PatchRegion, edge_on_patch};
+pub use patch_chart::{EdgeOnPatch, PatchRegion, edge_on_patch, has_cut_patch};
 pub use sheet::{SheetPiece, SheetSide, SheetSplit, split_by_sheet};
 pub use split::{SplitAnswer, half_space, imprint_body, imprint_faces, split_body, split_by_plane};
 pub use subgap::SUB_TOLERANCE_MERGE;
@@ -283,13 +283,42 @@ fn boolean_impl(
     let b = merged.unwrap_or(b);
     let shared = share_walls(model, [a, b], dec)?;
     let [a, b] = shared.as_ref().map_or([a, b], |shared| shared.bodies);
-    let answer = match combine(model, a, b, op, dec, history.as_deref_mut()) {
+    let mut patches = wall_patches::trimmed(model, [a, b]);
+    let mut answer = match combine(model, a, b, op, dec, history.as_deref_mut()) {
         Err(refused) if a != b && wall_patches::asks_for_patches(&refused.refusal) => {
-            combine_on_patches(model, [a, b], op, dec, history.as_deref_mut(), refused)
+            let (answer, walls) =
+                combine_on_patches(model, [a, b], op, dec, history.as_deref_mut(), refused)?;
+            patches.extend(walls);
+            Ok(answer)
         }
         answer => answer,
     }
     .map(with_search)?;
+    let restored =
+        wall_patches::restored(model, answer.body, &patches, dec).map_err(|refusal| {
+            BooleanRefusal {
+                stage: Stage::Sew,
+                refusal,
+            }
+        })?;
+    if let Some(body) = restored {
+        if let Some(history) = history.as_deref_mut() {
+            // A copy keeps the order of its source.
+            history.faces = model
+                .faces_of_body(body)
+                .into_iter()
+                .zip(model.faces_of_body(answer.body))
+                .map(|(new, old)| (new, history.faces.remove(&old).unwrap_or_default()))
+                .collect();
+            history.edges = model
+                .edges_of_body(body)
+                .into_iter()
+                .zip(model.edges_of_body(answer.body))
+                .map(|(new, old)| (new, history.edges.remove(&old).unwrap_or_default()))
+                .collect();
+        }
+        answer.body = body;
+    }
     if let (Some(shared), Some(history)) = (shared, history) {
         for source in history.faces.values_mut().flatten() {
             *source = shared.faces.get(source).copied().unwrap_or(*source);
@@ -310,7 +339,7 @@ fn combine_on_patches(
     dec: &mut Decider,
     mut history: Option<&mut SubtractionHistory>,
     refused: BooleanRefusal,
-) -> Result<BooleanAnswer, BooleanRefusal> {
+) -> Result<(BooleanAnswer, wall_patches::Walls), BooleanRefusal> {
     // A refused second attempt gives its work back, so that a caller with
     // another construction still has the allowance the first refusal left.
     let attempt: Result<_, BooleanRefusal> = catallax_numbers::refund_on_refusal(|| {
@@ -326,7 +355,7 @@ fn combine_on_patches(
         let answer = combine(model, a, b, op, dec, history.as_deref_mut())?;
         Ok(Some((patched, answer)))
     });
-    let (patched, mut answer) = match attempt {
+    let (patched, answer) = match attempt {
         Ok(Some(found)) => found,
         Ok(None) => return Err(refused),
         Err(error) => {
@@ -336,7 +365,6 @@ fn combine_on_patches(
             });
         }
     };
-    let restored = patched.restored(model, answer.body);
     if let Some(history) = history {
         for source in history.faces.values_mut().flatten() {
             *source = patched.faces.get(source).copied().unwrap_or(*source);
@@ -344,24 +372,8 @@ fn combine_on_patches(
         for source in history.edges.values_mut().flatten() {
             *source = patched.edges.get(source).copied().unwrap_or(*source);
         }
-        if let Some(body) = restored {
-            // A copy keeps the order of its source.
-            history.faces = model
-                .faces_of_body(body)
-                .into_iter()
-                .zip(model.faces_of_body(answer.body))
-                .map(|(new, old)| (new, history.faces.remove(&old).unwrap_or_default()))
-                .collect();
-            history.edges = model
-                .edges_of_body(body)
-                .into_iter()
-                .zip(model.edges_of_body(answer.body))
-                .map(|(new, old)| (new, history.edges.remove(&old).unwrap_or_default()))
-                .collect();
-        }
     }
-    answer.body = restored.unwrap_or(answer.body);
-    Ok(answer)
+    Ok((answer, patched.walls))
 }
 
 /// Both operands with one carrier for the walls that stand on one curve.

@@ -989,6 +989,14 @@ fn evaluate_impl(
                 &mut values.model,
                 dec,
             )
+            .and_then(|outcome| {
+                if let step::Value::Body(value) = &outcome.value
+                    && inputs.bodies.values().all(|known| known.body != value.body)
+                {
+                    crate::sized::check(&values.model, value.body, dec)?;
+                }
+                Ok(outcome)
+            })
         })
         .and_then(|outcome| outcome)
         .map_err(|refusal| BuildError::Geometry {

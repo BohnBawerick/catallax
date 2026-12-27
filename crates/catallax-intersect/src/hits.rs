@@ -1609,6 +1609,27 @@ fn intersect_with(
             CurveSurface::Meets(hits)
         }));
     }
+    if let Curve::PatchSection(branch) = geom.curve(c)
+        && let Some(found) = crate::wall_section::meetings(branch, geom.surface(s), dec)?
+    {
+        let contacts = match found {
+            crate::wall_section::Meetings::Contained => {
+                return Ok(Answer::exact(CurveSurface::Contained));
+            }
+            crate::wall_section::Meetings::Points(contacts) => contacts,
+        };
+        let mut hits = Vec::with_capacity(contacts.len());
+        for (position, touches) in contacts {
+            if keep_branch(geom, c, s, &position, &plan, dec)? {
+                hits.push(publish_finite_hit(geom, c, s, position, touches));
+            }
+        }
+        return Ok(Answer::exact(if hits.is_empty() {
+            CurveSurface::Disjoint
+        } else {
+            CurveSurface::Meets(hits)
+        }));
+    }
     // No exact solver meets a spline curve with an atlas; a proved separation
     // of the curve's spans from the atlas's charts settles a disjoint pair.
     if let (

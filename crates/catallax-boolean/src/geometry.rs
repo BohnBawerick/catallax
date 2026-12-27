@@ -757,7 +757,10 @@ fn same_canonical_point(
     ) {
         None
     } else {
-        crate::point_identity::same_cylinder_point(model.geom(), existing, point, dec)?
+        match crate::point_identity::same_cylinder_point(model.geom(), existing, point, dec)? {
+            None => crate::point_identity::same_patch_point(model.geom(), existing, point, dec)?,
+            known => known,
+        }
     };
     match identity {
         Some(equal) => Ok(equal),

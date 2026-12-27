@@ -367,17 +367,12 @@ impl PatchSectionBranch {
     /// Whether two branches have the same point set. Components of one
     /// complete section are maximal and pairwise disjoint, and the search is
     /// exact and deterministic, so with equal carrier definitions one shared
-    /// cell end decides. On the same charts with
-    /// different cutting surfaces, a cell end where the other cut polynomial
-    /// is nonzero proves the sets differ. `None` when neither proof applies.
+    /// cell end decides. Cutting surfaces written in different ways count as
+    /// one where their equations on the charts are multiples of each other. A
+    /// cell end where the other cut polynomial is nonzero proves the sets
+    /// differ. `None` when no proof applies.
     pub fn same_component(&self, other: &Self, dec: &mut Decider) -> Result<Option<bool>, Refusal> {
-        let same_charts = self.charts.len() == other.charts.len()
-            && self
-                .charts
-                .iter()
-                .zip(other.charts.iter())
-                .all(|(a, b)| a.carrier().same_definition(b.carrier()));
-        if !same_charts {
+        if !self.on_charts_of(other) {
             return Ok(None);
         }
         if self
@@ -397,6 +392,20 @@ impl PatchSectionBranch {
             }
             return Ok(Some(false));
         }
+        // One surface can be written in many ways: a round moved along its own
+        // axis is the same round. Its equation on the patch then differs by a
+        // constant factor at most, and with one zero set a point of this
+        // component lies on the other or the two have none in common.
+        if self.same_zeros(other, dec)? {
+            let (chart, start) = (self.cells[0].chart, &self.cells[0].ends[0]);
+            for cell in other.cells.iter().filter(|cell| cell.chart == chart) {
+                if contains(&cell.domain, start, dec)? {
+                    return Ok(Some(true));
+                }
+            }
+            // A point on a seam has other parameters in the next chart.
+            return Ok((self.charts.len() == 1).then_some(false));
+        }
         for (a, b) in [(self, other), (other, self)] {
             for cell in a.cells.iter() {
                 let equation = b.surface.equation(a.span(cell));
@@ -409,11 +418,100 @@ impl PatchSectionBranch {
         }
         Ok(None)
     }
+    /// Whether both branches are known by places on the same charts.
+    pub fn on_charts_of(&self, other: &Self) -> bool {
+        self.charts.len() == other.charts.len()
+            && self
+                .charts
+                .iter()
+                .zip(other.charts.iter())
+                .all(|(a, b)| a.carrier().same_definition(b.carrier()))
+    }
+    /// Whether two branches on the same charts belong to one section, so that
+    /// they are one component of it or have no point in common.
+    pub fn same_section(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(self.on_charts_of(other)
+            && (self
+                .surface
+                .surface()
+                .same_definition(&other.surface.surface())
+                || self.same_zeros(other, dec)?))
+    }
+    /// Whether both cuts have one zero set on every span that either branch
+    /// visits, because their equations there are multiples of each other.
+    fn same_zeros(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        for cell in self.cells.iter().chain(other.cells.iter()) {
+            if seen.contains(&(cell.chart, cell.span)) {
+                continue;
+            }
+            seen.push((cell.chart, cell.span));
+            let span = self.span(cell);
+            let ours = self.surface.equation(span);
+            if !ours.is_multiple(&other.surface.equation(span), dec)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// The same branch on `chart`, a patch of one span whose parameters are
+    /// `rate * parameter + start` of this branch's own, for each axis. The caller
+    /// proves that both patches have the same points there. `None` where the
+    /// branch is not on one patch of one span.
+    pub fn rebased(&self, chart: &RationalPatch, change: [&[Rational; 2]; 2]) -> Option<Self> {
+        let [own] = &*self.charts else {
+            return None;
+        };
+        if own.data.spans.len() != 1 || chart.data.spans.len() != 1 {
+            return None;
+        }
+        let cells = self
+            .cells
+            .iter()
+            .map(|cell| ArcCell {
+                chart: 0,
+                span: 0,
+                domain: std::array::from_fn(|axis| {
+                    let [rate, start] = change[axis];
+                    let [a, b] = cell.domain[axis].each_ref().map(|at| &(at * rate) + start);
+                    if a <= b { [a, b] } else { [b, a] }
+                }),
+                solved: cell.solved,
+                ends: cell.ends.each_ref().map(|end| {
+                    std::array::from_fn(|axis| {
+                        let [rate, start] = change[axis].each_ref().map(|v| Real::from(v.clone()));
+                        &(&end[axis] * &rate) + &start
+                    })
+                }),
+            })
+            .collect::<Vec<_>>();
+        Some(Self {
+            charts: vec![chart.clone()].into(),
+            surface: self.surface.clone(),
+            cells: cells.into(),
+            closed: self.closed,
+            placed: Arc::default(),
+        })
+    }
+    /// Two points of an open component in its traversal order, and whether they
+    /// came in it. `None` where they are one point.
+    pub fn ordered(
+        &self,
+        [a, b]: [Point3; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<([Point3; 2], bool)>, Refusal> {
+        Ok(match self.compare(&a, &b, dec)? {
+            Sign::Positive => Some(([a, b], true)),
+            Sign::Negative => Some(([b, a], false)),
+            Sign::Zero => None,
+        })
+    }
     /// Exact membership through the finite patch parameters and component cells.
     pub fn contains(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
         self.locate(point, dec).map(|v| v.is_some())
     }
-    /// Traversal order on an open component. Equal points compare equal.
+    /// Traversal order on an open component: positive where `a` comes first.
+    /// Equal points compare equal.
     pub fn compare(&self, a: &Point3, b: &Point3, dec: &mut Decider) -> Result<Sign, Refusal> {
         if self.closed {
             return Err(failure("linear order requires an open patch branch"));

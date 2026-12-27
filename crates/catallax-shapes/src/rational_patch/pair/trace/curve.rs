@@ -151,6 +151,16 @@ impl PatchPairCurve {
         &self.pieces
     }
 
+    /// Whether the pieces run against the first normal cross the second, as on
+    /// the image of a reflection. Read from enclosures, for a display.
+    pub fn runs_against_normals(&self) -> bool {
+        let piece = &self.pieces[0];
+        piece.arc().ends.iter().any(|end| {
+            let heading = heading(piece, end.parameters());
+            (heading.slope * heading.directional).approx().lo() > 0.0
+        })
+    }
+
     /// Whether the complete endpoint graph is a cycle.
     pub fn is_closed(&self) -> bool {
         self.pieces[0].definition.branch.closed
@@ -352,7 +362,27 @@ fn same_point(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal
     Ok(exact_sign(&a.minus(b).norm_squared(), dec)? == Sign::Zero)
 }
 
+/// Where a piece runs at one of its places: along `across`, the first normal
+/// cross the second, times `-slope / directional`.
+struct Heading {
+    across: Vector3,
+    directional: Real,
+    slope: Real,
+}
+
 fn tangent(piece: &PairTracePiece, at: &[Real; 4], dec: &mut Decider) -> Result<Vector3, Refusal> {
+    let heading = heading(piece, at);
+    if exact_sign(&heading.directional, dec)? == Sign::Zero {
+        return Err(failure(
+            "the regular pair tangent lost its strict graph coordinate",
+        ));
+    }
+    Ok(heading
+        .across
+        .scaled(&(-heading.slope / heading.directional)))
+}
+
+fn heading(piece: &PairTracePiece, at: &[Real; 4]) -> Heading {
     let arc = piece.arc();
     let [a, b] = piece.first().derivatives(&[at[0].clone(), at[1].clone()]);
     let [c, d] = piece
@@ -373,15 +403,12 @@ fn tangent(piece: &PairTracePiece, at: &[Real; 4], dec: &mut Decider) -> Result<
     for (column, speed) in velocity.iter().enumerate() {
         directional = directional + &piece.parameter_jacobian[column].eval_real(&values) * speed;
     }
-    if exact_sign(&directional, dec)? == Sign::Zero {
-        return Err(failure(
-            "the regular pair tangent lost its strict graph coordinate",
-        ));
-    }
     let slope = piece.parameter.partial(4).eval_real(&values);
-    Ok(first_normal
-        .cross(&second_normal)
-        .scaled(&(-slope / directional)))
+    Heading {
+        across: first_normal.cross(&second_normal),
+        directional,
+        slope,
+    }
 }
 
 type Preimages = BTreeMap<(usize, usize), Option<[Real; 2]>>;

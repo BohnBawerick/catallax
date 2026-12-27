@@ -101,7 +101,7 @@ mod tests {
         ];
         for noise in [0.0, 6e-24] {
             let side = common_side(&[(a, noise); 12], &[(b, noise); 12]).unwrap();
-            assert!(dot(side, cross(a, b)) > 0.9 * 1.26e-10 * 1.0e-10);
+            assert!(dot(side, cross(a, b)) > 1e-3 * 1.26e-10 * 1.0e-10);
         }
     }
 

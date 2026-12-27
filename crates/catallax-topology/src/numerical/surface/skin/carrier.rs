@@ -474,6 +474,90 @@ impl Carrier {
         }
         out
     }
+    /// A place inside the surface's parameters, for one that ran on past an end.
+    pub fn wrapped(&self, uv: Uv) -> Uv {
+        let domain = self.domain();
+        std::array::from_fn(|k| {
+            let [a, b] = domain[k];
+            if self.closed[k] && !(a..=b).contains(&uv[k]) {
+                a + (uv[k] - a).rem_euclid(b - a)
+            } else {
+                uv[k]
+            }
+        })
+    }
+    /// The place with the parameters that follow on from the one before.
+    pub fn onward(&self, mut uv: Uv, before: Uv) -> Uv {
+        if let Some(axis) = self.free_at(uv) {
+            uv[axis] = before[axis];
+        }
+        let domain = self.domain();
+        for k in 0..2 {
+            let wide = domain[k][1] - domain[k][0];
+            if self.closed[k] {
+                uv[k] += wide * ((before[k] - uv[k]) / wide).round();
+            }
+        }
+        uv
+    }
+    /// The parameter that is free at a place where a side is one point.
+    pub fn free_at(&self, uv: Uv) -> Option<usize> {
+        let domain = self.domain();
+        (0..2).find_map(|axis| {
+            let [a, b] = domain[axis];
+            let end = (0..2).find(|e| (uv[axis] - [a, b][*e]).abs() <= 1e-9 * (b - a))?;
+            let mut at = [find(&self.breaks[0], uv[0]), find(&self.breaks[1], uv[1])];
+            at[axis] = if end == 0 { 0 } else { self.counts()[axis] - 1 };
+            let piece = &self.pieces[at[0] * self.counts()[1] + at[1]];
+            let point = piece.poles.iter().any(|p| p.axis == axis && p.end == end);
+            point.then_some(1 - axis)
+        })
+    }
+    /// The line where the surface closes that a chord crosses: the parameter
+    /// that is constant on it, and where, as the chord has run on.
+    pub fn crossed(&self, from: Uv, to: Uv) -> Option<(usize, f64)> {
+        let domain = self.domain();
+        (0..2).filter(|k| self.closed[*k]).find_map(|k| {
+            let [a, b] = domain[k];
+            let (wide, give) = (b - a, 1e-7 * (b - a));
+            let (low, high) = (from[k].min(to[k]) + give, from[k].max(to[k]) - give);
+            let line = a + wide * ((low - a) / wide).ceil();
+            (line < high).then_some((k, line))
+        })
+    }
+    /// A chord put back inside the surface's parameters. One that runs along
+    /// the line where the surface closes is put on the side that has the face
+    /// on its left, or on its right.
+    pub fn placed(&self, chord: [Uv; 2], left: bool) -> [Uv; 2] {
+        let domain = self.domain();
+        let turn: Uv = std::array::from_fn(|i| {
+            let way = chord[1][i] - chord[0][i];
+            if left { way } else { -way }
+        });
+        let mut out = chord;
+        for k in 0..2 {
+            let [a, b] = domain[k];
+            let (wide, give) = (b - a, 1e-7 * (b - a));
+            if self.closed[k] {
+                let line = a + wide * ((0.5 * (chord[0][k] + chord[1][k]) - a) / wide).round();
+                let along = chord.iter().all(|uv| (uv[k] - line).abs() <= give);
+                let by = if along {
+                    // Left of the way is (-dv, du).
+                    let inward = if k == 0 { -turn[1] } else { turn[0] };
+                    line - if inward > 0.0 { a } else { b }
+                } else {
+                    wide * ((0.5 * (chord[0][k] + chord[1][k]) - a) / wide).floor()
+                };
+                for uv in &mut out {
+                    uv[k] -= by;
+                }
+            }
+            for uv in &mut out {
+                uv[k] = uv[k].clamp(a, b);
+            }
+        }
+        out
+    }
     /// Whether the surface has no border: it closes, or ends in a point.
     pub fn endless(&self) -> bool {
         let counts = self.counts();

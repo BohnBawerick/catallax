@@ -21,7 +21,8 @@
 //! of the skin lies over the rectangle, it is one graph over all of it, and a
 //! plane section of it is too flat to come back into a circle of radius `d`
 //! that touches it (Meusnier; Blaschke's rolling theorem). By a border two
-//! cells of one face are compared along the straight way in its parameters.
+//! cells of one face are compared along the straight way in its parameters, and
+//! two of two faces along one that goes through their common edge.
 //! Cells that are not decided are halved. A halved cell is kept, so that what
 //! is far from a cell is decided once for a large one.
 //!
@@ -36,7 +37,7 @@ use std::collections::BTreeMap;
 use super::carrier::{Carrier, Uv, frame};
 use super::model::{Jet, Model, VModel, crosses, dots, scale, sum};
 use super::net::{Bezier, Pole, V, add, cross, dot, mul, norm, point, sub, unit};
-use super::trim::{Misses, Trims};
+use super::trim::{Misses, Path, Trims};
 use super::{Skin, WallStop};
 use catallax_numbers::{Decider, Refusal};
 
@@ -47,6 +48,9 @@ const ROUNDS: usize = 80;
 const CLOSE: f64 = 0.95;
 /// The share of its terms every decision leaves for the rounding of binary64.
 const MARGIN: f64 = 1e-9;
+
+/// Ends a search at a place that lets no wall through at all.
+const NO_WALL: &str = "surface-body.no-wall";
 
 /// What a cell's points and normals do over its square, from -1 to 1 in both
 /// parameters: for each term of a [`Model`] but the first, how it moves them.
@@ -611,6 +615,146 @@ impl Tree {
     }
 }
 
+/// The ways across a rectangle of a surface, straight in the parameters, seen
+/// in a cell's frame.
+///
+/// With `T` the derivatives there and `y` the way, two points are the integral
+/// of `T y` apart, and that is off the first one's tangent plane by the
+/// integral of `(1 - t) S''[y, y].m`. So the condition is a quadratic in `y`
+/// that is bounded from below by the ranges of both.
+struct Ways {
+    /// The middles of the two derivatives along the frame's plane and up from
+    /// it, how far they stray, and their sizes.
+    along: [[f64; 2]; 2],
+    off: [f64; 2],
+    size: [f64; 2],
+    up: [f64; 2],
+    /// The least and the most of the three second derivatives.
+    second: [[[f64; 2]; 3]; 3],
+}
+
+fn halfway(r: [f64; 2]) -> f64 {
+    0.5 * (r[0] + r[1])
+}
+fn half(r: [f64; 2]) -> f64 {
+    0.5 * (r[1] - r[0])
+}
+
+impl Ways {
+    fn over(carrier: &Carrier, all: [[f64; 2]; 2], shape: &Shape) -> Option<Self> {
+        let whole = all.map(|[a, b]| b - a);
+        let counts = carrier.counts();
+        let over: [Vec<usize>; 2] = std::array::from_fn(|k| {
+            let span = |n: usize| [carrier.breaks[k][n].at, carrier.breaks[k][n + 1].at];
+            (0..counts[k])
+                .filter(|n| span(*n)[0] < all[k][1] && span(*n)[1] > all[k][0])
+                .collect()
+        });
+        if over[0].len() * over[1].len() > 9 {
+            return None;
+        }
+        let mut first = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 2];
+        let mut second = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 3];
+        for &m in &over[0] {
+            for &n in &over[1] {
+                let span = carrier.span([m, n]);
+                let mut net = carrier.pieces[m * counts[1] + n].net.clone();
+                let mut scale = [1.0; 2];
+                for k in 0..2 {
+                    let wide = span[k][1] - span[k][0];
+                    let low = all[k][0].max(span[k][0]);
+                    let high = all[k][1].min(span[k][1]);
+                    net = net.part(k, [(low - span[k][0]) / wide, (high - span[k][0]) / wide]);
+                    scale[k] = whole[k] / (high - low);
+                }
+                let jet = Jet::of(&net.seen(shape.c, &shape.axes))?;
+                let widen = |range: &mut [f64; 2], x: &Model, s: f64| {
+                    let (middle, half) = (s * x.c[0], s * x.spread());
+                    *range = [range[0].min(middle - half), range[1].max(middle + half)];
+                };
+                for c in 0..3 {
+                    for a in 0..2 {
+                        widen(&mut first[a][c], &jet.first[a][c], scale[a]);
+                    }
+                    for (k, (a, b)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                        widen(&mut second[k][c], &jet.second[k][c], scale[a] * scale[b]);
+                    }
+                }
+            }
+        }
+        let along = first.map(|t| [halfway(t[0]), halfway(t[1])]);
+        Some(Self {
+            along,
+            off: first.map(|t| half(t[0]).hypot(half(t[1]))),
+            size: along.map(|t| t[0].hypot(t[1])),
+            up: first.map(|t| t[2][0].abs().max(t[2][1].abs())),
+            second,
+        })
+    }
+
+    /// Whether no ball of radius `d` that touches the surface at one end of a
+    /// way holds the other, for normals that lean no more than this.
+    fn clear(&self, lean: f64, d: f64) -> bool {
+        let up = 1.0 / lean.hypot(1.0);
+        let form = |a: usize, b: usize| {
+            let (s, p, q) = (self.second[a + b], self.along[a], self.along[b]);
+            let bend = halfway(s[2]);
+            let flat = halfway(s[0]).hypot(halfway(s[1])) + half(s[0]).hypot(half(s[1]));
+            let miss = half(s[2]) + bend.abs() * (1.0 - up) + flat * lean;
+            let strays = self.size[a] * self.off[b] + self.off[a] * self.size[b];
+            (p[0] * q[0] + p[1] * q[1] - d * bend, strays + d * miss)
+        };
+        let least = |k: usize| {
+            let (even, off) = form(k, k);
+            even - off - MARGIN * self.size[k] * self.size[k]
+        };
+        let (even, off) = form(0, 1);
+        let mixed = even.abs() + off;
+        least(0) > 0.0 && least(1) > 0.0 && least(0) * least(1) > mixed * mixed
+    }
+
+    /// The area the two derivatives span in the frame's plane, no more than it
+    /// is anywhere.
+    fn area(&self) -> f64 {
+        let [p, q] = self.along;
+        (p[0] * q[1] - p[1] * q[0]).abs()
+            - self.size[0] * self.off[1]
+            - self.off[0] * self.size[1]
+            - self.off[0] * self.off[1]
+    }
+
+    /// The tangent of the most a normal leans.
+    fn lean(&self) -> Option<f64> {
+        let area = self.area();
+        let most = |k: usize| self.up[k] * (self.size[1 - k] + self.off[1 - k]);
+        (area > 0.0).then(|| (most(0) + most(1)) / area)
+    }
+
+    /// How far the derivatives stray against what they are.
+    fn strays(&self) -> f64 {
+        let area = self.area();
+        if area > 0.0 {
+            (self.off[0] * self.size[1] + self.off[1] * self.size[0]) / area
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// The largest curvature either way, or no less.
+    fn most_bent(&self) -> f64 {
+        let area = self.area();
+        if area <= 0.0 {
+            return f64::INFINITY;
+        }
+        let most = self.second.map(|s| {
+            let sides = s.map(|r| r[0].abs().max(r[1].abs()));
+            sides[0].hypot(sides[1]).hypot(sides[2])
+        });
+        let [p, q] = [0, 1].map(|k| self.size[k] + self.off[k]);
+        (most[0] * q * q + 2.0 * most[1] * p * q + most[2] * p * p) / (area * area)
+    }
+}
+
 enum Verdict {
     Proved,
     /// The cells to halve, each with the parameter: none where others that
@@ -821,9 +965,9 @@ impl<'a> Reach<'a> {
                 let [low, high] = domain[axis];
                 let bare = |i: usize, at: f64| {
                     self.cells[i].chords.iter().all(|(path, k)| {
-                        let uv = &self.trims.paths[*path].uv;
+                        let chord = &self.trims.paths[*path].chords[*k];
                         let give = 1e-7 * (high - low);
-                        (uv[*k][axis] - at).abs() > give || (uv[k + 1][axis] - at).abs() > give
+                        chord.iter().any(|uv| (uv[axis] - at).abs() > give)
                     })
                 };
                 let first = row
@@ -884,89 +1028,155 @@ impl<'a> Reach<'a> {
 
     /// Whether the condition holds for any two points of a surface between and
     /// about two cells of one face, whether the face covers it or not.
-    ///
-    /// The way from one to the other is straight in the parameters. With `T`
-    /// the derivatives there and `y` the way, the points are the integral of
-    /// `T y` apart, and that is off the first one's tangent plane by the
-    /// integral of `(1 - t) S''[y, y].m`. So the condition is a quadratic in
-    /// `y` that is bounded from below by the ranges of both.
     fn together(&self, i: usize, j: usize, d: f64) -> bool {
         let (own, other) = (&self.cells[i], &self.cells[j]);
         let Some(shape) = own.shape.as_ref().filter(|s| s.lean < 1.0) else {
             return false;
         };
-        let carrier = &self.carriers[own.face];
-        let all: [[f64; 2]; 2] = std::array::from_fn(|k| {
+        let all = std::array::from_fn(|k| {
             let [a, b] = [own.part[k], other.part[k]];
             [a[0].min(b[0]), a[1].max(b[1])]
         });
-        let whole = all.map(|[a, b]| b - a);
-        let counts = carrier.counts();
-        let over: [Vec<usize>; 2] = std::array::from_fn(|k| {
-            let span = |n: usize| [carrier.breaks[k][n].at, carrier.breaks[k][n + 1].at];
-            (0..counts[k])
-                .filter(|n| span(*n)[0] < all[k][1] && span(*n)[1] > all[k][0])
-                .collect()
-        });
-        if over[0].len() * over[1].len() > 9 {
+        Ways::over(&self.carriers[own.face], all, shape)
+            .is_some_and(|ways| ways.clear(shape.lean, d))
+    }
+
+    /// The same for two cells of two faces with a common edge.
+    ///
+    /// The way goes from a point of the one, straight in its parameters, to a
+    /// place on the edge and from there to a point of the other. Seen along the
+    /// first cell's normal there is a place where it does not turn, if the edge
+    /// runs well past both: at the one end it turns to the one side, and at the
+    /// other to the other. With `a` and `b` the lengths of the two parts, the
+    /// second point is off the first one's tangent plane by no more than
+    /// `a^2 / 2 D + b^2 / 2 D` and what the normal turns on the way to the edge,
+    /// `a b / D`: together `(a + b)^2 / 2 D`, as on one face. The two points are
+    /// `a + b` apart but for the turn within the first part, which counts by its
+    /// square.
+    fn over_edge(&self, i: usize, j: usize, d: f64) -> bool {
+        let (own, other) = (&self.cells[i], &self.cells[j]);
+        let Some(shape) = own.shape.as_ref().filter(|s| s.lean < 0.5) else {
+            return false;
+        };
+        let [_, turn] = self.misses.of([own.face, other.face]);
+        if 20.0 * (d * turn).powi(2) > self.slack(i, j, d) {
             return false;
         }
-        // The least and the most of the two derivatives and the three second
-        // ones, over the ways across the whole.
-        let mut first = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 2];
-        let mut second = [[[f64::INFINITY, f64::NEG_INFINITY]; 3]; 3];
-        for &m in &over[0] {
-            for &n in &over[1] {
-                let span = carrier.span([m, n]);
-                let mut net = carrier.pieces[m * counts[1] + n].net.clone();
-                let mut scale = [1.0; 2];
-                for k in 0..2 {
-                    let wide = span[k][1] - span[k][0];
-                    let low = all[k][0].max(span[k][0]);
-                    let high = all[k][1].min(span[k][1]);
-                    net = net.part(k, [(low - span[k][0]) / wide, (high - span[k][0]) / wide]);
-                    scale[k] = whole[k] / (high - low);
-                }
-                let Some(jet) = Jet::of(&net.seen(shape.c, &shape.axes)) else {
-                    return false;
-                };
-                let widen = |range: &mut [f64; 2], x: &Model, s: f64| {
-                    let (middle, half) = (s * x.c[0], s * x.spread());
-                    *range = [range[0].min(middle - half), range[1].max(middle + half)];
-                };
-                for c in 0..3 {
-                    for a in 0..2 {
-                        widen(&mut first[a][c], &jet.first[a][c], scale[a]);
-                    }
-                    for (k, (a, b)) in [(0, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                        widen(&mut second[k][c], &jet.second[k][c], scale[a] * scale[b]);
-                    }
-                }
-            }
-        }
-        let middle = |r: [f64; 2]| 0.5 * (r[0] + r[1]);
-        let half = |r: [f64; 2]| 0.5 * (r[1] - r[0]);
-        let along = first.map(|t| [middle(t[0]), middle(t[1])]);
-        let off = first.map(|t| half(t[0]).hypot(half(t[1])));
-        let size = along.map(|t| t[0].hypot(t[1]));
-        let up = 1.0 / shape.lean.hypot(1.0);
-        let bend = second.map(|s| middle(s[2]));
-        let miss = second.map(|s| {
-            let flat = middle(s[0]).hypot(middle(s[1])) + half(s[0]).hypot(half(s[1]));
-            half(s[2]) + middle(s[2]).abs() * (1.0 - up) + flat * shape.lean
+        let paths = |face: usize| &self.trims.of_face[face];
+        let common = paths(own.face).iter().flat_map(|a| {
+            let same = |b: &&usize| self.trims.paths[**b].edge == self.trims.paths[*a].edge;
+            paths(other.face).iter().filter(same).map(move |b| (*a, *b))
         });
-        let form = |a: usize, b: usize| {
-            let k = a + b;
-            let even = along[a][0] * along[b][0] + along[a][1] * along[b][1] - d * bend[k];
-            (even, size[a] * off[b] + off[a] * size[b] + d * miss[k])
+        // Where the points are, seen along the normal.
+        let flat = |p: V| {
+            let v = sub(p, shape.c);
+            [dot(v, shape.axes[0]), dot(v, shape.axes[1])]
         };
-        let least = |k: usize| {
-            let (even, off) = form(k, k);
-            even - off - MARGIN * size[k] * size[k]
-        };
-        let (even, off) = form(0, 1);
-        let mixed = even.abs() + off;
-        least(0) > 0.0 && least(1) > 0.0 && least(0) * least(1) > mixed * mixed
+        let boxes = [own, other].map(|cell| {
+            let over = cell.shadow(shape);
+            let corner = |k: usize| [over[0][k & 1], over[1][k >> 1]];
+            ([0, 1, 2, 3].map(corner), cell)
+        });
+        common.into_iter().any(|(a, b)| {
+            let (a, b) = (&self.trims.paths[a], &self.trims.paths[b]);
+            let (at, rail) = (&self.trims.at[a.edge], &self.trims.rails[a.edge]);
+            // The part of the edge that runs past both, from where it is
+            // nearest on.
+            let places: Vec<(usize, f64, [f64; 2])> = (0..at.len() - 1)
+                .flat_map(|k| (0..4).map(move |s| (k, f64::from(s) / 4.0)))
+                .chain([(at.len() - 2, 1.0)])
+                .map(|(k, s)| (k, s, flat(rail.at(at[k] + s * (at[k + 1] - at[k])))))
+                .collect();
+            let far = |p: &[f64; 2]| p[0].hypot(p[1]);
+            let Some(near) =
+                (0..places.len()).min_by(|m, n| far(&places[*m].2).total_cmp(&far(&places[*n].2)))
+            else {
+                return false;
+            };
+            let (low, high) = (near.saturating_sub(1), (near + 1).min(places.len() - 1));
+            let way = [0, 1].map(|k| places[high].2[k] - places[low].2[k]);
+            let long = way[0].hypot(way[1]);
+            if long <= 0.0 {
+                return false;
+            }
+            let along = |p: [f64; 2]| (p[0] * way[0] + p[1] * way[1]) / long;
+            let beside = |p: [f64; 2]| (p[1] * way[0] - p[0] * way[1]) / long;
+            let range = |f: &dyn Fn([f64; 2]) -> f64| {
+                let ends = boxes.iter().flat_map(|(corners, _)| corners.iter());
+                ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                    (a.min(f(*p)), b.max(f(*p)))
+                })
+            };
+            let ((first, last), (low, high)) = (range(&along), range(&beside));
+            let past = 0.32 * (high - low);
+            let (first, last) = (first - past, last + past);
+            let (mut from, mut to) = (near, near);
+            while along(places[from].2) > first && from > 0 {
+                if along(places[from - 1].2) >= along(places[from].2) {
+                    return false;
+                }
+                from -= 1;
+            }
+            while along(places[to].2) < last && to + 1 < places.len() {
+                if along(places[to + 1].2) <= along(places[to].2) {
+                    return false;
+                }
+                to += 1;
+            }
+            if along(places[from].2) > first || along(places[to].2) < last || from == to {
+                return false;
+            }
+            // The two cells are on two sides of it.
+            let edge = (from..=to).map(|k| beside(places[k].2));
+            let (low, high) = edge.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), y| {
+                (a.min(y), b.max(y))
+            });
+            let sides = boxes.each_ref().map(|(corners, cell)| {
+                let on = |path: &Path| {
+                    let edge = |c: &(usize, usize)| self.trims.paths[c.0].edge == path.edge;
+                    cell.chords.iter().any(edge)
+                };
+                let all = corners.map(beside);
+                if on(a) {
+                    0
+                } else if all.iter().all(|y| *y <= high) && all.iter().any(|y| *y < low) {
+                    -1
+                } else if all.iter().all(|y| *y >= low) && all.iter().any(|y| *y > high) {
+                    1
+                } else {
+                    2
+                }
+            });
+            if sides.contains(&2) || sides[0] * sides[1] > 0 {
+                return false;
+            }
+            let over = |cell: &Cell, path: &Path| {
+                let mut all = cell.part;
+                for (k, s, _) in &places[from..=to] {
+                    let uv = path.at(*k, *s);
+                    for c in 0..2 {
+                        all[c] = [all[c][0].min(uv[c]), all[c][1].max(uv[c])];
+                    }
+                }
+                Ways::over(&self.carriers[cell.face], all, shape)
+            };
+            let (Some(one), Some(two)) = (over(own, a), over(other, b)) else {
+                return false;
+            };
+            let (Some(lean), Some(next)) = (one.lean(), two.lean()) else {
+                return false;
+            };
+            let (strays, bent) = (one.strays(), one.most_bent());
+            // What the way turns and the normals lean is made up by a reserve in
+            // the bounds of both faces: a small one where that is small.
+            let need = strays.powi(2) + d * bent * lean.powi(2);
+            strays <= 0.15
+                && [1.1, 1.04].into_iter().any(|more| {
+                    need <= 0.9 * (1.0 - 1.0 / more)
+                        && one.clear(shape.lean, more * d)
+                        && two.clear(next, more * d)
+                })
+        })
     }
 
     /// Whether a cell is no more than a point to the wall.
@@ -1147,9 +1357,10 @@ impl<'a> Reach<'a> {
                 continue;
             }
             // By a border the surface itself may say it.
-            if edged && cell.face == self.cells[j].face {
-                dec.charge_work(8)?;
-                if self.together(i, j, d) {
+            if edged {
+                let one = cell.face == self.cells[j].face;
+                dec.charge_work(if one { 8 } else { 32 })?;
+                if one && self.together(i, j, d) || !one && self.over_edge(i, j, d) {
                     continue;
                 }
             }
@@ -1228,8 +1439,13 @@ impl<'a> Reach<'a> {
             Err(refusal)
                 if matches!(
                     refusal.code,
-                    "numbers.operation-budget" | "numbers.budget-exhausted" | "numbers.deadline"
-                ) && stop.is_some_and(|stop| stop.why != WallStop::Unsure) =>
+                    "numbers.operation-budget"
+                        | "numbers.budget-exhausted"
+                        | "numbers.deadline"
+                        | NO_WALL
+                ) && stop.is_some_and(|stop| {
+                    stop.why != WallStop::Unsure || refusal.code == NO_WALL
+                }) =>
             {
                 Ok(Found {
                     distance: None,
@@ -1277,6 +1493,10 @@ impl<'a> Reach<'a> {
                     why: WallStop::Unsure,
                 });
                 (most, rounds) = (self.cells.len() + CELLS / 4, ROUNDS / 4);
+            }
+            if stop.is_some() && *distance <= 100.0 * self.fit {
+                // The place lets no wall through that is one.
+                return Err(Refusal::new(NO_WALL, "no wall is thin enough"));
             }
             rounds -= 1;
             let beside = self.beside(dec)?;

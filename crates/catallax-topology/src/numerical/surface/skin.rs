@@ -31,7 +31,7 @@ use crate::numerical::DEFAULT_WORK;
 use carrier::{Carrier, Uv, middle};
 use catallax_numbers::{Decider, Refusal, operation_budget_active, with_operation_budget};
 use fit::Kink;
-use net::{V, mul, norm, sub};
+use net::{V, dot, mul, norm, sub};
 use reach::Reach;
 use trim::{Misses, Trims};
 
@@ -167,7 +167,8 @@ pub struct WallLimit {
     pub points: [[f64; 3]; 2],
     /// The largest distance that is proved to work, to three digits. The true
     /// one is a little larger. `None` where the work ran out before
-    /// one was proved: what stops the skin is still known.
+    /// one was proved, or none is worth telling: what stops the skin is still
+    /// known.
     pub largest_mm: Option<f64>,
 }
 
@@ -286,6 +287,15 @@ fn moved(
             malformed("a distance and its tolerances must be numbers other than zero").into(),
         );
     }
+    let good = |x: f64| x.is_finite() && x >= 0.0;
+    if !skin.edges.iter().all(|e| good(e.tolerance_mm))
+        || !skin
+            .vertices
+            .iter()
+            .all(|v| good(v.tolerance_mm) && v.point.iter().all(|x| x.is_finite()))
+    {
+        return Err(malformed("a vertex or a tolerance is no good").into());
+    }
     if skin
         .edges
         .iter()
@@ -339,7 +349,7 @@ fn moved(
 /// How far two faces may be apart at an edge, besides what is let be anywhere:
 /// what the edge says, as far as the wall is much thicker.
 fn step(skin: &Skin, edge: usize, distance: f64) -> f64 {
-    skin.edges[edge].tolerance_mm.min(0.1 * distance.abs())
+    skin.edges[edge].tolerance_mm.min(0.5 * distance.abs())
 }
 
 /// Checks that the skin has one tangent plane along every line inside it, and
@@ -362,12 +372,20 @@ fn tangent(
     for (e, paths) in trims.of_edge.iter().enumerate() {
         let &[a, b] = paths.as_slice() else { continue };
         let (a, b) = (&trims.paths[a], &trims.paths[b]);
-        dec.charge_work(a.uv.len() as u64)?;
-        for (p, q) in a.uv.iter().zip(&b.uv) {
-            let (Some(m), Some(n)) = (outward(a.face, *p), outward(b.face, *q)) else {
+        dec.charge_work(a.chords.len() as u64)?;
+        for ((p, q), t) in a.stations().zip(b.stations()).zip(&trims.at[e]) {
+            let (Some(m), Some(n)) = (outward(a.face, p), outward(b.face, q)) else {
                 continue;
             };
-            let (at, other) = (carriers[a.face].at(*p), carriers[b.face].at(*q));
+            let (at, other) = (carriers[a.face].at(p), carriers[b.face].at(q));
+            let way = trims.way(e, *t);
+            if dot(m, n) > 0.0 && dot(a.inward(m, way), b.inward(n, way)) > 0.0 {
+                return Err(malformed(format!(
+                    "two faces are on one side of their edge near {}",
+                    near(at)
+                ))
+                .into());
+            }
             let (gap, turn) = (norm(sub(at, other)), norm(sub(m, n)));
             if turn * d > join {
                 return Err(SkinRefusal::Crease {

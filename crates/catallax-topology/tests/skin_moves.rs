@@ -451,12 +451,18 @@ fn sheets_that_touch_at_a_corner_are_not_one() {
         *y += 20.0;
     }
     let skin = both(flat([0.0, 0.0], [10.0, 0.0]), other);
-    let answers =
-        [-0.3, 0.3].map(|d| move_skin(&skin, d, SkinOptions::default(), &mut Decider::default()));
-    assert!(
-        answers.iter().any(Result::is_err),
-        "a corner joins two sheets"
-    );
+    let stops = [-0.3, 0.3].map(|d| {
+        let answer = move_skin(&skin, d, SkinOptions::default(), &mut Decider::default());
+        match answer {
+            Ok(_) => false,
+            Err(SkinRefusal::TooFar(limit)) => {
+                assert!(limit.largest_mm.is_none(), "{limit:?}");
+                true
+            }
+            Err(other) => panic!("{d}: {}", Refusal::from(other)),
+        }
+    });
+    assert!(stops.contains(&true), "a corner joins two sheets");
 }
 
 /// A ramp of one face that rises 2.5 a turn, open all round. Its second turn
@@ -587,17 +593,20 @@ fn what_is_off_a_face_does_not_stop_it() {
     moved(&skin, -2.0);
 }
 
-/// A tube closes on itself whether an edge says so or not.
-#[test]
-fn a_tube_needs_no_edge_where_it_closes() {
+/// A tube of radius 10 about z, 20 high, with a circle at each end and no edge
+/// where its surface closes. The circles start where the quarters say. The hole
+/// is a window of 60 degrees across the line where the surface closes.
+fn seamless(start: usize, hole: bool) -> Skin {
     let (round, wide) = arcs(4);
     let circle = |z: f64, v: usize| SkinEdge {
         curve: SkinCurve {
             degree: 2,
             knots: round.clone(),
-            controls: wide
-                .iter()
-                .map(|([c, s], _)| [10.0 * c, 10.0 * s, z])
+            controls: (0..9)
+                .map(|k| {
+                    let [c, s] = wide[(k + 2 * start) % 8].0;
+                    [10.0 * c, 10.0 * s, z]
+                })
                 .collect(),
             weights: Some(wide.iter().map(|(_, w)| *w).collect()),
         },
@@ -605,13 +614,16 @@ fn a_tube_needs_no_edge_where_it_closes() {
         ends: [v, v],
         tolerance_mm: 0.0,
     };
-    let point = |z| SkinVertex {
-        point: [10.0, 0.0, z],
-        tolerance_mm: 0.0,
+    let first = |z: f64| {
+        let [c, s] = wide[2 * start].0;
+        SkinVertex {
+            point: [10.0 * c, 10.0 * s, z],
+            tolerance_mm: 0.0,
+        }
     };
     let across = |[c, s]: [f64; 2]| vec![[10.0 * c, 10.0 * s, 0.0], [10.0 * c, 10.0 * s, 20.0]];
-    let skin = Skin {
-        vertices: vec![point(0.0), point(20.0)],
+    let mut skin = Skin {
+        vertices: vec![first(0.0), first(20.0)],
         edges: vec![circle(0.0, 0), circle(20.0, 1)],
         faces: vec![SkinFace {
             surface: SkinSurface {
@@ -624,9 +636,260 @@ fn a_tube_needs_no_edge_where_it_closes() {
             loops: vec![vec![usage((0, true))], vec![usage((1, false))]],
         }],
     };
+    if hole {
+        let (s, c) = 30f64.to_radians().sin_cos();
+        let corner = [
+            [10.0 * c, -10.0 * s, 8.0],
+            [10.0 * c, 10.0 * s, 8.0],
+            [10.0 * c, -10.0 * s, 12.0],
+            [10.0 * c, 10.0 * s, 12.0],
+        ];
+        let n = skin.vertices.len();
+        skin.vertices.extend(corner.map(|point| SkinVertex {
+            point,
+            tolerance_mm: 0.0,
+        }));
+        let arc = |z: f64, ends: [usize; 2]| SkinEdge {
+            curve: SkinCurve {
+                degree: 2,
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                controls: vec![
+                    [10.0 * c, -10.0 * s, z],
+                    [10.0 / c, 0.0, z],
+                    [10.0 * c, 10.0 * s, z],
+                ],
+                weights: Some(vec![1.0, c, 1.0]),
+            },
+            range: [0.0, 1.0],
+            ends,
+            tolerance_mm: 0.0,
+        };
+        let line = |a: usize, b: usize| SkinEdge {
+            curve: SkinCurve {
+                degree: 1,
+                knots: vec![0.0, 0.0, 1.0, 1.0],
+                controls: vec![corner[a], corner[b]],
+                weights: None,
+            },
+            range: [0.0, 1.0],
+            ends: [n + a, n + b],
+            tolerance_mm: 0.0,
+        };
+        skin.edges.extend([
+            arc(8.0, [n, n + 1]),
+            arc(12.0, [n + 2, n + 3]),
+            line(0, 2),
+            line(1, 3),
+        ]);
+        skin.faces[0].loops.push(
+            [(4, true), (3, true), (5, false), (2, false)]
+                .map(usage)
+                .to_vec(),
+        );
+    }
+    skin
+}
+
+/// The same skin after a map of its points.
+fn map_points(mut s: Skin, f: impl Fn([f64; 3]) -> [f64; 3]) -> Skin {
+    for p in s
+        .vertices
+        .iter_mut()
+        .map(|v| &mut v.point)
+        .chain(s.edges.iter_mut().flat_map(|e| e.curve.controls.iter_mut()))
+        .chain(
+            s.faces
+                .iter_mut()
+                .flat_map(|f| f.surface.controls.iter_mut().flatten()),
+        )
+    {
+        *p = f(*p);
+    }
+    s
+}
+
+/// The same skin with the parameters of its surfaces in the other order.
+fn swapped(mut skin: Skin) -> Skin {
+    fn turn<T: Copy>(rows: &[Vec<T>]) -> Vec<Vec<T>> {
+        let row = |j: usize| rows.iter().map(|r| r[j]).collect();
+        (0..rows[0].len()).map(row).collect()
+    }
+    for face in &mut skin.faces {
+        let s = &mut face.surface;
+        s.controls = turn(&s.controls);
+        s.weights = s.weights.as_deref().map(turn);
+        s.degrees.swap(0, 1);
+        s.knots.swap(0, 1);
+        face.same = !face.same;
+    }
+    skin
+}
+
+/// A tube closes on itself whether an edge says so or not.
+#[test]
+fn a_tube_needs_no_edge_where_it_closes() {
+    let skin = seamless(0, false);
     moved(&skin, 1.0);
     moved(&skin, -5.0);
     assert_eq!(stopped(&skin, -11.0).why, WallStop::Curve);
+}
+
+/// A small plate half a millimetre inside the tube stops a wall of one
+/// wherever it is, also where a window crosses the line where the tube closes.
+#[test]
+fn a_window_across_the_closing_line_hides_nothing() {
+    let plate = |degrees: f64, z: f64| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        map_points(flat([-0.5, 0.0], [0.5, 0.0]), move |p| {
+            [
+                9.5 * c - s * p[0],
+                9.5 * s + c * p[0],
+                z - 1.0 + p[1] / 10.0,
+            ]
+        })
+    };
+    for start in [0, 2] {
+        let tube = seamless(start, true);
+        moved(&tube, -1.0);
+        for (degrees, z) in [(180.0, 16.0), (100.0, 16.0), (260.0, 3.0), (45.0, 10.0)] {
+            let skin = both(tube.clone(), plate(degrees, z));
+            for skin in [swapped(skin.clone()), skin] {
+                let limit = stopped(&skin, -1.0);
+                assert_eq!(limit.why, WallStop::Meets);
+                assert!(limit.largest_mm.is_none_or(|most| most <= 0.25));
+            }
+        }
+    }
+}
+
+/// Face b's edge `own` becomes face a's edge `shared`.
+fn sewn(a: Skin, b: Skin, shared: usize, own: usize) -> Skin {
+    let first = a.edges.len();
+    let mut out = both(a, b);
+    let gone = first + own;
+    let ends_gone = out.edges[gone].ends;
+    let ends_kept = out.edges[shared].ends;
+    // Match the ends by the nearer point.
+    let point = |k: usize| out.vertices[k].point;
+    let far = |p: [f64; 3], q: [f64; 3]| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>();
+    let map: Vec<(usize, usize)> = ends_gone
+        .iter()
+        .map(|g| {
+            let to = if far(point(*g), point(ends_kept[0])) < far(point(*g), point(ends_kept[1])) {
+                ends_kept[0]
+            } else {
+                ends_kept[1]
+            };
+            (*g, to)
+        })
+        .collect();
+    for edge in &mut out.edges {
+        for end in &mut edge.ends {
+            if let Some((_, to)) = map.iter().find(|(g, _)| g == end) {
+                *end = *to;
+            }
+        }
+    }
+    out.edges.remove(gone);
+    for face in &mut out.faces {
+        for used in face.loops.iter_mut().flatten() {
+            if used.edge == gone {
+                used.edge = shared;
+            } else if used.edge > gone {
+                used.edge -= 1;
+            }
+        }
+    }
+    out
+}
+
+/// One cylinder in two faces with a common ruling, one of them short. Their
+/// borders end on each other there and are no crease.
+#[test]
+fn short_borders_that_meet_end_to_end_are_smooth() {
+    let patch = |r: f64, from: f64, turn: f64| {
+        let k = 4.0 / 3.0 * (turn.to_radians() / 4.0).tan() * r;
+        let at = |degrees: f64| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            ([r * s, r * c - r], [k * c, -k * s])
+        };
+        let ((p, t), (q, u)) = (at(from), at(from + turn));
+        let row = [p, [p[0] + t[0], p[1] + t[1]], [q[0] - u[0], q[1] - u[1]], q];
+        sheet(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &row, 3.0)
+    };
+    for (r, turn) in [(0.2, 29.0), (0.4, 14.0), (1.0, 5.0), (0.2, 90.0)] {
+        let skin = sewn(patch(r, 0.0, 60.0), patch(r, 60.0, turn), 1, 3);
+        moved(&skin, 0.5);
+        moved(&skin, -0.4 * r);
+    }
+}
+
+/// A strip a hundredth wide between a border and a rounding is no obstacle,
+/// and none to the rounding's own limit.
+#[test]
+fn a_narrow_strip_by_a_rounding_moves_with_it() {
+    let k = 0.552_284_749_83 * 2.0;
+    let row = [[10.0, 0.0], [10.0 + k, 0.0], [12.0, k - 2.0], [12.0, -2.0]];
+    let round = sheet(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &row, 20.0);
+    for wide in [0.2, 0.01] {
+        let skin = sewn(flat([10.0 - wide, 0.0], [10.0, 0.0]), round.clone(), 1, 3);
+        for d in [-0.5, 0.5, -1.7, 1.7] {
+            moved(&skin, d);
+        }
+        let tight = [-2.2, 2.2].map(|d| {
+            let answer = move_skin(&skin, d, SkinOptions::default(), &mut Decider::default());
+            match answer {
+                Ok(_) => false,
+                Err(SkinRefusal::TooFar(limit)) => {
+                    assert_eq!(limit.why, WallStop::Curve);
+                    assert!(
+                        limit
+                            .largest_mm
+                            .is_none_or(|most| (1.7..2.0).contains(&most))
+                    );
+                    true
+                }
+                Err(other) => panic!("{wide} {d}: {}", Refusal::from(other)),
+            }
+        });
+        assert!(tight[0] != tight[1], "one side has the radius");
+    }
+}
+
+/// Two sheets that face the same way and end on one line from the same side
+/// lie over each other. That is no way to go on.
+#[test]
+fn sheets_over_each_other_are_not_one() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    for height in [0.2, 1.0] {
+        let under = flat([0.0, 0.0], [10.0, 0.0]);
+        let over = sheet(
+            &knots,
+            &[[0.0, height], [3.0, height], [7.0, 0.0], [10.0, 0.0]],
+            20.0,
+        );
+        for d in [-0.6, 0.6, 2.0] {
+            let own = both(under.clone(), over.clone());
+            assert!(matches!(refused(&own, d), SkinRefusal::TooFar(_)));
+            let common = sewn(under.clone(), over.clone(), 1, 1);
+            assert!(matches!(refused(&common, d), SkinRefusal::Other(_)));
+        }
+    }
+}
+
+/// Two tangent faces a hundredth apart at their edge, which says so, take a
+/// wall that is thicker than twice that.
+#[test]
+fn a_loose_edge_is_let_be() {
+    let (one, next) = (
+        flat([0.0, 0.0], [10.0, 0.0]),
+        flat([10.0, 0.01], [20.0, 0.01]),
+    );
+    let mut skin = sewn(one, next, 1, 3);
+    skin.edges[1].tolerance_mm = 0.011;
+    for d in [0.02, 0.04, 0.4, -0.4] {
+        moved(&skin, d);
+    }
 }
 
 /// Input that is no skin is told so.
@@ -635,9 +898,13 @@ fn a_bad_edge_is_no_answer() {
     let base = flat([0.0, 0.0], [10.0, 0.0]);
     let mut unused = base.clone();
     unused.edges.push(base.edges[1].clone());
-    let mut empty = base;
+    let mut empty = base.clone();
     empty.edges[1].curve.controls[0][2] = f64::NAN;
-    for skin in [unused, empty] {
+    let mut loose = base.clone();
+    loose.edges[0].tolerance_mm = f64::NAN;
+    let mut lost = base;
+    lost.vertices[0].point[0] = f64::NAN;
+    for skin in [unused, empty, loose, lost] {
         let SkinRefusal::Other(refusal) = refused(&skin, 1.0) else {
             panic!("a wall for a skin that is none");
         };

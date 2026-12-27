@@ -592,25 +592,26 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
         (step.as_str(), flush.code),
         ("flush", "boolean.tolerant-contact")
     );
-    // An intersection has no construction on such a body yet.
-    let (step, common) = refusal(vec![
-        slot_tool("slot-tool"),
-        boolean("common", "intersect", "slot-tool"),
-    ]);
-    assert_eq!(
-        (step.as_str(), common.code),
-        ("common", "features.tolerant-input")
-    );
-    let (step, bosses) = refusal(vec![
-        block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
-        json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
-            "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
-        boolean("patterned-union", "union", "bosses"),
-    ]);
-    assert_eq!(
-        (step.as_str(), bosses.code),
-        ("patterned-union", "features.tolerant-input")
-    );
+    // What it has no form for goes on within a stated tolerance: what the two
+    // have in common, and a tool of several lumps.
+    for steps in [
+        vec![
+            slot_tool("slot-tool"),
+            boolean("common", "intersect", "slot-tool"),
+        ],
+        vec![
+            block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
+            json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
+                "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
+            boolean("patterned-union", "union", "bosses"),
+        ],
+    ] {
+        let (outcome, _) = build(&rounded_pocket(steps));
+        assert!(
+            matches!(outcome, Ok(EvaluationOutcome::Tolerant(_))),
+            "{outcome:?}"
+        );
+    }
     let (step, sphere) = refusal(vec![
         json!({"id": "ball", "op": "sphere", "radius": "3",
             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),

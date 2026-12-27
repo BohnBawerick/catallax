@@ -152,17 +152,14 @@ fn a_bore_rim_is_rounded_after_the_hole() {
 }
 
 #[test]
-fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
+fn a_step_with_no_construction_of_its_own_goes_on_within_a_tolerance() {
     // A pattern of the body itself is one.
     let (outcome, _) = build(&rounded_pocket(vec![
         json!({"id": "again", "op": "pattern", "body": "round",
         "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
     ]));
-    let Err(BuildError::Geometry { step, refusal }) = outcome else {
-        panic!("expected a refusal, got {outcome:?}");
+    let Ok(EvaluationOutcome::Tolerant(row)) = outcome else {
+        panic!("expected two copies, got {outcome:?}");
     };
-    assert_eq!(
-        (step.as_str(), refusal.code),
-        ("again", "features.tolerant-input")
-    );
+    assert_eq!(row.opened().bodies().len(), 2);
 }

@@ -235,7 +235,20 @@ pub(super) fn run(
 ) -> Result<Outcome, Refusal> {
     let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
     let mut changes = Changes::default();
-    let result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
+    let mut result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
+    // The exact steps have no construction for many edges of an opened part.
+    // The part is a solid like any other, so the step goes on within a stated
+    // tolerance, as it does on a part that opened with one.
+    if let (Err(refusal), Some(context)) = (&result, modes.numerical.as_deref_mut())
+        && refusal.undecided().is_none()
+        && context.goes_on_from_file(step, recipe)
+        && context
+            .edited_step(step, inputs.bodies, model, inputs.angles, dec)
+            .is_ok_and(|built| built)
+    {
+        changes = Changes::default();
+        result = Ok(Value::Numerical);
+    }
     span.finish(
         dec,
         result.as_ref().err(),
@@ -421,106 +434,29 @@ fn build(
         numerical,
     } = modes;
     if let Some(context) = numerical.as_deref_mut() {
-        // A hole in a body with tolerant entities has a construction
-        // of its own.
-        if let Operation::Hole {
-            target,
-            at,
-            diameter,
-            depth,
-            tip,
-            head,
-        } = &step.op
-            && context.has(target)
-        {
-            context.hole(
-                target,
-                at,
-                diameter.value(),
-                depth,
-                tip,
-                head.as_ref(),
-                &step.id,
-                recipe,
-                angles,
-                dec,
-            )?;
+        // An imported part that is not exact, what is built on one, and a
+        // hole in any body with tolerant entities.
+        if context.tolerant_step(step, bodies, model, angles, dec)? {
             return Ok(Value::Numerical);
         }
-        // So does a subtraction or a union of an exact tool with one: a
+        // A subtraction or a union of an exact tool with one: a
         // cut, a boss, and a pattern of a cut, which is a patterned tool
         // subtracted once (RECIPE.md section 4.13).
         if let Operation::Boolean { kind, target, tool } = &step.op
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
             && !context.has(tool)
+            && context.continues_fillet(target, recipe)
         {
-            // Certify a clear through-bore before paying for whole-edge
-            // intersection. A miss, a partial cut or an inconclusive proof
-            // leaves the original Boolean its full allowance and deadline.
-            // The bore is a stock cylinder or a normal extrusion of one
-            // circle, which is the same solid (RECIPE.md section 4.0).
-            if *kind == BooleanKind::Subtract
-                && context.has_fitted_corner(target)
-                && let Some(bore) = recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
-                && (matches!(bore, Operation::Cylinder { .. })
-                    || crate::stock::circle_extrusion(recipe, bore))
-            {
-                let cylinder = bodies[tool].body;
-                require_material(model, &[cylinder])?;
-                match catallax_numbers::refund_on_refusal(|| {
-                    // A stock cylinder's own wall is its frame. An extrusion's
-                    // frame is its stock cylinder's wall: on the axis at the
-                    // lower end, whichever way the extrusion runs.
-                    let (frame, height) = match bore {
-                        Operation::Cylinder { height, .. } => (None, height.value().clone()),
-                        _ => {
-                            let stock = crate::stock::circle_cylinder(recipe, tool, dec)?
-                                .ok_or_else(|| {
-                                    Refusal::new(
-                                        "hole.numerical-frame",
-                                        "the extrusion leaves its circle's normal",
-                                    )
-                                })?;
-                            let Operation::Cylinder { height, .. } = &stock else {
-                                unreachable!("a circle extrusion's stock solid is a cylinder")
-                            };
-                            (
-                                crate::stock::cylinder_wall(&stock, dec)?,
-                                height.value().clone(),
-                            )
-                        }
-                    };
-                    context.cut_corner_cylinder(
-                        model,
-                        target,
-                        cylinder,
-                        frame.as_ref(),
-                        &height,
-                        &step.id,
-                        recipe,
-                        dec,
-                    )
-                }) {
-                    Ok(()) => {
-                        catallax_numbers::record_operation_path("boolean.fitted-corner-bore");
-                        return Ok(Value::Numerical);
-                    }
-                    Err(error) if error.code == "numbers.deadline" => return Err(error),
-                    Err(_) => {}
-                }
-            }
-            if context.continues_fillet(target, recipe) {
-                let tool = &bodies[tool];
-                let lumps = model.body(tool.body).lumps.len();
-                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                    require_material(model, &[tool.body])?;
-                    catallax_numbers::record_operation_path("boolean.tolerant");
-                    context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
-                    return Ok(Value::Numerical);
-                }
+            let tool = &bodies[tool];
+            let lumps = model.body(tool.body).lumps.len();
+            if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
+                require_material(model, &[tool.body])?;
+                catallax_numbers::record_operation_path("boolean.tolerant");
+                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
+                return Ok(Value::Numerical);
             }
         }
-        // So do a fillet and a chamfer of its edges.
+        // A fillet and a chamfer of its edges.
         if let Operation::Fillet {
             body,
             edges,

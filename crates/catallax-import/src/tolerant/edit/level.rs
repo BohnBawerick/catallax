@@ -430,7 +430,6 @@ struct End {
 
 /// An edge of the sheets that is moved on past an opening.
 struct Past {
-    open: usize,
     edge: usize,
     /// The way out of the opening at the two ends, and the corners there.
     out: [V; 2],
@@ -685,9 +684,7 @@ impl Level<'_> {
             faces: (0..solid.faces.len()).filter(|f| self.kept[*f]).collect(),
             seeds: vec![OnceCell::new(); solid.faces.len()],
         };
-        let xp = std::time::Instant::now(); // XPROBE
         let mut build = self.sheets(&kept, dec)?;
-        eprintln!("XPROBE sheets {:?} {}", xp.elapsed(), build.out.faces.len()); // XPROBE
         let moved = build.out.faces.len();
         // The openings, as they are.
         let shift = [build.out.vertices.len(), build.out.edges.len()];
@@ -775,16 +772,11 @@ impl Level<'_> {
             let pair = (a.min(b), a.max(b));
             pair.0 >= moved || build.apart.contains(&pair)
         };
-        let xa = arrange(&sheets, &apart, &build.laid, &mut keep, dec); // XPROBE
-        if let Err(e) = &xa {
-            eprintln!("XPROBE arrange {:?} {e:?}", xp.elapsed());
-        } // XPROBE
-        let Some((level, sources)) = xa? else {
+        let level = arrange(&sheets, &apart, &build.laid, &mut keep, dec)?;
+        let Some((level, sources)) = level else {
             return Err(self.none_left(&kept, dec)?);
         };
-        eprintln!("XPROBE arranged {:?}", xp.elapsed()); // XPROBE
         self.agrees(&kept, &level, &sources, moved, dec)?;
-        eprintln!("XPROBE agreed {:?}", xp.elapsed()); // XPROBE
         Ok(level)
     }
 
@@ -1514,7 +1506,11 @@ impl Build<'_> {
         let mut nearest = false;
         for way in unit(sum).into_iter().chain(round) {
             let far = along(centre, way, self.wall() + step);
-            if kept.nearest(far, dec)? >= self.wall() + 0.5 * step {
+            if kept.nearest(far, dec)? < self.wall() + 0.5 * step {
+                continue;
+            }
+            // Past an opening there is no body for the ball to end.
+            if !self.kept.contains(&false) || matches!(self.read.contains(far, dec), Ok(true)) {
                 nearest = true;
                 break;
             }
@@ -2070,7 +2066,6 @@ impl Build<'_> {
                     }
                     let edge = self.push_edge(curve, e.range, ends);
                     on.push(Some(Past {
-                        open,
                         edge,
                         out: ways,
                         ends,
@@ -2134,7 +2129,6 @@ impl Build<'_> {
                             forward: false,
                         });
                     }
-                    debug_assert!(!self.kept[own.open]);
                 }
                 loops.push(next);
             }
@@ -2352,4 +2346,52 @@ pub(super) fn chosen(
         out.extend(found);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::drill::{DrillBand, solid};
+    use super::*;
+
+    /// A hollow that is a hundredth too deep, and one that is missing a part,
+    /// are both found.
+    #[test]
+    fn a_wrong_wall_is_found() {
+        let dec = &mut Decider::default();
+        let band = DrillBand {
+            depth: [0.0, 20.0],
+            radius: [10.0, 10.0],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let rod = unseamed(&solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap());
+        let read = Read::new(&rod, dec).unwrap();
+        let step = StepId::new("wall").unwrap();
+        let level = |by: f64| Level {
+            read: &read,
+            kept: vec![true; rod.faces.len()],
+            by,
+            step: &step,
+            keeps: false,
+        };
+        let kept = Kept {
+            read: &read,
+            faces: (0..rod.faces.len()).collect(),
+            seeds: vec![OnceCell::new(); rod.faces.len()],
+        };
+        let sources: Vec<usize> = (0..rod.faces.len()).collect();
+        let hollow = level(-2.0).solid(dec).unwrap();
+        let mut judge = |by: f64, hollow: &Solid| {
+            level(by)
+                .agrees(&kept, hollow, &sources, sources.len(), dec)
+                .map_err(|refusal| refusal.detail)
+        };
+        judge(-2.0, &hollow).unwrap();
+        let why = judge(-2.01, &hollow).unwrap_err();
+        assert!(why.contains("is off by -1.0e-2 mm"), "{why}");
+        let mut short = hollow;
+        short.faces.pop();
+        let why = judge(-2.0, &short).unwrap_err();
+        assert!(why.contains("has no inner side"), "{why}");
+    }
 }

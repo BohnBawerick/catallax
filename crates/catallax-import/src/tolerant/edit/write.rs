@@ -601,31 +601,6 @@ fn trace(
         }
         nodes = more;
     }
-    {
-        // XPROBE
-        let k = (0..nodes.len() - 1)
-            .min_by(|x, y| {
-                (nodes[x + 1].t - nodes[*x].t).total_cmp(&(nodes[y + 1].t - nodes[*y].t))
-            })
-            .unwrap(); // XPROBE
-        eprintln!(
-            "XPROBE trace range {:?} tol {:e} patch {:?}",
-            e.range,
-            e.tol,
-            patch.map(|p| (p.closed(), p.domain(), p.degree))
-        ); // XPROBE
-        for n in &nodes[k.saturating_sub(4)..(k + 5).min(nodes.len())] {
-            let c = e.curve.point(n.t);
-            eprintln!(
-                "XPROBE t {:.12} uv {:?} d {:?} off {:e} p {:?}",
-                n.t,
-                n.p,
-                n.d,
-                dist(surface.point(n.p), c),
-                c
-            );
-        } // XPROBE
-    } // XPROBE
     Err(refuse(
         "tolerant.trace",
         format!(

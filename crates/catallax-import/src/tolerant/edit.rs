@@ -396,12 +396,7 @@ impl EditSolid {
             kept: None,
             copies: None,
         };
-        let xp = std::time::Instant::now(); // XPROBE
-        let xr = self.boolean_unjudged(&hollow, BooleanKind::Subtract, dec); // XPROBE
-        eprintln!("XPROBE cut {:?} {:?}", xp.elapsed(), xr.as_ref().err()); // XPROBE
-        let xr = self.boolean(&hollow, BooleanKind::Subtract, dec); // XPROBE
-        eprintln!("XPROBE cut and judge {:?}", xp.elapsed()); // XPROBE
-        xr
+        self.boolean(&hollow, BooleanKind::Subtract, dec)
     }
 
     fn hollow(

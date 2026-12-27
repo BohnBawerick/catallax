@@ -560,9 +560,8 @@ fn build(
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
-        // Whatever has no construction of its own on a body that states a
-        // bound is built on the body as a solid with tolerances.
-        if context.handed_on(step, bodies, model, angles, dec)? {
+        // Any other body within a tolerance goes on as a solid with one.
+        if context.general_step(step, bodies, model, angles, recipe, dec)? {
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

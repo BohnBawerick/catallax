@@ -11,7 +11,7 @@ use catallax_shapes::form::FormLayout;
 use catallax_topology::numerical::DEFAULT_WORK;
 
 mod form_cages;
-use form_cages::{boxed, fixture, inches, sheet, shell, spikes, spindle};
+use form_cages::{boxed, fixture, inches, sheet, shell, spikes, spindle, strip};
 
 /// Every cage here with its volume from the independent program.
 fn cages() -> Vec<(&'static str, Cage, f64)> {
@@ -169,6 +169,124 @@ fn a_form_that_runs_through_itself_names_both_faces() {
     assert!([a, b].iter().any(|id| heights(*id).contains(&-30.0)));
 }
 
+/// The cage after a linear map of its points, exactly.
+fn mapped(cage: &Cage, map: [[&str; 3]; 3]) -> Cage {
+    let map = map.map(|row| row.map(|x| Rational::parse(x).unwrap()));
+    let mut cage = cage.clone();
+    // What was one mirror image of the other need not be after the map.
+    cage.mirror.clear();
+    for p in &mut cage.points {
+        let old = p.0.each_ref().map(|x| x.value().clone());
+        p.0 = std::array::from_fn(|i| {
+            let sum = (0..3).fold(Rational::zero(), |sum, j| &sum + &(&map[i][j] * &old[j]));
+            sum.into()
+        });
+    }
+    cage
+}
+
+/// Stretched along each axis, and turned after that or not.
+fn stretched(cage: &Cage, [x, y, z]: [&str; 3], turned: bool) -> Cage {
+    let long = mapped(cage, [[x, "0", "0"], ["0", y, "0"], ["0", "0", z]]);
+    if !turned {
+        return long;
+    }
+    // By the quaternion 1, 2, 2, 4.
+    let turn = [
+        ["-0.6", "0", "0.8"],
+        ["0.64", "-0.6", "0.48"],
+        ["0.48", "0.8", "0.36"],
+    ];
+    mapped(&long, turn)
+}
+
+const STRETCHES: [[&str; 3]; 6] = [
+    ["100", "1", "1"],
+    ["1000", "1", "1"],
+    ["1", "0.001", "1"],
+    ["100", "1", "0.1"],
+    ["100", "1", "0.01"],
+    ["10000", "10", "0.1"],
+];
+
+/// A linear map takes a form to the form of the mapped cage, and two walls
+/// that meet to two that meet. So the answer may not change with it.
+#[test]
+fn a_stretched_or_turned_form_gets_the_answer_of_the_form_itself() {
+    let crossing = |cage: &Cage| {
+        let legal = form_cage(cage).unwrap();
+        let surface = form_surface(cage).unwrap();
+        let (found, work) = with_operation_budget(DEFAULT_WORK, || {
+            form_crossing(&legal, &surface, &mut Decider::default()).unwrap()
+        });
+        (found.map(|fault| fault.faces), work.used)
+    };
+    let mut clear: Vec<(String, Cage)> = cages()
+        .into_iter()
+        .filter(|(_, cage, _)| cage.faces.len() < 100)
+        .map(|(name, cage, _)| (name.to_string(), cage))
+        .collect();
+    clear.push(("a strip".into(), strip()));
+    clear.push(("a cube".into(), boxed([1, 1, 1])));
+    for (name, cage) in clear {
+        let (found, plain) = crossing(&cage);
+        assert_eq!(found, None, "{name}");
+        for by in STRETCHES {
+            for turned in [false, true] {
+                let (found, work) = crossing(&stretched(&cage, by, turned));
+                assert_eq!(found, None, "{name} {by:?} {turned}");
+                assert!(
+                    work <= 4 * plain + 1_000,
+                    "{name} {by:?} {turned}: {work} and {plain} units"
+                );
+            }
+        }
+    }
+    // Points rounded to ten decimals leave flat faces a little uneven.
+    let mut rounded = stretched(&boxed([3, 3, 4]), ["100", "1", "0.01"], true);
+    for p in &mut rounded.points {
+        p.0 = p.0.each_ref().map(|x| {
+            let near = format!("{:.10}", x.value().to_f64_nearest());
+            Rational::parse(&near).unwrap().into()
+        });
+    }
+    assert_eq!(crossing(&rounded).0, None);
+    let through = pushed_through();
+    for by in STRETCHES {
+        for turned in [false, true] {
+            let (found, _) = crossing(&stretched(&through, by, turned));
+            assert_eq!(found.map(|faces| faces.len()), Some(2), "{by:?} {turned}");
+        }
+    }
+}
+
+/// The proof of each face has to hold after a stretch too.
+#[test]
+fn long_and_flat_forms_are_solids() {
+    let mut all = vec![("a strip".to_string(), strip())];
+    for n in [5, 7, 8] {
+        all.push((format!("{n} at a point"), spindle(n, [1000.0, 1.0])));
+    }
+    all.push((
+        "a bar".into(),
+        stretched(&boxed([1, 1, 1]), ["10000", "1", "1"], false),
+    ));
+    for name in ["palm-stone", "joint"] {
+        for by in [["1000", "1", "1"], ["100", "1", "0.01"]] {
+            for turned in [false, true] {
+                let cage = stretched(&fixture(name), by, turned);
+                all.push((format!("{name} {by:?} {turned}"), cage));
+            }
+        }
+    }
+    for (name, cage) in all {
+        let (solid, work) =
+            with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
+        let solid = solid.unwrap_or_else(|error| panic!("{name}: {error} {work:?}"));
+        assert_eq!(solid.body().counts().faces, cage.faces.len(), "{name}");
+    }
+}
+
 /// The point of a cubic spline at `t`, in rational numbers.
 fn exactly(knots: &[Rational], row: &[[Rational; 3]], t: &Rational) -> [Rational; 3] {
     let last = (3..row.len()).rev().find(|k| &knots[*k] < t).unwrap_or(3);
@@ -295,27 +413,48 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         });
         within("write", work);
         let file = file.unwrap();
-        if !["palm-stone", "joint"].contains(&name) {
-            continue;
+        if cage.faces.len() < 20 {
+            opens_as_a_solid(name, file.bytes(), DEFAULT_WORK);
         }
-        let opened = opened::open_step(
-            file.bytes(),
-            &sha256_hex(file.bytes()),
+    }
+}
+
+fn opens_as_a_solid(name: &str, file: &[u8], allowance: u64) {
+    let (opened, work) = with_operation_budget(allowance, || {
+        opened::open_step(
+            file,
+            &sha256_hex(file),
             &StepId::new("again").unwrap(),
             Default::default(),
             &mut Decider::default(),
         )
-        .unwrap();
-        let [body] = opened.bodies() else {
-            panic!("{name}: {} bodies", opened.bodies().len())
-        };
-        assert_ne!(
-            body.tier(),
-            opened::Tier::SurfaceBody,
-            "{name}: {:?}",
-            body.refusal()
-        );
-    }
+        .unwrap()
+    });
+    assert!(!work.exhausted, "{name}: {work:?}");
+    let [body] = opened.bodies() else {
+        panic!("{name}: {} bodies", opened.bodies().len())
+    };
+    assert_ne!(
+        body.tier(),
+        opened::Tier::SurfaceBody,
+        "{name}: {:?}",
+        body.refusal()
+    );
+}
+
+/// 2,000 faces with a hard point each are the most a form may have. Writing
+/// them and opening the file each fit the default allowance, so 480 of them
+/// fit their share of it.
+#[test]
+fn a_form_of_many_hard_points_is_written_and_opened_within_its_share() {
+    let cage = spikes([4, 4, 4]);
+    let share = DEFAULT_WORK * cage.faces.len() as u64 / 2_000;
+    let solid = form_solid(&cage, &mut Decider::default()).unwrap();
+    let (file, work) = with_operation_budget(share, || {
+        catallax_step::numerical::build(solid.body(), &Default::default(), &mut Decider::default())
+    });
+    assert!(!work.exhausted, "write {work:?}");
+    opens_as_a_solid("many hard points", file.unwrap().bytes(), share);
 }
 
 #[test]
@@ -443,6 +582,13 @@ fn a_cage_that_is_not_legal_names_what_is_wrong() {
     stray.mirror[0].points[0][1] = 99;
     let own = stray.point_ids[stray.mirror[0].points[0][0]];
     assert_eq!(refused(&stray), ("form.mirror", vec![own], vec![]));
+    stray.mirror[0].points[0] = [99, 100];
+    assert_eq!(refused(&stray), ("form.mirror", vec![], vec![]));
+    let said = form_cage(&stray).unwrap_err().detail;
+    assert!(
+        said.contains("places 99 and 100 of the cage's list"),
+        "{said}"
+    );
     let mut lost = base();
     lost.faces[1][0] = 99;
     assert_eq!(

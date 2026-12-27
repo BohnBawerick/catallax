@@ -29,11 +29,13 @@
 //! The control points are binary64. Each test keeps a margin far above their
 //! rounding. Every part and every pair looked at is charged.
 
-use super::cage::CageEdge;
-use super::faces::FormFace;
+use super::cage::{CageEdge, FormCage};
+use super::faces::{FormFace, FormLayout};
+use crate::even::Even;
 use crate::float_vector::{V, add, cross, dot, length, scaled, sub, unit};
+use crate::hulls::{clear_of_origin, hulls_apart};
 use crate::independent::common_side;
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 
 /// Halvings of a face, each way, before two parts count as meeting.
 const DEPTH: u32 = 28;
@@ -641,12 +643,12 @@ impl Skin<'_> {
     }
 
     /// Whether a plane through `at`, a corner of both, has one part on each
-    /// side.
+    /// side. Arms that a stretch has pressed together are spread again to
+    /// search for it.
     fn apart_at(&self, a: &Part, b: &Part, at: V) -> bool {
         let room = self.room();
-        let (ma, mb) = (a.middle(), b.middle());
         // Every arm from the corner to another control point has to lie on
-        // its part's side. Turn the plane towards the arms it fails.
+        // its part's side.
         let mut arms = Vec::with_capacity(a.hull.len() + b.hull.len());
         for (part, sign) in [(a, 1.0), (b, -1.0)] {
             let mut own = 0;
@@ -654,7 +656,7 @@ impl Skin<'_> {
                 let arm = sub(*p, at);
                 if length(arm) <= room {
                     own += 1;
-                } else if let Some(arm) = unit(arm) {
+                } else {
                     arms.push(scaled(arm, sign));
                 }
             }
@@ -662,123 +664,28 @@ impl Skin<'_> {
                 return false;
             }
         }
-        let (Some(da), Some(db)) = (unit(sub(ma, at)), unit(sub(mb, at))) else {
+        let short = arms.iter().map(|arm| length(*arm)).fold(f64::MAX, f64::min);
+        let units = || arms.iter().filter_map(|arm| unit(*arm));
+        let Some(even) = Even::of(units(), room / short) else {
             return false;
         };
-        let mut w = sub(da, db);
-        for _ in 0..32 {
-            let Some(n) = unit(w) else { return false };
-            let worst = arms
-                .iter()
-                .min_by(|p, q| dot(n, **p).total_cmp(&dot(n, **q)))
-                .expect("two parts have arms");
-            let least = dot(n, *worst);
-            if least > 1e-7 {
-                return true;
-            }
-            w = add(n, scaled(*worst, 1e-3 - 1.5 * least));
-        }
-        false
-    }
-}
-
-/// The point of a segment or a triangle nearest the origin, and which of its
-/// corners it lies between.
-fn nearest(points: &[V]) -> (V, Vec<usize>) {
-    if let [p, q] = points {
-        let along = sub(*q, *p);
-        let t = -dot(*p, along) / dot(along, along).max(f64::MIN_POSITIVE);
-        return if t <= 0.0 {
-            (*p, vec![0])
-        } else if t >= 1.0 {
-            (*q, vec![1])
-        } else {
-            (add(*p, scaled(along, t)), vec![0, 1])
-        };
-    }
-    let [p, q, r] = points else {
-        return (points[0], vec![0]);
-    };
-    let normal = cross(sub(*q, *p), sub(*r, *p));
-    let square = dot(normal, normal);
-    let inside = square > 0.0
-        && [(p, q), (q, r), (r, p)]
-            .iter()
-            .all(|(a, b)| dot(normal, cross(**a, **b)) > 0.0);
-    if inside {
-        return (scaled(normal, dot(normal, *p) / square), vec![0, 1, 2]);
-    }
-    [[0, 1], [1, 2], [2, 0]]
-        .into_iter()
-        .map(|side| {
-            let (at, own) = nearest(&side.map(|i| points[i]));
-            (at, own.into_iter().map(|i| side[i]).collect::<Vec<_>>())
-        })
-        .min_by(|(a, _), (b, _)| dot(*a, *a).total_cmp(&dot(*b, *b)))
-        .expect("three sides")
-}
-
-/// Whether a plane has the points of `a` on one side and those of `b` on the
-/// other, more than `room` apart, or else the last way that was tried. This walks to the difference of the two
-/// hulls that is nearest the origin (E. Gilbert, D. Johnson and S. Keerthi,
-/// "A fast procedure for computing the distance between complex objects in
-/// three-dimensional space", 1988), from the direction `guess`.
-fn hulls_apart(a: &[V], b: &[V], guess: V, room: f64) -> Result<(), V> {
-    const STEPS: usize = 24;
-    let furthest = |points: &[V], way: V| {
-        *points
-            .iter()
-            .max_by(|p, q| dot(**p, way).total_cmp(&dot(**q, way)))
-            .expect("a part has points")
-    };
-    let mut at = guess;
-    let mut way = [0.0, 0.0, 1.0];
-    let mut corners: Vec<V> = Vec::with_capacity(4);
-    for _ in 0..STEPS {
-        let Some(next_way) = unit(at) else {
-            return Err(way);
-        };
-        way = next_way;
-        let next = sub(furthest(a, scaled(way, -1.0)), furthest(b, way));
-        // Every difference is at least this far along the way.
-        if dot(next, way) > room {
-            return Ok(());
-        }
-        if corners.contains(&next) {
-            return Err(way);
-        }
-        corners.push(next);
-        let (found, kept) = if let [p, q, r, s] = corners[..] {
-            // The corner that came last is on every side that can be nearer.
-            let sides = [[p, q, s], [q, r, s], [r, p, s]];
-            let of = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
-            let turned = dot(cross(sub(q, p), sub(r, p)), sub(s, p));
-            let within = turned != 0.0
-                && [(p, q, r, s), (q, r, s, p), (r, s, p, q), (s, p, q, r)]
+        let spread: Vec<V> = units().filter_map(|arm| unit(even.apply(arm))).collect();
+        clear_of_origin(
+            |way| {
+                *spread
                     .iter()
-                    .all(|(a, b, c, d)| {
-                        let normal = cross(sub(*b, *a), sub(*c, *a));
-                        dot(normal, sub(*d, *a)) * -dot(normal, *a) > 0.0
-                    });
-            if within {
-                return Err(way);
-            }
-            sides
-                .iter()
-                .zip(of)
-                .map(|(side, of)| {
-                    let (at, own) = nearest(side);
-                    (at, own.into_iter().map(|i| of[i]).collect::<Vec<_>>())
-                })
-                .min_by(|(a, _), (b, _)| dot(*a, *a).total_cmp(&dot(*b, *b)))
-                .expect("three sides")
-        } else {
-            nearest(&corners)
-        };
-        corners = kept.into_iter().map(|i| corners[i]).collect();
-        at = found;
+                    .min_by(|p, q| dot(way, **p).total_cmp(&dot(way, **q)))
+                    .expect("two parts have arms")
+            },
+            total(&spread),
+            |way, reach| {
+                reach > 0.0
+                    && unit(even.way(way))
+                        .is_some_and(|way| arms.iter().all(|arm| dot(way, *arm) > room))
+            },
+        )
+        .is_ok()
     }
-    Err(way)
 }
 
 /// The points of a cubic piece at thirds of each way, rows along v.
@@ -1025,4 +932,57 @@ pub fn skin_crossing(
         Err(Stop::Crossing(found)) => Ok(Some(found)),
         Err(Stop::Refused(refusal)) => Err(refusal),
     }
+}
+
+/// Looks for a place where the form of a cage runs through itself, or folds.
+///
+/// A linear map takes the form to that of the mapped cage, and points that
+/// meet to points that meet. So the question is asked of a cage that is about
+/// as wide each way: a long or a flat form, however it is turned, is no more
+/// work than a round one and gets the same answer. The cage's exact points are
+/// mapped, so what is thin keeps its digits.
+pub fn form_crossing(
+    cage: &FormCage,
+    layout: &FormLayout,
+    dec: &mut Decider,
+) -> Result<Option<SkinCrossing>, Refusal> {
+    let near = |p: &[Rational; 3]| p.each_ref().map(Rational::to_f64_nearest);
+    let points: Vec<V> = cage.points().iter().map(near).collect();
+    let centre = scaled(total(&points), 1.0 / points.len() as f64);
+    let exact = |v: V| -> Option<[Rational; 3]> {
+        let [x, y, z] = v.map(Rational::from_f64_exact);
+        Some([x?, y?, z?])
+    };
+    let map = || {
+        let even = Even::of(points.iter().map(|p| sub(*p, centre)), 0.0)?;
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let [x, y, z] = axes.map(|axis| exact(even.apply(axis)));
+        Some((even, exact(centre)?, [x?, y?, z?]))
+    };
+    let Some((even, middle, columns)) = map() else {
+        // Nothing is said of a form that has no size to compare with.
+        return Err(Refusal::new(
+            "form.crosses-itself",
+            "the form is too small or too large to be checked",
+        ));
+    };
+    dec.charge_work(points.len() as u64)?;
+    let mapped: Vec<V> = cage
+        .points()
+        .iter()
+        .map(|p| {
+            let arm: [Rational; 3] = std::array::from_fn(|j| &p[j] - &middle[j]);
+            near(&std::array::from_fn(|i| {
+                (0..3).fold(Rational::zero(), |sum, j| {
+                    &sum + &(&columns[j][i] * &arm[j])
+                })
+            }))
+        })
+        .collect();
+    let surface = layout.surface(&mapped);
+    let found = skin_crossing(&surface.faces, cage.faces(), cage.edges(), dec)?;
+    Ok(found.map(|found| SkinCrossing {
+        near: add(even.undo(found.near), centre),
+        ..found
+    }))
 }

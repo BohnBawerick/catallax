@@ -13,8 +13,10 @@ mod curve;
 pub mod curve_offset;
 /// Certified minimum-distance bounds on trimmed analytic carriers.
 pub mod distance;
+mod even;
 mod float_vector;
 pub mod form;
+mod hulls;
 mod independent;
 mod intent;
 mod isometry;
@@ -58,6 +60,7 @@ pub use bspline::{
     SpanPolynomialEvaluator, SplineBoundary, SplineCurveParameter,
 };
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
+pub use hulls::clear_by;
 pub use isometry::Isometry;
 pub use linear_fillet::LinearFillet;
 pub use oblique_draft::ObliqueDraft;

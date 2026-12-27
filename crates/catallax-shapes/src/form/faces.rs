@@ -347,6 +347,12 @@ impl FormLayout {
             .collect()
     }
 
+    /// How many control points the faces have together.
+    pub fn controls_count(&self) -> usize {
+        let count = |net: &Net| (knots(net.cells).len() - 4).pow(2);
+        self.refinement.nets.iter().map(count).sum()
+    }
+
     fn cells(&self, count: usize) -> usize {
         if count == 4 {
             1

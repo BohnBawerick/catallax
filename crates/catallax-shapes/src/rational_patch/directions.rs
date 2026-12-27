@@ -35,6 +35,9 @@ fn difference(from: &Point3, to: &Point3, width: f64) -> Option<V> {
     ])
 }
 
+/// The part of a product of two lengths that rounding may take.
+const ROUNDING: f64 = 1e-13;
+
 /// A projection that takes no two points of a part to one, for derivatives by
 /// the source's own parameters.
 #[derive(Clone, Copy, Debug)]
@@ -163,9 +166,10 @@ pub(crate) struct Directions {
 }
 
 impl Directions {
+    /// The control differences along u and along v, over their knot widths.
     /// `None` for a source this proof does not cover: one whose weights
     /// differ or whose controls are not rational.
-    pub(crate) fn new(source: &BSplineSurface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+    fn steps(source: &BSplineSurface, dec: &mut Decider) -> Result<Option<[Vec<V>; 2]>, Refusal> {
         if !source.has_constant_weight() {
             return Ok(None);
         }
@@ -198,6 +202,16 @@ impl Directions {
                 }
             }
         }
+        Ok(Some(steps))
+    }
+
+    /// The proofs of a source's spans, or `None` for a source this proof does
+    /// not cover.
+    pub(crate) fn new(source: &BSplineSurface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+        let Some(steps) = Self::steps(source, dec)? else {
+            return Ok(None);
+        };
+        let (count, degrees) = (source.control_count(), source.degrees());
         let mut found = Self {
             steps,
             count,
@@ -260,6 +274,282 @@ impl Directions {
     pub(crate) fn span(&self, span: [usize; 2]) -> Option<&Side> {
         self.proved.get(&span)
     }
+}
+
+/// Proves a whole polynomial patch with one test, where it holds.
+pub(crate) fn whole(
+    source: &BSplineSurface,
+    dec: &mut Decider,
+) -> Result<Option<([Vector3; 2], Embedding)>, Refusal> {
+    let Some(steps) = Directions::steps(source, dec)? else {
+        return Ok(None);
+    };
+    dec.charge_work((steps[0].len() + steps[1].len()) as u64)?;
+    let widths = source.domain().map(|[lo, hi]| hi - lo);
+    Ok(Side::of(&steps[0], &steps[1]).and_then(|side| side.certificate(&widths)))
+}
+
+/// Whether `projection` fails at some point of the patch, so that no cover of
+/// smaller cells can prove it. The least cell there is still has that point,
+/// and a search that halves cells would end only at its allowance. `coupled`
+/// is for a proof that may weigh the two axes against each other.
+/// `false` claims nothing.
+pub(crate) fn fails_at_a_point(
+    source: &BSplineSurface,
+    projection: &[Vector3; 2],
+    coupled: bool,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    const MOST: usize = 256;
+    let (degrees, count) = (source.degrees(), source.control_count());
+    let knots = source.knots().map(|knots| {
+        knots
+            .iter()
+            .map(Rational::to_f64_nearest)
+            .collect::<Vec<_>>()
+    });
+    let near = |value: &Real| {
+        let value = value.approx();
+        (value.lo() + value.hi()) / 2.0
+    };
+    // From the first control, so that a far place takes no digits.
+    let place = |p: &Point3| [near(&p.x), near(&p.y), near(&p.z)];
+    let origin = place(&source.controls()[0]);
+    let controls: Vec<(V, f64)> = source
+        .controls()
+        .iter()
+        .zip(source.weights())
+        .map(|(p, w)| (sub(place(p), origin), near(w)))
+        .collect();
+    let spans: Vec<[usize; 2]> = source.span_indices().collect();
+    let axes = projection
+        .each_ref()
+        .map(|axis| [near(&axis.x), near(&axis.y), near(&axis.z)]);
+    let wide = source.domain().map(|[lo, hi]| (hi - lo).to_f64_nearest());
+    for span in spans.iter().step_by(spans.len().div_ceil(MOST)) {
+        dec.charge_work(9)?;
+        let weights: [Vec<[Vec<f64>; 2]>; 2] = std::array::from_fn(|axis| {
+            let [lo, hi] = [0, 1].map(|i| knots[axis][span[axis] + i]);
+            [0.0, 0.5, 1.0]
+                .map(|t| basis(&knots[axis], span[axis], degrees[axis], lo + t * (hi - lo)))
+                .into()
+        });
+        for u in &weights[0] {
+            for v in &weights[1] {
+                // The point and its two derivatives, each with its weight.
+                let mut sums = [([0.0; 3], 0.0); 3];
+                for i in 0..=degrees[0] {
+                    for j in 0..=degrees[1] {
+                        let at = (span[0] - degrees[0] + i) * count[1] + span[1] - degrees[1] + j;
+                        let (p, w) = controls[at];
+                        let shares = [u[0][i] * v[0][j], u[1][i] * v[0][j], u[0][i] * v[1][j]];
+                        for (sum, share) in sums.iter_mut().zip(shares) {
+                            sum.1 += share * w;
+                            for x in 0..3 {
+                                sum.0[x] += share * w * p[x];
+                            }
+                        }
+                    }
+                }
+                let [(point, weight), first, second] = sums;
+                let slope = |(step, by): (V, f64)| -> V {
+                    std::array::from_fn(|x| step[x] - point[x] * by / weight)
+                };
+                let a = slope(first).map(|x| x * wide[0]);
+                let b = slope(second).map(|x| x * wide[1]);
+                let [aa, ab] = [dot_of(axes[0], a), dot_of(axes[0], b)];
+                let [ba, bb] = [dot_of(axes[1], a), dot_of(axes[1], b)];
+                let size = aa.abs().max(ab.abs()).max(ba.abs()).max(bb.abs());
+                // Rounding must not refuse what a proof may still show.
+                let room = -1e-6 * size;
+                let fails = aa < room
+                    || bb < room
+                    || if coupled {
+                        aa * bb - ab * ba < room * size
+                    } else {
+                        aa.min(bb) - (ab + ba).abs() / 2.0 < room
+                    };
+                if fails {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// What came of a search for a cover of one projection.
+pub(crate) enum Covered {
+    /// Cells that fill the domain, each with the least of the projected
+    /// Jacobian's symmetric part on it.
+    By(Vec<(Domain, Rational)>),
+    /// The projection could not be proved.
+    Not,
+    /// The source is no polynomial spline with rational controls.
+    Unread,
+}
+
+/// Proves `projection` over a polynomial patch cell by cell, from the control
+/// differences that each cell has.
+pub(crate) fn covered(
+    source: &BSplineSurface,
+    projection: &[Vector3; 2],
+    dec: &mut Decider,
+) -> Result<Covered, Refusal> {
+    const CELLS: usize = 4096;
+    const DEPTH: u32 = 24;
+    let Some(steps) = Directions::steps(source, dec)? else {
+        return Ok(Covered::Unread);
+    };
+    let near = |value: &Real| value.as_rational().map(|value| value.to_f64_nearest());
+    let axis = |axis: &Vector3| Some([near(&axis.x)?, near(&axis.y)?, near(&axis.z)?]);
+    let [Some(p), Some(q)] = [axis(&projection[0]), axis(&projection[1])] else {
+        return Ok(Covered::Unread);
+    };
+    let (degrees, columns) = (source.degrees(), source.control_count()[1]);
+    let knots = source.knots().map(|knots| {
+        knots
+            .iter()
+            .map(Rational::to_f64_nearest)
+            .collect::<Vec<_>>()
+    });
+    let wide = source.domain().map(|[lo, hi]| (hi - lo).to_f64_nearest());
+    let mut cells = Vec::new();
+    let mut open: Vec<([usize; 2], Domain, u32)> = source
+        .span_indices()
+        .map(|span| {
+            let domain = std::array::from_fn(|axis| {
+                [0, 1].map(|i| source.knots()[axis][span[axis] + i].clone())
+            });
+            (span, domain, 0)
+        })
+        .collect();
+    while let Some((span, domain, depth)) = open.pop() {
+        if cells.len() + open.len() >= CELLS {
+            return Ok(Covered::Not);
+        }
+        let ends = domain
+            .each_ref()
+            .map(|ends| ends.each_ref().map(Rational::to_f64_nearest));
+        // The derivative along an axis is a spline one degree lower there, on
+        // the same knots without the first and the last.
+        let nets: [Vec<V>; 2] = std::array::from_fn(|along| {
+            let of: [usize; 2] = std::array::from_fn(|k| degrees[k] - usize::from(k == along));
+            let row = columns - usize::from(along == 1);
+            let mut net: Vec<V> = (0..=of[0])
+                .flat_map(|i| (0..=of[1]).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    let at = [span[0] - degrees[0] + i, span[1] - degrees[1] + j];
+                    steps[along][at[0] * row + at[1]]
+                })
+                .collect();
+            if depth > 0 {
+                for k in 0..2 {
+                    let from = span[k] - degrees[k] + usize::from(k == along);
+                    let local = &knots[k][from..from + 2 * of[k] + 2];
+                    restrict(&mut net, [of[0] + 1, of[1] + 1], k, local, ends[k]);
+                }
+            }
+            net
+        });
+        dec.charge_work((nets[0].len() + nets[1].len()) as u64)?;
+        let own = |net: &[V], axis: V, wide: f64| {
+            net.iter()
+                .map(|v| (dot_of(axis, *v) - ROUNDING * length(axis) * length(*v)) * wide)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let other = |net: &[V], axis: V, wide: f64| {
+            net.iter()
+                .map(|v| (dot_of(axis, *v).abs() + ROUNDING * length(axis) * length(*v)) * wide)
+                .fold(0.0, f64::max)
+        };
+        let least = own(&nets[0], p, wide[0]).min(own(&nets[1], q, wide[1]));
+        let aside = (other(&nets[1], p, wide[1]) + other(&nets[0], q, wide[0])) / 2.0;
+        let lower = (least - aside) * (1.0 - 1e-9);
+        if lower > 0.0
+            && let Some(lower) = Rational::from_f64_exact(lower)
+        {
+            cells.push((domain, lower));
+            continue;
+        }
+        if depth == DEPTH {
+            return Ok(Covered::Not);
+        }
+        let axis = restless([&nets[0], &nets[1]], [degrees[0] + 1, degrees[1] + 1]);
+        let middle = (&domain[axis][0] + &domain[axis][1]).mul_pow2(-1);
+        for half in 0..2 {
+            let mut domain = domain.clone();
+            domain[axis][1 - half] = middle.clone();
+            open.push((span, domain, depth + 1));
+        }
+    }
+    Ok(Covered::By(cells))
+}
+
+/// Turns the control vectors of one knot span into the Bezier control vectors
+/// of a part of it, across `axis` of a net of `rows` by `columns`.
+fn restrict(
+    net: &mut [V],
+    [rows, columns]: [usize; 2],
+    axis: usize,
+    knots: &[f64],
+    [lo, hi]: [f64; 2],
+) {
+    let (lines, count) = if axis == 0 {
+        (columns, rows)
+    } else {
+        (rows, columns)
+    };
+    let degree = count - 1;
+    for line in 0..lines {
+        let at = |i: usize| {
+            if axis == 0 {
+                i * columns + line
+            } else {
+                line * columns + i
+            }
+        };
+        let row: Vec<V> = (0..count).map(|i| net[at(i)]).collect();
+        for high in 0..count {
+            // The polar form at the low end and, `high` times, at the high one.
+            let mut values = row.clone();
+            for r in 1..=degree {
+                let t = if r > degree - high { hi } else { lo };
+                for j in (r..=degree).rev() {
+                    let (from, to) = (knots[j], knots[j + degree + 1 - r]);
+                    let up = (t - from) / (to - from);
+                    let (a, b) = (values[j - 1], values[j]);
+                    values[j] = std::array::from_fn(|x| a[x] + up * (b[x] - a[x]));
+                }
+            }
+            net[at(high)] = values[degree];
+        }
+    }
+}
+
+/// The functions of a knot span at `t`, and their derivatives.
+fn basis(knots: &[f64], span: usize, degree: usize, t: f64) -> [Vec<f64>; 2] {
+    let first = span - degree;
+    let mut value = vec![0.0; degree + 1];
+    value[degree] = 1.0;
+    let mut slope = vec![0.0; degree + 1];
+    for order in 1..=degree {
+        let old = value.clone();
+        let share = |i: usize| {
+            let width = knots[first + i + order] - knots[first + i];
+            if width > 0.0 { old[i] / width } else { 0.0 }
+        };
+        for i in degree - order..=degree {
+            let before = if i == degree - order { 0.0 } else { share(i) };
+            let after = if i == degree { 0.0 } else { share(i + 1) };
+            value[i] = before * (t - knots[first + i]);
+            if i < degree {
+                value[i] += after * (knots[first + i + order + 1] - t);
+            }
+            slope[i] = order as f64 * (before - after);
+        }
+    }
+    [value, slope]
 }
 
 /// Proves one cell from its own Bezier control points, or names the direction
@@ -374,6 +664,85 @@ mod tests {
         // A plain arch needs no cut.
         let arch = [[0, 0], [10_000, 20_000], [30_000, 20_000], [40_000, 0]];
         assert_eq!(charts(strip(arch, 0)).unwrap().len(), 1);
+    }
+
+    /// An arc of two spans that turns by more than one test allows and by less
+    /// than a projection does.
+    fn bowl(turn: i64) -> BSplineSurface {
+        let controls = (0..5)
+            .flat_map(|i| {
+                (0..5).map(move |j| {
+                    let [x, y] = [i - 2, j - 2];
+                    let lift = turn * (x * x + y * y) + if x.abs() == 2 { turn } else { 0 };
+                    Point3::new(
+                        Real::from_i64(100 * x),
+                        Real::from_i64(100 * y + 30 * x * y),
+                        Real::from_i64(lift),
+                    )
+                })
+            })
+            .collect();
+        BSplineSurface::new(
+            [3, 3],
+            std::array::from_fn(|_| [0, 0, 0, 0, 1, 2, 2, 2, 2].map(Rational::from_i64).to_vec()),
+            [5, 5],
+            controls,
+            vec![Real::one(); 25],
+            &mut Decider::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_patch_of_several_spans_is_proved_or_refused_at_once() {
+        for turn in [0, 20, 60, 200] {
+            let source = bowl(turn);
+            let (patch, work) = with_operation_budget(20_000_000, || {
+                RationalPatch::new(source.clone(), &mut Decider::default())
+            });
+            assert!(work.used < 100_000, "{turn}: {work:?}");
+            let Ok(patch) = patch else { continue };
+            // Every cell's control differences keep the stated margin.
+            let [p, q] = patch.embedding_projection().clone();
+            if !matches!(patch.data.embedding, Embedding::Monotone(_)) {
+                continue;
+            }
+            let wide = source.domain().map(|[lo, hi]| hi - lo);
+            let mut filled = Rational::zero();
+            for (cell, lower) in patch.embedding_cover() {
+                filled = filled + (&cell[0][1] - &cell[0][0]) * (&cell[1][1] - &cell[1][0]);
+                let span = source
+                    .span_indices()
+                    .find(|span| {
+                        (0..2).all(|k| {
+                            source.knots()[k][span[k]] <= cell[k][0]
+                                && cell[k][1] <= source.knots()[k][span[k] + 1]
+                        })
+                    })
+                    .unwrap();
+                let part = source
+                    .bezier_patch(
+                        span,
+                        cell.each_ref().map(|x| x.each_ref()),
+                        &Decider::default(),
+                    )
+                    .unwrap();
+                let slope = |i: usize, j: usize, along: usize, axis: &Vector3| {
+                    let step = part.controls()[j].minus(&part.controls()[i]);
+                    let scale = &(&Rational::from_i64(3) * &wide[along])
+                        / &(&cell[along][1] - &cell[along][0]);
+                    &axis.dot(&step).as_rational().unwrap() * &scale
+                };
+                for i in 0..12 {
+                    for j in (0..16).filter(|j| j % 4 != 3) {
+                        let own = slope(i, i + 4, 0, &p).min(slope(j, j + 1, 1, &q));
+                        let aside = &slope(j, j + 1, 1, &p) + &slope(i, i + 4, 0, &q);
+                        assert!(&(own - aside.abs().mul_pow2(-1)) >= lower, "{turn}");
+                    }
+                }
+            }
+            assert_eq!(filled, &wide[0] * &wide[1]);
+        }
     }
 
     #[test]

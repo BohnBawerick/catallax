@@ -246,23 +246,6 @@ impl numerical_fillet::Context {
             .map_err(|refusal| from_edit(refusal, step))
     }
 
-    /// Builds a step on a body with a proved bound for which the step has no
-    /// construction of its own. The result states a measured tolerance.
-    pub(super) fn handed_on(
-        &mut self,
-        step: &Step,
-        bodies: &OrdMap<StepId, BodyValue>,
-        model: &Model,
-        angles: &crate::AnglePlan,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        if !step.op.inputs().iter().any(|(id, _)| self.has(id)) {
-            return Ok(false);
-        }
-        self.edited_step(step, bodies, model, angles, dec)
-            .map_err(|refusal| from_edit(refusal, step))
-    }
-
     /// Takes an opened part. A part with an exact model is left to the exact
     /// importer.
     fn import(
@@ -340,6 +323,33 @@ impl numerical_fillet::Context {
             wanted.extend(earlier.op.inputs().iter().map(|(id, _)| *id));
         }
         false
+    }
+
+    /// Builds a step on a body with tolerant entities, whatever made it, that
+    /// no construction of its own kind goes on from. A rolling-ball fillet has
+    /// such constructions and keeps them, but none for a wall or an offset.
+    /// False hands the step on.
+    pub(super) fn general_step(
+        &mut self,
+        step: &Step,
+        bodies: &OrdMap<StepId, BodyValue>,
+        model: &Model,
+        angles: &crate::AnglePlan,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let inputs = step.op.inputs();
+        let level = matches!(step.op, Operation::Shell { .. } | Operation::Offset { .. });
+        if !inputs.iter().any(|(id, _)| self.has(id))
+            || !level
+                && inputs
+                    .iter()
+                    .any(|(id, _)| self.continues_fillet(id, recipe))
+        {
+            return Ok(false);
+        }
+        self.edited_step(step, bodies, model, angles, dec)
+            .map_err(|refusal| from_edit(refusal, step))
     }
 
     pub(super) fn edited_step(

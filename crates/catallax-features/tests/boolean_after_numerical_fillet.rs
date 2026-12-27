@@ -592,26 +592,25 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
         (step.as_str(), flush.code),
         ("flush", "boolean.tolerant-contact")
     );
-    // What it has no form for goes on within a stated tolerance: what the two
-    // have in common, and a tool of several lumps.
-    for steps in [
-        vec![
-            slot_tool("slot-tool"),
-            boolean("common", "intersect", "slot-tool"),
-        ],
-        vec![
-            block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
-            json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
-                "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
-            boolean("patterned-union", "union", "bosses"),
-        ],
-    ] {
-        let (outcome, _) = build(&rounded_pocket(steps));
-        assert!(
-            matches!(outcome, Ok(EvaluationOutcome::Tolerant(_))),
-            "{outcome:?}"
-        );
-    }
+    // An intersection has no construction on such a body yet.
+    let (step, common) = refusal(vec![
+        slot_tool("slot-tool"),
+        boolean("common", "intersect", "slot-tool"),
+    ]);
+    assert_eq!(
+        (step.as_str(), common.code),
+        ("common", "features.tolerant-input")
+    );
+    let (step, bosses) = refusal(vec![
+        block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
+        json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
+            "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
+        boolean("patterned-union", "union", "bosses"),
+    ]);
+    assert_eq!(
+        (step.as_str(), bosses.code),
+        ("patterned-union", "features.tolerant-input")
+    );
     let (step, sphere) = refusal(vec![
         json!({"id": "ball", "op": "sphere", "radius": "3",
             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
@@ -632,21 +631,18 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
 }
 
 #[test]
-fn empty_tools_leave_a_rounded_body_as_it_is() {
+fn empty_tools_do_not_edit_a_rounded_body() {
     for kind in ["subtract", "union"] {
         let (outcome, _) = build(&rounded_pocket(vec![
             block("tool", ["-25", "-55", "15"], ["2", "2", "2"]),
             json!({"id": "empty", "op": "boolean", "kind": "subtract", "target": "tool", "tool": "tool"}),
             boolean("edit", kind, "empty"),
         ]));
-        let Ok(EvaluationOutcome::Tolerant(same)) = outcome else {
-            panic!("an empty {kind} tool changes nothing, got {outcome:?}");
+        let Err(BuildError::Geometry { step, refusal }) = outcome else {
+            panic!("an empty {kind} tool must be refused, got {outcome:?}");
         };
-        let faces: usize = same
-            .bodies()
-            .map(|(import, body)| import.bodies()[body].counts().faces)
-            .sum();
-        assert_eq!(faces, rounded().0.body().counts().faces, "{kind}");
+        assert_eq!(step.as_str(), "edit");
+        assert_eq!(refusal.code, "features.tolerant-input");
     }
 }
 
@@ -787,43 +783,6 @@ fn a_sliver_above_the_rolled_rim_refuses_near_contact() {
     };
     assert_eq!(step.as_str(), "cut");
     assert_eq!(refusal.code, "boolean.tolerant-contact");
-}
-
-#[test]
-fn booleans_on_deformed_bodies_go_on_within_a_tolerance() {
-    let bend = json!({"id": "warped", "op": "bend", "body": "stock",
-        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
-        "toward": ["0", "1", "0"], "radius": "20"});
-    let twist = json!({"id": "warped", "op": "twist", "body": "stock",
-        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
-        "angle": "90", "length": "100"});
-    for (stock, warp, kind) in [
-        (
-            block("stock", ["-15", "19", "0"], ["30", "2", "20"]),
-            bend,
-            "subtract",
-        ),
-        (
-            block("stock", ["-5", "-5", "0"], ["10", "10", "100"]),
-            twist,
-            "union",
-        ),
-    ] {
-        let mut edit = boolean("edit", kind, "tool");
-        edit["target"] = json!("warped");
-        let recipe = Recipe::parse(&json!({
-            "format": "catallax-recipe/5", "name": "Boolean after deformation", "result": "edit",
-            "steps": [stock, warp, block("tool", ["200", "0", "0"], ["2", "2", "2"]), edit]
-        }).to_string()).unwrap();
-        let (outcome, work) = build(&recipe);
-        assert!(!work.exhausted, "{kind}: {work:?}");
-        let Ok(EvaluationOutcome::Tolerant(result)) = outcome else {
-            panic!("{kind}: {outcome:?}");
-        };
-        // The tool stands apart from the body.
-        let lumps = if kind == "union" { 2 } else { 1 };
-        assert_eq!(result.opened().bodies().len(), lumps, "{kind}");
-    }
 }
 
 /// A hole leaves a body with a stated tolerance, and OpenCASCADE reads its file

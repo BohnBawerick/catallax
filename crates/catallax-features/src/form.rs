@@ -13,7 +13,7 @@ use crate::{
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
 use catallax_shapes::form::{
-    CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named, skin_crossing,
+    CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineBoundary, SplineSupport,
@@ -98,7 +98,16 @@ pub fn form_crossing(
     surface: &FormSurface,
     dec: &mut Decider,
 ) -> Result<Option<CageFault>, Refusal> {
-    let Some(found) = skin_crossing(&surface.faces, cage.faces(), cage.edges(), dec)? else {
+    debug_assert_eq!(surface.faces.len(), cage.faces().len());
+    crossing(cage, &FormLayout::new(cage), dec)
+}
+
+fn crossing(
+    cage: &FormCage,
+    layout: &FormLayout,
+    dec: &mut Decider,
+) -> Result<Option<CageFault>, Refusal> {
+    let Some(found) = catallax_shapes::form::form_crossing(cage, layout, dec)? else {
         return Ok(None);
     };
     let mut faces = found.faces.map(|f| cage.face_ids()[f]).to_vec();
@@ -127,7 +136,24 @@ fn drawn(cage: &FormCage, layout: &FormLayout) -> FormSurface {
     layout.surface(&points)
 }
 
+/// The spline of a face with the proof that it is smooth. What is wrong with
+/// one is said of the form's face.
 fn support(face: &ExactFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal> {
+    proved(face, dec).map_err(|refusal| {
+        if refusal.code != "shapes.rational-atlas-unproven" {
+            return refusal;
+        }
+        Refusal::new(
+            "form.unproven-face",
+            format!(
+                "face {} of the form turns too sharply to be shown smooth; move its points further apart",
+                face.id
+            ),
+        )
+    })
+}
+
+fn proved(face: &ExactFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal> {
     let carrier = BSplineSurface::new(
         [3, 3],
         [face.knots.clone(), face.knots.clone()],
@@ -170,13 +196,11 @@ pub(crate) fn admit(
 ) -> Result<(NumericalBody, BTreeMap<String, Vec<Origin>>), Refusal> {
     let cage = form_cage(cage)?;
     let layout = FormLayout::new(&cage);
-    let drawn = drawn(&cage, &layout);
-    if let Some(fault) = form_crossing(&cage, &drawn, dec)? {
+    if let Some(fault) = crossing(&cage, &layout, dec)? {
         return Err(fault.into());
     }
     // One for each control point, before they are worked out exactly.
-    let controls: usize = drawn.faces.iter().map(|face| face.controls.len()).sum();
-    dec.charge_work(controls as u64)?;
+    dec.charge_work(layout.controls_count() as u64)?;
     let exact = layout.exact(&cage);
     let atlases = exact
         .iter()
@@ -336,8 +360,7 @@ pub fn form_solid(
     };
     match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
         EvaluationOutcome::Numerical(form) => Ok(form),
-        EvaluationOutcome::Exact(_) | EvaluationOutcome::Tolerant(_) => {
-            unreachable!("a form is admitted with a proved bound")
-        }
+        EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
+        EvaluationOutcome::Tolerant(_) => unreachable!("nothing was cut from the form"),
     }
 }

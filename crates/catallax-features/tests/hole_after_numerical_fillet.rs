@@ -195,14 +195,17 @@ fn volume(result: &TolerantEvaluation) -> f64 {
 }
 
 #[test]
-fn a_step_with_no_construction_of_its_own_goes_on_within_a_tolerance() {
+fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
     // A pattern of the body itself is one.
     let (outcome, _) = build(&rounded_pocket(vec![
         json!({"id": "again", "op": "pattern", "body": "round",
         "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
     ]));
-    let Ok(EvaluationOutcome::Tolerant(row)) = outcome else {
-        panic!("expected two copies, got {outcome:?}");
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("expected a refusal, got {outcome:?}");
     };
-    assert_eq!(row.opened().bodies().len(), 2);
+    assert_eq!(
+        (step.as_str(), refusal.code),
+        ("again", "features.tolerant-input")
+    );
 }

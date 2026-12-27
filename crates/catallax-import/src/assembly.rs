@@ -16,7 +16,12 @@ use crate::{
 };
 
 mod exchange;
-mod tree;
+mod place;
+pub(crate) mod tree;
+
+pub(crate) use exchange::lists_items;
+pub(crate) use place::Place;
+pub(crate) use tree::Tree;
 
 pub use exchange::{
     StepAssembly, StepComponent, StepContent, StepDefinition, StepProblem, compose_step_assembly,
@@ -119,6 +124,7 @@ pub fn read_step_assembly(
         }
         let placement = usage
             .placement
+            .and_then(|placement| placement.ok_or("has no transform"))
             .map_err(|reason| invalid(format!("occurrence #{id} {reason}")))?;
         if !placement.listed {
             return Err(invalid(format!(
@@ -336,9 +342,18 @@ impl RepresentationLinks {
                 owners.entry(*representation).or_default().insert(*shape);
             }
         }
+        // One a usage names says where a part is used, not that two shapes are one.
+        let used: BTreeSet<u64> = graph
+            .values()
+            .filter_map(|entry| {
+                let usage = entry.part("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")?;
+                reference(usage, 0).ok()
+            })
+            .collect();
         let mut error = None;
-        for entry in graph.values() {
-            if entry.part("SHAPE_REPRESENTATION_RELATIONSHIP").is_none()
+        for (id, entry) in graph {
+            if used.contains(id)
+                || entry.part("SHAPE_REPRESENTATION_RELATIONSHIP").is_none()
                 || entry
                     .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                     .is_some()
@@ -397,6 +412,21 @@ impl RepresentationLinks {
 
     pub(crate) fn related(&self, root: u64) -> impl Iterator<Item = u64> + '_ {
         std::iter::once(root).chain(self.links.get(&root).into_iter().flatten().copied())
+    }
+
+    /// The representation and all that belong with it, directly or through others.
+    pub(crate) fn all_related(&self, root: u64) -> Vec<u64> {
+        let mut found = vec![root];
+        let mut next = 0;
+        while let Some(&id) = found.get(next) {
+            next += 1;
+            for other in self.related(id) {
+                if !found.contains(&other) {
+                    found.push(other);
+                }
+            }
+        }
+        found
     }
 }
 
@@ -515,17 +545,19 @@ fn side_colours(
 /// lists the face. Colours of shells, solids and parts are not given to
 /// faces here; [`read_step_assembly`] reads part colours.
 pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
-    let graph = parse(bytes)?;
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let source = source.assembled(None, false, &mut Decider::default())?;
+    let graph = source.source_graph();
     let mut styled = BTreeMap::<u64, Vec<u64>>::new();
     let mut layers = BTreeMap::<u64, String>::new();
-    for (&id, entry) in &graph {
+    for (&id, entry) in graph {
         let kind = entry.type_name();
         if kind == "STYLED_ITEM" || kind == "OVER_RIDING_STYLED_ITEM" {
-            let fields = fields(&graph, id, kind)?;
+            let fields = fields(graph, id, kind)?;
             // A later styling of the same item replaces an earlier one.
             styled.insert(reference(fields, 2)?, references(fields, 1)?);
         } else if kind == "PRESENTATION_LAYER_ASSIGNMENT" {
-            let fields = fields(&graph, id, kind)?;
+            let fields = fields(graph, id, kind)?;
             let Some(Param::Str(name)) = fields.first() else {
                 return Err(invalid("a layer assignment needs a name"));
             };
@@ -535,13 +567,13 @@ pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, Imp
         }
     }
     let mut out = BTreeMap::new();
-    for (&id, entry) in &graph {
+    for (&id, entry) in graph {
         if entry.part("ADVANCED_FACE").is_none() && entry.part("FACE_SURFACE").is_none() {
             continue;
         }
         let colour = match styled.get(&id) {
             Some(assignments) => {
-                let ([positive, negative], _) = side_colours(&graph, assignments)?;
+                let ([positive, negative], _) = side_colours(graph, assignments)?;
                 if positive != negative {
                     return Err(invalid(format!(
                         "the colour of face #{id} differs between its sides"

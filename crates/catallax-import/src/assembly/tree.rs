@@ -2,6 +2,11 @@
 //! and the occurrences that place them. AP203, AP214 and AP242 write these with
 //! the same entities. Nothing here reads geometry or refuses a file; callers
 //! decide what a missing or unreadable record costs them.
+//!
+//! A placement is a relation of two representations (ISO 10303-43): a mapped
+//! item, or a relationship with a transformation. The product structure says
+//! which is the parent where it has the two, in either order; without it the
+//! first representation of a relationship lies in the second.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -11,7 +16,7 @@ use crate::pmi::assembly_name;
 
 /// One `PRODUCT_DEFINITION`.
 #[derive(Default)]
-pub(super) struct Definition {
+pub(crate) struct Definition {
     pub name: Option<String>,
     /// The product id, which is its part number.
     pub number: Option<String>,
@@ -24,7 +29,7 @@ pub(super) struct Definition {
 
 /// An item that places something, in the representation whose units it is in.
 #[derive(Clone, Copy)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     pub item: u64,
     pub representation: u64,
 }
@@ -33,7 +38,7 @@ pub(super) struct Frame {
 /// absent) onto `second`, which is an axis placement or a transformation
 /// operator.
 #[derive(Clone, Copy)]
-pub(super) struct Placement {
+pub(crate) struct Placement {
     pub first: Option<Frame>,
     pub second: Frame,
     /// The motion runs from the parent to the child.
@@ -43,7 +48,7 @@ pub(super) struct Placement {
 }
 
 /// One occurrence of a child definition in a parent definition.
-pub(super) struct Usage {
+pub(crate) struct Usage {
     /// The `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or a `MAPPED_ITEM` without one.
     pub entity: u64,
     pub parent: u64,
@@ -51,20 +56,62 @@ pub(super) struct Usage {
     pub name: Option<String>,
     /// The reference designator or usage id, for an occurrence without a name.
     pub label: String,
-    pub placement: Result<Placement, &'static str>,
+    /// `None` where the file puts the child nowhere but at the parent's origin.
+    pub placement: Result<Option<Placement>, &'static str>,
+}
+
+/// A representation placed in another without a product structure between them.
+#[derive(Clone, Copy)]
+pub(crate) struct Inner {
+    /// The `MAPPED_ITEM` or the relationship.
+    pub entity: u64,
+    pub parent: u64,
+    pub child: u64,
+    pub placement: Placement,
 }
 
 #[derive(Default)]
-pub(super) struct Tree {
+pub(crate) struct Tree {
     pub definitions: BTreeMap<u64, Definition>,
     /// Usages in entity order, then mapped items that have no usage record.
     pub usages: Vec<Usage>,
     /// Mapped items that place a child; other mapped items are part geometry.
     pub mapped: BTreeSet<u64>,
+    /// Relationships that place a representation within a part, or in a file
+    /// without products.
+    pub inner: Vec<Inner>,
+}
+
+/// The mapped item `item` of the representation `using`.
+pub(crate) fn mapped_item(graph: &Graph, using: u64, item: u64) -> Option<Inner> {
+    let [_, Param::Ref(map), Param::Ref(target)] = graph.get(&item)?.part("MAPPED_ITEM")? else {
+        return None;
+    };
+    let [Param::Ref(origin), Param::Ref(source)] = graph.get(map)?.part("REPRESENTATION_MAP")?
+    else {
+        return None;
+    };
+    Some(Inner {
+        entity: item,
+        parent: using,
+        child: *source,
+        placement: Placement {
+            first: Some(Frame {
+                item: *origin,
+                representation: *source,
+            }),
+            second: Frame {
+                item: *target,
+                representation: using,
+            },
+            inverted: false,
+            listed: true,
+        },
+    })
 }
 
 /// The items and context of a representation.
-pub(super) fn representation(graph: &Graph, id: u64) -> Option<(Vec<u64>, u64)> {
+pub(crate) fn representation(graph: &Graph, id: u64) -> Option<(Vec<u64>, u64)> {
     let entity = graph.get(&id)?;
     let args = entity
         .part("REPRESENTATION")
@@ -78,26 +125,34 @@ pub(super) fn representation(graph: &Graph, id: u64) -> Option<(Vec<u64>, u64)> 
     Some((items.iter().filter_map(as_ref).collect(), *context))
 }
 
-pub(super) fn as_ref(param: &Param) -> Option<u64> {
+pub(crate) fn as_ref(param: &Param) -> Option<u64> {
     match param {
         Param::Ref(id) => Some(*id),
         _ => None,
     }
 }
 
-pub(super) fn arg(graph: &Graph, id: u64, kind: &str, index: usize) -> Option<u64> {
+pub(crate) fn arg(graph: &Graph, id: u64, kind: &str, index: usize) -> Option<u64> {
     graph.get(&id)?.part(kind)?.get(index).and_then(as_ref)
 }
 
 impl Tree {
-    pub(super) fn read(graph: &Graph) -> Self {
+    pub(crate) fn read(graph: &Graph) -> Self {
         let mut tree = Self::default();
         let (links, _) = RepresentationLinks::read(graph);
         let mut usages = BTreeMap::new();
         let mut transforms = BTreeMap::<u64, Vec<u64>>::new();
         // Representations that place one usage, by the usage.
         let mut usage_shapes = BTreeMap::<u64, Vec<u64>>::new();
+        // Relationships with a transformation, less those a usage names.
+        let mut loose = BTreeSet::new();
         for (&id, entry) in graph {
+            if entry
+                .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                .is_some()
+            {
+                loose.insert(id);
+            }
             match entry.type_name() {
                 "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
                     tree.definitions.entry(id).or_default();
@@ -150,6 +205,9 @@ impl Tree {
                 }
                 _ => {}
             }
+        }
+        for named in transforms.values().flatten() {
+            loose.remove(named);
         }
         // A usage names its ends even when a definition has no shape.
         for args in usages.values() {
@@ -210,17 +268,10 @@ impl Tree {
                 continue;
             };
             for item in items {
-                let Some([name, Param::Ref(map), Param::Ref(target)]) =
-                    graph.get(&item).and_then(|e| e.part("MAPPED_ITEM"))
-                else {
+                let Some(inner) = mapped_item(graph, using, item) else {
                     continue;
                 };
-                let Some([Param::Ref(origin), Param::Ref(source)]) =
-                    graph.get(map).and_then(|e| e.part("REPRESENTATION_MAP"))
-                else {
-                    continue;
-                };
-                let Some(&child) = owners.get(source) else {
+                let Some(&child) = owners.get(&inner.child) else {
                     continue;
                 };
                 if child == parent {
@@ -229,19 +280,8 @@ impl Tree {
                 mapped.entry(item).or_insert((
                     parent,
                     child,
-                    Placement {
-                        first: Some(Frame {
-                            item: *origin,
-                            representation: *source,
-                        }),
-                        second: Frame {
-                            item: *target,
-                            representation: using,
-                        },
-                        inverted: false,
-                        listed: true,
-                    },
-                    assembly_name(Some(name)),
+                    inner.placement,
+                    assembly_name(graph[&item].part("MAPPED_ITEM").and_then(<[_]>::first)),
                 ));
             }
         }
@@ -252,6 +292,43 @@ impl Tree {
                 .entry((*parent, *child))
                 .or_default()
                 .push_back(item);
+        }
+
+        // Relationships between two definitions whose usage does not name them.
+        let mut relations = BTreeMap::<(u64, u64), VecDeque<(u64, Placement)>>::new();
+        for relationship in loose {
+            let Some((a, b, transform)) = related(graph, relationship) else {
+                continue;
+            };
+            let Some(place) = transform.and_then(|t| placement(graph, t, a, b, false)) else {
+                continue;
+            };
+            let turned = Placement {
+                inverted: true,
+                ..place
+            };
+            match (owners.get(&a), owners.get(&b)) {
+                // Where one definition has both, its shape already holds them.
+                (Some(x), Some(y)) if x == y => {}
+                (Some(&x), Some(&y)) => {
+                    relations
+                        .entry((y, x))
+                        .or_default()
+                        .push_back((relationship, place));
+                }
+                (Some(_), None) => tree.inner.push(Inner {
+                    entity: relationship,
+                    parent: a,
+                    child: b,
+                    placement: turned,
+                }),
+                (None, _) => tree.inner.push(Inner {
+                    entity: relationship,
+                    parent: b,
+                    child: a,
+                    placement: place,
+                }),
+            }
         }
 
         let mut recorded = BTreeSet::new();
@@ -281,10 +358,17 @@ impl Tree {
                     tree.relationship(graph, *relationship, parent, child)
                 }
                 Some(_) => Err("has multiple transforms"),
-                None => own
+                None => Ok(own
                     .or_else(|| queue.pop_front())
                     .map(|item| mapped[&item].2)
-                    .ok_or("has no transform"),
+                    .or_else(|| Some(relations.get_mut(&(parent, child))?.pop_front()?.1))
+                    .or_else(|| {
+                        let (_, place) = relations.get_mut(&(child, parent))?.pop_front()?;
+                        Some(Placement {
+                            inverted: true,
+                            ..place
+                        })
+                    })),
             };
             tree.usages.push(Usage {
                 entity: id,
@@ -306,7 +390,22 @@ impl Tree {
                     child,
                     name,
                     label: String::new(),
-                    placement: Ok(placement),
+                    placement: Ok(Some(placement)),
+                });
+            }
+        }
+        for ((parent, child), places) in relations {
+            if recorded.contains(&(parent, child)) || recorded.contains(&(child, parent)) {
+                continue;
+            }
+            for (entity, placement) in places {
+                tree.usages.push(Usage {
+                    entity,
+                    parent,
+                    child,
+                    name: None,
+                    label: String::new(),
+                    placement: Ok(Some(placement)),
                 });
             }
         }
@@ -319,74 +418,78 @@ impl Tree {
         relationship: u64,
         parent: u64,
         child: u64,
-    ) -> Result<Placement, &'static str> {
+    ) -> Result<Option<Placement>, &'static str> {
         const BROKEN: &str = "has a broken transform";
-        let entry = graph.get(&relationship).ok_or(BROKEN)?;
-        let related = entry.part("REPRESENTATION_RELATIONSHIP").ok_or(BROKEN)?;
-        let (Some(a), Some(b)) = (
-            related.get(2).and_then(as_ref),
-            related.get(3).and_then(as_ref),
-        ) else {
-            return Err(BROKEN);
-        };
+        let (a, b, transform) = related(graph, relationship).ok_or(BROKEN)?;
         let owns = |definition: u64, shaped| {
             self.definitions[&definition]
                 .representations
                 .contains(&shaped)
         };
-        let inverted = if owns(child, a) && owns(parent, b) {
-            false
-        } else if owns(child, b) && owns(parent, a) {
-            true
-        } else {
-            return Err("relates the wrong representations");
-        };
-        let operator = arg(
-            graph,
-            relationship,
-            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
-            0,
-        )
-        .ok_or(BROKEN)?;
-        let entry = graph.get(&operator).ok_or(BROKEN)?;
-        let Some(frames) = entry.part("ITEM_DEFINED_TRANSFORMATION") else {
-            return Ok(Placement {
-                first: None,
-                second: Frame {
-                    item: operator,
-                    representation: b,
-                },
-                inverted,
-                listed: false,
-            });
-        };
-        let (Some(one), Some(two)) = (
-            frames.get(2).and_then(as_ref),
-            frames.get(3).and_then(as_ref),
-        ) else {
-            return Err(BROKEN);
-        };
-        let holds = |shaped, item| {
-            representation(graph, shaped).is_some_and(|(items, _)| items.contains(&item))
-        };
-        let listed = holds(a, one) && holds(b, two);
-        // Some writers give the two frames in the other order.
-        let (one, two) = if !listed && holds(b, one) && holds(a, two) {
-            (two, one)
-        } else {
-            (one, two)
-        };
-        Ok(Placement {
-            first: Some(Frame {
-                item: one,
-                representation: a,
-            }),
+        // The first lies in the second, unless the shapes the file gives the two
+        // say otherwise. A product of parts alone may have no shape.
+        let forward = owns(child, a) || owns(parent, b);
+        let inverted = !forward && (owns(child, b) || owns(parent, a));
+        match transform {
+            None => Ok(None),
+            Some(transform) => placement(graph, transform, a, b, inverted)
+                .map(Some)
+                .ok_or(BROKEN),
+        }
+    }
+}
+
+/// The two representations of a relationship and its transformation, if it has
+/// one.
+fn related(graph: &Graph, relationship: u64) -> Option<(u64, u64, Option<u64>)> {
+    const WITH: &str = "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION";
+    let entry = graph.get(&relationship)?;
+    let args = match entry.parts.as_slice() {
+        [(_, args)] => args.as_slice(),
+        _ => entry.part("REPRESENTATION_RELATIONSHIP")?,
+    };
+    let transform = match entry.part(WITH) {
+        // A simple instance writes the transformation after what it inherits.
+        Some(own) => Some(own.last().and_then(as_ref)?),
+        None => None,
+    };
+    Some((as_ref(args.get(2)?)?, as_ref(args.get(3)?)?, transform))
+}
+
+/// The placement a transformation of representation `a` into `b` states.
+fn placement(graph: &Graph, operator: u64, a: u64, b: u64, inverted: bool) -> Option<Placement> {
+    let Some(frames) = graph.get(&operator)?.part("ITEM_DEFINED_TRANSFORMATION") else {
+        return Some(Placement {
+            first: None,
             second: Frame {
-                item: two,
+                item: operator,
                 representation: b,
             },
             inverted,
-            listed,
-        })
-    }
+            listed: false,
+        });
+    };
+    let (one, two) = (as_ref(frames.get(2)?)?, as_ref(frames.get(3)?)?);
+    let holds = |shaped, item| {
+        representation(graph, shaped).is_some_and(|(items, _)| items.contains(&item))
+    };
+    let listed = holds(a, one) && holds(b, two);
+    // Some writers give the two frames in the other order.
+    let (one, two) = if !listed && holds(b, one) && holds(a, two) {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    Some(Placement {
+        first: Some(Frame {
+            item: one,
+            representation: a,
+        }),
+        second: Frame {
+            item: two,
+            representation: b,
+        },
+        inverted,
+        listed,
+    })
 }

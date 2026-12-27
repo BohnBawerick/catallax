@@ -10,11 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 
-use super::tree::{self, Frame, Tree, arg, as_ref, representation};
+use super::place::{Place, quaternion};
+use super::tree::{self, Tree, arg, as_ref, representation};
 use super::{representation_scale, side_colours};
-use crate::geometry_source::write_instance;
+use crate::geometry_source::{ParsedStep, write_instance};
 use crate::part21::{Entity, Graph, Param, parse_document};
 use crate::recognize::source_length_scale;
 use crate::{ImportRefusal, pmi::assembly_name};
@@ -79,9 +80,8 @@ pub struct StepProblem {
 }
 
 const AXES: &str = "AXIS2_PLACEMENT_3D";
-const OPERATOR: &str = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
 const USAGE: &str = "NEXT_ASSEMBLY_USAGE_OCCURRENCE";
-/// How far a placement's scale may differ from 1 and still count as rigid.
+/// How far a frame's numbers may be from an identity's and still be one.
 const RIGID: f64 = 1e-9;
 
 type Vector = [f64; 3];
@@ -93,101 +93,11 @@ struct Motion {
     origin: Vector,
 }
 
-fn dot(a: Vector, b: Vector) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Vector, b: Vector) -> Vector {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// `v` less its part along each unit vector of `normals`, at unit length.
-fn across(v: Vector, normals: &[Vector]) -> Option<Vector> {
-    let mut out = v;
-    for &n in normals {
-        let along = dot(out, n);
-        out = std::array::from_fn(|i| out[i] - along * n[i]);
-    }
-    let length = dot(out, out).sqrt();
-    (length.is_finite() && length > 1e-12 * dot(v, v).sqrt()).then(|| out.map(|c| c / length))
-}
-
 impl Motion {
     const IDENTITY: Self = Self {
         columns: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         origin: [0.; 3],
     };
-
-    fn turn(&self, v: Vector) -> Vector {
-        std::array::from_fn(|i| {
-            self.columns[0][i] * v[0] + self.columns[1][i] * v[1] + self.columns[2][i] * v[2]
-        })
-    }
-
-    fn inverse(&self) -> Self {
-        let columns: [Vector; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|j| self.columns[j][i]));
-        let turned = Self {
-            columns,
-            origin: [0.; 3],
-        };
-        Self {
-            columns,
-            origin: turned.turn(self.origin).map(|c| -c),
-        }
-    }
-
-    /// This motion followed by `next`.
-    fn then(&self, next: &Self) -> Self {
-        let moved = next.turn(self.origin);
-        Self {
-            columns: self.columns.map(|column| next.turn(column)),
-            origin: std::array::from_fn(|i| moved[i] + next.origin[i]),
-        }
-    }
-
-    /// The unit quaternion `[x, y, z, w]` of the rotation, with `w >= 0`.
-    fn quaternion(&self) -> [f64; 4] {
-        let m = |row: usize, column: usize| self.columns[column][row];
-        let trace = m(0, 0) + m(1, 1) + m(2, 2);
-        let mut q = if trace > 0. {
-            [
-                m(2, 1) - m(1, 2),
-                m(0, 2) - m(2, 0),
-                m(1, 0) - m(0, 1),
-                1. + trace,
-            ]
-        } else if m(0, 0) >= m(1, 1) && m(0, 0) >= m(2, 2) {
-            [
-                1. + m(0, 0) - m(1, 1) - m(2, 2),
-                m(0, 1) + m(1, 0),
-                m(0, 2) + m(2, 0),
-                m(2, 1) - m(1, 2),
-            ]
-        } else if m(1, 1) >= m(2, 2) {
-            [
-                m(0, 1) + m(1, 0),
-                1. - m(0, 0) + m(1, 1) - m(2, 2),
-                m(1, 2) + m(2, 1),
-                m(0, 2) - m(2, 0),
-            ]
-        } else {
-            [
-                m(0, 2) + m(2, 0),
-                m(1, 2) + m(2, 1),
-                1. - m(0, 0) - m(1, 1) + m(2, 2),
-                m(1, 0) - m(0, 1),
-            ]
-        };
-        let length = q.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let sign = if q[3] < 0. { -1. } else { 1. };
-        q = q.map(|c| clean(sign * c / length));
-        q
-    }
 
     fn from_quaternion([x, y, z, w]: [f64; 4]) -> Option<Self> {
         let norm = x * x + y * y + z * z + w * w;
@@ -224,126 +134,16 @@ fn clean(v: f64) -> f64 {
     if v.abs() < 1e-15 { 0. } else { v }
 }
 
-fn real(param: &Param) -> Option<f64> {
-    let Param::Number(text) = param else {
-        return None;
-    };
-    text.parse().ok().filter(|v: &f64| v.is_finite())
+/// The unit quaternion `[x, y, z, w]` and the shift of a rigid place.
+fn pose(place: &Place) -> ([f64; 4], [f64; 3]) {
+    let (columns, shift) = place.to_doubles();
+    let [w, x, y, z] = quaternion(&columns);
+    ([x, y, z, w].map(clean), shift.map(clean))
 }
 
-fn triple(graph: &Graph, id: u64, kind: &str) -> Option<Vector> {
-    let Some(Param::List(values)) = graph.get(&id)?.part(kind)?.get(1) else {
-        return None;
-    };
-    let [x, y, z] = values.as_slice() else {
-        return None;
-    };
-    Some([real(x)?, real(y)?, real(z)?])
-}
-
-/// An optional direction: absent is `Some(None)`, unreadable is `None`.
-fn direction(graph: &Graph, param: Option<&Param>) -> Option<Option<Vector>> {
-    match param {
-        None | Some(Param::Unset) => Some(None),
-        Some(Param::Ref(id)) => triple(graph, *id, "DIRECTION").map(Some),
-        _ => None,
-    }
-}
-
-enum Unplaced {
-    Unreadable,
-    Mirrored,
-    Scaled,
-}
-
-/// The x axis of a frame about `z` that leaves it out, by the part reader's
-/// rule (ISO 10303-42): +X, or +Y when `z` is exactly +X or -X. It is returned
-/// square to `z`, by cross products that stay accurate when `z` is near +X.
-fn default_x(z: Vector) -> Vector {
-    let reference = if z[1] == 0. && z[2] == 0. {
-        [0., 1., 0.]
-    } else {
-        [1., 0., 0.]
-    };
-    cross(cross(z, reference), z)
-}
-
-/// The motion a placement frame or transformation operator describes, with its
-/// origin in millimetres.
-fn frame_motion(graph: &Graph, frame: Frame, fallback: f64) -> Result<Motion, Unplaced> {
-    use Unplaced::Unreadable;
-    let scale =
-        representation_scale(graph, frame.representation).map_or(fallback, |q| q.to_f64_nearest());
-    let entity = graph.get(&frame.item).ok_or(Unreadable)?;
-    let point = |id| {
-        triple(graph, id, "CARTESIAN_POINT")
-            .map(|p| p.map(|c| c * scale))
-            .ok_or(Unreadable)
-    };
-    if let Some(args) = entity.part(AXES) {
-        let origin = point(args.get(1).and_then(as_ref).ok_or(Unreadable)?)?;
-        let z = direction(graph, args.get(2))
-            .ok_or(Unreadable)?
-            .unwrap_or([0., 0., 1.]);
-        let z = across(z, &[]).ok_or(Unreadable)?;
-        let x = direction(graph, args.get(3))
-            .ok_or(Unreadable)?
-            .unwrap_or_else(|| default_x(z));
-        let x = across(x, &[z]).ok_or(Unreadable)?;
-        return Ok(Motion {
-            columns: [x, cross(z, x), z],
-            origin,
-        });
-    }
-    let args = entity.part(OPERATOR).ok_or(Unreadable)?;
-    // Writers differ in how many names precede the axes, so find the origin.
-    let at = args
-        .iter()
-        .position(|p| {
-            as_ref(p).is_some_and(|id| {
-                graph
-                    .get(&id)
-                    .is_some_and(|e| e.part("CARTESIAN_POINT").is_some())
-            })
-        })
-        .filter(|&at| at >= 2)
-        .ok_or(Unreadable)?;
-    let origin = point(as_ref(&args[at]).ok_or(Unreadable)?)?;
-    let size = match args.get(at + 1) {
-        None | Some(Param::Unset) => 1.,
-        Some(value) => real(value).ok_or(Unreadable)?,
-    };
-    if (size - 1.).abs() > RIGID {
-        return Err(Unplaced::Scaled);
-    }
-    let axis = |index: usize| direction(graph, args.get(index)).ok_or(Unreadable);
-    // ISO 10303-42 base_axis for three dimensions.
-    let w = across(axis(at + 2)?.unwrap_or([0., 0., 1.]), &[]).ok_or(Unreadable)?;
-    let u = axis(at - 2)?.unwrap_or_else(|| default_x(w));
-    let u = across(u, &[w]).ok_or(Unreadable)?;
-    let v = axis(at - 1)?.unwrap_or([0., 1., 0.]);
-    let v = across(v, &[w, u]).unwrap_or_else(|| cross(w, u));
-    if dot(cross(u, v), w) < 0. {
-        return Err(Unplaced::Mirrored);
-    }
-    Ok(Motion {
-        columns: [u, v, w],
-        origin,
-    })
-}
-
-fn placement(graph: &Graph, placement: tree::Placement, fallback: f64) -> Result<Motion, Unplaced> {
-    let second = frame_motion(graph, placement.second, fallback)?;
-    let first = match placement.first {
-        Some(first) => frame_motion(graph, first, fallback)?,
-        None => Motion::IDENTITY,
-    };
-    let motion = first.inverse().then(&second);
-    Ok(if placement.inverted {
-        motion.inverse()
-    } else {
-        motion
-    })
+/// The millimetres to a unit of each representation.
+fn unit_of(graph: &Graph, fallback: &Rational) -> impl Fn(u64) -> Rational {
+    move |id| representation_scale(graph, id).unwrap_or_else(|| fallback.clone())
 }
 
 fn is_solid_or_surface(entity: &Entity) -> bool {
@@ -430,7 +230,7 @@ fn places(entity: &Entity) -> bool {
 
 /// Records that list styled or layered items. A writer may make one for every
 /// part at once.
-fn lists_items(entity: &Entity) -> bool {
+pub(crate) fn lists_items(entity: &Entity) -> bool {
     entity.parts.iter().any(|(kind, _)| {
         matches!(
             kind.as_str(),
@@ -558,8 +358,9 @@ impl<'a> Splitter<'a> {
         Some(new)
     }
 
-    /// The single-part file of one definition.
-    fn part(&self, id: u64, dec: &mut Decider) -> Result<Vec<u8>, ImportRefusal> {
+    /// The single-part file of one definition, mirrored or scaled by `shape`
+    /// about its origin.
+    fn part(&self, id: u64, shape: &Place, dec: &mut Decider) -> Result<Vec<u8>, ImportRefusal> {
         let definition = &self.tree.definitions[&id];
         let mut seeds: Vec<u64> = definition
             .shapes
@@ -630,8 +431,7 @@ impl<'a> Splitter<'a> {
             .sum();
         dec.charge_work((kept.len() + listed) as u64 + 1)
             .map_err(crate::recognize::source_error)?;
-        let mut out = String::from(self.header);
-        out.push_str("DATA;\n");
+        let mut part = Graph::new();
         for &number in &kept {
             let mut entity = self.graph[&number].clone();
             let cut = trimmed.contains(&number);
@@ -652,11 +452,38 @@ impl<'a> Splitter<'a> {
                     }
                 }
             }
-            write_instance(&mut out, number, &entity);
+            part.insert(number, entity);
+        }
+        let mut header = self.header.to_owned();
+        if !shape.is_identity() {
+            part = ParsedStep::from_graph(part)
+                .assembled(Some(shape), false, dec)?
+                .into_graph();
+            // The file's own says how closely its numbers fit, which no longer
+            // describes these.
+            if let Some((from, to)) = description(&header) {
+                header.replace_range(from..to, "FILE_DESCRIPTION((''),'2;1')");
+            }
+        }
+        let mut out = header;
+        out.push_str("DATA;\n");
+        for (&number, entity) in &part {
+            write_instance(&mut out, number, entity);
         }
         out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         Ok(out.into_bytes())
     }
+}
+
+/// Where the header's `FILE_DESCRIPTION` is, short of its semicolon.
+fn description(header: &str) -> Option<(usize, usize)> {
+    let from = header.find("FILE_DESCRIPTION")?;
+    let mut quoted = false;
+    let to = header[from..].find(|c: char| {
+        quoted ^= c == '\'';
+        c == ';' && !quoted
+    })?;
+    Some((from, from + to))
 }
 
 /// The style assignments of each styled item among `entities`.
@@ -733,21 +560,24 @@ fn text_or(value: &Option<String>, fallback: &str) -> String {
 
 /// Splits a STEP file into its definitions and their placements.
 ///
-/// Placements are rigid. An occurrence that is mirrored, scaled or cannot be
-/// read is left out and named in [`StepAssembly::problems`], as is a part
-/// without geometry; the rest of the structure is kept. A file without an
+/// Placements are rigid. A mirrored or scaled copy places a definition of its
+/// own, whose geometry has the mirror or the scale in it. An occurrence whose
+/// position cannot be read is left out and named in
+/// [`StepAssembly::problems`], as is a part without geometry; the rest of the
+/// structure is kept. A file without an
 /// assembly is one part whose bytes are the file's own. Geometry is not read
 /// here, so a part's file can still be refused by the part importer.
 pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssembly, ImportRefusal> {
-    let graph = parse_document(bytes)?.graph;
+    let source = ParsedStep::from_graph(parse_document(bytes)?.graph);
+    let graph = source.source_graph();
     dec.charge_work(graph.len() as u64)
         .map_err(crate::recognize::source_error)?;
-    let tree = Tree::read(&graph);
+    let tree = Tree::read(graph);
     let file_name = file_name(bytes);
     let shaped: Vec<u64> = tree
         .definitions
         .iter()
-        .filter(|(_, d)| !geometry(&graph, &tree, d).is_empty())
+        .filter(|(_, d)| !geometry(graph, &tree, d).is_empty())
         .map(|(&id, _)| id)
         .collect();
     if tree.usages.is_empty() && shaped.len() <= 1 {
@@ -762,7 +592,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
                     .map(|(&id, _)| id)
                     .collect()
             },
-            |d| geometry(&graph, &tree, d),
+            |d| geometry(graph, &tree, d),
         );
         return Ok(StepAssembly {
             root: 0,
@@ -771,20 +601,21 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
                 name,
                 content: StepContent::Part {
                     step: bytes.to_vec(),
-                    colour: part_colour(&graph, &styles(graph.values()), &items),
+                    colour: part_colour(graph, &styles(graph.values()), &items),
                 },
             }],
             problems: Vec::new(),
         });
     }
-    let fallback = source_length_scale(&graph, dec).map_or(1., |q| q.to_f64_nearest());
-    let splitter = Splitter::new(&graph, &tree, header(bytes)?, dec)?;
+    let fallback = source_length_scale(graph, dec).unwrap_or_else(|_| Rational::one());
+    let splitter = Splitter::new(graph, &tree, header(bytes)?, dec)?;
     let mut children = BTreeMap::<u64, Vec<u64>>::new();
     for (index, usage) in tree.usages.iter().enumerate() {
         children.entry(usage.parent).or_default().push(index as u64);
     }
     let mut build = Build {
-        graph: &graph,
+        source: &source,
+        graph,
         tree: &tree,
         splitter,
         children,
@@ -799,7 +630,7 @@ pub fn split_step_assembly(bytes: &[u8], dec: &mut Decider) -> Result<StepAssemb
     for &id in tree.definitions.keys() {
         if !used.contains(&id)
             && (build.children.contains_key(&id) || shaped.contains(&id))
-            && let Some(index) = build.definition(id, dec)?
+            && let Some(index) = build.definition(id, &Place::identity(), dec)?
         {
             tops.push(index);
         }
@@ -860,16 +691,18 @@ fn file_name(bytes: &[u8]) -> String {
 }
 
 struct Build<'a> {
+    source: &'a ParsedStep,
     graph: &'a Graph,
     tree: &'a Tree,
     splitter: Splitter<'a>,
     /// Usage indices by parent definition.
     children: BTreeMap<u64, Vec<u64>>,
-    fallback: f64,
+    fallback: Rational,
     definitions: Vec<StepDefinition>,
     problems: Vec<StepProblem>,
-    /// Definitions already built, or found to hold nothing.
-    done: BTreeMap<u64, Option<usize>>,
+    /// Definitions already built, or found to hold nothing, by the mirror and
+    /// scale they are built with.
+    done: BTreeMap<(u64, Place), Option<usize>>,
     open: BTreeSet<u64>,
 }
 
@@ -881,16 +714,23 @@ impl Build<'_> {
         });
     }
 
-    /// The index of a definition, building its children first. Nothing is
-    /// returned for a definition with nothing left in it.
-    fn definition(&mut self, id: u64, dec: &mut Decider) -> Result<Option<usize>, ImportRefusal> {
-        if let Some(&index) = self.done.get(&id) {
+    /// The index of a definition with a mirror and scale in it, building its
+    /// children first. Nothing is returned for a definition with nothing left
+    /// in it.
+    fn definition(
+        &mut self,
+        id: u64,
+        shape: &Place,
+        dec: &mut Decider,
+    ) -> Result<Option<usize>, ImportRefusal> {
+        let key = (id, shape.clone());
+        if let Some(&index) = self.done.get(&key) {
             return Ok(index);
         }
         let (graph, tree) = (self.graph, self.tree);
         let definition = &tree.definitions[&id];
         let number = text_or(&definition.number, &format!("Part {}", self.done.len() + 1));
-        let name = text_or(&definition.name, &number);
+        let name = text_or(&definition.name, &number) + &said(shape);
         let part_number = text_or(&definition.number, &name);
         self.open.insert(id);
         if self.open.len() > 256 {
@@ -915,29 +755,30 @@ impl Build<'_> {
                 );
                 continue;
             }
-            let motion = match usage.placement {
-                Ok(found) => placement(graph, found, self.fallback),
-                Err(_) => Err(Unplaced::Unreadable),
-            };
-            let motion = match motion {
-                Ok(motion) => motion,
-                Err(why) => {
-                    let what = match why {
-                        Unplaced::Unreadable => "has a position that cannot be read",
-                        Unplaced::Mirrored => "is a mirrored copy",
-                        Unplaced::Scaled => "is a scaled copy",
-                    };
-                    self.problem(
-                        &instance,
-                        format!("this copy of \"{child_name}\" {what} and was left out"),
-                    );
-                    continue;
+            let place = match usage.placement {
+                Ok(Some(found)) => {
+                    let unit = unit_of(graph, &self.fallback);
+                    Place::of_child(self.source, found, unit, dec)
                 }
+                Ok(None) => Some(Place::identity()),
+                Err(_) => None,
             };
+            dec.check_deadline_if_set()
+                .map_err(crate::recognize::source_error)?;
+            let Some(place) = place else {
+                self.problem(
+                    &instance,
+                    format!(
+                        "this copy of \"{child_name}\" has a position that cannot be read and was left out"
+                    ),
+                );
+                continue;
+            };
+            let (within, motion) = place.then(shape).split();
             // The definition is named when it is first found to be empty, and
             // each later copy here.
-            let known_empty = self.done.get(&usage.child) == Some(&None);
-            let Some(definition) = self.definition(usage.child, dec)? else {
+            let known_empty = self.done.get(&(usage.child, within.clone())) == Some(&None);
+            let Some(definition) = self.definition(usage.child, &within, dec)? else {
                 if known_empty {
                     self.problem(
                         &instance,
@@ -948,11 +789,12 @@ impl Build<'_> {
                 }
                 continue;
             };
+            let (rotation, translation_mm) = pose(&motion);
             components.push(StepComponent {
                 name: instance,
                 definition,
-                translation_mm: motion.origin.map(clean),
-                rotation: motion.quaternion(),
+                translation_mm,
+                rotation,
             });
         }
         self.open.remove(&id);
@@ -962,7 +804,7 @@ impl Build<'_> {
             .any(|item| graph.get(item).is_some_and(is_solid_or_surface));
         let part = if solid || (usages.is_empty() && !items.is_empty()) {
             Some(StepContent::Part {
-                step: self.splitter.part(id, dec)?,
+                step: self.splitter.part(id, shape, dec)?,
                 colour: part_colour(graph, &self.splitter.styles, &items),
             })
         } else {
@@ -1001,9 +843,21 @@ impl Build<'_> {
                 None
             }
         };
-        self.done.insert(id, index);
+        self.done.insert(key, index);
         Ok(index)
     }
+}
+
+/// What a mirror and a scale add to a name.
+fn said(shape: &Place) -> String {
+    let mut said = String::new();
+    if shape.mirrored() {
+        said.push_str(" (mirrored)");
+    }
+    if shape.scale != Rational::one() {
+        write!(said, " (scale {})", shape.scale.to_f64_nearest()).expect("string formatting");
+    }
+    said
 }
 
 fn invalid(detail: impl Into<String>) -> Refusal {
@@ -1288,28 +1142,35 @@ fn add_part(
     };
     let (items, _) = representation(&out.graph, shaped)
         .ok_or_else(|| invalid(format!("part \"{name}\" has no shape representation")))?;
+    let unit = unit_of(&out.graph, &Rational::one())(shaped);
+    let mut frames = Graph::new();
+    let mut pending: Vec<u64> = items
+        .iter()
+        .copied()
+        .filter(|item| out.graph.get(item).is_some_and(|e| e.part(AXES).is_some()))
+        .collect();
+    while let Some(id) = pending.pop() {
+        if let Some(entity) = out.graph.get(&id) {
+            pending.extend(entity_refs(entity));
+            frames.insert(id, entity.clone());
+        }
+    }
+    let frames = ParsedStep::from_graph(frames);
     let identity = items.iter().copied().find(|&item| {
-        out.graph.get(&item).is_some_and(|e| e.part(AXES).is_some())
-            && frame_motion(
-                &out.graph,
-                Frame {
-                    item,
-                    representation: shaped,
-                },
-                1.,
-            )
-            .is_ok_and(|m| {
-                m.origin
-                    .iter()
-                    .chain(m.columns.as_flattened())
-                    .zip(
-                        Motion::IDENTITY
-                            .origin
-                            .iter()
-                            .chain(Motion::IDENTITY.columns.as_flattened()),
-                    )
-                    .all(|(a, b)| (a - b).abs() < RIGID)
-            })
+        let place = Place::of(&frames, item, &unit, &mut Decider::default());
+        place.is_some_and(|place| {
+            let (columns, shift) = place.to_doubles();
+            shift
+                .iter()
+                .chain(columns.as_flattened())
+                .zip(
+                    Motion::IDENTITY
+                        .origin
+                        .iter()
+                        .chain(Motion::IDENTITY.columns.as_flattened()),
+                )
+                .all(|(a, b)| (a - b).abs() < RIGID)
+        })
     });
     let frame = match identity {
         Some(frame) => frame,

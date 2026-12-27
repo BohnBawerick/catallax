@@ -937,6 +937,12 @@ pub(crate) fn prepare_placed(
         .into());
     }
     parsed.schemas()?;
+    let parsed = if *pose == catallax_recipe::Pose::identity() {
+        parsed
+    } else {
+        // The pose moves the bodies, and would move a placing link too.
+        parsed.assembled(None, true, dec)?
+    };
     let (scale, declarations, contexts) = parsed.native_inventory(dec)?;
     let parsed = Arc::new(parsed.placed(pose, &scale, dec)?);
     let angles = source_angles(&contexts)?;

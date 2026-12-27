@@ -449,8 +449,11 @@ pub fn read_step(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
 /// Reads exact source geometry using caller-owned cancellation and work policy.
 /// Spline data do not acquire incidence or solid proofs through recognition.
 pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, ImportRefusal> {
-    let graph = parse(bytes)?;
-    Reader::new(&graph, dec)?.file()
+    let mut meter = Decider::new(*dec.policy());
+    meter.set_deadline(dec.deadline());
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let source = source.assembled(None, false, &mut meter)?;
+    Reader::new(source.source_graph(), dec)?.file()
 }
 
 /// Reads only what the checked and numerical admissions take.
@@ -669,24 +672,15 @@ impl<'a> Reader<'a> {
                 }
                 "BREP_WITH_VOIDS"
                 | "BREP_WITH_VOIDS_AND_BOUNDS"
-                | "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
                 | "FACETED_BREP"
                 | "FACE_BASED_SURFACE_MODEL" => return Err(unsupported(id, e)),
                 _ => {}
             }
         }
-        // Direct models do not establish occurrence placement. Never duplicate
-        // mapped models at their unplaced source coordinates.
         if solids.len() > 1 || !surface_models.is_empty() {
             for (&id, entity) in self.g {
                 if entity.parts.iter().any(|(name, _)| {
-                    matches!(
-                        name.as_str(),
-                        "MAPPED_ITEM"
-                            | "REPRESENTATION_MAP"
-                            | "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
-                            | "ITEM_DEFINED_TRANSFORMATION"
-                    ) || name == "FACE_BASED_SURFACE_MODEL"
+                    name == "FACE_BASED_SURFACE_MODEL"
                         || (unsupported_solid_model(name)
                             && !(self.built && name == "BREP_WITH_VOIDS"))
                 }) {

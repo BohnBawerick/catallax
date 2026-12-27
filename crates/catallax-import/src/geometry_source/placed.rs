@@ -18,9 +18,9 @@
 //!   a short point or direction that a body or a three-dimensional
 //!   representation reaches is filled up the same way and moved. One reached
 //!   only from a representation that does not say its dimension is refused.
-//! - **Occurrences.** An occurrence takes one placement to another. Moving both
-//!   moves the assembly as one. An operator in their place is refused, because
-//!   the moved one has no exact form.
+//!
+//! Where a file places its parts in an assembly, [`ParsedStep::assembled`] has
+//! put every body in its place before, with the same moves.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,37 +32,56 @@ use crate::Vec3;
 use crate::part21::{Entity, Graph, Param};
 
 const POINT: &str = "CARTESIAN_POINT";
-const DIRECTION: &str = "DIRECTION";
+pub(super) const DIRECTION: &str = "DIRECTION";
 const AXIS: &str = "AXIS1_PLACEMENT";
-const AXES: &str = "AXIS2_PLACEMENT_3D";
-const OPERATOR: &str = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
+pub(super) const AXES: &str = "AXIS2_PLACEMENT_3D";
+pub(super) const OPERATOR: &str = "CARTESIAN_TRANSFORMATION_OPERATOR_3D";
 
-/// A rigid motion in the file's own lengths.
-struct Motion {
-    rows: [Vec3; 3],
-    shift: Vec3,
+/// A motion of numbers a file has, in its own lengths.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Motion {
+    /// Exactly orthonormal, of determinant -1 for a mirror.
+    pub rows: [Vec3; 3],
+    pub shift: Vec3,
+    /// What lengths are multiplied by before the turn.
+    pub scale: Rational,
+    /// What angles are multiplied by, between two angle units.
+    pub angle: Rational,
 }
 
 impl Motion {
-    fn turned(&self, v: &Vec3) -> Vec3 {
+    pub fn turned(&self, v: &Vec3) -> Vec3 {
         self.rows.each_ref().map(|row| crate::exact::dot(row, v))
     }
     fn moved(&self, p: &Vec3) -> Vec3 {
-        let turned = self.turned(p);
+        let mut turned = self.turned(p);
+        if self.scale != Rational::one() {
+            turned = turned.map(|c| &c * &self.scale);
+        }
         std::array::from_fn(|i| &turned[i] + &self.shift[i])
     }
-    fn is_identity(&self) -> bool {
-        self.shift.iter().all(Rational::is_zero) && (0..3).all(|i| self.rows[i] == unit(i))
+    /// Whether it keeps lengths, angles and handedness.
+    pub fn is_rigid(&self) -> bool {
+        self.scale == Rational::one() && self.angle == Rational::one() && !self.mirrored()
+    }
+    pub fn mirrored(&self) -> bool {
+        let [x, y, z] = &self.rows;
+        crate::exact::dot(&crate::exact::cross(x, y), z) < Rational::zero()
+    }
+    pub fn is_identity(&self) -> bool {
+        self.shift.iter().all(Rational::is_zero)
+            && (0..3).all(|i| self.rows[i] == unit(i))
+            && self.is_rigid()
     }
 }
 
-fn unit(axis: usize) -> Vec3 {
+pub(super) fn unit(axis: usize) -> Vec3 {
     std::array::from_fn(|i| Rational::from_i64(i64::from(i == axis)))
 }
 
 /// A coordinate as a STEP real, or as `n/d` where no decimal is equal to it.
 /// The writer rounds the second kind.
-fn real(value: &Rational) -> Param {
+pub(super) fn real(value: &Rational) -> Param {
     Param::Number(match value.to_decimal_exact() {
         Some(text) if text.contains('.') => text,
         Some(text) => text + ".",
@@ -70,7 +89,7 @@ fn real(value: &Rational) -> Param {
     })
 }
 
-fn written(kind: &str, value: &Vec3) -> Entity {
+pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
     let numbers = Param::List(value.iter().map(real).collect());
     Entity {
         parts: vec![(kind.into(), vec![Param::Str(String::new()), numbers])],
@@ -136,7 +155,7 @@ fn is_placed(entity: &Entity) -> bool {
 }
 
 /// Calls `visit` for each reference in the values.
-fn references(values: &mut [Param], visit: &mut impl FnMut(&mut EntityId)) {
+pub(super) fn references(values: &mut [Param], visit: &mut impl FnMut(&mut EntityId)) {
     for value in values {
         match value {
             Param::Ref(id) => visit(id),
@@ -146,7 +165,7 @@ fn references(values: &mut [Param], visit: &mut impl FnMut(&mut EntityId)) {
     }
 }
 
-fn all_references(entity: &Entity) -> Vec<EntityId> {
+pub(super) fn all_references(entity: &Entity) -> Vec<EntityId> {
     let mut found = Vec::new();
     let mut pending: Vec<&Param> = entity.parts.iter().flat_map(|(_, a)| a).collect();
     while let Some(value) = pending.pop() {
@@ -189,12 +208,12 @@ fn reference_in(value: &mut Param) -> Option<&mut EntityId> {
 }
 
 /// The two kinds of reference an entity makes.
-struct Held {
+pub(super) struct Held {
     own_frame: Vec<EntityId>,
-    in_space: Vec<EntityId>,
+    pub in_space: Vec<EntityId>,
 }
 
-fn held(entity: &Entity, flat: bool) -> Held {
+pub(super) fn held(entity: &Entity, flat: bool) -> Held {
     let mut in_space = all_references(entity);
     let apart = flat
         || entity
@@ -223,7 +242,7 @@ fn held(entity: &Entity, flat: bool) -> Held {
 
 /// Where an entity's fields begin in a part: after the name and what a simple
 /// instance inherits, or at the start of a complex one's own part.
-fn field(entity: &Entity, inherited: usize) -> usize {
+pub(super) fn field(entity: &Entity, inherited: usize) -> usize {
     if entity.parts.len() == 1 {
         inherited
     } else {
@@ -231,7 +250,7 @@ fn field(entity: &Entity, inherited: usize) -> usize {
     }
 }
 
-fn slot<'a>(entity: &'a mut Entity, kind: &str, index: usize) -> Option<&'a mut Param> {
+pub(super) fn slot<'a>(entity: &'a mut Entity, kind: &str, index: usize) -> Option<&'a mut Param> {
     entity
         .parts
         .iter_mut()
@@ -241,7 +260,7 @@ fn slot<'a>(entity: &'a mut Entity, kind: &str, index: usize) -> Option<&'a mut 
 }
 
 /// Which entities lie in space and which in a frame of their own.
-struct Frames {
+pub(super) struct Frames {
     /// Representations whose items have a plane of their own.
     flat: BTreeSet<EntityId>,
     /// Reached other than through a frame of its own.
@@ -302,21 +321,53 @@ impl Frames {
             dec.charge_work(1)?;
             entered.extend(held(entity, frames.flat.contains(id)).own_frame);
         }
-        // Whatever lies inside such a frame is in it, by any reference.
-        while let Some(id) = entered.pop() {
-            if let Some(entity) = source.graph.get(&id)
-                && frames.apart.insert(id)
-            {
-                dec.charge_work(1)?;
-                entered.extend(all_references(entity));
-            }
-        }
+        frames.enter(source, entered, dec)?;
         let others = source.graph.keys().filter(|id| !frames.apart.contains(id));
         let others = others.copied().collect();
         frames.space = frames.reached(source, others, dec)?;
         frames.solid = frames.reached(source, solid, dec)?;
         frames.unsaid = frames.reached(source, unsaid, dec)?;
         Ok(frames)
+    }
+
+    /// The frames of what these items are made of, and of nothing else.
+    pub(super) fn under(
+        source: &ParsedStep,
+        items: Vec<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut frames = Self {
+            flat: BTreeSet::new(),
+            space: BTreeSet::new(),
+            solid: BTreeSet::new(),
+            unsaid: BTreeSet::new(),
+            apart: BTreeSet::new(),
+        };
+        frames.space = frames.reached(source, items, dec)?;
+        frames.solid.clone_from(&frames.space);
+        let inside = frames.space.iter();
+        let entered = inside.flat_map(|id| held(&source.graph[id], false).own_frame);
+        let entered = entered.collect();
+        frames.enter(source, entered, dec)?;
+        Ok(frames)
+    }
+
+    /// Whatever lies inside a frame of its own is in it, by any reference.
+    fn enter(
+        &mut self,
+        source: &ParsedStep,
+        mut entered: Vec<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        while let Some(id) = entered.pop() {
+            if let Some(entity) = source.graph.get(&id)
+                && self.apart.insert(id)
+            {
+                dec.charge_work(1)?;
+                entered.extend(all_references(entity));
+            }
+        }
+        Ok(())
     }
 
     /// All that the roots reach without entering a frame of its own.
@@ -362,15 +413,22 @@ impl Frames {
     }
 }
 
-struct Placing<'a> {
-    source: &'a ParsedStep,
-    motion: Motion,
-    graph: Graph,
-    next: EntityId,
+pub(super) struct Placing<'a> {
+    pub source: &'a ParsedStep,
+    pub graph: Graph,
+    pub next: EntityId,
 }
 
-impl Placing<'_> {
-    fn add(&mut self, entity: Entity) -> EntityId {
+impl<'a> Placing<'a> {
+    pub fn of(source: &'a ParsedStep) -> Self {
+        Self {
+            source,
+            graph: (*source.graph).clone(),
+            next: source.graph.keys().next_back().copied().unwrap_or(0),
+        }
+    }
+
+    pub fn add(&mut self, entity: Entity) -> EntityId {
         self.next += 1;
         self.graph.insert(self.next, entity);
         self.next
@@ -378,7 +436,7 @@ impl Placing<'_> {
 
     /// Gives what lies both in space and in a frame of its own a copy for the
     /// second, which will not move.
-    fn keep_own_frames(&mut self, frames: &Frames, dec: &mut Decider) -> Result<(), Refusal> {
+    pub fn keep_own_frames(&mut self, frames: &Frames, dec: &mut Decider) -> Result<(), Refusal> {
         let mut holders: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
         let mut shared = Vec::new();
         for &id in &frames.apart {
@@ -436,10 +494,11 @@ impl Placing<'_> {
     fn write_axes(
         &mut self,
         id: EntityId,
+        motion: &Motion,
         axes: impl IntoIterator<Item = (&'static str, usize, Vec3)>,
     ) {
         for (kind, index, axis) in axes {
-            let turned = self.motion.turned(&axis);
+            let turned = motion.turned(&axis);
             let direction = self.add(written(DIRECTION, &turned));
             if let Some(field) = self
                 .graph
@@ -451,18 +510,56 @@ impl Placing<'_> {
         }
     }
 
+    /// Moves what the source writes as `source` and this graph as `id`.
+    pub fn put(
+        &mut self,
+        [source, id]: [EntityId; 2],
+        motion: &Motion,
+        frames: &Frames,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let entity = &self.graph[&id];
+        if !frames.moves(source, entity)? {
+            if let Some(entity) = self.graph.get_mut(&id) {
+                move_table(motion, entity, id, dec)?;
+            }
+            return Ok(());
+        }
+        let moved = if let Some(p) = triple(entity, POINT, id) {
+            Some((POINT, motion.moved(&p)))
+        } else {
+            triple(entity, DIRECTION, id).map(|v| (DIRECTION, motion.turned(&v)))
+        };
+        if let Some((kind, value)) = moved {
+            // Nine products and as many sums on numbers of this size.
+            let size = value.iter().map(Rational::limbs).max().unwrap_or(1);
+            dec.charge_work(size.saturating_mul(size).div_ceil(4).saturating_mul(18))?;
+            let index = entity.part(kind).map_or(0, <[Param]>::len) - 1;
+            if let Some(numbers) = self
+                .graph
+                .get_mut(&id)
+                .and_then(|entity| slot(entity, kind, index))
+            {
+                *numbers = Param::List(value.iter().map(real).collect());
+            }
+        } else {
+            self.write_defaults([source, id], motion, dec);
+        }
+        Ok(())
+    }
+
     /// Writes out the axes a placement leaves to space. One that cannot be read
     /// stays as it is, for its reader to refuse.
-    fn write_defaults(&mut self, id: EntityId, dec: &mut Decider) {
+    fn write_defaults(&mut self, [source, id]: [EntityId; 2], motion: &Motion, dec: &mut Decider) {
         let entity = &self.graph[&id];
         let ratios = |id: Option<EntityId>, dec: &mut Decider| {
             id.map(|id| self.source.direction_ratios(id, dec))
                 .transpose()
         };
-        match self.source.geometry(id, dec) {
+        match self.source.geometry(source, dec) {
             Ok(Geometry::Axis1Placement(_, None)) => {
                 let at = field(entity, 2);
-                self.write_axes(id, [(AXIS, at, unit(2))]);
+                self.write_axes(id, motion, [(AXIS, at, unit(2))]);
             }
             Ok(Geometry::Axis2Placement3d(_, axis, reference)) => {
                 let at = field(entity, 2);
@@ -479,6 +576,7 @@ impl Placing<'_> {
                 let axes = [(implied, 0, z), (!says, 1, x)];
                 self.write_axes(
                     id,
+                    motion,
                     axes.into_iter()
                         .filter(|(missing, ..)| *missing)
                         .map(|(_, offset, axis)| (AXES, at + offset, axis)),
@@ -502,7 +600,7 @@ impl Placing<'_> {
                     [(BASE, 0), (BASE, 1), (OPERATOR, 0)]
                 };
                 let axes = fields.into_iter().zip([x, y, z]);
-                self.write_axes(id, axes.map(|((kind, at), axis)| (kind, at, axis)));
+                self.write_axes(id, motion, axes.map(|((kind, at), axis)| (kind, at, axis)));
             }
             _ => {}
         }
@@ -558,65 +656,18 @@ impl ParsedStep {
                     .checked_div(mm_per_unit)
                     .expect("a length unit is positive")
             }),
+            scale: Rational::one(),
+            angle: Rational::one(),
         };
         if motion.is_identity() {
             return Ok(self.clone());
         }
-        let operator = |id| {
-            self.graph
-                .get(&id)
-                .is_some_and(|entity: &Entity| entity.part(OPERATOR).is_some())
-        };
-        for (&id, entity) in self.graph.iter() {
-            dec.charge_work(1)?;
-            if entity
-                .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
-                .is_some()
-                && all_references(entity).into_iter().any(operator)
-            {
-                return Err(Refusal::new(
-                    "import.file-pose",
-                    format!("#{id} places a part by an operator, which a pose cannot move exactly"),
-                ));
-            }
-        }
-        let mut placing = Placing {
-            source: self,
-            motion,
-            graph: (*self.graph).clone(),
-            next: self.graph.keys().next_back().copied().unwrap_or(0),
-        };
+        let mut placing = Placing::of(self);
         let frames = Frames::of(self, dec)?;
         placing.keep_own_frames(&frames, dec)?;
         for &id in &frames.space {
             dec.charge_work(1)?;
-            let entity = &placing.graph[&id];
-            if !frames.moves(id, entity)? {
-                if let Some(entity) = placing.graph.get_mut(&id) {
-                    move_table(&placing.motion, entity, id, dec)?;
-                }
-                continue;
-            }
-            let moved = if let Some(p) = triple(entity, POINT, id) {
-                Some((POINT, placing.motion.moved(&p)))
-            } else {
-                triple(entity, DIRECTION, id).map(|v| (DIRECTION, placing.motion.turned(&v)))
-            };
-            if let Some((kind, value)) = moved {
-                // Nine products and as many sums on numbers of this size.
-                let size = value.iter().map(Rational::limbs).max().unwrap_or(1);
-                dec.charge_work(size.saturating_mul(size).saturating_mul(18))?;
-                let index = entity.part(kind).map_or(0, <[Param]>::len) - 1;
-                if let Some(numbers) = placing
-                    .graph
-                    .get_mut(&id)
-                    .and_then(|entity| slot(entity, kind, index))
-                {
-                    *numbers = Param::List(value.iter().map(real).collect());
-                }
-            } else {
-                placing.write_defaults(id, dec);
-            }
+            placing.put([id, id], &motion, &frames, dec)?;
         }
         dec.check_deadline_if_set()?;
         Ok(Self {

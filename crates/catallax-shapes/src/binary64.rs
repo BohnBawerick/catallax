@@ -22,7 +22,7 @@ mod nearest;
 mod net;
 mod round;
 
-pub use basis::{Axis, Knot, MAX_DEGREE, Row, bezier, blend, blends, roundings};
+pub use basis::{Axis, Knot, Row, bezier, blend, blends, roundings};
 pub use conic::Conic;
 pub use nearest::{Climb, Found, Law, Nearest, climb, differenced};
 pub use net::{Net, Strand};

@@ -863,6 +863,10 @@ impl Surface64 {
     }
 }
 
+/// Source: judgement. A move of the foot under four units in the last place of
+/// the target, which its coordinates cannot tell.
+const MOVE_ROUNDINGS: f64 = 8.0;
+
 /// The two parameters that steps from a seed lead to toward the point of `map`
 /// nearest `target`. `map` has no ends. `spend` is asked before each
 /// evaluation of it. Where it gives `None` that evaluation is not made, nor
@@ -880,7 +884,7 @@ pub(in crate::numerical) fn nearest_within(
         seed,
         [None; 2],
         [false; 2],
-        4.0 * f64::EPSILON * far,
+        MOVE_ROUNDINGS * UNIT_ROUNDOFF * far,
     )?;
     Some(found.uv)
 }

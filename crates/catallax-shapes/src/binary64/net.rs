@@ -88,10 +88,10 @@ fn split(knots: &[Rational]) -> [Vec<f64>; 2] {
     [values, low]
 }
 
-fn too_high() -> Refusal {
+fn unread() -> Refusal {
     Refusal::new(
         "shapes.binary64-spline",
-        "the spline has no reading in ordinary numbers: its knots have no width or its degree is over 25",
+        "the spline has no reading in ordinary numbers: its knots have no width there",
     )
 }
 
@@ -140,7 +140,7 @@ impl Net {
         }
         let [u, v] = knots.map(split);
         let [[ku, lu], [kv, lv]] = [u, v];
-        let mut net = Self::new(source.degrees(), [ku, kv], controls).ok_or_else(too_high)?;
+        let mut net = Self::new(source.degrees(), [ku, kv], controls).ok_or_else(unread)?;
         net.low = [lu, lv];
         Ok(net)
     }
@@ -510,7 +510,7 @@ impl Strand {
             controls.push(weighted([&p.x, &p.y, &p.z], w, origin, dec)?);
         }
         let [knots, low] = split(source.knots());
-        let mut out = Self::new(source.degree(), knots, controls).ok_or_else(too_high)?;
+        let mut out = Self::new(source.degree(), knots, controls).ok_or_else(unread)?;
         out.0.low[0] = low;
         Ok(out)
     }

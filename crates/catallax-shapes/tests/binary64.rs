@@ -248,7 +248,7 @@ fn bends(name: &str, uv: Uv, jet: impl Fn(Uv) -> catallax_shapes::binary64::Jet)
 fn every_spline_is_where_exact_arithmetic_puts_it() {
     let mut dice = Dice(2);
     let dec = &mut Decider::default();
-    for degree in [[1, 1], [2, 3], [3, 3], [5, 2], [8, 8]] {
+    for degree in [[1, 1], [2, 3], [3, 3], [5, 2], [8, 8], [30, 2]] {
         for weighted in [false, true] {
             let exact = spline_surface(degree, weighted, &mut dice);
             let net = Net::of(&exact, &origin(), dec).unwrap();
@@ -307,7 +307,7 @@ fn every_kind_of_curve_is_where_exact_arithmetic_puts_it() {
             }
         }
     }
-    for degree in [1, 2, 3, 5, 8] {
+    for degree in [1, 2, 3, 5, 8, 40] {
         for weighted in [false, true] {
             let exact = spline_curve(degree, weighted, &mut dice);
             let strand = Strand::of(&exact, &origin(), dec).unwrap();

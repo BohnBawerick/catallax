@@ -731,7 +731,7 @@ fn spline_arc(
         let w = out(spline.weight(i), dec)?;
         ctrl.push([w * x[0], w * x[1], w * x[2], w]);
     }
-    let spans = decompose(p, &knots, &ctrl)?;
+    let spans = decompose(p, &knots, &ctrl);
     if spans.is_empty() {
         return Err(refused("a B-spline carrier has no span"));
     }

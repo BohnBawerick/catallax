@@ -219,7 +219,12 @@ impl PlainCurve {
     }
     /// The nearest point of the curve.
     pub(super) fn nearest(&self, target: V3, meter: &mut Meter) -> Option<Climb> {
-        let far = 2.0 * norm(sub(self.jet(0.0).p, target));
+        // One with ends needs no measure of how far to look.
+        let far = if self.is_bounded() {
+            0.0
+        } else {
+            2.0 * norm(sub(self.paid(0.0, meter)?.p, target))
+        };
         let stop = rounding(self.size + norm(target));
         let limits = [self.limits(), None];
         self.search(
@@ -304,7 +309,7 @@ impl PlainSurface {
             SurfaceForm::Extrusion(curve, sweep) => {
                 let way = unit(*sweep)?;
                 let law = Law::Swept(target, way);
-                let first = law.gap(curve.jet(0.0).p);
+                let first = law.gap(curve.paid(0.0, meter)?.p);
                 let far = 2.0 * (first + off) / curve.seen_along(way).max(1e-6);
                 curve.search(&law, off, far, best, slack, meter, |t, meter| {
                     let p = curve.paid(t, meter)?.p;
@@ -316,7 +321,7 @@ impl PlainSurface {
                 let there = f.local(target);
                 let out = libm::hypot(there[0], there[1]);
                 let law = Law::Turned(*f, [out, there[2]]);
-                let first = curve.jet(0.0).p;
+                let first = curve.paid(0.0, meter)?.p;
                 let far = norm(sub(target, f.o)) + norm(sub(first, f.o)) + law.gap(first) + off;
                 curve.search(&law, off, far, best, slack, meter, |t, meter| {
                     let own = f.local(curve.paid(t, meter)?.p);

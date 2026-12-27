@@ -552,9 +552,7 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
                 weights: Some(weights),
             };
             if !spline.is_sound() {
-                return Err(unread(
-                    "a spline edge has too high a degree or knots too close to tell apart",
-                ));
+                return Err(unread("a spline edge has knots too close to tell apart"));
             }
             Curve::Spline(spline)
         }
@@ -586,9 +584,10 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
             weights: Some(weights),
             samples: Default::default(),
         };
-        patch.sound().map(Surface::Patch).ok_or_else(|| {
-            unread("a spline face has too high a degree or knots too close to tell apart")
-        })
+        patch
+            .sound()
+            .map(Surface::Patch)
+            .ok_or_else(|| unread("a spline face has knots too close to tell apart"))
     };
     Ok(match surface {
         shapes::Surface::Plane(p) => Surface::Plane(frame(

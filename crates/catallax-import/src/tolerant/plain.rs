@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, operation_work_left};
 use catallax_shapes::binary64::{
-    Axis, Climb, Conic, Frame, Jet, Knot, MAX_DEGREE, Net, Round, Strand, Tube, climb,
+    Axis, Climb, Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, climb,
     vector::{V as V3, add, along, cross, dot, length as norm, scaled as scale, sub, unit},
 };
 
@@ -119,7 +119,7 @@ fn read_knots(
     dec: &mut Decider,
 ) -> Result<Option<KeptKnots>, Error> {
     match readable_knots(data, degree, count, dec) {
-        Ok(KnotReading { knots, kept }) if degree <= MAX_DEGREE => Ok(Some((
+        Ok(KnotReading { knots, kept }) => Ok(Some((
             knots.iter().map(Rational::to_f64_nearest).collect(),
             kept,
         ))),
@@ -127,7 +127,6 @@ fn read_knots(
             error if control(&error) => Err(error),
             _ => Ok(None),
         },
-        Ok(_) => Ok(None),
     }
 }
 

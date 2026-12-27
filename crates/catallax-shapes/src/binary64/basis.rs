@@ -1,11 +1,51 @@
 //! The basis functions of a spline.
 
-/// The highest degree there is storage for: OpenCASCADE's
-/// `Geom_BSplineCurve::MaxDegree`, so what it writes is read.
-pub const MAX_DEGREE: usize = 25;
+use std::ops::{Deref, DerefMut};
+
+/// Basis functions of a span that need no storage of their own. Splines of a
+/// higher degree are rare.
+const FEW: usize = 12;
 
 /// One number for each basis function of a span.
-pub type Row = [f64; MAX_DEGREE + 1];
+#[derive(Clone, Debug)]
+pub struct Row {
+    count: usize,
+    few: [f64; FEW],
+    /// All of them, where there are more than a few.
+    many: Vec<f64>,
+}
+impl Row {
+    fn new(count: usize) -> Self {
+        Self {
+            count,
+            few: [0.0; FEW],
+            many: if count > FEW {
+                vec![0.0; count]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+impl Deref for Row {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        if self.count > FEW {
+            &self.many
+        } else {
+            &self.few[..self.count]
+        }
+    }
+}
+impl DerefMut for Row {
+    fn deref_mut(&mut self) -> &mut [f64] {
+        if self.count > FEW {
+            &mut self.many
+        } else {
+            &mut self.few[..self.count]
+        }
+    }
+}
 
 /// Which span a knot belongs to. The points agree. The slopes may not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,11 +68,9 @@ pub struct Axis<'a> {
 
 impl<'a> Axis<'a> {
     /// The knots of `count` controls. `None` where they are no knot vector: a
-    /// wrong number, one that falls or is no number, a degree over
-    /// [`MAX_DEGREE`], or no width at all.
+    /// wrong number, one that falls or is no number, or no width at all.
     pub fn new(degree: usize, knots: &'a [f64], count: usize) -> Option<Self> {
-        (degree <= MAX_DEGREE
-            && count > degree
+        (count > degree
             && knots.len() == count + degree + 1
             && knots.iter().all(|knot| knot.is_finite())
             && knots.windows(2).all(|pair| pair[0] <= pair[1])
@@ -116,8 +154,9 @@ impl<'a> Axis<'a> {
     /// derivatives as there are more rows.
     pub fn rows<const O: usize>(&self, span: usize, t: f64) -> [Row; O] {
         let degree = self.degree;
-        let mut rows = [[0.0; MAX_DEGREE + 1]; O];
-        let mut values = [0.0; MAX_DEGREE + 1];
+        let mut rows: [Row; O] = std::array::from_fn(|_| Row::new(degree + 1));
+        let mut own = Row::new(degree + 1);
+        let values: &mut [f64] = &mut own;
         values[0] = 1.0;
         for round in 0..=degree {
             if round > 0 {
@@ -133,7 +172,7 @@ impl<'a> Axis<'a> {
             }
             // A derivative of order k starts from the functions k degrees down.
             if degree - round < O {
-                rows[degree - round] = values;
+                rows[degree - round].copy_from_slice(values);
             }
         }
         for (order, row) in rows.iter_mut().enumerate().skip(1) {
@@ -175,7 +214,7 @@ impl<'a> Axis<'a> {
     }
     /// The derivatives of the functions of one degree from those one below.
     fn slopes(&self, span: usize, degree: usize, lower: &Row) -> Row {
-        let mut out = [0.0; MAX_DEGREE + 1];
+        let mut out = Row::new(lower.len());
         for (r, slope) in out.iter_mut().enumerate().take(degree + 1) {
             let share = |value: f64, end: usize| value / self.width(end - degree, end);
             let before = if r > 0 {
@@ -207,21 +246,28 @@ pub fn roundings(degree: usize) -> f64 {
 }
 
 /// A Bezier piece from zero to one: the sum over its controls and as many of its
-/// derivatives as there are more rows. At most [`MAX_DEGREE`] and one controls.
+/// derivatives as there are more rows.
 pub fn bezier<const D: usize, const O: usize>(controls: &[[f64; D]], s: f64) -> [[f64; D]; O] {
-    const ENDS: [f64; 2 * MAX_DEGREE + 2] = {
-        let mut ends = [0.0; 2 * MAX_DEGREE + 2];
-        let mut i = MAX_DEGREE + 1;
+    const ENDS: [f64; 2 * FEW] = {
+        let mut ends = [0.0; 2 * FEW];
+        let mut i = FEW;
         while i < ends.len() {
             ends[i] = 1.0;
             i += 1;
         }
         ends
     };
-    let degree = controls.len() - 1;
-    let knots = &ENDS[MAX_DEGREE - degree..MAX_DEGREE + degree + 2];
-    let rows = Axis::taken(degree, knots, &[], degree + 1).rows::<O>(degree, s);
-    rows.map(|row| summed(controls, row))
+    let count = controls.len();
+    let many: Vec<f64>;
+    let knots = if count > FEW {
+        many = [vec![0.0; count], vec![1.0; count]].concat();
+        &many[..]
+    } else {
+        &ENDS[FEW - count..FEW + count]
+    };
+    Axis::taken(count - 1, knots, &[], count)
+        .rows::<O>(count - 1, s)
+        .map(|row| summed(controls, &row))
 }
 
 /// The point of a spline without weights whose controls have `D` numbers, held
@@ -242,10 +288,10 @@ pub fn blends<const D: usize, const O: usize>(
     let t = t.max(low).min(high);
     let span = axis.span(t, Knot::Starts);
     let own = &controls[span - degree..=span];
-    Some(axis.rows::<O>(span, t).map(|row| summed(own, row)))
+    Some(axis.rows::<O>(span, t).map(|row| summed(own, &row)))
 }
 
-fn summed<const D: usize>(controls: &[[f64; D]], shares: Row) -> [f64; D] {
+fn summed<const D: usize>(controls: &[[f64; D]], shares: &[f64]) -> [f64; D] {
     let mut sum = [0.0; D];
     for (control, share) in controls.iter().zip(shares) {
         for x in 0..D {

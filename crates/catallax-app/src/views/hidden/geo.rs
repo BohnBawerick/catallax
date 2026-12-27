@@ -10,8 +10,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use catallax_numbers::Refusal;
-use catallax_shapes::binary64::{Conic, MAX_DEGREE, Strand, bezier};
+use catallax_shapes::binary64::{Conic, Strand, bezier};
 
 use super::super::float::{above, dot, unit};
 
@@ -70,19 +69,8 @@ pub(in crate::views) fn restrict(ctrl: &[[f64; 4]], a: f64, b: f64) -> Vec<[f64;
 }
 
 /// Decomposes a B-spline of degree `p` with knots `u` and homogeneous
-/// controls into its Bezier spans (Piegl and Tiller, algorithm A5.6). It
-/// refuses a degree that no point can be worked out for.
-pub(in crate::views) fn decompose(
-    p: usize,
-    u: &[f64],
-    pw: &[[f64; 4]],
-) -> Result<Vec<Span>, Refusal> {
-    if p > MAX_DEGREE {
-        return Err(Refusal::new(
-            "app.view-curve",
-            format!("a B-spline of degree {p} is over the highest that can be drawn, {MAX_DEGREE}"),
-        ));
-    }
+/// controls into its Bezier spans (Piegl and Tiller, algorithm A5.6).
+pub(in crate::views) fn decompose(p: usize, u: &[f64], pw: &[[f64; 4]]) -> Vec<Span> {
     let m = u.len() - 1;
     let mut spans = Vec::new();
     let mut a = p;
@@ -133,7 +121,7 @@ pub(in crate::views) fn decompose(
             b += 1;
         }
     }
-    Ok(spans)
+    spans
 }
 
 /// How the native parameter follows a piece's Bezier parameter `s`.
@@ -485,7 +473,7 @@ mod tests {
             .iter()
             .map(|p| [p[0], p[1], 0.0, 1.0])
             .collect();
-        let spans = decompose(3, &u, &pw).unwrap();
+        let spans = decompose(3, &u, &pw);
         assert_eq!(spans.len(), 2);
         assert_eq!(
             (spans[0].lo, spans[0].hi, spans[1].lo, spans[1].hi),

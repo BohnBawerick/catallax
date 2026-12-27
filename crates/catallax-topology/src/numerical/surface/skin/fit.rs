@@ -198,8 +198,7 @@ pub(super) struct MovedFace {
 /// Moves a face by `d` along its surface's own normal.
 pub(super) fn face(
     trims: &Trims,
-    f: usize,
-    same: bool,
+    (f, same): (usize, bool),
     source: &Carrier,
     d: f64,
     fit: f64,

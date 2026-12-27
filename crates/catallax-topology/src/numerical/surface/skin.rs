@@ -469,8 +469,7 @@ fn build(
         let along = if face.same { distance } else { -distance };
         moved.push(fit::face(
             trims,
-            f,
-            face.same,
+            (f, face.same),
             &carriers[f],
             along,
             options.fit_mm,

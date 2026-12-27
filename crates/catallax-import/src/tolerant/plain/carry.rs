@@ -1,0 +1,647 @@
+//! The reader's carriers in the forms an edit works with ([`geom`]).
+//!
+//! A plane, a line, a conic, a spline and what they sweep keep their own form.
+//! Whatever else this reader has a point for, an offset, a composite or a copy
+//! of one, is fitted once with cubics. So every kind that opens can be edited,
+//! and no kind has a reading of its own here.
+
+use super::super::edit::geom::{self as g, Bounds, Map, Node};
+use super::*;
+
+/// How far a fitted curve or surface may stray, in millimetres.
+const FIT: f64 = 2e-6;
+/// The most pieces of a fit in one direction.
+const MOST: usize = 512;
+
+fn framed(f: &Frame) -> g::Frame {
+    g::Frame {
+        o: f.origin,
+        x: f.x,
+        y: f.y,
+        z: f.z,
+    }
+}
+/// The frame of two directions square to each other.
+fn across(o: V3, x: V3, y: V3) -> Option<g::Frame> {
+    g::Frame::new(o, cross(x, y), Some(x))
+}
+fn spline(knots: &Knots, controls: &[[f64; 4]]) -> g::Spline<3> {
+    g::Spline {
+        degree: knots.degree,
+        knots: knots.knots.clone(),
+        controls: controls
+            .iter()
+            .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
+            .collect(),
+        weights: Some(controls.iter().map(|c| c[3]).collect()),
+    }
+}
+impl Motion {
+    /// The size it gives, and the turn, reflection and shift after that.
+    fn parts(&self) -> (f64, Map) {
+        let f = &self.frame;
+        let sign = self.size.signum();
+        let rows = std::array::from_fn(|i| [f.x[i], f.y[i], f.z[i]].map(|c| sign * c));
+        (
+            self.size.abs(),
+            Map {
+                rows,
+                shift: f.origin,
+            },
+        )
+    }
+}
+
+/// A closed range cut into parts.
+fn even([low, high]: [f64; 2], parts: usize) -> Vec<f64> {
+    (0..=parts)
+        .map(|k| low + (high - low) * k as f64 / parts as f64)
+        .collect()
+}
+
+impl PlainCurve {
+    /// Where the curve may change its law, over all that it has.
+    fn breaks(&self) -> Option<Vec<f64>> {
+        Some(match &self.form {
+            CurveForm::Spline(knots, _) => {
+                let [low, high] = knots.domain();
+                let mut out = vec![low];
+                out.extend(knots.knots.iter().filter(|k| **k > low && **k < high));
+                out.push(high);
+                out.dedup();
+                out
+            }
+            CurveForm::Ellipse(..) => even([0.0, std::f64::consts::TAU / self.angle], 8),
+            CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.breaks()?,
+            CurveForm::Pieces(parts) => {
+                let mut out = vec![0.0];
+                for (curve, on) in parts {
+                    let [low, high] = on.span();
+                    let turn = curve.period();
+                    let mut own: Vec<f64> = match curve.breaks() {
+                        Some(own) => (-1..=1)
+                            .flat_map(|k| {
+                                let shift = turn.map_or(0.0, |turn| f64::from(k) * turn);
+                                own.iter().map(move |t| t + shift).collect::<Vec<_>>()
+                            })
+                            .filter(|t| *t > low && *t < high)
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    own.push(on.run[1]);
+                    out.extend(own.into_iter().map(|t| on.whole(t)));
+                }
+                out.sort_by(f64::total_cmp);
+                let width = out[out.len() - 1];
+                out.dedup_by(|b, a| *b - *a <= 1e-12 * width);
+                out
+            }
+            CurveForm::Line(..) | CurveForm::Hyperbola(..) | CurveForm::Parabola(..) => {
+                return None;
+            }
+        })
+    }
+
+    /// The curve at the reader's parameter, which runs the same way.
+    pub(in crate::tolerant) fn carried(&self, meter: &mut Meter) -> Option<g::Curve> {
+        Some(match &self.form {
+            CurveForm::Line(o, d) => g::Curve::Line { o: *o, d: *d },
+            CurveForm::Ellipse(o, a, b) => g::Curve::Ellipse {
+                f: across(*o, *a, *b)?,
+                a: norm(*a),
+                b: norm(*b),
+            },
+            CurveForm::Hyperbola(o, a, b) => g::Curve::Hyperbola {
+                f: across(*o, *a, *b)?,
+                a: norm(*a),
+                b: norm(*b),
+            },
+            CurveForm::Parabola(o, square, linear) => g::Curve::Parabola {
+                f: across(*o, *square, *linear)?,
+                focal: dot(*linear, *linear) / (4.0 * norm(*square)),
+            },
+            CurveForm::Spline(knots, controls) => g::Curve::Spline(spline(knots, controls)),
+            CurveForm::Moved(curve, motion) => {
+                let (size, map) = motion.parts();
+                map.curve(&curve.carried(meter)?.scaled(size))
+            }
+            CurveForm::Offset(curve, reference, distance) => match curve.carried(meter)? {
+                g::Curve::Line { o, d } => {
+                    let aside = unit(cross(d, *reference))?;
+                    g::Curve::Line {
+                        o: add(o, scale(aside, *distance)),
+                        d,
+                    }
+                }
+                _ => self.fitted(meter)?,
+            },
+            CurveForm::Pieces(_) => self.fitted(meter)?,
+        })
+    }
+
+    /// Whether the carried curve is a fit.
+    pub(in crate::tolerant) fn is_fitted(&self) -> bool {
+        match &self.form {
+            CurveForm::Moved(curve, _) => curve.is_fitted(),
+            CurveForm::Offset(..) | CurveForm::Pieces(_) => true,
+            _ => false,
+        }
+    }
+
+    /// A cubic through points of the curve, with more of them until it keeps to
+    /// the curve. `None` where the curve has no ends.
+    fn fitted(&self, meter: &mut Meter) -> Option<g::Curve> {
+        let mut at = self.breaks()?;
+        let [low, high] = [at[0], at[at.len() - 1]];
+        // The tangent on either side of a break, where a corner may stand.
+        let step = 1e-9 * (high - low);
+        while at.len() <= MOST {
+            let nodes: Vec<Node<3>> = at
+                .iter()
+                .map(|&t| {
+                    let slope =
+                        |t: f64, meter: &mut Meter| self.evaluate(t.clamp(low, high), meter)[1];
+                    let d = [slope(t - step, meter), slope(t + step, meter)];
+                    Node {
+                        t,
+                        p: self.evaluate(t, meter)[0],
+                        d,
+                    }
+                })
+                .collect();
+            let fit = g::Curve::Spline(g::Spline::hermite(&nodes));
+            let mut more = Vec::with_capacity(at.len());
+            for pair in at.windows(2) {
+                more.push(pair[0]);
+                let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
+                    let t = pair[0] + s * (pair[1] - pair[0]);
+                    let gap = norm(sub(fit.point(t), self.evaluate(t, meter)[0]));
+                    gap.is_nan() || gap > FIT
+                });
+                if off {
+                    more.push(0.5 * (pair[0] + pair[1]));
+                }
+            }
+            more.push(high);
+            if more.len() == at.len() {
+                return Some(fit);
+            }
+            at = more;
+        }
+        None
+    }
+
+    /// The parameters of a carried curve that a place can reach.
+    fn reach(&self, curve: &g::Curve, place: &Bounds) -> [f64; 2] {
+        let far = place
+            .corners()
+            .iter()
+            .map(|c| norm(sub(*c, curve.point(0.0))))
+            .fold(0.0, f64::max);
+        match curve {
+            g::Curve::Spline(s) => s.domain(),
+            // The carried curve counts radians.
+            g::Curve::Ellipse { .. } => self.limits().map_or([0.0, std::f64::consts::TAU], |run| {
+                run.map(|t| t * self.angle)
+            }),
+            g::Curve::Line { d, .. } => [-1.0, 1.0].map(|s| s * far / norm(*d)),
+            g::Curve::Hyperbola { a, b, .. } => {
+                let t = libm::asinh(far / a.min(*b)) + 1.0;
+                [-t, t]
+            }
+            g::Curve::Parabola { focal, .. } => {
+                let t = (far / focal).sqrt() + 1.0;
+                [-t, t]
+            }
+        }
+    }
+}
+
+impl PlainSurface {
+    /// The surface's normal as the file means it, and where on the surface the
+    /// point nearest another is.
+    pub(in crate::tolerant) fn outward(&self, p: V3, meter: &mut Meter) -> Option<(V3, V3)> {
+        let uv = self.project(p, None, meter).uv;
+        let [point, along, over] = self.evaluate(uv, meter);
+        let normal = unit(cross(along, over))?;
+        Some((
+            point,
+            if self.back {
+                scale(normal, -1.0)
+            } else {
+                normal
+            },
+        ))
+    }
+
+    /// Whether the carried surface can be a fit.
+    pub(in crate::tolerant) fn is_fitted(&self) -> bool {
+        match &self.form {
+            SurfaceForm::Moved(surface, _) => surface.is_fitted(),
+            SurfaceForm::Extrusion(curve, _) | SurfaceForm::Revolution(curve, ..) => {
+                curve.is_fitted()
+            }
+            SurfaceForm::Offset(..) | SurfaceForm::Patches(_) => true,
+            _ => false,
+        }
+    }
+
+    /// A point of the surface away from its poles and limits.
+    pub(in crate::tolerant) fn somewhere(&self, meter: &mut Meter) -> V3 {
+        let (limits, periods) = (self.limits(), self.periods());
+        let uv = std::array::from_fn(|axis| {
+            let [low, high] = limits[axis]
+                .or(periods[axis].map(|turn| [0.0, turn]))
+                .unwrap_or([0.0, 1.0]);
+            low + 0.62 * (high - low)
+        });
+        self.evaluate(uv, meter)[0]
+    }
+
+    /// The surface, wide enough for a place. Its normal may be either way.
+    pub(in crate::tolerant) fn carried(
+        &self,
+        place: &Bounds,
+        meter: &mut Meter,
+    ) -> Option<g::Surface> {
+        Some(match &self.form {
+            SurfaceForm::Plane(f) => g::Surface::Plane(framed(f)),
+            SurfaceForm::Cylinder(f, r) => g::Surface::Cylinder {
+                f: framed(f),
+                r: r.abs(),
+            },
+            SurfaceForm::Cone(f, r, slope) => {
+                if slope.abs() < 1e-14 {
+                    g::Surface::Cylinder {
+                        f: framed(f),
+                        r: r.abs(),
+                    }
+                } else {
+                    g::Surface::Cone {
+                        f: framed(f),
+                        r: *r,
+                        slope: *slope,
+                    }
+                }
+            }
+            SurfaceForm::Sphere(f, r) => g::Surface::Sphere {
+                f: framed(f),
+                r: r.abs(),
+            },
+            SurfaceForm::Torus(f, [major, minor], part) => {
+                let f = framed(f);
+                match rules::ring_tube([*major, *minor], *part) {
+                    None => g::Surface::Torus {
+                        f,
+                        major: *major,
+                        minor: *minor,
+                    },
+                    // One part of a ring that crosses its axis.
+                    Some(range) => g::Surface::Revolution {
+                        curve: Box::new(g::Curve::circle(
+                            across(g::along(f.o, f.x, *major), f.x, f.z)?,
+                            *minor,
+                        )),
+                        f,
+                        range,
+                    },
+                }
+            }
+            SurfaceForm::Extrusion(curve, d) => {
+                let profile = curve.carried(meter)?;
+                swept(&profile, unit(*d)?, curve.reach(&profile, place), place)?
+            }
+            SurfaceForm::Revolution(curve, origin, axis) => {
+                let f = g::Frame::new(*origin, *axis, None)?;
+                let profile = curve.carried(meter)?;
+                match &profile {
+                    g::Curve::Line { o, d } => match turned_line(&f, *o, *d) {
+                        Some(surface) => surface,
+                        None => g::Surface::Revolution {
+                            range: curve.reach(&profile, place),
+                            curve: Box::new(profile),
+                            f,
+                        },
+                    },
+                    _ => g::Surface::Revolution {
+                        range: curve.reach(&profile, place),
+                        curve: Box::new(profile),
+                        f,
+                    },
+                }
+            }
+            SurfaceForm::Spline([u, v], controls) => {
+                let rows = |pick: &dyn Fn(&[f64; 4]) -> V3| -> Vec<Vec<V3>> {
+                    let row = |row: &[[f64; 4]]| row.iter().map(pick).collect();
+                    controls.chunks(v.count).map(row).collect()
+                };
+                g::Surface::Patch(g::Patch {
+                    degree: [u.degree, v.degree],
+                    knots: [u.knots.clone(), v.knots.clone()],
+                    controls: rows(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
+                    weights: Some(
+                        controls
+                            .chunks(v.count)
+                            .map(|row| row.iter().map(|c| c[3]).collect())
+                            .collect(),
+                    ),
+                    samples: Default::default(),
+                })
+            }
+            SurfaceForm::Moved(surface, motion) => {
+                let (size, map) = motion.parts();
+                // The place as it was before the motion.
+                let mut own = Bounds::EMPTY;
+                for corner in place.corners() {
+                    own.take(motion.back(corner));
+                }
+                map.surface(&surface.carried(&own, meter)?.scaled(size)).0
+            }
+            SurfaceForm::Offset(surface, distance) => {
+                let inside = surface.carried(&place.grown(distance.abs()), meter)?;
+                match self.set_off(surface, &inside, *distance, meter) {
+                    Some(offset) => offset,
+                    None => self.fitted(place, meter)?,
+                }
+            }
+            SurfaceForm::Patches(_) => self.fitted(place, meter)?,
+        })
+    }
+
+    /// An offset that is a surface of the same kind.
+    fn set_off(
+        &self,
+        parent: &Self,
+        surface: &g::Surface,
+        distance: f64,
+        meter: &mut Meter,
+    ) -> Option<g::Surface> {
+        // The distance along the carried surface's own normal.
+        let p = parent.somewhere(meter);
+        let uv = parent.project(p, None, meter).uv;
+        let [_, along, over] = parent.evaluate(uv, meter);
+        let by = distance * dot(cross(along, over), surface.foot(p, None).normal).signum();
+        Some(match surface {
+            g::Surface::Plane(f) => g::Surface::Plane(g::Frame {
+                o: g::along(f.o, f.z, by),
+                ..*f
+            }),
+            g::Surface::Cylinder { f, r } if r + by > 0.0 => {
+                g::Surface::Cylinder { f: *f, r: r + by }
+            }
+            g::Surface::Cone { f, r, slope } => g::Surface::Cone {
+                f: *f,
+                r: r + by * slope.hypot(1.0),
+                slope: *slope,
+            },
+            g::Surface::Sphere { f, r } if r + by > 0.0 => g::Surface::Sphere { f: *f, r: r + by },
+            g::Surface::Torus { f, major, minor } if minor + by > 0.0 && minor + by < *major => {
+                g::Surface::Torus {
+                    f: *f,
+                    major: *major,
+                    minor: minor + by,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Where the surface may change its law in each parameter, over what it
+    /// has or a place needs.
+    fn cells(&self, place: &Bounds, meter: &mut Meter) -> Option<[Vec<f64>; 2]> {
+        let whole = |surface: &Self| -> [Option<Vec<f64>>; 2] {
+            match &surface.form {
+                SurfaceForm::Extrusion(curve, _) => [curve.breaks(), None],
+                SurfaceForm::Revolution(curve, ..) => [None, curve.breaks()],
+                SurfaceForm::Spline(both, _) => both.each_ref().map(|knots| {
+                    let [low, high] = knots.domain();
+                    let mut out: Vec<f64> = knots.knots.clone();
+                    out.retain(|k| (low..=high).contains(k));
+                    out.dedup();
+                    Some(out)
+                }),
+                SurfaceForm::Patches(_) => surface
+                    .limits()
+                    .map(|limits| limits.map(|ends| even(ends, (ends[1] - ends[0]) as usize))),
+                _ => [None, None],
+            }
+        };
+        let mut inside = self;
+        while let SurfaceForm::Moved(surface, _) | SurfaceForm::Offset(surface, _) = &inside.form {
+            inside = surface;
+        }
+        let known = whole(inside);
+        let (limits, periods) = (self.limits(), self.periods());
+        let near: Vec<[f64; 2]> = place
+            .corners()
+            .into_iter()
+            .map(|c| self.project(c, None, meter).uv)
+            .collect();
+        let mut out = [Vec::new(), Vec::new()];
+        for (axis, cells) in out.iter_mut().enumerate() {
+            *cells = match (&known[axis], limits[axis], periods[axis]) {
+                (Some(known), ..) => known.clone(),
+                (None, Some(ends), _) => even(ends, 4),
+                (None, None, Some(turn)) => even([0.0, turn], 8),
+                (None, None, None) => {
+                    let ends = near.iter().map(|uv| uv[axis]);
+                    let low = ends.clone().fold(f64::INFINITY, f64::min);
+                    let high = ends.fold(f64::NEG_INFINITY, f64::max);
+                    (high > low).then(|| even([low, high], 2))?
+                }
+            };
+        }
+        Some(out)
+    }
+
+    /// Bicubic pieces through points of the surface, with more of them until
+    /// they keep to it. Neighbours share the points of the side between them.
+    fn fitted(&self, place: &Bounds, meter: &mut Meter) -> Option<g::Surface> {
+        let [mut us, mut vs] = self.cells(place, meter)?;
+        // The controls of the cubic through four even points.
+        let cubic = |p: [V3; 4]| -> [V3; 4] {
+            let mix = |w: [f64; 4]| {
+                std::array::from_fn(|i| (0..4).map(|k| w[k] * p[k][i]).sum::<f64>() / 6.0)
+            };
+            [
+                p[0],
+                mix([-5.0, 18.0, -9.0, 2.0]),
+                mix([2.0, -9.0, 18.0, -5.0]),
+                p[3],
+            ]
+        };
+        while us.len() <= MOST && vs.len() <= MOST && us.len() * vs.len() <= 1 << 14 {
+            let thirds = |at: &[f64]| -> Vec<f64> {
+                let mut out: Vec<f64> = at
+                    .windows(2)
+                    .flat_map(|w| (0..3).map(|k| w[0] + (w[1] - w[0]) * f64::from(k) / 3.0))
+                    .collect();
+                out.push(at[at.len() - 1]);
+                out
+            };
+            let (across, along) = (thirds(&us), thirds(&vs));
+            let points: Vec<Vec<V3>> = across
+                .iter()
+                .map(|u| {
+                    along
+                        .iter()
+                        .map(|v| self.evaluate([*u, *v], meter)[0])
+                        .collect()
+                })
+                .collect();
+            if points.iter().flatten().flatten().any(|x| !x.is_finite()) {
+                return None;
+            }
+            // Along each row, then down each column.
+            let mut controls = points;
+            for row in &mut controls {
+                for k in (0..row.len() - 1).step_by(3) {
+                    let own = cubic([row[k], row[k + 1], row[k + 2], row[k + 3]]);
+                    row[k..k + 4].copy_from_slice(&own);
+                }
+            }
+            for j in 0..along.len() {
+                for k in (0..across.len() - 1).step_by(3) {
+                    let own = cubic(std::array::from_fn(|i| controls[k + i][j]));
+                    for (i, c) in own.into_iter().enumerate() {
+                        controls[k + i][j] = c;
+                    }
+                }
+            }
+            let knots = |at: &[f64]| -> Vec<f64> {
+                let mut out = vec![at[0]];
+                out.extend(at.iter().flat_map(|t| [*t; 3]));
+                out.push(at[at.len() - 1]);
+                out
+            };
+            let fit = g::Patch {
+                degree: [3, 3],
+                knots: [knots(&us), knots(&vs)],
+                controls,
+                weights: None,
+                samples: Default::default(),
+            };
+            // Between the points along one parameter, on the points of the
+            // other: that parameter's own error.
+            let mut split = [vec![false; us.len() - 1], vec![false; vs.len() - 1]];
+            for (i, u) in us.windows(2).enumerate() {
+                for (j, v) in vs.windows(2).enumerate() {
+                    for (a, b) in [
+                        (1, 1),
+                        (1, 3),
+                        (1, 5),
+                        (3, 1),
+                        (3, 3),
+                        (3, 5),
+                        (5, 1),
+                        (5, 3),
+                        (5, 5),
+                    ] {
+                        let at = |w: &[f64], k: i32| w[0] + (w[1] - w[0]) * f64::from(k) / 6.0;
+                        for (axis, uv) in
+                            [(0, [at(u, a), at(v, b - 1)]), (1, [at(u, a - 1), at(v, b)])]
+                        {
+                            let gap = norm(sub(fit.at(uv).0, self.evaluate(uv, meter)[0]));
+                            split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT;
+                        }
+                    }
+                }
+            }
+            if split.iter().flatten().all(|split| !split) {
+                return Some(g::Surface::Patch(fit));
+            }
+            for (cells, split) in [&mut us, &mut vs].into_iter().zip(split) {
+                let mut more = Vec::with_capacity(cells.len());
+                for (pair, split) in cells.windows(2).zip(split) {
+                    more.push(pair[0]);
+                    if split {
+                        more.push(0.5 * (pair[0] + pair[1]));
+                    }
+                }
+                more.push(cells[cells.len() - 1]);
+                *cells = more;
+            }
+        }
+        None
+    }
+}
+
+/// A profile swept along a direction, over a place.
+fn swept(profile: &g::Curve, d: V3, run: [f64; 2], place: &Bounds) -> Option<g::Surface> {
+    if let g::Curve::Line { o, d: along } = profile {
+        return Some(g::Surface::Plane(g::Frame::new(
+            *o,
+            cross(*along, d),
+            Some(*along),
+        )?));
+    }
+    if let (g::Curve::Ellipse { f, a, .. }, Some(_)) = (profile, profile.radius())
+        && norm(cross(f.z, d)) < 1e-12
+    {
+        return Some(g::Surface::Cylinder {
+            f: g::Frame::new(f.o, d, Some(f.x))?,
+            r: *a,
+        });
+    }
+    let g::Spline {
+        degree,
+        knots,
+        controls,
+        weights,
+    } = profile.as_spline(run)?;
+    // From the profile to the ends of the place, whichever way they are.
+    let heights = place.corners().into_iter().flat_map(|corner| {
+        controls
+            .iter()
+            .map(move |c| dot(sub(corner, *c), d))
+            .collect::<Vec<_>>()
+    });
+    let mut reach = [f64::INFINITY, f64::NEG_INFINITY];
+    for h in heights {
+        reach = [reach[0].min(h), reach[1].max(h)];
+    }
+    let [low, high] = reach;
+    (high > low).then(|| {
+        g::Surface::Patch(g::Patch {
+            degree: [degree, 1],
+            knots: [knots, vec![low, low, high, high]],
+            controls: controls
+                .iter()
+                .map(|c| vec![g::along(*c, d, low), g::along(*c, d, high)])
+                .collect(),
+            weights: weights.map(|w| w.iter().map(|w| vec![*w, *w]).collect()),
+            samples: Default::default(),
+        })
+    })
+}
+
+/// A line turned about an axis it is in one plane with: a plane, a cylinder or
+/// a cone.
+fn turned_line(f: &g::Frame, o: V3, d: V3) -> Option<g::Surface> {
+    let d = unit(d)?;
+    let (p, q) = (f.local(o), f.local(add(f.o, d)));
+    let flat = libm::hypot(q[0], q[1]);
+    if flat < 1e-12 {
+        return Some(g::Surface::Cylinder {
+            f: *f,
+            r: libm::hypot(p[0], p[1]),
+        });
+    }
+    // How far the line passes the axis.
+    if (p[0] * q[1] - p[1] * q[0]).abs() / flat > 1e-9 {
+        return None;
+    }
+    if q[2].abs() < 1e-12 {
+        return Some(g::Surface::Plane(g::Frame {
+            o: g::along(f.o, f.z, p[2]),
+            ..*f
+        }));
+    }
+    let slope = flat / q[2];
+    let out = (p[0] * q[0] + p[1] * q[1]) / flat;
+    Some(g::Surface::Cone {
+        f: *f,
+        r: out - slope * p[2],
+        slope,
+    })
+}

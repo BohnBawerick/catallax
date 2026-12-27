@@ -4,7 +4,6 @@
 
 use super::{Contact, CurveForm, Plan, Spec};
 use crate::bezier_curve::pair::seen_along;
-use crate::plane_spans::span_meetings;
 use catallax_numbers::{
     Decider, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign, ZeroProof,
 };
@@ -276,8 +275,8 @@ pub(super) fn walls(
     if gaps.contains(&Sign::Negative) {
         return Ok(Plan::disjoint());
     }
-    let ([first, second], about) = seen_along(along, [a.controls(), b.controls()], dec)?;
-    let meetings = span_meetings(&first, &second, dec)?;
+    let (seen, about) = seen_along(along, [a.controls(), b.controls()], dec)?;
+    let meetings = seen.meetings(dec)?;
     if let Some(stretch) = meetings.stretch {
         let unit = [Rational::zero(), Rational::one()];
         let whole = stretch

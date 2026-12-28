@@ -3013,7 +3013,16 @@ fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curv
         }
         wide = [wide[0].max(range[0] - room), wide[1].min(range[1] + room)];
     }
-    (wide[0] < range[0] || wide[1] > range[1]).then_some((whole, wide))
+    if !(wide[0] < range[0] || wide[1] > range[1]) {
+        return None;
+    }
+    // A file has the whole of a curve that a surface is turned from. It may not go
+    // on through the axis at an end that stays.
+    let whole = match whole {
+        Curve::Spline(s) => Curve::Spline(s.stretch(wide)),
+        whole => whole,
+    };
+    Some((whole, wide))
 }
 
 /// A net of controls as the curve and axis it is turned from, where it is.

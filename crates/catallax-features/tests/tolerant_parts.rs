@@ -4006,6 +4006,35 @@ fn a_turned_side_goes_on_along_its_curve() {
         let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 13.5]], inside);
         assert!(wrong.is_none(), "{by}: {wrong:?}");
     }
+    // The base of a dome: the side goes on below it and still ends at its pole.
+    let mut file = step_file::File::default();
+    // From (8, 0) to (0, 10) by r = 8 (1 - t) (1 + t), t = z / 10.
+    let row = [[8.0, 0.0, 0.0], [8.0, 0.0, 5.0], [0.0, 0.0, 10.0]].map(|p| file.point(p));
+    let curve = file.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+        row[0], row[1], row[2]
+    ));
+    let (o, z) = (file.point([0.0; 3]), file.direction(step_file::Z));
+    let axis = file.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let side = file.add(format!("SURFACE_OF_REVOLUTION('',#{curve},#{axis})"));
+    let at = file.vertex([8.0, 0.0, 0.0]);
+    let circle = file.on("CIRCLE", [[0.0; 3], step_file::Z, step_file::X], "8.0");
+    let rim = file.edge(at, at, circle);
+    let pole = Some([0.0, 0.0, 10.0]);
+    let dome = file.face_closed(side, &[vec![(rim, true)]], pole, true);
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    let faces = [dome, file.face(base, &[vec![(rim, false)]], true)];
+    let dome = read(&file.solid(&faces));
+    let base = dome.origins().nth(1).unwrap()[0].clone();
+    for by in [1.0, -1.0] {
+        let made = moved(&dome, &base, by).unwrap();
+        let inside = |[x, y, z]: [f64; 3]| {
+            let t = 0.1 * z;
+            (0.5 * (8.0 * (1.0 - t * t) - x.hypot(y))).min(z + by)
+        };
+        let wrong = wrong_place(&made, [[-8.5, -8.5, -1.5], [8.5, 8.5, 10.5]], inside);
+        assert!(wrong.is_none(), "dome {by}: {wrong:?}");
+    }
     // The side comes to its axis 6.67 mm on, and the face can go no farther.
     let refusal = moved(&part, &top, 8.0).err().unwrap();
     assert!((5.0..=6.67).contains(&limit(&refusal)), "{refusal}");

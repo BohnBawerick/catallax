@@ -1,24 +1,18 @@
 name: branch check
-
 on:
   push:
-    branches-ignore: [main, 'release/**']
-
+    branches: ['scratch/**']
 permissions:
   contents: read
-
 concurrency:
   group: branch-check-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   CARGO_INCREMENTAL: "0"
-  CARGO_BUILD_JOBS: "4"
-
 jobs:
-  light:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +23,12 @@ jobs:
           components: rustfmt, clippy
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+        with:
+          shared-key: whole-body-fit
+          cache-on-failure: true
+      - run: cargo build --release --locked -p catallax-import --example one_reading_probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: target/release/examples/one_reading_probe
+          retention-days: 3

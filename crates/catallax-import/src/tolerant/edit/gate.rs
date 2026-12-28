@@ -1352,16 +1352,7 @@ fn outlines(
                 let next = (c + 1) % corner_rows[r].len();
                 let ((vertex, corner, one), (_, _, other)) =
                     (corner_rows[r][c][1], corner_rows[r][next][0]);
-                let width = match widths.get(&vertex) {
-                    Some(width) => *width,
-                    None => {
-                        let width =
-                            corner_width(vertex, body, parsed, &mut carriers, &mut meter, dec)?;
-                        widths.insert(vertex, width);
-                        width
-                    }
-                };
-                let wide = STATED_CORNER.max(one).max(other).max(width);
+                let own = STATED_CORNER.max(one).max(other);
                 // One place. A curve written by its controls can end where
                 // the next begins, and does: no farther from it in the
                 // parameters than a share of the corner's width makes by the
@@ -1424,11 +1415,32 @@ fn outlines(
                     // is wide are two places, and that reader widens the
                     // corner to hold them. Nearer, it asks whether they are
                     // one place in the parameters.
+                    // The width over every edge of the corner is asked only
+                    // where these two edges' own does not settle it: it is
+                    // no less, and reading it costs work on every corner.
+                    let long = apart * stretch[0].min(stretch[1]) * share;
+                    let wide = if fitted && long > own + STATED_CORNER {
+                        let width = match widths.get(&vertex) {
+                            Some(width) => *width,
+                            None => {
+                                let width = corner_width(
+                                    vertex,
+                                    body,
+                                    parsed,
+                                    &mut carriers,
+                                    &mut meter,
+                                    dec,
+                                )?;
+                                widths.insert(vertex, width);
+                                width
+                            }
+                        };
+                        own.max(width)
+                    } else {
+                        own
+                    };
                     let spread = dist(p, q).max(dist(p, m)).max(dist(q, m));
-                    if spread <= 2.0 * wide
-                        && fitted
-                        && apart * stretch[0].min(stretch[1]) * share > wide + STATED_CORNER
-                    {
+                    if spread <= 2.0 * wide && fitted && long > wide + STATED_CORNER {
                         return Err(failed(format!(
                             "two curves of a boundary of a face end {apart:.1e} apart in the parameters at their corner near {}, where a reader may put an edge of no length between them and lose the face",
                             place(p)

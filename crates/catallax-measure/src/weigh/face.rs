@@ -792,6 +792,12 @@ pub(super) fn share(
             }
             dec.charge_work(1 + inner.read / 8)?;
         }
+        if !part.value.iter().chain(&part.error).all(|x| x.is_finite()) {
+            return Err(refuse(
+                "measure.edge-off-face",
+                "a boundary has a place that has no number on its face",
+            ));
+        }
         if let Some(before) = last {
             let apart: Sums = std::array::from_fn(|k| (part.value[k] - before.value[k]).abs());
             let settled = (0..PLACE).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));

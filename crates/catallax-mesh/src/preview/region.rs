@@ -1545,11 +1545,11 @@ mod tests {
     #[test]
     fn a_cell_many_times_round_is_cut_by_its_turns() {
         let carrier = Tube {
-            ring: 0.0,
+            ring: 20.0,
             radius: 4.0,
         };
-        for turns in [1.0, 4.0, 8.0, 12.0, 64.0] {
-            let [low, high] = [[0.0, 0.0], [turns * TAU, 10.0]];
+        for turns in [1.0, 4.0, 8.0, 12.0, 32.0] {
+            let [low, high] = [[0.0, 0.0], [turns * TAU, TAU]];
             let corners = [low, [high[0], low[1]], high, [low[0], high[1]], low];
             let loops = [corners.map(|uv| Node { uv, mesh: 0 }).to_vec()];
             let mut cdt = Cdt::new();

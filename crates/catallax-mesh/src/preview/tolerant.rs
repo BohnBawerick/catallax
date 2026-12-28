@@ -1316,27 +1316,40 @@ END-ISO-10303-21;";
         assert_eq!(mesh.edges.len(), 1);
     }
 
-    /// Two straight edges between the same two vertices, too far apart to be welded.
-    /// Each is one chord, so the face encloses nothing as it is drawn, and the faces
-    /// beside it meet there.
+    /// Two lines on a cylinder between the same two vertices, 0.06 um apart, as a
+    /// public file has them. Each is one chord, so the face encloses nothing as it is
+    /// drawn, and the faces beside it meet there.
     #[test]
     fn a_face_between_two_equal_chords_is_passed_over() {
-        let line = |at: &str| {
-            format!("LINE('',{at},#30);\n#30=VECTOR('',#31,1.);\n#31=DIRECTION('',(0.2,0.01,0.));")
-        };
-        let first = "B_SPLINE_CURVE_WITH_KNOTS('',1,(#6,#7),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);";
-        let second = "B_SPLINE_CURVE_WITH_KNOTS('',1,(#11,#12),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);";
-        let source = WELDED_DIGON
-            .replace(first, &line("#6"))
-            .replace(second, "LINE('',#12,#30);")
-            .replace(
-                "EDGE_CURVE('',#9,#8,#13,.T.)",
-                "EDGE_CURVE('',#8,#9,#13,.T.)",
-            )
-            .replace(
-                "ORIENTED_EDGE('',*,*,#15,.T.)",
-                "ORIENTED_EDGE('',*,*,#15,.F.)",
-            );
+        let data = "#1=CARTESIAN_POINT('',(29.0630249607978,10.795,-13.5523111083699));
+#2=DIRECTION('',(0.,-1.,0.));
+#3=DIRECTION('',(0.979628198366334,0.,0.200819802224608));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CYLINDRICAL_SURFACE('',#4,25.4);
+#6=CARTESIAN_POINT('',(49.2682708548393,15.5575,1.83950614500094));
+#7=CARTESIAN_POINT('',(49.2682708548393,6.0325,1.83950614500092));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=CARTESIAN_POINT('',(49.2683077166824,10.795,1.83945775536862));
+#11=CARTESIAN_POINT('',(49.268269339899,10.795,1.83950813370798));
+#12=VECTOR('',#2,1.);
+#13=LINE('',#10,#12);
+#26=LINE('',#11,#12);
+#14=EDGE_CURVE('',#8,#9,#13,.T.);
+#15=EDGE_CURVE('',#8,#9,#26,.T.);
+#16=ORIENTED_EDGE('',*,*,#14,.F.);
+#17=ORIENTED_EDGE('',*,*,#15,.T.);
+#27=ORIENTED_EDGE('',*,*,#15,.F.);
+#28=ORIENTED_EDGE('',*,*,#14,.T.);
+#29=EDGE_LOOP('',(#27,#28));
+#30=FACE_BOUND('',#29,.T.);
+#31=FACE_SURFACE('',(#30),#5,.F.);
+";
+        let [from, to] = ["#1=CART", "#18=EDGE"].map(|at| WELDED_DIGON.find(at).unwrap());
+        // The second face runs the two edges the other way: a free edge would be joined
+        // to the one beside it.
+        let rest = WELDED_DIGON[to..].replace("(#20)", "(#20,#31)");
+        let source = [&WELDED_DIGON[..from], data, &rest].concat();
         let source = source.as_bytes();
         let import = catallax_import::tolerant::admission::import_step(
             source,
@@ -1345,9 +1358,19 @@ END-ISO-10303-21;";
             &mut Decider::default(),
         )
         .unwrap();
+        let body = import.bodies()[0].definition();
+        let (_, trims) = body_trims(&import, body.name());
+        assert_eq!(body.shells()[0].faces.len(), 2);
+        for face in &body.shells()[0].faces {
+            // Admission leaves them two, each with a trace of its own.
+            let edges = &face.loops[0].edges;
+            assert_ne!(edges[0].edge, edges[1].edge);
+            assert!(!sliver(&import, body.name(), face, &trims));
+        }
         let options = PreviewOptions::default();
         let mesh = build(&import, 0, &options, &mut Decider::default()).unwrap();
         assert!(mesh.omitted.is_empty(), "{:?}", mesh.omitted);
         assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
+        assert_eq!(mesh.edges.len(), 2);
     }
 }

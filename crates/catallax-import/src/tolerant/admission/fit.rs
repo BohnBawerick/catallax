@@ -86,7 +86,12 @@ impl<'a> Context<'a> {
         if let Some(curve) = self.curves.get(&entity) {
             return Ok(Arc::clone(curve));
         }
-        let curve = Arc::new(NativeCurve::from_source(
+        let read = if self.written.is_some() {
+            NativeCurve::from_written
+        } else {
+            NativeCurve::from_source
+        };
+        let curve = Arc::new(read(
             self.parsed,
             entity,
             self.scale,
@@ -100,7 +105,12 @@ impl<'a> Context<'a> {
         if let Some(surface) = self.surfaces.get(&entity) {
             return Ok(Arc::clone(surface));
         }
-        let surface = Arc::new(NativeSurface::from_source(
+        let read = if self.written.is_some() {
+            NativeSurface::from_written
+        } else {
+            NativeSurface::from_source
+        };
+        let surface = Arc::new(read(
             self.parsed,
             entity,
             self.scale,

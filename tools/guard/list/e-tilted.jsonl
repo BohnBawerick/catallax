@@ -1,0 +1,13 @@
+{"part":"e-tilted","step":"open","file":"tools/guard/parts/e-tilted.step","chord":"0.0021","seconds":28,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":565.0654430885921,"within":0.8059157099347899,"file":565.4883455},"truth":565.4866776,"truth_by":"formula"}
+
+{"part":"e-tilted","step":"cut","do":[{"id":"tool","op":"block","size":["7.052766","13.538976","22.828142"],"pose":{"rotation":["1","0","0","0"],"translation":["21.423945","13.230512","8.585929"]}},{"id":"cut","op":"boolean","kind":"subtract","target":"tool","tool":"part"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2004.984508680715,"within":2.5149632288012227,"file":2004.840327},"truth":2004.837865,"truth_by":"formula"}
+
+{"part":"e-tilted","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["20.000114","19.999644","28.842881"]}],"depth":"through","diameter":"1.8","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":531.2245627116245,"within":0.9456775428866062,"file":531.632316},"truth":531.6323703,"truth_by":"occt"}
+
+{"part":"e-tilted","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"0.43"}],"answer":{"code":"tolerant.trace","is":"refused"}}
+
+{"part":"e-tilted","step":"join","do":[{"id":"tool","op":"block","size":["16.953422","5.638642","22.828142"],"pose":{"rotation":["1","0","0","0"],"translation":["11.523289","21.130846","8.585929"]}},{"id":"join","op":"boolean","kind":"union","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2588.139936911156,"within":2.8702444976478865,"file":2022.915636},"truth":2588.400504,"truth_by":"formula","fault":"main writes a file that OpenCASCADE reads with another volume"}
+
+{"part":"e-tilted","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"tolerant.trace","is":"refused"},"fault":"an ellipsoid written as a spline: this built at batch 65 and is refused since batch 66","truth":565.4883455,"truth_by":"occt"}
+
+{"part":"e-tilted","step":"trim","do":[{"id":"tool","op":"block","size":["16.953422","13.538976","14.358996"],"pose":{"rotation":["1","0","0","0"],"translation":["11.523289","13.230512","17.055075"]}},{"id":"trim","op":"boolean","kind":"subtract","target":"part","tool":"tool"}],"answer":{"code":"tolerant.check","is":"refused"},"truth":140.3643973,"truth_by":"formula"}

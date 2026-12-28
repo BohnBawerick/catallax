@@ -1,0 +1,13 @@
+{"part":"aut-012","step":"open","url":"https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/rear_mount.step","sha256":"03265d2ee57f8568c573505330c28ca808c8ea383ee3ebcc2ae061be4550589c","chord":"0.014","seconds":24,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":22682.815355084727,"within":179.40357350924722,"file":22686.55061},"truth":22686.55551,"truth_by":"occt"}
+
+{"part":"aut-012","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["6","-15.81","3.02"]},"size":["25","25","61"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":20801.00897862546,"within":164.82065255725172,"file":20804.42926},"truth":20804.43222,"truth_by":"occt"}
+
+{"part":"aut-012","step":"hole","do":[{"at":[{"direction":["-0","-1","-0"],"id":"a","point":["-2.659463","5.799375","29.92523"]}],"depth":"through","diameter":"10","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":22392.235964426,"within":179.26594495220954,"file":22395.90102},"truth":22395.90582,"truth_by":"occt"}
+
+{"part":"aut-012","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#5476"}},"step":"part"}}],"thickness":"2.8"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"aut-012","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":22682.76895155886,"within":179.40341076788175,"file":22686.51755},"truth":22686.55551,"truth_by":"occt"}
+
+{"part":"aut-012","step":"move","do":{"body":0,"by":"2.8","face":"#5476"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"aut-012","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#4903"}},"step":"part"},{"role":{"imported":{"key":"#5789"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.22"}],"answer":{"code":"fillet.tolerant-end","is":"refused"}}

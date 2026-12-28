@@ -1,4 +1,6 @@
 """What counts as a worse answer, and what a branch may not quietly change."""
+from pathlib import Path
+import tempfile
 import unittest
 
 import guard
@@ -112,6 +114,17 @@ class Records(unittest.TestCase):
         base = self.lines(changed(file=1400.0))
         self.assertEqual(guard.weakened(base, base), [])
         self.assertTrue(guard.weakened(base, self.lines(changed(file=1800.0))))
+
+    def test_the_list_keeps_each_part_apart_and_each_step_on_its_own_lines(self):
+        rows = self.lines(SOLID)
+        rows['b', 'open'] = {'part': 'b', 'step': 'open', 'answer': SOLID}
+        with tempfile.TemporaryDirectory() as folder:
+            guard.write_list(folder, list(rows.values()))
+            self.assertEqual(guard.read_list(guard.list_text(folder)), rows)
+            # Writing one part leaves the others, and git can merge two steps.
+            guard.write_list(folder, [rows['b', 'open']])
+            self.assertEqual(guard.read_list(guard.list_text(folder)), rows)
+            self.assertIn('}\n\n{', (Path(folder) / 'a.jsonl').read_text())
 
     def test_a_retired_part_may_go_and_a_fault_may_be_recorded_anew(self):
         base = self.lines({'is': 'refused', 'code': 'x'}, fault='out of work')

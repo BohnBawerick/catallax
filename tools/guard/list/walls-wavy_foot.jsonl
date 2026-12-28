@@ -1,0 +1,13 @@
+{"part":"walls-wavy_foot","step":"open","file":"tools/guard/parts/walls-wavy_foot.step","chord":"0.012","seconds":5,"answer":{"closed":"closed","is":"exact","read":true,"reopen":"exact","solids":1,"volume":110720.55092840968,"within":0.00011072055092840969,"file":110720.5509},"truth":110720.5509,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["40.8","28.4","8.6"]},"size":["45","35","15"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"code":"shapes.rational-patch-unproven","is":"refused"},"truth":109117.6857,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["15","8.333333","-12.357965"]}],"depth":"through","diameter":"9.8","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"code":"shapes.rational-patch-unproven","is":"refused"},"truth":108457.6617,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#447"}},"step":"part"}}],"thickness":"2.4"}],"answer":{"code":"shapes.rational-patch-unproven","is":"refused"},"truth":29973.58185,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"shapes.rational-patch-unproven","is":"refused"},"truth":110720.5509,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"move","do":{"body":0,"by":"2.4","face":"#447"},"answer":{"code":"import.numerical-unsupported-family","is":"refused"},"truth":125840.5499,"truth_by":"occt"}
+
+{"part":"walls-wavy_foot","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#398"}},"step":"part"},{"role":{"imported":{"key":"#447"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"2"}],"answer":{"code":"shapes.rational-patch-unproven","is":"refused"},"truth":110643.2943,"truth_by":"occt"}

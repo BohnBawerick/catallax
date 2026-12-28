@@ -1,0 +1,11 @@
+{"part":"nir-080","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-HW-21_Plain_bush_6x8x7.step","sha256":"90cd79cc7b7495031b6278b62d9dae2239d329e88a5d3850bc1aa459964ff82f","chord":"0.0013","seconds":6,"answer":{"closed":"closed","is":"exact","read":true,"reopen":"exact","solids":1,"volume":151.2903057374544,"within":1.512903057374544e-07,"file":151.2903057},"truth":151.2903057,"truth_by":"occt"}
+
+{"part":"nir-080","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["0.96","0.96","4.34"]},"size":["4","4","3.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"exact","reopen":"refused:numbers.work-limit","solids":1,"volume":141.98877952127475,"within":1.4198877952127475e-07,"file":141.9887795},"truth":141.9887795,"truth_by":"occt"}
+
+{"part":"nir-080","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["1.869931","3.161546","7.266083"]}],"depth":"through","diameter":"0.067","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":151.26562617096596,"within":1.5126562617096597e-07,"file":151.2656262},"truth":151.2656262,"truth_by":"occt"}
+
+{"part":"nir-080","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#65"}},"step":"part"}}],"thickness":"0.27"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":85.98282832897063,"within":0.8435349337183816,"file":85.9840589},"truth":85.98405889,"truth_by":"occt"}
+
+{"part":"nir-080","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":151.2903057374544,"within":1.512903057374544e-07,"file":151.2903057},"truth":151.2903057,"truth_by":"occt"}
+
+{"part":"nir-080","step":"move","do":{"body":0,"by":"0.27","face":"#65"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":157.12097696690157,"within":4.111894036167267,"file":157.125789},"truth":157.125789,"truth_by":"occt"}

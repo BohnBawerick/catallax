@@ -1,0 +1,13 @@
+{"part":"umb-011","step":"open","url":"https://raw.githubusercontent.com/catfem/umbrella-rent/7995ea11e7e1ca4eda2874d25d2b2de6bb2818c1/hardware/step/diffuser_5.step","sha256":"ee35cbcd28d9f22802982ec039a68843d8e238dcceae3c500d3ec68a984b1086","chord":"0.004","seconds":32,"answer":{"closed":"closed","is":"approx","read":false,"reopen":"approx","solids":1,"volume":1362.749450296016,"within":5.225248018857992,"file":1362.751885},"truth":1362.751885,"truth_by":"occt"}
+
+{"part":"umb-011","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.572","4.464","2.356"]},"size":["6.5","19","1.9"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1320.2816063299983,"within":5.21772228992493,"file":1320.283302},"truth":1320.283302,"truth_by":"occt"}
+
+{"part":"umb-011","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["0","-12","-0.792437"]}],"depth":"through","diameter":"3.3","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":1337.100795571585,"within":5.281247561037922,"file":1337.092927},"truth":1337.092927,"truth_by":"occt"}
+
+{"part":"umb-011","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#966"}},"step":"part"}}],"thickness":"0.79"}],"answer":{"code":"numbers.operation-budget","is":"refused"}}
+
+{"part":"umb-011","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":1362.7494502960117,"within":5.2252480201642735,"file":1362.751885},"truth":1362.751885,"truth_by":"occt"}
+
+{"part":"umb-011","step":"move","do":{"body":0,"by":"0.79","face":"#966"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"umb-011","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1093"}},"step":"part"},{"role":{"imported":{"key":"#1114"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.66"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":1359.3792045637451,"within":5.183691529354094,"file":1359.386585}}

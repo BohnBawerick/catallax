@@ -1,0 +1,15 @@
+{"part":"turned-lens","step":"open","file":"tools/guard/parts/turned-lens.step","chord":"0.0025","seconds":51,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1096.7965167326279,"within":1.3910926545389692,"file":1097.477072},"truth":1097.477072,"truth_by":"occt"}
+
+{"part":"turned-lens","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.92","1.92","1.2"]},"size":["8","8","5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1070.7993162188934,"within":1.4286901409755641,"file":1071.445779},"truth":1071.445781,"truth_by":"occt"}
+
+{"part":"turned-lens","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["0","0","5.494773"]}],"depth":"through","diameter":"2.1","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1063.4690270660744,"within":1.528622825206813,"file":1064.127417},"truth":1064.126043,"truth_by":"occt"}
+
+{"part":"turned-lens","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"0.49"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":252.48541186257472,"within":2.579426398335327,"file":252.60436}}
+
+{"part":"turned-lens","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1096.7965167326288,"within":1.3910926550953864,"file":1097.477072},"truth":1097.477072,"truth_by":"occt"}
+
+{"part":"turned-lens","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#33"}},"step":"part"},{"role":{"imported":{"key":"#54"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.41"}],"answer":{"code":"fillet.tolerant-support","is":"refused"}}
+
+{"part":"turned-lens","step":"wall0","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[]}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":474.65080860422876,"within":2.3845052664735515,"file":474.9223178}}
+
+{"part":"turned-lens","step":"wall1","do":[{"id":"wall","op":"offset","body":"part","distance":"1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1743.2234681441334,"within":1.851734626082462,"file":1744.089302},"truth":1744.085117,"truth_by":"occt"}

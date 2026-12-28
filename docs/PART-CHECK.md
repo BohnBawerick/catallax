@@ -5,7 +5,9 @@ app sends it, and compares the answers with what main last gave. It exists so
 that a fault shows on the parts that expose it before it reaches main, not only
 in the branch that happened to look at them.
 
-The list is [`tools/guard/list.jsonl`](../tools/guard/list.jsonl). The job is
+The list is [`tools/guard/list`](../tools/guard/list), one file for each part
+and one line for each step, a blank line between, so that two branches that
+change different answers merge by themselves. The job is
 `guard` in `check.yml`, six runners side by side. The recorded answers are a
 watch for lost ability, not a promise about old files.
 
@@ -100,21 +102,21 @@ parts). The made files that are listed are stored in `tools/guard/parts`.
 ## Adding and cutting a part
 
 To add, write one line for the part and let the runner propose its steps and
-record its answers, then append the output to the list:
+write its file in the list:
 
     echo '{"part":"name","file":"tools/guard/parts/name.step"}' > new.jsonl
-    python3 tools/guard/guard.py record --probe target/release/examples/guard_probe --sources new.jsonl --out lines.jsonl
-    python3 tools/guard/truth.py --list lines.jsonl
+    python3 tools/guard/guard.py record --probe target/release/examples/guard_probe --sources new.jsonl --out tools/guard/list
+    python3 tools/guard/truth.py --parts name
 
 `truth.py` prints every line that differs from its truth. Look at each before
-adding it: either the answer is wrong and takes a `"fault"`, or OpenCASCADE is
-and the line takes `"truth_by":"none"` with a `"note"`.
+committing it: either the answer is wrong and takes a `"fault"`, or OpenCASCADE
+is and the line takes `"truth_by":"none"` with a `"note"`.
 
 Use `"url"` and `"sha256"` in place of `"file"` for a public file elsewhere.
 A step of your own goes in `"steps"`, a recipe step on the import `part`.
 
-To cut a part, delete its lines but the `"open"` one and put
-`"retired":"reason"` on that one. A later change may delete that line too.
+To cut a part, delete the lines of its file but the `"open"` one and put
+`"retired":"reason"` on that one. A later change may delete the file.
 
 ## The full run, by hand
 

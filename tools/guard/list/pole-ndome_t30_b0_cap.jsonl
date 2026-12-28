@@ -1,0 +1,13 @@
+{"part":"pole-ndome_t30_b0_cap","step":"open","file":"tools/guard/parts/pole-ndome_t30_b0_cap.step","chord":"0.0015","seconds":8,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":64.56110142060908,"within":0.2621658520759707,"file":64.61886209},"truth":64.61887333,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0_cap","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["5.043064","2.929668","5.110096"]},"size":["4.5","5.2","2.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":64.55268569221407,"within":0.26229604932418016,"file":64.6102773},"truth":64.61028916,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0_cap","step":"hole","do":[{"at":[{"direction":["0.46053","0.194709","0.866025"],"id":"a","point":["2.526276","4.948999","4.206032"]}],"depth":"through","diameter":"0.073","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":64.55751653117818,"within":0.26245487156250646,"file":64.61523614},"truth":64.61524873,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0_cap","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#752"}},"step":"part"}}],"thickness":"0.29"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":23.48718508733895,"within":0.26911623931125284,"file":23.498186}}
+
+{"part":"pole-ndome_t30_b0_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"tolerant.trace","is":"refused"},"truth":64.61887333,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0_cap","step":"move","do":{"body":0,"by":"0.29","face":"#752"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"pole-ndome_t30_b0_cap","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#752"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.24"}],"answer":{"code":"fillet.tolerant-support","is":"refused"}}

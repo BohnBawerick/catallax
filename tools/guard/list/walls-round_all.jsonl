@@ -1,0 +1,13 @@
+{"part":"walls-round_all","step":"open","file":"tools/guard/parts/walls-round_all.step","chord":"0.0076","seconds":9,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":55104.45778682078,"within":64.65295653745808,"file":55106.34151},"truth":55106.34151,"truth_by":"occt"}
+
+{"part":"walls-round_all","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["37.2","24.8","14.88"]},"size":["30","20","12"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":52175.79505896988,"within":65.32602993760615,"file":52177.59},"truth":52177.58974,"truth_by":"occt"}
+
+{"part":"walls-round_all","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["13.333333","20","25.52"]}],"depth":"through","diameter":"6.3","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":54356.48353782905,"within":67.78867004908882,"file":54358.20293},"truth":54358.20264,"truth_by":"occt"}
+
+{"part":"walls-round_all","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#703"}},"step":"part"}}],"thickness":"1.5"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":9991.77711697859,"within":103.09161676692354,"file":9992.94653},"truth_by":"none","note":"OpenCASCADE gives more than the kept area times the thickness"}
+
+{"part":"walls-round_all","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":55104.32141247889,"within":64.65255383008154,"file":55106.3418},"truth":55106.34151,"truth_by":"occt"}
+
+{"part":"walls-round_all","step":"move","do":{"body":0,"by":"1.5","face":"#703"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":68687.18173,"truth_by":"occt"}
+
+{"part":"walls-round_all","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#809"}},"step":"part"},{"role":{"imported":{"key":"#1123"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.3"}],"answer":{"code":"fillet.tolerant-support","is":"refused"}}

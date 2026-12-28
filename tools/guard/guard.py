@@ -7,8 +7,10 @@ it, against main's recorded answers.
   record   propose steps for new parts and write their lines, answers included
   full     run every public source with a base probe and this one, and compare
 
-The list is one line for each step of each part. A part's "open" line says where
-its file comes from. See docs/PART-CHECK.md.
+The list is a folder with a file for each part and a line for each step, a blank
+line between, so that branches that change different answers merge by
+themselves. A part's "open" line says where its file comes from. See
+docs/PART-CHECK.md.
 """
 import argparse
 import concurrent.futures
@@ -24,7 +26,7 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-LIST = Path(__file__).resolve().parent / 'list.jsonl'
+LIST = Path(__file__).resolve().parent / 'list'
 # A step's work is bounded by the probe. This only stops a part that hangs.
 TIMEOUT = 600
 
@@ -120,8 +122,30 @@ def read_list(text):
     return lines
 
 
+def list_text(path):
+    """The lines of a list folder's part files, or of one file of lines."""
+    path = Path(path)
+    if path.is_dir():
+        return ''.join(part.read_text() for part in sorted(path.glob('*.jsonl')))
+    return path.read_text()
+
+
 def write_list(path, rows):
-    Path(path).write_text(''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in rows))
+    """Rows to one file of lines, or, where the path is not a `.jsonl` file, to a
+    folder with a file for each part. The blank line between two steps lets
+    git merge changes to both."""
+    path = Path(path)
+    line = lambda row: json.dumps(row, separators=(',', ':')) + '\n'
+    if path.suffix == '.jsonl':
+        path.write_text(''.join(line(row) for row in rows))
+        return
+    parts = {}
+    for row in rows:
+        parts.setdefault(row['part'], []).append(row)
+    path.mkdir(parents=True, exist_ok=True)
+    # Only the parts given are written, so new ones can be recorded in place.
+    for name, lines in parts.items():
+        (path / f'{name}.jsonl').write_text('\n'.join(line(row) for row in lines))
 
 
 def weakened(base, head):
@@ -270,7 +294,7 @@ def need_judge():
 
 def run(args):
     need_judge()
-    rows = read_list(args.list.read_text())
+    rows = read_list(list_text(args.list))
     parts = by_part(rows)
     shard, shards = (int(n) for n in args.shard.split('/'))
     names = shard_of(parts, shard, shards)
@@ -314,14 +338,21 @@ def say(text):
             out.write(text + '\n')
 
 
+def list_at(commit, path, root=ROOT):
+    """The lines of the list folder as a commit holds it."""
+    relative = Path(path).resolve().relative_to(root).as_posix()
+    git = lambda *args: subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=True).stdout
+    names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', relative).decode().split('\0')
+    return ''.join(git('show', f'{commit}:{name}').decode() + '\n' for name in names if name.endswith('.jsonl'))
+
+
 def records(args):
-    head = read_list(args.list.read_text())
-    relative = args.list.resolve().relative_to(ROOT).as_posix()
-    show = subprocess.run(['git', '-C', str(ROOT), 'show', f'{args.base}:{relative}'], capture_output=True)
-    if show.returncode:
+    head = read_list(list_text(args.list))
+    base = list_at(args.base, args.list)
+    if not base:
         say('The base has no list.')
         return 0
-    found = weakened(read_list(show.stdout.decode()), head)
+    found = weakened(read_list(base), head)
     say('\n'.join([f'{len(found)} recorded answers weakened without a reason.'] + [f'- {f}' for f in found]))
     return 1 if found else 0
 

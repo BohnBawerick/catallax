@@ -1,0 +1,13 @@
+{"part":"lou-001","step":"open","url":"https://raw.githubusercontent.com/louzhang15/Turret/d1bf3b94b84645d7ae13fcfdd3b920af57571f76/Bubble-machine/Bubble-machine.step","sha256":"bd223b4aaeb43a7663c0de3f9f212b667554c83fa0a3ad477517c88729add4e9","chord":"0.037","seconds":123,"answer":{"closed":"closed","is":"approx","read":false,"reopen":"refused:numbers.work-limit","solids":49,"volume":1250644.9731601253,"within":23373.27851574547,"file":1250900.16},"truth":1250900.185,"truth_by":"occt"}
+
+{"part":"lou-001","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["23.28","21.6","151.229118"]},"size":["97","90","130"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"code":"tolerant.gate","is":"refused"},"fault":"a closed spline edge read past the end of its curve: this built at batch 66 and is refused since batch 67","truth":1231271.475,"truth_by":"occt"}
+
+{"part":"lou-001","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["-42.900074","0","11.308383"]}],"depth":"through","diameter":"26","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"code":"tolerant.gate","is":"refused"},"fault":"a closed spline edge read past the end of its curve: this built at batch 66 and is refused since batch 67","truth":1215394.704,"truth_by":"occt"}
+
+{"part":"lou-001","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#20511"}},"step":"part"}}],"thickness":"7.3"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"lou-001","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"tolerant.gate","is":"refused"},"fault":"a closed spline edge read past the end of its curve: this built at batch 66 and is refused since batch 67","truth":1250900.185,"truth_by":"occt"}
+
+{"part":"lou-001","step":"move","do":{"body":2,"by":"7.3","face":"#20511"},"answer":{"code":"import.numerical-unsupported-family","is":"refused"}}
+
+{"part":"lou-001","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#31473"}},"step":"part"},{"role":{"imported":{"key":"#31763"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"6.1"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

@@ -1,0 +1,13 @@
+{"part":"walls-round_big","step":"open","file":"tools/guard/parts/walls-round_big.step","chord":"0.0075","seconds":2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":47381.71962067149,"within":63.991915187721034,"file":47381.94671},"truth":47381.94671,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["37.2","24.8","12.4"]},"size":["30","20","10"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":44806.600256707796,"within":64.13871571791323,"file":44806.80577},"truth":44806.80577,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["10","20","-1.496663"]}],"depth":"through","diameter":"6.2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":46778.14797230485,"within":66.46065661757018,"file":46778.1326},"truth":46778.1326,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#441"}},"step":"part"}}],"thickness":"1.5"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":8686.918630540622,"within":89.00517538381682,"file":8687.027563},"truth":8687.027563,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":47381.719620671494,"within":63.99191519625311,"file":47381.94671},"truth":47381.94671,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"move","do":{"body":0,"by":"1.5","face":"#441"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":50935.59271,"truth_by":"occt"}
+
+{"part":"walls-round_big","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#441"}},"step":"part"},{"role":{"imported":{"key":"#593"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.2"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":47323.326645907226,"within":63.2859191672742,"file":47323.84508},"truth":47323.84508,"truth_by":"occt"}

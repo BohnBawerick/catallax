@@ -1,0 +1,13 @@
+{"part":"g-ball-island-ncone-r","step":"open","file":"tools/guard/parts/g-ball-island-ncone-r.step","work":100000000,"chord":"0.00058","seconds":30,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":9.690026079131647,"within":0.016498003313136778,"file":9.690197359},"truth":9.690197358,"truth_by":"occt"}
+
+{"part":"g-ball-island-ncone-r","step":"cut","do":[{"id":"base","op":"block","size":["60","60","40"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},{"id":"tool0","op":"sphere","radius":"7","pose":{"rotation":["1","0","0","0"],"translation":["30","30","20"]}},{"id":"cut0","op":"boolean","kind":"subtract","target":"base","tool":"tool0"},{"id":"cut1","op":"boolean","kind":"union","target":"cut0","tool":"part"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":2,"volume":142573.14072982254,"within":10.119492876919827,"file":142572.9382},"truth":142572.9352,"truth_by":"occt"}
+
+{"part":"g-ball-island-ncone-r","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["30.564439","29.017252","18.284484"]}],"depth":"through","diameter":"0.029","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":9.689321549727252,"within":0.016553145903470196,"file":9.689514817},"truth":9.689498385,"truth_by":"occt"}
+
+{"part":"g-ball-island-ncone-r","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#140"}},"step":"part"}}],"thickness":"0.12"}],"answer":{"code":"tolerant.gate","is":"refused"}}
+
+{"part":"g-ball-island-ncone-r","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":9.690024588641325,"within":0.016498002750265115,"file":9.690223802},"truth":9.690197358,"truth_by":"occt"}
+
+{"part":"g-ball-island-ncone-r","step":"move","do":{"body":0,"by":"0.12","face":"#140"},"answer":{"code":"direct.support-family","is":"refused"}}
+
+{"part":"g-ball-island-ncone-r","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#140"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.096"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":9.629172780112011,"within":0.015850230539226937,"file":9.629913149},"truth":9.629913011,"truth_by":"occt"}

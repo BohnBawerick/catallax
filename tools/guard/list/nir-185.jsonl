@@ -1,0 +1,13 @@
+{"part":"nir-185","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-WG-112L_Shell_feather_1_enamel.step","sha256":"d5b54d3e99bc041bec503093e0859304717f431934518a08e721326f8af3f167","chord":"0.0099","seconds":19,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1709.452730161385,"within":45.68915454937681,"file":1709.491309},"truth":1709.491309,"truth_by":"occt"}
+
+{"part":"nir-185","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["60.450785","43.058899","114.08846"]},"size":["18","30","35"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1707.3281031797692,"within":45.66891962677853,"file":1707.360687},"truth":1707.36071,"truth_by":"occt"}
+
+{"part":"nir-185","step":"hole","do":[{"at":[{"direction":["1","-0","-0"],"id":"a","point":["36.477321","65.6283","89.387284"]}],"depth":"through","diameter":"0.49","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1709.2977668493731,"within":45.69488654146905,"file":1709.329308},"truth":1709.33351,"truth_by":"occt"}
+
+{"part":"nir-185","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1019"}},"step":"part"}}],"thickness":"2"}],"answer":{"code":"tolerant.too-thick","is":"refused"}}
+
+{"part":"nir-185","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1709.452730161341,"within":45.68915455399176,"file":1709.491286},"truth":1709.491309,"truth_by":"occt"}
+
+{"part":"nir-185","step":"move","do":{"body":0,"by":"2","face":"#1019"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"nir-185","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#877"}},"step":"part"},{"role":{"imported":{"key":"#1019"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.75"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1708.263513888344,"within":45.68482551656861,"file":1708.698533},"truth":1708.698486,"truth_by":"occt"}

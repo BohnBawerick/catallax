@@ -1,0 +1,13 @@
+{"part":"nir-135","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-TL-01_Tail_hinge_block.step","sha256":"c704cd6f278b154e1e0919935c59dda6a1f39cce35c31388c367b5ad2c70c12d","chord":"0.0038","seconds":12,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1355.1999923871226,"within":4.956544918051603,"file":1355.245545},"truth":1355.245549,"truth_by":"occt"}
+
+{"part":"nir-135","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.44","52.768425","61.097576"]},"size":["6","5.8","17"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1285.6529464936928,"within":4.88691232899517,"file":1285.684379},"truth":1285.684387,"truth_by":"occt"}
+
+{"part":"nir-135","step":"hole","do":[{"at":[{"direction":["-0","-0.933145","0.359499"],"id":"a","point":["0","53.3134","60.489948"]}],"depth":"through","diameter":"3.2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1334.1717770376545,"within":4.995388364375342,"file":1334.20749},"truth":1334.207493,"truth_by":"occt"}
+
+{"part":"nir-135","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#434"}},"step":"part"}}],"thickness":"0.77"}],"answer":{"code":"tolerant.section","is":"refused"}}
+
+{"part":"nir-135","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1355.2077202241373,"within":4.956575826577014,"file":1355.245544},"truth":1355.245549,"truth_by":"occt"}
+
+{"part":"nir-135","step":"move","do":{"body":0,"by":"0.77","face":"#434"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":1465.215737,"truth_by":"occt"}
+
+{"part":"nir-135","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#381"}},"step":"part"},{"role":{"imported":{"key":"#421"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.64"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1353.9291704278614,"within":4.9363952474451445,"file":1353.967076},"truth":1353.967068,"truth_by":"occt"}

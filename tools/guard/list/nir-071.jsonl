@@ -1,0 +1,13 @@
+{"part":"nir-071","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-HW-12_Hex_nut_M3.step","sha256":"06d14cc18f1ea2b5ba78ea5742c6320d0896779f998d5ca053d1e6bdeea8d2de","chord":"0.00087","seconds":17,"answer":{"closed":"closed","is":"exact","read":true,"reopen":"exact","solids":1,"volume":43.89940282563899,"within":4.389940993106635e-08,"file":43.89940248},"truth":43.89940248,"truth_by":"occt"}
+
+{"part":"nir-071","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["0.762096","0.66","1.488"]},"size":["3.2","2.8","1.2"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":41.49107908450648,"within":4.1491079084506485e-08,"file":41.49107878},"truth":41.49107931,"truth_by":"occt"}
+
+{"part":"nir-071","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["1.190379","-1.918952","2.574749"]}],"depth":"through","diameter":"0.044","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":43.89575355161257,"within":4.3895753551612574e-08,"file":43.89575321},"truth":43.89575321,"truth_by":"occt"}
+
+{"part":"nir-071","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#230"}},"step":"part"}}],"thickness":"0.17"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":14.1425419948398,"within":0.14891670243386992,"file":14.14242757},"truth_by":"none","note":"OpenCASCADE and this code differ by 1 %, not settled"}
+
+{"part":"nir-071","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":43.89940282563899,"within":4.389940993106635e-08,"file":43.89940248},"truth":43.89940248,"truth_by":"occt"}
+
+{"part":"nir-071","step":"move","do":{"body":0,"by":"0.17","face":"#230"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":45.83307308,"truth_by":"occt"}
+
+{"part":"nir-071","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#202"}},"step":"part"},{"role":{"imported":{"key":"#209"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.15"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:step.numerical-unsupported","solids":1,"volume":43.89859183336441,"within":0.08966273133073514}}

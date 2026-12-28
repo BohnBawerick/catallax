@@ -1,0 +1,13 @@
+{"part":"nir-004","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-BA-04_Lotus_lock_ring.step","sha256":"f3113921effbf9c4878f9bfeb416868d05d03a5d72e51b2eaa3ad271207ed1a4","chord":"0.013","seconds":109,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":15296.866603672455,"within":112.95928069190778,"file":15296.7776},"truth":15296.7776,"truth_by":"occt"}
+
+{"part":"nir-004","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["10.608","10.608","14.52"]},"size":["44","44","5.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":15170.232251096804,"within":111.70643520375259,"file":15170.26518},"truth":15170.26518,"truth_by":"occt"}
+
+{"part":"nir-004","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["37.174614","15.559094","5.19001"]}],"depth":"through","diameter":"0.63","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":15295.060070852005,"within":113.09204795411765,"file":15295.06311},"truth":15295.06311,"truth_by":"occt"}
+
+{"part":"nir-004","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#6016"}},"step":"part"}}],"thickness":"2.5"}],"answer":{"code":"numbers.operation-budget","is":"refused"}}
+
+{"part":"nir-004","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":15296.763560525766,"within":112.95881345705395,"file":15296.7776},"truth":15296.7776,"truth_by":"occt"}
+
+{"part":"nir-004","step":"move","do":{"body":0,"by":"2.5","face":"#6016"},"answer":{"code":"numbers.operation-budget","is":"refused"}}
+
+{"part":"nir-004","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#6481"}},"step":"part"},{"role":{"imported":{"key":"#6488"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.46"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":15296.598581335338,"within":112.98298641946852,"file":15296.61373}}

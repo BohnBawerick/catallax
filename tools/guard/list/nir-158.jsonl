@@ -1,0 +1,13 @@
+{"part":"nir-158","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-TL-201_Tail_tip_0_blade.step","sha256":"2e7e71929b6cb8578c1461ae0c037da0d533363915c19781c5612b54808b335f","chord":"0.01","seconds":35,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"refused:numbers.work-limit","solids":1,"volume":821.6166190492253,"within":21.40483708567533,"file":822.2431785},"truth":822.2431785,"truth_by":"occt"}
+
+{"part":"nir-158","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.015507","44.201858","180.110505"]},"size":["4.3","33","40"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":816.2225672069173,"within":21.36742618740874,"file":816.8064961},"truth":816.8064764,"truth_by":"occt"}
+
+{"part":"nir-158","step":"hole","do":[{"at":[{"direction":["-0.996251","0.085328","0.014222"],"id":"a","point":["5.96595","31.011026","194.991464"]}],"depth":"through","diameter":"0.52","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":821.1380336045033,"within":21.43153038474614,"file":821.7757632},"truth":821.7757599,"truth_by":"occt"}
+
+{"part":"nir-158","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#6917"}},"step":"part"}}],"thickness":"2.1"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"nir-158","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":821.6264268136408,"within":21.40485210610501,"file":822.2431753},"truth":822.2431785,"truth_by":"occt"}
+
+{"part":"nir-158","step":"move","do":{"body":0,"by":"2.1","face":"#6917"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"nir-158","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#7273"}},"step":"part"},{"role":{"imported":{"key":"#7290"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.83"}],"answer":{"code":"fillet.tolerant-end","is":"refused"}}

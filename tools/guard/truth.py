@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The volume each step should give, from OpenCASCADE doing the step itself.
 
-    python truth.py [--list list.jsonl] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
+    python truth.py [--list list] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
 
 Each line that has no "truth" gets one where OpenCASCADE can do the step and
 its result passes its own check. The check on every batch then fails a volume
@@ -459,7 +459,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'catallax-guard')
     args = parser.parse_args()
-    rows = guard.read_list(args.list.read_text())
+    rows = guard.read_list(guard.list_text(args.list))
     names = args.parts.split(',') if args.parts else None
     differ = add_truths(rows, args.cache, args.jobs, names)
     guard.write_list(args.list, list(rows.values()))

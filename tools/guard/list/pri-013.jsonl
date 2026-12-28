@@ -1,0 +1,13 @@
+{"part":"pri-013","step":"open","url":"https://raw.githubusercontent.com/NOXUSTIC/prize-bond-scanner/27ecc36d92df0a164223c887867ac459f0dc9f64/STEP%20files/11_finger_comb_normal.step","sha256":"3ccffbc444f208efdb24417de30bce1d2a50d6b7be34dd66d5f131afa8c2c298","chord":"0.013","seconds":3,"answer":{"closed":"closed","is":"exact","read":true,"reopen":"exact","solids":1,"volume":6296.88,"within":6.29688e-06,"file":6296.88},"truth":6296.88,"truth_by":"occt"}
+
+{"part":"pri-013","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["3.36","0.36","79.832"]},"size":["14","2.5","62"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":5996.7349632,"within":5.9967349632e-06,"file":5996.734963},"truth":5996.734963,"truth_by":"occt"}
+
+{"part":"pri-013","step":"hole","do":[{"at":[{"direction":["-0","-1","0"],"id":"a","point":["2","4.035347","81.466667"]}],"depth":"through","diameter":"6.8","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":6187.929566773506,"within":6.187929566773507e-06,"file":6187.929567},"truth":6187.929567,"truth_by":"occt"}
+
+{"part":"pri-013","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#206"}},"step":"part"}}],"thickness":"2.5"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":5870.838738521234,"within":5.870838738521234e-06,"file":5870.838739}}
+
+{"part":"pri-013","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":6296.88,"within":6.29688e-06,"file":6296.88},"truth":6296.88,"truth_by":"occt"}
+
+{"part":"pri-013","step":"move","do":{"body":0,"by":"2.5","face":"#206"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":11544.279999999999,"within":194.31137154428004,"file":11544.28},"truth":11544.28,"truth_by":"occt"}
+
+{"part":"pri-013","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#221"}},"step":"part"},{"role":{"imported":{"key":"#305"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"2.1"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":6179.905689312028,"within":6.179905689312028e-06,"file":6179.905689},"truth":6179.905689,"truth_by":"occt"}

@@ -1,0 +1,13 @@
+{"part":"aut-006","step":"open","url":"https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/hinge_plate.step","sha256":"61f4b4381f274dfe390043695a5ab18bd817d2466ea764111ac839f6845a4883","chord":"0.012","seconds":21,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":33201.011352749425,"within":174.34628693536803,"file":33202.21094},"truth":33202.21073,"truth_by":"occt"}
+
+{"part":"aut-006","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["11.977866","-2.398316","5.927269"]},"size":["50","32","10"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":2,"volume":29165.78476523846,"within":161.33525558116125,"file":29167.0257},"truth":29167.02534,"truth_by":"occt"}
+
+{"part":"aut-006","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["25.533333","-5.433333","16.254409"]}],"depth":"through","diameter":"10","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":32625.72127958208,"within":175.7847487460461,"file":32626.86169},"truth":32626.86144,"truth_by":"occt"}
+
+{"part":"aut-006","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#3520"}},"step":"part"}}],"thickness":"2.4"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"aut-006","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":33200.9705825006,"within":174.34629046075835,"file":33202.25633},"truth":33202.21073,"truth_by":"occt"}
+
+{"part":"aut-006","step":"move","do":{"body":0,"by":"2.4","face":"#3520"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+
+{"part":"aut-006","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#3586"}},"step":"part"},{"role":{"imported":{"key":"#4514"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"2"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":33159.485812457846,"within":174.5474758058044,"file":33160.82079},"truth":33160.30128,"truth_by":"occt"}

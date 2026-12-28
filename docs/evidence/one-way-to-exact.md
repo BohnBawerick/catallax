@@ -20,21 +20,33 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 |---|---:|---:|
 | Files with every solid exact | 676 | 942 |
 | Exact before, not now | | 0 |
-| Work of the exact entry, million units | 1,073 | 1,004 |
-| Work of the default opening, million units | 6,264 | 4,260 |
+| Work of the exact entry, million units | 1,073 | 1,012 |
+| Work of the default opening, million units | 6,264 | 4,268 |
 
 - **OpenCASCADE 8.0** read the source and the exported result of 941 of them. All 2,148 solids are valid, the number of solids matches in every file, volumes agree to 3.3 parts in 10^8 and boxes to 0.0000001 mm.
-- **Movement.** The largest is 0.0000007 mm, under the 0.000001 mm limit.
+- **Movement.** The largest is 0.0000008 mm, under the 0.000001 mm limit. Half of the parts that became exact moved 0.0000000001 mm or less.
 - **Planted faults.** One surface of a fitted solid was shifted by 0.000000001 mm and the exact build asked again, five times in each file. It refused all 1,260.
-- **Speed.** Opening takes the same processor time as before, within a tenth, on six of the slowest files run back to back.
+- **Speed.** Files run back to back take about the processor time they did: on eight slow ones, from an eighth less to a third more. A part of flats and rounds that stays approximate for want of work pays for the attempt. The worst seen, aut-013, went from about 7 to 13 seconds for both entries together.
 
 ## Steps on parts that became exact
 
-A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were built on the 188 of these parts that hold one solid. Volumes agree with the approximate results within one part in a thousand everywhere. STEPS_TABLE
+A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were built on the 188 of these parts that hold one solid. Volumes agree with the approximate results within one part in a thousand everywhere.
+
+| Step | Built before | Built now, exact | Built now, within a tolerance | Lost |
+|---|---:|---:|---:|---:|
+| Hole | 188 | 179 | 8 | 1 |
+| Corner cut | 188 | 185 | 3 | 0 |
+| Cut in half | 188 | 185 | 2 | 1 |
+| Boss | 188 | 185 | 3 | 0 |
+| Mirror | 188 | 188 | 0 | 0 |
+| Round | 155 of 177 | 72 | 80 | 3 |
+| Bevel | 155 of 177 | 21 | 131 | 3 |
+
+A step's own middle time is 0.04 to 0.2 seconds beside the import's. The numbers are long, up to about 1,000 digits, and that alone does not make a step slow. Two things did, and both are fixed: a search for the length of a round's end that halved for ever where the curve is read with more rounding than it asked for, and a proof of the whole opened file that every rebuild made again.
 
 ## What is still not exact
 
-338 files. 259 have a spline surface or a spline edge, and are not fitted. 79 have none:
+337 files or 338, by the entry. 259 have a spline, swept or turned surface or a spline edge. Most of these are not fitted. The turned ones include button-head screws, whose dome is an arc with its centre past the axis: it comes to a point, and has no exact surface here. 79 have only flats and round surfaces:
 
 - **36 need an answer the surface intersections do not give yet**, mostly a tilted flat or a wall beside a ring's axis.
 - **26 have a corner of four or more faces whose directions do not agree.** The fit sets directions before positions, so a polyhedron with such corners all over, or a cone that ends at a rounded corner, has a condition left. Flats that nothing round touches could take their direction from their corners instead. A solid of flats has an order in which every face or corner added touches at most three placed ones, because its faces and corners form a planar graph with two kinds of node, and such a graph always has a node with three links or fewer. Each addition is then a plane through three points or a point on three planes, which is linear.

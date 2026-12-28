@@ -5,9 +5,7 @@ use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, parse_macro_input};
 
 /// Derives the internal codec. A field marked `#[transfer(skip)]` is
-/// transient and reset to default. A field marked `#[transfer(since = N)]`
-/// is written always and read only from format version `N` on; an older
-/// record reads it as its default. A type marked `#[transfer(value)]` is all
+/// transient and reset to default. A type marked `#[transfer(value)]` is all
 /// that its bytes say, so equal shared ones are written once.
 #[proc_macro_derive(Transfer, attributes(transfer))]
 pub fn derive(input: TokenStream) -> TokenStream {
@@ -22,17 +20,13 @@ pub fn derive(input: TokenStream) -> TokenStream {
         for (i, field) in fields.iter().enumerate() {
             let binding = format_ident!("field_{i}");
             let mut skipped = false;
-            let mut since: Option<syn::LitInt> = None;
             for attr in field.attrs.iter().filter(|a| a.path().is_ident("transfer")) {
                 let parsed = attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("skip") {
                         skipped = true;
                         Ok(())
-                    } else if meta.path.is_ident("since") {
-                        since = Some(meta.value()?.parse()?);
-                        Ok(())
                     } else {
-                        Err(meta.error("expected `skip` or `since = N`"))
+                        Err(meta.error("expected `skip`"))
                     }
                 });
                 if let Err(error) = parsed {
@@ -46,14 +40,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
             } else {
                 bindings.push(quote!(#binding));
                 writes.push(quote!(Codec::write(#binding, writer)?;));
-                reads.push(match &since {
-                    Some(version) => quote!(if reader.version() >= #version {
-                        <#ty as Codec>::read(reader)?
-                    } else {
-                        Default::default()
-                    }),
-                    None => quote!(<#ty as Codec>::read(reader)?),
-                });
+                reads.push(quote!(<#ty as Codec>::read(reader)?));
                 types.push(ty.clone());
             }
         }

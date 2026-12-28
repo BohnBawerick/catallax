@@ -1,15 +1,7 @@
-//! Splines in the format before version 7, which held every derivative net.
+//! A saved spline is its definition. Its tables are made again when they are needed.
 
 use catallax_numbers::{Ball, Decider, Rational, Real, transfer};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Point3};
-
-fn stored(text: &str) -> Vec<u8> {
-    text.lines()
-        .filter(|line| !line.starts_with('#'))
-        .flat_map(str::split_ascii_whitespace)
-        .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-        .collect()
-}
 
 fn points(at: &[[i64; 3]]) -> Vec<Point3> {
     at.iter()
@@ -37,10 +29,8 @@ fn third() -> Rational {
 }
 
 #[test]
-fn a_curve_of_version_six_reads_and_is_written_again_without_its_tables() {
+fn a_saved_curve_answers_as_before() {
     let dec = &mut Decider::default();
-    let old = stored(include_str!("handover_v6/curve.hex"));
-    let read: BSplineCurve = transfer::decode(&old, dec).unwrap();
     let made = BSplineCurve::new(
         2,
         whole(&[0, 0, 0, 1, 1, 1]),
@@ -49,22 +39,20 @@ fn a_curve_of_version_six_reads_and_is_written_again_without_its_tables() {
         dec,
     )
     .unwrap();
-    let new = transfer::encode(&read, dec).unwrap();
-    assert!(3 * new.len() < old.len(), "{} of {}", new.len(), old.len());
-    let again: BSplineCurve = transfer::decode(&new, dec).unwrap();
+    let bytes = transfer::encode(&made, dec).unwrap();
+    let read: BSplineCurve = transfer::decode(&bytes, dec).unwrap();
     let at = third();
     let jet = |curve: &BSplineCurve| format!("{:?}", curve.jet_box([&at, &at], 64, dec).unwrap());
     let expected = jet(&made);
     assert_eq!(jet(&read), expected);
-    assert_eq!(jet(&again), expected);
-    assert!(read.same_definition(&made) && again.same_definition(&made));
+    assert!(read.same_definition(&made));
+    // The tables that the question made are not saved.
+    assert_eq!(transfer::encode(&read, dec).unwrap(), bytes);
 }
 
 #[test]
-fn a_surface_of_version_six_reads_and_is_written_again_without_its_tables() {
+fn a_saved_surface_answers_as_before() {
     let dec = &mut Decider::default();
-    let old = stored(include_str!("handover_v6/surface.hex"));
-    let read: BSplineSurface = transfer::decode(&old, dec).unwrap();
     let made = BSplineSurface::new(
         [2, 1],
         [whole(&[0, 0, 0, 1, 1, 1]), whole(&[0, 0, 1, 1])],
@@ -81,13 +69,13 @@ fn a_surface_of_version_six_reads_and_is_written_again_without_its_tables() {
         dec,
     )
     .unwrap();
-    let new = transfer::encode(&read, dec).unwrap();
-    assert!(3 * new.len() < old.len(), "{} of {}", new.len(), old.len());
-    let again: BSplineSurface = transfer::decode(&new, dec).unwrap();
+    let bytes = transfer::encode(&made, dec).unwrap();
+    let read: BSplineSurface = transfer::decode(&bytes, dec).unwrap();
     let at = Ball::from_rational(&third(), 64);
     let jet = |surface: &BSplineSurface| format!("{:?}", surface.jet(&at, &at, dec).unwrap());
     let expected = jet(&made);
     assert_eq!(jet(&read), expected);
-    assert_eq!(jet(&again), expected);
-    assert!(read.same_definition(&made) && again.same_definition(&made));
+    assert!(read.same_definition(&made));
+    // The tables that the question made are not saved.
+    assert_eq!(transfer::encode(&read, dec).unwrap(), bytes);
 }

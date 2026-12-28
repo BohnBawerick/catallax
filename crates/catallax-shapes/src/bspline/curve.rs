@@ -5,7 +5,7 @@ use super::{
     validate_controls, weighted, write_homogeneous, zero,
 };
 use crate::{Isometry, Point3, Pose, math};
-use catallax_numbers::transfer::{self, COMPACT_VERSION, Codec, Reader, Registry, Writer};
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 use catallax_numbers::{
     Ball, Decider, Interval, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign,
     ZeroProof,
@@ -130,16 +130,8 @@ impl Codec for Owned {
         let weights: Arc<[Real]> = Codec::read(reader)?;
         let lower = Codec::read(reader)?;
         let constant = Codec::read(reader)?;
-        let nets = if reader.version() < COMPACT_VERSION {
-            let [value, first, second] = <[Option<Net>; 3]>::read(reader)?;
-            CurveNets {
-                value: value.ok_or_else(|| transfer::invalid("spline value net missing"))?,
-                derivatives: OnceLock::from([first, second]),
-            }
-        } else {
-            let homogeneous = read_homogeneous(&controls, &weights, reader)?;
-            CurveNets::new(curve_net(degree, knots.clone(), homogeneous))
-        };
+        let homogeneous = read_homogeneous(&controls, &weights, reader)?;
+        let nets = CurveNets::new(curve_net(degree, knots.clone(), homogeneous));
         Ok(Self {
             degree,
             knots,

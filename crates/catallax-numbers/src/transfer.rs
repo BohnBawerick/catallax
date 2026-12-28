@@ -22,17 +22,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
-// Version 2 added free wires, version 3 added entity tolerances,
-// version 4 added shared-sphere ellipse proofs to the geometry store,
-// version 5 added the parameter tubes of pair trace pieces, version 6 lets
-// a patch name what its controls are written out from, and version 7 writes
-// equal definitions once, short counts and references, and no table that
-// follows from what is written beside it.
+/// The format of the bytes. Only this one is read.
 const VERSION: u32 = 7;
-const OLDEST_VERSION: u32 = 1;
-/// The first version with short integers, records in order without a number of
-/// their own, and splines and fact books without the tables that follow.
-pub const COMPACT_VERSION: u32 = 7;
 /// Bytes copied, compared or hashed for one unit of work.
 const WORD: usize = 8;
 /// Bytes that may pass before they are paid for.
@@ -81,11 +72,7 @@ macro_rules! transfer_json_once {
                 writer.json_once(self)
             }
             fn read(reader: &mut $crate::transfer::Reader<'_>) -> Result<Self, $crate::Refusal> {
-                if reader.version() < $crate::transfer::COMPACT_VERSION {
-                    reader.json()
-                } else {
-                    reader.json_once()
-                }
+                reader.json_once()
             }
             fn register(registry: &mut $crate::transfer::Registry) {
                 registry.json_once::<Self>();
@@ -322,7 +309,6 @@ impl<'a> Writer<'a> {
 }
 
 pub struct Reader<'a> {
-    version: u32,
     data: &'a [u8],
     at: usize,
     objects: &'a [Option<Box<dyn Any>>],
@@ -332,10 +318,6 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn version(&self) -> u32 {
-        self.version
-    }
-
     pub fn json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, Refusal> {
         serde_json::from_slice(self.bytes()?).map_err(|_| invalid("invalid retained metadata"))
     }
@@ -621,7 +603,7 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
             .try_into()
             .map_err(|_| invalid("truncated version"))?,
     );
-    if !(OLDEST_VERSION..=VERSION).contains(&version) {
+    if version != VERSION {
         return Err(Refusal::new(
             "handover.version-mismatch",
             "unsupported body handover format version",
@@ -641,7 +623,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
     let handles = RefCell::new(HashMap::new());
     let mut rationals = RationalCache::default();
     let mut reader = Reader {
-        version,
         data: &bytes[12..end],
         at: 0,
         objects: &objects,
@@ -664,11 +645,8 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         );
     }
     let count = reader.count()?;
-    // A record has its type and its length before its payload; before version 7
-    // it also had its number, and all three had a fixed width.
-    let compact = version >= COMPACT_VERSION;
-    let least = if compact { 2 } else { 20 };
-    if count > reader.data.len().saturating_sub(reader.at) / least {
+    // A record has its type and its length before its payload.
+    if count > reader.data.len().saturating_sub(reader.at) / 2 {
         return Err(invalid("shared object count exceeds input"));
     }
     let mut at = reader.at;
@@ -678,9 +656,8 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         .map_err(|_| Refusal::new("handover.resource-limit", "shared object allocation failed"))?;
     decider.check_deadline()?;
     objects.resize_with(count, || None);
-    for place in 0..count {
+    for id in 0..count {
         let mut reader = Reader {
-            version,
             data: &bytes[12..end],
             at,
             objects: &objects,
@@ -688,14 +665,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
             handles: &handles,
             rationals: &mut rationals,
         };
-        let id = if compact {
-            place
-        } else {
-            u32::read(&mut reader)? as usize
-        };
-        if id >= count || objects[id].is_some() {
-            return Err(invalid("invalid shared object number"));
-        }
         let kind = usize::read(&mut reader)?;
         let factory = factories
             .get(kind)
@@ -705,7 +674,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         reader.take(length)?;
         at = reader.at;
         let mut record = Reader {
-            version,
             data: &bytes[12 + start..12 + start + length],
             at: 0,
             objects: &objects,
@@ -718,7 +686,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         objects[id] = Some(value);
     }
     let mut reader = Reader {
-        version,
         data: &bytes[12..end],
         at,
         objects: &objects,
@@ -731,7 +698,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
     reader.take(length)?;
     reader.finish()?;
     let mut root = Reader {
-        version,
         data: &bytes[12 + start..12 + start + length],
         at: 0,
         objects: &objects,
@@ -787,12 +753,7 @@ impl Codec for usize {
     }
     #[inline]
     fn read(r: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let value = if r.version < COMPACT_VERSION {
-            u64::read(r)?
-        } else {
-            r.short()?
-        };
-        Self::try_from(value).map_err(|_| invalid("index exceeds platform width"))
+        Self::try_from(r.short()?).map_err(|_| invalid("index exceeds platform width"))
     }
 }
 impl Codec for u32 {
@@ -802,14 +763,6 @@ impl Codec for u32 {
     }
     #[inline]
     fn read(r: &mut Reader<'_>) -> Result<Self, Refusal> {
-        if r.version < COMPACT_VERSION {
-            let bytes = r.take(4)?;
-            return Ok(Self::from_le_bytes(
-                bytes
-                    .try_into()
-                    .map_err(|_| invalid("invalid scalar width"))?,
-            ));
-        }
         Self::try_from(r.short()?).map_err(|_| invalid("index exceeds its width"))
     }
 }
@@ -1232,32 +1185,6 @@ mod tests {
     use super::*;
     use crate::{Rational, Real};
 
-    /// The bytes a writer before version 7 made: every count in eight bytes,
-    /// and each record with its number, the place of its type and its length.
-    fn stored(version: u32, kind: &str, records: &[(u32, &str, &[u8])], root: &[u8]) -> Vec<u8> {
-        fn counted(into: &mut Vec<u8>, bytes: &[u8]) {
-            into.extend((bytes.len() as u64).to_le_bytes());
-            into.extend(bytes);
-        }
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend(version.to_le_bytes());
-        counted(&mut bytes, kind.as_bytes());
-        let tags: BTreeSet<_> = records.iter().map(|(_, tag, _)| *tag).collect();
-        let tags: Vec<_> = tags.into_iter().collect();
-        bytes.extend((tags.len() as u64).to_le_bytes());
-        for tag in &tags {
-            counted(&mut bytes, tag.as_bytes());
-        }
-        bytes.extend((records.len() as u64).to_le_bytes());
-        for (id, tag, record) in records {
-            bytes.extend(id.to_le_bytes());
-            bytes.extend((tags.binary_search(tag).unwrap() as u64).to_le_bytes());
-            counted(&mut bytes, record);
-        }
-        counted(&mut bytes, root);
-        signed(bytes)
-    }
-
     /// `bytes` with their checksum.
     fn signed(mut bytes: Vec<u8>) -> Vec<u8> {
         let digest = Sha256::digest(&bytes);
@@ -1266,41 +1193,23 @@ mod tests {
     }
 
     #[derive(crate::Transfer, Debug, PartialEq)]
-    struct Versioned {
+    struct Caching {
         kept: u64,
-        #[transfer(since = 5)]
-        added: u64,
         #[transfer(skip)]
         cached: u64,
     }
 
     #[test]
-    fn a_field_since_a_version_reads_as_default_from_older_records() {
-        let value = Versioned {
+    fn a_skipped_field_reads_as_its_default() {
+        let value = Caching {
             kept: 11,
-            added: 12,
             cached: 13,
         };
         let bytes = encode(&value, &mut Decider::default()).unwrap();
-        assert_eq!(&bytes[8..12], &VERSION.to_le_bytes());
-        // Written and read back now: the field since version 5 travels, the
-        // skipped cache does not.
         assert_eq!(
-            decode::<Versioned>(&bytes, &mut Decider::default()).unwrap(),
-            Versioned {
+            decode::<Caching>(&bytes, &mut Decider::default()).unwrap(),
+            Caching {
                 kept: 11,
-                added: 12,
-                cached: 0,
-            }
-        );
-        // A version 4 record of the same type has no such field. The record
-        // ends with the root's length and its bytes, `kept` alone.
-        let old = stored(4, type_name::<Versioned>(), &[], &11_u64.to_le_bytes());
-        assert_eq!(
-            decode::<Versioned>(&old, &mut Decider::default()).unwrap(),
-            Versioned {
-                kept: 11,
-                added: 0,
                 cached: 0,
             }
         );
@@ -1327,23 +1236,8 @@ mod tests {
     }
 
     #[test]
-    fn numbered_objects_refuse_duplicate_and_out_of_range_ids() {
-        let kind = type_name::<Vec<Arc<u64>>>();
-        let tag = type_name::<Arc<u64>>();
-        let [one, two] = [1_u64.to_le_bytes(), 2_u64.to_le_bytes()];
-        // Two references, each four bytes wide.
-        let mut root = 2_u64.to_le_bytes().to_vec();
-        root.extend([0, 0, 0, 0, 1, 0, 0, 0]);
-        let read = |ids: [u32; 2]| {
-            let records = [(ids[0], tag, &one[..]), (ids[1], tag, &two[..])];
-            decode::<Vec<Arc<u64>>>(&stored(6, kind, &records, &root), &mut Decider::default())
-        };
-        assert_eq!(read([0, 1]).unwrap(), [Arc::new(1), Arc::new(2)]);
-        for ids in [[2, 1], [0, 0]] {
-            assert_eq!(read(ids).unwrap_err().code, "handover.invalid-data");
-        }
-        // Since version 7 a record's place is its number, and a reference to
-        // one that has not been read yet is refused.
+    fn a_reference_to_a_later_record_is_refused() {
+        // A record's place is its number.
         let bytes = encode(&vec![Arc::new(1_u64)], &mut Decider::default()).unwrap();
         let end = bytes.len() - 32;
         assert_eq!(&bytes[end - 2..end], &[1, 0]);
@@ -1428,15 +1322,6 @@ mod tests {
         assert_eq!(
             decode::<Vec<Name>>(&bytes, &mut Decider::default()).unwrap(),
             two
-        );
-        // Before version 7 the text itself stood in each place.
-        let json = serde_json::to_vec(&two[1]).unwrap();
-        let mut root = (json.len() as u64).to_le_bytes().to_vec();
-        root.extend(json);
-        let old = stored(6, type_name::<Name>(), &[], &root);
-        assert_eq!(
-            decode::<Name>(&old, &mut Decider::default()).unwrap(),
-            two[1]
         );
     }
 
@@ -1642,7 +1527,7 @@ mod tests {
     }
 
     #[test]
-    fn metered_json_preserves_payload_and_reads_version_one() {
+    fn metered_json_preserves_payload_and_no_other_version_is_read() {
         struct Metadata(Vec<String>);
         impl Codec for Metadata {
             fn write(&self, w: &mut Writer) -> Result<(), Refusal> {
@@ -1654,23 +1539,16 @@ mod tests {
         }
         let value = Metadata(vec!["line\nquote\"".into(), "é".into()]);
         let json = serde_json::to_vec(&value.0).unwrap();
-        let kind = type_name::<Metadata>();
-        let mut root = (json.len() as u64).to_le_bytes().to_vec();
-        root.extend(&json);
         let bytes = encode(&value, &mut Decider::default()).unwrap();
         let end = bytes.len() - 32;
         assert_eq!(&bytes[end - json.len()..end], &json);
         let restored: Metadata = decode(&bytes, &mut Decider::default()).unwrap();
         assert_eq!(restored.0, value.0);
-        // Every version before the short counts reads, and no unknown one.
-        for version in OLDEST_VERSION..COMPACT_VERSION {
-            let restored: Metadata =
-                decode(&stored(version, kind, &[], &root), &mut Decider::default()).unwrap();
-            assert_eq!(restored.0, value.0);
-        }
-        for version in [OLDEST_VERSION - 1, VERSION + 1] {
+        for version in [VERSION - 1, VERSION + 1] {
+            let mut other = bytes[..end].to_vec();
+            other[8..12].copy_from_slice(&version.to_le_bytes());
             assert_eq!(
-                decode::<Metadata>(&stored(version, kind, &[], &root), &mut Decider::default())
+                decode::<Metadata>(&signed(other), &mut Decider::default())
                     .err()
                     .map(|refusal| refusal.code),
                 Some("handover.version-mismatch")

@@ -3,7 +3,7 @@
 use im::{OrdMap, OrdSet, Vector};
 use std::collections::{BTreeSet, VecDeque};
 
-use crate::transfer::{COMPACT_VERSION, Codec, Reader, Registry, Writer};
+use crate::transfer::{Codec, Reader, Registry, Writer};
 use crate::{Refusal, Watch, ZeroProof};
 
 /// Kinds of recorded relation.
@@ -119,19 +119,12 @@ impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
             book.join_tangents(fact);
         }
         book.facts = facts;
-        if reader.version() < COMPACT_VERSION {
-            // What was written then says no more than the facts do.
-            OrdSet::<(FactKind, K, K, Option<K>)>::read(reader)?;
-            OrdMap::<(FactKind, K), OrdSet<K>>::read(reader)?;
-        }
         book.classes = Codec::read(reader)?;
         book.components = Codec::read(reader)?;
         Ok(book)
     }
     fn register(registry: &mut Registry) {
         registry.add::<Vector<Fact<K>>>();
-        registry.add::<OrdSet<(FactKind, K, K, Option<K>)>>();
-        registry.add::<OrdMap<(FactKind, K), OrdSet<K>>>();
         registry.add::<OrdMap<(FactKind, K), usize>>();
         registry.add::<Vector<Component>>();
     }

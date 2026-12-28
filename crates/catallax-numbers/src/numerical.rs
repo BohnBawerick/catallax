@@ -102,14 +102,11 @@ impl crate::transfer::Codec for NumericalCheck {
                 range,
                 upper_mm,
             } => {
-                Codec::write(&1u32, writer)?;
+                Codec::write(&2u32, writer)?;
                 Codec::write(name, writer)?;
                 Codec::write(scope, writer)?;
-                let samples = vec![NumericalSample {
-                    parameters: range.to_vec(),
-                    distance_upper_mm: upper_mm.clone(),
-                }];
-                Codec::write(&samples, writer)?;
+                Codec::write(range, writer)?;
+                Codec::write(upper_mm, writer)?;
             }
         }
         Ok(())
@@ -122,32 +119,17 @@ impl crate::transfer::Codec for NumericalCheck {
                 name: <String as Codec>::read(reader)?,
                 scope: <String as Codec>::read(reader)?,
             },
-            1 => {
-                let name = <String as Codec>::read(reader)?;
-                let scope = <String as Codec>::read(reader)?;
-                let mut samples = <Vec<NumericalSample> as Codec>::read(reader)?;
-                if whole_range_name(&name) && samples.len() == 1 && samples[0].parameters.len() == 2
-                {
-                    let sample = samples.pop().expect("one sample");
-                    let mut ends = sample.parameters.into_iter();
-                    let range = [
-                        ends.next().expect("two parameters"),
-                        ends.next().expect("two parameters"),
-                    ];
-                    Self::ProvedRange {
-                        name,
-                        scope,
-                        range,
-                        upper_mm: sample.distance_upper_mm,
-                    }
-                } else {
-                    Self::Samples {
-                        name,
-                        scope,
-                        samples,
-                    }
-                }
-            }
+            1 => Self::Samples {
+                name: <String as Codec>::read(reader)?,
+                scope: <String as Codec>::read(reader)?,
+                samples: Codec::read(reader)?,
+            },
+            2 => Self::ProvedRange {
+                name: <String as Codec>::read(reader)?,
+                scope: <String as Codec>::read(reader)?,
+                range: Codec::read(reader)?,
+                upper_mm: Codec::read(reader)?,
+            },
             _ => return Err(crate::transfer::invalid("unknown record variant")),
         };
         check.validate_name()?;
@@ -157,6 +139,7 @@ impl crate::transfer::Codec for NumericalCheck {
     fn register(registry: &mut crate::transfer::Registry) {
         registry.add::<String>();
         registry.add::<Vec<NumericalSample>>();
+        registry.add::<Rational>();
     }
 }
 
@@ -311,7 +294,7 @@ mod tests {
     use crate::transfer::{Codec, Reader, Writer, decode, encode};
 
     #[test]
-    fn checks_of_an_older_format_read_as_the_checks_made_today() {
+    fn every_kind_of_check_reads_back_as_it_was_written() {
         let scope = "wall/rim:0".to_owned();
         let range = [Rational::one(), Rational::zero()];
         let upper_mm = Rational::parse("0.0045").unwrap();
@@ -337,18 +320,9 @@ mod tests {
                 upper_mm: upper_mm.clone(),
             });
         }
-        // The fixture is a version 3 record. It must still decode whole, and
-        // written again it is the same record as the checks made here.
-        let legacy = include_bytes!("../tests/fixtures/legacy-numerical-checks.cxb");
-        let encoded = encode(&checks, &mut Decider::default()).unwrap();
-        assert_eq!(&encoded[..8], &legacy[..8]);
-        assert!(encoded.len() < legacy.len());
-        let read =
-            |bytes: &[u8]| decode::<Vec<NumericalCheck>>(bytes, &mut Decider::default()).unwrap();
-        assert_eq!(read(&encoded), checks);
-        let old = read(legacy);
-        assert_eq!(old, checks);
-        assert_eq!(encode(&old, &mut Decider::default()).unwrap(), encoded);
+        let bytes = encode(&checks, &mut Decider::default()).unwrap();
+        let read: Vec<NumericalCheck> = decode(&bytes, &mut Decider::default()).unwrap();
+        assert_eq!(read, checks);
     }
 
     #[test]
@@ -386,11 +360,11 @@ mod tests {
     }
 
     #[test]
-    fn reserved_names_refuse_other_legacy_shapes() {
+    fn a_reserved_name_on_another_kind_of_check_is_not_read() {
         #[derive(Debug)]
-        struct LegacyCheck(NumericalCheck);
+        struct Unchecked(NumericalCheck);
 
-        impl Codec for LegacyCheck {
+        impl Codec for Unchecked {
             fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
                 let (tag, name, scope, samples) = match &self.0 {
                     NumericalCheck::Passed { name, scope } => (0u32, name, scope, None),
@@ -425,8 +399,8 @@ mod tests {
             distance_upper_mm: Rational::zero(),
         };
         let reject = |check| {
-            let bytes = encode(&LegacyCheck(check), &mut Decider::default()).unwrap();
-            let refusal = decode::<LegacyCheck>(&bytes, &mut Decider::default()).unwrap_err();
+            let bytes = encode(&Unchecked(check), &mut Decider::default()).unwrap();
+            let refusal = decode::<Unchecked>(&bytes, &mut Decider::default()).unwrap_err();
             assert_eq!(refusal.code, "numbers.invalid-numerical-evidence");
         };
         for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {

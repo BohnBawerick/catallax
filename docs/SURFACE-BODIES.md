@@ -8,7 +8,7 @@ Milestone 2.3 adds library-level surface edits, free spline wires and constructe
 
 Wire paths may be open or closed. Consecutive directed endpoints must share a vertex; a ring edge is a complete one-edge path. Coedges and edges cannot be repeated within the body's wire paths. Crossings do not imply a material or face-regularity claim. Body traversal, counts, journal replay and isometries preserve wires. Reflection preserves a wire's directed traversal rather than applying the outward-face loop reversal rule.
 
-The `CXBODY` envelope writes version 7 for certified and numerical handovers. Version 2 added wire lists, version 3 added entity tolerances, version 4 added native rays and shared-sphere ellipse provenance, version 5 added the parameter tubes of traced intersection curves, version 6 lets a spline chart name the source its controls are written out from, and version 7 writes equal definitions once, short counts and references, and no table that follows from the fields beside it. Readers accept supported layouts from versions 1 through 7. They supply empty wire lists before version 2, omit entity tolerances before version 3, and omit shared-sphere provenance before version 4. Existing solid, surface and empty discriminants retain their values. Earlier numerical records with obsolete positional native trims still refuse through their existing per-record tags.
+The `CXBODY` envelope is version 7 for certified and numerical bodies. It is the only version that is read: any other answers `handover.version-mismatch`.
 
 STEP preserves the actual kind:
 
@@ -118,7 +118,7 @@ Run on a build host, with scratch directories outside the checkout:
 
 ```sh
 cargo test -p catallax-topology --test wires --test surface_thickening
-cargo test -p catallax-app --test handover version_one_bodies_keep_geometry_history_and_empty_kind
+cargo test -p catallax-app --test handover
 cargo run -p catallax-step --example surface_bodies -- /tmp/cx-surface-bodies
 cargo run -p catallax-step --example surface_bodies -- /tmp/cx-back-thicken -2/5
 cargo run -p catallax-step --example wire_bodies -- /tmp/cx-wire-bodies

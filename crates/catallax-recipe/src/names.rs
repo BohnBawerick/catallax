@@ -7,7 +7,7 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use catallax_numbers::Refusal;
-use catallax_numbers::transfer::{COMPACT_VERSION, Codec, Reader, Registry, Writer, invalid};
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer, invalid};
 
 use crate::ids::{ElementId, StepId};
 use crate::number::Point3;
@@ -372,9 +372,6 @@ impl Codec for EdgeName {
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        if reader.version() < COMPACT_VERSION {
-            return reader.json();
-        }
         let between = <Box<[Origin; 2]>>::read(reader)?;
         if between[0] == between[1] {
             return Err(invalid("an edge name repeats a face"));
@@ -393,9 +390,6 @@ impl Codec for VertexName {
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        if reader.version() < COMPACT_VERSION {
-            return reader.json();
-        }
         let faces = <Vec<Origin>>::read(reader)?;
         if faces.is_empty() || faces.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(invalid("a vertex name has no face or repeats one"));

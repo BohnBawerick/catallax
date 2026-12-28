@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use catallax_numbers::transfer::{self, COMPACT_VERSION, Codec, Reader, Registry, Writer};
+use catallax_numbers::transfer::{self, Codec, Reader, Registry, Writer};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 
 use crate::{Isometry, Point3, Pose, math};
@@ -585,20 +585,12 @@ impl Codec for Data {
         let weights: Arc<[Real]> = Codec::read(reader)?;
         let weight_lower = Codec::read(reader)?;
         let constant_weight = Codec::read(reader)?;
-        let jets = if reader.version() < COMPACT_VERSION {
-            let [value, u, v, uu, uv, vv] = <[Option<Net>; 6]>::read(reader)?;
-            Jets {
-                value: value.ok_or_else(|| transfer::invalid("spline value net missing"))?,
-                derivatives: OnceLock::from([u, v, uu, uv, vv]),
-            }
-        } else {
-            Jets::new(Net {
-                degrees,
-                knots: knots.clone(),
-                count,
-                controls: read_homogeneous(&controls, &weights, reader)?,
-            })
-        };
+        let jets = Jets::new(Net {
+            degrees,
+            knots: knots.clone(),
+            count,
+            controls: read_homogeneous(&controls, &weights, reader)?,
+        });
         Ok(Self {
             degrees,
             knots,

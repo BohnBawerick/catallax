@@ -7,7 +7,8 @@ use syn::{Data, DeriveInput, Fields, parse_macro_input};
 /// Derives the internal codec. A field marked `#[transfer(skip)]` is
 /// transient and reset to default. A field marked `#[transfer(since = N)]`
 /// is written always and read only from format version `N` on; an older
-/// record reads it as its default.
+/// record reads it as its default. A type marked `#[transfer(value)]` is all
+/// that its bytes say, so equal shared ones are written once.
 #[proc_macro_derive(Transfer, attributes(transfer))]
 pub fn derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -109,9 +110,24 @@ pub fn derive(input: TokenStream) -> TokenStream {
             .push(syn::parse_quote!(catallax_numbers::transfer::Codec));
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let mut value = false;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("transfer")) {
+        let parsed = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("value") {
+                value = true;
+                Ok(())
+            } else {
+                Err(meta.error("expected `value`"))
+            }
+        });
+        if let Err(error) = parsed {
+            errors.push(error.to_compile_error());
+        }
+    }
     quote! {
         #(#errors)*
         impl #impl_generics catallax_numbers::transfer::Codec for #name #ty_generics #where_clause {
+            const VALUE: bool = #value;
             fn write(&self, writer: &mut catallax_numbers::transfer::Writer) -> Result<(), catallax_numbers::Refusal> {
                 use catallax_numbers::transfer::Codec;
                 #write

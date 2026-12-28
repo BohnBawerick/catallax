@@ -27,6 +27,7 @@ fn stores_or_is_exact(
 mod numerical_cases;
 #[path = "../../catallax-step/tests/common/n03_tube.rs"]
 mod numerical_tube;
+mod spline_parts;
 
 fn recipe(text: &str) -> Recipe {
     let mut document: Value = serde_json::from_str(text).unwrap();
@@ -340,7 +341,8 @@ fn import_spends_the_existing_request_allowance() {
         with_operation_budget(100_000_000, || read_body(&bytes, &mut Decider::default()));
     answer.unwrap();
     assert!(!work.exhausted);
-    assert!(work.used >= bytes.len() as u64);
+    // Every byte is paid for, eight to a unit.
+    assert!(work.used >= bytes.len() as u64 / 8);
 }
 
 #[test]
@@ -426,7 +428,7 @@ fn tiny_remaining_allowance_stops_before_a_large_root_is_materialized() {
     }
     assert!(source.model.check(source.result).is_empty());
     let bytes = write_body(&source, &mut Decider::default()).unwrap();
-    assert!(bytes.len() > 2_000_000);
+    assert!(bytes.len() > 200_000);
     let ((result, written), work) = with_operation_budget(80, || {
         let mut decider = Decider::default();
         decider.charge_work(64).unwrap();
@@ -439,8 +441,9 @@ fn tiny_remaining_allowance_stops_before_a_large_root_is_materialized() {
         "root serialization escaped the request meter"
     );
     assert!(work.exhausted);
+    // A unit pays for eight bytes, and at most 64 pass before they are paid for.
     assert!(
-        written <= 16,
+        written <= 16 * 8 + 64,
         "materialized {written} bytes with only 16 work units left"
     );
 }
@@ -462,7 +465,7 @@ fn version_one_bodies_keep_geometry_history_and_empty_kind() {
     assert_eq!(step(&source), step(&imported));
     assert_eq!(
         &write_body(&imported, &mut Decider::default()).unwrap()[8..12],
-        &6_u32.to_le_bytes()
+        &7_u32.to_le_bytes()
     );
 
     let empty: catallax_topology::Body = catallax_numbers::transfer::decode(
@@ -553,8 +556,35 @@ fn version_one_bodies_keep_geometry_history_and_empty_kind() {
     );
     assert_eq!(
         &write_numerical(&imported, &mut Decider::default()).unwrap()[8..12],
-        &6_u32.to_le_bytes()
+        &7_u32.to_le_bytes()
     );
+}
+
+/// Version six held each name as text wherever it stood, every derivative of a
+/// spline, and what follows from the recorded facts. The record is a dome: three
+/// flat walls and one spline wall.
+#[test]
+fn version_six_bodies_with_spline_walls_answer_as_built_today() {
+    use spline_parts::{line, part, prism, spline};
+    let old = stored_record(include_str!("handover_v6/spline.hex"));
+    assert_eq!(&old[8..12], &6_u32.to_le_bytes());
+    let imported = read_body(&old, &mut Decider::default()).unwrap();
+    let outline = [
+        line([0.0, 0.0], [4.0, 0.0]),
+        line([4.0, 0.0], [4.0, 2.0]),
+        spline([[4.0, 2.0], [3.0, 3.0], [1.0, 3.0], [0.0, 2.0]]),
+        line([0.0, 2.0], [0.0, 0.0]),
+    ];
+    let source = part(prism("dome", 1.0, &outline, &[]).to_vec(), "dome");
+    let source = build(&catallax_app::soliddraft::convert(&source).unwrap().recipe);
+    let expected = queries(&source);
+    assert_eq!(queries(&imported), expected);
+    assert_eq!(step(&imported), step(&source));
+    let new = write_body(&imported, &mut Decider::default()).unwrap();
+    assert!(4 * new.len() < old.len(), "{} of {}", new.len(), old.len());
+    let again = read_body(&new, &mut Decider::default()).unwrap();
+    assert_eq!(queries(&again), expected);
+    assert_eq!(step(&again), step(&source));
 }
 
 /// Version two is the format before a vertex, an edge and a face stored a
@@ -590,9 +620,9 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
     assert!(model.check(imported.result).is_empty());
     assert_eq!(queries(&source), queries(&imported));
     assert_eq!(step(&source), step(&imported));
-    // Written again, it is a version-six record that reads back the same.
+    // Written again, it is a version-seven record that reads back the same.
     let rewritten = write_body(&imported, &mut Decider::default()).unwrap();
-    assert_eq!(&rewritten[8..12], &6_u32.to_le_bytes());
+    assert_eq!(&rewritten[8..12], &7_u32.to_le_bytes());
     let again = read_body(&rewritten, &mut Decider::default()).unwrap();
     assert_eq!(queries(&again), queries(&imported));
 
@@ -711,10 +741,10 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
         rest
     });
     assert_eq!(today, stored);
-    // Written again, it is a version-six record, and that record's model
+    // Written again, it is a version-seven record, and that record's model
     // holds the same tolerances without being built again.
     let rewritten = write_numerical(&imported, &mut Decider::default()).unwrap();
-    assert_eq!(&rewritten[8..12], &6_u32.to_le_bytes());
+    assert_eq!(&rewritten[8..12], &7_u32.to_le_bytes());
     let again = read_numerical(&rewritten, &mut Decider::default()).unwrap();
     for entity in &imported.tolerances().entities {
         assert_eq!(

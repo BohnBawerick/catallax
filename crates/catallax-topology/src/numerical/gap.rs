@@ -58,7 +58,10 @@
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_shapes::binary64::{Knot, UNIT_ROUNDOFF, roundings};
+use catallax_shapes::binary64::{
+    Jet, Knot, UNIT_ROUNDOFF, climb, roundings,
+    vector::{scaled, sub},
+};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Surface};
 
 mod geometric;
@@ -71,9 +74,10 @@ pub mod refit;
 pub(in crate::numerical) use geometric::measure_geometric_counted;
 pub use geometric::{GeometricMeasure, measure_geometric};
 
-use lift::{Curve64, Face64, Lifted, Revolved, Surface64};
+use lift::{Curve64, Face64, Lifted, MOVE_ROUNDINGS, Revolved, Surface64};
 
 pub(in crate::numerical) use lift::defining_points;
+#[cfg(test)]
 pub(in crate::numerical) use lift::nearest_within;
 pub(in crate::numerical) use numeric::{chebyshev_shares, try_brent_maximum};
 
@@ -482,36 +486,45 @@ impl FramedCurve {
 }
 
 /// The parameters at which two framed curves are nearest each other, from a
-/// seed: the Gauss-Newton of the surface foot ([`FramedSurface::foot`]) on
-/// the offset from one curve to the other, which is zero where they cross.
-/// OpenCASCADE's `Extrema_GenLocateExtCC` and SMLib's
-/// `SmCurve::LocalCurveSolve` refine a seed the same way, by Newton's method
-/// on the two conditions that the offset is at right angles to both curves.
-/// The parameters are not held to either curve's range. `spend` is asked
-/// before each reading of the two curves, one point of each. Where it gives
+/// seed: Newton's method on the two conditions that the offset from one curve
+/// to the other is at right angles to both. OpenCASCADE's
+/// `Extrema_GenLocateExtCC` and SMLib's `SmCurve::LocalCurveSolve` refine a
+/// seed the same way. The parameters are not held to either curve's range.
+/// `spend` is asked three times before each reading of the two curves, once for
+/// the points and once for each order of their derivatives. Where it gives
 /// `None` that reading is not made, nor any after it, and the search gives
 /// `None`.
 pub(in crate::numerical) fn nearest_on_curves(
     a: &mut FramedCurve,
     b: &mut FramedCurve,
     seed: [f64; 2],
-    spend: impl FnMut() -> Option<()>,
+    mut spend: impl FnMut() -> Option<()>,
 ) -> Option<[f64; 2]> {
     let size = [a.bounding_box(), b.bounding_box()]
         .iter()
         .flatten()
         .flatten()
         .fold(0.0_f64, |most, x| most.max(x.abs()));
-    nearest_within(
+    let found = climb(
         |at| {
-            let (p, q) = (a.point(at[0]), b.point(at[1]));
-            std::array::from_fn(|axis| p[axis] - q[axis])
+            for _ in 0..3 {
+                spend()?;
+            }
+            let ([p, dp, ddp], [q, dq, ddq]) = (a.curve.jet(at[0]), b.curve.jet(at[1]));
+            Some(Jet {
+                p: sub(p, q),
+                d: [dp, scaled(dq, -1.0)],
+                dd: [ddp, [0.0; 3], scaled(ddq, -1.0)],
+                lost: 0.0,
+            })
         },
-        &[0.0; 3],
-        size,
+        [0.0; 3],
         seed,
-        spend,
-    )
+        [None; 2],
+        [false; 2],
+        MOVE_ROUNDINGS * UNIT_ROUNDOFF * size,
+    )?;
+    Some(found.uv)
 }
 
 /// The binary64 evaluator of a 3D curve with no kernel form: the point at a

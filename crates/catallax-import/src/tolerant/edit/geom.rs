@@ -4,7 +4,7 @@
 //! orthonormal.
 
 use catallax_shapes::binary64::{
-    self, Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb,
+    self, Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -227,18 +227,7 @@ impl<const D: usize> Spline<D> {
                 }
             }
         }
-        // The quotient's derivatives, each from those before it.
-        for k in 0..O {
-            for x in 0..D {
-                let taken = match k {
-                    0 => 0.0,
-                    1 => out[0][x] * weights[1],
-                    _ => 2.0 * out[1][x] * weights[1] + out[0][x] * weights[2],
-                };
-                out[k][x] = (out[k][x] - taken) / weights[0];
-            }
-        }
-        out
+        quotients(out, weights)
     }
     /// Whether points of it can be worked out: a knot vector with a width, of no
     /// higher a degree than there is room for.

@@ -303,3 +303,24 @@ fn summed<const D: usize>(controls: &[[f64; D]], shares: &[f64]) -> [f64; D] {
     }
     sum
 }
+
+/// A quotient and its derivatives, from those of what is divided and of the
+/// weight ("The NURBS Book", algorithm A4.2). `O` is at most three.
+pub fn quotients<const D: usize, const O: usize>(
+    sums: [[f64; D]; O],
+    weights: [f64; O],
+) -> [[f64; D]; O] {
+    const { assert!(O <= 3) };
+    let mut out = [[0.0; D]; O];
+    for k in 0..O {
+        for x in 0..D {
+            let taken = match k {
+                0 => 0.0,
+                1 => out[0][x] * weights[1],
+                _ => 2.0 * out[1][x] * weights[1] + out[0][x] * weights[2],
+            };
+            out[k][x] = (sums[k][x] - taken) / weights[0];
+        }
+    }
+    out
+}

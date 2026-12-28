@@ -14,7 +14,7 @@ use super::{
 use crate::numerical::BITS;
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
 use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Knot, Round, Tube, UNIT_ROUNDOFF, climb, differenced, roundings,
+    Axis, Conic, Frame, Knot, Round, Tube, UNIT_ROUNDOFF, climb, differenced, quotients, roundings,
 };
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Point3, Surface, Vector3};
 use std::sync::OnceLock;
@@ -847,13 +847,7 @@ impl Surface64 {
         seed: [f64; 2],
         spend: impl FnMut() -> Option<()>,
     ) -> Option<[f64; 2]> {
-        nearest_within(
-            |uv| self.point(uv).value,
-            target,
-            largest(target),
-            seed,
-            spend,
-        )
+        nearest_within(|uv| self.point(uv).value, target, seed, spend)
     }
 
     /// [`Self::foot_spending`] under an allowance: each evaluation of the
@@ -869,27 +863,21 @@ impl Surface64 {
     }
 }
 
-/// The largest coordinate of a point.
-fn largest(point: &[f64; 3]) -> f64 {
-    point.iter().fold(0.0, |most, x| most.max(x.abs()))
-}
-
 /// Source: judgement. A move of the foot under four units in the last place of
 /// the coordinates, which cannot tell it.
-const MOVE_ROUNDINGS: f64 = 8.0;
+pub(super) const MOVE_ROUNDINGS: f64 = 8.0;
 
 /// The two parameters that steps from a seed lead to toward the point of `map`
-/// nearest `target`. `map` has no ends, and `size` is how large the coordinates
-/// are that its points are worked out from. `spend` is asked before each
+/// nearest `target`. `map` has no ends. `spend` is asked before each
 /// evaluation of it. Where it gives `None` that evaluation is not made, nor
 /// any after it, and the search gives `None`.
 pub(in crate::numerical) fn nearest_within(
     mut map: impl FnMut([f64; 2]) -> [f64; 3],
     target: &[f64; 3],
-    size: f64,
     seed: [f64; 2],
     mut spend: impl FnMut() -> Option<()>,
 ) -> Option<[f64; 2]> {
+    let size = target.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
     let found = climb(
         |uv| differenced(|uv| spend().map(|()| map(uv)), uv),
         *target,
@@ -1083,6 +1071,34 @@ impl Surface64 {
 }
 
 impl Curve64 {
+    /// The point of a kernel curve at `t` with its first two derivatives.
+    pub(super) fn jet(&self, t: f64) -> [[f64; 3]; 3] {
+        match self {
+            Self::Line { dir, .. } => [self.point(t).value, *dir, [0.0; 3]],
+            Self::Conic { major, minor, .. } => {
+                let [_, d, dd] = Conic::Ellipse([1.0; 2])
+                    .jet(t)
+                    .map(|[x, y]| std::array::from_fn(|axis| x * major[axis] + y * minor[axis]));
+                [self.point(t).value, d, dd]
+            }
+            Self::Spline(spline) => {
+                let axis = spline.axis();
+                let span = axis.span(t, Knot::Starts);
+                let own = &spline.controls[span - spline.degree..=span];
+                let mut sums = [[0.0; 4]; 3];
+                for (sum, row) in sums.iter_mut().zip(axis.rows::<3>(span, t)) {
+                    for (control, share) in own.iter().zip(row.iter()) {
+                        for x in 0..4 {
+                            sum[x] += share * control[x];
+                        }
+                    }
+                }
+                quotients(sums.map(|[x, y, z, _]| [x, y, z]), sums.map(|sum| sum[3]))
+            }
+            Self::Sampled(_) => unreachable!("a sampled curve has no derivatives"),
+        }
+    }
+
     /// The work a sampled curve states for one evaluation, on top of the
     /// checker's own unit. A kernel curve has none.
     pub(super) fn work(&self) -> u64 {

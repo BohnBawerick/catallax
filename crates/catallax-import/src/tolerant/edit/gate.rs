@@ -769,6 +769,13 @@ const STATED_CORNER: f64 = 1e-7;
 /// end where their edges do, and are held to the corner's width in space.
 const CORNER_SHARE: f64 = 6.0;
 
+/// The same on a cylinder, a cone, a ball or a ring. That reader's bound is
+/// the stretch itself there, so its limit is twice the corner's width over the
+/// stretch, and the file is held to the width over it. A cylinder whose seam
+/// starts at a corner 0.0017 mm off its rim has the seam's curve end 0.0017 of
+/// the parameter from the rim's, at a corner 0.0024 wide, and is read right.
+const ROUND_SHARE: f64 = 1.0;
+
 /// How far apart in space the places along a way across a surface's
 /// parameters may be, where one curve of a boundary ends at a pole and the
 /// next starts there: the way is the side of the parameters that is the pole,
@@ -1215,10 +1222,22 @@ fn outlines(
         // in millimetres for one of the parameter: that reader turns its
         // tolerance into a distance in the parameters by it.
         let stretch: [f64; 2] = {
+            // Over the whole of a parameter that has limits, as that
+            // reader's bound is, and over the face where it has none.
             let all = || paths.iter().flatten();
             let (low, high): ([f64; 2], [f64; 2]) = (
-                std::array::from_fn(|i| all().map(|uv| uv[i]).fold(f64::INFINITY, f64::min)),
-                std::array::from_fn(|i| all().map(|uv| uv[i]).fold(f64::NEG_INFINITY, f64::max)),
+                std::array::from_fn(|i| {
+                    limits[i].map_or_else(
+                        || all().map(|uv| uv[i]).fold(f64::INFINITY, f64::min),
+                        |[low, _]| low,
+                    )
+                }),
+                std::array::from_fn(|i| {
+                    limits[i].map_or_else(
+                        || all().map(|uv| uv[i]).fold(f64::NEG_INFINITY, f64::max),
+                        |[_, high]| high,
+                    )
+                }),
             );
             let mut most = [0.0f64; 2];
             for i in 0..=4 {
@@ -1270,8 +1289,13 @@ fn outlines(
                 let fitted = [c, next]
                     .iter()
                     .any(|k| matches!(rows[r][*k].0, Flat::Spline(_)));
+                let share = if surface.is_round() {
+                    ROUND_SHARE
+                } else {
+                    CORNER_SHARE
+                };
                 let one_place = if fitted {
-                    apart * stretch[0].min(stretch[1]) * CORNER_SHARE <= wide
+                    apart * stretch[0].min(stretch[1]) * share <= wide
                 } else {
                     dist(p, q) <= STATED_CORNER + one + other
                 };

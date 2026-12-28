@@ -8,7 +8,9 @@ The `Accuracy` of a centre of mass and of an inertia tensor is now held to the s
 
 `Accuracy::allowed_width`, `of_centre` and `of_tensor` give this rule to anyone who judges or prints such numbers. The command line tool uses them.
 
-A solid read from a file for editing has each shell turned the way its place asks: outward in the open or in a hollow, inward in material. The file's own flags no longer decide it.
+A solid read from a file for editing has each shell turned the way its place asks: outward in the open or in a hollow, inward in material. The file's own flags no longer decide it. That holds for one shell alone too, and for every solid that opens by the numerical checks.
+
+Healing turns a loop alone where the loops of a face are at odds with its neighbours and its normal is right. It records `boundary_reversed` for each bound then, and `face_reversed` only where the normal turns too. It turned both before. `SplineSupport::fitted` gives the distance of a fitted carrier from its surface.
 
 Why: only an exact solid could be measured, so an application had to weigh every other one from its triangles. And a coordinate or product of inertia that is exactly zero was asked for to 1e-30 mm, whatever the size of the part. That took most of the time of a proof.
 

@@ -12,9 +12,9 @@ env:
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  parts:
+  faults:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,5 +23,4 @@ jobs:
         with:
           toolchain: stable
           step-name: Set up Rust toolchain
-      - run: cargo build --release --locked -p catallax-import --example review_probe
-      - run: bash .github/review/parts.sh
+      - run: cargo test --release --locked -p catallax-topology --test review_verify -- --nocapture --test-threads=1

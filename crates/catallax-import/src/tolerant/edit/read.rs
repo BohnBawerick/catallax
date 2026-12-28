@@ -449,6 +449,7 @@ pub(super) fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
 /// left. Writers differ on whether a loop runs about the face's normal or
 /// its surface's. The plane faces of the solid tell which.
 fn settle(solid: &mut Solid) -> Result<(), Refusal> {
+    own_halves(solid);
     let mut votes = [0.0f64; 2];
     for face in &solid.faces {
         let Some(f) = face.surface.plane_frame() else {
@@ -485,6 +486,29 @@ fn settle(solid: &mut Solid) -> Result<(), Refusal> {
     solid
         .check_closed()
         .map_err(|why| unread(format!("the opened body is not closed: {why}")))
+}
+
+/// States every cone by the half that its face is on: the radius is above zero
+/// there. A cone has two halves, and a reader of its form may start from
+/// either. The normal is away from the axis in both statements.
+fn own_halves(solid: &mut Solid) {
+    let Solid { edges, faces, .. } = solid;
+    for face in faces {
+        let Surface::Cone { f, r, slope } = &*face.surface else {
+            continue;
+        };
+        let on = face.loops.iter().flatten().map(|u| {
+            let e = &edges[u.edge];
+            r + slope * f.local(e.curve.point(e.middle()))[2]
+        });
+        if on.sum::<f64>() < 0.0 {
+            face.surface = Arc::new(Surface::Cone {
+                f: *f,
+                r: -r,
+                slope: -slope,
+            });
+        }
+    }
 }
 
 fn real(value: &Real, dec: &mut Decider) -> Result<f64, Refusal> {

@@ -327,6 +327,8 @@ impl<'a> Read<'a> {
     }
 
     fn place_by(&self, face: usize, q: V, tol: f64, own: &dyn Fn(usize) -> f64) -> Place {
+        /// How far from a seam a path from a point still starts on it.
+        const SEAM: f64 = 1e-8;
         let f = &self.solid.faces[face];
         // The apex of a cone is a corner of its face.
         let corner = |p: &usize| {
@@ -377,6 +379,21 @@ impl<'a> Read<'a> {
         let (near, first) = found[0];
         if near.gap <= tol + own(first.edge) {
             return Place::On(first.edge);
+        }
+        // A seam bounds nothing, so a point on one is on the face. Every path from
+        // there starts on a line of the chart, and none would tell.
+        let on_seam = |u: &Use| {
+            let chords = &self.chords[u.edge];
+            self.is_seam(face, u.edge)
+                && chords.bounds.away(q) <= SEAM
+                && chords.nearest(q).0 <= SEAM + 2.0 * chords.sag
+                && {
+                    let near = self.nearest_on(u.edge, q);
+                    near.gap <= SEAM && near.end.is_none()
+                }
+        };
+        if f.loops.iter().flatten().any(on_seam) {
+            return Place::In;
         }
         // Farther out than the chart's chords leave the boundary, a path tells.
         let chart = self.chart(face);
@@ -535,7 +552,12 @@ impl<'a> Read<'a> {
             }
             dec.charge_work(4)?;
             let range = [low.max(after) - 1e-6, high + 1e-6];
-            for hit in super::roots::crossings(&path, range, &f.surface, 1e-7, dec)? {
+            // Only where the line comes to a box that holds some of the surface.
+            let mut hits = Vec::new();
+            for part in f.surface.along_line((o, dir), range, 1e-5) {
+                hits.extend(super::roots::crossings(&path, part, &f.surface, 1e-7, dec)?);
+            }
+            for hit in hits {
                 if hit.t < after {
                     continue;
                 }
@@ -696,9 +718,7 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             b
         }
         Surface::Patch(p) => p.bounds_over(patch_range(solid, chords, face, p)),
-        Surface::Revolution {
-            curve, f, range, ..
-        } => {
+        Surface::Revolution { curve, f, range } => {
             // The curve leaves its chords by no more than their sagitta.
             let sag = 1e-3 * curve.length(*range);
             let mut b = Bounds::EMPTY;

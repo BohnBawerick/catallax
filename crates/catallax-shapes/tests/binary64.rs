@@ -1079,3 +1079,114 @@ fn a_foot_is_sharp_where_the_surface_bends_about_the_point() {
         }
     }
 }
+
+/// Long, thin faces that close round an axis: a tube drawn out along a straight
+/// line, up to a hundred thousand times as long as it is wide. Its far side is a
+/// place where steps end too, no farther off than the tube is wide. A point on
+/// the face, wherever that is, has no distance from it.
+///
+/// One was found in a public part: an ellipse of 22.5 by 5.75, 404 long, whose
+/// parameter starts at 1.584. A search that went down once from each long box
+/// gave the far side.
+#[test]
+fn a_long_thin_closed_face_is_never_answered_with_its_far_side() {
+    let mut dice = Dice(15);
+    let public = ([22.5, 5.75], 404.5, 1.584);
+    let mut shapes = vec![public];
+    for ratio in [1.0, 3.0, 50.0] {
+        for long in [1.0, 1e3, 1e5] {
+            shapes.push(([1.0, 1.0 / ratio], long, 0.0));
+        }
+    }
+    for (half, long, from) in shapes {
+        for (.., f) in frames() {
+            for lean in [0.0, 0.4] {
+                let strand = Conic::Ellipse(half).strand(&f, [from, from + TAU]).unwrap();
+                let row = strand.net().controls().to_vec();
+                // Drawn out along the frame's axis, or leaning from it.
+                let way = f.vector([lean * long, 0.0, long]);
+                let controls: Vec<[f64; 4]> = row
+                    .iter()
+                    .flat_map(|c| {
+                        [-0.5, 0.5].map(|s| {
+                            let w = c[3];
+                            [0, 1, 2, 3].map(|x| if x < 3 { c[x] + s * w * way[x] } else { w })
+                        })
+                    })
+                    .collect();
+                let knots = strand.net().axis(0).knots().to_vec();
+                let ends = vec![-0.5 * long, -0.5 * long, 0.5 * long, 0.5 * long];
+                let degree = [strand.net().axis(0).degree(), 1];
+                let net = Net::new(degree, [knots, ends], controls).unwrap();
+                let [[a, b], [c, d]] = net.domain();
+                for turn in 0..60 {
+                    let uv = [dice.between(a, b), dice.between(c, d)];
+                    let on = net.point(uv);
+                    let off = [0.0, 1e-9, 1e-3, 0.3 * half[1]][turn % 4];
+                    let target = add(on, dice.vector(off));
+                    for seed in [None, Some([0.5 * (a + b), c])] {
+                        let found = net.nearest(target, seed, [true, false], || true).unwrap();
+                        assert!(found.short <= 0.0);
+                        let own = length(sub(target, on));
+                        assert!(
+                            found.at.gap <= own + 1e-9 + 4.0 * net.grain(target),
+                            "{half:?} by {long}, leaning {lean}, at {uv:?}: {} for {own}",
+                            found.at.gap
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Wherever steps end inside a surface, nothing is left that pulls them on: for
+/// points nearer than the surface bends, as far and much farther, from starts
+/// close by and across the whole face. Steps that once came no nearer have to
+/// find back to full ones.
+#[test]
+fn steps_end_where_nothing_pulls_on() {
+    let mut dice = Dice(16);
+    let mut ended = 0;
+    for turn in 0..60 {
+        let wave = [0.05, 0.4, 1.5][turn % 3];
+        let controls = (0..49)
+            .map(|k| {
+                let w = if turn % 2 == 0 {
+                    1.0
+                } else {
+                    dice.between(0.5, 2.0)
+                };
+                let (x, y) = ((k / 7) as f64, (k % 7) as f64);
+                [w * (x + 0.4 * y), w * y, w * dice.between(-wave, wave), w]
+            })
+            .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+        let net = Net::new([3, 3], [knots.clone(), knots], controls).unwrap();
+        for k in 0..200 {
+            let [near, start] = [0, 1].map(|_| [0, 1].map(|_| dice.between(0.0, 4.0)));
+            let target = add(net.point(near), dice.vector([0.1, 1.0, 5.0, 40.0][k % 4]));
+            let stop = net.grain(target);
+            let jet = |uv| Some(net.jet(uv, Knot::Starts));
+            let limits = net.domain().map(Some);
+            let found = climb(jet, target, start, limits, [false; 2], stop).unwrap();
+            // At a border or a knot the surface may bend otherwise beside it.
+            let inside = found.uv.iter().all(|t| (t - t.round()).abs() > 1e-9);
+            if !inside {
+                continue;
+            }
+            ended += 1;
+            let at = net.jet(found.uv, Knot::Starts);
+            let r = sub(target, at.p);
+            for d in at.d {
+                let pull = dot(r, d).abs() / length(d);
+                assert!(
+                    pull <= 64.0 * stop,
+                    "{target:?} from {start:?}: a pull of {pull:e} is left at {:?}",
+                    found.uv
+                );
+            }
+        }
+    }
+    assert!(ended > 3000, "{ended}");
+}

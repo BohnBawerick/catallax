@@ -125,6 +125,9 @@ pub struct SkinOptions {
     /// The largest gap two moved faces may leave at their edge. Faces that
     /// meet at a small angle part by the distance times that angle.
     pub join_mm: f64,
+    /// Whether two parts of the moved skin may run into each other. Only folds
+    /// are ruled out then, and the caller cuts the parts along each other.
+    pub may_meet: bool,
 }
 
 impl Default for SkinOptions {
@@ -132,6 +135,7 @@ impl Default for SkinOptions {
         Self {
             fit_mm: 1e-5,
             join_mm: 5e-3,
+            may_meet: false,
         }
     }
 }
@@ -334,7 +338,11 @@ fn moved(
         &misses,
         dec,
     )?;
-    let found = reach.search(d, dec)?;
+    let found = if options.may_meet {
+        reach.unfolded(d, dec)?
+    } else {
+        reach.search(d, dec)?
+    };
     if let Some(stop) = found.stop {
         return Err(SkinRefusal::TooFar(WallLimit {
             why: stop.why,

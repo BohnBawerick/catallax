@@ -115,9 +115,7 @@ fn beside_feet(sheet: &Sheet, o: V, surface: &Surface, uv: Uv, all: Part) -> Opt
     let turned;
     let (patch, domain) = match surface {
         Surface::Patch(patch) => (patch, patch.domain()),
-        Surface::Revolution {
-            curve, f, range, ..
-        } => {
+        Surface::Revolution { curve, f, range } => {
             turned = turned_patch(curve, f, all)?;
             (&turned, [[f64::NEG_INFINITY, f64::INFINITY], *range])
         }
@@ -1075,6 +1073,7 @@ fn differ(a: &[Vec<Point>], b: &[Vec<Point>], scale: [f64; 2]) -> Option<(f64, [
 
 #[cfg(test)]
 mod tests {
+    use super::super::profile::Profile;
     use super::*;
     use crate::tolerant::edit::geom::Spline;
 
@@ -1191,10 +1190,9 @@ mod tests {
         });
         let across = Frame::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).unwrap();
         let turned = |curve: Curve, range| Surface::Revolution {
-            curve: Box::new(curve),
+            curve: Profile::from(curve),
             f,
             range,
-            strands: Default::default(),
         };
         let wave = |i: usize, j: usize| 0.5 * libm::sin((3 * i + 2 * j) as f64);
         let kinds = [

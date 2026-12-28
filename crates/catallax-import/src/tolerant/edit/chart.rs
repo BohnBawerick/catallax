@@ -662,9 +662,7 @@ impl Chart {
         let limits = self.limits();
         let poles = match &*self.surface {
             Surface::Sphere { .. } | Surface::Cone { .. } => [true; 2],
-            Surface::Revolution {
-                curve, f, range, ..
-            } => range.map(|v| on_axis(curve, f, v)),
+            Surface::Revolution { curve, f, range } => range.map(|v| on_axis(curve, f, v)),
             _ => [false; 2],
         };
         // Two spots on one line of the parameters, as on a circle of

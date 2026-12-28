@@ -707,21 +707,7 @@ impl Strand {
         let there = [l[0].hypot(l[1]), l[2]];
         // In the half plane of the axis: how far out, and how high.
         self.nearest_plane(&Law::Turned(*f, there), range, target, round, pay, |jet| {
-            let own = |d: V| [dot(d, f.x), dot(d, f.y), dot(d, f.z)];
-            let (p, d, e) = (f.local(jet.p), own(jet.d[0]), own(jet.dd[0]));
-            let out = p[0].hypot(p[1]);
-            let (first, second) = if out > 0.0 {
-                let first = (p[0] * d[0] + p[1] * d[1]) / out;
-                let turn = (p[0] * d[1] - p[1] * d[0]) / out;
-                (first, (p[0] * e[0] + p[1] * e[1] + turn * turn) / out)
-            } else {
-                (d[0].hypot(d[1]), 0.0)
-            };
-            Jet {
-                p: [out, p[2], 0.0],
-                d: [[first, d[2], 0.0], [0.0; 3]],
-                dd: [[second, e[2], 0.0], [0.0; 3], [0.0; 3]],
-            }
+            f.half_plane(jet)
         })
     }
     fn nearest_plane(

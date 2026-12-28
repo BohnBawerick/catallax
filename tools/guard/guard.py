@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""The check every batch runs on public parts: each step the way the app sends
+it, against main's recorded answers.
+
+  run      run the list's steps and compare them with the list
+  records  fail where this branch's list expects less than the base's did
+  record   propose steps for new parts and write their lines, answers included
+  full     run every public source with a base probe and this one, and compare
+
+The list is one line for each step of each part. A part's "open" line says where
+its file comes from. See docs/PART-CHECK.md.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+LIST = Path(__file__).resolve().parent / 'list.jsonl'
+# A step's work is bounded by the probe. This only stops a part that hangs.
+TIMEOUT = 600
+
+
+def built(answer):
+    return answer['is'] in ('exact', 'approx')
+
+
+# How far OpenCASCADE's own volume may be off, as a share of it.
+TRUTH_SHARE = 2e-4
+
+
+def agrees(answer, truth, figure='volume'):
+    """Whether an answer's figure is the one an outside measure gives."""
+    return (answer.get(figure) is not None
+            and abs(answer[figure] - truth) <= answer['within'] + TRUTH_SHARE * abs(truth))
+
+
+def misread(answer, truth=None):
+    """The volume OpenCASCADE reads in the saved file, where it is not the
+    volume the file should hold."""
+    expected = answer['volume'] if truth is None else truth
+    if 'file' not in answer or expected is None or agrees(answer, expected, 'file'):
+        return None
+    return answer['file'], expected
+
+
+def worse(old, new, truth=None, fault=False):
+    """Why `new` is a worse answer than the recorded `old`; empty if it is not.
+
+    `truth` is the volume from outside the code. It judges every answer that
+    builds, also one the record refused. `fault` says the recorded answer is
+    known to be wrong, so giving it again is no news.
+    """
+    if new.get('code') in ('crash', 'died', 'timeout') and new.get('code') != old.get('code'):
+        return [f"built -> {new['code']}" if built(old) else f"refused -> {new['code']}"]
+    same = (built(old) and built(new) and old['volume'] is not None and new['volume'] is not None
+            and abs(new['volume'] - old['volume']) <= old['within'] + min(old['within'], new['within']))
+    wrong = []
+    right = False
+    if truth is not None and built(new) and new['volume'] is not None:
+        right = agrees(new, truth)
+        if not right and not (fault and same):
+            wrong = [f"wrong volume {new['volume']:.9g}, outside measure gives {truth:.9g}"]
+    if built(new) and misread(new, truth):
+        unchanged = (built(old) and 'file' in old and abs(new['file'] - old['file'])
+                     <= old['within'] + TRUTH_SHARE * abs(old['file']))
+        if not (fault and unchanged):
+            read, expected = misread(new, truth)
+            wrong.append(f'the saved file reads {read:.9g} in OpenCASCADE, not {expected:.9g}')
+    if not built(old):
+        return wrong
+    if not built(new):
+        return [f"built -> refused ({new.get('code')})"]
+    found = wrong
+    if old['is'] == 'exact' and new['is'] == 'approx':
+        found.append('exact -> approximate')
+    if old.get('read') and not new.get('read', True):
+        found.append('opening leaves no work to read the solid')
+    if old['solids'] != new['solids']:
+        found.append(f"solids {old['solids']} -> {new['solids']}")
+    if old['closed'] == 'closed' and new['closed'] != 'closed':
+        found.append(f"drawing closed -> {new['closed']}")
+    if old['volume'] is not None:
+        if new['volume'] is None:
+            found.append('volume no longer measured')
+        elif not same and not right and not wrong:
+            found.append(f"volume {old['volume']:.9g} -> {new['volume']:.9g}, "
+                         f"stated within {old['within']:.3g}")
+    saved, again = old['reopen'], new['reopen']
+    if saved in ('exact', 'approx'):
+        if again not in ('exact', 'approx'):
+            found.append(f'saved and reopened: {saved} -> {again}')
+        elif saved == 'exact' and again == 'approx':
+            found.append('saved and reopened: exact -> approximate')
+    return found
+
+
+def read_list(text):
+    lines = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        key = (row['part'], row['step'])
+        if key in lines:
+            raise ValueError(f'line {number}: {key} is listed twice')
+        lines[key] = row
+    return lines
+
+
+def write_list(path, rows):
+    Path(path).write_text(''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in rows))
+
+
+def weakened(base, head):
+    """Lines the head's list expects less of than the base's, with no new reason."""
+    found = []
+    for key, old in base.items():
+        part, step = key
+        # A part that is retired, with its reason on its "open" line, may lose
+        # its lines in the same change or any later one.
+        if 'retired' in head.get((part, 'open'), {}) or 'retired' in base.get((part, 'open'), {}):
+            continue
+        new = head.get(key)
+        if new is None:
+            found.append(f'{part} {step}: line removed. Retire the part, or keep the line.')
+            continue
+        # Only what changed: whether an answer is right is the run's to judge.
+        reasons = worse(old['answer'], new['answer'], fault=True)
+        if 'truth' in old and old['truth'] != new.get('truth'):
+            reasons.append('the outside volume changed')
+        if old.get('do') != new.get('do'):
+            reasons.append('the step itself changed')
+        if 'fault' in new and 'fault' not in old:
+            reasons.append('marked as a fault')
+        if reasons and (not new.get('why') or new.get('why') == old.get('why')):
+            found.append(f'{part} {step}: {"; ".join(reasons)}. Give a new "why".')
+    return found
+
+
+def fetch(url, sha256, cache):
+    path = cache / f'{sha256}.step'
+    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
+        return path
+    for attempt in range(5):
+        try:
+            data = urllib.request.urlopen(
+                urllib.parse.quote(url, safe=':/%?=&'), timeout=60).read()
+            if hashlib.sha256(data).hexdigest() != sha256:
+                raise ValueError('the file behind the address has another hash')
+            temporary = path.with_suffix('.part')
+            temporary.write_bytes(data)
+            temporary.replace(path)
+            return path
+        except Exception as error:
+            if attempt == 4:
+                raise RuntimeError(f'{url}: {error}') from error
+            time.sleep(3 * (attempt + 1))
+
+
+def source(row, cache, root=ROOT):
+    """The part's file on disk, fetched if it is another repository's."""
+    if 'file' in row:
+        return root / row['file']
+    return fetch(row['url'], row['sha256'], cache)
+
+
+def tools_of(steps, root=ROOT):
+    """The tool files that steps name by path."""
+    return {step['file']['sha256']: str(root / step['file']['sha256'])
+            for value in steps.values() if isinstance(value, list)
+            for step in value if 'file' in step}
+
+
+def probe(binary, job, timeout=TIMEOUT):
+    """The probe's output lines for one job, and why it stopped if it did not end well."""
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+        json.dump(job, handle)
+    try:
+        done = subprocess.run(
+            [str(binary), handle.name], capture_output=True, timeout=timeout,
+            env={**os.environ, 'CATALLAX_THREADS': '1'})
+        out, stopped = done.stdout, None if done.returncode == 0 else 'died'
+    except subprocess.TimeoutExpired as late:
+        out, stopped = late.stdout or b'', 'timeout'
+    finally:
+        os.unlink(handle.name)
+    lines = []
+    for line in out.decode(errors='replace').splitlines():
+        try:
+            lines.append(json.loads(line))
+        except ValueError:
+            stopped = stopped or 'died'
+    return lines, stopped
+
+
+def run_part(binary, part, steps, cache, chord, root=ROOT):
+    """Answers for a part's steps: {step: answer} and the seconds it took.
+    OpenCASCADE reads each saved file."""
+    import truth
+    start = time.monotonic()
+    path = source(part, cache, root)
+    job = {'file': str(path), 'chord': chord, 'steps': steps, 'tools': tools_of(steps, root)}
+    if 'work' in part:
+        job['work'] = part['work']
+    with tempfile.TemporaryDirectory() as saves:
+        job['saves'] = saves
+        lines, stopped = probe(binary, job)
+        found = {line['step']: line['answer'] for line in lines}
+        saved = [name for answer in found.values() for name in answer.get('files', [])]
+        read = truth.file_volumes(saved) if saved else {}
+        for answer in found.values():
+            files = answer.pop('files', None)
+            if files:
+                # A file that cannot be read holds nothing.
+                answer['file'] = float(f"{sum(read.get(name, 0.0) for name in files):.10g}")
+    for name in steps:
+        if name not in found:
+            # A file that does not open answers for every step on it.
+            code = stopped or found.get('open', {}).get('code', 'died')
+            found[name] = {'is': 'refused', 'code': code}
+    return found, time.monotonic() - start
+
+
+def by_part(rows):
+    retired = {part for part, step in rows if 'retired' in rows[part, step] and step == 'open'}
+    parts = {}
+    for (part, _), row in rows.items():
+        if part not in retired:
+            parts.setdefault(part, []).append(row)
+    return parts
+
+
+def shard_of(parts, shard, shards):
+    """Parts of one shard, the recorded seconds spread evenly over the shards."""
+    loads = [0.0] * shards
+    mine = []
+    cost = {name: next((r['seconds'] for r in rows if 'seconds' in r), 1) for name, rows in parts.items()}
+    for name in sorted(parts, key=lambda n: (-cost[n], n)):
+        target = loads.index(min(loads))
+        loads[target] += cost[name]
+        if target == shard - 1:
+            mine.append(name)
+    return mine
+
+
+def need_judge():
+    try:
+        import OCP  # noqa: F401
+    except ImportError:
+        raise SystemExit('OpenCASCADE is needed to judge the saved files: '
+                         'pip install cadquery-ocp==8.0.1.1.0')
+
+
+def run(args):
+    need_judge()
+    rows = read_list(args.list.read_text())
+    parts = by_part(rows)
+    shard, shards = (int(n) for n in args.shard.split('/'))
+    names = shard_of(parts, shard, shards)
+    if args.parts:
+        names = [name for name in names if name in args.parts.split(',')]
+    args.cache.mkdir(parents=True, exist_ok=True)
+
+    def one(name):
+        lines = parts[name]
+        head = next(row for row in lines if row['step'] == 'open')
+        steps = {row['step']: row.get('do') for row in lines}
+        return name, run_part(args.probe, head, steps, args.cache, head['chord'])
+
+    failures, better, results = [], [], []
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for name, (found, seconds) in pool.map(one, names):
+            for row in parts[name]:
+                step, old, new = row['step'], row['answer'], found[row['step']]
+                results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1)})
+                reasons = worse(old, new, row.get('truth'), 'fault' in row)
+                if reasons:
+                    failures.append(f'{name} {step}: {"; ".join(reasons)}')
+                elif (not built(old) and built(new)) or (built(old) and worse(new, old)):
+                    better.append(f'{name} {step}')
+            print(f'{name}: {seconds:.0f} s', flush=True)
+    if args.out:
+        write_list(args.out, results)
+    report = [f'{len(names)} parts, {len(results)} steps, {len(failures)} worse than recorded.']
+    report += [f'- {line}' for line in sorted(failures)]
+    if better:
+        report.append(f'Better than recorded, so record them: {", ".join(sorted(better))}')
+    say('\n'.join(report))
+    return 1 if failures else 0
+
+
+def say(text):
+    print(text, flush=True)
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with open(summary, 'a') as out:
+            out.write(text + '\n')
+
+
+def records(args):
+    head = read_list(args.list.read_text())
+    relative = args.list.resolve().relative_to(ROOT).as_posix()
+    show = subprocess.run(['git', '-C', str(ROOT), 'show', f'{args.base}:{relative}'], capture_output=True)
+    if show.returncode:
+        say('The base has no list.')
+        return 0
+    found = weakened(read_list(show.stdout.decode()), head)
+    say('\n'.join([f'{len(found)} recorded answers weakened without a reason.'] + [f'- {f}' for f in found]))
+    return 1 if found else 0
+
+
+def propose(binary, part, cache, root=ROOT):
+    """A part's chord and steps, from its own faces."""
+    lines, stopped = probe(binary, {'file': str(source(part, cache, root)), 'pick': True})
+    if lines and 'steps' in lines[-1]:
+        return f"{lines[-1]['chord']:.6f}".rstrip('0').rstrip('.'), lines[-1]['steps']
+    return '0.01', {'open': None}
+
+
+def record_part(binary, part, cache, root=ROOT):
+    """The list's lines for one part. A source may carry its own steps and chord."""
+    chord, steps = part.get('chord'), part.get('steps')
+    if chord is None or steps is None:
+        picked_chord, picked = propose(binary, part, cache, root)
+        chord = chord or picked_chord
+        steps = {**picked, **(steps or {})}
+    found, seconds = run_part(binary, part, steps, cache, chord, root)
+    lines = []
+    # The part's "open" line first: it says where the file comes from.
+    for name in sorted(steps, key=lambda name: (name != 'open', name)):
+        step = steps[name]
+        line = {'part': part['part'], 'step': name}
+        if name == 'open':
+            line.update({key: part[key] for key in ('url', 'sha256', 'file', 'work') if key in part})
+            line.update(chord=chord, seconds=max(1, round(seconds)))
+        else:
+            line['do'] = step
+        line['answer'] = {k: v for k, v in found[name].items() if k != 'work'}
+        fault = part.get('faults', {}).get(name)
+        if fault:
+            line['fault'] = fault
+        if name in part.get('truth', {}):
+            line.update(truth=float(f"{part['truth'][name]:.10g}"), truth_by='formula')
+        lines.append(line)
+    return lines
+
+
+def record(args):
+    """Writes lines for the sources, in their order. Sources are one JSON part a line."""
+    need_judge()
+    parts = [json.loads(line) for line in args.sources.read_text().splitlines() if line.strip()]
+    args.cache.mkdir(parents=True, exist_ok=True)
+    shard, shards = (int(n) for n in args.shard.split('/'))
+    parts = parts[shard - 1::shards]
+    rows = []
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for lines in pool.map(lambda part: record_part(args.probe, part, args.cache), parts):
+            rows += lines
+            print(f"{lines[0]['part']}: {lines[0]['seconds']} s", flush=True)
+            write_list(args.out, rows)
+    return 0
+
+
+def full(args):
+    """Every source, with the steps the base proposes, on the base and on this probe."""
+    need_judge()
+    parts = [json.loads(line) for line in args.sources.read_text().splitlines() if line.strip()]
+    args.cache.mkdir(parents=True, exist_ok=True)
+    shard, shards = (int(n) for n in args.shard.split('/'))
+    parts = parts[shard - 1::shards]
+
+    def one(part):
+        before = record_part(args.base_probe, part, args.cache)
+        steps = {row['step']: row.get('do') for row in before}
+        after, _ = run_part(args.probe, part, steps, args.cache, before[0]['chord'])
+        if args.judge:
+            import truth
+            truth.add_truths({(r['part'], r['step']): r for r in before}, args.cache, 1)
+        return before, after
+
+
+    failures, results, total = [], [], 0
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for before, after in pool.map(one, parts):
+            for row in before:
+                total += 1
+                new = after[row['step']]
+                results.append({**row, 'head': new})
+                reasons = worse(row['answer'], new, row.get('truth'))
+                if reasons:
+                    failures.append(f"{row['part']} {row['step']}: {'; '.join(reasons)}")
+            print(before[0]['part'], flush=True)
+            if args.out:
+                write_list(args.out, results)
+    say('\n'.join([f'{len(parts)} parts, {total} steps, {len(failures)} worse than the base.']
+                  + [f'- {line}' for line in failures]))
+    return 1 if failures else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name, function in (('run', run), ('records', records), ('record', record), ('full', full)):
+        command = commands.add_parser(name)
+        command.set_defaults(function=function)
+        command.add_argument('--list', type=Path, default=LIST)
+        if name == 'records':
+            command.add_argument('--base', required=True)
+            continue
+        command.add_argument('--probe', type=Path, required=True)
+        command.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'catallax-guard')
+        command.add_argument('--jobs', type=int, default=4)
+        command.add_argument('--shard', default='1/1')
+        command.add_argument('--out', type=Path, required=name == 'record')
+        if name == 'run':
+            command.add_argument('--parts', help='only these parts, comma separated')
+        else:
+            command.add_argument('--sources', type=Path, required=True)
+        if name == 'full':
+            command.add_argument('--base-probe', type=Path, required=True)
+            command.add_argument('--judge', action='store_true',
+                                 help='judge volumes by OpenCASCADE too (needs cadquery-ocp)')
+    args = parser.parse_args()
+    return args.function(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

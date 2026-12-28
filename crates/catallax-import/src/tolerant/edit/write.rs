@@ -654,14 +654,7 @@ fn trace(
                 let foot = read(t, seed);
                 let turned =
                     (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
-                // Along a step of the surface the last digit of a parameter
-                // decides on which side the place is. Parameters that are one
-                // to that are one.
-                let one: Uv = std::array::from_fn(|i| {
-                    let same = (uv[i] - foot[i]).abs() <= 1e-12 * (1.0 + foot[i].abs());
-                    if same { foot[i] } else { uv[i] }
-                });
-                let at = surface.point(one);
+                let at = surface.point(uv);
                 turned
                     || dist(at, surface.point(foot)) > 1e-6
                         && !(short && dist(at, e.curve.point(inside(t))) <= 1.5 * e.tol)
@@ -797,33 +790,29 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
     }
 }
 
-/// The nodes of a path with slopes that its places bear out. Where a parameter is
-/// the same at both ends of a stretch, a slope of a last digit would lead the path
-/// off the line, and over a step of the surface if there is one along it. At a pole
-/// the slope of the angle is noise of any size. So a slope there, and in any stretch
-/// without a length to speak of, is no more than keeps the path between its ends
-/// (Fritsch and Carlson, "Monotone piecewise cubic interpolation", SIAM Journal on
-/// Numerical Analysis 17, 1980).
+/// The nodes of a path with slopes that its places bear out. At a pole the slope
+/// of the angle is noise of any size. So in a stretch without a length to speak of
+/// a slope is no more than keeps the path between its ends (Fritsch and Carlson,
+/// "Monotone piecewise cubic interpolation", SIAM Journal on Numerical Analysis 17,
+/// 1980).
 fn settled(nodes: &[Node<2>], at: impl Fn(f64) -> V) -> Vec<Node<2>> {
     let mut out = nodes.to_vec();
     for k in 1..nodes.len() {
         let (from, to) = (nodes[k - 1], nodes[k]);
-        let short = dist(at(from.t), at(to.t)) <= SHORT;
+        if dist(at(from.t), at(to.t)) > SHORT {
+            continue;
+        }
         for i in 0..2 {
-            let way = to.p[i] - from.p[i];
-            let still = way.abs() <= 1e-12 * (1.0 + from.p[i].abs());
-            if still || short {
-                let even = if still { 0.0 } else { way / (to.t - from.t) };
-                let held = |d: f64| {
-                    if d * even > 0.0 {
-                        d.abs().min(3.0 * even.abs()).copysign(even)
-                    } else {
-                        0.0
-                    }
-                };
-                out[k - 1].d[1][i] = held(from.d[1][i]);
-                out[k].d[0][i] = held(to.d[0][i]);
-            }
+            let even = (to.p[i] - from.p[i]) / (to.t - from.t);
+            let held = |d: f64| {
+                if d * even > 0.0 {
+                    d.abs().min(3.0 * even.abs()).copysign(even)
+                } else {
+                    0.0
+                }
+            };
+            out[k - 1].d[1][i] = held(from.d[1][i]);
+            out[k].d[0][i] = held(to.d[0][i]);
         }
     }
     out

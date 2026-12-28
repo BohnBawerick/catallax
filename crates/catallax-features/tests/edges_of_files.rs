@@ -169,29 +169,6 @@ fn block_with_a_crease() -> Vec<u8> {
     block_under(file, top, 15.0, [10.0001, 10.0])
 }
 
-/// A block 20 by 20 by 10 whose top goes on past its right side, and has a step
-/// of a few ten thousandths there. Its edges are half way up the step.
-fn block_beside_a_step() -> Vec<u8> {
-    let mut file = File::default();
-    let rows: Vec<String> = [
-        (-10.0, 10.0),
-        (10.0, 10.0),
-        (10.0, 10.0004),
-        (30.0, 10.0004),
-    ]
-    .iter()
-    .map(|(x, z)| {
-        let row = [0.0, 5.0, 20.0].map(|y| format!("#{}", file.point([*x, y, *z])));
-        format!("({})", row.join(","))
-    })
-    .collect();
-    let top = file.add(format!(
-        "B_SPLINE_SURFACE_WITH_KNOTS('',1,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(3,3),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)",
-        rows.join(",")
-    ));
-    block_under(file, top, 10.0002, [10.0002; 2])
-}
-
 /// A block 20 by 20 under a given top, with the height of its corners and of the
 /// middles of its front and back edges.
 fn block_under(mut file: File, top: usize, high: f64, middles: [f64; 2]) -> Vec<u8> {
@@ -435,10 +412,4 @@ fn an_edge_may_cross_a_crease_that_it_misses_by_a_little() {
         16.0,
         expected,
     );
-}
-
-#[test]
-fn an_edge_may_run_along_a_step_of_its_face() {
-    let expected = 4000.0 - 10.0 * PI;
-    known("step", &block_beside_a_step(), [5.0, 10.0], 11.0, expected);
 }

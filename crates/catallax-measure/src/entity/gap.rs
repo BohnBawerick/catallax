@@ -1190,12 +1190,13 @@ pub(super) fn fit(
     bodies: [BodyId; 2],
     limit: &Rational,
     loose: &dyn Fn(FaceId) -> Rational,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<Fit> {
     let limit = Interval::from_rational(limit).lo().max(0.0);
     let off = |face: FaceId| Interval::from_rational(&loose(face)).hi();
-    let (found, fit) = nearest::fit(model, bodies, limit, &off, accuracy, dec)?;
+    let (found, fit) = nearest::fit(model, bodies, limit, &off, meet, accuracy, dec)?;
     let most = bodies.map(|body| {
         let faces = model.faces_of_body(body);
         faces.iter().map(|face| off(*face)).fold(0.0, f64::max)
@@ -1216,6 +1217,10 @@ pub(super) fn fit(
         }));
     };
     Ok(Answer::exact(match fit.depth {
+        Depth::Exact => Fit::Touching {
+            within: Rational::zero(),
+            near: Rational::zero(),
+        },
         Depth::Within(depth) => Fit::Touching {
             within: &plain(depth.max(found.hi)) + &plain(fit.loose),
             near: plain(found.hi),

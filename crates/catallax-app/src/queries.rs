@@ -647,8 +647,14 @@ fn fitted(
             .and_then(|bounds| bounds.get(&face).cloned())
             .unwrap_or_else(Rational::zero)
     };
+    // Where the parts meet to the last digit, the exact proof is cheap and says
+    // more than any length.
+    let mut meet =
+        |dec: &mut Decider| slack.is_none() && meet_exactly(model, first, second, accuracy, dec);
     let found = catallax_numbers::refund_on_refusal(|| {
-        catallax_measure::fit(model, first, second, limit, &loose, accuracy, dec)
+        catallax_measure::fit(
+            model, first, second, limit, &loose, &mut meet, accuracy, dec,
+        )
     });
     dec.check_deadline()?;
     let marks = || {
@@ -660,14 +666,7 @@ fn fitted(
     let mut near = None;
     match found {
         Ok(found) => match found.value {
-            Fit::Touching { within, near } => {
-                // Boundaries this near may meet, and the exact proof tells.
-                let rounding = Rational::from_ratio(1, 1_000_000_000).expect("fixed ratio");
-                let exact = slack.is_none()
-                    && (within.is_zero()
-                        || near <= rounding && meet_exactly(model, first, second, dec));
-                dec.check_deadline()?;
-                let within = if exact { Rational::zero() } else { within };
+            Fit::Touching { within, .. } => {
                 return Ok(touch(marks(), within));
             }
             Fit::Apart(gap) if slack.is_none() => {
@@ -727,16 +726,41 @@ fn fitted(
     }
 }
 
-/// Whether two solids touch exactly where their boundaries come together.
-fn meet_exactly(model: &Model, first: BodyId, second: BodyId, dec: &mut Decider) -> bool {
+/// Whether two solids are proved to touch exactly: they share nothing, and their
+/// boundaries meet. Parts that meet to the last digit show it for little work, and
+/// the rest need not be asked for long.
+fn meet_exactly(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> bool {
+    const WORK: u64 = 400_000;
     let exact = |_: FaceId| Rational::zero();
-    catallax_numbers::refund_on_refusal(|| {
-        match share_no_interior(model, first, second, &exact, dec) {
-            Ok(Interiors::Disjoint(contact)) if contact.touching => Ok(()),
-            _ => Err(()),
+    let open = || Refusal::new("app.relation-overlap", "no exact contact is proved");
+    let found = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(WORK);
+        let apart = catallax_numbers::refund_on_refusal(|| {
+            match share_no_interior(model, first, second, &exact, dec) {
+                Ok(Interiors::Disjoint(contact)) => Ok(contact.touching),
+                _ => Err(()),
+            }
+        });
+        if apart == Ok(true) {
+            return Ok(());
         }
-    })
-    .is_ok()
+        if apart.is_err() {
+            let shared = overlap_volume(model, first, second, accuracy, dec)
+                .map_err(|refused| refused.refusal)?;
+            if !shared.value.hi.is_zero() {
+                return Err(open());
+            }
+        }
+        let meet = boundaries_meet(&mut model.clone(), first, second, dec)?;
+        meet.value.then_some(()).ok_or_else(open)
+    });
+    found.is_ok()
 }
 
 fn relate(

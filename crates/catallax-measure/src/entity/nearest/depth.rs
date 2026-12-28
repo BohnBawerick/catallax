@@ -72,6 +72,8 @@ const LOOKED: usize = 60_000;
 /// What is known of the depth.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Depth {
+    /// The two were proved to touch exactly, so nothing was measured.
+    Exact,
     /// No place of either boundary is deeper in the other solid than this.
     Within(f64),
     /// A place of a boundary is deeper in the other solid than asked, or lies that
@@ -173,6 +175,8 @@ pub(super) struct Deep<'s, 'a> {
     /// The place of a neighbour last found too high over a wall.
     highest: Count<Option<F3>>,
     looked: Count<usize>,
+    /// The most of these that one direction may take.
+    looks: usize,
     /// The most that two faces with a wall between them may be off together.
     beside: Count<f64>,
     scratch: RefCell<Option<Model>>,
@@ -208,6 +212,7 @@ impl<'s, 'a> Deep<'s, 'a> {
             ups: RefCell::new(BTreeMap::new()),
             highest: Count::new(None),
             looked: Count::new(0),
+            looks: LOOKED,
             beside: Count::new(0.0),
             scratch: RefCell::new(None),
             loose,
@@ -227,25 +232,40 @@ impl<'s, 'a> Deep<'s, 'a> {
     }
 
     fn both(&mut self, dec: &mut Decider) -> Result<Depth, Refusal> {
-        // Most solids that overlap show it at a corner or amid a face.
+        match self.plainly(dec)? {
+            Some(found) => Ok(found),
+            None => self.proved(0, dec),
+        }
+    }
+
+    /// A deep place where most solids that overlap have one: at a corner or amid
+    /// a face.
+    fn plainly(&mut self, dec: &mut Decider) -> Result<Option<Depth>, Refusal> {
         for own in 0..2 {
             self.own = own;
             self.walls.borrow_mut().clear();
             self.sunken.set(0);
-            if let Some(found) = self.corners(dec)? {
-                return Ok(found);
-            }
-            if let Some(found) = self.middles(dec)? {
+            let found = match self.corners(dec)? {
+                None => self.middles(dec)?,
+                found => found,
+            };
+            if found.is_some() {
                 return Ok(found);
             }
         }
+        Ok(None)
+    }
+
+    /// The depth from bounds of every piece. Of the places that seem deep, as many
+    /// as `sunken` says count as looked at already.
+    fn proved(&mut self, sunken: usize, dec: &mut Decider) -> Result<Depth, Refusal> {
         let mut most = 0.0_f64;
         for own in 0..2 {
             self.own = own;
             self.tried.borrow_mut().clear();
             self.walls.borrow_mut().clear();
             self.looked.set(0);
-            self.sunken.set(0);
+            self.sunken.set(sunken);
             match self.one(dec)? {
                 Depth::Within(depth) => most = most.max(depth),
                 other => return Ok(other),
@@ -660,7 +680,7 @@ impl<'s, 'a> Deep<'s, 'a> {
         ));
         for _ in 0..LOOKS {
             self.looked.set(self.looked.get() + 1);
-            if self.looked.get() > LOOKED {
+            if self.looked.get() > self.looks {
                 return None;
             }
             let Some(at) = (0..open.len()).max_by(|&i, &j| open[i].0[0].total_cmp(&open[j].0[0]))
@@ -996,7 +1016,7 @@ impl<'s, 'a> Deep<'s, 'a> {
         while let Some(mut task) = open.pop() {
             dec.check_deadline()?;
             steps += 1;
-            if steps > STEPS || self.looked.get() > LOOKED {
+            if steps > STEPS || self.looked.get() > self.looks {
                 return Ok(Depth::Open);
             }
             if task.own.inside == Where::Across && self.is_ready(self.own, task.own.at) {
@@ -1144,7 +1164,7 @@ impl<'s, 'a> Deep<'s, 'a> {
             let name = name(self.own, own, dec);
             add(name, wall, &mut walls, dec);
         }
-        if let Some(depth) = self.before_theirs(task, &walls, &theirs) {
+        if let Some(depth) = self.before_theirs(task, &walls, &theirs, dec) {
             return Step::Held(depth);
         }
         let first = self.behind_one(task, &walls, None, dec);
@@ -1153,6 +1173,11 @@ impl<'s, 'a> Deep<'s, 'a> {
         }
         let second = self.before_one(task, &walls, dec);
         if let Try::Held(depth) = second {
+            return Step::Held(depth);
+        }
+        if let Some(few) = self.cover(task, &walls, dec)
+            && let Try::Held(depth) = self.behind_one(task, &walls, Some(&few), dec)
+        {
             return Step::Held(depth);
         }
         // One wall for each face near the piece, the nearest of its spans.
@@ -1194,47 +1219,175 @@ impl<'s, 'a> Deep<'s, 'a> {
     /// `theirs` names each neighbour's own wall.
     ///
     /// The place of the boundary nearest a place in the other solid lies square to
-    /// it. On a face, then, the place in the solid is just as far behind the face's
-    /// own surface as it is deep. On an edge or a corner the way to it mixes the
-    /// ways to the fronts of the faces there. With no two of them opposed it goes
-    /// at least as far along one as the length over the root of their number.
-    fn before_theirs(&self, task: &Task, walls: &Walls, theirs: &[Option<usize>]) -> Option<f64> {
+    /// it: straight to the front of a face, or on an edge or a corner a mix of the
+    /// ways to the fronts of the faces there. So a place in front of the surfaces
+    /// of all of them is out of the solid, and a step that leads to one is no
+    /// shorter than the place is deep.
+    ///
+    /// Where the faces are not opposed no step is needed ([`Self::mixed_ways`]).
+    fn before_theirs(
+        &self,
+        task: &Task,
+        walls: &Walls,
+        theirs: &[Option<usize>],
+        dec: &mut Decider,
+    ) -> Option<f64> {
         let Task { own, near } = task;
         let mut needs: BTreeMap<usize, f64> = BTreeMap::new();
-        let mut faces: BTreeMap<usize, usize> = BTreeMap::new();
         let mut most = f64::INFINITY;
         for (i, piece) in near.iter().enumerate() {
             let at = theirs[i]?;
             let room = self.allowed(own.at, piece.at);
             most = most.min(room);
-            let behind = walls[at].1.filter(|behind| *behind <= room)?;
             // Each lies on its own surface, so nothing of it is in front.
-            if behind > 0.0 {
-                needs.insert(at, behind);
-                faces.insert(at, piece.at);
-            }
+            needs.insert(at, walls[at].1.filter(|behind| *behind <= room)?);
         }
         let need = needs.values().fold(0.0_f64, |m, x| m.max(*x));
         let smooth = near.iter().all(|piece| !piece.cell.is_sharp());
-        let one = faces.values().collect::<BTreeSet<_>>().len() < 2;
-        if one && smooth {
+        if smooth && (needs.len() < 2 || need <= 0.0) {
             return (need <= most).then_some(need);
         }
         let rises: Option<Vec<(Rise, f64)>> = needs
             .iter()
             .map(|(&at, &need)| Some((walls[at].0.rise(&own.cell, self.reach)?, need)))
             .collect();
-        let rises = rises?;
-        if let Some(depth) = climb(&rises).filter(|depth| *depth <= most) {
+        let step = rises.and_then(|rises| climb(&rises));
+        if let Some(depth) = step.filter(|depth| *depth <= most) {
             return Some(depth);
         }
-        let opposed = rises.iter().enumerate().any(|(i, (a, _))| {
-            rises[..i]
-                .iter()
-                .any(|(b, _)| dot(&a.way, &b.way).lo() < 0.0)
+        let longer = self.mixed_ways(task, walls, theirs, dec)?;
+        let depth = (point(need) * point(longer)).hi();
+        (smooth && depth <= most).then_some(depth)
+    }
+
+    /// The unit normals of a neighbour on a spline as far as it is near a piece.
+    fn close_way(&self, own: &Piece, piece: &Piece, dec: &mut Decider) -> Option<Option<P3>> {
+        const CUTS: usize = 40;
+        const WIDE: f64 = 0.1;
+        let mut held: Option<P3> = None;
+        let mut open = vec![piece.clone()];
+        let mut left = CUTS;
+        while let Some(part) = open.pop() {
+            if self.apart(own, &part, dec) > self.reach {
+                continue;
+            }
+            let slopes = part.cell.slopes();
+            let [a, b] = slopes.as_slice() else {
+                return None;
+            };
+            let normal = cross(a, b);
+            let long = length(&normal);
+            let way = (long.lo() > 0.0).then(|| normal.map(|x| x / long));
+            let wide = way.is_none_or(|way| way.iter().any(|x| x.width() > WIDE));
+            if wide && left > 0 && part.reach() > NEAR {
+                left -= 1;
+                let axis = usize::from(part.cell.measure(1)[0] > part.cell.measure(0)[0]);
+                for cell in part.cell.halves(axis, dec)? {
+                    open.push(self.single_part(&part, cell));
+                }
+                continue;
+            }
+            let way = way?;
+            held = Some(held.map_or(way, |held| std::array::from_fn(|k| held[k].hull(&way[k]))));
+        }
+        Some(held)
+    }
+
+    /// Part of a piece, wherever the face ends.
+    fn single_part(&self, piece: &Piece, cell: Cell) -> Piece {
+        Piece {
+            cell,
+            held: None,
+            sides: Rc::default(),
+            ..piece.clone()
+        }
+    }
+
+    /// How much deeper a place may be than it is behind any surface near it, by how
+    /// far the faces there are opposed.
+    ///
+    /// Let the way to the nearest place be a sum of the ways n to the fronts there,
+    /// each by a share a of no less than zero, and the place be behind each surface
+    /// by h. The square of the depth is then the sum of a h, and also the square of
+    /// that sum of ways. The latter is at least c times the sum of the squares of a,
+    /// where c is one less the products under zero of one way with the others, for
+    /// the way that has most of them (S. Gershgorin, 1931). The shares of those p
+    /// ways whose surfaces the place is behind add up to no more than the root of p
+    /// times the root of the squares' sum. So the depth is at most the greatest h
+    /// times the root of p over c.
+    ///
+    /// The spans of one spline count as one way where they agree to 0.9.
+    fn mixed_ways(
+        &self,
+        task: &Task,
+        walls: &Walls,
+        theirs: &[Option<usize>],
+        dec: &mut Decider,
+    ) -> Option<f64> {
+        const ROOM: f64 = 0.01;
+        let Task { own, near } = task;
+        let front = |at: usize| {
+            if self.is_out(self.other(), at) {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        // The ways of each face, and of each span of a spline.
+        let mut ways: Vec<(usize, P3)> = Vec::new();
+        let mut round: BTreeSet<usize> = BTreeSet::new();
+        let mut behind: BTreeSet<usize> = BTreeSet::new();
+        for (piece, at) in near.iter().zip(theirs) {
+            let (wall, need) = &walls[(*at)?];
+            if (*need)? > 0.0 {
+                behind.insert(piece.at);
+            }
+            if self.sides[self.other()].surface(piece.at, dec).is_some() {
+                if round.insert(piece.at) {
+                    ways.push((piece.at, wall.rise(&own.cell, self.reach)?.change));
+                }
+                continue;
+            }
+            // Cut to what is near, nothing of it may be left.
+            if let Some(way) = self.close_way(own, piece, dec)? {
+                ways.push((piece.at, way.map(|x| x * point(front(piece.at)))));
+            }
+        }
+        // Spans that do not agree are ways of their own.
+        let mut lone: BTreeSet<usize> = BTreeSet::new();
+        for (i, (at, way)) in ways.iter().enumerate() {
+            let same = ways[..i].iter().filter(|(other, _)| other == at);
+            for (_, second) in same {
+                if dot(way, second).lo() < 0.9 {
+                    lone.insert(*at);
+                }
+            }
+        }
+        let group = |i: usize| {
+            let at = ways[i].0;
+            (at, if lone.contains(&at) { i + 1 } else { 0 })
+        };
+        // How far each way is opposed to every other one at most.
+        let mut opposed: BTreeMap<(usize, usize), BTreeMap<(usize, usize), f64>> = BTreeMap::new();
+        for i in 0..ways.len() {
+            let row = opposed.entry(group(i)).or_default();
+            for j in (0..ways.len()).filter(|j| group(*j) != group(i)) {
+                let slot = row.entry(group(j)).or_insert(0.0);
+                *slot = slot.max(-dot(&ways[i].1, &ways[j].1).lo());
+            }
+        }
+        let least = opposed.iter().fold(1.0_f64, |least, ((at, _), row)| {
+            let spans = ways.iter().filter(|(other, _)| other == at).count();
+            let own = if spans > 1 && !lone.contains(at) {
+                0.9
+            } else {
+                1.0
+            };
+            // The ways are those next to the piece, not at the place itself.
+            least.min(own - ROOM - row.values().sum::<f64>())
         });
-        let depth = need * (rises.len() as f64).sqrt() * 1.001;
-        (!opposed && depth <= most).then_some(depth)
+        let count = opposed.keys().filter(|(at, _)| behind.contains(at)).count();
+        (least > 0.05).then(|| (count.max(1) as f64 / least).sqrt() * (1.0 + 1e-9))
     }
 
     /// Whether the piece is in front of all of some walls, and every place of the
@@ -1308,6 +1461,47 @@ impl<'s, 'a> Deep<'s, 'a> {
         found
     }
 
+    /// A few walls that the piece is in front of, with each neighbour behind one of
+    /// them and no two opposed. Where several parts of the other solid meet, some of
+    /// its faces look away from each other, and not all of them are needed.
+    fn cover(&self, task: &Task, walls: &Walls, dec: &mut Decider) -> Option<Vec<usize>> {
+        let Task { own, near } = task;
+        let normals: Vec<Option<F3>> = walls
+            .iter()
+            .map(|(wall, behind)| {
+                let normal = behind.and_then(|_| wall.normal(&own.cell))?;
+                Some(normal.map(|x| x.mid()))
+            })
+            .collect();
+        let mut left: BTreeSet<usize> = (0..near.len()).collect();
+        let mut used: Vec<usize> = Vec::new();
+        while !left.is_empty() {
+            let mut best: Option<(usize, Vec<usize>)> = None;
+            for at in 0..walls.len() {
+                let Some(normal) = &normals[at] else {
+                    continue;
+                };
+                let opposed =
+                    |other: &usize| normals[*other].is_none_or(|other| fdot(normal, &other) < -0.5);
+                if used.contains(&at) || used.iter().any(opposed) {
+                    continue;
+                }
+                let held: Vec<usize> = left
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.alone(task, (at, i), walls, dec).is_some())
+                    .collect();
+                if held.len() > best.as_ref().map_or(0, |(_, held)| held.len()) {
+                    best = Some((at, held));
+                }
+            }
+            let (at, held) = best?;
+            used.push(at);
+            left.retain(|i| !held.contains(i));
+        }
+        (used.len() > 1).then_some(used)
+    }
+
     /// Whether everything of the other boundary near a piece is behind all of
     /// some walls, and every place of the piece in front of one or another of
     /// them: a flat face beside what stands on it or goes through it.
@@ -1362,18 +1556,19 @@ impl<'s, 'a> Deep<'s, 'a> {
     /// The length of a step that takes every place of a piece in front of all
     /// the walls of a group, if no more than allowed.
     fn depth_of(&self, own: &Piece, walls: &Walls, group: &Group, most: f64) -> Option<f64> {
-        let mut needs: Vec<(Rise, f64)> = Vec::new();
+        let mut needs: Vec<(&Wall, f64)> = Vec::new();
         for (&at, up) in group {
             let (wall, behind) = &walls[at];
-            let need = (point((*behind)?) + point(*up)).hi();
-            if need > 0.0 {
-                needs.push((wall.rise(&own.cell, self.reach)?, need));
-            }
+            needs.push((&**wall, (point((*behind)?) + point(*up)).hi()));
         }
-        if needs.is_empty() {
+        if needs.iter().all(|(_, need)| *need <= 0.0) {
             return Some(0.0);
         }
-        climb(&needs).filter(|depth| *depth <= most)
+        let rises: Option<Vec<(Rise, f64)>> = needs
+            .iter()
+            .map(|(wall, need)| Some((wall.rise(&own.cell, self.reach)?, *need)))
+            .collect();
+        climb(&rises?).filter(|depth| *depth <= most)
     }
 
     /// Whether the front of a group of walls is out of the other solid beside a
@@ -2233,3 +2428,6 @@ fn lean_together(cell: &Cell, normals: &[P3]) -> bool {
     let way = plus(&times(a, point(x)), &times(b, point(y)));
     normals.iter().all(|n| dot(n, &way).lo() > 0.0)
 }
+
+#[cfg(test)]
+mod tests;

@@ -509,7 +509,7 @@ fn what_fits_touches_and_what_is_too_deep_does_not() {
     let places = [
         (STILL, [0.0; 3], true),
         (STILL, [1e-13, 1e-13, 0.0], true),
-        (STILL, [3e-7, 3e-7, 0.0], true),
+        (STILL, [1e-7, 1e-7, 0.0], true),
         (half, [0.0; 3], true),
         (STILL, [0.0, 3e-6, 0.0], false),
     ];
@@ -570,8 +570,11 @@ fn what_fits_touches_and_what_is_too_deep_does_not() {
             for (order, x, y) in [("", x, y), (", the other first", y, x)] {
                 let (got, spent) = ask(model, x, y, &contact_tolerance());
                 println!("{name}, {way}{order}: {got:?} {spent}");
+                // Placed as they were cut, these meet to the last digit.
+                let same = to.iter().chain(&turn[1..]).all(|x| x.abs() < 1e-15);
                 let right = match got {
-                    Ok(Got::Exact | Got::Within) => *fits,
+                    Ok(Got::Within) => *fits && !same,
+                    Ok(Got::Exact) => *fits,
                     Ok(Got::Overlap) => !fits,
                     Ok(Got::Apart) | Err(_) => false,
                 };

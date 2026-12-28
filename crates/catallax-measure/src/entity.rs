@@ -75,12 +75,13 @@ pub(crate) fn fit(
     bodies: [BodyId; 2],
     limit: &Rational,
     loose: &dyn Fn(FaceId) -> Rational,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<crate::Fit> {
     accuracy.validate();
     dec.check_deadline()?;
-    gap::fit(model, bodies, limit, loose, accuracy, dec)
+    gap::fit(model, bodies, limit, loose, meet, accuracy, dec)
 }
 
 /// Exact sign, refusing when it cannot be decided.

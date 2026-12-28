@@ -928,16 +928,22 @@ pub enum Fit {
 /// least. They touch where neither is more than `limit`. `loose` says how far a
 /// face may be from the one it stands for, and widens the limit where that face
 /// meets another.
+///
+/// `meet` is asked once the boundaries are known to come that near, before the
+/// depth is measured: whether the two are proved to touch exactly. Then nothing
+/// more is measured, and the length is zero.
+#[allow(clippy::too_many_arguments)]
 pub fn fit(
     model: &Model,
     a: BodyId,
     b: BodyId,
     limit: &Rational,
     loose: &dyn Fn(FaceId) -> Rational,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<Fit> {
-    entity::fit(model, [a, b], limit, loose, accuracy, dec)
+    entity::fit(model, [a, b], limit, loose, meet, accuracy, dec)
 }
 
 /// Proven enclosing box of a body. An empty body has no box.

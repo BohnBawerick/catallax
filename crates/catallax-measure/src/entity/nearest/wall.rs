@@ -543,9 +543,18 @@ impl Wall {
                 if carrier.bend(cell) < 1000.0 * step {
                     return None;
                 }
-                let way = unit(&carrier.normals(&carrier.cover(cell)))?;
-                let way = way.map(|x| x * point(self.front));
-                Some(Rise { way, change: way })
+                let normal = carrier.normals(&carrier.cover(cell));
+                let normal = normal.map(|x| x * point(self.front));
+                if let Some(way) = unit(&normal) {
+                    return Some(Rise { way, change: way });
+                }
+                // Beside so much of a round wall no way is its own. What a step
+                // along another wall changes is known all the same.
+                let way = unit(&normal.map(|x| point(x.mid())));
+                Some(Rise {
+                    way: way.unwrap_or([0.0, 0.0, 1.0].map(point)),
+                    change: normal,
+                })
             }
             Kind::Sheet(sheet) => {
                 let over = sheet.over(cell)?;
@@ -582,55 +591,74 @@ impl Wall {
     }
 }
 
-/// The length of a step that raises several walls' heights by as much as each
-/// needs, all at once: along the way of the one that needs most where that is
-/// enough, and else along a mix of their ways.
+/// The length of a step that takes a piece in front of several walls at once. Each
+/// comes with how far the piece may be behind it, less than zero in front.
+///
+/// Walls that the piece is in front of count as well: where two walls nearly face
+/// each other, a step to the front of one leads behind the other. The step mixes
+/// the ways of the walls that hold it back, and is checked against all.
 pub(super) fn climb(needs: &[(Rise, f64)]) -> Option<f64> {
-    let gain = |i: usize, j: usize| dot(&needs[i].0.change, &needs[j].0.way);
     let most = (0..needs.len()).max_by(|&i, &j| needs[i].1.total_cmp(&needs[j].1))?;
-    // How much longer a mix must be for every wall.
-    let longer = |mix: &[(usize, f64)]| {
-        needs
-            .iter()
-            .enumerate()
-            .try_fold(1.0_f64, |m, (i, (_, need))| {
-                let got = mix.iter().fold(point(0.0), |sum, (j, share)| {
-                    sum + gain(i, *j) * point(*share)
-                });
-                (got.lo() > 0.0).then(|| m.max((point(*need) / got).hi()))
-            })
-    };
-    let alone = [(most, needs[most].1)];
-    let others = needs.len() > 1;
-    if !others {
+    if needs[most].1 <= 0.0 {
+        return Some(0.0);
+    }
+    if needs.len() == 1 {
         return Some(needs[most].1);
     }
-    if let Some(longer) = longer(&alone).filter(|longer| *longer < 1.01) {
-        return Some((point(needs[most].1) * point(longer) * point(1.002)).hi());
-    }
-    let mut used: Vec<usize> = (0..needs.len()).collect();
-    let mix: Vec<(usize, f64)> = loop {
+    // Every wall is passed by a little room. A surface that bends within the piece
+    // needs more of it.
+    [1e-3, 0.03, 0.3, 3.0, 30.0, 300.0, 3000.0]
+        .iter()
+        .find_map(|room| mixed(needs, most, room * needs[most].1))
+}
+
+fn mixed(needs: &[(Rise, f64)], most: usize, room: f64) -> Option<f64> {
+    let gain = |i: usize, j: usize| dot(&needs[i].0.change, &needs[j].0.way);
+    let mut used = vec![most];
+    for _ in 0..3 * needs.len() + 3 {
         let mut rows: Vec<Vec<f64>> = used
             .iter()
             .map(|&i| {
-                let mut row: Vec<f64> = used.iter().map(|&j| gain(i, j).mid()).collect();
-                row.push(needs[i].1);
-                row
+                let row = used.iter().map(|&j| gain(i, j).mid());
+                row.chain([needs[i].1 + room]).collect()
             })
             .collect();
         let shares = super::cell::solve(&mut rows)?;
         let least = (0..used.len()).min_by(|&a, &b| shares[a].total_cmp(&shares[b]))?;
-        if shares[least] >= 0.0 {
-            break used.into_iter().zip(shares).collect();
+        if shares[least] < 0.0 {
+            used.remove(least);
+            if used.is_empty() {
+                return None;
+            }
+            continue;
         }
-        used.remove(least);
-    };
-    let longer = longer(&mix)?;
-    let step = mix.iter().fold([point(0.0); 3], |sum, (j, share)| {
-        std::array::from_fn(|k| sum[k] + needs[*j].0.way[k] * point(*share))
-    });
-    let long = (length(&step) * point(longer) * point(1.002)).hi();
-    long.is_finite().then_some(long)
+        let got: Vec<Interval> = (0..needs.len())
+            .map(|i| {
+                used.iter()
+                    .zip(&shares)
+                    .fold(point(0.0), |sum, (j, share)| {
+                        sum + gain(i, *j) * point(*share)
+                    })
+            })
+            .collect();
+        let short = |i: &usize| needs[*i].1 - got[*i].lo();
+        let worst = (0..needs.len()).max_by(|a, b| short(a).total_cmp(&short(b)))?;
+        if short(&worst) <= 0.0 {
+            let step = used
+                .iter()
+                .zip(&shares)
+                .fold([point(0.0); 3], |sum, (j, share)| {
+                    std::array::from_fn(|k| sum[k] + needs[*j].0.way[k] * point(*share))
+                });
+            let long = length(&step).hi();
+            return long.is_finite().then_some(long);
+        }
+        if used.contains(&worst) || !short(&worst).is_finite() {
+            return None;
+        }
+        used.push(worst);
+    }
+    None
 }
 
 /// A plane through a place, with its front along a direction.
@@ -776,6 +804,31 @@ mod tests {
                     "{case}: {height} is not in [{lo}, {hi}]"
                 );
             }
+        }
+    }
+
+    /// A step out of a groove is as long as the way to its edge, on whichever side
+    /// of the middle it starts.
+    #[test]
+    fn a_step_passes_no_wall_on_the_way() {
+        let half = 0.09_f64;
+        let rise = |side: f64| {
+            let way = [0.0, side * half.cos(), half.sin()].map(point);
+            Rise { way, change: way }
+        };
+        for (y, z) in [
+            (0.0, -1.0),
+            (0.05, -1.0),
+            (-0.08, -1.0),
+            (0.5, -1.0),
+            (0.0, 1.0),
+        ] {
+            // How far a place is behind each side of a groove whose edge is here.
+            let behind = |side: f64| -(side * y * half.cos() + z * half.sin());
+            let step = climb(&[(rise(1.0), behind(1.0)), (rise(-1.0), behind(-1.0))]).unwrap();
+            let far = if z > 0.0 { 0.0 } else { y.hypot(z) };
+            assert!(step >= far * (1.0 - 1e-9), "{y}, {z}: {step} for {far}");
+            assert!(step <= far * 1.05 + 1e-9, "{y}, {z}: {step} for {far}");
         }
     }
 }

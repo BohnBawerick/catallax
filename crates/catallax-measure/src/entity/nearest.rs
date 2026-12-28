@@ -1999,6 +1999,7 @@ pub(super) fn fit(
     bodies: [BodyId; 2],
     limit: f64,
     loose: &dyn Fn(FaceId) -> f64,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Result<(Nearest, Option<Fit>), Refusal> {
@@ -2038,6 +2039,13 @@ pub(super) fn fit(
     });
     if found.hi > limit + off {
         return Ok((found, None));
+    }
+    if meet(dec) {
+        let fit = Fit {
+            depth: Depth::Exact,
+            loose: 0.0,
+        };
+        return Ok((found, Some(fit)));
     }
     let deep = depth::Deep::new(&sides, bodies, limit, loose);
     let (depth, beside) = deep.run(dec)?;

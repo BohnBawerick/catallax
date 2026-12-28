@@ -3890,3 +3890,41 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The proofs that follow a file's solid may take all they are given, and the
+/// solid can still be read, whatever the allowance was.
+#[test]
+fn a_file_is_read_after_its_proofs_ran_out() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    let mut short = 0;
+    for (name, bytes) in [
+        ("a bored block", NUMERICAL),
+        ("a bored block with a split rim", SAMPLED),
+        ("a spline ball", SPLINE_BALL),
+    ] {
+        let sha256 = catallax_import::sha256_hex(bytes);
+        let open = |limit: u64| {
+            with_operation_budget(limit, || {
+                let dec = &mut Decider::default();
+                let opened = open_step(bytes, &sha256, &step, Default::default(), dec).unwrap();
+                let spent = catallax_numbers::current_operation_work().used;
+                let read = EditSolid::of_opened(&opened, &step, None, dec).map(|_| ());
+                (opened, spent, read)
+            })
+        };
+        let ((whole, ..), _) = open(20_000_000);
+        let solid = whole.native_admission_work_used();
+        let least = whole.read_work_used() + 2 * solid + 100;
+        for extra in [0, solid / 2, 2 * solid, 5 * solid, 20 * solid] {
+            let limit = least + extra;
+            let ((_, spent, read), work) = open(limit);
+            if read.is_err() || work.exhausted {
+                wrong.push(format!("{name}: {spent} of {limit} spent, then {read:?}"));
+            }
+            short += usize::from(limit < whole.checked_upgrade_work_used() + least);
+        }
+    }
+    assert!(short > 3, "the proofs ran out only {short} times");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

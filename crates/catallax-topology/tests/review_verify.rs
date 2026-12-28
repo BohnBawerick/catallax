@@ -360,9 +360,9 @@ fn a_long_edge_through_a_small_face() {
             .collect()
     };
     // A plate-like tetrahedron, its big face in z = 0 and 1 mm wide near x = 3.
-    let small = tet([[2.5, -0.5, 0.0], [3.5, -0.5, 0.0], [3.0, 0.5, 0.0], [3.0, 0.0, -0.4]], &mut m);
+    let small = tet([[2.5, -0.5, 0.0], [3.5, -0.5, 0.0], [3.0, 0.5, 0.0], [2.8, -0.2, -0.4]], &mut m);
     // A needle whose long edge goes through that face at (3, 0, 0).
-    let needle = tet([[-47.0, 0.0, -5.0], [53.0, 0.0, 5.0], [53.0, 3.0, 9.0], [53.0, -3.0, 9.0]], &mut m);
+    let needle = tet([[3.0, 0.0, -47.0], [3.0, 0.0, 53.0], [3.2, 0.0, 53.0], [3.0, 0.2, 53.0]], &mut m);
     let body = solid(&mut m, vec![small, needle]);
     report(&mut m, body, "long edge through a small face (they cross)");
 }
@@ -492,7 +492,7 @@ fn a_deadline_during_the_first_reading_of_a_large_net() {
 /// level of the top. Nothing is near anything.
 #[test]
 fn a_part_beside_a_spline_face() {
-    for (what, x, reach) in [("a tetrahedron well clear of the face", -5.0, -4.0), ("the same with one corner lifted and reaching over the face, 2 mm above it", -5.0, 1.0)] {
+    for (what, x, reach, spline) in [("a tetrahedron well clear of the face", -5.0, -4.0, true), ("the same with one corner lifted and reaching over the face, 2 mm above it", -5.0, 1.0, true), ("control: the first one beside a plane top", -5.0, -4.0, false), ("control: the second one beside a plane top", -5.0, 1.0, false)] {
         let mut dec = Decider::default();
         let mut m = Model::new();
         let (on, back) = (Sense::Same, Sense::Reversed);
@@ -531,7 +531,7 @@ fn a_part_beside_a_spline_face() {
                     let (a, b) = (row[k], row[(k + 1) % 4]);
                     let edge = edges[&(a.min(b), a.max(b))];
                     let use_ = Coedge { edge, sense: if a < b { on } else { back } };
-                    if index == 1 {
+                    if index == 1 && spline {
                         let uv = |i: usize| [f(pts[i][0] / 10.0), f(pts[i][1] / 10.0)];
                         m.add_traced_coedge(use_, Trace::new(TracePath::Straight([uv(a.min(b)), uv(a.max(b))].into())))
                     } else {
@@ -540,7 +540,7 @@ fn a_part_beside_a_spline_face() {
                 })
                 .collect();
             let lp = m.add_loop(Loop::Coedges(coedges));
-            let surface = if index == 1 {
+            let surface = if index == 1 && spline {
                 Surface::Charted(ChartedSurface::Spline(std::sync::Arc::new(net.clone())))
             } else {
                 let [a, b, c] = [pts[row[0]], pts[row[1]], pts[row[2]]];

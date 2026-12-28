@@ -459,6 +459,35 @@ fn code(error: &catallax_import::numerical::ImportError) -> String {
     }
 }
 
+/// What a first reading gives: the bodies that open as solids, those left as
+/// surfaces, and the work it took under the allowance.
+fn reading(bytes: &[u8]) -> Value {
+    let step = StepId::new("part").expect("an id");
+    let (opened, work) = with_operation_budget(STEP, || {
+        open_step(
+            bytes,
+            &sha256_hex(bytes),
+            &step,
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    let Ok(opened) = opened else {
+        return json!({"is": "refused", "code": "step.open", "solids": 0, "surfaces": 0, "read_work": work.used});
+    };
+    let found = bodies(&opened);
+    let solids = found.iter().filter(|b| b.solid).count();
+    let exact = found
+        .iter()
+        .all(|b| matches!(b.view, BodyView::Certified { .. }));
+    let is = match solids {
+        0 => "refused",
+        _ if exact => "exact",
+        _ => "approx",
+    };
+    json!({"is": is, "solids": solids, "surfaces": found.len() - solids, "read_work": work.used})
+}
+
 /// Runs one step, so that a crash is that step's answer and no other's.
 fn run(step: impl FnOnce() -> Value) -> Value {
     catch_unwind(AssertUnwindSafe(step)).unwrap_or_else(|_| refused("crash"))
@@ -481,6 +510,9 @@ fn main() {
         })
         .collect();
     let say = |name: &str, found: &Value| println!("{}", json!({"step": name, "answer": found}));
+    if job["read"].as_bool() == Some(true) {
+        return say("open", &run(|| reading(&bytes)));
+    }
     let opened = catch_unwind(|| open(&bytes));
     let (opened, room) = match opened {
         Ok(Ok((opened, room))) => (Arc::new(opened), room),

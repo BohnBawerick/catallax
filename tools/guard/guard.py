@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,11 @@ ROOT = Path(__file__).resolve().parents[2]
 LIST = Path(__file__).resolve().parent / 'list'
 # A step's work is bounded by the probe. This only stops a part that hangs.
 TIMEOUT = 600
+# The public census files are members of one archive and are not stored here
+# (docs/archive/milestones/R8-public-step-census.md, source and licence scope).
+CENSUS_ARCHIVE = 'https://archive.nyu.edu/rest/bitstreams/88598/retrieve'
+# How much more a census file's first reading may take than it did.
+MORE_WORK = 4 / 3
 
 
 def built(answer):
@@ -64,6 +70,16 @@ def worse(old, new, truth=None, fault=False):
     """
     if new.get('code') in ('crash', 'died', 'timeout') and new.get('code') != old.get('code'):
         return [f"built -> {new['code']}" if built(old) else f"refused -> {new['code']}"]
+    if 'read_work' in old:
+        # A census file: the bodies that open as solids, and what reading them
+        # first takes.
+        found = []
+        if new['solids'] < old['solids']:
+            found.append(f"solids {old['solids']} -> {new['solids']}, the rest surfaces")
+        if new['read_work'] > old['read_work'] * MORE_WORK:
+            found.append(f"first reading's work {old['read_work']} -> {new['read_work']}, "
+                         'more than a third more')
+        return found
     same = (built(old) and built(new) and old['volume'] is not None and new['volume'] is not None
             and abs(new['volume'] - old['volume']) <= old['within'] + min(old['within'], new['within']))
     wrong = []
@@ -195,8 +211,44 @@ def fetch(url, sha256, cache):
             time.sleep(3 * (attempt + 1))
 
 
+def census_cache(cache):
+    return cache.with_name(cache.name + '-census')
+
+
+def fetch_census(rows, cache):
+    """Puts the census files these rows name on disk: the archive is fetched
+    once, and only when one of them is missing."""
+    cache = census_cache(cache)
+    missing = {row['census']: row['sha256'] for row in rows
+               if 'census' in row and not (cache / f"{row['sha256']}.step").exists()}
+    if not missing:
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as folder:
+        archive = Path(folder) / 'census.7z'
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(CENSUS_ARCHIVE, timeout=120) as response, archive.open('wb') as out:
+                    shutil.copyfileobj(response, out, 1 << 20)
+                subprocess.run(['7z', 'x', '-y', str(archive), f'-o{folder}/members', '-r',
+                                *(f'{model}_*.step' for model in missing)], check=True, stdout=subprocess.DEVNULL)
+                break
+            except (OSError, subprocess.CalledProcessError) as error:
+                if attempt == 4:
+                    raise RuntimeError(f'{CENSUS_ARCHIVE}: {error}') from error
+                time.sleep(30 * (attempt + 1))
+        for model, sha256 in missing.items():
+            (path,) = (Path(folder) / 'members').rglob(f'{model}_*.step')
+            if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
+                raise RuntimeError(f'census file {model} has another hash')
+            path.replace(cache / f'{sha256}.step')
+
+
 def source(row, cache, root=ROOT):
     """The part's file on disk, fetched if it is another repository's."""
+    if 'census' in row:
+        fetch_census([row], cache)
+        return census_cache(cache) / f"{row['sha256']}.step"
     if 'file' in row:
         return root / row['file']
     return fetch(row['url'], row['sha256'], cache)
@@ -240,6 +292,8 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
     job = {'file': str(path), 'chord': chord, 'steps': steps, 'tools': tools_of(steps, root)}
     if 'work' in part:
         job['work'] = part['work']
+    if 'census' in part:
+        job['read'] = True
     with tempfile.TemporaryDirectory() as saves:
         job['saves'] = saves
         lines, stopped = probe(binary, job)
@@ -277,8 +331,10 @@ def shard_of(parts, shard, shards):
     loads = [0.0] * shards
     mine = []
     cost = {name: next((r['seconds'] for r in rows if 'seconds' in r), 1) for name, rows in parts.items()}
-    for name in sorted(parts, key=lambda n: (-cost[n], n)):
-        target = loads.index(min(loads))
+    census = {name for name, rows in parts.items() if any('census' in r for r in rows)}
+    # The census files come out of one archive, so one shard holds them all.
+    for name in sorted(parts, key=lambda n: (n not in census, -cost[n], n)):
+        target = shards - 1 if name in census else loads.index(min(loads))
         loads[target] += cost[name]
         if target == shard - 1:
             mine.append(name)
@@ -302,6 +358,7 @@ def run(args):
     if args.parts:
         names = [name for name in names if name in args.parts.split(',')]
     args.cache.mkdir(parents=True, exist_ok=True)
+    fetch_census([row for name in names for row in parts[name]], args.cache)
 
     def one(name):
         lines = parts[name]
@@ -369,6 +426,8 @@ def propose(binary, part, cache, root=ROOT):
 def record_part(binary, part, cache, root=ROOT):
     """The list's lines for one part. A source may carry its own steps and chord."""
     chord, steps = part.get('chord'), part.get('steps')
+    if 'census' in part:
+        chord, steps = '0', {'open': None}
     if chord is None or steps is None:
         picked_chord, picked = propose(binary, part, cache, root)
         chord = chord or picked_chord
@@ -380,7 +439,7 @@ def record_part(binary, part, cache, root=ROOT):
         step = steps[name]
         line = {'part': part['part'], 'step': name}
         if name == 'open':
-            line.update({key: part[key] for key in ('url', 'sha256', 'file', 'work') if key in part})
+            line.update({key: part[key] for key in ('url', 'census', 'sha256', 'file', 'work') if key in part})
             line.update(chord=chord, seconds=max(1, round(seconds)))
         else:
             line['do'] = step
@@ -401,6 +460,7 @@ def record(args):
     args.cache.mkdir(parents=True, exist_ok=True)
     shard, shards = (int(n) for n in args.shard.split('/'))
     parts = parts[shard - 1::shards]
+    fetch_census(parts, args.cache)
     rows = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for lines in pool.map(lambda part: record_part(args.probe, part, args.cache), parts):

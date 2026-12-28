@@ -42,6 +42,20 @@ class Worse(unittest.TestCase):
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
 
 
+class Census(unittest.TestCase):
+    """A census file is judged on its solids and its first reading's work."""
+
+    def test_a_lost_solid_or_a_third_more_work_fails(self):
+        old = {'is': 'approx', 'solids': 3, 'surfaces': 0, 'read_work': 900_000}
+        self.assertEqual(guard.worse(old, {**old, 'read_work': 1_200_000}), [])
+        self.assertTrue(guard.worse(old, {**old, 'read_work': 1_200_001}))
+        self.assertTrue(guard.worse(old, {**old, 'solids': 2, 'surfaces': 1}))
+        self.assertEqual(guard.worse(old, {**old, 'solids': 4, 'read_work': 100}), [])
+        # Work is watched also where no body was a solid before.
+        none = {**old, 'is': 'refused', 'solids': 0, 'surfaces': 3}
+        self.assertTrue(guard.worse(none, {**none, 'read_work': 2_000_000}))
+
+
 class Truth(unittest.TestCase):
     """A volume from outside the code judges, whatever was recorded."""
 

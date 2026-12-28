@@ -413,6 +413,8 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
 
     def one(name):
         lines = parts[name]
+        if any('census' in row for row in lines):
+            return name, {}
         wanted = {row['step']: row.get('do') for row in lines if 'truth' not in row}
         if not wanted:
             return name, {}

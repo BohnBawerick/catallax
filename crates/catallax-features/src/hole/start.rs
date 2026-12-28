@@ -261,6 +261,11 @@ fn comes_near(model: &Model, face: FaceId, at: V, w: V) -> bool {
             let radius = c.radius_sq.approx().mid().max(0.0).sqrt();
             dot(z, w).abs() < 1.0 - 1e-12 && (aside - radius).abs() <= NEAR
         }
+        Surface::Cone(c) => {
+            let (aside, along, _) = about(&c.apex, &c.axis);
+            let slope = c.slope.approx().mid();
+            along >= -NEAR && (aside - slope * along).abs() <= NEAR * slope.hypot(1.0)
+        }
         Surface::Sphere(s) => {
             let (aside, along, _) = about(&s.center, &s.axis);
             (aside.hypot(along) - s.radius.approx().mid()).abs() <= NEAR

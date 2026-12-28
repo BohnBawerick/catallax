@@ -590,15 +590,34 @@ fn trace(
         let mut grown = false;
         for pair in nodes.windows(2) {
             more.push(pair[0]);
+            // The sheet is that of the places on either side. The fit cannot
+            // tell it: beside a pole its slope is so steep that it swings over
+            // many turns before the stretches are short.
+            let between = |s: f64| -> (f64, Uv) {
+                let [from, to] = [pair[0], pair[1]];
+                let seed = std::array::from_fn(|i| from.p[i] + s * (to.p[i] - from.p[i]));
+                (from.t + s * (to.t - from.t), seed)
+            };
+            // Over a crease of the surface the nearest place jumps from one
+            // side to the other, and no path follows it. Where the stretch has
+            // no length to speak of, the path may cross as it likes within
+            // what the edge is known to.
+            let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(inside(t)));
+            let short = dist(from, to) <= 1e-6;
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
-                let t = pair[0].t + s * (pair[1].t - pair[0].t);
+                let (t, seed) = between(s);
                 let uv = fit.at(t).0;
-                let foot = read(t, uv);
-                dist(surface.point(uv), surface.point(foot)) > 1e-6
+                let foot = read(t, seed);
+                let turned =
+                    (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
+                let at = surface.point(uv);
+                turned
+                    || dist(at, surface.point(foot)) > 1e-6
+                        && !(short && dist(at, e.curve.point(inside(t))) <= e.tol)
             });
             if off {
-                let t = 0.5 * (pair[0].t + pair[1].t);
-                more.push(node(t, read(t, fit.at(t).0)));
+                let (t, seed) = between(0.5);
+                more.push(node(t, read(t, seed)));
                 grown = true;
             }
         }

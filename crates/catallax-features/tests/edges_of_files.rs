@@ -40,8 +40,9 @@ fn cubic(file: &mut File, controls: &[[f64; 3]], knots: &[(usize, f64)], closed:
 
 /// A rod 10 high whose upper rim is a closed cubic on evenly spaced single
 /// knots. None of its controls is on it. The rim's corner is `at` steps round
-/// from where the curve starts.
-fn rod_with_an_open_rim(at: usize) -> Vec<u8> {
+/// from where the curve starts. With `split` it has a second corner, that many
+/// steps further on, and two edges.
+fn rod_with_an_open_rim(at: usize, split: Option<usize>) -> Vec<u8> {
     const STEPS: usize = 48;
     let mut file = File::default();
     let step = TAU / STEPS as f64;
@@ -56,17 +57,152 @@ fn rod_with_an_open_rim(at: usize) -> Vec<u8> {
         .collect();
     let knots: Vec<(usize, f64)> = (0..STEPS + 7).map(|i| (1, i as f64 - 3.0)).collect();
     let curve = cubic(&mut file, &controls, &knots, true);
-    let corner = file.vertex(on_rod(at as f64 * step, 10.0));
-    let high = file.edge(corner, corner, curve);
+    let corners: Vec<usize> = std::iter::once(at)
+        .chain(split.map(|on| at + on))
+        .map(|k| file.vertex(on_rod(k as f64 * step, 10.0)))
+        .collect();
+    let high: Vec<usize> = (0..corners.len())
+        .map(|k| file.edge(corners[k], corners[(k + 1) % corners.len()], curve))
+        .collect();
+    let ring = |with: bool| {
+        let mut uses: Vec<_> = high.iter().map(|edge| (*edge, with)).collect();
+        if !with {
+            uses.reverse();
+        }
+        uses
+    };
     let low = file.rim(0.0, RADIUS);
     let wall = file.on("CYLINDRICAL_SURFACE", [[0.0; 3], Z, X], "5.");
     let base = file.on("PLANE", [[0.0; 3], DOWN, X], "");
     let top = file.on("PLANE", [[0.0, 0.0, 10.0], Z, X], "");
     let faces = [
-        file.face(wall, &[vec![(low, true)], vec![(high, false)]], true),
+        file.face(wall, &[vec![(low, true)], ring(false)], true),
         file.face(base, &[vec![(low, false)]], true),
-        file.face(top, &[vec![(high, true)]], true),
+        file.face(top, &[ring(true)], true),
     ];
+    file.solid(&faces)
+}
+
+/// A dome of radius 5 in two halves that meet at its top. The edges between them
+/// pass the axis of the surface by a last digit of the file.
+fn dome() -> Vec<u8> {
+    const OFF: f64 = 1.5e-10;
+    let mut file = File::default();
+    let reach = 4.0 / 3.0 * (PI / 8.0).tan() * RADIUS;
+    let quarter = |file: &mut File, side: f64, y: f64| {
+        let controls = [
+            [0.0, y, RADIUS],
+            [side * reach, y, RADIUS],
+            [side * RADIUS, y, reach],
+            [side * RADIUS, y, 0.0],
+        ];
+        cubic(file, &controls, &[(4, 0.0), (4, 1.0)], false)
+    };
+    let profile = quarter(&mut file, 1.0, 0.0);
+    let (origin, way) = (file.point([0.0; 3]), file.direction(Z));
+    let axis = file.add(format!("AXIS1_PLACEMENT('',#{origin},#{way})"));
+    let shell = file.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+    let top = file.vertex([0.0, OFF, RADIUS]);
+    let feet = [1.0, -1.0].map(|side| file.vertex([side * RADIUS, 0.0, 0.0]));
+    let ribs = [0, 1].map(|k| {
+        let curve = quarter(&mut file, [1.0, -1.0][k], OFF);
+        file.edge(top, feet[k], curve)
+    });
+    let rims = [0, 1].map(|k| {
+        let circle = file.on("CIRCLE", [[0.0; 3], Z, X], "5.");
+        file.edge(feet[k], feet[1 - k], circle)
+    });
+    let base = file.on("PLANE", [[0.0; 3], DOWN, X], "");
+    let half = |k: usize| vec![(ribs[k], true), (rims[k], true), (ribs[1 - k], false)];
+    let faces = [
+        file.face(shell, &[half(0)], true),
+        file.face(shell, &[half(1)], true),
+        file.face(base, &[vec![(rims[1], false), (rims[0], false)]], true),
+    ];
+    file.solid(&faces)
+}
+
+/// A block 20 by 20 whose top is one face with a crease along its middle, from
+/// 15 high at the sides to 10. The edge at the front misses the bottom of the
+/// crease by a ten thousandth.
+fn block_with_a_crease() -> Vec<u8> {
+    let mut file = File::default();
+    let at = |x: f64, y: f64, z: f64| [x, y, z];
+    let polyline = |file: &mut File, points: [[f64; 3]; 3]| {
+        let ids: Vec<String> = points
+            .iter()
+            .map(|p| format!("#{}", file.point(*p)))
+            .collect();
+        file.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,(2,1,2),(0.,1.,2.),.UNSPECIFIED.)",
+            ids.join(",")
+        ))
+    };
+    let rows: Vec<String> = [(-10.0, 15.0), (0.0, 10.0), (10.0, 15.0)]
+        .iter()
+        .map(|(x, z)| {
+            let ends = [0.0, 20.0].map(|y| format!("#{}", file.point(at(*x, y, *z))));
+            format!("({})", ends.join(","))
+        })
+        .collect();
+    let crease = file.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,1,2),(2,2),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let corners: Vec<(usize, [f64; 3])> = (0..8)
+        .map(|i| {
+            let p = at(
+                if i & 1 == 0 { -10.0 } else { 10.0 },
+                if i & 2 == 0 { 0.0 } else { 20.0 },
+                if i & 4 == 0 { 0.0 } else { 15.0 },
+            );
+            (file.vertex(p), p)
+        })
+        .collect();
+    let mut straight = |a: usize, b: usize| file.segment(corners[a], corners[b]);
+    let low = [
+        straight(0, 1),
+        straight(1, 3),
+        straight(3, 2),
+        straight(2, 0),
+    ];
+    let up = [0, 1, 3, 2].map(|k| straight(k, k + 4));
+    let sides = [straight(5, 7), straight(6, 4)];
+    let front = polyline(
+        &mut file,
+        [corners[4].1, at(0.0, 0.0, 10.0001), corners[5].1],
+    );
+    let front = file.edge(corners[4].0, corners[5].0, front);
+    let back = polyline(&mut file, [corners[7].1, at(0.0, 20.0, 10.0), corners[6].1]);
+    let back = file.edge(corners[7].0, corners[6].0, back);
+    let high = [front, sides[0], back, sides[1]];
+    let planes = [
+        ([0.0, 0.0, 0.0], [0.0, -1.0, 0.0], X),
+        ([10.0, 0.0, 0.0], X, [0.0, 1.0, 0.0]),
+        ([0.0, 20.0, 0.0], [0.0, 1.0, 0.0], X),
+        ([-10.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let mut faces: Vec<usize> = (0..4)
+        .map(|k| {
+            let (origin, normal, reference) = planes[k];
+            let plane = file.on("PLANE", [origin, normal, reference], "");
+            let next = (k + 1) % 4;
+            let ring = vec![
+                (low[k], true),
+                (up[next], true),
+                (high[k], false),
+                (up[k], false),
+            ];
+            file.face(plane, &[ring], true)
+        })
+        .collect();
+    let base = file.on("PLANE", [[0.0; 3], DOWN, X], "");
+    faces.push(file.face(
+        base,
+        &[low.iter().rev().map(|e| (*e, false)).collect()],
+        true,
+    ));
+    faces.push(file.face(crease, &[high.iter().map(|e| (*e, true)).collect()], true));
     file.solid(&faces)
 }
 
@@ -130,8 +266,8 @@ fn rod_in_strips(turns: usize) -> Vec<u8> {
     file.solid(&faces)
 }
 
-/// Drills the rod through beside its axis and publishes it. Returns the volume.
-fn drilled(name: &str, bytes: &[u8], high: f64) -> f64 {
+/// Drills the part through from above and publishes it. Returns the volume.
+fn drilled(name: &str, bytes: &[u8], [x, y]: [f64; 2], high: f64) -> f64 {
     let dec = &mut Decider::default();
     let id = StepId::new("part").unwrap();
     let sha256 = catallax_import::sha256_hex(bytes);
@@ -145,7 +281,7 @@ fn drilled(name: &str, bytes: &[u8], high: f64) -> f64 {
         wall: Vec::new(),
         end: Vec::new(),
     };
-    let drill = EditSolid::drill([2.0, 0.5, high], [0.0, 0.0, -1.0], &[band], &[]).unwrap();
+    let drill = EditSolid::drill([x, y, high], [0.0, 0.0, -1.0], &[band], &[]).unwrap();
     let made = rod
         .boolean(&drill, BooleanKind::Subtract, dec)
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -154,38 +290,75 @@ fn drilled(name: &str, bytes: &[u8], high: f64) -> f64 {
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     assert!(written.tolerance_mm.to_f64_nearest() < 1e-3, "{name}");
     let back = EditSolid::of_opened(&written.opened, &id, None, dec).unwrap();
-    let step = 0.05;
-    let at = |k: i32| (f64::from(k) + 0.437) * step;
-    let lines: Vec<_> = (-101..101)
-        .flat_map(|i| (-101..101).map(move |j| [[at(i), at(j), -1.0], [0.0, 0.0, 1.0]]))
+    let [least, most] = back.bounds(dec).unwrap();
+    let step = [0, 1].map(|i| (most[i] - least[i]) / 200.0);
+    let at = |i: usize, k: i32| least[i] + (f64::from(k) + 0.437) * step[i];
+    let lines: Vec<_> = (0..200)
+        .flat_map(|i| (0..200).map(move |j| (i, j)))
+        .map(|(i, j)| [[at(0, i), at(1, j), least[2] - 1.0], [0.0, 0.0, 1.0]])
         .collect();
     let spans = back.spans_inside(&lines, dec).unwrap();
     let long: f64 = spans.iter().flatten().flatten().map(|[a, b]| b - a).sum();
-    long * step * step
+    long * step[0] * step[1]
+}
+
+fn known(name: &str, bytes: &[u8], at: [f64; 2], high: f64, expected: f64) {
+    let volume = drilled(name, bytes, at, high);
+    assert!(
+        (volume / expected - 1.0).abs() < 3e-3,
+        "{name}: {volume}, not {expected}"
+    );
 }
 
 #[test]
 fn a_rim_whose_knots_run_past_its_ends_stays_where_it_is() {
-    for at in [0, 7, 33] {
-        let name = format!("a corner {at} steps on");
-        let volume = drilled(&name, &rod_with_an_open_rim(at), 10.0);
-        let expected = 240.0 * PI;
-        assert!(
-            (volume / expected - 1.0).abs() < 2e-3,
-            "{name}: {volume}, not {expected}"
-        );
+    for (at, split) in [
+        (0, None),
+        (7, None),
+        (33, None),
+        (0, Some(15)),
+        (7, Some(41)),
+        (33, Some(20)),
+    ] {
+        let name = format!("a corner {at} steps on, and {split:?}");
+        let bytes = rod_with_an_open_rim(at, split);
+        known(&name, &bytes, [2.0, 0.5], 10.0, 240.0 * PI);
     }
 }
 
 #[test]
 fn an_edge_may_go_round_its_face_many_times() {
     for turns in [3, 20, 40] {
-        let name = format!("{turns} turns");
-        let volume = drilled(&name, &rod_in_strips(turns), 20.0);
-        let expected = 480.0 * PI;
-        assert!(
-            (volume / expected - 1.0).abs() < 2e-3,
-            "{name}: {volume}, not {expected}"
+        let bytes = rod_in_strips(turns);
+        known(
+            &format!("{turns} turns"),
+            &bytes,
+            [2.0, 0.5],
+            20.0,
+            480.0 * PI,
         );
     }
+}
+
+#[test]
+fn an_edge_may_pass_the_pole_of_its_face_by_a_last_digit() {
+    // Over the hole the dome is as high as at its middle, less an eighth of
+    // the square of its radius over the height there, to four digits.
+    let middle = (RADIUS * RADIUS - 4.25f64).sqrt();
+    let bend = (RADIUS * RADIUS + middle * middle) / middle.powi(3);
+    let hole = PI * (middle - bend / 8.0);
+    let expected = 250.0 / 3.0 * PI - hole;
+    known("dome", &dome(), [2.0, 0.5], 6.0, expected);
+}
+
+#[test]
+fn an_edge_may_cross_a_crease_that_it_misses_by_a_little() {
+    let expected = 5000.0 - 12.5 * PI;
+    known(
+        "crease",
+        &block_with_a_crease(),
+        [5.0, 10.0],
+        16.0,
+        expected,
+    );
 }

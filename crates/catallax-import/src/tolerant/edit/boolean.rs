@@ -415,7 +415,15 @@ impl<'a> Work<'a> {
                                 && (side == 0 || !sheet.on.contains(&edge))
                         })
                     });
-                    if known {
+                    let gone = sheet.is_some_and(|sheet| {
+                        if side == 0 {
+                            let mut users = self.reads[0].users[edge].iter();
+                            users.all(|(own, _)| sheet.replaces(*own))
+                        } else {
+                            sheet.replaces(face) && !sheet.on.contains(&edge)
+                        }
+                    });
+                    if known || gone {
                         continue;
                     }
                     dec.charge_work(1)?;
@@ -1574,7 +1582,7 @@ fn cuts<'a>(
             if !work.reads[0].boxes[a]
                 .grown(JOIN)
                 .meets(&work.reads[1].boxes[b])
-                || sheet.is_some_and(|sheet| sheet.settles(target, a, b))
+                || sheet.is_some_and(|sheet| sheet.settles(target, a, b) || sheet.replaces(a))
             {
                 continue;
             }
@@ -1960,6 +1968,10 @@ pub(super) struct Sheet {
     /// Borders of the sheet that hang over: a part that reaches one is no part
     /// of the result.
     pub loose: BTreeSet<usize>,
+    /// Whether the sheet closes the body where those `faces` did, along edges
+    /// it has from it. Then nothing of them is left, and where the sheet meets
+    /// their old place says nothing.
+    pub whole: bool,
 }
 
 /// An edge of a sheet that lies across a face of it. The face is wanted on the
@@ -1976,6 +1988,12 @@ impl Sheet {
     /// the sheet has already.
     fn settles(&self, body: &Solid, a: usize, b: usize) -> bool {
         self.pairs(&self.settled, body, a, b)
+    }
+
+    /// Whether a face of the body goes whole, so that no face of the sheet need
+    /// be cut along it.
+    fn replaces(&self, face: usize) -> bool {
+        self.whole && self.faces.contains(&face)
     }
 
     /// Whether a face of the sheet goes on in the surface of one of the body.

@@ -197,6 +197,17 @@ fn shift(asked: &[(V, f64)], give: f64) -> Option<V> {
     Some(sum)
 }
 
+/// The axis of a surface that goes round one.
+fn axis(surface: &Surface) -> Option<Frame> {
+    match surface {
+        Surface::Cylinder { f, .. }
+        | Surface::Cone { f, .. }
+        | Surface::Torus { f, .. }
+        | Surface::Revolution { f, .. } => Some(*f),
+        _ => None,
+    }
+}
+
 /// A curve moved without turning.
 fn moved_curve(curve: &Curve, by: V) -> Curve {
     still(by).curve(curve)
@@ -289,6 +300,18 @@ fn unseamed(solid: &Solid) -> Solid {
     out
 }
 
+/// What is taken to go along with a face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// The roundings beside it: faces that go on from it without a crease, a
+    /// degree or so counting as none.
+    Rounded,
+    /// Only what is as close to tangent as it can be.
+    Creased,
+    /// The rest of the bevel it is a flat of.
+    Strip,
+}
+
 /// A move of one flat face of a lump.
 struct Move<'a> {
     read: &'a Read<'a>,
@@ -307,10 +330,13 @@ struct Move<'a> {
     moved: BTreeMap<usize, (Arc<Surface>, bool)>,
     /// The new walls beside other pieces of the same flat, by their edge.
     walls: BTreeMap<usize, Arc<Surface>>,
+    as_taken: Way,
+    /// Whether that was asked of any edge.
+    asked: Cell<bool>,
 }
 
 impl<'a> Move<'a> {
-    fn new(read: &'a Read<'a>, face: usize, by: f64) -> Result<Self, Refusal> {
+    fn new(read: &'a Read<'a>, face: usize, by: f64, way: Way) -> Result<Self, Refusal> {
         let Surface::Plane(frame) = &*read.solid.faces[face].surface else {
             return Err(stop("only a flat face can be moved this way"));
         };
@@ -329,8 +355,14 @@ impl<'a> Move<'a> {
             longer: RefCell::default(),
             moved: BTreeMap::new(),
             walls: BTreeMap::new(),
+            as_taken: way,
+            asked: Cell::new(false),
         };
-        own.roundings();
+        match (way, own.strip()) {
+            (Way::Strip, Some(strip)) => own.moves = strip,
+            (Way::Strip, None) => return Err(stop("the face is no part of a bevel")),
+            _ => own.roundings(),
+        }
         for (f, by) in &own.moves {
             let surface = still(*by).surface(&read.solid.faces[*f].surface);
             own.moved.insert(*f, (Arc::new(surface.0), surface.1));
@@ -349,7 +381,11 @@ impl<'a> Move<'a> {
         let mut at: Vec<f64> = (0..8)
             .map(|k| low + (high - low) * (f64::from(k) + 0.5) / 8.0)
             .collect();
-        at.extend(e.curve.samples(e.range));
+        // Not at its ends: a corner patch often narrows to a point there, and
+        // has no normal.
+        let aside = 0.02 * (high - low);
+        let inner = e.curve.samples(e.range).into_iter();
+        at.extend(inner.filter(|t| *t > low + aside && *t < high - aside));
         at
     }
 
@@ -367,10 +403,11 @@ impl<'a> Move<'a> {
         let flat = |f: usize| self.read.solid.faces[f].surface.plane_frame().is_some();
         // Two flats meet at the angle they have. A file's round faces are
         // tangent to what its writer took for that, up to a degree or so.
-        let least = if flat(a) && flat(b) {
-            SMOOTH
-        } else {
+        let round = !(flat(a) && flat(b));
+        let least = if round && self.as_taken != Way::Creased {
             5.0 * SMOOTH
+        } else {
+            SMOOTH
         };
         let mut seen = [0usize; 3];
         let mut most = 0.0f64;
@@ -382,6 +419,9 @@ impl<'a> Move<'a> {
             let (m, k) = (self.read.normal(a, p), self.read.normal(b, p));
             let rise = dot(cross(way, k), m);
             most = most.max(rise.abs());
+            if round && (SMOOTH..25.0 * SMOOTH).contains(&rise.abs()) {
+                self.asked.set(true);
+            }
             if rise.abs() >= least {
                 seen[if rise > 0.0 { 1 } else { 2 }] += 1;
             } else if dot(m, k) > 0.0 {
@@ -396,7 +436,9 @@ impl<'a> Move<'a> {
             [some, more, 0] if more > some => Some(Contact::Hollow),
             [some, 0, more] if more > some => Some(Contact::Sharp),
             // To one side and the other of tangent, and never far.
-            _ if most < 25.0 * SMOOTH && !(flat(a) && flat(b)) => Some(Contact::Smooth),
+            _ if round && self.as_taken != Way::Creased && most < 25.0 * SMOOTH => {
+                Some(Contact::Smooth)
+            }
             _ => None,
         }
     }
@@ -501,10 +543,93 @@ impl<'a> Move<'a> {
                 }
                 None => {
                     self.moves = moves;
+                    self.bevels();
                     return;
                 }
             }
         }
+    }
+
+    /// A bevel under a rounded corner turns the corner as a cone on the
+    /// rounding's axis. The cone goes where the rounding does, and the flat of
+    /// the bevel beside the moved face goes with its cones.
+    fn bevels(&mut self) {
+        let solid = self.read.solid;
+        let round: Vec<usize> = self.moves.keys().copied().collect();
+        for face in round {
+            let by = self.moves[&face];
+            let Some(own) = axis(&solid.faces[face].surface) else {
+                continue;
+            };
+            if norm(cross(own.z, by)) <= 0.1 * norm(by) {
+                continue;
+            }
+            for u in solid.faces[face].loops.iter().flatten() {
+                let Some(cone) = self.across(u.edge, face) else {
+                    continue;
+                };
+                let same = axis(&solid.faces[cone].surface).is_some_and(|other| {
+                    let d = sub(other.o, own.o);
+                    norm(cross(other.z, own.z)) <= 1e-6
+                        && norm(cross(d, own.z)) <= 1e-5 + 2.0 * solid.edges[u.edge].tol
+                });
+                if !same || self.moves.contains_key(&cone) {
+                    continue;
+                }
+                self.moves.insert(cone, by);
+                for (_, flat) in self.smooth(cone) {
+                    let Some(frame) = solid.faces[flat].surface.plane_frame() else {
+                        continue;
+                    };
+                    if dot(frame.z, by).abs() > 1e-6 * norm(by) {
+                        self.moves.entry(flat).or_insert(by);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The whole strip of a bevel that the face is a flat of: at a rounded
+    /// corner it turns as a cone, and the flats that touch the cone lean as it
+    /// does. The offset of a cone is a shift along its axis, and the same shift
+    /// is the offset of every such flat. `None` where the face is no part of
+    /// one.
+    fn strip(&self) -> Option<BTreeMap<usize, V>> {
+        let solid = self.read.solid;
+        let mut turn: Option<V> = None;
+        let mut all = BTreeSet::from([self.face]);
+        let mut next = vec![self.face];
+        while let Some(face) = next.pop() {
+            for (_, other) in self.smooth(face) {
+                if !all.insert(other) {
+                    continue;
+                }
+                match &*solid.faces[other].surface {
+                    Surface::Plane(_) => {}
+                    Surface::Cone { f, .. } => {
+                        if turn.is_some_and(|z| norm(cross(z, f.z)) > 1e-6) {
+                            return None;
+                        }
+                        turn = Some(f.z);
+                    }
+                    _ => return None,
+                }
+                next.push(other);
+            }
+        }
+        let z = turn?;
+        let lean = dot(self.n, z);
+        // A wall with a little draft is no bevel.
+        if !(0.2..0.98).contains(&lean.abs()) {
+            return None;
+        }
+        let same = all.iter().all(|f| {
+            let p = self.read.points_in(*f);
+            p.first()
+                .is_some_and(|p| (dot(self.read.normal(*f, *p), z) - lean).abs() <= 1e-3)
+        });
+        let by = mul(z, self.by / lean);
+        same.then(|| all.into_iter().map(|f| (f, by)).collect())
     }
 
     /// A face that stays, carried on past its borders.
@@ -1090,6 +1215,9 @@ struct Build<'a, 'b> {
     /// Edges that carry a moved rounding's border on past a face that cuts it,
     /// each with the old edge it goes on from.
     tails: Vec<(usize, Use)>,
+    /// The same by the old edge and the corner, each going away from it, with
+    /// its end.
+    shared: BTreeMap<(usize, usize), (Use, usize)>,
     /// Borders that hang over past what cuts the sheet.
     loose: BTreeSet<usize>,
     on: BTreeSet<usize>,
@@ -1114,6 +1242,10 @@ impl Move<'_> {
     /// plane goes on past the face where the body cuts it.
     fn sheet(&mut self, wide: f64, dec: &mut Decider) -> Result<(Sheet, Vec<usize>), Refusal> {
         let borders = self.borders()?;
+        let whole = borders
+            .iter()
+            .flatten()
+            .all(|rim| rim.beside != Beside::Cut);
         let solid = self.read.solid;
         let own = &*self;
         let mut build = Build {
@@ -1125,6 +1257,7 @@ impl Move<'_> {
             laid: Vec::new(),
             laid_for: Vec::new(),
             tails: Vec::new(),
+            shared: BTreeMap::new(),
             loose: BTreeSet::new(),
             on: BTreeSet::new(),
             settled: Vec::new(),
@@ -1193,6 +1326,7 @@ impl Move<'_> {
             faces: own.moves.keys().copied().collect(),
             laid: build.laid,
             loose: build.loose,
+            whole,
         };
         Ok((sheet, build.strips))
     }
@@ -2041,7 +2175,7 @@ impl Build<'_, '_> {
             let (low, a) = self.beyond(&old, last, by[0], ends[0]);
             let (high, b) = self.beyond(&new, last, by[1], ends[1]);
             let side = self.side(surface, [a, b]);
-            self.loose.extend([low.edge, side.edge, high.edge]);
+            self.loose.insert(side.edge);
             out.extend(if last {
                 [low, side, back(high)]
             } else {
@@ -2215,9 +2349,18 @@ impl Build<'_, '_> {
                 let t = if end { run.to } else { run.from };
                 let way = run.curve.tangent(t).unwrap_or([0.0; 3]);
                 let by = self.over(way, n) + 2.0 * gap / dot(way, n).abs().max(0.1);
-                let tail = self.beyond(run, end, by, corner);
-                self.tails.push((row[at % count].edge, tail.0));
-                self.loose.insert(tail.0.edge);
+                // Two of these beside each other go on along one line.
+                let old = row[at % count].edge;
+                let tail = match self.shared.get(&(old, corner)) {
+                    Some((on, far)) => (if end { *on } else { back(*on) }, *far),
+                    None => {
+                        let tail = self.beyond(run, end, by, corner);
+                        self.tails.push((old, tail.0));
+                        let on = if end { tail.0 } else { back(tail.0) };
+                        self.shared.insert((old, corner), (on, tail.1));
+                        tail
+                    }
+                };
                 parts.push(tail);
             }
             let [(before, from), (after, to)] = [parts[0], parts[1]];
@@ -2242,13 +2385,52 @@ impl Build<'_, '_> {
 /// their names.
 fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
     let read = Read::new(lump, dec)?;
-    let mut own = Move::new(&read, face, by)?;
+    let own = Move::new(&read, face, by, Way::Rounded)?;
+    let mut ways = Vec::new();
+    // A file's roundings are off tangent by up to a degree, and some of its
+    // creases are no sharper. One that cannot go along as a rounding is taken
+    // for the crease it is.
+    if own.asked.get() {
+        ways.push(Way::Creased);
+    }
+    // One flat of a bevel that turns rounded corners cannot leave the rest of
+    // it, and takes it along.
+    if own.strip().is_some() {
+        ways.push(Way::Strip);
+    }
+    let first = match tried(lump, &read, own, dec) {
+        Err(first) => first,
+        made => return made,
+    };
+    for way in ways {
+        if current_operation_work().exhausted {
+            break;
+        }
+        let own = Move::new(&read, face, by, way)?;
+        match tried(lump, &read, own, dec) {
+            Ok(made) => return Ok(made),
+            Err(why) if std::env::var_os("CX_PUSH").is_some() => {
+                eprintln!("way {way:?} {by}: {}: {}", why.code, why.detail);
+            }
+            Err(_) => {}
+        }
+    }
+    Err(first)
+}
+
+fn tried(
+    lump: &Solid,
+    read: &Read<'_>,
+    mut own: Move<'_>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let (face, by) = (own.face, own.by);
     let size = read.bounds.size();
     let gone = |p: V| stop(format!("the body beside the face ends near {}", at(p)));
     // A face that goes on level beside the border is cut this much farther out.
     let mut wide = 0.02 * size + 2.0 * by.abs() + (2.0 * size * by.abs()).sqrt();
     let (mut solid, made, strips, near) = loop {
-        let (sheet, strips) = own.sheet(wide, dec)?;
+        let (mut sheet, strips) = own.sheet(wide, dec)?;
         if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
             for (i, f) in sheet.solid.faces.iter().enumerate() {
                 eprintln!(
@@ -2262,7 +2444,14 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
             }
             eprintln!("laid {:?} on {:?}", sheet.laid, sheet.on);
         }
-        match glue(lump, &sheet, dec)? {
+        let mut put = glue(lump, &sheet, dec);
+        // A sheet that passes through the old place of what it replaces may be
+        // partly in the material and partly out of it.
+        if sheet.whole && !matches!(put, Ok(Glued::Done(..))) {
+            sheet.whole = false;
+            put = glue(lump, &sheet, dec);
+        }
+        match put? {
             Glued::Done(solid, made, _, near) => break (solid, made, strips, near),
             Glued::Short(p) if wide > size => return Err(gone(p)),
             Glued::Short(_) => wide *= 6.0,
@@ -2317,6 +2506,10 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
     let after = Read::new(&solid, dec)?;
     if let Some(p) = own.ledge(&after, dec)? {
         return Err(stop(format!("it would take the face at {} with it", at(p))));
+    }
+    let shells = solid.shells();
+    if shells.len() > 1 && super::write::lumps(&solid, &shells, dec)?.len() > 1 {
+        return Err(stop("the body would come apart"));
     }
     let mut new: BTreeSet<usize> = (0..solid.faces.len())
         .filter(|f| {
@@ -2481,7 +2674,14 @@ pub(super) fn within(
 ) -> Result<(), Refusal> {
     let given = unseamed(source);
     let read = Read::new(&given, dec)?;
-    judge(&Move::new(&read, face, by)?, result, dec)
+    let mut own = Move::new(&read, face, by, Way::Rounded)?;
+    let first = match judge(&own, result, dec) {
+        Err(first) => first,
+        done => return done,
+    };
+    let strip = own.strip().ok_or_else(|| first.clone())?;
+    own.moves = strip;
+    judge(&own, result, dec).map_err(|_| first)
 }
 
 /// The faces of a moved body that are not, edge for edge, those of the body it
@@ -2500,7 +2700,11 @@ pub(super) fn changed(source: &Solid, result: &Solid) -> Vec<usize> {
 /// The refusal of a move that has no result, with the farthest one found that
 /// has.
 fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) -> Refusal {
-    let way = if by > 0.0 { "out" } else { "in" };
+    let (way, instead) = if by > 0.0 {
+        ("out", "; extrude from the face instead")
+    } else {
+        ("in", "; cut into the face instead")
+    };
     if std::env::var_os("CX_PUSH").is_some() {
         eprintln!("push {by}: {}: {}", why.code, why.detail);
     }
@@ -2533,12 +2737,12 @@ fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) 
         }
         match made {
             Ok(_) => good = next,
-            Err(_) if k == 0 => return told(String::new()),
+            Err(_) if k == 0 => return told(instead.into()),
             Err(_) => bad = next,
         }
     }
     if good.abs() <= 1e-4 {
-        return told(String::new());
+        return told(instead.into());
     }
     let scale = 10f64.powi(2 - good.abs().log10().floor() as i32);
     let most = (good.abs() * scale).floor() / scale;

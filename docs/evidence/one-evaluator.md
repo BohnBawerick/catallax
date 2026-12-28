@@ -1,6 +1,6 @@
 # One way to work out a point of a curve or surface
 
-Measured on 28 December 2026 on GitHub's Linux runners, release builds, against main at `1a49630e0`.
+Measured on 28 December 2026 on GitHub's Linux runners, release builds, against main at `016de28c7`.
 
 - **Root cause.** A point of a spline was worked out in ten places, each with its own search for the knot span, its own basis functions and its own way to look for a nearest point. Most of those searches began from a grid of starts, so a narrow part between two starts stayed unseen. Two places could also give one point different last digits.
 - **Class.** Every curve and surface that ordinary binary64 numbers are asked about: opening, edits, drawing, hidden lines, the skin the feature finder reads, fits and measured gaps. Exact and interval evaluation, which proofs use, is unchanged.
@@ -29,19 +29,20 @@ Every file was opened, drawn, saved, opened again and edited in up to a dozen wa
 | | Before | Now |
 | --- | ---: | ---: |
 | Files that open | 422 | 422 |
-| Time to open them all | 926 s | 914 s |
-| Work to open them all | 3.62 billion | 3.63 billion |
-| Files whose bodies are all saved, and opened again | the same | the same |
-| Time to draw them all | 289 s | 32 s |
-| Work to draw them all | 1.24 billion | 0.53 billion |
-| Edits right or exact | 4,411 | 4,424 |
+| Time to open them all | 976 s | 973 s |
+| Work to open them all | 3.622 billion | 3.618 billion |
+| Files that do not save, or do not open again | the same | the same |
+| Time to draw them all | 328 s | 37 s |
+| Work to draw them all | 1.40 billion | 0.59 billion |
+| Edits built | 4,467 | 4,488 |
 | Edits refused with a reason | 96 | 97 |
-| Edits that run out of allowance | 51 | 37 |
-| Edits whose volume OpenCASCADE reads otherwise | 66 | 66 |
-| Time for the 4,478 edits both build | 9,368 s | 6,515 s |
-| Work for them | 8.69 billion | 6.84 billion |
+| Edits that run out of allowance | 63 | 41 |
+| Time for the 4,466 edits both build | 9,468 s | 6,358 s |
+| Work for them | 8.77 billion | 6.87 billion |
 
-Drawing is nine times faster and edits a third. Some short edits of parts with many spline faces are slower: the worst are two cuts of `nir-193`, 1.6 s before and 3.0 s now, and two fillets of `fen-010`, 0.5 s before and 0.9 s now. The new search does more there: it also shows that nothing is nearer.
+Of the 4,466 edits both build, 294 are exact and 4,037 have the volume worked out for them beforehand with OpenCASCADE. For the other 135 that number does not decide. Some are parts where OpenCASCADE reads its own result otherwise. The rest are assemblies: main now opens them with every copy in its place, and the list has each part once. So the two builds were also compared with each other. The volumes of all 4,172 written results agree to 2e-7, but for 28 fillets on fitted surfaces that differ by up to 3e-5.
+
+Drawing is nine times faster and edits a third. Some short edits of parts with many spline faces are slower: the worst are two cuts of `nir-193`, 0.9 s before and 1.7 s now, and two fillets of `fen-010`, 0.6 s before and 1.0 s now. The new search does more there: it also shows that nothing is nearer.
 
 Freeform solids are cut, drilled, rounded and joined in [`form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) and built in [`forms.rs`](../../crates/catallax-features/tests/forms.rs). Their volumes are worked out another way in the tests, and all agree.
 
@@ -51,11 +52,11 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 
 | Answer | Files | Cause | Judged |
 | --- | --- | --- | --- |
-| 13 edits that ran out of allowance are now right | `aut-001`, `fen-004`, `gas-001`, `nir-008` (3), `nir-012`, `nir-017`, `nir-018`, `nir-156`, `nir-157`, `nir-215`, `nir-216` | The nearest point costs less work | Better. Each volume is within 1e-6 of OpenCASCADE's |
+| 21 edits that ran out of allowance are now right | `aut-001`, `fen-004`, `fen-016` (5), `gas-002`, `gas-003`, `nir-008` (3), `nir-012`, `nir-017`, `nir-018`, `nir-156`, `nir-157`, `nir-215`, `nir-216`, `pok-003`, `pri-001` | The nearest point costs less work | Better. Each volume is within 1e-6 of OpenCASCADE's. For the ten on assemblies that was worked out again on the placed file |
 | One more is built, and OpenCASCADE reads its volume 3e-4 off | `tur-009` mirrored | The same | Not a fault: OpenCASCADE's own readings of this turned part lie between 12,411 and 12,421 mm³ |
-| One more body is drawn | `az9-001` | Drawing it ran out of allowance before. It now takes 6.3 of the 20 million units | Better |
+| One more body is drawn | `az9-001` | Drawing it ran out of allowance before. It now takes under a third of it | Better |
 | Two parts are drawn 1.5 % larger | `nir-215`, `nir-216` | The old drawing used 19.8 of the 20 million units and has 6,506 triangles. The new one uses 5.0 million and has 28,442 | Better: 6,856.5 mm³ where the solid has 6,862.1. It was 6,757.2 |
-| Two turned parts are drawn 0.04 % larger | `tur-004`, `tur-009` | Points on the surface instead of beside it | Better, nearer to OpenCASCADE's 12,411 to 12,421 |
+| Two turned parts are drawn 0.04 % larger | `tur-004`, `tur-009` | The drawing has 55,282 triangles where it had 26,548 | Better, nearer to OpenCASCADE's 12,411 to 12,421 |
 | One part is drawn 0.006 % smaller | `nir-030` | Other points of the same surface, inside the drawing tolerance | Neither better nor worse |
 | One fillet is refused | `nir-029` | See below | A loss |
 

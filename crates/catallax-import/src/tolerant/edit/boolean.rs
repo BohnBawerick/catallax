@@ -539,17 +539,7 @@ impl<'a> Work<'a> {
                     self.held[other][face].insert(v);
                 }
                 Place::On(crossed) => {
-                    // The corner may be one that this contact was joined to,
-                    // some way along it. The edge is cut where the corner is,
-                    // or it would keep a piece between the two that lies on
-                    // another curve and has no order beside it.
-                    let corner = self.vertices[self.stand(v)];
-                    let own = self.reads[other].nearest_on(crossed, corner.p);
-                    let near = if own.gap <= JOIN + self.edge_tol(other, crossed) + corner.tol {
-                        own
-                    } else {
-                        self.reads[other].nearest_on(crossed, p)
-                    };
+                    let near = self.reads[other].nearest_on(crossed, p);
                     self.pave(other, crossed, near.t, v);
                 }
                 Place::Out => {}

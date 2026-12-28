@@ -20,8 +20,8 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 |---|---:|---:|
 | Files with every solid exact | 676 | 942 |
 | Exact before, not now | | 0 |
-| Work of the exact entry, million units | 1,073 | 682 |
-| Work of the default opening, million units | 6,264 | 3,938 |
+| Work of the exact entry, million units | 1,073 | 681 |
+| Work of the default opening, million units | 6,264 | 3,805 |
 
 - **OpenCASCADE 8.0** read the source and the exported result of 941 of them. All 2,148 solids are valid, the number of solids matches in every file, volumes agree to 3.3 parts in 10^8 and boxes to 0.0000001 mm.
 - **Movement.** The largest is 0.0000008 mm, under the 0.000001 mm limit. Half of the parts that became exact moved 0.0000000001 mm or less.
@@ -43,9 +43,9 @@ A hole, a corner cut, a cut in half, a boss, a mirror, a round, a bevel, a wall 
 | Round | 154 of 177 | 72 | 83 | 0 |
 | Bevel | 155 of 177 | 19 | 136 | 0 |
 | Wall, one face open | 145 of 177 | 8 | 139 | 0 |
-| Offset inwards | 168 of 188 | 13 | 156 | 0 |
+| Offset inwards | 168 of 188 | 13 | 157 | 0 |
 
-**OpenCASCADE 8.0 measured every result** that both versions built and wrote, 1,556 of them. All are valid now, the number of solids is the same in each, and the volumes agree within 8 parts in 100,000. Two differ by more, a wall and an offset of 00000174: the two runs had asked for 0.317 and 0.318 mm, and each has all 37 faces exactly as deep as it was asked. Two of them had no STEP file at first: the hole in nir-226 needs more than the allowance of this test, though less than the app gives, and the round in nir-001 is on a part with a cone, which the writer of fitted rounds now has. Every part and result has a view, half of them within 28 ms. Of 1,224 views 25 take over a second and two over five, both of nir-001 cut across its cones. The checked mesh, which bounds how far each triangle is off, runs out of its allowance on 4 of the 188 parts: 00000972, 00002682, 00005949 and 00009694.
+**OpenCASCADE 8.0 measured every result** that both versions built and wrote, 1,557 of them. All are valid now, the number of solids is the same in each, and the volumes agree within 8 parts in 100,000. Two differ by more, a wall and an offset of 00000174: the two runs had asked for 0.317 and 0.318 mm, and each has all 37 faces exactly as deep as it was asked. Two of them had no STEP file at first: the hole in nir-226 needs more than the allowance of this test, though less than the app gives, and the round in nir-001 is on a part with a cone, which the writer of fitted rounds now has. Every part and result has a view, half of them within 32 ms on a busy machine. Of 1,224 views 30 take over a second and three over five. The checked mesh, which bounds how far each triangle is off, runs out of its allowance on one result, the mirror of 00009694.
 
 An exact part takes the exact path first. Where that has no answer, or none within the allowance, the step is built within a tolerance, as it was when the part was approximate. Eight steps did not come back at first, for three reasons:
 

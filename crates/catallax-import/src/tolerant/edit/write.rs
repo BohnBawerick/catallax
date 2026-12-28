@@ -1283,19 +1283,24 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     fixed(last, &traces[r][k].1),
                     fixed(first, &traces[r][next].1),
                 );
-                if !keep_first {
-                    if let Trace::Fit(s) = &mut traces[r][next].1 {
-                        let end = if first.forward {
-                            0
-                        } else {
-                            s.controls.len() - 1
-                        };
-                        let to = [a[0] - by[0], a[1] - by[1]];
-                        if room(s, end, to) {
-                            s.controls[end] = to;
-                        }
+                // The next path's start, or else the last one's end.
+                let mut joined = false;
+                if !keep_first && let Trace::Fit(s) = &mut traces[r][next].1 {
+                    let end = if first.forward {
+                        0
+                    } else {
+                        s.controls.len() - 1
+                    };
+                    let to = [a[0] - by[0], a[1] - by[1]];
+                    if room(s, end, to) {
+                        s.controls[end] = to;
+                        joined = true;
                     }
-                } else if !keep_last && let Trace::Fit(s) = &mut traces[r][k].1 {
+                }
+                if !joined
+                    && !keep_last
+                    && let Trace::Fit(s) = &mut traces[r][k].1
+                {
                     let end = if last.forward {
                         s.controls.len() - 1
                     } else {

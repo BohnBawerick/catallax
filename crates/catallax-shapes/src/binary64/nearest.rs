@@ -24,7 +24,7 @@
 //! For a smaller part its own controls say it more closely
 //! ([`Piece::grows_from`]).
 
-use super::{Frame, Jet, Knot, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
+use super::{Frame, Jet, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
 
 /// Room for some numbers on the stack, or on the heap where there are many.

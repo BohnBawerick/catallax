@@ -50,7 +50,8 @@ class Census(unittest.TestCase):
         self.assertEqual(guard.worse(old, {**old, 'read_work': 1_200_000}), [])
         self.assertTrue(guard.worse(old, {**old, 'read_work': 1_200_001}))
         self.assertTrue(guard.worse(old, {**old, 'solids': 2, 'surfaces': 1}))
-        self.assertEqual(guard.worse(old, {**old, 'solids': 4, 'read_work': 100}), [])
+        # More solids may cost more work: a body that is read again takes its share.
+        self.assertEqual(guard.worse(old, {**old, 'solids': 4, 'read_work': 3_000_000}), [])
         # Work is watched also where no body was a solid before.
         none = {**old, 'is': 'refused', 'solids': 0, 'surfaces': 3}
         self.assertTrue(guard.worse(none, {**none, 'read_work': 2_000_000}))

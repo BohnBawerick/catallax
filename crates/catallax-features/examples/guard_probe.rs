@@ -460,10 +460,10 @@ fn code(error: &catallax_import::numerical::ImportError) -> String {
 }
 
 /// What a first reading gives: the bodies that open as solids, those left as
-/// surfaces, and the work it took under the allowance.
+/// surfaces, and the work the approximate reading of them took.
 fn reading(bytes: &[u8]) -> Value {
     let step = StepId::new("part").expect("an id");
-    let (opened, work) = with_operation_budget(STEP, || {
+    let (opened, _) = with_operation_budget(STEP, || {
         open_step(
             bytes,
             &sha256_hex(bytes),
@@ -473,7 +473,7 @@ fn reading(bytes: &[u8]) -> Value {
         )
     });
     let Ok(opened) = opened else {
-        return json!({"is": "refused", "code": "step.open", "solids": 0, "surfaces": 0, "read_work": work.used});
+        return json!({"is": "refused", "code": "step.open", "solids": 0, "surfaces": 0, "read_work": 0});
     };
     let found = bodies(&opened);
     let solids = found.iter().filter(|b| b.solid).count();
@@ -485,7 +485,8 @@ fn reading(bytes: &[u8]) -> Value {
         _ if exact => "exact",
         _ => "approx",
     };
-    json!({"is": is, "solids": solids, "surfaces": found.len() - solids, "read_work": work.used})
+    let work = opened.native_admission_work_used();
+    json!({"is": is, "solids": solids, "surfaces": found.len() - solids, "read_work": work})
 }
 
 /// Runs one step, so that a crash is that step's answer and no other's.

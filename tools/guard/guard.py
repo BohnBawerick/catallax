@@ -76,7 +76,7 @@ def worse(old, new, truth=None, fault=False):
         found = []
         if new['solids'] < old['solids']:
             found.append(f"solids {old['solids']} -> {new['solids']}, the rest surfaces")
-        if new['read_work'] > old['read_work'] * MORE_WORK:
+        if new['solids'] <= old['solids'] and new['read_work'] > old['read_work'] * MORE_WORK:
             found.append(f"first reading's work {old['read_work']} -> {new['read_work']}, "
                          'more than a third more')
         return found

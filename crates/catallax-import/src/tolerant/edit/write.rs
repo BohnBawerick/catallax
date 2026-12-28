@@ -497,9 +497,10 @@ fn trace(
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
     // Follow the path in steps small enough to keep to one sheet. An edge may go
-    // round its face many times, as the edge of a thread does, and no fixed
-    // number of steps is small enough for all of them. A smooth piece of a
-    // spline turns by less than half a turn, so it is read four times in each.
+    // round its face many times, as the edge of a thread does, and a step over
+    // whole turns looks like none. So a step counts only where two places inside
+    // it are where the step says, and is halved where they are not. Beside a
+    // pole the angle turns at once, and the halving ends at a small stretch.
     let steps = 32;
     let mut times: Vec<f64> = (0..=steps)
         .map(|k| {
@@ -510,9 +511,8 @@ fn trace(
             }
         })
         .collect();
-    if let Curve::Spline(_) = &*e.curve {
-        let own = e.curve.samples([a, b]).into_iter();
-        times.extend(own.filter(|t| *t > a && *t < b));
+    if let Curve::Spline(s) = &*e.curve {
+        times.extend(s.breaks([a, b]).into_iter().filter(|t| *t > a && *t < b));
         times.sort_by(f64::total_cmp);
         if ends[1] < ends[0] {
             times.reverse();
@@ -520,9 +520,24 @@ fn trace(
         times.dedup();
     }
     let mut path = vec![(ends[0], first)];
-    for t in times.into_iter().skip(1) {
-        let seed = path[path.len() - 1].1;
-        path.push((t, read(t, seed)));
+    let mut ahead: Vec<f64> = times.into_iter().skip(1).rev().collect();
+    while let Some(t) = ahead.pop() {
+        let (from, seed) = path[path.len() - 1];
+        let uv = read(t, seed);
+        let even = [0.27, 0.382].into_iter().all(|s| {
+            let own = read(from + s * (t - from), seed);
+            (0..2).all(|i| {
+                wrap[i].is_none_or(|w| {
+                    let off = (own[i] - seed[i] - s * (uv[i] - seed[i])) / w;
+                    (off - off.round()).abs() < 0.125 && off.abs() < 0.5
+                })
+            })
+        });
+        if !even && (t - from).abs() > 1e-5 * span {
+            ahead.extend([t, 0.5 * (from + t)]);
+            continue;
+        }
+        path.push((t, uv));
     }
     if !u.forward {
         path.reverse();
@@ -577,11 +592,14 @@ fn trace(
             }
             nodes
         }
-        _ => path
-            .iter()
-            .step_by(4)
-            .map(|(t, uv)| node(*t, *uv))
-            .collect(),
+        _ => {
+            let last = path.len() - 1;
+            path.iter()
+                .enumerate()
+                .filter(|(k, _)| k % 4 == 0 || *k == last)
+                .map(|(_, (t, uv))| node(*t, *uv))
+                .collect()
+        }
     };
     // Each round halves what is not close enough, down to any corner.
     for _ in 0..24 {
@@ -599,11 +617,11 @@ fn trace(
                 (from.t + s * (to.t - from.t), seed)
             };
             // Over a crease of the surface the nearest place jumps from one
-            // side to the other, and no path follows it. Where the stretch has
-            // no length to speak of, the path may cross as it likes within
-            // what the edge is known to.
+            // side to the other, and no path follows it. Over a stretch with no
+            // length to speak of, the path may cross as it likes, as near to
+            // the edge as the written file has to be ([`super::gate`]).
             let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(inside(t)));
-            let short = dist(from, to) <= 1e-6;
+            let short = dist(from, to) <= 1e-4;
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let (t, seed) = between(s);
                 let uv = fit.at(t).0;
@@ -613,7 +631,7 @@ fn trace(
                 let at = surface.point(uv);
                 turned
                     || dist(at, surface.point(foot)) > 1e-6
-                        && !(short && dist(at, e.curve.point(inside(t))) <= e.tol)
+                        && !(short && dist(at, e.curve.point(inside(t))) <= 1.5 * e.tol)
             });
             if off {
                 let (t, seed) = between(0.5);

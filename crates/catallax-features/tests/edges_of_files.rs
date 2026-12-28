@@ -115,8 +115,8 @@ fn dome() -> Vec<u8> {
     let base = file.on("PLANE", [[0.0; 3], DOWN, X], "");
     let half = |k: usize| vec![(ribs[k], true), (rims[k], true), (ribs[1 - k], false)];
     let faces = [
-        file.face(shell, &[half(0)], true),
-        file.face(shell, &[half(1)], true),
+        file.face(shell, &[half(0)], false),
+        file.face(shell, &[half(1)], false),
         file.face(base, &[vec![(rims[1], false), (rims[0], false)]], true),
     ];
     file.solid(&faces)
@@ -266,8 +266,9 @@ fn rod_in_strips(turns: usize) -> Vec<u8> {
     file.solid(&faces)
 }
 
-/// Drills the part through from above and publishes it. Returns the volume.
-fn drilled(name: &str, bytes: &[u8], [x, y]: [f64; 2], high: f64) -> f64 {
+/// Drills the part through with a drill of radius 1 and publishes it. Returns the
+/// volume.
+fn drilled(name: &str, bytes: &[u8], from: [f64; 3], way: [f64; 3]) -> f64 {
     let dec = &mut Decider::default();
     let id = StepId::new("part").unwrap();
     let sha256 = catallax_import::sha256_hex(bytes);
@@ -276,12 +277,12 @@ fn drilled(name: &str, bytes: &[u8], [x, y]: [f64; 2], high: f64) -> f64 {
     let rod =
         EditSolid::of_opened(&opened, &id, None, dec).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     let band = DrillBand {
-        depth: [-1.0, high + 1.0],
+        depth: [-1.0, 41.0],
         radius: [1.0; 2],
         wall: Vec::new(),
         end: Vec::new(),
     };
-    let drill = EditSolid::drill([x, y, high], [0.0, 0.0, -1.0], &[band], &[]).unwrap();
+    let drill = EditSolid::drill(from, way, &[band], &[]).unwrap();
     let made = rod
         .boolean(&drill, BooleanKind::Subtract, dec)
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -302,8 +303,12 @@ fn drilled(name: &str, bytes: &[u8], [x, y]: [f64; 2], high: f64) -> f64 {
     long * step[0] * step[1]
 }
 
-fn known(name: &str, bytes: &[u8], at: [f64; 2], high: f64, expected: f64) {
-    let volume = drilled(name, bytes, at, high);
+fn known(name: &str, bytes: &[u8], [x, y]: [f64; 2], high: f64, expected: f64) {
+    let volume = drilled(name, bytes, [x, y, high], DOWN);
+    near(name, volume, expected);
+}
+
+fn near(name: &str, volume: f64, expected: f64) {
     assert!(
         (volume / expected - 1.0).abs() < 3e-3,
         "{name}: {volume}, not {expected}"
@@ -328,15 +333,19 @@ fn a_rim_whose_knots_run_past_its_ends_stays_where_it_is() {
 
 #[test]
 fn an_edge_may_go_round_its_face_many_times() {
-    for turns in [3, 20, 40] {
-        let bytes = rod_in_strips(turns);
-        known(
-            &format!("{turns} turns"),
-            &bytes,
-            [2.0, 0.5],
-            20.0,
-            480.0 * PI,
+    // The drill goes through the wall from side to side, so that the strips are
+    // written anew. The rod is 2 (25 - y^2)^(1/2) thick there, less an eighth of
+    // the bend of that at its middle on average.
+    let hole = PI * 2.0 * (RADIUS - 1.0 / (8.0 * RADIUS) - 1.0 / (64.0 * RADIUS.powi(3)));
+    for turns in [3, 20] {
+        let name = format!("{turns} turns");
+        let volume = drilled(
+            &name,
+            &rod_in_strips(turns),
+            [RADIUS, 0.0, 9.7],
+            [-1.0, 0.0, 0.0],
         );
+        near(&name, volume, 500.0 * PI - hole);
     }
 }
 

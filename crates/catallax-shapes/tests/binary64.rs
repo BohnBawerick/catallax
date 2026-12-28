@@ -840,10 +840,16 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                         };
                         let out = far + 1.0 + dice.between(0.0, rough);
                         let lean = dice.between(-rough, rough);
+                        // Half of them pass each point many times.
+                        let up = if turn % 2 == 0 {
+                            dice.between(0.0, 3.0 * rough)
+                        } else {
+                            k as f64
+                        };
                         [
                             w * (out * side[0] - lean * side[1]),
                             w * (out * side[1] + lean * side[0]),
-                            w * k as f64,
+                            w * up,
                             w,
                         ]
                     })

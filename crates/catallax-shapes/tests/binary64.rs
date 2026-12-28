@@ -468,7 +468,7 @@ fn no_place_of_a_spline_is_nearer_than_the_one_found() {
                 };
                 proved(
                     "turned",
-                    strand.nearest_turned(strand.domain(), target, &f, None, false, || true),
+                    strand.nearest_turned(strand.domain(), target, &f, false, || true),
                     line(&turned),
                 );
                 assert!(strand.half_plane(&f).is_none(), "it winds round the axis");
@@ -866,16 +866,21 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                     let (a, b) = (base.local(p), base.local(target));
                     (a[0].hypot(a[1]) - b[0].hypot(b[1])).hypot(a[2] - b[2])
                 };
-                let found = strand
-                    .nearest_turned(strand.domain(), target, &base, half, false, || true)
-                    .unwrap();
                 let truth = forced(strand.domain(), 900, |t| law(strand.point(t)));
-                let own = law(strand.point(found.at.uv[0]));
-                assert!(found.short <= 0.0);
-                assert!(
-                    own <= truth + 1e-9 + 32.0 * f64::EPSILON * far,
-                    "axis {far}, rough {rough}: {own:e} where there is {truth:e}"
-                );
+                let turned = strand.nearest_turned(strand.domain(), target, &base, false, || true);
+                let [x, y, up] = base.local(target);
+                let laid = half.map(|flat| {
+                    flat.nearest_in(strand.domain(), [x.hypot(y), up, 0.0], None, || true)
+                });
+                for found in [Some(turned), laid].into_iter().flatten() {
+                    let found = found.unwrap();
+                    let own = law(strand.point(found.at.uv[0]));
+                    assert!(found.short <= 0.0);
+                    assert!(
+                        own <= truth + 1e-9 + 32.0 * f64::EPSILON * far,
+                        "axis {far}, rough {rough}: {own:e} where there is {truth:e}"
+                    );
+                }
             }
         }
     }
@@ -901,8 +906,8 @@ fn a_curve_across_the_axis_is_no_half_plane_of_it() {
     assert!(half([1.0, 1e-3, 0.0], [3.0, 0.0, 1.0]).is_none());
     assert!(half([0.0, 1e-9, 0.0], [3.0, 0.0, 1.0]).is_none());
     assert!(half([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]).is_none());
-    let [x, y, z] = half([0.0, 0.0, 0.0], [-3.0, -4.0, 1.0]).unwrap();
-    assert!((x + 0.6).abs() < 1e-15 && (y + 0.8).abs() < 1e-15 && z.abs() < 1e-15);
+    let flat = half([0.0, 0.0, 0.0], [-3.0, -4.0, 1.0]).unwrap();
+    assert!(length(sub(flat.point(1.0), [5.0, 1.0, 0.0])) < 1e-14);
 }
 
 /// Smooth nets of many spans, whose slopes are bounded for whole groups of

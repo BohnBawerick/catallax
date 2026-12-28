@@ -38,9 +38,9 @@ fn same(a: &Key, b: &Key) -> bool {
     a.iter().zip(b).all(|(a, b)| a.total_cmp(b).is_eq())
 }
 
-/// A range of the curve as the spline that a search goes through, with the way
-/// out from the axis of the half plane it lies in, where it lies in one.
-type Part = (Key, Option<(Arc<Strand>, Option<[f64; 3]>)>);
+/// A range of the curve as the spline that a search goes through, and the same in
+/// a half plane of the axis where it lies in one.
+type Part = (Key, Option<(Arc<Strand>, Option<Arc<Strand>>)>);
 
 /// A curve that is turned about an axis, with its cells and its splines once
 /// they were asked for. They follow from the curve and never tell two profiles
@@ -187,8 +187,8 @@ impl Profile {
         (!out.is_empty()).then_some(out)
     }
 
-    /// The part of the curve between two parameters as one spline, and the half
-    /// plane of the axis that it lies in.
+    /// The part of the curve between two parameters as one spline, and that in a
+    /// half plane of the axis.
     fn part(&self, f: &Frame, range: [f64; 2]) -> Part {
         let key = key(f, range);
         let known = |all: &[Part]| all.iter().find(|own| same(&own.0, &key)).cloned();
@@ -197,8 +197,8 @@ impl Profile {
             return found;
         }
         let made = self.curve.strand(range).map(|part| {
-            let half = part.half_plane(&f.own());
-            (part, half)
+            let flat = part.half_plane(&f.own()).map(Arc::new);
+            (part, flat)
         });
         if let Ok(mut all) = self.parts.write()
             && known(&all).is_none()
@@ -219,11 +219,17 @@ impl Profile {
             }
             _ => range,
         };
-        let (part, half) = self.part(f, own).1?;
-        let target = f.point([out, 0.0, up]);
-        let found = part
-            .nearest_turned(own, target, &f.own(), half, false, || true)
-            .expect("a search that is paid for finds a place");
+        let (part, flat) = self.part(f, own).1?;
+        // Of a plain curve the slopes and bends close the part round the foot at
+        // once. For a circle that a point makes there is only one dear bound.
+        let found = match flat {
+            Some(flat) => flat.nearest_in(own, [out, up, 0.0], None, || true),
+            None => {
+                let target = f.point([out, 0.0, up]);
+                part.nearest_turned(own, target, &f.own(), false, || true)
+            }
+        }
+        .expect("a search that is paid for finds a place");
         Some(self.curve.of_strand(&part, found.at.uv[0]))
     }
 

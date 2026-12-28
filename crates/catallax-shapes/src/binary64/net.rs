@@ -692,10 +692,11 @@ impl Strand {
             },
         )
     }
-    /// The way out from the frame's axis of the half plane that the whole curve
-    /// lies in, as the profile of a turned surface does. `None` where it leaves
-    /// every such half plane by more than rounding tells of a distance.
-    pub fn half_plane(&self, f: &Frame) -> Option<V> {
+    /// The curve in a half plane of the frame's axis: how far out, how high, and
+    /// nothing. A point turned about the axis is then as far from it as a point
+    /// of that plane is. `None` where the curve leaves every such half plane by
+    /// more than rounding tells of the distance from the axis.
+    pub fn half_plane(&self, f: &Frame) -> Option<Self> {
         let points = || {
             self.0.controls.iter().map(|c| {
                 let [x, y, _] = f.local(scaled([c[0], c[1], c[2]], 1.0 / c[3]));
@@ -713,37 +714,33 @@ impl Strand {
             least = least.min(x * e + y * g);
             aside = aside.max((y * e - x * g).abs());
         }
-        // A point set off by `aside` from the plane is farther from the axis than
-        // it is out in the plane by the lesser of that and its square over twice
-        // the distance out.
+        // A point `aside` from the plane is farther from the axis than it is out
+        // in the plane by the lesser of that and its square over twice the
+        // distance out.
         let stop = self.0.grain(f.o);
         let flat = aside <= stop || aside * aside <= 2.0 * least * stop;
-        (least >= -stop && flat).then(|| add(scaled(f.x, e), scaled(f.y, g)))
+        if least < -stop || !flat {
+            return None;
+        }
+        self.moved(|p| {
+            let [x, y, z] = f.local(p);
+            [x * e + y * g, z, 0.0]
+        })
     }
     /// The parameter whose point, turned about the frame's axis as far as it
     /// takes, comes nearest, between two of the curve's parameters. The point given is that
-    /// one before it is turned. `half` is what [`Self::half_plane`] says of the
-    /// frame.
+    /// one before it is turned. A curve that has a half plane
+    /// ([`Self::half_plane`]) is searched for less there.
     pub fn nearest_turned(
         &self,
         range: [f64; 2],
         target: V,
         f: &Frame,
-        half: Option<V>,
         round: bool,
         pay: impl FnMut() -> bool,
     ) -> Option<Nearest> {
         let l = f.local(target);
         let there = [l[0].hypot(l[1]), l[2]];
-        if let Some(out) = half {
-            // Turned into the plane of the curve, the target is as far from each
-            // of its points as from the circle that the point makes. So the
-            // search is that of the curve itself, which has more to close a part
-            // with than one of a circle has.
-            let aim = add(f.o, add(scaled(out, there[0]), scaled(f.z, there[1])));
-            let region = [range, [0.0, 1.0]];
-            return self.0.nearest_in(region, aim, None, [round, false], pay);
-        }
         // In the half plane of the axis: how far out, and how high.
         self.nearest_plane(&Law::Turned(*f, there), range, target, round, pay, |jet| {
             f.half_plane(jet)

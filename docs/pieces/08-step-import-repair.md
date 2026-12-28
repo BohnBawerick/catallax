@@ -73,7 +73,7 @@ The fit has two parts. Directions come first. A direction that a distance is mea
 
 Nothing is taken on trust. The fitted numbers go through the same exact build as any file: every edge and corner is proved on its faces, and every pair of faces is proved not to cross. No surface, edge or corner moves more than 1 nm, the kernel's limit for near points, and no number is longer than 2,000 digits. A solid that would need either is refused with what is wrong with it as written, and the default opening goes on to its approximate attempts. What a file states about its own accuracy sets no limit: more than half of the public files checked state 1e-17, which no writer of binary numbers keeps.
 
-Each face that moved is listed in `face_tolerances` with its bound and the 1 nm limit. There is no derivative, since the written file stays the source of truth; `rebuild_source` fits it again. The fit's sines, cosines and roots come from the `libm` crate, so every system gives the same numbers and a record made on one replays on another. A record that its file no longer gives is refused with a message to import the file again. Source comparison goes by what the file writes.
+Each face that moved is listed in `face_tolerances` with its bound and the 1 nm limit. There is no derivative, since the written file stays the source of truth; `rebuild_source` fits it again. The fit's angle functions come from the `libm` crate, so every system gives the same numbers and a record made on one replays on another. A record that its file no longer gives is refused with a message to import the file again. Source comparison goes by what the file writes.
 
 A solid with a spline face or edge is not fitted. It takes the [bounded incidence repair](#measured-source-incidence).
 

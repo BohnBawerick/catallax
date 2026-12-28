@@ -2826,6 +2826,104 @@ fn a_bevel_of_two_distances_goes_round_a_rim_either_way_round() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An exact body is handed to a step with every edge it has, also an edge
+/// that is no line or conic but the meeting of two of its surfaces: where two
+/// rods cross, and where a rod goes through a ball off its middle or through
+/// its side. Such an edge has a direction of its own, from its two surfaces,
+/// and the curve found for it may run either way; and it may go all the way
+/// round with no vertex on it, in a body that has no vertex at all. The body
+/// that the step reads is the exact one along lines, whichever of the two
+/// bodies is the tool.
+#[test]
+fn an_exact_body_with_edges_where_surfaces_meet_is_read_as_it_is() {
+    let rod_z = |p: [f64; 3], [cx, cy]: [f64; 2], r: f64| {
+        (r - (p[0] - cx).hypot(p[1] - cy)).min(10.0 - p[2].abs())
+    };
+    let rod_y = |p: [f64; 3], [cx, cz]: [f64; 2], r: f64| {
+        (r - (p[0] - cx).hypot(p[2] - cz)).min(10.0 - p[1].abs())
+    };
+    let upright = |id: &str, radius: &str, at: [&str; 3]| {
+        json!({"id": id, "op": "cylinder", "radius": radius, "height": "20",
+            "pose": turned(UP, at)})
+    };
+    // A quarter turn about x lays a rod along y, from its place back.
+    let laid = |id: &str, radius: &str, at: [&str; 3]| {
+        json!({"id": id, "op": "cylinder", "radius": radius, "height": "20",
+            "pose": turned([1, 1, 0, 0], at)})
+    };
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let cases: Vec<(&str, Value, Value, Inside, Inside)> = vec![
+        (
+            "two rods",
+            upright("a", "3", ["0", "0", "-10"]),
+            laid("b", "2", ["0.5", "10", "1"]),
+            Box::new(move |p| rod_z(p, [0.0, 0.0], 3.0)),
+            Box::new(move |p| rod_y(p, [0.5, 1.0], 2.0)),
+        ),
+        (
+            "a rod through a ball",
+            json!({"id": "a", "op": "sphere", "radius": "5", "pose": turned(UP, ["0", "0", "0"])}),
+            upright("b", "2", ["1.5", "0", "-10"]),
+            Box::new(|p| 5.0 - (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+            Box::new(move |p| rod_z(p, [1.5, 0.0], 2.0)),
+        ),
+        (
+            "a rod through the side of a ball",
+            json!({"id": "a", "op": "sphere", "radius": "5", "pose": turned(UP, ["0", "0", "0"])}),
+            upright("b", "2", ["3.5", "0", "-10"]),
+            Box::new(|p| 5.0 - (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+            Box::new(move |p| rod_z(p, [3.5, 0.0], 2.0)),
+        ),
+        (
+            "a ball on a rod",
+            upright("a", "2", ["1.5", "0", "-10"]),
+            json!({"id": "b", "op": "sphere", "radius": "5", "pose": turned(UP, ["0", "0", "0"])}),
+            Box::new(move |p| rod_z(p, [1.5, 0.0], 2.0)),
+            Box::new(|p| 5.0 - (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+        ),
+        (
+            "a rod across a rod",
+            laid("a", "2", ["0.5", "10", "1"]),
+            upright("b", "3", ["0", "0", "-10"]),
+            Box::new(move |p| rod_y(p, [0.5, 1.0], 2.0)),
+            Box::new(move |p| rod_z(p, [0.0, 0.0], 3.0)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, a, b, in_a, in_b) in &cases {
+        for kind in ["union", "subtract"] {
+            let name = format!("{name}, {kind}");
+            let recipe = json!({"format": catallax_recipe::FORMAT, "name": "made",
+                "steps": [a, b, boolean("made", kind, "a", "b")], "result": "made"});
+            let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+            let dec = &mut Decider::default();
+            let built = match catallax_features::evaluate(&recipe, dec) {
+                Ok(built) => built,
+                Err(error) => {
+                    wrong.push(format!("{name}: no exact body: {error:?}"));
+                    continue;
+                }
+            };
+            let read = match EditSolid::of_model(&built.model, built.result, dec) {
+                Ok(read) => read,
+                Err(refusal) => {
+                    wrong.push(format!("{name}: {refusal:?}"));
+                    continue;
+                }
+            };
+            let why = wrong_place(&read, [[-6.0, -11.0, -11.0], [6.0, 11.0, 11.0]], |p| {
+                if kind == "union" {
+                    in_a(p).max(in_b(p))
+                } else {
+                    in_a(p).min(-in_b(p))
+                }
+            });
+            wrong.extend(why.map(|why| format!("{name}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A second lump that stands along a chosen edge has an edge of its own on the
 /// same points: a block along the top edge, a plug on the rim of the bore.
 /// The chosen edge is the one between its two faces, and it alone is rounded

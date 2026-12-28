@@ -24,16 +24,3 @@ jobs:
           toolchain: stable
           step-name: Set up Rust toolchain
       - run: cargo test --release --locked -p catallax-topology --test review_verify -- --nocapture --test-threads=1
-  parts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          step-name: Set up Rust toolchain
-      - run: cargo build --release --locked -p catallax-import --example review_probe
-      - run: bash .github/review/parts.sh

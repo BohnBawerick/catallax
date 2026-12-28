@@ -1,5 +1,6 @@
 //! SCRATCH REVIEW: reproduces suspected faults. Each test prints what happens.
-use catallax_numbers::{Decider, MarkLog, Rational, Real};
+use catallax_numbers::{Decider, Fact, FactKind, FactOrigin, MarkLog, Rational, Real};
+use catallax_shapes::{BSplineSurface, GeomKey};
 use catallax_shapes::{
     BSplineCurve, ChartedCurve, ChartedSurface, Circle, Curve, ExtrudedSurface, Line, OffsetCurve,
     Plane, Point3, PointDef, Pose, RevolvedSurface, Sphere, Surface, Torus, Vector3,
@@ -71,7 +72,28 @@ fn face_on(m: &mut Model, surface: catallax_shapes::SurfaceId, sense: Sense, loo
         .collect();
     m.add_face(Face { surface, sense, loops, tolerance: None })
 }
+/// Records the incidences an exact entity needs, as a builder does.
+fn declare(m: &mut Model, body: BodyId) {
+    let mut facts = Vec::new();
+    for face in m.faces_of_body(body) {
+        let surface = m.face(face).surface;
+        for l in m.face(face).loops.clone() {
+            let Loop::Coedges(cs) = m.loop_(l).clone() else { continue };
+            for c in cs {
+                let edge = m.edge(m.coedge(c).edge).clone();
+                facts.push((GeomKey::Curve(edge.curve), GeomKey::Surface(surface)));
+                for v in [edge.start, edge.end].into_iter().flatten() {
+                    facts.push((GeomKey::Point(m.vertex(v).point), GeomKey::Curve(edge.curve)));
+                }
+            }
+        }
+    }
+    for (a, b) in facts {
+        m.geom_mut().record_fact(Fact { kind: FactKind::Incident, a, b, at: None, origin: FactOrigin::Construction("review") });
+    }
+}
 fn report(m: &mut Model, body: BodyId, what: &str) {
+    declare(m, body);
     let mut dec = Decider::default();
     let structure = codes(&m.check(body));
     let measures = m.shell_measures(body, &mut dec);
@@ -412,4 +434,31 @@ fn what_a_stored_curve_and_surface_now_carry() {
         std::mem::size_of::<Face>(),
         std::mem::size_of::<Tolerance>(),
     );
+}
+
+/// A deadline that passes while a large net is being read.
+#[test]
+fn a_deadline_during_the_first_reading_of_a_large_net() {
+    let mut dec = Decider::default();
+    let n = 160;
+    let knots: Vec<Rational> = std::iter::once(0).chain(0..n).chain(std::iter::once(n - 1)).map(|i| Rational::from_i64(i64::from(i))).collect();
+    let controls = (0..n * n).map(|i| pf(f64::from(i / n), f64::from(i % n), 0.1)).collect();
+    let weights = (0..n * n).map(|_| q("1").into()).collect();
+    let net = std::sync::Arc::new(
+        BSplineSurface::new([1, 1], [knots.clone(), knots], [n as usize, n as usize], controls, weights, &mut dec).unwrap(),
+    );
+    let mut told = false;
+    for micros in [0u64, 20, 50, 100, 200, 500, 1000, 2000, 3000, 5000, 8000, 12000, 20000, 40000] {
+        let mut m = Model::new();
+        let id = m.geom_mut().add_surface(Surface::Charted(ChartedSurface::Spline(net.clone())));
+        let mut late = Decider::default();
+        late.set_deadline(Some(std::time::Instant::now() + std::time::Duration::from_micros(micros)));
+        let start = std::time::Instant::now();
+        let first = m.geom().surface_form(id, &mut late).map(|_| ()).map_err(|e| e.code);
+        let took = start.elapsed();
+        let next = m.geom().surface_form(id, &mut Decider::default()).map(|_| ()).map_err(|e| e.code);
+        println!("OUT deadline {micros} us: first {first:?} after {took:?}; next request, no deadline: {next:?}");
+        told |= next.is_err();
+    }
+    println!("OUT a later request was refused for an earlier deadline: {told}");
 }

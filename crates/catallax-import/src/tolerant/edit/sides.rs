@@ -16,9 +16,9 @@
 //!   is, as far as anything can.
 //!
 //! A ball cut by a plane has the same edge as the cap that was cut off, and both are
-//! solids. Where a choice like this is left, the marks of the file make it if they all
-//! say the same. If they do not, or if two lines disagree, nothing is sure, and the face
-//! is named.
+//! solids. Where a choice like this is left, the marks of the file make it if with them
+//! every face looks out of the material and every loop goes round its face. If one does
+//! not, or if two lines disagree, nothing is sure, and the face is named.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,11 +59,6 @@ struct Region {
     wrong: Vec<bool>,
     /// Whether the rest of the surface could be the face as well.
     either: bool,
-    /// Whether the loops go the right way as the file has them: none where they go
-    /// different ways.
-    right: Option<bool>,
-    /// Whether that says anything.
-    says: bool,
 }
 
 /// What one line allows: for each of some unknowns its value, where it has one.
@@ -112,7 +107,6 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     let chart = read.chart(face);
     let (left, either) = chart.parted(&strands, &seams)?;
     let mut wrong = Vec::with_capacity(own.loops.len());
-    let mut said = Vec::new();
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
             let row: Vec<Side> = row.iter().map(|u| (u.edge, u.forward)).collect();
@@ -126,19 +120,9 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             }
             Some(first)
         };
-        said.extend(own_way);
         wrong.push(own_way == Some(false));
     }
-    let right = said
-        .first()
-        .copied()
-        .filter(|first| said.iter().all(|other| other == first));
-    Some(Region {
-        wrong,
-        either,
-        right,
-        says: !said.is_empty(),
-    })
+    Some(Region { wrong, either })
 }
 
 /// Turns some loops of a solid.
@@ -188,45 +172,6 @@ impl Joined {
         self.other[high] = on_a ^ on_b ^ one;
         true
     }
-}
-
-/// Whether the marks of a file agree with each other, and what they then say of the
-/// faces that nothing else tells: whether each is the part that its loops go round as
-/// they stand.
-///
-/// Writers differ on what a loop goes round: the normal of its face or that of the
-/// surface, and either from outside or from inside. One program wrote the file, so one of
-/// these four has to be right for every face, and with it every edge has to be travelled
-/// once each way.
-fn marks(solid: &Solid, regions: &[Region]) -> Option<BTreeMap<usize, bool>> {
-    let mut found: Option<BTreeMap<usize, bool>> = None;
-    for (by_surface, back) in [(false, false), (true, false), (false, true), (true, true)] {
-        let right = |face: usize| (solid.faces[face].same || !by_surface) != back;
-        let told = regions.iter().enumerate().all(|(face, own)| {
-            !own.says
-                || own
-                    .right
-                    .is_some_and(|own_way| regions[face].either || own_way == right(face))
-        });
-        let mut ways = vec![[0u32; 2]; solid.edges.len()];
-        for (face, own) in solid.faces.iter().enumerate() {
-            for used in own.loops.iter().flatten() {
-                ways[used.edge][usize::from(used.forward == right(face))] += 1;
-            }
-        }
-        if !told || ways.iter().any(|[a, b]| a != b) {
-            continue;
-        }
-        let parts: BTreeMap<usize, bool> = (0..regions.len())
-            .filter(|face| regions[*face].either)
-            .map(|face| (face, right(face)))
-            .collect();
-        match &found {
-            Some(other) if *other != parts => return None,
-            _ => found = Some(parts),
-        }
-    }
-    found
 }
 
 /// Settles which side of every face is material.
@@ -322,21 +267,21 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     if let Some(face) = narrowed(&mut tables, &mut known) {
         return Ok(unsure(face, "two lines through it do not agree"));
     }
+    // Where a choice is left, the file makes it if it is right as it stands: every face
+    // looks out of the material and every loop goes round its face.
     let left =
         (0..count).find(|face| regions[*face].either && !known.contains_key(&(count + face)));
-    if let Some(face) = left {
+    let chosen = |face: usize| {
         const WHY: &str =
             "it could be either part of its surface, and the marks of the file do not agree";
-        let Some(marks) = marks(solid, &regions) else {
-            return Ok(unsure(face, WHY));
-        };
-        for (face, own) in marks {
-            // The loops of the first part go as the file has them, but for those that
-            // had to be turned to go with the others.
-            known.entry(count + face).or_insert(!own);
+        unsure(face, WHY)
+    };
+    if let Some(face) = left {
+        for face in (0..count).filter(|face| regions[*face].either) {
+            known.entry(count + face).or_insert(false);
         }
         if narrowed(&mut tables, &mut known).is_some() {
-            return Ok(unsure(face, WHY));
+            return Ok(chosen(face));
         }
     }
     let mut turns = Vec::with_capacity(count);
@@ -363,10 +308,13 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
                 .collect(),
         });
     }
-    Ok(Sides {
-        turns,
-        unsure: None,
-    })
+    match left {
+        Some(face) if turns.iter().any(|turn| !turn.is_none()) => Ok(chosen(face)),
+        _ => Ok(Sides {
+            turns,
+            unsure: None,
+        }),
+    }
 }
 
 /// Lines through a solid that has both parts of some faces.

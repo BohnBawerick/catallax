@@ -576,6 +576,9 @@ pub fn weigh_opened(
         names.borrow_mut().push(name.to_owned());
         Vec::new()
     };
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
     let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
     // A body read a second way was named from the start again.
     let mut names = names.into_inner();
@@ -609,10 +612,12 @@ fn opened_body(
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let mut solid = body_as_opened(opened, index, origin, dec)?;
-    solid.unsure = opened
-        .unsure_side(index)
-        .map(|side| format!("face {}: {}", side.face, side.reason));
+    solid.unsure = opened.unsure_side(index).map(why);
     Ok(solid)
+}
+
+fn why(side: &crate::geometry_source::UnsureSide) -> String {
+    format!("face {}: {}", side.face, side.reason)
 }
 
 fn body_as_opened(

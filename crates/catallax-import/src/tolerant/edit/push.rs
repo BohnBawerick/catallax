@@ -216,7 +216,9 @@ fn centre(surface: &Surface, p: V) -> Option<V> {
 /// centre is from the surface does not say that they stay tangent.
 fn touch_centre(surface: &Surface, on: &Surface, p: V) -> Option<V> {
     let c = centre(surface, p)?;
-    (dist(on.point(on.foot(c, None).uv), p) <= 1e-5).then_some(c)
+    // A file's two faces are off tangent there by up to a degree.
+    let off = 5.0 * SMOOTH * dist(c, p) + 1e-6;
+    (dist(on.point(on.foot(c, None).uv), p) <= off).then_some(c)
 }
 
 /// The axis of a surface that goes round one.

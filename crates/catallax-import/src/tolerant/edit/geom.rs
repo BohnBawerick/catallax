@@ -7,6 +7,9 @@ use catallax_shapes::binary64::{
     self, Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
 };
 use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, Mutex};
+
+use catallax_numbers::count_uncharged_work;
 
 pub(crate) type V = [f64; 3];
 pub(crate) type Uv = [f64; 2];
@@ -770,6 +773,7 @@ pub(crate) struct Samples {
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
+    held: Arc<Mutex<Readings>>,
 }
 
 impl PartialEq for Samples {
@@ -1202,10 +1206,19 @@ impl Patch {
         }
         out
     }
+    /// Whether a place is on a border that the patch does not close at.
+    fn at_border(&self, uv: Uv) -> bool {
+        let (domain, closed) = (self.domain(), self.closed());
+        (0..2).any(|i| !closed[i] && (uv[i] <= domain[i][0] || uv[i] >= domain[i][1]))
+    }
     /// The parameters of the nearest point there is. `near` is where the search
     /// looks first, and does not change what it finds.
     fn nearest(&self, p: V, near: Option<Uv>) -> Uv {
-        let found = self.net().nearest(p, near, self.closed(), || true);
+        let look = || {
+            count_uncharged_work(1);
+            true
+        };
+        let found = self.net().nearest(p, near, self.closed(), look);
         found.map_or(self.domain().map(|[a, b]| 0.5 * (a + b)), |found| {
             found.at.uv
         })
@@ -1213,7 +1226,10 @@ impl Patch {
     /// The parameters of the nearest point that steps from a start lead to.
     fn descend(&self, p: V, start: Uv) -> Uv {
         let net = self.net();
-        let jet = |uv| Some(net.jet(uv, Knot::Starts));
+        let jet = |uv| {
+            count_uncharged_work(1);
+            Some(net.jet(uv, Knot::Starts))
+        };
         let limits = self.domain().map(Some);
         climb(jet, p, start, limits, self.closed(), net.grain(p)).map_or(start, |found| found.uv)
     }
@@ -1613,7 +1629,7 @@ impl Surface {
     }
     /// The nearest of the whole surface. `near` is where the search looks first:
     /// a foot close by makes it shorter, and does not change what it finds.
-    pub fn foot_from(&self, p: V, near: Option<Uv>) -> Foot {
+    pub fn foot_after(&self, p: V, near: Option<Uv>) -> Foot {
         self.foot_near(p, None, near)
     }
     fn foot_near(&self, p: V, seed: Option<Uv>, near: Option<Uv>) -> Foot {
@@ -1647,15 +1663,11 @@ impl Surface {
                 self.turned_foot(curve, f, wide, p, seed)
             }
             Self::Patch(patch) => {
-                let domain = patch.domain();
-                let closed = patch.closed();
                 let uv = match seed {
                     Some(start) => patch.descend(p, start),
                     None => patch.nearest(p, near),
                 };
-                let border =
-                    (0..2).any(|i| !closed[i] && (uv[i] <= domain[i][0] || uv[i] >= domain[i][1]));
-                let foot = self.foot_of(p, uv, border);
+                let foot = self.foot_of(p, uv, patch.at_border(uv));
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.
                     let whole = self.foot(p, None);
@@ -1667,6 +1679,42 @@ impl Surface {
             }
             _ => unreachable!("every other surface has a formula"),
         }
+    }
+    /// The values of each parameter where a spline surface may bend otherwise
+    /// before than after: its inner knots at which its second derivatives need
+    /// not agree.
+    pub fn joints(&self) -> [Vec<f64>; 2] {
+        let inner = |degree: usize, knots: &[f64], [low, high]: [f64; 2]| -> Vec<f64> {
+            let most = degree.saturating_sub(1).max(1);
+            let runs = knots.chunk_by(|a, b| a.total_cmp(b).is_eq());
+            runs.filter(|run| run.len() >= most && run[0] > low && run[0] < high)
+                .map(|run| run[0])
+                .collect()
+        };
+        match self {
+            Self::Patch(p) => {
+                let domain = p.domain();
+                [0, 1].map(|i| inner(p.degree[i], &p.knots[i], domain[i]))
+            }
+            Self::Revolution { curve, range, .. } => match &**curve {
+                Curve::Spline(s) => [Vec::new(), inner(s.degree, &s.knots, *range)],
+                _ => Default::default(),
+            },
+            _ => Default::default(),
+        }
+    }
+    /// Whether a place is on a border of a spline surface.
+    pub fn at_border(&self, uv: Uv) -> bool {
+        matches!(self, Self::Patch(patch) if patch.at_border(uv))
+    }
+    /// The foot that steps from a place on a spline surface lead to, and no
+    /// other. For any other surface it is the nearest.
+    pub fn foot_from(&self, p: V, start: Uv) -> Foot {
+        let Self::Patch(patch) = self else {
+            return self.foot(p, Some(start));
+        };
+        let uv = patch.descend(p, start);
+        self.foot_of(p, uv, patch.at_border(uv))
     }
     /// The foot of a point that is known to be on the surface, but for a
     /// tolerance. A search from the last foot may stay on another turn of a
@@ -1741,10 +1789,10 @@ impl Surface {
 pub(crate) type Part = [[f64; 2]; 2];
 
 /// What was read of the parts of one spline surface: where each is, a cone
-/// round its normals, and which way it is longer. One search asks about the
-/// same large parts from every place it looks at.
-#[derive(Default)]
-pub(crate) struct Readings(std::collections::HashMap<[u64; 4], Reading>);
+/// round its normals, and which way it is longer. Every search asks about the
+/// same large parts, from every place it looks at, so a surface keeps them.
+#[derive(Debug, Default)]
+struct Readings(std::collections::HashMap<[u64; 4], Reading>);
 
 type Reading = ((V, f64, Option<(V, f64)>), usize);
 
@@ -1962,10 +2010,34 @@ impl Patch {
             .collect()
     }
 
+    /// The parameters a way of the length `far` from a place of the patch
+    /// leads over, by its slopes there. `None` where it has none.
+    pub(super) fn beside(&self, uv: Uv, far: f64) -> Option<Part> {
+        let (_, du, dv) = self.at(uv);
+        let (long, area) = ([norm(du), norm(dv)], norm(cross(du, dv)));
+        let (domain, closed) = (self.domain(), self.closed());
+        let part: Part = std::array::from_fn(|i| {
+            let wide = far * long[1 - i] / area;
+            let own = [uv[i] - wide, uv[i] + wide];
+            if closed[i] {
+                own
+            } else {
+                own.map(|t| t.clamp(domain[i][0], domain[i][1]))
+            }
+        });
+        let holds = (0..2).all(|i| {
+            let wide = part[i][1] - part[i][0];
+            wide > 0.0 && wide <= domain[i][1] - domain[i][0]
+        });
+        holds.then_some(part)
+    }
+
     /// The pieces of the patch that come within `far` of a point: how far
     /// their normals may lean from `normal`, and the parameters they are in. No
     /// lean where the normals of such a piece are not held in a cone.
-    fn leans_near(&self, p: V, far: f64, normal: V, held: &mut Readings) -> Near {
+    fn leans_near(&self, p: V, far: f64, normal: V) -> Near {
+        // Nothing here can leave the readings half written.
+        let mut held = self.samples.held.lock().unwrap_or_else(|e| e.into_inner());
         let (domain, closed) = (self.domain(), self.closed());
         let away = |b: &Bounds| {
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -1982,13 +2054,14 @@ impl Patch {
         let mut read = 0;
         while let Some(part) = stack.pop() {
             read += 1;
+            count_uncharged_work(1);
             if read > 4096 {
                 return Near::default();
             }
             let key = [part[0][0], part[0][1], part[1][0], part[1][1]].map(f64::to_bits);
             // What is kept is for the large parts that many places ask about.
             // A long search starts again with nothing rather than keep all.
-            if held.0.len() >= 1 << 16 {
+            if held.0.len() >= 1 << 14 {
                 held.0.clear();
             }
             let ((middle, reach, cone), i) = *held.0.entry(key).or_insert_with(|| {
@@ -2437,7 +2510,7 @@ impl Surface {
     /// `normal`, and where on the surface the feet of all those points are.
     /// Past a border the surface is taken to run on along the border's own
     /// tangents, and the distance is the one from that.
-    pub fn turns_near(&self, p: V, reach: f64, gap: f64, normal: V, held: &mut Readings) -> Near {
+    pub fn turns_near(&self, p: V, reach: f64, gap: f64, normal: V) -> Near {
         let swing = |radius: f64, reach: f64| (reach < radius).then(|| libm::asin(reach / radius));
         // Every foot of those points is this near the first.
         let far = gap.abs() + 2.0 * reach;
@@ -2465,7 +2538,7 @@ impl Surface {
                 let round = swing(q, reach);
                 Near::of(round.and_then(|round| swing(ring, reach + major.abs() * round)))
             }
-            Self::Patch(patch) => patch.leans_near(p, far, normal, held),
+            Self::Patch(patch) => patch.leans_near(p, far, normal),
             Self::Revolution { curve, f, range } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
@@ -2798,6 +2871,30 @@ mod tests {
                 (o[0] - s * d[0]).hypot(o[1] - s * d[1])
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The foot of a point as far off a round wall as the wall is round, or
+    /// nearly at its middle, is where a formula says, though steps that take the
+    /// wall for flat go as far past it as they came.
+    #[test]
+    fn a_foot_far_off_a_bent_spline_is_exact() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let row = |x: f64, y: f64| vec![[x, y, 0.0], [x, y, 5.0]];
+        let wall = Surface::Patch(Patch {
+            degree: [2, 1],
+            knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![row(2.0, 0.0), row(2.0, 2.0), row(0.0, 2.0)],
+            weights: Some(vec![vec![1.0; 2], vec![w; 2], vec![1.0; 2]]),
+            samples: Samples::default(),
+        });
+        for far in [0.05, 1.0, 1.999, 2.001, 3.0, 4.0, 9.0] {
+            for angle in [0.1, 0.7, 1.3f64] {
+                let (s, c) = angle.sin_cos();
+                let foot = wall.foot([far * c, far * s, 3.0], None);
+                let off = dist(wall.point(foot.uv), [2.0 * c, 2.0 * s, 3.0]);
+                assert!(off < 1e-9, "{far} {angle}: {off:e}");
+            }
+        }
     }
 
     /// A circle turned about an axis beside it is a ring, whose distance has a

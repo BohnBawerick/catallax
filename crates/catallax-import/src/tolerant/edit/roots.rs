@@ -118,7 +118,7 @@ pub(crate) fn crossings_known_to(
     let mut last = None;
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
-        let foot = surface.foot_from(p, last);
+        let foot = surface.foot_after(p, last);
         last = Some(foot.uv);
         // Beside a border the distance grows straight away from it.
         let normal = if foot.border {

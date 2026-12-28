@@ -16,6 +16,7 @@ Every closed solid, whatever made it: exact, fitted, freeform, opened or edited,
 
 ## Method
 
+- **Hollows by their place.** A line from a point of a shell tells how many other shells it lies in, and so which way it has to look. The flags of the file are not asked.
 - **Faces to edges.** By the divergence theorem every property is a sum over the faces. By Green's theorem the share of a face is an integral along its edges, in the parameters of its surface (Gonzalez-Ochoa, McCammon and Peters 1998; Gunderman, Weiss and Evans 2021). Whole stretches between knots are summed once and read by interpolation in Chebyshev points.
 - **Edges by their nearest points.** The place of an edge on a face, and how fast it moves, come from the shared evaluator. A boundary that goes round a pole, a tip or a ring is put together from its turns.
 - **Adaptive quadrature.** Gauss and Kronrod with 7 and 15 points, with QUADPACK's estimate. A stretch ends where an edge crosses a knot.
@@ -57,7 +58,12 @@ Every recipe in `parts/` and `crates/catallax-features/tests` was built and weig
 
 ### The FreeCAD library
 
-LIBRARY
+1,740 files of the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library), none used before, opened with 20 million units each: 4,048 solids.
+
+- 3,833 have a weight. 213 open as loose surfaces, most of them in a few files. One is a thin shell whose gaps could hold more than it does. In the last one, a drawing pin, the file gives the wall of a hole no edge at one end.
+- The stated error is 3.2e-8 of the volume for the middle file, under 3.0e-7 for 95 of 100, and 1.0e-4 at most.
+- Of 2,725 comparisons with OpenCASCADE all but six agreed. In four of those its own two ways to integrate differ by more than we do from it, by 2e-5 to 5e-2.
+- **The other two were wrong here.** A medical part and a profile have hollows whose shells their files mark the other way round, and they were counted as material. A shell is now read by where it lies: outward in the open or in a hollow, inward in material. The drawing goes by the same. Both parts agree since, and so do all parts with hollows that were run again. No solid of the 422 files changed.
 
 ### Proofs
 

@@ -226,13 +226,15 @@ pub fn climb(
             continue;
         };
         let aside = (uv[i] - low).min(high - uv[i]);
-        let speed = length(at.d[i]);
-        if speed * wide[i] > stop && aside * speed <= stop && aside < 1e-3 * wide[i] {
-            uv[i] = if start[i] - low < high - start[i] {
-                low
-            } else {
-                high
-            };
+        let side = if start[i] - low < high - start[i] {
+            low
+        } else {
+            high
+        };
+        if uv[i] != side && aside < 1e-3 * wide[i] && aside * length(at.d[i]) <= stop {
+            uv[i] = side;
+            at = jet(uv)?;
+            gap = length(sub(target, at.p));
         }
     }
     Some(Climb {

@@ -3,7 +3,8 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real};
 use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Knot, Nearest, Net, Round, Strand, Tube, Uv, climb, vector::*,
+    Axis, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube, Uv, climb,
+    differenced, vector::*,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line,
@@ -543,6 +544,177 @@ fn a_search_is_paid_for_and_says_what_it_did_not_finish() {
         (found.at.gap - 5.0).abs() < 1e-12 && found.short < 1e-2,
         "{found:?}"
     );
+}
+
+/// A point just inside what is set off from a spline is as far from a ring of
+/// the spline as from its nearest place. The search still ends after a few
+/// looks, with the place that a grid has, on either side, for a surface, for a
+/// curve that is swept and for one that is turned.
+#[test]
+fn a_point_beside_what_is_set_off_is_found_at_little_cost() {
+    let mut dice = Dice(41);
+    let clamped = |count: usize| {
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..count - 3).map(|k| k as f64));
+        knots.extend([(count - 3) as f64; 4]);
+        knots
+    };
+    let law_of = |kind: usize, target: V, f: &Frame| match kind {
+        0 => Law::Own(target),
+        1 => Law::Swept(target, f.z),
+        _ => {
+            let [x, y, up] = f.local(target);
+            Law::Turned(*f, [x.hypot(y), up])
+        }
+    };
+    let mut most = [0; 3];
+    for round in 0..240 {
+        let kind = round % 3;
+        let (z, other) = (unit(dice.vector(1.0)).unwrap(), dice.vector(1.0));
+        let x = unit(cross(other, z)).unwrap();
+        let f = Frame {
+            o: dice.vector(500.0),
+            x,
+            y: cross(z, x),
+            z,
+        };
+        let count = 5 + round % 5;
+        let across = if kind == 0 { 6 } else { 1 };
+        let bend = dice.between(0.0, 3.0);
+        let mut controls = Vec::new();
+        for i in 0..count {
+            for j in 0..across {
+                let own = [
+                    10.0 * i as f64 + dice.between(-1.0, 1.0),
+                    10.0 * j as f64 + dice.between(-1.0, 1.0),
+                    dice.between(-bend, bend),
+                ];
+                // A swept curve lies any way across the sweep. A turned one is in a
+                // plane of the axis, away from it.
+                let own = match kind {
+                    0 => own,
+                    1 => [own[0], own[2], 3.0 * own[1]],
+                    _ => [0.6 * (30.0 + own[2]), 0.8 * (30.0 + own[2]), own[0]],
+                };
+                let w = dice.between(0.8, 1.25);
+                let p = f.point(own);
+                controls.push([w * p[0], w * p[1], w * p[2], w]);
+            }
+        }
+        let (degree, knots) = if kind == 0 {
+            ([3, 3], [clamped(count), clamped(across)])
+        } else {
+            ([3, 0], [clamped(count), vec![0.0, 1.0]])
+        };
+        let net = Net::new(degree, knots, controls).unwrap();
+        // Every fourth is set off by a length far more than the part is wide, as
+        // much as its bend allows, and lies far from the origin.
+        let wide = round % 4 == 3 && bend < 0.6;
+        let arm = if wide { 30.0 } else { dice.between(0.2, 6.0) };
+        let arm = arm * if round % 2 == 0 { 1.0 } else { -1.0 };
+        // The point set off, in what the distance is measured in.
+        let set = |uv: Uv| -> V {
+            let at = net.slopes(uv, Knot::Starts);
+            match kind {
+                0 => along(at.p, unit(cross(at.d[0], at.d[1])).unwrap(), arm),
+                1 => along(at.p, unit(cross(at.d[0], f.z)).unwrap(), arm),
+                _ => {
+                    let own = f.half_plane(Jet {
+                        d: [at.d[0], [0.0; 3]],
+                        ..at
+                    });
+                    let [out, up, _] = own.d[0];
+                    along(own.p, unit([up, -out, 0.0]).unwrap(), arm)
+                }
+            }
+        };
+        let domain = net.domain();
+        let inner: Uv = std::array::from_fn(|i| {
+            let [low, high] = domain[i];
+            // On a border too, where the target may lie past it.
+            let share = if round % 5 == i {
+                1.0
+            } else {
+                dice.between(0.1, 0.9)
+            };
+            low + (high - low) * share
+        });
+        let near = set(inner);
+        let away = {
+            let at = net.slopes(inner, Knot::Starts).p;
+            match kind {
+                0 => unit(sub(near, at)).unwrap(),
+                1 => {
+                    let d = sub(near, at);
+                    unit(along(d, f.z, -dot(d, f.z))).unwrap()
+                }
+                _ => {
+                    let own = f.local(at);
+                    unit(sub(near, [own[0].hypot(own[1]), own[2], 0.0])).unwrap()
+                }
+            }
+        };
+        for beside in [-0.1, -1e-3, -1e-5, 0.0, 1e-5, 1e-3, 0.1] {
+            let past = {
+                let own = |uv| set(uv);
+                let back: Uv =
+                    std::array::from_fn(|i| inner[i] - if round % 5 == i { 1e-3 } else { 0.0 });
+                unit(sub(near, own(back))).unwrap_or([0.0; 3])
+            };
+            let there = along(along(near, away, beside), past, 2.0 * beside.abs());
+            let target = match kind {
+                0 => there,
+                1 => along(there, f.z, 7.0),
+                _ => f.point([-there[0], 0.0, there[1]]),
+            };
+            let law = law_of(kind, target, &f);
+            let gap = |uv: Uv| {
+                let d = sub(set(uv), there);
+                length(if kind == 1 {
+                    along(d, f.z, -dot(d, f.z))
+                } else {
+                    d
+                })
+            };
+            let mut looks = 0;
+            let off = SetOff {
+                by: [arm.abs(); 2],
+                square: None,
+            };
+            let found = net.search(&law, off, domain, None, 1e-9, |uv, _| {
+                looks += 1;
+                let flat = |p: V| {
+                    if kind == 1 {
+                        along(p, f.z, -dot(sub(p, there), f.z))
+                    } else {
+                        p
+                    }
+                };
+                let inside = |uv: Uv| -> Uv {
+                    std::array::from_fn(|i| uv[i].clamp(domain[i][0], domain[i][1]))
+                };
+                let limits = domain.map(Some);
+                let jet = |uv| differenced(|uv| Some(flat(set(inside(uv)))), uv);
+                let found = climb(jet, there, uv, limits, [false; 2], 1e-11)?;
+                Some(Some((found, Some(found.uv))))
+            });
+            let name = format!("round {round}, kind {kind}, off {arm}, beside {beside:e}");
+            let steps = if kind == 0 { [160, 160] } else { [4000, 1] };
+            let least = seen(steps, domain, gap).min(3.0 * beside.abs());
+            if round % 5 < 2 {
+                // Past a border the search may stop at its limit. It says how much
+                // nearer another place could be, which is next to nothing.
+                let found = found.unwrap();
+                assert!(found.short < 1e-6, "{name}: {:e} short", found.short);
+                assert!(found.at.gap <= least + 1e-9, "{name}: {}", found.at.gap);
+            } else {
+                proved(&name, found, least);
+            }
+            most[kind] = most[kind].max(looks);
+            assert!(looks < 200, "{name}: {looks} looks");
+        }
+    }
+    println!("looks at most {most:?}");
 }
 
 /// A hat 2^-40 wide whose three knots are not binary64 numbers. With what their

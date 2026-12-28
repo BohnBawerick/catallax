@@ -4,7 +4,7 @@ use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
     basis::Row,
     climb,
-    nearest::{Found, Hold, Kept, Law, Part, Piece, Slopes, search, shares},
+    nearest::{Found, Hold, Kept, Law, Loose, Part, Piece, SetOff, Slopes, search, shares},
     roundings,
     vector::*,
 };
@@ -106,7 +106,7 @@ impl Tree {
         Some(if part == group.part {
             Part::Kept(group.piece.get_or_init(|| Kept::new(made(part))))
         } else {
-            Part::Loose(made(part))
+            Part::Loose(Loose::new(made(part)))
         })
     }
 }
@@ -254,6 +254,38 @@ impl Net {
     /// The sums over the controls with derivatives to an order below `O`, and
     /// the quotient by the weight ("The NURBS Book", algorithm A4.4).
     fn sum<const O: usize>(&self, uv: Uv, knot: Knot) -> Jet {
+        let sums = self.sums::<O>(uv, knot);
+        let w = sums[0][3];
+        let p: V = std::array::from_fn(|x| sums[0][x] / w);
+        let mut out = Jet {
+            p,
+            ..Jet::default()
+        };
+        if O > 1 {
+            out.d = [1, 2].map(|k| std::array::from_fn(|x| (sums[k][x] - sums[k][3] * p[x]) / w));
+        }
+        if O > 2 {
+            let second = |k: usize, [a, b]: [usize; 2]| {
+                std::array::from_fn(|x| {
+                    let once = sums[a + 1][3] * out.d[b][x] + sums[b + 1][3] * out.d[a][x];
+                    (sums[k][x] - once - sums[k][3] * p[x]) / w
+                })
+            };
+            out.dd = [second(3, [0, 0]), second(4, [0, 1]), second(5, [1, 1])];
+        }
+        out
+    }
+    /// The point with the derivatives of the points times their weight, taken
+    /// about it.
+    pub(super) fn raised(&self, uv: Uv) -> (V, [V; 2]) {
+        let sums = self.sums::<2>(self.held(uv), Knot::Starts);
+        let p: V = std::array::from_fn(|x| sums[0][x] / sums[0][3]);
+        let first = [1, 2].map(|k| std::array::from_fn(|x| sums[k][x] - sums[k][3] * p[x]));
+        (p, first)
+    }
+    /// The sums themselves, with the weight for the fourth coordinate: the
+    /// point, its first derivatives and then its second.
+    fn sums<const O: usize>(&self, uv: Uv, knot: Knot) -> [[f64; 4]; 6] {
         const ORDERS: [[usize; 2]; 6] = [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]];
         let axes = [self.axis(0), self.axis(1)];
         let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(uv[i], knot));
@@ -277,25 +309,7 @@ impl Net {
                 }
             }
         }
-        let w = sums[0][3];
-        let p: V = std::array::from_fn(|x| sums[0][x] / w);
-        let mut out = Jet {
-            p,
-            ..Jet::default()
-        };
-        if O > 1 {
-            out.d = [1, 2].map(|k| std::array::from_fn(|x| (sums[k][x] - sums[k][3] * p[x]) / w));
-        }
-        if O > 2 {
-            let second = |k: usize, [a, b]: [usize; 2]| {
-                std::array::from_fn(|x| {
-                    let once = sums[a + 1][3] * out.d[b][x] + sums[b + 1][3] * out.d[a][x];
-                    (sums[k][x] - once - sums[k][3] * p[x]) / w
-                })
-            };
-            out.dd = [second(3, [0, 0]), second(4, [0, 1]), second(5, [1, 1])];
-        }
-        out
+        sums
     }
     /// An estimate of the rounding error of each coordinate of the point at a
     /// place in the domain.
@@ -477,7 +491,7 @@ impl Net {
         search(
             self,
             &Law::Own(target),
-            [0.0; 2],
+            SetOff::default(),
             region,
             best,
             slack,
@@ -494,8 +508,7 @@ impl Net {
         )
     }
     /// The nearest place of what `law` makes of the net, or of its points set
-    /// off from there by a length between the two in `off`, inside a rectangle
-    /// of the parameters.
+    /// off from there, inside a rectangle of the parameters.
     ///
     /// `reach` is given a place of the net and the least distance so far. It
     /// answers with where steps on the carrier itself lead from there, with
@@ -505,7 +518,7 @@ impl Net {
     pub fn search(
         &self,
         law: &Law,
-        off: [f64; 2],
+        off: SetOff,
         region: [[f64; 2]; 2],
         best: Option<Found>,
         slack: f64,
@@ -525,7 +538,7 @@ impl Net {
         search(
             self,
             law,
-            [0.0; 2],
+            SetOff::default(),
             [range, [0.0, 1.0]],
             None,
             slack,

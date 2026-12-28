@@ -178,17 +178,23 @@ pub fn climb(
             step(slopes, 1e-14)
         })?;
         if bends {
-            // Far from the foot the bends may say little of the way to it, and
-            // lead over a fold to another place that is nearer too. That shows
-            // where the distance falls by less than a quarter of what they tell,
-            // the usual measure of a trust region (Nocedal and Wright,
+            // Far from the foot the bends may say little of the way to it. That
+            // shows where the distance falls by less than a quarter of what they
+            // tell, the usual measure of a trust region (Nocedal and Wright,
             // "Numerical Optimization", 2006, chapter 4). Then the step of the
             // slopes is tried as well, and the one that leads nearer is taken.
+            //
+            // Where it falls by more than twice what they tell, the step went
+            // over a fold into the fall toward another place. A point about as
+            // far off as the surface bends does that: nothing holds it there.
+            // Steps lead to the place below their start, so that one is not taken.
             let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
-            let fall = pull[0] * x + pull[1] * y - 0.5 * (p * x * x + 2.0 * q * x * y + s * y * y);
-            if 0.5 * (gap - reached) * (gap + reached) + gap * stop < 0.25 * fall {
+            let told = pull[0] * x + pull[1] * y - 0.5 * (p * x * x + 2.0 * q * x * y + s * y * y);
+            let fell = 0.5 * (gap - reached) * (gap + reached);
+            let over = fell > 2.0 * told + gap * stop;
+            if over || fell + gap * stop < 0.25 * told {
                 let other = go(step(slopes, 1e-14))?;
-                if other.2 < reached {
+                if over || other.2 < reached {
                     (next, there, reached) = other;
                 }
             }

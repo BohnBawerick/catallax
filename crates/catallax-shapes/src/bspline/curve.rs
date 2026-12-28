@@ -1,15 +1,16 @@
 //! One-dimensional carriers, including exact views of clamped surface boundaries.
 
 use super::{
-    BSplineSurface, Net, bounds, de_boor, invalid, sole_control, validate_axis, validate_controls,
-    zero,
+    BSplineSurface, Net, bounds, de_boor, invalid, read_homogeneous, sole_control, validate_axis,
+    validate_controls, weighted, write_homogeneous, zero,
 };
 use crate::{Isometry, Point3, Pose, math};
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 use catallax_numbers::{
     Ball, Decider, Interval, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign,
     ZeroProof,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod construction;
 
@@ -45,7 +46,45 @@ impl SplineBoundary {
     }
 }
 
-#[derive(Debug, catallax_numbers::Transfer)]
+/// A curve's homogeneous value net and its first and second derivative nets,
+/// which are made on first use: see [`super::Jets`].
+struct CurveNets {
+    value: Net,
+    derivatives: OnceLock<[Option<Net>; 2]>,
+}
+
+impl CurveNets {
+    fn new(value: Net) -> Self {
+        Self {
+            value,
+            derivatives: OnceLock::new(),
+        }
+    }
+
+    fn get(&self, order: usize) -> Option<&Net> {
+        let Some(index) = order.checked_sub(1) else {
+            return Some(&self.value);
+        };
+        // An uncharged memo on a shared curve: its fill is not counted.
+        self.derivatives.get_or_init(|| {
+            catallax_numbers::uncounted_memo(|| {
+                let first = self.value.derivative(0);
+                let second = first.as_ref().and_then(|net| net.derivative(0));
+                [first, second]
+            })
+        })[index]
+            .as_ref()
+    }
+}
+
+// Which nets have been made is no part of the curve.
+impl std::fmt::Debug for CurveNets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.value, f)
+    }
+}
+
+#[derive(Debug)]
 struct Owned {
     degree: usize,
     knots: Arc<[Rational]>,
@@ -53,11 +92,65 @@ struct Owned {
     weights: Arc<[Real]>,
     lower: Rational,
     constant: bool,
-    nets: [Option<Net>; 3],
+    nets: CurveNets,
     transport: Option<CurveTransport>,
     /// Points whose only parameter on this curve a solver already found.
-    #[transfer(skip)]
     placed: crate::rational_patch::Placed<(usize, Real)>,
+}
+
+/// The net of a curve with these homogeneous controls: one row of a surface's.
+fn curve_net(degree: usize, knots: Arc<[Rational]>, controls: Vec<[Real; 4]>) -> Net {
+    Net {
+        degrees: [degree, 0],
+        knots: [knots, Arc::from([Rational::zero(), Rational::one()])],
+        count: [controls.len(), 1],
+        controls,
+    }
+}
+
+// The derivative nets, and the value net where it is the controls times the
+// weights, follow from what is written.
+impl Codec for Owned {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.degree.write(writer)?;
+        self.knots.write(writer)?;
+        self.controls.write(writer)?;
+        self.weights.write(writer)?;
+        self.lower.write(writer)?;
+        self.constant.write(writer)?;
+        let homogeneous = &self.nets.value.controls;
+        write_homogeneous(homogeneous, &self.controls, &self.weights, writer)?;
+        self.transport.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let degree = Codec::read(reader)?;
+        let knots: Arc<[Rational]> = Codec::read(reader)?;
+        let controls: Vec<Point3> = Codec::read(reader)?;
+        let weights: Arc<[Real]> = Codec::read(reader)?;
+        let lower = Codec::read(reader)?;
+        let constant = Codec::read(reader)?;
+        let homogeneous = read_homogeneous(&controls, &weights, reader)?;
+        let nets = CurveNets::new(curve_net(degree, knots.clone(), homogeneous));
+        Ok(Self {
+            degree,
+            knots,
+            controls,
+            weights,
+            lower,
+            constant,
+            nets,
+            transport: Codec::read(reader)?,
+            placed: crate::rational_patch::Placed::default(),
+        })
+    }
+
+    fn register(registry: &mut Registry) {
+        registry.add::<Net>();
+        registry.add::<Vec<Point3>>();
+        registry.add::<Arc<[Real]>>();
+        registry.add::<Option<CurveTransport>>();
+    }
 }
 #[derive(Debug, catallax_numbers::Transfer)]
 struct CurveTransport {
@@ -284,16 +377,7 @@ impl BSplineCurve {
         constant: bool,
         transport: Option<CurveTransport>,
     ) -> Self {
-        let net = Net {
-            degrees: [degree, 0],
-            knots: [knots, Arc::from([Rational::zero(), Rational::one()])],
-            count: [controls.len(), 1],
-            controls: controls
-                .iter()
-                .zip(weights.iter())
-                .map(|(p, w)| [&p.x * w, &p.y * w, &p.z * w, w.clone()])
-                .collect(),
-        };
+        let net = curve_net(degree, knots, weighted(&controls, &weights));
         Self::from_net(net, controls, weights, lower, constant, transport)
     }
 
@@ -307,8 +391,6 @@ impl BSplineCurve {
     ) -> Self {
         let degree = net.degrees[0];
         let knots = net.knots[0].clone();
-        let first = net.derivative(0);
-        let second = first.as_ref().and_then(|n| n.derivative(0));
         Self {
             definition: Definition::Owned(Arc::new(Owned {
                 degree,
@@ -317,7 +399,7 @@ impl BSplineCurve {
                 weights,
                 lower,
                 constant,
-                nets: [Some(net), first, second],
+                nets: CurveNets::new(net),
                 transport,
                 placed: crate::rational_patch::Placed::default(),
             })),
@@ -491,7 +573,7 @@ impl BSplineCurve {
     }
     fn net(&self, order: usize) -> Option<&Net> {
         match &self.definition {
-            Definition::Owned(data) => data.nets[order].as_ref(),
+            Definition::Owned(data) => data.nets.get(order),
             Definition::Boundary { surface, side } => {
                 let index = if side.axis() == 0 {
                     [0, 1, 3]
@@ -1288,6 +1370,15 @@ impl BSplineCurve {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
+        // Not in [`Self::unique_parameter_of`]: its walk leaves the curve's
+        // polynomials ready, and the reader of a file needs them next.
+        if let Some((span, value)) = self.sole_end(point) {
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
         // Rational equations share their roots by cheap arithmetic.
         let rational = [&point.x, &point.y, &point.z]
             .iter()
@@ -1472,6 +1563,76 @@ impl BSplineCurve {
             }
         }
         Ok(only)
+    }
+    /// The end of the curve at `point`, where the curve is there and nowhere
+    /// else: every other control lies ahead of that end along the chord. A
+    /// point of the curve is a mean of its controls with positive weights, and
+    /// inside the curve the far end's counts on a curve of one span, and that of
+    /// some control but the end's own on any (Piegl and Tiller, *The NURBS
+    /// Book*, section 3.2). An edge that runs along a whole curve asks for both
+    /// ends, so most questions stop here. Plain numbers only: they need no proof.
+    fn sole_end(&self, point: &Point3) -> Option<(usize, Real)> {
+        fn plain(p: &Point3) -> Option<[&Rational; 3]> {
+            Some([
+                p.x.rational_ref()?,
+                p.y.rational_ref()?,
+                p.z.rational_ref()?,
+            ])
+        }
+        let at = plain(point)?;
+        let last = self.control_count() - 1;
+        let (knots, degree) = (self.knots(), self.degree());
+        let one_span = last == degree;
+        for (end, far, knot, clamped) in [
+            (0, last, degree, knots[0] == knots[degree]),
+            (
+                last,
+                0,
+                last + 1,
+                knots[last + 1] == knots[last + 1 + degree],
+            ),
+        ] {
+            if !clamped || plain(self.control(end))? != at {
+                continue;
+            }
+            let boxed = |i: usize| {
+                let p = self.control(i);
+                [&p.x, &p.y, &p.z].map(Real::approx)
+            };
+            let from = boxed(end);
+            let ahead = |i: usize| {
+                let (p, q) = (boxed(i), boxed(far));
+                let along = (0..3).fold(Interval::point(0.0).expect("finite"), |sum, axis| {
+                    sum + (p[axis] - from[axis]) * (q[axis] - from[axis])
+                });
+                along.lo() > 0.0
+            };
+            let way = |i: usize| -> Option<[Rational; 3]> {
+                let p = plain(self.control(i))?;
+                Some(std::array::from_fn(|axis| p[axis] - at[axis]))
+            };
+            let chord = std::cell::OnceCell::new();
+            for i in (0..=last).filter(|&i| i != end && !ahead(i)) {
+                let chord = chord.get_or_init(|| way(far)).as_ref()?;
+                if chord.iter().all(Rational::is_zero) {
+                    return None;
+                }
+                if i == far {
+                    continue;
+                }
+                let ahead = way(i)?
+                    .iter()
+                    .zip(chord)
+                    .fold(Rational::zero(), |sum, (a, b)| sum + a * b)
+                    .sign();
+                if ahead == Sign::Negative || (ahead == Sign::Zero && !one_span) {
+                    return None;
+                }
+            }
+            let span = if end == 0 { degree } else { last };
+            return Some((span, Real::from_rational(knots[knot].clone())));
+        }
+        None
     }
     /// Whether hardware boxes already hold a point off the curve's control
     /// hull. It costs no work and proves nothing otherwise.

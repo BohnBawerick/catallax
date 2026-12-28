@@ -185,18 +185,11 @@ impl<T> From<T> for Late<T> {
     }
 }
 
-/// The version of the body record from which a patch can name its origin.
-const ORIGIN_VERSION: u32 = 6;
-
 impl<T: Codec> Codec for Late<T> {
     fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
         self.value.write(writer)
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        // Older records always hold the value.
-        if reader.version() < ORIGIN_VERSION {
-            return T::read(reader).map(Self::from);
-        }
         Ok(Self {
             value: OnceLock::read(reader)?,
         })
@@ -208,7 +201,7 @@ impl<T: Codec> Codec for Late<T> {
 
 /// Why a patch's projection takes no two of its points to one, with its
 /// parameters run over the unit square.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
 enum Embedding {
     /// The projected Jacobian's symmetric part is at least this everywhere.
     Monotone(Rational),
@@ -219,33 +212,6 @@ enum Embedding {
         least: Rational,
         most: [Rational; 2],
     },
-}
-
-impl Codec for Embedding {
-    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
-        self.lower().write(writer)?;
-        match self {
-            Self::Monotone(_) => None,
-            Self::Sided { most, .. } => Some(most.clone()),
-        }
-        .write(writer)
-    }
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let lower = Rational::read(reader)?;
-        // Older records hold the one proof there was.
-        let most = if reader.version() < ORIGIN_VERSION {
-            None
-        } else {
-            Option::<[Rational; 2]>::read(reader)?
-        };
-        Ok(match most {
-            None => Self::Monotone(lower),
-            Some(most) => Self::Sided { least: lower, most },
-        })
-    }
-    fn register(registry: &mut Registry) {
-        registry.add::<Rational>();
-    }
 }
 
 impl Embedding {
@@ -385,7 +351,6 @@ struct Data {
     /// The controls and polynomials of a patch with an origin are written out
     /// when they are first read. A body can have many thousand charts, and
     /// most are never asked for more than their domain.
-    #[transfer(since = 6)]
     origin: Option<Origin>,
     carrier: Late<BSplineSurface>,
     domain: Domain,

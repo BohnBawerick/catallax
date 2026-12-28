@@ -3,13 +3,11 @@
 //! Substitution and antiderivatives are exact. Only the swept angle needs Ball
 //! arithmetic. Unsupported radicals or variable divisors keep Taylor quadrature.
 
-use std::collections::BTreeMap;
-
 use catallax_shapes::{Curve, RPoint3, RVector3};
 
 use super::{Checked, Node, Program, Work};
 use crate::planar::{components, direction, sqrt};
-use catallax_numbers::{Ball, Rational, Real, Sign};
+use catallax_numbers::{Ball, Integer, Rational, Real, Sign};
 
 mod endpoints;
 mod reduced;
@@ -50,63 +48,178 @@ fn circle_basis(
     Some((scale(&u, &radius), scale(&v, &radius)))
 }
 
-// cos(theta)^2 = 1 - sin(theta)^2, so the cosine degree is at most one.
-#[derive(Clone, Default)]
-struct Polynomial(BTreeMap<(u32, u32), Rational>);
+/// A polynomial in the cosine and the sine of a sweep, or in one parameter,
+/// which then stands in for the sine. cos(theta)^2 = 1 - sin(theta)^2, so the
+/// cosine's degree is at most one, and each has a row of the sine's powers.
+///
+/// All coefficients are over one denominator. The exact integrals of a face add
+/// thousands of products, and a fraction in lowest terms would pay for a
+/// greatest common divisor at each. Here a sum over one denominator is a sum of
+/// integers, and the finished integral is reduced once.
+#[derive(Clone)]
+pub(crate) struct Polynomial {
+    rows: [Vec<Integer>; 2],
+    denominator: Integer,
+}
+
+impl Default for Polynomial {
+    fn default() -> Self {
+        Self {
+            rows: [Vec::new(), Vec::new()],
+            denominator: Integer::one(),
+        }
+    }
+}
+
+/// A denominator longer than this is first cleared of what its coefficients
+/// share with it.
+const LONG_DENOMINATOR: u64 = 512;
+
+fn is_one(value: &Integer) -> bool {
+    value.bit_length() == 1 && value.sign() == Sign::Positive
+}
+
+fn times(value: &Integer, factor: &Integer) -> Integer {
+    if is_one(factor) {
+        value.clone()
+    } else {
+        value * factor
+    }
+}
+
+fn add_at(row: &mut Vec<Integer>, power: usize, value: &Integer) {
+    if row.len() <= power {
+        row.resize(power + 1, Integer::zero());
+    }
+    row[power] = &row[power] + value;
+}
 
 impl Polynomial {
-    fn constant(value: Rational) -> Self {
+    pub(crate) fn constant(value: Rational) -> Self {
         let mut result = Self::default();
-        result.add_term((0, 0), value);
+        result.add_term((0, 0), &value);
         result
     }
 
-    fn add_term(&mut self, power: (u32, u32), value: Rational) {
-        let sum = self.0.entry(power).or_insert_with(Rational::zero);
-        *sum = &*sum + &value;
-        if sum.is_zero() {
-            self.0.remove(&power);
-        }
+    /// The coefficients in increasing order of their powers, without zeros.
+    fn terms(&self) -> impl Iterator<Item = ((u32, u32), Rational)> + '_ {
+        self.rows.iter().enumerate().flat_map(move |(cosine, row)| {
+            row.iter()
+                .enumerate()
+                .filter(|(_, value)| !value.is_zero())
+                .map(move |(sine, value)| {
+                    let value = Rational::new(value.clone(), self.denominator.clone())
+                        .expect("a positive denominator");
+                    ((cosine as u32, sine as u32), value)
+                })
+        })
     }
 
-    fn add(&self, other: &Self) -> Self {
-        let mut result = self.clone();
-        for (power, value) in &other.0 {
-            result.add_term(*power, value.clone());
-        }
-        result
+    fn coefficient(&self, (cosine, sine): (u32, u32)) -> Rational {
+        self.rows[cosine as usize]
+            .get(sine as usize)
+            .map_or_else(Rational::zero, |value| {
+                Rational::new(value.clone(), self.denominator.clone())
+                    .expect("a positive denominator")
+            })
     }
 
-    fn scale(&self, factor: &Rational) -> Self {
-        let mut result = Self::default();
-        for (power, value) in &self.0 {
-            result.add_term(*power, value * factor);
-        }
-        result
+    pub(crate) fn is_zero(&self) -> bool {
+        self.rows.iter().flatten().all(Integer::is_zero)
     }
 
-    fn mul(&self, other: &Self) -> Self {
-        let mut result = Self::default();
-        for ((c, s), a) in &self.0 {
-            for ((d, t), b) in &other.0 {
-                let value = a * b;
-                if c + d == 2 {
-                    result.add_term((0, s + t), value.clone());
-                    result.add_term((0, s + t + 2), -value);
-                } else {
-                    result.add_term((c + d, s + t), value);
-                }
+    fn add_term(&mut self, (cosine, sine): (u32, u32), value: &Rational) {
+        let (own, new) = self.denominator.cofactors(value.denominator());
+        if !is_one(&own) {
+            for old in self.rows.iter_mut().flatten() {
+                *old = &*old * &own;
+            }
+            self.denominator = &self.denominator * &own;
+        }
+        add_at(
+            &mut self.rows[cosine as usize],
+            sine as usize,
+            &times(value.numerator(), &new),
+        );
+    }
+
+    pub(crate) fn add(&self, other: &Self) -> Self {
+        let (own, new) = self.denominator.cofactors(&other.denominator);
+        let mut result = Self {
+            rows: self
+                .rows
+                .each_ref()
+                .map(|row| row.iter().map(|value| times(value, &own)).collect()),
+            denominator: times(&self.denominator, &own),
+        };
+        for (row, other) in result.rows.iter_mut().zip(&other.rows) {
+            for (power, value) in other.iter().enumerate() {
+                add_at(row, power, &times(value, &new));
             }
         }
         result
     }
 
-    // The polynomial with these Bernstein coefficients, in the sine's powers.
-    fn bernstein(mut row: Vec<Rational>) -> Self {
+    pub(crate) fn scale(&self, factor: &Rational) -> Self {
+        Self {
+            rows: self.rows.each_ref().map(|row| {
+                row.iter()
+                    .map(|value| times(value, factor.numerator()))
+                    .collect()
+            }),
+            denominator: times(&self.denominator, factor.denominator()),
+        }
+        .shortened()
+    }
+
+    pub(crate) fn mul(&self, other: &Self) -> Self {
+        let mut rows = [Vec::new(), Vec::new()];
+        for (c, own) in self.rows.iter().enumerate() {
+            for (d, others) in other.rows.iter().enumerate() {
+                for (s, a) in own.iter().enumerate().filter(|(_, a)| !a.is_zero()) {
+                    for (t, b) in others.iter().enumerate().filter(|(_, b)| !b.is_zero()) {
+                        let value = a * b;
+                        if c + d == 2 {
+                            add_at(&mut rows[0], s + t, &value);
+                            add_at(&mut rows[0], s + t + 2, &-value);
+                        } else {
+                            add_at(&mut rows[c + d], s + t, &value);
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            rows,
+            denominator: &self.denominator * &other.denominator,
+        }
+        .shortened()
+    }
+
+    fn shortened(mut self) -> Self {
+        if self.denominator.bit_length() <= LONG_DENOMINATOR {
+            return self;
+        }
+        let mut shared = self.denominator.clone();
+        for value in self.rows.iter().flatten() {
+            shared = shared.gcd(value);
+            if is_one(&shared) {
+                return self;
+            }
+        }
+        for value in self.rows.iter_mut().flatten() {
+            *value = value.divided_by_factor(&shared);
+        }
+        self.denominator = self.denominator.divided_by_factor(&shared);
+        self
+    }
+
+    /// The polynomial with these Bernstein coefficients, in the parameter.
+    pub(crate) fn bernstein(mut row: Vec<Rational>) -> Self {
         let mut result = Self::default();
         let mut binomial = Rational::one();
         for power in 0..row.len() {
-            result.add_term((0, power as u32), &row[0] * &binomial);
+            result.add_term((0, power as u32), &(&row[0] * &binomial));
             let left = row.len() - 1;
             binomial =
                 binomial * Rational::from_i64(left as i64) / Rational::from_i64(power as i64 + 1);
@@ -118,34 +231,77 @@ impl Polynomial {
         result
     }
 
-    fn derivative(&self) -> Self {
-        let mut result = Self::default();
-        for ((cosine, power), value) in &self.0 {
-            if *power > 0 {
-                result.add_term(
-                    (*cosine, power - 1),
-                    value * &Rational::from_i64(i64::from(*power)),
-                );
-            }
+    pub(crate) fn derivative(&self) -> Self {
+        Self {
+            rows: self.rows.each_ref().map(|row| {
+                row.iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(power, value)| value * &Integer::from_u64(power as u64))
+                    .collect()
+            }),
+            denominator: self.denominator.clone(),
         }
-        result
+    }
+
+    /// The coefficients of a polynomial in one parameter, lowest power first.
+    pub(crate) fn into_row(self) -> Vec<Rational> {
+        let [row, _] = self.rows;
+        let count = row
+            .iter()
+            .rposition(|value| !value.is_zero())
+            .map_or(0, |last| last + 1);
+        row.into_iter()
+            .take(count)
+            .map(|value| {
+                Rational::new(value, self.denominator.clone()).expect("a positive denominator")
+            })
+            .collect()
+    }
+
+    /// The integral over the unit interval of a polynomial in one parameter. It
+    /// is a sum over one denominator, and only an enclosure of it is read, so it
+    /// is not brought to lowest terms.
+    pub(crate) fn unit_integral(&self) -> (Integer, Integer) {
+        let [row, _] = &self.rows;
+        // A common multiple of every power's divisor.
+        let mut multiple = Integer::one();
+        for power in 1..=row.len() as u64 {
+            let (more, _) = multiple.cofactors(&Integer::from_u64(power));
+            multiple = &multiple * &more;
+        }
+        let sum = row
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| !value.is_zero())
+            .fold(Integer::zero(), |sum, (power, value)| {
+                let share = multiple.divided_by_factor(&Integer::from_u64(power as u64 + 1));
+                &sum + &(value * &share)
+            });
+        (sum, &self.denominator * &multiple)
     }
 
     fn as_constant(&self) -> Option<Rational> {
-        if self.0.is_empty() {
-            Some(Rational::zero())
-        } else if self.0.len() == 1 {
-            self.0.get(&(0, 0)).cloned()
-        } else {
-            None
-        }
+        let [even, odd] = &self.rows;
+        even.iter()
+            .skip(1)
+            .chain(odd)
+            .all(Integer::is_zero)
+            .then(|| self.coefficient((0, 0)))
     }
 }
 
+#[derive(Clone)]
 struct Sweep {
     from: [Rational; 2],
     to: [Rational; 2],
+    /// The integrals of the products of a cosine's power, none or one, and the
+    /// low powers of a sine, by the sine's power.
+    monomials: Vec<[[Rational; 2]; 2]>,
 }
+
+/// Moments of second order have powers up to this one on a plane's arcs.
+const TABLED_POWERS: u32 = 6;
 
 impl Sweep {
     fn contains(&self, point: &[Rational; 2]) -> bool {
@@ -171,22 +327,14 @@ impl Sweep {
         // A >= sqrt(B^2+C^2) proves nonnegativity on the whole carrier. At
         // equality its sole zero must lie outside the closed integration arc.
         if polynomial
-            .0
-            .keys()
-            .any(|p| !matches!(p, (0, 0) | (1, 0) | (0, 1)))
+            .terms()
+            .any(|(power, _)| !matches!(power, (0, 0) | (1, 0) | (0, 1)))
         {
             return false;
         }
-        let get = |power| {
-            polynomial
-                .0
-                .get(&power)
-                .cloned()
-                .unwrap_or_else(Rational::zero)
-        };
-        let a = get((0, 0));
-        let b = get((1, 0));
-        let c = get((0, 1));
+        let a = polynomial.coefficient((0, 0));
+        let b = polynomial.coefficient((1, 0));
+        let c = polynomial.coefficient((0, 1));
         if a <= Rational::zero() {
             return false;
         }
@@ -206,8 +354,48 @@ impl Sweep {
         }
     }
 
-    // Integral = coefficient * swept_angle + rational endpoint term.
     fn monomial(&self, cosine: u32, sine: u32) -> [Rational; 2] {
+        match self.monomials.get(sine as usize) {
+            Some(known) => known[cosine as usize].clone(),
+            None => self.integrated(cosine, sine),
+        }
+    }
+
+    /// The integral of a polynomial: what multiplies the swept angle, and the rest.
+    /// Both are sums over one denominator, and only enclosures of them are read,
+    /// so neither is brought to lowest terms.
+    fn integral(&self, row: &Polynomial) -> (Value, Value) {
+        let mut denominator = Integer::one();
+        let mut parts = Vec::new();
+        for (cosine, own) in row.rows.iter().enumerate() {
+            for (sine, coefficient) in own.iter().enumerate().filter(|(_, x)| !x.is_zero()) {
+                let monomial = self.monomial(cosine as u32, sine as u32);
+                for value in &monomial {
+                    let (more, _) = denominator.cofactors(value.denominator());
+                    denominator = times(&denominator, &more);
+                }
+                parts.push((coefficient, monomial));
+            }
+        }
+        let mut sums = [Integer::zero(), Integer::zero()];
+        for (coefficient, monomial) in parts {
+            for (sum, value) in sums.iter_mut().zip(&monomial) {
+                if !value.is_zero() {
+                    let share = denominator.divided_by_factor(value.denominator());
+                    *sum = &*sum + &(coefficient * &(value.numerator() * &share));
+                }
+            }
+        }
+        let denominator = &denominator * &row.denominator;
+        let [angle, endpoint] = sums;
+        (
+            Value::Ratio(angle, denominator.clone()),
+            Value::Ratio(endpoint, denominator),
+        )
+    }
+
+    // Integral = coefficient * swept_angle + rational endpoint term.
+    fn integrated(&self, cosine: u32, sine: u32) -> [Rational; 2] {
         let [c0, s0] = &self.from;
         let [c1, s1] = &self.to;
         if cosine == 1 {
@@ -238,20 +426,31 @@ impl Sweep {
 
 pub(crate) struct Analytic {
     angle: Option<Angle>,
-    integrals: Vec<(Rational, Value)>,
+    integrals: Vec<(Value, Value)>,
     /// An irrational constant that multiplies each integral, or none at all.
     scales: Vec<Option<Real>>,
 }
 
 enum Value {
     Rational(Rational),
+    /// A numerator over a positive denominator, not in lowest terms.
+    Ratio(Integer, Integer),
     Algebraic(Real),
 }
 
 impl Value {
+    fn is_zero(&self) -> bool {
+        match self {
+            Self::Rational(value) => value.is_zero(),
+            Self::Ratio(numerator, _) => numerator.is_zero(),
+            Self::Algebraic(_) => false,
+        }
+    }
+
     fn evaluate(&self, work: &mut Work) -> Checked<Ball> {
         match self {
             Self::Rational(value) => work.rational(value),
+            Self::Ratio(numerator, denominator) => work.ratio(numerator, denominator),
             Self::Algebraic(value) => work.real(value),
         }
     }
@@ -294,7 +493,7 @@ impl Analytic {
         for (index, (coefficient, endpoint)) in self.integrals.iter().enumerate() {
             let mut value = endpoint.evaluate(work)?;
             if !coefficient.is_zero() {
-                let coefficient = work.rational(coefficient)?;
+                let coefficient = coefficient.evaluate(work)?;
                 let term = work.mul(&coefficient, angle.as_ref().unwrap())?;
                 value = work.add(&term, &value)?;
             }
@@ -308,43 +507,18 @@ impl Analytic {
     }
 }
 
-// The integral of a parameter's power over the unit interval.
-fn unit_monomial(power: u32) -> Rational {
-    Rational::one() / Rational::from_i64(i64::from(power) + 1)
+/// The position along an arc and its derivative, as polynomials of a parameter
+/// in `[0, 1]` or of a swept angle's cosine and sine. Every property of a body
+/// asks for them, and they are the same for all.
+#[derive(Clone)]
+pub(crate) struct ArcInputs {
+    inputs: Vec<Polynomial>,
+    sweep: Option<Sweep>,
 }
 
-impl Program {
-    /// The outputs as rational coefficients of a parameter in `[0, 1]`, lowest
-    /// power first, where each is a polynomial in it.
-    pub(crate) fn unit_polynomials(&self) -> Option<Vec<Vec<Rational>>> {
-        let mut parameter = Polynomial::default();
-        parameter.add_term((0, 1), Rational::one());
-        let values = self.substitute(&[parameter], &[], None);
-        self.outputs
-            .iter()
-            .map(|output| {
-                let terms = &values[*output].as_ref()?.0;
-                let count = terms.keys().map(|(_, power)| power + 1).max().unwrap_or(0);
-                let mut row = vec![Rational::zero(); count as usize];
-                for ((_, power), value) in terms {
-                    row[*power as usize] = value.clone();
-                }
-                Some(row)
-            })
-            .collect()
-    }
-
-    pub(crate) fn analytic(&self, curve: &Curve, from: &RPoint3, to: &RPoint3) -> Option<Analytic> {
-        self.analytic_rational(curve, from, to, &[])
-    }
-
-    fn analytic_rational(
-        &self,
-        curve: &Curve,
-        from: &RPoint3,
-        to: &RPoint3,
-        constants: &[Option<Rational>],
-    ) -> Option<Analytic> {
+impl ArcInputs {
+    /// `None` for an arc that has no such form in plain numbers.
+    pub(crate) fn new(curve: &Curve, from: &RPoint3, to: &RPoint3) -> Option<Self> {
         if from == to {
             return None;
         }
@@ -365,7 +539,7 @@ impl Program {
                 let delta = to.minus(from);
                 for (origin, delta) in components(from).into_iter().zip(direction(&delta)) {
                     let mut polynomial = Polynomial::constant(origin.clone());
-                    polynomial.add_term((0, 1), delta.clone());
+                    polynomial.add_term((0, 1), delta);
                     inputs.push(polynomial);
                 }
                 inputs.extend(direction(&delta).map(|d| Polynomial::constant(d.clone())));
@@ -421,7 +595,36 @@ impl Program {
             }
             _ => return None,
         };
-        let values = self.substitute(&inputs, constants, sweep.as_ref());
+        Some(Self { inputs, sweep })
+    }
+}
+
+impl Program {
+    /// The outputs as rational coefficients of a parameter in `[0, 1]`, lowest
+    /// power first, where each is a polynomial in it.
+    pub(crate) fn unit_polynomials(&self) -> Option<Vec<Vec<Rational>>> {
+        let mut parameter = Polynomial::default();
+        parameter.add_term((0, 1), &Rational::one());
+        let values = self.substitute(&[parameter], &[], None);
+        self.outputs
+            .iter()
+            .map(|output| Some(values[*output].clone()?.into_row()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn analytic(&self, curve: &Curve, from: &RPoint3, to: &RPoint3) -> Option<Analytic> {
+        self.analytic_along(&ArcInputs::new(curve, from, to)?, &[])
+    }
+
+    /// The integrals along an arc, where every output is a polynomial on it.
+    pub(crate) fn analytic_along(
+        &self,
+        arc: &ArcInputs,
+        constants: &[Option<Rational>],
+    ) -> Option<Analytic> {
+        let ArcInputs { inputs, sweep } = arc;
+        let values = self.substitute(inputs, constants, sweep.as_ref());
         let (outputs, scales): (Vec<_>, Vec<_>) = self
             .outputs
             .iter()
@@ -433,27 +636,22 @@ impl Program {
             .collect::<Option<Vec<_>>>()?;
         let integrals: Vec<_> = rows
             .into_iter()
-            .map(|row| {
-                let mut result = [Rational::zero(), Rational::zero()];
-                for ((cosine, sine), coefficient) in &row.0 {
-                    let integral = if let Some(sweep) = &sweep {
-                        sweep.monomial(*cosine, *sine)
-                    } else {
-                        [Rational::zero(), unit_monomial(*sine)]
-                    };
-                    for (sum, value) in result.iter_mut().zip(integral) {
-                        *sum = &*sum + &(coefficient * &value);
-                    }
+            .map(|row| match sweep {
+                Some(sweep) => sweep.integral(row),
+                None => {
+                    let (numerator, denominator) = row.unit_integral();
+                    (
+                        Value::Rational(Rational::zero()),
+                        Value::Ratio(numerator, denominator),
+                    )
                 }
-                let [coefficient, endpoint] = result;
-                (coefficient, Value::Rational(endpoint))
             })
             .collect();
         let angle = if integrals
             .iter()
             .any(|(coefficient, _)| !coefficient.is_zero())
         {
-            sweep.map(|sweep| sweep.angle())
+            sweep.as_ref().map(Sweep::angle)
         } else {
             None
         };
@@ -548,7 +746,7 @@ fn polynomial_node(
             let divisor = value(*b)?;
             if let Some(divisor) = divisor.as_constant() {
                 value(*a)?.scale(&divisor.recip()?)
-            } else if value(*a)?.0.is_empty() && sweep.is_some_and(|s| s.positive(divisor)) {
+            } else if value(*a)?.is_zero() && sweep.is_some_and(|s| s.positive(divisor)) {
                 Polynomial::default()
             } else {
                 return None;
@@ -578,9 +776,10 @@ fn trigonometric_inputs(
             delta.dot(v) / v.norm_squared(),
         ]
     };
-    let sweep = Sweep {
+    let mut sweep = Sweep {
         from: coordinates(from),
         to: coordinates(to),
+        monomials: Vec::new(),
     };
     if [from, to]
         .iter()
@@ -600,14 +799,18 @@ fn trigonometric_inputs(
         .zip(direction(v))
     {
         let mut position = Polynomial::constant(center.clone());
-        position.add_term((1, 0), u.clone());
-        position.add_term((0, 1), v.clone());
+        position.add_term((1, 0), u);
+        position.add_term((0, 1), v);
         inputs.push(position);
+    }
+    for power in 0..=TABLED_POWERS {
+        let found = [0, 1].map(|cosine| sweep.integrated(cosine, power));
+        sweep.monomials.push(found);
     }
     for (u, v) in direction(u).into_iter().zip(direction(v)) {
         let mut derivative = Polynomial::default();
-        derivative.add_term((0, 1), -u);
-        derivative.add_term((1, 0), v.clone());
+        derivative.add_term((0, 1), &-u);
+        derivative.add_term((1, 0), v);
         inputs.push(derivative);
     }
     Some(sweep)

@@ -1,0 +1,97 @@
+"""What counts as a worse answer, and what a branch may not quietly change."""
+import unittest
+
+import guard
+
+SOLID = {'is': 'exact', 'solids': 1, 'volume': 1000.0, 'within': 0.5, 'closed': 'closed', 'reopen': 'exact',
+         'read': True}
+
+
+def changed(**fields):
+    return {**SOLID, **fields}
+
+
+class Worse(unittest.TestCase):
+    def test_every_way_an_answer_gets_worse(self):
+        for new in (
+            {'is': 'refused', 'code': 'numbers.work-limit'},
+            {'is': 'refused', 'code': 'crash'},
+            changed(**{'is': 'approx'}),
+            changed(solids=2),
+            changed(read=False),
+            changed(closed='open'),
+            changed(closed='refused'),
+            changed(volume=1001.5),
+            changed(volume=None),
+            changed(reopen='approx'),
+            changed(reopen='refused:step.open'),
+            changed(reopen='volume:900.0'),
+        ):
+            with self.subTest(new=new):
+                self.assertTrue(guard.worse(SOLID, new))
+
+    def test_what_is_not_worse(self):
+        self.assertEqual(guard.worse(SOLID, changed(volume=1000.9)), [])
+        refused = {'is': 'refused', 'code': 'tolerant.hole'}
+        for new in (SOLID, {'is': 'refused', 'code': 'another'}):
+            self.assertEqual(guard.worse(refused, new), [])
+        self.assertEqual(guard.worse(changed(**{'is': 'approx'}, closed='open'), SOLID), [])
+        self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
+
+
+class Truth(unittest.TestCase):
+    """A volume from outside the code judges, whatever was recorded."""
+
+    def test_a_wrong_volume_fails_and_a_right_one_passes(self):
+        refused = {'is': 'refused', 'code': 'tolerant.trace'}
+        wrong = changed(volume=1300.0)
+        # Built where the record refused, but the wrong body.
+        self.assertTrue(guard.worse(refused, wrong, truth=1000.0))
+        self.assertEqual(guard.worse(refused, SOLID, truth=1000.0), [])
+        # A recorded wrong volume is news unless it is marked a fault, and a
+        # change to the right one is never worse.
+        self.assertTrue(guard.worse(wrong, wrong, truth=1000.0))
+        self.assertEqual(guard.worse(wrong, wrong, truth=1000.0, fault=True), [])
+        self.assertTrue(guard.worse(wrong, changed(volume=1600.0), truth=1000.0, fault=True))
+        self.assertEqual(guard.worse(wrong, SOLID, truth=1000.0, fault=True), [])
+
+    def test_the_saved_file_is_read_outside(self):
+        good, bad = changed(file=1000.0), changed(file=1400.0)
+        self.assertEqual(guard.worse(good, good), [])
+        # The screen's volume is right and the written file is not.
+        self.assertTrue(guard.worse(good, bad))
+        self.assertTrue(guard.worse({'is': 'refused', 'code': 'x'}, bad, truth=1000.0))
+        self.assertEqual(guard.worse(bad, bad, fault=True), [])
+        self.assertEqual(guard.worse(bad, good, fault=True), [])
+
+
+class Records(unittest.TestCase):
+    def lines(self, hole, **more):
+        rows = [{'part': 'a', 'step': 'open', 'answer': SOLID},
+                {'part': 'a', 'step': 'hole', 'do': [{'op': 'hole'}], 'answer': hole, **more}]
+        return {(r['part'], r['step']): r for r in rows}
+
+    def test_a_weaker_record_needs_a_new_reason(self):
+        base = self.lines(SOLID, why='as first recorded')
+        refused = {'is': 'refused', 'code': 'x'}
+        self.assertTrue(guard.weakened(base, self.lines(refused)))
+        self.assertTrue(guard.weakened(base, self.lines(refused, why='as first recorded')))
+        self.assertEqual(guard.weakened(base, self.lines(refused, why='the old hole was wrong')), [])
+        self.assertTrue(guard.weakened(base, self.lines(SOLID, fault='now a fault')))
+        self.assertTrue(guard.weakened(base, {('a', 'open'): base['a', 'open']}))
+
+    def test_a_wrong_answer_left_as_it_was_is_not_weakened(self):
+        base = self.lines(changed(file=1400.0))
+        self.assertEqual(guard.weakened(base, base), [])
+        self.assertTrue(guard.weakened(base, self.lines(changed(file=1800.0))))
+
+    def test_a_retired_part_may_go_and_a_fault_may_be_recorded_anew(self):
+        base = self.lines({'is': 'refused', 'code': 'x'}, fault='out of work')
+        self.assertEqual(guard.weakened(base, self.lines(SOLID)), [])
+        gone = {('a', 'open'): {**base['a', 'open'], 'retired': 'covered by part b'}}
+        self.assertEqual(guard.weakened(base, gone), [])
+        self.assertEqual(guard.by_part(gone), {})
+
+
+if __name__ == '__main__':
+    unittest.main()

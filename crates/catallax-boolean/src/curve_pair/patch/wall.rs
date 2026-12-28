@@ -75,17 +75,6 @@ impl PatchWalls {
             .any(|fact| recorded_row(fact) == Some((curve, surface)))
     }
 
-    /// Whether a builder recorded `curve` as a row of some embedded wall
-    /// patch.
-    pub(crate) fn is_recorded_row(model: &Model, curve: CurveId) -> bool {
-        model
-            .geom()
-            .facts()
-            .facts_about(GeomKey::Curve(curve))
-            .into_iter()
-            .any(|fact| recorded_row(fact).is_some_and(|(row, _)| row == curve))
-    }
-
     /// The rows a builder recorded on each embedded wall patch.
     pub(crate) fn recorded_rows(model: &Model) -> BTreeMap<SurfaceId, Vec<CurveId>> {
         let mut rows: BTreeMap<SurfaceId, Vec<CurveId>> = BTreeMap::new();

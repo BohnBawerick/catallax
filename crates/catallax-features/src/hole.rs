@@ -351,6 +351,38 @@ impl HoleTool {
         })
     }
 
+    /// Proves every two of the tools disjoint. A sweep over boxes round their
+    /// enclosing cylinders, seen along the common axis, leaves the exact test to
+    /// the tools beside each other.
+    pub fn all_disjoint(tools: &[Self], dec: &mut Decider) -> Result<bool, Refusal> {
+        let Some((first, rest)) = tools.split_first() else {
+            return Ok(true);
+        };
+        for tool in rest {
+            if sign(&tool.axis.cross(&first.axis).norm_squared(), dec)? != Sign::Zero {
+                return Ok(false);
+            }
+        }
+        let boxes: Vec<[[f64; 2]; 3]> = tools
+            .iter()
+            .map(|tool| {
+                // As far apart as the axes are, for a unit direction.
+                let place = tool.point.minus(&Point3::origin()).cross(&first.axis);
+                let radius = tool.bands[0].radius[0].approx();
+                [&place.x, &place.y, &place.z].map(|x| {
+                    let x = x.approx();
+                    [(x - radius).lo(), (x + radius).hi()]
+                })
+            })
+            .collect();
+        for (a, b) in crate::near_pairs::near_pairs(&boxes) {
+            if !tools[a].disjoint(&tools[b], dec)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Proves disjoint tools from their enclosing parallel cylinders.
     pub fn disjoint(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
         if sign(&self.axis.cross(&other.axis).norm_squared(), dec)? != Sign::Zero {

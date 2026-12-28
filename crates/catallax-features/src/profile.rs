@@ -185,7 +185,7 @@ impl Arc {
 
     /// A rational box round the segment: tight for a line, the controls' box
     /// for a spline span, and within a radius bound for an arc.
-    pub(crate) fn bounds(&self) -> [[Rational; 2]; 2] {
+    pub(crate) fn bounds(&self) -> Box2 {
         let mut points = self
             .bezier
             .clone()
@@ -614,53 +614,68 @@ impl Profile {
             });
         }
         // Segments whose boxes are apart have no common point.
-        let boxes: Vec<Vec<_>> = boundaries
+        let segments: Vec<(usize, usize)> = boundaries
             .iter()
-            .map(|b| b.segments.iter().map(Arc::bounds).collect())
+            .enumerate()
+            .flat_map(|(i, boundary)| (0..boundary.segments.len()).map(move |k| (i, k)))
             .collect();
-        let apart = |a: &[[Rational; 2]; 2], b: &[[Rational; 2]; 2]| {
-            (0..2).any(|axis| a[axis][1] < b[axis][0] || b[axis][1] < a[axis][0])
-        };
-        for i in 0..boundaries.len() {
-            for j in i..boundaries.len() {
-                let a = &boundaries[i].segments;
-                let b = &boundaries[j].segments;
-                for (k, first) in a.iter().enumerate() {
-                    for (l, second) in b.iter().enumerate() {
-                        if i == j && l <= k {
-                            continue;
-                        }
-                        let adjacent = i == j && ((k + 1) % a.len() == l || (l + 1) % a.len() == k);
-                        if apart(&boxes[i][k], &boxes[j][l]) {
-                            continue;
-                        }
-                        if meet(first, second, adjacent, dec)? {
-                            return Err(bad(
-                                if i == j {
-                                    "sketch.self-intersection"
-                                } else {
-                                    "sketch.loop-intersection"
-                                },
-                                "sketch loops must neither cross nor touch",
-                            ));
-                        }
-                    }
-                }
+        let boxes: Vec<Box2> = segments
+            .iter()
+            .map(|&(i, k)| boundaries[i].segments[k].bounds())
+            .collect();
+        let mut near = meeting_boxes(&boxes);
+        // One loop is searched for a crossing of its own before it meets others.
+        near.sort_by_key(|&(a, b)| (segments[a].0, segments[b].0, a, b));
+        for (first, second) in near {
+            let ((i, k), (j, l)) = (segments[first], segments[second]);
+            let count = boundaries[i].segments.len();
+            let adjacent = i == j && ((k + 1) % count == l || (l + 1) % count == k);
+            if meet(
+                &boundaries[i].segments[k],
+                &boundaries[j].segments[l],
+                adjacent,
+                dec,
+            )? {
+                return Err(bad(
+                    if i == j {
+                        "sketch.self-intersection"
+                    } else {
+                        "sketch.loop-intersection"
+                    },
+                    "sketch loops must neither cross nor touch",
+                ));
             }
         }
+        // A loop inside another has its box inside the other's.
+        let mut whole: Vec<Option<Box2>> = vec![None; boundaries.len()];
+        for (&(i, _), bounds) in segments.iter().zip(boxes) {
+            let joined = match whole[i].take() {
+                None => bounds,
+                Some(old) => std::array::from_fn(|axis| {
+                    let ([a, b], [c, d]) = (&old[axis], &bounds[axis]);
+                    [a.min(c).clone(), b.max(d).clone()]
+                }),
+            };
+            whole[i] = Some(joined);
+        }
+        let whole: Vec<Box2> = whole
+            .into_iter()
+            .map(|bounds| bounds.expect("a loop has a segment"))
+            .collect();
         let mut enclosing = vec![Vec::new(); boundaries.len()];
-        for i in 0..boundaries.len() {
-            for j in 0..boundaries.len() {
-                if i != j
-                    && enclosed(
-                        &boundaries[j].segments,
-                        &boundaries[i].segments[0].start,
-                        dec,
-                    )?
-                {
+        for (first, second) in meeting_boxes(&whole) {
+            for (i, j) in [(first, second), (second, first)] {
+                let start = &boundaries[i].segments[0].start;
+                let within = (0..2).all(|axis| {
+                    whole[j][axis][0] <= start[axis] && start[axis] <= whole[j][axis][1]
+                });
+                if within && enclosed(&boundaries[j].segments, start, dec)? {
                     enclosing[i].push(j);
                 }
             }
+        }
+        for loops in &mut enclosing {
+            loops.sort_unstable();
         }
         for i in 0..boundaries.len() {
             boundaries[i].depth = enclosing[i].len();
@@ -738,39 +753,65 @@ pub(crate) fn rational_vector(pose: &Pose, v: &RVector3) -> RVector3 {
         .expect("profile frames come from rational recipe quaternions")
 }
 
-fn merge(segments: &mut Vec<Arc>) {
-    loop {
-        let mut found = None;
-        for i in 0..segments.len() {
-            let j = (i + 1) % segments.len();
-            if i == j {
-                break;
-            }
-            let a = &segments[i];
-            let b = &segments[j];
-            let compatible = match (&a.circle, &b.circle) {
-                (Some(x), Some(y)) => x == y,
-                (None, None) if a.bezier.is_none() && b.bezier.is_none() => {
-                    let u = sub(&a.end, &a.start);
-                    let v = sub(&b.end, &b.start);
-                    cross(&u, &v).is_zero() && dot(&u, &v).sign() == Sign::Positive
-                }
-                _ => false,
-            };
-            if compatible {
-                found = Some((i, j));
-                break;
-            }
+/// Whether two segments, one after the other, run on along one carrier.
+fn runs_on(a: &Arc, b: &Arc) -> bool {
+    match (&a.circle, &b.circle) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) if a.bezier.is_none() && b.bezier.is_none() => {
+            let u = sub(&a.end, &a.start);
+            let v = sub(&b.end, &b.start);
+            cross(&u, &v).is_zero() && dot(&u, &v).sign() == Sign::Positive
         }
-        let Some((i, j)) = found else {
-            break;
-        };
-        let b = segments[j].clone();
-        segments[i].end = b.end;
-        segments[i].ids.extend(b.ids);
-        segments[i].full = segments[i].start == segments[i].end;
-        segments.remove(j);
+        _ => false,
     }
+}
+
+/// Joins neighbours that run on along one carrier, each keeping its ids.
+fn merge(segments: &mut Vec<Arc>) {
+    fn join(a: &mut Arc, b: Arc) {
+        a.end = b.end;
+        a.ids.extend(b.ids);
+        a.full = a.start == a.end;
+    }
+    let mut kept: Vec<Arc> = Vec::with_capacity(segments.len());
+    for segment in segments.drain(..) {
+        match kept.last_mut() {
+            Some(last) if runs_on(last, &segment) => join(last, segment),
+            _ => kept.push(segment),
+        }
+    }
+    // The last runs on into the first, which it then takes in.
+    if kept.len() > 1 && runs_on(&kept[kept.len() - 1], &kept[0]) {
+        let first = kept.remove(0);
+        join(kept.last_mut().expect("another segment"), first);
+    }
+    *segments = kept;
+}
+
+type Box2 = [[Rational; 2]; 2];
+
+/// Every pair of closed boxes with a common point, in the order of a search of
+/// all pairs.
+fn meeting_boxes(boxes: &[Box2]) -> Vec<(usize, usize)> {
+    // Rounded outward: apart there is apart.
+    let rounded: Vec<[[f64; 2]; 2]> = boxes
+        .iter()
+        .map(|bounds| {
+            bounds.each_ref().map(|[lo, hi]| {
+                [
+                    lo.to_f64_nearest().next_down(),
+                    hi.to_f64_nearest().next_up(),
+                ]
+            })
+        })
+        .collect();
+    let mut found = crate::near_pairs::near_pairs(&rounded);
+    found.retain(|&(a, b)| {
+        (0..2).all(|axis| {
+            boxes[a][axis][0] <= boxes[b][axis][1] && boxes[b][axis][0] <= boxes[a][axis][1]
+        })
+    });
+    found
 }
 
 /// A starved decision must reach the caller with its code and bound intact,
@@ -801,5 +842,44 @@ mod undecided_evidence {
         let refusal = sign(&value, &mut starved()).unwrap_err();
         assert_eq!(refusal.code, "features.precision");
         assert_eq!(refusal.undecided(), Some(&decision));
+    }
+}
+
+#[cfg(test)]
+mod meeting_boxes_tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_finds_the_pairs_that_a_search_of_all_pairs_does() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut draw = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            Rational::from_ratio((state % below) as i64, 7).unwrap()
+        };
+        for (count, spread) in [(0, 9), (1, 9), (60, 40), (90, 900)] {
+            // Whole sevenths, so that many boxes only touch.
+            let boxes: Vec<Box2> = (0..count)
+                .map(|_| {
+                    [0, 1].map(|_| {
+                        let low = draw(spread);
+                        let high = &low + &draw(40);
+                        [low, high]
+                    })
+                })
+                .collect();
+            let mut expected = Vec::new();
+            for a in 0..count {
+                for b in a + 1..count {
+                    if (0..2).all(|i| {
+                        boxes[a][i][0] <= boxes[b][i][1] && boxes[b][i][0] <= boxes[a][i][1]
+                    }) {
+                        expected.push((a, b));
+                    }
+                }
+            }
+            assert_eq!(meeting_boxes(&boxes), expected);
+        }
     }
 }

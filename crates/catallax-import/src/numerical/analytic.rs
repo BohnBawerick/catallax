@@ -1668,6 +1668,15 @@ fn admit_definition_inner(
             "numerical analytic continuation must retain every surface model and its surface body kind",
         ));
     }
+    // A file that records how far off its corners are is read as it was saved.
+    let settled = match recorded {
+        Some(_) => None,
+        None => super::corners::settle(file, &options.tolerance_mm, dec)?,
+    };
+    let (file, moved) = match &settled {
+        Some((file, moved)) => (file, moved.as_slice()),
+        None => (file, [].as_slice()),
+    };
     let mut face_tolerances = file
         .solids
         .iter()
@@ -1685,6 +1694,8 @@ fn admit_definition_inner(
         )
         .into());
     }
+    // A corner's own move is within the limit by its making.
+    face_tolerances.extend_from_slice(moved);
     let continuation_options = cones::continuation_options(file, options, dec)?;
     let intersection_checks = intersection_checks(file, OPTIONAL_EXACT_WORK, dec)?;
     let mut bodies = Vec::new();
@@ -1706,8 +1717,9 @@ fn admit_definition_inner(
             dec,
         )?;
         // The recorded tolerance is that of the file's own entities. A cone
-        // or offset fitted to the source, a u/v curve or a seam this reader
-        // derived is not one of them, so such a body is measured.
+        // or offset fitted to the source, a corner put where its flats meet, a
+        // u/v curve or a seam this reader derived is not one of them, so such a
+        // body is measured.
         let recorded = recorded.filter(|_| {
             face_tolerances.is_empty()
                 && parts.native.is_empty()

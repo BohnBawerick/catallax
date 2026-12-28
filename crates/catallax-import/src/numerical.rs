@@ -18,6 +18,7 @@ pub(crate) use analytic::{
     OffsetFits, SplineFamily, extended_parts, has_ellipse_extrusion_declaration, spline_parts,
 };
 mod cones;
+mod corners;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
 pub use analytic::constructed::{SewnSurfaceBody, sew_constructed_surfaces};

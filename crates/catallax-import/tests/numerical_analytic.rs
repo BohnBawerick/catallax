@@ -253,12 +253,27 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
         quarter()
             .vertices
             .iter()
-            .map(|v| v.position.clone())
+            .map(|v| {
+                // The two corners that only flats meet in are on the moved wall.
+                let [x, y, z] = v.position.clone();
+                let y = if x.is_zero() && y.is_zero() {
+                    q("0.00001")
+                } else {
+                    y
+                };
+                [x, y, z]
+            })
             .collect::<std::collections::BTreeSet<_>>()
     );
     assert_eq!(source, before);
     assert_eq!(imported.record().source.sha256, sha256_hex(&source));
-    assert!(imported.record().face_tolerances.is_empty());
+    // Its four flats say how far that took a corner of theirs.
+    let moved = &imported.record().face_tolerances;
+    assert_eq!(moved.len(), 4);
+    assert!(moved.iter().all(|face| {
+        let far = q(&face.deviation_upper_mm);
+        far >= q("0.00001") && far < q("0.0000101")
+    }));
     assert!(imported.record().derivative.is_none());
     let step = output::build(
         body,

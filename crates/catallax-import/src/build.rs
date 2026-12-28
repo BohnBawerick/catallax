@@ -31,7 +31,7 @@ use crate::{
 };
 
 pub(crate) mod derived;
-mod fit;
+pub(crate) mod fit;
 mod voids;
 
 pub(crate) use fit::turn as exact_turn;

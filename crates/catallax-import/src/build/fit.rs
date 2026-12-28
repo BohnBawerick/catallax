@@ -91,7 +91,7 @@ pub(crate) fn fit(solid: &Solid, dec: &mut Decider) -> Result<Option<Fit>, Refus
 }
 
 /// The squared length of the solid's shortest chord or radius.
-fn feature(faces: &[Face]) -> String {
+pub(crate) fn feature(faces: &[Face]) -> String {
     let mut lengths = Vec::new();
     for face in faces {
         match &face.surface {
@@ -116,7 +116,7 @@ fn feature(faces: &[Face]) -> String {
 }
 
 /// A length rounded up to a decimal.
-fn decimal(value: f64) -> String {
+pub(crate) fn decimal(value: f64) -> String {
     Rational::from_f64_exact(value.next_up())
         .unwrap_or_else(Rational::zero)
         .to_decimal_bounds(6)

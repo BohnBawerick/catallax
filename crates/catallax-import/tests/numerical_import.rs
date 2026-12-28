@@ -1,6 +1,8 @@
 //! Numerical source admission retains its category even for zero residuals.
 
 mod common;
+#[path = "common/prism.rs"]
+mod prism;
 
 use catallax_import::{
     ImportRefusal, import_step_bodies,
@@ -71,12 +73,9 @@ fn a_measured_gap_has_numerical_checks_and_separate_source_history() {
     assert!(!records.is_empty());
     for (name, samples) in records {
         for sample in samples {
-            if name.ends_with("edge-surface-distance") {
-                // The top is out of true by 0.00001 mm across the box.
-                assert!(sample.distance_upper_mm < r("0.00002"), "{name}");
-            } else {
-                assert!(sample.distance_upper_mm.is_zero(), "{name}");
-            }
+            // The top is out of true by 0.00001 mm across the box, and its corners
+            // are on it. What is left is the error of a binary64 reading.
+            assert!(sample.distance_upper_mm < r("1e-12"), "{name}");
         }
     }
     // Every vertex of the body's model stores a tolerance, because a
@@ -94,6 +93,57 @@ fn a_measured_gap_has_numerical_checks_and_separate_source_history() {
         );
         assert!(stored.is_none_or(|stored| stored.mm() == &entity.tolerance_mm));
     }
+}
+
+/// One corner of a drilled plate is written 3 µm off the three flats it is a
+/// corner of. It is where they meet, so the plate has no gap and what is made from
+/// it has none.
+#[test]
+fn a_corner_written_off_its_flats_is_where_they_meet() {
+    let outline =
+        [[0., 0.], [20., 0.], [20., 12.], [0., 12.]].map(|p| ([p[0] - 5., p[1] - 5.], None));
+    let text = String::from_utf8(prism::prism(&outline, 5., Some(1.2))).unwrap();
+    let corner = "#1=CARTESIAN_POINT('',(-5.0,-5.0,0.0));";
+    let off = "#1=CARTESIAN_POINT('',(-4.9983,-4.9983,0.0017));";
+    let imported = admitted(text.replace(corner, off).as_bytes());
+    let definition = imported.bodies()[0].1.definition();
+    let at = |p: [&str; 3]| p.map(r);
+    let mut places: Vec<_> = definition
+        .vertices
+        .iter()
+        .map(|v| v.position.clone())
+        .collect();
+    assert!(places.contains(&at(["-5", "-5", "0"])));
+    assert!(!places.contains(&at(["-4.9983", "-4.9983", "0.0017"])));
+    // The three flats say how far their corner went.
+    let bounds = &imported.record().face_tolerances;
+    assert_eq!(bounds.len(), 3);
+    for bound in bounds {
+        let moved = r(&bound.deviation_upper_mm);
+        assert!(moved > r("0.00294") && moved < r("0.00295"), "{bound:?}");
+    }
+    // Every other corner is where the file has it.
+    places.sort();
+    let mut written: Vec<_> = checked_corners(&text);
+    written.sort();
+    assert_eq!(places, written);
+}
+
+/// The places of a file's vertices.
+fn checked_corners(text: &str) -> Vec<[catallax_numbers::Rational; 3]> {
+    let solid = catallax_import::read_step(text.as_bytes())
+        .unwrap()
+        .solids
+        .remove(0);
+    let edges = solid
+        .faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges);
+    let ends = edges.flat_map(|edge| [&edge.start, &edge.end]);
+    let named: std::collections::BTreeMap<_, _> =
+        ends.map(|v| (&v.name, v.point.clone())).collect();
+    named.into_values().collect()
 }
 
 #[test]

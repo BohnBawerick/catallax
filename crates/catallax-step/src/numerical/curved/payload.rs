@@ -415,10 +415,20 @@ pub(super) fn build(
             }
             Surface::Cylinder(_)
             | Surface::EllipticCylinder(_)
+            | Surface::Cone(_)
             | Surface::Sphere(_)
             | Surface::Torus(_) => {
-                let (entity, surface) =
-                    super::super::analytic::rounded_native_surface(w, &face.key, &face.surface)?;
+                let (entity, surface) = if let Surface::Cone(cone) = &face.surface {
+                    let (entity, surface, written) =
+                        super::super::analytic::cones::rounded(w, &face.key, cone)?;
+                    // The file gives a cone by its angle, which is rounded as a
+                    // parameter is.
+                    let error = &mut errors.spline.max_parameter_error;
+                    *error = error.clone().max(written.angle_rounding_error);
+                    (entity, surface)
+                } else {
+                    super::super::analytic::rounded_native_surface(w, &face.key, &face.surface)?
+                };
                 if let (Surface::EllipticCylinder(source), Surface::EllipticCylinder(written)) =
                     (&face.surface, &surface)
                 {
@@ -580,7 +590,7 @@ pub(super) fn build(
             _ => {
                 return Err(bad(
                     "unsupported",
-                    "numerical curved STEP needs planes, cylinders, spheres, ring tori, retained rational patches, Bezier extrusions or revolved splines",
+                    "numerical curved STEP needs planes, cylinders, cones, spheres, ring tori, retained rational patches, Bezier extrusions or revolved splines",
                 ));
             }
         }

@@ -962,7 +962,7 @@ impl PlainSurface {
             _ => None,
         }
     }
-    fn limits(&self) -> [Option<[f64; 2]>; 2] {
+    pub(super) fn limits(&self) -> [Option<[f64; 2]>; 2] {
         match &self.form {
             SurfaceForm::Extrusion(curve, _) => [curve.limits(), None],
             SurfaceForm::Revolution(curve, ..) => [None, curve.limits()],

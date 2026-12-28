@@ -489,19 +489,21 @@ impl EditSolid {
         // The one answer to whether a move has a result, for the move that was
         // asked for and for the one that a refusal offers.
         let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
-            let solid = given.moved(by, dec)?;
             // Judged as it is written, as a round is: the faces it made, and
             // what of the body read back from the bytes is not as it was before.
-            let (_, kept, back) =
-                gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
-            if let Some(back) = &back {
-                push::within(&self.solid, face, by, back, dec)?;
-            }
-            Ok(Self {
-                solid,
-                kept: kept.map(std::sync::Arc::new),
-                copies: None,
-            })
+            let judged = |solid: Solid, dec: &mut Decider| {
+                let (_, kept, back) =
+                    gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
+                if let Some(back) = &back {
+                    push::within(&self.solid, face, by, back, dec)?;
+                }
+                Ok(Self {
+                    solid,
+                    kept: kept.map(std::sync::Arc::new),
+                    copies: None,
+                })
+            };
+            given.moved(by, &judged, dec)
         };
         let start = current_operation_work().used;
         let built = whole(by, dec).map_err(|why| {

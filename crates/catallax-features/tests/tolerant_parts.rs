@@ -4170,6 +4170,63 @@ fn ground_of_any_shape_stays_under_a_boss() {
     assert!((1.9..=2.0).contains(&limit(&refusal)), "{refusal}");
 }
 
+/// What lies under the sides of the moved face is no ground: the faces of holes
+/// and grooves in a side that leans, and a rounding that goes on into the next one
+/// round a corner.
+#[test]
+fn a_side_may_have_holes_and_grooves_and_roundings() {
+    let dec = &mut Decider::default();
+    // A corner cut off at 45 degrees, between two sides.
+    let outline = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 18.0],
+        [18.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let mut part = read(&prism(&outline, [0.0, 10.0]));
+    let flat = part.origins().nth(2).unwrap()[0].clone();
+    for (at, size) in [
+        (["16", "14", "4"], ["6", "2", "2"]),
+        (["19", "9", "-1"], ["3", "3", "12"]),
+    ] {
+        part = part
+            .boolean(&tool_solid(&cube(at, size)), BooleanKind::Subtract, dec)
+            .unwrap();
+    }
+    for by in [-1.0, -8.0] {
+        let made = moved(&part, &flat, by).unwrap();
+        let inside = |p: [f64; 3]| {
+            let hole = within(p, [16.0, 14.0, 4.0], [22.0, 16.0, 6.0]);
+            let groove = within(p, [19.0, 9.0, -1.0], [22.0, 12.0, 11.0]);
+            within(p, [0.0; 3], [20.0, 20.0, 10.0])
+                .min(-hole)
+                .min(-groove)
+                .min((38.0 - p[0] - p[1]) * 0.5f64.sqrt() + by)
+        };
+        let wrong = wrong_place(&made, [[-0.5; 3], [20.5, 20.5, 10.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+    }
+    // A lying rod with a round end: its flat ends on a ring round the corner.
+    let ball = tool_solid(&ball(["0", "0", "0"], "5"));
+    let rod = tool_solid(&rod(["0", "0", "0"], "5", "20"));
+    let part = rod.boolean(&ball, BooleanKind::Unite, dec).unwrap();
+    let knife = read(&blocks(&[[[4.0, -9.0, -9.0], [9.0, 18.0, 40.0]]]));
+    let part = part.boolean(&knife, BooleanKind::Subtract, dec).unwrap();
+    let flat = knife.origins().next().unwrap()[0].clone();
+    for by in [-0.5, -3.0] {
+        let made = moved(&part, &flat, by).unwrap();
+        let inside = |p: [f64; 3]| {
+            let round = 5.0 - p.iter().map(|x| x * x).sum::<f64>().sqrt();
+            post(p, [0.0; 2], 5.0, [0.0, 20.0])
+                .max(round)
+                .min(4.0 + by - p[0])
+        };
+        let wrong = wrong_place(&made, [[-5.5, -5.5, -5.5], [5.5, 5.5, 20.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+    }
+}
+
 /// The floor of a pocket goes up until the pocket is gone. Past that the
 /// refusal does not say that the block is.
 #[test]

@@ -303,7 +303,9 @@ fn seamed_cap(off: f64, side: f64, spline: bool) -> (Vec<u8>, f64) {
     )
 }
 
-/// The part of a cone in front of a flat along its axis, `off` behind its point.
+/// The part of a cone in front of a flat along its axis, `off` behind its point, in
+/// the twelve digits other programs write: the cone's own point is then a little off
+/// the corner there, and the circle's start off the corner on it.
 fn split_cone(off: f64) -> (Vec<u8>, f64) {
     const TALL: f64 = 12.;
     let mut f = File::default();
@@ -312,11 +314,11 @@ fn split_cone(off: f64) -> (Vec<u8>, f64) {
     let cone = f.on(
         "CONICAL_SURFACE",
         [[0.; 3], DOWN, X],
-        &format!("8.,{:?}", slope.atan()),
+        &format!("8.,{:.12}", slope.atan()),
     );
     let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
     let flat = f.on("PLANE", [[-off, 0., 0.], [-1., 0., 0.], Z], "");
-    let corners = [[-off, -reach, 0.], [HEIGHT, 0., 0.], [-off, reach, 0.]];
+    let corners = [[-off, -reach, 0.], [HEIGHT, -2e-15, 0.], [-off, reach, 0.]];
     let [low, front, high] = corners.map(|p| f.vertex(p));
     let point = [0., 0., TALL];
     let tip = f.vertex(point);

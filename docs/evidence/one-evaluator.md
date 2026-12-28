@@ -62,6 +62,28 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 
 **The lost fillet.** On `nir-029` the fillet's strip leaves a face at a shallow angle, beside a corner. The new build finds one more curve there that two faces share, 0.0009 mm long. It lies between two corners that a piece of an edge of 0.0000004 mm also joins. The Boolean orders the lines round a corner by their directions, gives two of them the same next line, and refuses. The old build did not find the short curve and went on. Nothing confirms its result: OpenCASCADE takes 6 % less material off for the same fillet. The step says where it stops. What fails is the order at a corner with lines this short, and that belongs to the step of the plan that rebuilds the Boolean.
 
+## Faults that a review and the merge with the rounds found
+
+| Fault | Root cause | Class it covers | Now |
+| --- | --- | --- | --- |
+| The nearest point of an ellipse was wrong within 1e-12 of its long axis | The unknown of its equation lies close to -1 there, and the difference that says where was lost | Every ellipse, thin or nearly round, tiny or huge | The unknown is that difference itself, between bounds that hold |
+| A nearest point of a turned curve could be missed with the axis far away | The bound took one large number from another | Every turned profile | The bound is formed about the target and leaves out what rounding may cost |
+| A ring set off past the middle of its tube had its foot on the far side | A tube with a negative size was read as one of the same size | Rings, their inner and outer parts | The sign turns the tube by half a turn |
+| A spline ball was refused with "an edge does not follow its face", also on main since batch 66 | At a pole the angle moves the point by less than rounding, so a step on noise gave any angle. A place on the seam has two names, and a step a hair below 0 came back as a whole turn | Every spline face with a pole or a seam: balls, domes, turned splines, rings | Such a direction keeps the angle of the start, and a place on the seam takes the name on the side of the start |
+| A rolling ball's foot could be on the back of a face | A bent face carried on straight passes through its axis and folds over. Main steps over the fold too | Every bent face that is carried on | The face ends at the fold. The foot is on its border, and the ball goes on to the next face |
+| Each question built the search of its spline again | It was not kept | Edits, hidden lines, deformations | It is kept beside the spline. A copy starts without it |
+
+[`binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) holds the nearest points against a search by force: points on both axes of a conic and from 1e-300 to 0.3 beside them, axes up to ten kilometres away, rings of every kind, groups of spans, and steps along a seam into a pole. Each fault put back on purpose makes a test fail. The fold is tested on a ring, a dome and a turned spline in `strip.rs`.
+
+Turned spline faces, made with OpenCASCADE: a ball, a ring, half a ring, two domes, a vase and a pointed form, with three axes. Each is mirrored, cut, joined and rounded in up to 13 ways.
+
+| | Main at batch 65 | Main at batch 66 | Now |
+| --- | ---: | ---: | ---: |
+| 294 steps on them, refused | 57 | 43 | 26 |
+| 66 cases with such balls from another review, refused | 0 | 14 | 0 |
+
+Everything that either main builds is built. The 261 and 47 results that are written as files have the volume that OpenCASCADE, or the exact number, gives. Of the 26 refusals 12 are rounds too large for their face. The others are cuts whose curve passes a pole closely, or that no line can judge, and both mains refuse them as well.
+
 ## What stays
 
 | Code | Why |

@@ -82,8 +82,11 @@ pub struct Nearest {
 /// Newton's method on the squared distance from a start, inside the limits.
 /// Where the distance bends the wrong way for it, or the step comes no nearer,
 /// the step is that of Gauss and Newton, shortened as Levenberg and Marquardt
-/// do. `round` marks a direction whose two limits are one place. `stop` is the
-/// length under which a move says nothing. `None` once `jet` gives none.
+/// do. `round` marks a direction whose two limits are one place. A place there
+/// has two names, and is given the one beside the start. `stop` is the length
+/// under which a move says nothing: a direction that moves the point by less
+/// from one limit to the other, as at a pole, keeps what the start has.
+/// `None` once `jet` gives none.
 pub fn climb(
     mut jet: impl FnMut(Uv) -> Option<Jet>,
     target: V,
@@ -101,16 +104,18 @@ pub fn climb(
             None => uv[i],
         })
     };
+    let wide = limits.map(|limit| limit.map_or(1.0, |[low, high]| high - low));
     // How each direction still pulls toward the target, which are held at a
-    // limit, and how long a move the greatest pull asks for.
+    // limit or by a pole, and how long a move the greatest pull asks for.
     let pulls = |uv: Uv, at: &Jet| {
         let r = sub(target, at.p);
         let mut pull = at.d.map(|d| dot(r, d));
         let held: [bool; 2] = std::array::from_fn(|i| {
-            !round[i]
-                && limits[i].is_some_and(|[low, high]| {
-                    (uv[i] <= low && pull[i] < 0.0) || (uv[i] >= high && pull[i] > 0.0)
-                })
+            length(at.d[i]) * wide[i] <= stop
+                || !round[i]
+                    && limits[i].is_some_and(|[low, high]| {
+                        (uv[i] <= low && pull[i] < 0.0) || (uv[i] >= high && pull[i] > 0.0)
+                    })
         });
         let mut most = 0.0_f64;
         for i in 0..2 {
@@ -129,10 +134,6 @@ pub fn climb(
     let (mut pull, mut held, mut most) = pulls(uv, &at);
     let (mut damping, mut settled) = (0.0_f64, false);
     for _ in 0..STEPS {
-        if most <= stop {
-            settled = true;
-            break;
-        }
         let r = sub(target, at.p);
         let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
         // What the bend of the surface takes from the squares.
@@ -140,6 +141,7 @@ pub fn climb(
         let [p, q, s] = [a - bent[0], b - bent[1], c - bent[2]];
         let free: [bool; 2] = std::array::from_fn(|i| !held[i] && [a, c][i] > 0.0);
         if free == [false; 2] {
+            settled = most <= stop;
             break;
         }
         // The bends lead on where they have a least place. Past the middle of a
@@ -167,38 +169,22 @@ pub fn climb(
             }
         };
         let slopes = [a * (1.0 + damping), b, c * (1.0 + damping)];
-        let mut go = |step: Uv| {
-            let next = inside([uv[0] + step[0], uv[1] + step[1]]);
-            let there = jet(next)?;
-            Some((next, there, length(sub(target, there.p))))
-        };
-        let (mut next, mut there, mut reached) = go(if bends {
+        let step = if bends {
             step([p, q, s], 0.0)
         } else {
             step(slopes, 1e-14)
-        })?;
-        if bends {
-            // Far from the foot the bends may say little of the way to it. That
-            // shows where the distance falls by less than a quarter of what they
-            // tell, the usual measure of a trust region (Nocedal and Wright,
-            // "Numerical Optimization", 2006, chapter 4). Then the step of the
-            // slopes is tried as well, and the one that leads nearer is taken.
-            //
-            // Where it falls by more than twice what they tell, the step went
-            // over a fold into the fall toward another place. A point about as
-            // far off as the surface bends does that: nothing holds it there.
-            // Steps lead to the place below their start, so that one is not taken.
-            let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
-            let told = pull[0] * x + pull[1] * y - 0.5 * (p * x * x + 2.0 * q * x * y + s * y * y);
-            let fell = 0.5 * (gap - reached) * (gap + reached);
-            let over = fell > 2.0 * told + gap * stop;
-            if over || fell + gap * stop < 0.25 * told {
-                let other = go(step(slopes, 1e-14))?;
-                if over || other.2 < reached {
-                    (next, there, reached) = other;
-                }
-            }
+        };
+        // Done where the pull and the move it asks for are both under what
+        // rounding tells. The pull alone does not say so: about as far off as
+        // the surface bends, a pull that small still asks for a long move.
+        let way = add(scaled(at.d[0], step[0]), scaled(at.d[1], step[1]));
+        if most <= stop && length(way) <= stop {
+            settled = true;
+            break;
         }
+        let next = inside([uv[0] + step[0], uv[1] + step[1]]);
+        let there = jet(next)?;
+        let reached = length(sub(target, there.p));
         let after = pulls(next, &there);
         // Near the foot of a point off the carrier the distance turns so slowly
         // that rounding hides a move. There the pull tells which place is it.
@@ -214,6 +200,22 @@ pub fn climb(
             break;
         } else {
             damping = (8.0 * damping).max(0.01);
+        }
+    }
+    for i in 0..2 {
+        let (Some([low, high]), true) = (limits[i], round[i]) else {
+            continue;
+        };
+        let aside = (uv[i] - low).min(high - uv[i]);
+        let side = if start[i] - low < high - start[i] {
+            low
+        } else {
+            high
+        };
+        if uv[i] != side && aside < 1e-3 * wide[i] && aside * length(at.d[i]) <= stop {
+            uv[i] = side;
+            at = jet(uv)?;
+            gap = length(sub(target, at.p));
         }
     }
     Some(Climb {

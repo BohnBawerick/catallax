@@ -3,7 +3,7 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real};
 use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Knot, Nearest, Net, Round, Strand, Tube, Uv, vector::*,
+    Axis, Conic, Frame, Knot, Nearest, Net, Round, Strand, Tube, Uv, climb, vector::*,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line,
@@ -966,6 +966,115 @@ fn a_group_of_spans_is_closed_only_where_nothing_in_it_is_nearer() {
                         found.at.gap
                     );
                 }
+            }
+        }
+    }
+}
+
+/// A ball as a spline, whose sides are poles and whose seam has two names.
+/// Steps along a meridian from any start on it keep its angle, up to the poles
+/// themselves, where the angle moves nothing and rounding would give any.
+#[test]
+fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
+    let place = |eighth: usize| {
+        let (sin, cos) = libm::sincos(PI / 4.0 * eighth as f64);
+        let (out, weight) = if eighth % 2 == 0 {
+            (1.0, 1.0)
+        } else {
+            (2.0_f64.sqrt(), 0.5_f64.sqrt())
+        };
+        [out * cos, out * sin, weight]
+    };
+    for (size, centre) in [
+        (7.0, [30.0, 30.0, 20.0]),
+        (0.01, [0.0; 3]),
+        (3e3, [1e4, -2e4, 5.0]),
+    ] {
+        for (.., f) in frames() {
+            let mut controls = Vec::new();
+            for turn in 0..9 {
+                let [x, y, across] = place(turn);
+                for up in 0..5 {
+                    let [out, height, along] = place(up + 6);
+                    let w = across * along;
+                    let p = f.vector([out * x, out * y, height]);
+                    let p = add(centre, scaled(p, size));
+                    controls.push([w * p[0], w * p[1], w * p[2], w]);
+                }
+            }
+            let knots = [
+                vec![
+                    0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+                ],
+                vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+            ];
+            let net = Net::new([2, 2], knots, controls).unwrap();
+            for u in [0.0, 1.0, 0.13, 0.25, 0.61] {
+                for back in [false, true] {
+                    let mut uv = [u, 0.5];
+                    for k in 1..=40 {
+                        // Closer and closer to the pole, and then on it.
+                        let v = if k == 40 { 0.0 } else { 0.5 * 0.6_f64.powi(k) };
+                        let v = if back { 1.0 - v } else { v };
+                        let p = net.point([u, v]);
+                        let jet = |uv| Some(net.jet(uv, Knot::Starts));
+                        let limits = net.domain().map(Some);
+                        let found = climb(jet, p, uv, limits, [true, false], net.grain(p)).unwrap();
+                        // As far as the point tells the angle.
+                        let speed = length(net.jet([u, v], Knot::Starts).d[0]);
+                        let allowed = if speed > net.grain(p) {
+                            1e-9 + 4.0 * net.grain(p) / speed
+                        } else {
+                            1.0
+                        };
+                        let off = (found.uv[0] - uv[0]).abs();
+                        assert!(
+                            off <= allowed.min(1e-3) || speed <= net.grain(p) && off <= 1e-3,
+                            "size {size}, angle {u}, {v:e}: from {} to {}",
+                            uv[0],
+                            found.uv[0]
+                        );
+                        assert!(found.gap <= 1e-9 * size + net.grain(p));
+                        uv = found.uv;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A point almost as far off as a surface bends, where the distance hardly
+/// changes along it. The foot is still found to what the figures tell: the
+/// rounding of a point over the share of the distance that is left.
+#[test]
+fn a_foot_is_sharp_where_the_surface_bends_about_the_point() {
+    let mut dice = Dice(14);
+    for (.., f) in frames() {
+        for left in [1e-3, 1e-5, 1e-7] {
+            let bend = 16.0;
+            // z = -x^2 / 32 - y^2 / 64 over a square of 8.
+            let row = |x: f64| [(-4.0, 16.0), (0.0, -16.0), (4.0, 16.0)].map(|(a, s)| (x + a, s));
+            let controls: Vec<[f64; 4]> = row(0.0)
+                .into_iter()
+                .flat_map(|(x, a)| {
+                    row(0.0).map(|(y, b)| {
+                        let p = f.point([x, y, -a / (2.0 * bend) - b / 64.0]);
+                        [p[0], p[1], p[2], 1.0]
+                    })
+                })
+                .collect();
+            let line = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let net = Net::new([2, 2], [line.clone(), line], controls).unwrap();
+            let top = net.point([0.5, 0.5]);
+            let target = f.point([0.0, 0.0, -bend * (1.0 - left)]);
+            for _ in 0..200 {
+                let start = [0, 1].map(|_| dice.between(0.45, 0.55));
+                let jet = |uv| Some(net.jet(uv, Knot::Starts));
+                let limits = net.domain().map(Some);
+                let found = climb(jet, target, start, limits, [false; 2], net.grain(target));
+                let off = length(sub(found.unwrap().p, top));
+                let told = 0.25 * net.grain(target) / left;
+                assert!(off <= told.max(1e-13), "{left} left: {off:e} over {told:e}");
             }
         }
     }

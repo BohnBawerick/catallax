@@ -47,23 +47,51 @@ impl Support {
     /// border, the one that steps from there lead to on the surface carried on.
     /// A bent face carried on may come back past itself, and what is nearest
     /// there is no part of it.
-    fn foot(&self, p: V) -> Foot {
+    ///
+    /// Beside it is the place that this foot has on the face or past it.
+    fn foot(&self, p: V) -> (Foot, V) {
+        let below = |foot: Foot| (foot, along(p, foot.normal, -foot.signed));
         let own = self.own.foot(p, None);
         // From the border itself on, though the foot may still be under the
         // point: held there it would jump once it no longer is.
         if self.own.at_border(own.uv) && !Arc::ptr_eq(&self.own, &self.surface) {
-            return self.surface.foot_from(p, own.uv);
+            let on = self.surface.foot_from(p, own.uv);
+            // A bent face carried on may fold over. Past the fold it shows its
+            // other side, and is no part of the face: the border is the end,
+            // and the distance grows straight away from the place on it. What
+            // rests there has left the face by as far as it is to the side of it.
+            if dot(on.normal, own.normal) > 0.0 {
+                return below(on);
+            }
+            let end = self.own.point(own.uv);
+            let way = sub(p, end);
+            let (gap, side) = (norm(way), 1.0_f64.copysign(own.signed));
+            if gap > 1e-9 {
+                let foot = Foot {
+                    signed: side * gap,
+                    normal: mul(way, side / gap),
+                    ..own
+                };
+                let aside = along(way, own.normal, -dot(way, own.normal));
+                return (foot, add(end, aside));
+            }
         }
-        own
+        below(own)
     }
 
     /// The signed distance from the face, outward positive, and its gradient.
     pub fn off(&self, p: V) -> (f64, V) {
-        let foot = self.foot(p);
+        let (far, n, _) = self.rest(p);
+        (far, n)
+    }
+
+    /// The same, and where a contact there is, on the face or past it.
+    fn rest(&self, p: V) -> (f64, V, V) {
+        let (foot, at) = self.foot(p);
         if self.same {
-            (foot.signed, foot.normal)
+            (foot.signed, foot.normal, at)
         } else {
-            (-foot.signed, mul(foot.normal, -1.0))
+            (-foot.signed, mul(foot.normal, -1.0), at)
         }
     }
 }
@@ -151,8 +179,8 @@ pub(super) type Over<'o> = &'o dyn Fn(usize, &Support, V) -> Option<Support>;
 fn skin(i: usize, on: &mut Support, x: V, over: Over<'_>) -> (f64, V) {
     let mut been = Vec::new();
     loop {
-        let (far, n) = on.off(x);
-        match over(i, on, along(x, n, -far)) {
+        let (far, n, at) = on.rest(x);
+        match over(i, on, at) {
             // At an edge that is not quite tight, each face may send the
             // contact to the other. Either is as good.
             Some(next) if !been.contains(&next.face) && been.len() < 16 => {
@@ -1313,7 +1341,7 @@ fn fitted(
     let pieces = |t: f64| -> Option<[[usize; 2]; 2]> {
         let q = side.section(t)?.q;
         Some(std::array::from_fn(|i| {
-            let uv = side.on[i].foot(q[i]).uv;
+            let uv = side.on[i].foot(q[i]).0.uv;
             std::array::from_fn(|k| joints[i][k].partition_point(|joint| *joint < uv[k]))
         }))
     };
@@ -1429,4 +1457,130 @@ fn fitted(
         }
     }
     Err(Lost::Loose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tolerant::edit::{geom::dist, iges::turned};
+
+    /// An arc of the half plane of a turned face, at most half a turn.
+    fn arc(centre: [f64; 2], r: f64, from: f64, to: f64) -> Spline<3> {
+        let (from, to) = (from.to_radians(), to.to_radians());
+        let (half, mid) = (0.5 * (to - from), 0.5 * (to + from));
+        let at = |angle: f64, far: f64| {
+            let (s, c) = libm::sincos(angle);
+            [centre[0] + far * c, 0.0, centre[1] + far * s]
+        };
+        let w = libm::cos(half);
+        Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            controls: vec![at(from, r), at(mid, r / w), at(to, r)],
+            weights: Some(vec![1.0, w, 1.0]),
+            kept: Default::default(),
+        }
+    }
+
+    /// A ring, a dome and a turned spline, each with borders that lean toward
+    /// the axis. Carried on straight they pass through it and show their other
+    /// side from there on. Up to the fold the foot is the one on the face
+    /// carried on. Past it the foot is on the border, and never on the back.
+    #[test]
+    fn a_face_carried_on_ends_where_it_folds_over() {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let vase = [[6.0, 0.0], [7.5, 3.0], [5.0, 8.0], [2.5, 12.0], [2.0, 14.0]];
+        let vase = Spline {
+            degree: 3,
+            knots,
+            controls: vase.map(|[x, z]| [x, 0.0, z]).to_vec(),
+            weights: None,
+            kept: Default::default(),
+        };
+        let shapes = [
+            ("ring", arc([9.0, 0.0], 4.0, -60.0, 100.0)),
+            ("dome", arc([0.0, 0.0], 8.0, -40.0, 60.0)),
+            ("vase", vase),
+        ];
+        let straight = Frame {
+            o: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        let leaning = {
+            let z = unit([0.3, 0.5, 0.8]).unwrap();
+            let x = unit(cross([0.0, 1.0, 0.0], z)).unwrap();
+            let y = cross(z, x);
+            let o = [30.0, 30.0, 20.0];
+            Frame { o, x, y, z }
+        };
+        const BY: f64 = 60.0;
+        for (name, profile) in shapes {
+            for f in [straight, leaning] {
+                let placed = Spline {
+                    controls: profile.controls.iter().map(|c| f.point(*c)).collect(),
+                    ..profile.clone()
+                };
+                let own = turned(&placed, &f);
+                let [from, to] = own.domain()[1];
+                let wide = own.carried_on(BY);
+                let [low, high] = wide.domain()[1];
+                let on = Support {
+                    face: 0,
+                    own: Arc::new(Surface::Patch(own)),
+                    surface: Arc::new(Surface::Patch(wide)),
+                    same: true,
+                };
+                let mut folded = 0;
+                for [border, far] in [[from, low], [to, high]] {
+                    if border.total_cmp(&far).is_eq() {
+                        continue;
+                    }
+                    let edge = f.local(on.own.point([0.0, border]));
+                    let next = f.local(on.surface.point([0.0, border + 0.01 * (far - border)]));
+                    // The way along the face to the axis, where it leans to it.
+                    let lean = (edge[0] - next[0]) / dist(edge, next);
+                    if lean < 0.05 {
+                        continue;
+                    }
+                    let axis = edge[0] / lean;
+                    for k in 0..40 {
+                        let u = 6.2 * f64::from(k) / 40.0;
+                        for share in [0.02, 0.2, 0.5, 0.8, 1.2, 1.7, 2.5] {
+                            let v = border + (far - border) * share * axis / BY;
+                            if (v - border).abs() > (far - border).abs() {
+                                continue;
+                            }
+                            let q = on.surface.point([u, v]);
+                            let n = on.surface.normal_at([u, v]).unwrap();
+                            for reach in [-0.3, -0.1, 0.1, 0.3] {
+                                let reach = reach * (1.0 - share).abs() * edge[0];
+                                let p = along(q, n, reach);
+                                let start = on.own.foot(p, None);
+                                if !on.own.at_border(start.uv) {
+                                    continue;
+                                }
+                                let raw = on.surface.foot_from(p, start.uv);
+                                folded += usize::from(dot(raw.normal, start.normal) <= 0.0);
+                                let (off, way) = on.off(p);
+                                assert!(
+                                    dot(way, start.normal) > 0.0,
+                                    "{name}: the back of the face at {u}, {share} of the way, {reach} off"
+                                );
+                                assert!(off.abs() <= dist(p, on.own.point(start.uv)) + 1e-9);
+                                if share < 1.0 {
+                                    assert!(
+                                        (off - reach).abs() < 1e-7,
+                                        "{name}: {off} for {reach} at {u}, {share} of the way"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                assert!(folded > 0, "{name}: nothing here goes past the fold");
+            }
+        }
+    }
 }

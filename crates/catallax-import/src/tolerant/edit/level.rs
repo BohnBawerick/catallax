@@ -354,23 +354,12 @@ fn stops(e: &Edge, faces: &[&Face]) -> Vec<f64> {
             continue;
         }
         let foot = |t: f64, seed| face.surface.foot_on(e.curve.point(t), seed, e.tol).uv;
-        let mut before: Option<[f64; 2]> = None;
-        // The last place clear of each line. An edge that runs along a line, or
-        // ends on one, is nearer to it than the edge is known: there it is on
-        // neither side, and what the figures say of the side is no crossing.
-        let mut clear: Vec<Option<(f64, [f64; 2])>> = vec![None; lines.len()];
-        let known = e.tol + 1e-6;
+        let mut before: Option<(f64, [f64; 2])> = None;
         for t in e.curve.samples(e.range) {
-            let uv = foot(t, before);
-            before = Some(uv);
-            let (_, du, dv) = face.surface.at(uv);
-            let speed = [norm(du), norm(dv)];
-            for (&(i, line), last) in lines.iter().zip(&mut clear) {
-                if (uv[i] - line).abs() * speed[i] <= known {
-                    continue;
-                }
-                if let Some((from, was)) = last.replace((t, uv)) {
-                    if (was[i] - line) * (uv[i] - line) > 0.0 {
+            let uv = foot(t, before.map(|b| b.1));
+            if let Some((from, was)) = before {
+                for &(i, line) in &lines {
+                    if (was[i] - line) * (uv[i] - line) >= 0.0 {
                         continue;
                     }
                     let (mut a, mut b) = (from, t);
@@ -385,6 +374,7 @@ fn stops(e: &Edge, faces: &[&Face]) -> Vec<f64> {
                     out.push(0.5 * (a + b));
                 }
             }
+            before = Some((t, uv));
         }
     }
     out.sort_by(f64::total_cmp);

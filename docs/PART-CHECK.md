@@ -41,12 +41,14 @@ with `"truth_by":"none"` and a `"note"`.
 
 ## Census files
 
-A dozen files of the public STEP census with many spline patches are listed by
-`"census"` (their id there) and `"sha256"`. Opening them is heavy, so a change
-that costs work shows on them first: a solid turns into surfaces. They are
-fetched from the public ABC archive (about 1.5 GB, kept in the job's cache) and
-never stored here; see the
-[source and licence scope](archive/milestones/R8-public-step-census.md#source-and-licence-scope).
+A dozen files of the public STEP census with many spline patches are listed with
+their census id (`"census"`). Opening them is heavy, so a change that costs work
+shows on them first: a solid turns into surfaces. They are fetched one by one,
+checked against the census's pinned SHA-256 and never stored here (see the
+[source and licence scope](archive/milestones/R8-public-step-census.md#source-and-licence-scope)).
+The address is a
+[public copy of the chunk's first 1,000 files](https://github.com/concept-collection/abc-step-1000):
+the census archive itself is one 1.5 GB file on a server that is often down.
 Each is only opened, and its one line records:
 
 | Field | Meaning |

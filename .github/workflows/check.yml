@@ -510,9 +510,7 @@ jobs:
           python3 -B tools/guard/guard.py records --base "$BASE"
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cache/catallax-guard
-            ~/.cache/catallax-guard-census
+          path: ~/.cache/catallax-guard
           key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list/*.jsonl') }}
           restore-keys: guard-files-${{ matrix.shard }}-
       - name: OpenCASCADE to read the saved files

@@ -15,11 +15,11 @@ docs/PART-CHECK.md.
 """
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,9 +31,6 @@ ROOT = Path(__file__).resolve().parents[2]
 LIST = Path(__file__).resolve().parent / 'list'
 # A step's work is bounded by the probe. This only stops a part that hangs.
 TIMEOUT = 600
-# The public census files are members of one archive and are not stored here
-# (docs/archive/milestones/R8-public-step-census.md, source and licence scope).
-CENSUS_ARCHIVE = 'https://archive.nyu.edu/rest/bitstreams/88598/retrieve'
 # How much more a census file's first reading may take than it did.
 MORE_WORK = 4 / 3
 
@@ -199,6 +196,8 @@ def fetch(url, sha256, cache):
         try:
             data = urllib.request.urlopen(
                 urllib.parse.quote(url, safe=':/%?=&'), timeout=60).read()
+            if url.endswith('.gz'):
+                data = gzip.decompress(data)
             if hashlib.sha256(data).hexdigest() != sha256:
                 raise ValueError('the file behind the address has another hash')
             temporary = path.with_suffix('.part')
@@ -211,44 +210,8 @@ def fetch(url, sha256, cache):
             time.sleep(3 * (attempt + 1))
 
 
-def census_cache(cache):
-    return cache.with_name(cache.name + '-census')
-
-
-def fetch_census(rows, cache):
-    """Puts the census files these rows name on disk: the archive is fetched
-    once, and only when one of them is missing."""
-    cache = census_cache(cache)
-    missing = {row['census']: row['sha256'] for row in rows
-               if 'census' in row and not (cache / f"{row['sha256']}.step").exists()}
-    if not missing:
-        return
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache) as folder:
-        archive = Path(folder) / 'census.7z'
-        for attempt in range(5):
-            try:
-                with urllib.request.urlopen(CENSUS_ARCHIVE, timeout=120) as response, archive.open('wb') as out:
-                    shutil.copyfileobj(response, out, 1 << 20)
-                subprocess.run(['7z', 'x', '-y', str(archive), f'-o{folder}/members', '-r',
-                                *(f'{model}_*.step' for model in missing)], check=True, stdout=subprocess.DEVNULL)
-                break
-            except (OSError, subprocess.CalledProcessError) as error:
-                if attempt == 4:
-                    raise RuntimeError(f'{CENSUS_ARCHIVE}: {error}') from error
-                time.sleep(30 * (attempt + 1))
-        for model, sha256 in missing.items():
-            (path,) = (Path(folder) / 'members').rglob(f'{model}_*.step')
-            if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
-                raise RuntimeError(f'census file {model} has another hash')
-            path.replace(cache / f'{sha256}.step')
-
-
 def source(row, cache, root=ROOT):
     """The part's file on disk, fetched if it is another repository's."""
-    if 'census' in row:
-        fetch_census([row], cache)
-        return census_cache(cache) / f"{row['sha256']}.step"
     if 'file' in row:
         return root / row['file']
     return fetch(row['url'], row['sha256'], cache)
@@ -331,10 +294,8 @@ def shard_of(parts, shard, shards):
     loads = [0.0] * shards
     mine = []
     cost = {name: next((r['seconds'] for r in rows if 'seconds' in r), 1) for name, rows in parts.items()}
-    census = {name for name, rows in parts.items() if any('census' in r for r in rows)}
-    # The census files come out of one archive, so one shard holds them all.
-    for name in sorted(parts, key=lambda n: (n not in census, -cost[n], n)):
-        target = shards - 1 if name in census else loads.index(min(loads))
+    for name in sorted(parts, key=lambda n: (-cost[n], n)):
+        target = loads.index(min(loads))
         loads[target] += cost[name]
         if target == shard - 1:
             mine.append(name)
@@ -358,7 +319,6 @@ def run(args):
     if args.parts:
         names = [name for name in names if name in args.parts.split(',')]
     args.cache.mkdir(parents=True, exist_ok=True)
-    fetch_census([row for name in names for row in parts[name]], args.cache)
 
     def one(name):
         lines = parts[name]
@@ -460,7 +420,6 @@ def record(args):
     args.cache.mkdir(parents=True, exist_ok=True)
     shard, shards = (int(n) for n in args.shard.split('/'))
     parts = parts[shard - 1::shards]
-    fetch_census(parts, args.cache)
     rows = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for lines in pool.map(lambda part: record_part(args.probe, part, args.cache), parts):

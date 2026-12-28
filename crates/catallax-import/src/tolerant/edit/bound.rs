@@ -1092,6 +1092,7 @@ mod tests {
                     .map(|(i, t)| [20.0 * t, if i == 2 { 0.2 } else { 0.0 }, 5.0])
                     .collect(),
                 weights: None,
+                kept: Default::default(),
             });
             let wall = Frame::new([3.0, 0.0, 1.0], [0.0, 1.0, 0.0], None).unwrap();
             let gap = whole_gap(&line, [0.0, 1.0], &Surface::Plane(wall)).unwrap();
@@ -1185,6 +1186,7 @@ mod tests {
                 [5.0, 0.0, 6.0],
             ],
             weights: None,
+            kept: Default::default(),
         });
         let across = Frame::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).unwrap();
         let turned = |curve: Curve, range| Surface::Revolution {

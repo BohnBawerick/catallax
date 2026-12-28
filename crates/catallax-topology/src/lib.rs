@@ -16,6 +16,7 @@ mod build;
 mod check;
 mod entity;
 mod fit;
+mod follow;
 mod linear_fillet;
 mod model;
 /// Numerical bodies with explicit finite trims and recorded checks.
@@ -24,20 +25,24 @@ mod oblique_draft;
 mod placement;
 mod rational_atlas;
 mod rational_patch;
+mod region;
 mod rolling_junction;
 mod rolling_mitre;
 mod spline_prism;
 mod style;
+mod trace;
 mod transform;
+mod validity;
 mod wire;
 
 pub use bezier_extrusion::{BezierExtrusionBand, BezierExtrusionWall, WallStep};
 pub use build::{block, block_in_frame, cone, cylinder, empty, sphere, torus};
 pub use entity::{
     Body, BodyId, BodyKind, Coedge, CoedgeId, Edge, EdgeId, Face, FaceId, Loop, LoopId, Lump,
-    LumpId, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, Wire,
+    LumpId, Sense, Shell, ShellId, Tolerance, ToleranceBasis, Vertex, VertexId, Wire,
 };
 pub use fit::{FIT_MARK, fitted_bound, fitted_face_bound, with_fit_mark, without_fit_mark};
+pub use follow::{Followed, LoopEdge, follow_loop, widest_gap};
 pub use linear_fillet::LinearFilletBand;
 pub use model::{
     BodyIncidence, EntityCounts, Journal, Model, Reads, Relocate, Remap, TopologyFault,
@@ -53,5 +58,7 @@ pub use rolling_junction::{
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
 pub use style::FaceStyle;
+pub use trace::{BodyCheck, Trace, TracePath};
 pub use transform::{counterparts, rejoined_body, substituted_body, transformed_body};
+pub use validity::{ShellMeasure, ToleranceCheck};
 pub use wire::spline_wire;

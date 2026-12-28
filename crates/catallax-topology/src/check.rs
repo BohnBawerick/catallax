@@ -20,6 +20,9 @@
 //! OpenCASCADE (`BRepLib::UpdateTolerances`). A tolerant edge therefore
 //! forces its vertices up and never its faces, and an exact face beside it
 //! stays exact.
+//!
+//! A tolerant edge has what its tolerance speaks of: the part of its curve it
+//! is, and its copy on each face that is not flat.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -376,14 +379,20 @@ impl Checker<'_> {
         let m = self.model;
         let face = m.face(f);
         let surface = m.geom().surface(face.surface);
-        if face.loops.is_empty()
-            && matches!(
-                surface,
-                catallax_shapes::Surface::Plane(_)
-                    | catallax_shapes::Surface::Cylinder(_)
-                    | catallax_shapes::Surface::Cone(_)
-            )
-        {
+        let endless = || match surface {
+            catallax_shapes::Surface::Plane(_)
+            | catallax_shapes::Surface::Cylinder(_)
+            | catallax_shapes::Surface::EllipticCylinder(_)
+            | catallax_shapes::Surface::Cone(_) => true,
+            // One that is known by its parameters says by its sides whether it
+            // closes.
+            catallax_shapes::Surface::Charted(_) => m
+                .geom()
+                .surface_form(face.surface, &mut catallax_numbers::Decider::default())
+                .is_ok_and(|form| form.closed(1e-7).is_none()),
+            _ => false,
+        };
+        if face.loops.is_empty() && endless() {
             self.fault("topology.unbounded-face", || {
                 format!("face {f:?} has no boundary")
             });
@@ -469,6 +478,31 @@ impl Checker<'_> {
                             ),
                             (&f, face.tolerance.as_ref(), GeomKey::Surface(face.surface)),
                         );
+                        // A tolerance is a distance between two copies, so
+                        // there have to be two. On a plane the second is the
+                        // foot of the first.
+                        if edge.tolerance.is_some()
+                            && !matches!(surface, catallax_shapes::Surface::Plane(_))
+                        {
+                            if m.edge_range(coedge.edge).is_none() {
+                                self.fault("topology.missing-range", || {
+                                    format!(
+                                        "edge {:?} has {} and does not say which part of its curve it is",
+                                        coedge.edge,
+                                        stated(edge.tolerance.as_ref())
+                                    )
+                                });
+                            }
+                            if m.trace(*c).is_none() {
+                                self.fault("topology.missing-trace", || {
+                                    format!(
+                                        "edge {:?} has {} and no copy on face {f:?}",
+                                        coedge.edge,
+                                        stated(edge.tolerance.as_ref())
+                                    )
+                                });
+                            }
+                        }
                         let first_face = if let Some(uses) = scan.edges.get_mut(&coedge.edge) {
                             match coedge.sense {
                                 Sense::Same => uses.same += 1,

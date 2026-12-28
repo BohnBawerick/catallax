@@ -481,6 +481,22 @@ impl TolerantImport {
     pub fn bodies(&self) -> &[TolerantSolid] {
         &self.bodies
     }
+    /// One of [`Self::bodies`] as the one solid model: the file's own geometry,
+    /// with each edge's part of its curve, its copy on each face and the
+    /// tolerances found.
+    pub fn filled(&self, index: usize, dec: &mut Decider) -> Result<super::Filled, Error> {
+        let body = self
+            .bodies
+            .get(index)
+            .ok_or_else(|| invalid("import.tolerant-broken-reference", "no such body"))?;
+        super::filled::fill(
+            &self.parsed,
+            &self.source.mm_per_unit,
+            &self.carriers.angles,
+            &body.body,
+            dec,
+        )
+    }
     /// Typed body-local failures. Successful siblings remain usable.
     pub fn body_failures(&self) -> impl Iterator<Item = (usize, &NativeBodyFailure)> {
         self.body_errors

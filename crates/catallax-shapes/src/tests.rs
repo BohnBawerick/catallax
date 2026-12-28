@@ -460,7 +460,10 @@ fn sides_near_carriers_and_scaled_placed_families() {
                     s.major = &s.major * &real_scale;
                     s.minor = &s.minor * &real_scale;
                 }
-                Surface::TorusSheet(_) | Surface::EllipticCylinder(_) | Surface::BSpline(_) => {
+                Surface::TorusSheet(_)
+                | Surface::EllipticCylinder(_)
+                | Surface::BSpline(_)
+                | Surface::Charted(_) => {
                     unreachable!("stock-family fixtures")
                 }
             }

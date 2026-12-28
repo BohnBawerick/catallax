@@ -160,7 +160,9 @@ impl Domain {
             Surface::EllipticCylinder(s) => {
                 [math::exact_sqrt(&s.major_sq), math::exact_sqrt(&s.minor_sq)]
             }
-            Surface::TorusSheet(_) | Surface::BSpline(_) => return Err(uncovered()),
+            Surface::TorusSheet(_) | Surface::BSpline(_) | Surface::Charted(_) => {
+                return Err(uncovered());
+            }
         };
         let dimensions = [
             dec.enclose_budgeted_at(&dimensions[0], BITS)?,

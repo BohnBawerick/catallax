@@ -1,0 +1,61 @@
+# One model for every solid
+
+28 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and a file's body can be put straight into it. What reads an opened part today moves to it in the next slice, and the fitted parts after that.
+
+- **Root cause.** The model could not hold an opened or a fitted part, so each source of parts kept a solid type of its own. Three things were missing. An edge had no place for its copy on a face. A tolerance did not say whether it was a bound or a sample. Curves and surfaces needed a proof to be stored at all, and five surface kinds of STEP had none.
+- **Class.** Every solid whose edges lie near their faces and not on them, on every curve and surface kind of ISO 10303-42 that has parameters.
+- **Method.** Tolerances and copies belong to the topology and geometry stays as given (Jackson, *Boundary representation modelling with local tolerances*, 1995). A solid is valid when what is clearly inside and what is clearly outside still describe one solid (Qi and Shapiro, *Topological formulation of tolerant solid modeling*, 2006). They give no cheap test, so the one used here is ours and is stated in [piece 3](../pieces/03-topology.md#when-a-solid-with-tolerances-is-valid). Points come from the one binary64 evaluator.
+- **What it replaces.** The import, edit and fitted solid types, in the slices that follow.
+
+## Checked against formulas
+
+| Solid | Compared with | Held to |
+| --- | --- | --- |
+| Block, cylinder, ball, ring and cone of the builders, without a seam or a trace | volume and area of the formula, also turned and mirrored | 1e-7 |
+| A swept circle, a turned line and a turned spline as walls between two flats | the same, also after saving and reading back | 1e-7 |
+| A bowl with one rim that ends in a pole; the closed inside of a ring that crosses its axis | the same | 1e-7 |
+| Every new curve and surface kind | the exact enclosure of its points; a grid of up to 26,000 places for the nearest point | 1e-13; no grid place is nearer |
+
+## Checked on files
+
+A file's body is put into the model as the file writes it, checked, and measured from its own faces. OpenCASCADE measures the same solids of the same files.
+
+| Files | Solids | Refused | Volume and area against OpenCASCADE |
+| --- | --- | --- | --- |
+| 52 public files, every eighth of a set of 422 | 198, all sound | none | 196 within 1e-6, 2 within 1e-4 |
+| Every STEP file under 1.5 MB of the FreeCAD parts library (2,596), which nothing here was made for | 4,532: 4,509 sound, 23 with a fault | none | 4,438 within 1e-6, 44 within 1e-4 |
+
+The 23 are real: parts of a body that touch or meet at a point, and gaps under a millionth of a millimetre. Today's reader does not admit 21 more bodies or files of the library, so the model was not asked for them.
+
+Four solids of the library differ or have no pair, and 46 in seven files could not be paired because OpenCASCADE counts another number of solids there.
+
+- Two T-nuts: the areas agree to 1e-9, the volumes only to 6e-4 and 8e-4. OpenCASCADE's plain method gives 332.78733 and 316.78510, a mesh of 0.001 mm 332.79099 and 316.79082, and the model 332.78726 and 316.78510. Its adaptive method, used for the table, is the one that is off.
+- A drawing pin, whose own edges are half a millimetre off their faces: one of its solids is not read, which leaves the other without its pair.
+- A cement mixer lists 57 parts as hollows of the first one. The model has 57 pieces.
+
+The first version of the check refused 14 good bodies of the 52 files for contacts that do not exist, passed broken ones, and took 67 s for them all (68 ms for the middle one, 14.8 s for the slowest). An independent review found that. The causes were in the method: the measure, the box and the inside test each had their own idea of where a face is, and a pair was compared wherever the two came into one box. Now the 198 bodies take 3.9 s, 0.7 ms for the middle one and 0.46 s for the slowest, and the 4,532 of the library between 22 and 35 s on GitHub's machines.
+
+## Planted faults and good solids that look broken
+
+| Solid | Found as |
+| --- | --- |
+| Two rims 0.01 mm apart with tolerances of 0.003 mm | `topology.zones-touch`; not at 0.002 mm |
+| A needle whose edge goes through a small face between two looked-at places | `topology.zones-touch` |
+| Every face turned over, with copies on the faces and without | `topology.inside-out` |
+| A wall without traces | `topology.missing-trace` |
+| A copy drawn 2.5 mm from its edge | `topology.copy-apart` |
+| Corners 0.5 mm from the ends of their edges | `topology.end-apart` |
+| A tube without an end | `topology.unbounded-face` |
+| A ball with a flat, so that its face is all but what its loop goes round | sound, with its volume |
+| A wall swept from a spline that closes | sound, with its volume |
+| A round at the foot of a boss, its rim drawn on another turn, beside a small part on the unused half of its ring | sound, with its volume |
+| A small part beside a spline face, level with it | sound |
+| A hollow that the file states inside out; a piece that it lists as a hollow | a hollow; a piece |
+
+## What it does not do yet
+
+- Nothing that works on an opened part uses the model yet.
+- An edge on a curve of several pieces, and a face on a surface of several, are refused by name. None of the files above has one.
+- The volume and the area have no stated error. A loop that goes round a surface both ways, and a face that goes on without end, are not read, and such a body does not pass.
+- Neighbours are not compared: a hole smaller than the tolerance of its own rim passes.
+- A face on a turned curve that crosses its axis without ending there, such as a whole parabola, is not measured.

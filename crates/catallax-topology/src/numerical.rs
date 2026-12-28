@@ -106,9 +106,10 @@ pub struct NumericalEdge {
 /// Admission measures the gap of an independent copy and records the bound of
 /// a derived one.
 ///
-/// The tag is not written to a stored body. A body that is read back has
-/// every copy `Independent`. Rebuilding from a recipe sets its tags again.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A model keeps the tag of each copy when it is saved ([`crate::Trace`]). The
+/// definition of a fitted body does not: one that is read back has every copy
+/// `Independent`, and rebuilding from a recipe sets its tags again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, catallax_numbers::Transfer)]
 pub enum CopyTag {
     /// The two copies were made separately: fitted, traced, projected, read
     /// from a file, or edited on one side.
@@ -132,7 +133,7 @@ pub enum CopyTag {
 }
 
 /// The authoritative copy of a derived edge use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, catallax_numbers::Transfer)]
 pub enum CopySource {
     /// The 3D curve. The face copy was computed from it.
     Edge3d,
@@ -150,7 +151,7 @@ pub enum CopySource {
 /// chart, has no rule here: its u/v ends are rounded, so it is
 /// [`CopyTag::Independent`] and admission measures it by closed form (owner
 /// ruling of 20 November 2026 on section 4.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, catallax_numbers::Transfer)]
 pub enum CopyRule {
     /// The 3D curve is a row of the blend surface's control net, and the
     /// face copy is that row's parameter line.
@@ -2166,7 +2167,8 @@ fn build_inner_kind_on(
     // entities and compares their stored tolerances; it evaluates nothing and
     // makes no decision, so like every `Model::check` it is not charged.
     let stored = StoredTolerances::of(&definition, &tolerances, &evidence)?;
-    let (model, body) = geometry.topology(&definition, kind, &lumps, Some(&stored));
+    let (mut model, body) = geometry.topology(&definition, kind, &lumps, Some(&stored));
+    store_copies(&mut model, &definition, &native_trims);
     if let Some(fault) = model.check(body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
     }
@@ -2186,6 +2188,64 @@ fn build_inner_kind_on(
         tolerances,
         import_gaps: Vec::new(),
     })
+}
+
+/// Stores the range of every edge of a numerical body's model, and the copy of
+/// every edge use on a face that is not flat. The model's edges and coedges are
+/// in the order of the definition's tables.
+fn store_copies(
+    model: &mut Model,
+    definition: &NumericalDefinition,
+    native_trims: &[NumericalNativeTrim],
+) {
+    let ascending = |edge: &NumericalEdge| edge.parameters[0] < edge.parameters[1];
+    for (handle, edge) in model.edge_handles().into_iter().zip(&definition.edges) {
+        let [first, last] = edge.parameters.clone();
+        let range = if ascending(edge) {
+            [first, last]
+        } else {
+            [last, first]
+        };
+        if range[0] < range[1] {
+            model.store_edge_range(handle, range);
+        }
+    }
+    let native: BTreeMap<_, _> = native_trims
+        .iter()
+        .map(|trim| ((trim.face.as_str(), trim.boundary, trim.use_index), trim))
+        .collect();
+    let mut coedges = model.coedge_handles().into_iter();
+    for face in &definition.faces {
+        for (boundary, uses) in face.loops.iter().enumerate() {
+            for (use_index, (trim, coedge)) in uses.iter().zip(coedges.by_ref()).enumerate() {
+                if matches!(face.surface, Surface::Plane(_)) {
+                    continue;
+                }
+                let trace = match native.get(&(face.key.as_str(), boundary, use_index)) {
+                    Some(native) => crate::Trace {
+                        path: crate::TracePath::Curve(native.curve.clone()),
+                        tag: native.tag.clone(),
+                    },
+                    None => {
+                        // The ends are in the order the loop is travelled, and a
+                        // trace is in the order of the curve's parameter.
+                        let [from, to] = trim.uv.clone();
+                        let along =
+                            (trim.sense == Sense::Same) == ascending(&definition.edges[trim.edge]);
+                        crate::Trace {
+                            path: crate::TracePath::Straight(std::sync::Arc::new(if along {
+                                [from, to]
+                            } else {
+                                [to, from]
+                            })),
+                            tag: trim.tag.clone(),
+                        }
+                    }
+                };
+                model.store_trace(coedge, trace);
+            }
+        }
+    }
 }
 
 /// The geometry of a numerical body's model: one point per vertex, one
@@ -2225,12 +2285,31 @@ impl<'a> StoredTolerances<'a> {
             .split_at_checked(definition.vertices.len())
             .filter(|(_, edges)| edges.len() == definition.edges.len())
             .ok_or_else(mismatch)?;
+        let certified: BTreeSet<&str> = certified_edge_keys(evidence).collect();
+        // A vertex's distances to the ends of its edges are enclosed one by one,
+        // unless a file's own number stands for them. An edge's gap is found by
+        // a search, unless a certificate bounds it.
+        let recorded = evidence.checks().iter().any(|check| {
+            matches!(check, NumericalCheck::Samples { name, .. } if name == tolerance::RECORDED_VERTEX)
+        });
+        let stated = evidence.checks().iter().any(|check| {
+            matches!(check, NumericalCheck::Samples { name, .. } if name == tolerance::RECORDED_USE)
+        });
         let read = |entities: &[tolerance::EntityTolerance], kind: tolerance::EntityKind| {
             entities
                 .iter()
                 .map(|entity| {
                     if entity.kind == kind {
-                        Tolerance::new(entity.tolerance_mm.clone())
+                        let mm = entity.tolerance_mm.clone();
+                        if (kind == tolerance::EntityKind::Vertex && !recorded)
+                            || certified.contains(entity.key.as_str())
+                        {
+                            Tolerance::proved(mm)
+                        } else if stated || kind == tolerance::EntityKind::Vertex {
+                            Tolerance::stated(mm)
+                        } else {
+                            Tolerance::new(mm)
+                        }
                     } else {
                         Err(mismatch())
                     }
@@ -2240,7 +2319,7 @@ impl<'a> StoredTolerances<'a> {
         Ok(Self {
             vertices: read(vertices, tolerance::EntityKind::Vertex)?,
             edges: read(edges, tolerance::EntityKind::Edge)?,
-            certified: certified_edge_keys(evidence).collect(),
+            certified,
         })
     }
 }

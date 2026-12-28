@@ -1,5 +1,7 @@
 # A nearest-point search that cannot miss
 
+Built on 28 December 2026 as `crates/catallax-shapes/src/binary64/nearest.rs`, for every caller and not only the importer. The section "What it would replace" describes the code before that. [The evidence](../../evidence/one-evaluator.md) has what was measured.
+
 ## What was read
 
 YingLiang Ma and W. T. Hewitt, the curve paper in Theory and Practice of Computer Graphics 2003, 8 pages. Read in part: algorithm 1, lemma 1, theorem 1, algorithms 2 and 3, and sections 9 and 10. Theorem 1 is not used below, for the reason given in the method. Section 9 says they are still working on the closest point on a NURBS surface. The journal paper of the same title, Computer Aided Geometric Design 20(2):79-99, 2003, was not obtained and is not the source of the surface steps.

@@ -692,9 +692,45 @@ impl Strand {
             },
         )
     }
+    /// The curve in a half plane of the frame's axis: how far out, how high, and
+    /// nothing. A point turned about the axis is then as far from it as a point
+    /// of that plane is. `None` where the curve leaves every such half plane by
+    /// more than rounding tells of the distance from the axis.
+    pub fn half_plane(&self, f: &Frame) -> Option<Self> {
+        let points = || {
+            self.0.controls.iter().map(|c| {
+                let [x, y, _] = f.local(scaled([c[0], c[1], c[2]], 1.0 / c[3]));
+                [x, y]
+            })
+        };
+        let [x, y] = points().max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))?;
+        let far = x.hypot(y);
+        if !(far > 0.0 && far.is_finite()) {
+            return None;
+        }
+        let (e, g) = (x / far, y / far);
+        let (mut least, mut aside) = (f64::INFINITY, 0.0_f64);
+        for [x, y] in points() {
+            least = least.min(x * e + y * g);
+            aside = aside.max((y * e - x * g).abs());
+        }
+        // A point `aside` from the plane is farther from the axis than it is out
+        // in the plane by the lesser of that and its square over twice the
+        // distance out.
+        let stop = self.0.grain(f.o);
+        let flat = aside <= stop || aside * aside <= 2.0 * least * stop;
+        if least < -stop || !flat {
+            return None;
+        }
+        self.moved(|p| {
+            let [x, y, z] = f.local(p);
+            [x * e + y * g, z, 0.0]
+        })
+    }
     /// The parameter whose point, turned about the frame's axis as far as it
     /// takes, comes nearest, between two of the curve's parameters. The point given is that
-    /// one before it is turned.
+    /// one before it is turned. A curve that has a half plane
+    /// ([`Self::half_plane`]) is searched for less there.
     pub fn nearest_turned(
         &self,
         range: [f64; 2],

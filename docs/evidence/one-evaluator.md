@@ -1,6 +1,6 @@
 # One way to work out a point of a curve or surface
 
-Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 public files were compared with main at batch 66 (`fdc0f768d`). What was fixed after that is measured in the sections on turned and closed faces.
+Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 public files were compared with main at batch 67 (`15d7d8530`).
 
 - **Root cause.** A point of a spline was worked out in ten places, each with its own search for the knot span, its own basis functions and its own way to look for a nearest point. Most of those searches began from a grid of starts, so a narrow part between two starts stayed unseen. Two places could also give one point different last digits.
 - **Class.** Every curve and surface that ordinary binary64 numbers are asked about: opening, edits, drawing, hidden lines, the skin the feature finder reads, fits and measured gaps. Exact and interval evaluation, which proofs use, is unchanged.
@@ -26,23 +26,23 @@ Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 
 
 Every file was opened, drawn, saved, opened again and edited in up to a dozen ways by both builds. OpenCASCADE 8.0 measured each written body.
 
-| | Before | Now |
+| | Main | Now |
 | --- | ---: | ---: |
 | Files that open | 422 | 422 |
-| Time to open them all | 915 s | 902 s |
-| Work to open them all | 3.622 billion | 3.618 billion |
+| Time to open them all | 950 s | 936 s |
+| Work to open them all | 3.622 billion | 3.500 billion |
 | Files that do not save, or do not open again | the same | the same |
-| Time to draw them all | 281 s | 33 s |
+| Time to draw them all | 300 s | 33 s |
 | Work to draw them all | 1.40 billion | 0.59 billion |
-| Edits built | 4,484 | 4,501 |
-| Edits refused with a reason | 88 | 87 |
+| Edits built | 4,382 | 4,501 |
+| Edits refused with a reason | 190 | 87 |
 | Edits that run out of allowance | 54 | 38 |
-| Time for the 4,483 edits both build | 5,042 s | 3,864 s |
-| Work for them | 8.59 billion | 6.63 billion |
+| Time for the 4,381 edits both build | 4,691 s | 3,531 s |
+| Work for them | 8.10 billion | 6.26 billion |
 
-Of the edits both build, 294 are exact and 4,052 have the volume worked out for them beforehand with OpenCASCADE. For 135 that number does not decide, with either build: some are parts where OpenCASCADE reads its own result otherwise, the rest are assemblies, whose list has each part once. Two are drawn with an open edge by both.
+Main refuses 102 edits here that it built at batch 66, all with "an edge of the written file leaves its faces". They are built again, with volumes within 1e-7 of those at batch 66. Of the 4,189 volumes measured both here and with main at batch 66, 9 differ by more than 1e-6. The largest difference is 1.7e-4, a chamfer of `nir-143`.
 
-Drawing is nine times faster and edits a quarter. Some short edits are slower, by half at the most: a fillet of `fen-013` takes 0.31 s where it took 0.20 s, and a slot in `nir-232` 0.66 s where it took 0.44 s. The search does more there: it also shows that nothing is nearer.
+Drawing takes about a ninth of the time, and the edits together a quarter less. Of the 4,381 edits none takes twice as long as with main, and two take more than half as long again, by 14 and 45 milliseconds. An earlier state took up to seven times as long for edits of turned parts: 25 s for a slot in `fin-014` that takes main 3 s. The recorded work was lower all the while, so it does not show such a thing.
 
 Freeform solids are cut, drilled, rounded and joined in [`form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) and built in [`forms.rs`](../../crates/catallax-features/tests/forms.rs). Their volumes are worked out another way in the tests, and all agree.
 
@@ -53,7 +53,10 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | Answer | Files | Cause | Judged |
 | --- | --- | --- | --- |
 | 16 edits that ran out of allowance are built | `aut-001`, `fen-004`, `fen-016` (5), `gas-002`, `gas-003`, `nir-008`, `nir-150`, `nir-151`, `nir-156`, `nir-157`, `pri-001`, `tur-009` | The nearest point costs less work | Better. Six are within 1e-7 of OpenCASCADE's volume. Nine are on assemblies, where that number does not decide. `tur-009` reads 3e-4 off, inside OpenCASCADE's own scatter for this turned part |
-| Two fillets are built that were refused, and one is refused that was built | `nir-029`, `nir-176` built, `nir-186` refused | All three turn on last digits at a corner. `nir-176` and `nir-186` are the same fillet on mirrored parts, and each build refuses one of them: "two boundaries of a face touch where they share no corner" | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged. `nir-186` is a loss |
+| 102 edits that main refuses since batch 67 are built | `az9-001`, `fen-004`, `fin-020`, `lou-001`, `nir-023`, `nir-024`, `pri-001`, `pri-002` and 15 more | Main writes an edge that leaves its face. It fits the seam fault shown below on closed faces, but was not traced on these parts | Better. Same volumes as at batch 66 |
+| Two fillets are built that were refused | `nir-029`, `nir-176` | Both turn on last digits at a corner | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged |
+| One fillet is refused that was built | `nir-186` | It turns on last digits at a corner: "two boundaries of a face touch where they share no corner". `nir-176`, the same fillet on the mirrored part, is refused by main at batch 66 and built here | A loss |
+| One body of seven is approximate that was exact | `tur-009` | The search for an exact solid leaves room to read the file now, and ends sooner | A loss for that body. With main nothing could be read of this file after it was opened |
 | One more body is drawn | `az9-001` | Drawing it ran out of allowance before | Better |
 | Two parts are drawn 1.5 % larger, two 0.04 % larger | `nir-215`, `nir-216`, `tur-004`, `tur-009` | The old drawing used nearly all its allowance and has fewer triangles | Better, nearer to the solid |
 | One part is drawn 0.006 % smaller | `nir-030` | Other points of the same surface, inside the drawing tolerance | Neither better nor worse |
@@ -70,6 +73,8 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | Each question built the search of its spline again | It was not kept | Edits, hidden lines, deformations | It is kept beside the spline. A copy starts without it |
 | A foot could stop 0.00001 mm short, where a ball is about as large as the bend it rolls on | After one step that came no nearer, steps no longer used the bend of the surface, and steps of the slopes alone never end there | Every point about as far off as the surface bends, or farther | The bends are damped and never dropped. A step ends where the move that is left says nothing, not where the pull does |
 | A hollowed bottle was refused | The proof that two sheets keep apart measured from the chords of their shared edge, which leave it by more than the parts it judges | Sheets that share a bent edge | It measures from the edge |
+| An edit of a turned part took up to seven times as long as with main | Only one dear bound could close the part of a profile round the foot, so it was halved many times for every question | Every turned face | A profile that is flat with its axis is laid into its half plane once and searched as the plain curve it is |
+| A file could be opened and then not be read, also on main | The search for an exact solid could spend all of the allowance | Every file whose search runs out: 115 of 628 measured, public ones among them | The search leaves what building the solid had cost. Reading took at most 0.84 of that |
 
 [`binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) holds the nearest points against a search by force: points on both axes of a conic and from 1e-300 to 0.3 beside them, axes up to ten kilometres away, rings of every kind, groups of spans, steps along a seam into a pole, and closed faces up to 100,000 times as long as wide. Faults put back on purpose make a test fail. The fold is tested on a ring, a dome and a turned spline in `strip.rs`.
 
@@ -83,6 +88,8 @@ Spline faces made with OpenCASCADE: balls from 0.05 to 100 mm, ellipsoids, rings
 | 66 cases with spline balls from another review, refused | 0 | 14 | 0 |
 | 117 steps on ellipsoids and balls: right, wrong, refused | not measured | 78, 11, 28 | 108, 0, 9 |
 
+Right means that the integral over the faces of the written file is right. OpenCASCADE's mesh of four of the 108 is not: the first item under "Left" that names a mesh says why. The balls of 0.05 mm were too small for the mesh that was taken and are not judged by it.
+
 Main builds wrong bodies there without a refusal. With the rule for the seam switched off this branch does too: 78, 15, 24. So that rule decides.
 
 A right volume does not prove a file right, since a reader may repair it. So the seams were also read in the text of the files: the two uses of a seam have to lie on the two borders, a full turn apart, and the right way round.
@@ -92,9 +99,29 @@ A right volume does not prove a file right, since a reader may repair it. So the
 | On the 117 steps: both uses on one border, inside out | 6 and 16 of 73 | 0 of 92 |
 | On the 294 steps | 13 and 39 of 289 | 0 and 2 of 315 |
 
-**Left.** The two are mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`). Main writes both the same way. OpenCASCADE reads the right volume from them. The 9 and 20 refusals are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
+These three sets were run before the last two changes, the search of flat profiles and the room for reading. After them 105 steps on 14 parts and the 422 public files were run again, and no volume moved.
+
+**Left.**
+
+- Two mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`) have their seam inside out. Main writes both the same way. OpenCASCADE reads the right volume from them.
+- Joins and cuts of an ellipsoid with the corner of a block hold the right solid, and OpenCASCADE's mesh of the file fills the wrong side: four of the 117 steps, and two of the guard's parts. Two paths of the hole miss each other by a last digit at a corner. The lane that owns the writer has the cause and a fix.
+- One hollow of a ball with its pole beside the opening is wrong: the file holds 233,211 mm3, the drawing is open, and about 233,934 would be right. Main refuses it.
+- Three steps that main builds are refused, each with an edge or a border through a pole: a hollow of a cone, a hollow of a dome and a cut of a ball.
+- The 9 and 20 refusals above are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
 
 A public part, census 00004544, is mirrored again. It was refused since batch 66, because the search went down once from each long box of a swept ellipse and ended on its far side.
+
+## The list of public parts
+
+[`tools/guard/list.jsonl`](../../tools/guard/list.jsonl) has 1,467 steps on 212 parts. OpenCASCADE reads every saved file. Against main's recorded answers 201 lines are better. Three steps are refused that main builds. Three build and are marked as faults: one of them main has wrong too, and two main refuses. Each has its reason on the line. One more line changes because main's figure came from an open drawing.
+
+| | Main | Now |
+| --- | ---: | ---: |
+| Steps that build | 1,127 | 1,184 |
+| Steps whose saved file opens again and can be used | 1,000 | 1,183 |
+| Lines marked as a known fault | 62 | 13 |
+
+Of the 60 steps that build now and did not, 48 have the volume worked out for them from outside. The other 12 have none and are judged by whether the drawing and the saved file agree. One of those is the wrong hollow named above. The lost fillet of `nir-186` is on no line, since that part is not in the list.
 
 ## What stays
 

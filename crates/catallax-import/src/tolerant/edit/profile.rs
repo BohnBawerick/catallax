@@ -28,8 +28,19 @@ struct Cell {
 /// The frame and the range that cells were made for.
 type Key = [f64; 8];
 
-/// A range of the curve as the spline that a search goes through.
-type Part = ([f64; 2], Option<Arc<Strand>>);
+fn key(f: &Frame, range: [f64; 2]) -> Key {
+    [
+        f.o[0], f.o[1], f.o[2], f.z[0], f.z[1], f.z[2], range[0], range[1],
+    ]
+}
+
+fn same(a: &Key, b: &Key) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.total_cmp(b).is_eq())
+}
+
+/// A range of the curve as the spline that a search goes through, and the same in
+/// a half plane of the axis where it lies in one.
+type Part = (Key, Option<(Arc<Strand>, Option<Arc<Strand>>)>);
 
 /// A curve that is turned about an axis, with its cells and its splines once
 /// they were asked for. They follow from the curve and never tell two profiles
@@ -69,10 +80,8 @@ impl Profile {
     /// The cells of a range, about an axis. `None` for a curve with no Bezier
     /// pieces to hold it.
     fn cells(&self, f: &Frame, range: [f64; 2]) -> Option<Arc<Vec<Cell>>> {
-        let key = [
-            f.o[0], f.o[1], f.o[2], f.z[0], f.z[1], f.z[2], range[0], range[1],
-        ];
-        let same = |own: &Key| own.iter().zip(&key).all(|(a, b)| a.total_cmp(b).is_eq());
+        let key = key(f, range);
+        let same = |own: &Key| same(own, &key);
         let known = |all: &[(Key, Option<Arc<Vec<Cell>>>)]| {
             all.iter().find(|own| same(&own.0)).map(|own| own.1.clone())
         };
@@ -178,21 +187,25 @@ impl Profile {
         (!out.is_empty()).then_some(out)
     }
 
-    /// The part of the curve between two parameters as one spline.
-    fn part(&self, range: [f64; 2]) -> Option<Arc<Strand>> {
-        let same = |own: &[f64; 2]| (0..2).all(|i| own[i].total_cmp(&range[i]).is_eq());
-        let known = |all: &[Part]| all.iter().find(|own| same(&own.0)).map(|own| own.1.clone());
+    /// The part of the curve between two parameters as one spline, and that in a
+    /// half plane of the axis.
+    fn part(&self, f: &Frame, range: [f64; 2]) -> Part {
+        let key = key(f, range);
+        let known = |all: &[Part]| all.iter().find(|own| same(&own.0, &key)).cloned();
         let read = self.parts.read().map(|all| known(&all));
         if let Ok(Some(found)) = read {
             return found;
         }
-        let made = self.curve.strand(range);
+        let made = self.curve.strand(range).map(|part| {
+            let flat = part.half_plane(&f.own()).map(Arc::new);
+            (part, flat)
+        });
         if let Ok(mut all) = self.parts.write()
             && known(&all).is_none()
         {
-            all.push((range, made.clone()));
+            all.push((key, made.clone()));
         }
-        made
+        (key, made)
     }
 
     /// The parameter of the point nearest a point of the half plane, given by
@@ -206,11 +219,17 @@ impl Profile {
             }
             _ => range,
         };
-        let part = self.part(own)?;
-        let target = f.point([out, 0.0, up]);
-        let found = part
-            .nearest_turned(own, target, &f.own(), false, || true)
-            .expect("a search that is paid for finds a place");
+        let (part, flat) = self.part(f, own).1?;
+        // Of a plain curve the slopes and bends close the part round the foot at
+        // once. For a circle that a point makes there is only one dear bound.
+        let found = match flat {
+            Some(flat) => flat.nearest_in(own, [out, up, 0.0], None, || true),
+            None => {
+                let target = f.point([out, 0.0, up]);
+                part.nearest_turned(own, target, &f.own(), false, || true)
+            }
+        }
+        .expect("a search that is paid for finds a place");
         Some(self.curve.of_strand(&part, found.at.uv[0]))
     }
 

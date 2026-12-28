@@ -47,7 +47,10 @@ impl Support {
     /// border, the one that steps from there lead to on the surface carried on.
     /// A bent face carried on may come back past itself, and what is nearest
     /// there is no part of it.
-    fn foot(&self, p: V) -> Foot {
+    ///
+    /// Beside it is the place that this foot has on the face or past it.
+    fn foot(&self, p: V) -> (Foot, V) {
+        let below = |foot: Foot| (foot, along(p, foot.normal, -foot.signed));
         let own = self.own.foot(p, None);
         // From the border itself on, though the foot may still be under the
         // point: held there it would jump once it no longer is.
@@ -55,30 +58,40 @@ impl Support {
             let on = self.surface.foot_from(p, own.uv);
             // A bent face carried on may fold over. Past the fold it shows its
             // other side, and is no part of the face: the border is the end,
-            // and the distance grows straight away from the place on it.
+            // and the distance grows straight away from the place on it. What
+            // rests there has left the face by as far as it is to the side of it.
             if dot(on.normal, own.normal) > 0.0 {
-                return on;
+                return below(on);
             }
-            let way = sub(p, self.own.point(own.uv));
+            let end = self.own.point(own.uv);
+            let way = sub(p, end);
             let (gap, side) = (norm(way), 1.0_f64.copysign(own.signed));
             if gap > 1e-9 {
-                return Foot {
+                let foot = Foot {
                     signed: side * gap,
                     normal: mul(way, side / gap),
                     ..own
                 };
+                let aside = along(way, own.normal, -dot(way, own.normal));
+                return (foot, add(end, aside));
             }
         }
-        own
+        below(own)
     }
 
     /// The signed distance from the face, outward positive, and its gradient.
     pub fn off(&self, p: V) -> (f64, V) {
-        let foot = self.foot(p);
+        let (far, n, _) = self.rest(p);
+        (far, n)
+    }
+
+    /// The same, and where a contact there is, on the face or past it.
+    fn rest(&self, p: V) -> (f64, V, V) {
+        let (foot, at) = self.foot(p);
         if self.same {
-            (foot.signed, foot.normal)
+            (foot.signed, foot.normal, at)
         } else {
-            (-foot.signed, mul(foot.normal, -1.0))
+            (-foot.signed, mul(foot.normal, -1.0), at)
         }
     }
 }
@@ -166,8 +179,8 @@ pub(super) type Over<'o> = &'o dyn Fn(usize, &Support, V) -> Option<Support>;
 fn skin(i: usize, on: &mut Support, x: V, over: Over<'_>) -> (f64, V) {
     let mut been = Vec::new();
     loop {
-        let (far, n) = on.off(x);
-        match over(i, on, along(x, n, -far)) {
+        let (far, n, at) = on.rest(x);
+        match over(i, on, at) {
             // At an edge that is not quite tight, each face may send the
             // contact to the other. Either is as good.
             Some(next) if !been.contains(&next.face) && been.len() < 16 => {
@@ -1328,7 +1341,7 @@ fn fitted(
     let pieces = |t: f64| -> Option<[[usize; 2]; 2]> {
         let q = side.section(t)?.q;
         Some(std::array::from_fn(|i| {
-            let uv = side.on[i].foot(q[i]).uv;
+            let uv = side.on[i].foot(q[i]).0.uv;
             std::array::from_fn(|k| joints[i][k].partition_point(|joint| *joint < uv[k]))
         }))
     };

@@ -3790,3 +3790,76 @@ fn a_round_changes_nothing_outside_its_wedge() {
         }
     }
 }
+
+/// A wall of no thickness holds nothing together. A bore as wide as its block,
+/// a row of bores that together are, and a slot that leaves a body only its
+/// contact with an older bore each make two pieces. A bore that touches one wall
+/// leaves one piece, and says where it touches, whatever edge ran along the
+/// contact before.
+#[test]
+fn a_body_falls_apart_where_only_a_contact_holds_it() {
+    use std::f64::consts::PI;
+    let dec = &mut Decider::default();
+    let plate = |high: f64| {
+        let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]];
+        read(&prism(&outline, [0.0, high]))
+    };
+    let bore = |radius: &str, at: [f64; 2]| rod_at(radius, "20", STILL, [at[0], at[1], -5.0]);
+    let box_at = |low: [i32; 3], size: [i32; 3]| tool_solid(&block("tool", low, size));
+    for (name, tools, pieces, taken) in [
+        (
+            "as wide as the block",
+            vec![bore("8", [15.0, 8.0])],
+            2,
+            64.0 * PI,
+        ),
+        (
+            "two bores side by side",
+            vec![bore("4", [15.0, 4.0]), bore("4", [15.0, 12.0])],
+            2,
+            32.0 * PI,
+        ),
+        (
+            "a bore, then a slot",
+            vec![bore("4", [15.0, 4.0]), box_at([13, 4, -1], [4, 13, 12])],
+            2,
+            16.0 * PI + 48.0 - under_slot(),
+        ),
+        (
+            "against one wall",
+            vec![bore("4", [15.0, 4.0])],
+            1,
+            16.0 * PI,
+        ),
+        (
+            "against an older bore",
+            vec![bore("3", [10.0, 8.0]), bore("3", [16.0, 8.0])],
+            1,
+            18.0 * PI,
+        ),
+    ] {
+        let mut body = plate(10.0);
+        for tool in &tools {
+            body = body
+                .boolean(tool, BooleanKind::Subtract, dec)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+        let made = body
+            .publish(dec)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(made.opened.bodies().len(), pieces, "{name}");
+        assert!(!made.touches.is_empty(), "{name}");
+        let volume = volume_of(&body, 160);
+        let expected = 10.0 * (480.0 - taken);
+        assert!(
+            (volume / expected - 1.0).abs() < 2e-3,
+            "{name}: {volume}, not {expected}"
+        );
+    }
+}
+
+/// The part of a slot 4 wide from the middle of a bore 8 across that the bore
+/// took before.
+fn under_slot() -> f64 {
+    2.0 * (0.5 * 2.0 * 12f64.sqrt() + 8.0 * 0.5f64.asin())
+}

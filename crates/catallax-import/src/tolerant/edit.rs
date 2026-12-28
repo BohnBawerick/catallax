@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
+use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
 use super::{
@@ -40,7 +40,10 @@ mod drill;
 mod gate;
 pub(super) mod geom;
 mod iges;
+mod level;
 mod outline;
+mod parts;
+mod profile;
 mod read;
 mod roll;
 mod roots;
@@ -49,6 +52,7 @@ mod series;
 mod sheet;
 mod solid;
 mod strip;
+mod turned;
 mod wedge;
 mod write;
 
@@ -380,6 +384,81 @@ impl EditSolid {
         wedge::judge(&source, made, &asked, dec)?;
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
+    }
+
+    /// Hollows the body to a wall of one thickness: what lies within `wall` of
+    /// the faces that are not `open` (RECIPE.md section 4.7). The wall is judged
+    /// as the ordinary cut of the hollow out of the body.
+    pub fn shell(
+        &self,
+        open: &[FaceRef],
+        wall: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        if !(wall.is_finite() && wall > 0.0) {
+            return Err(refuse(
+                "distance.non-positive-thickness",
+                "a wall needs a thickness above zero",
+            ));
+        }
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let own = level::unseamed(&given);
+        let read = solid::Read::new(&own, dec)?;
+        let open = level::chosen(&read, open)?;
+        if open.len() == own.faces.len() {
+            return Err(refuse(
+                "tolerant.empty",
+                "every face is open, so no wall is left",
+            ));
+        }
+        let kept = (0..own.faces.len()).map(|f| !open.contains(&f));
+        let [hollow, mut round] = level::Level {
+            kept: kept.collect(),
+            read: &read,
+            given: &given.faces,
+            by: -wall,
+            step,
+            keeps: false,
+        }
+        .solid(dec)?;
+        round.touches.clone_from(&self.solid.touches);
+        let parts = [&self.solid, &hollow];
+        let (_, kept) = gate::judge(&parts, BooleanKind::Subtract, Some(&round), dec)?;
+        Ok(Self {
+            solid: round,
+            kept: kept.map(std::sync::Arc::new),
+            copies: None,
+        })
+    }
+
+    /// The body grown by a distance, or shrunk where it is negative: what lies
+    /// within it of the body, or in the body clear of all outside it
+    /// (RECIPE.md section 4.8).
+    pub fn offset(&self, by: f64, step: &StepId, dec: &mut Decider) -> Result<Self, Refusal> {
+        if by == 0.0 {
+            return Ok(self.clone());
+        }
+        let mut given = self.solid.clone();
+        level::joined(&mut given);
+        let own = level::unseamed(&given);
+        let read = solid::Read::new(&own, dec)?;
+        let [solid, _] = level::Level {
+            kept: vec![true; own.faces.len()],
+            read: &read,
+            given: &given.faces,
+            by,
+            step,
+            keeps: true,
+        }
+        .solid(dec)?;
+        let kept = gate::written(&solid, dec)?;
+        Ok(Self {
+            solid,
+            kept: Some(std::sync::Arc::new(kept)),
+            copies: None,
+        })
     }
 
     /// Refuses a body that is not this one with the chosen edges rounded or

@@ -281,8 +281,8 @@ pub(super) fn run(
     })
 }
 
-/// Whether a round or bevel was refused for what it asks, which no other
-/// construction can make good: a radius law that names several edges, an
+/// Whether a step was refused for what it asks, which no other construction
+/// can make good: a radius law that names several edges, an
 /// edge given its two distances both ways, a size that is not positive.
 ///
 /// A point that is as near to two edges is not among these. Whether it is
@@ -298,15 +298,16 @@ fn own_fault(refusal: &Refusal) -> bool {
             | "chamfer.conflicting-distances"
             | "fillet.non-positive-radius"
             | "chamfer.non-positive-distance"
+            | "distance.non-positive-thickness"
     )
 }
 
-/// The refusal of a round or bevel that the exact builders refused and the
+/// The refusal of a step that the exact builders refused and the
 /// construction within a tolerance refused too.
 ///
 /// An attempt that ran out of work or time decided nothing, and is reported
 /// as it is: the exact refusal before it would say the step cannot be built.
-/// A strip too large for the part is the request's own limit, found at a
+/// A strip or a wall too large for the part is the request's own limit, found at a
 /// place, so its code and place stand, with the exact refusal before them.
 /// For any other the exact code stands, as it does without an opened file,
 /// and the detail says what the second construction found.
@@ -316,7 +317,7 @@ fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
     }
     if matches!(
         within.code,
-        "fillet.radius-too-large" | "chamfer.tolerant-clearance"
+        "fillet.radius-too-large" | "chamfer.tolerant-clearance" | "tolerant.too-thick"
     ) {
         within.detail = format!(
             "exact path refused {}: {}; within a tolerance: {}",
@@ -562,10 +563,6 @@ fn build(
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
-            return Ok(Value::Numerical);
-        }
-        // Any other body within a tolerance goes on as a solid with one.
-        if context.general_step(step, bodies, model, angles, recipe, dec)? {
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

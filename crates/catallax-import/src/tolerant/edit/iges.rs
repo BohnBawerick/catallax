@@ -23,9 +23,9 @@ pub(crate) fn body(
     for i in 0..solid.faces.len() {
         let written = surface_written(&solid, i);
         solid.faces[i].surface = Arc::new(match written {
-            Surface::Revolution {
-                curve, f, range, ..
-            } => Surface::Patch(turned(&curve.spline(range), &f)),
+            Surface::Revolution { curve, f, range } => {
+                Surface::Patch(turned(&curve.spline(range), &f))
+            }
             other => other,
         });
     }

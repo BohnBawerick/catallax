@@ -30,6 +30,25 @@ impl Frame {
     pub fn point(&self, l: V) -> V {
         add(self.o, self.vector(l))
     }
+    /// A curve as it is in the half plane of `z` that it is turned into: how far
+    /// out, and how high, with the first and second derivatives of both.
+    pub fn half_plane(&self, jet: Jet) -> Jet {
+        let own = |d: V| [dot(d, self.x), dot(d, self.y), dot(d, self.z)];
+        let (p, d, e) = (self.local(jet.p), own(jet.d[0]), own(jet.dd[0]));
+        let out = p[0].hypot(p[1]);
+        let (first, second) = if out > 0.0 {
+            let first = (p[0] * d[0] + p[1] * d[1]) / out;
+            let turn = (p[0] * d[1] - p[1] * d[0]) / out;
+            (first, (p[0] * e[0] + p[1] * e[1] + turn * turn) / out)
+        } else {
+            (d[0].hypot(d[1]), 0.0)
+        };
+        Jet {
+            p: [out, p[2], 0.0],
+            d: [[first, d[2], 0.0], [0.0; 3]],
+            dd: [[second, e[2], 0.0], [0.0; 3], [0.0; 3]],
+        }
+    }
 }
 
 /// Which part of a ring that crosses its own axis a surface has.

@@ -86,6 +86,8 @@ STAYS = {
     "catallax-field/src/rolling_region/rim.rs": ("a rolling ball's middle", "nearest"),
     "catallax-field/src/rolling_region/saddle.rs": ("a rolling ball's middle", "nearest"),
     "catallax-field/src/rolling_region/seam.rs": ("a rolling ball's middle", "nearest"),
+    # Halves an edge to where its own foot crosses a knot line of a face.
+    "catallax-import/src/tolerant/edit/level.rs": ("the knot lines an edge crosses", "stops"),
     # Steps from a known start on exact or enclosed points.
     "catallax-app/src/views/hidden/surface.rs": ("steps on exact points", "invert"),
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),

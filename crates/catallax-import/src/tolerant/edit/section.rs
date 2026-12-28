@@ -8,7 +8,7 @@ use super::geom::{
     Bounds, Curve, Foot, Frame, Node, Part, Spline, Surface, V, add, along, aslant, cross, dist,
     dot, mid, mul, norm, square_to, sub, unit,
 };
-use super::roots::{bisect, crossings};
+use super::roots::{bisect, crossings, crossings_known_to};
 use super::series::ORDER;
 use super::solid::refuse;
 
@@ -423,6 +423,69 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
     }
 }
 
+/// The circles two surfaces share that are turned about one axis, at least one
+/// of them from a curve of any kind. Such a surface holds the whole circle
+/// through each of its points, so all is told by the curve it is turned from:
+/// the two share a circle where the curve goes through the other surface.
+/// `None` for any other two.
+fn turned_about_one(
+    a: &Surface,
+    b: &Surface,
+    bounds: &Bounds,
+    least: f64,
+    dec: &mut Decider,
+) -> Result<Option<Shared>, Refusal> {
+    let (own, other) = match (a, b) {
+        (Surface::Revolution { .. }, _) => (a, b),
+        (_, Surface::Revolution { .. }) => (b, a),
+        _ => return Ok(None),
+    };
+    let Surface::Revolution { curve, f, range } = own else {
+        return Ok(None);
+    };
+    let size = bounds.size().max(1.0);
+    let o = beside(f, super::geom::mid(bounds.low, bounds.high));
+    let one = match other {
+        Surface::Revolution { f: g, .. } => {
+            norm(cross(g.z, f.z)) * size < SAME && dist(beside(g, o), o) < SAME
+        }
+        _ => profile(other, o, f.z, size).is_some(),
+    };
+    if !one {
+        return Ok(None);
+    }
+    let round = |p: V| {
+        let l = f.local(p);
+        let ring = Frame::new(along(f.o, f.z, l[2]), f.z, None)?;
+        Some(Section::round(ring, l[0].hypot(l[1]), l[0].hypot(l[1])))
+    };
+    let mut out = Shared::default();
+    let side = |t: f64| {
+        let t = t.clamp(range[0], range[1]);
+        other.foot(curve.point(t), None).signed
+    };
+    for hit in crossings_known_to(curve, *range, other, TOUCH, least, dec)? {
+        let step = 1e-6 * (range[1] - range[0]);
+        let ends = [side(hit.over[0] - step), side(hit.over[1] + step)];
+        // One that keeps near over a stretch goes through where it comes out
+        // on the other side.
+        let through = hit.through || hit.over[0] < hit.over[1] && ends[0] * ends[1] < 0.0;
+        let p = curve.point(hit.t);
+        let l = f.local(p);
+        let wide = l[0].hypot(l[1]);
+        if through && wide > 1e-9 {
+            out.curves.extend(round(p));
+        } else if !through {
+            let turned = (0..8).map(|k| {
+                let (s, c) = libm::sincos(f64::from(k) * std::f64::consts::FRAC_PI_4);
+                f.point([l[0] * c - l[1] * s, l[0] * s + l[1] * c, l[2]])
+            });
+            out.touch.extend(turned.filter(|p| bounds.holds(*p)));
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Points where two surfaces touch without going through each other, inside a
 /// box: several along a line or a circle. Pairs with no closed form are read
 /// by [`sections`].
@@ -588,9 +651,7 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
 fn apexes(s: &Surface) -> Vec<V> {
     match s {
         Surface::Cone { f, r, slope } => vec![along(f.o, f.z, -r / slope)],
-        Surface::Revolution {
-            curve, f, range, ..
-        } => range
+        Surface::Revolution { curve, f, range } => range
             .iter()
             .filter(|v| super::geom::on_axis(curve, f, **v))
             .filter(|v| {
@@ -1222,12 +1283,13 @@ fn cover(
     other: &Surface,
     place: &Bounds,
     wide: &Bounds,
+    parts: Vec<Part>,
     dec: &mut Decider,
 ) -> Result<Found, Refusal> {
     const MOST: usize = 400_000;
     let mut found = Found::default();
     let mut searched: std::collections::HashSet<[u64; 4]> = std::collections::HashSet::new();
-    let mut stack = over.parts_in(place);
+    let mut stack = parts;
     // Parts whose sides are searched, and what stands for one that keeps within
     // a touch all over. Whether the surface goes deeper than a touch on either
     // side of the other.
@@ -1517,7 +1579,25 @@ pub(crate) fn sections_known_to(
     least: f64,
     dec: &mut Decider,
 ) -> Result<Shared, Refusal> {
+    sections_in(a, b, bounds, known, least, None, dec)
+}
+
+/// [`sections_known_to`] of surfaces that are proved to keep apart but for some
+/// parts of each. A curve is found from those parts, and followed as far as it
+/// goes.
+pub(crate) fn sections_in(
+    a: &Surface,
+    b: &Surface,
+    bounds: &Bounds,
+    known: &[V],
+    least: f64,
+    open: Option<&[Vec<Part>; 2]>,
+    dec: &mut Decider,
+) -> Result<Shared, Refusal> {
     dec.charge_work(4)?;
+    if let Some(shared) = turned_about_one(a, b, bounds, least, dec)? {
+        return Ok(shared);
+    }
     if let Some(curves) = closed_form(a, b, bounds, least) {
         let apex = |s: &Surface| match s {
             Surface::Cone { f, r, slope } => Some(along(f.o, f.z, -r / slope)),
@@ -1547,13 +1627,18 @@ pub(crate) fn sections_known_to(
     let wide = bounds.grown(1e-3 * size + 1e-6);
     // A curve that no edge crosses is found on the surface that is searched,
     // by its distance from the other.
-    let (over, other) = if rank(a) >= rank(b) { (a, b) } else { (b, a) };
+    let first = rank(a) >= rank(b);
+    let (over, other) = if first { (a, b) } else { (b, a) };
+    let parts = match open {
+        Some(open) => open[usize::from(!first)].clone(),
+        None => over.parts_in(bounds),
+    };
     let Found {
         starts: seen,
         tips,
         late,
         deep,
-    } = cover(over, other, bounds, &wide, dec)?;
+    } = cover(over, other, bounds, &wide, parts, dec)?;
     let mut starts: Vec<V> = known.to_vec();
     // One crossing is found from each part beside it.
     starts.extend(apart(seen.into_iter().chain(late), 4.0 * SEEN));
@@ -1866,6 +1951,20 @@ pub(crate) fn between(
 /// Whether two surfaces share a curve with a closed form.
 pub(crate) fn has_closed_form(a: &Surface, b: &Surface, bounds: &Bounds) -> bool {
     closed_form(a, b, bounds, TOUCH).is_some()
+}
+
+/// The curves two surfaces share where they are told without a search: those
+/// with a closed form, and circles about one axis.
+pub(crate) fn told(
+    a: &Surface,
+    b: &Surface,
+    bounds: &Bounds,
+    dec: &mut Decider,
+) -> Result<Option<Vec<Section>>, Refusal> {
+    if let Some(shared) = turned_about_one(a, b, bounds, TOUCH, dec)? {
+        return Ok(Some(shared.curves));
+    }
+    Ok(closed_form(a, b, bounds, TOUCH))
 }
 
 #[cfg(test)]

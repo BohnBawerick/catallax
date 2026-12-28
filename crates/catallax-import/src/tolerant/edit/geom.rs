@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use catallax_numbers::count_uncharged_work;
 
+pub(crate) use super::profile::Profile;
+
 pub(crate) type V = [f64; 3];
 pub(crate) type Uv = [f64; 2];
 
@@ -175,14 +177,14 @@ impl Frame {
     pub fn vector(&self, l: V) -> V {
         std::array::from_fn(|i| l[0] * self.x[i] + l[1] * self.y[i] + l[2] * self.z[i])
     }
-    fn own(&self) -> binary64::Frame {
+    pub(super) fn own(&self) -> binary64::Frame {
         let Self { o, x, y, z } = *self;
         binary64::Frame { o, x, y, z }
     }
 }
 
 /// The length under which a move at `p` says nothing.
-fn grain(p: V) -> f64 {
+pub(super) fn grain(p: V) -> f64 {
     let far = p.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
     (8.0 * UNIT_ROUNDOFF * far).max(1e-13)
 }
@@ -336,17 +338,23 @@ impl<const D: usize> Spline<D> {
     where
         [f64; D]: Into<[f64; 3]> + From<[f64; 3]>,
     {
-        let patch = Patch {
-            degree: [self.degree, 0],
-            knots: [self.knots.clone(), vec![0.0, 1.0]],
-            controls: self.controls.iter().map(|c| vec![(*c).into()]).collect(),
-            weights: self
-                .weights
-                .as_ref()
-                .map(|w| w.iter().map(|w| vec![*w]).collect()),
-            samples: Samples::default(),
+        let patch = Patch::of_row(self).rolled(0, start);
+        let [knots, _] = patch.knots;
+        Self {
+            degree: self.degree,
+            knots,
+            controls: patch.controls.iter().map(|row| row[0].into()).collect(),
+            weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+            kept: Default::default(),
         }
-        .rolled(0, start);
+    }
+    /// The part between two parameters as a curve that ends there: a patch of one
+    /// row ([`Patch::stretch`]).
+    pub fn stretch(&self, range: [f64; 2]) -> Self
+    where
+        [f64; D]: Into<[f64; 3]> + From<[f64; 3]>,
+    {
+        let patch = Patch::of_row(self).stretch(0, range);
         let [knots, _] = patch.knots;
         Self {
             degree: self.degree,
@@ -461,7 +469,8 @@ impl Curve {
     }
     pub fn radius(&self) -> Option<f64> {
         match self {
-            Self::Ellipse { a, b, .. } if a.total_cmp(b).is_eq() => Some(*a),
+            // The two may differ by the rounding of whoever wrote them.
+            Self::Ellipse { a, b, .. } if (a - b).abs() <= 4.0 * f64::EPSILON * a => Some(*a),
             _ => None,
         }
     }
@@ -506,7 +515,7 @@ impl Curve {
     }
     /// The part between two parameters as a spline through the same points. A
     /// spline keeps its own.
-    fn strand(&self, range: [f64; 2]) -> Option<Arc<Strand>> {
+    pub(super) fn strand(&self, range: [f64; 2]) -> Option<Arc<Strand>> {
         if let Self::Spline(s) = self {
             return s.kept.strand(|| {
                 let controls = (0..s.controls.len()).map(|at| s.weighted(at));
@@ -532,7 +541,7 @@ impl Curve {
         }
     }
     /// The curve's parameter at one of [`Self::strand`]'s.
-    fn of_strand(&self, strand: &Strand, x: f64) -> f64 {
+    pub(super) fn of_strand(&self, strand: &Strand, x: f64) -> f64 {
         let Some((_, conic)) = self.conic() else {
             return x;
         };
@@ -780,6 +789,31 @@ impl Curve {
     }
 }
 
+/// Puts knots into a row of controls until the spline goes through one of them
+/// at a parameter (Boehm, 1980).
+fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f64) {
+    while own.iter().filter(|k| k.total_cmp(&cut).is_eq()).count() < p {
+        let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
+        *line = (0..=line.len())
+            .map(|j| {
+                if j + p <= k {
+                    line[j]
+                } else if j > k {
+                    line[j - 1]
+                } else {
+                    let a = if own[j + p] > own[j] {
+                        ((cut - own[j]) / (own[j + p] - own[j])).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
+                }
+            })
+            .collect();
+        own.insert(k + 1, cut);
+    }
+}
+
 /// A tensor product spline with full knot vectors and u-major controls.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Patch {
@@ -840,9 +874,50 @@ impl Patch {
         let Jet { p, d: [du, dv], .. } = self.net().slopes(uv, Knot::Starts);
         (p, du, dv)
     }
+    /// The three second derivatives beside what [`Self::at`] gives: twice along
+    /// the first parameter, once along each, and twice along the second.
+    fn bends(&self, uv: Uv) -> ((V, V, V), [V; 3]) {
+        let Jet { p, d: [du, dv], dd } = self.net().jet(uv, Knot::Starts);
+        ((p, du, dv), dd)
+    }
+    /// [`Surface::pole_normal`] of a border along either parameter.
+    fn pole_normal(&self, uv: Uv) -> Option<V> {
+        let ((_, du, dv), [_, mixed, _]) = self.bends(uv);
+        let domain = self.domain();
+        let inward = |k: usize| {
+            let [low, high] = domain[k];
+            let side = if uv[k] - low <= high - uv[k] {
+                1.0
+            } else {
+                -1.0
+            };
+            mul(mixed, side)
+        };
+        if norm(du) <= norm(dv) {
+            normal_of(inward(1), dv)
+        } else {
+            normal_of(du, inward(0))
+        }
+    }
 }
 
 impl Patch {
+    /// A curve as a patch of one row.
+    fn of_row<const D: usize>(curve: &Spline<D>) -> Self
+    where
+        [f64; D]: Into<[f64; 3]>,
+    {
+        Self {
+            degree: [curve.degree, 0],
+            knots: [curve.knots.clone(), vec![0.0, 1.0]],
+            controls: curve.controls.iter().map(|c| vec![(*c).into()]).collect(),
+            weights: curve
+                .weights
+                .as_ref()
+                .map(|w| w.iter().map(|w| vec![*w]).collect()),
+            samples: Samples::default(),
+        }
+    }
     /// Whether the patch meets itself along the two borders of each direction.
     pub fn closed(&self) -> [bool; 2] {
         *self.samples.closed.get_or_init(|| {
@@ -894,6 +969,12 @@ impl Patch {
     pub fn rolled(&self, i: usize, cut: f64) -> Self {
         let p = self.degree[i];
         let [from, to] = self.domain()[i];
+        // The border is there already. Cut a last digit beside it, the row of
+        // knots would end in one more than any reader takes.
+        let near = 1e-12 * (to - from);
+        if cut <= from + near || cut >= to - near {
+            return self.clone();
+        }
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
@@ -912,26 +993,7 @@ impl Patch {
                 })
                 .collect();
             let mut own = self.knots[i].clone();
-            while own.iter().filter(|k| k.total_cmp(&cut).is_eq()).count() < p {
-                let k = own.iter().rposition(|k| *k <= cut).expect("a knot below");
-                line = (0..=line.len())
-                    .map(|j| {
-                        if j + p <= k {
-                            line[j]
-                        } else if j > k {
-                            line[j - 1]
-                        } else {
-                            let a = if own[j + p] > own[j] {
-                                ((cut - own[j]) / (own[j + p] - own[j])).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
-                        }
-                    })
-                    .collect();
-                own.insert(k + 1, cut);
-            }
+            passed_through(&mut line, &mut own, p, cut);
             // The control the surface passes through at the cut.
             let first = own
                 .iter()
@@ -974,6 +1036,60 @@ impl Patch {
                 })
                 .collect(),
             weights: Some((0..m).map(|a| grid(a).map(|c| c[3]).collect()).collect()),
+            samples: Samples::default(),
+        }
+    }
+    /// The part of the patch between two values of a parameter, as a patch that
+    /// ends there.
+    pub fn stretch(&self, i: usize, [from, to]: [f64; 2]) -> Self {
+        let p = self.degree[i];
+        let [low, high] = self.domain()[i];
+        let near = 1e-12 * (high - low);
+        let from = if from <= low + near { low } else { from };
+        let to = if to >= high - near { high } else { to };
+        let net = self.homogeneous();
+        let [m, n] = [net.len(), net[0].len()];
+        let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
+        let mut knots = Vec::new();
+        let mut out: Vec<Vec<[f64; 4]>> = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let of = |k: usize| if i == 0 { net[k][row] } else { net[row][k] };
+            let mut line: Vec<[f64; 4]> = (0..length).map(of).collect();
+            let mut own = self.knots[i].clone();
+            for cut in [from, to] {
+                passed_through(&mut line, &mut own, p, cut);
+            }
+            let first = |t: f64| own.iter().position(|k| *k >= t).expect("a knot");
+            // The controls the surface goes through at the two ends.
+            let [start, end] = [from, to].map(|t| first(t).max(1) - 1);
+            out.push(line[start..=end].to_vec());
+            knots = vec![from; p + 1];
+            knots.extend(own.iter().filter(|k| **k > from && **k < to));
+            knots.extend(vec![to; p + 1]);
+        }
+        let length = out[0].len();
+        let [m, n] = if i == 0 {
+            [length, rows]
+        } else {
+            [rows, length]
+        };
+        let read = |a: usize, b: usize| if i == 0 { out[b][a] } else { out[a][b] };
+        let grid = |of: &dyn Fn([f64; 4]) -> V| -> Vec<Vec<V>> {
+            (0..m)
+                .map(|a| (0..n).map(|b| of(read(a, b))).collect())
+                .collect()
+        };
+        let mut both = self.knots.clone();
+        both[i] = knots;
+        Self {
+            degree: self.degree,
+            knots: both,
+            controls: grid(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
+            weights: self.weights.as_ref().map(|_| {
+                (0..m)
+                    .map(|a| (0..n).map(|b| read(a, b)[3]).collect())
+                    .collect()
+            }),
             samples: Samples::default(),
         }
     }
@@ -1292,10 +1408,9 @@ pub(crate) enum Surface {
     Patch(Patch),
     /// `u` is the angle about `f.z` and `v` the curve's parameter.
     Revolution {
-        curve: Box<Curve>,
+        curve: Profile,
         f: Frame,
         range: [f64; 2],
-        strands: [Kept; 2],
     },
 }
 
@@ -1309,6 +1424,34 @@ pub(crate) struct Foot {
     pub normal: V,
     /// Whether the foot is held at a border of the surface.
     pub border: bool,
+}
+
+/// The foot of a point at a place of a surface, from what the surface is there.
+/// `normal` is the surface's own there, where it has one.
+fn foot_at(p: V, uv: Uv, q: V, normal: Option<V>, border: bool) -> Foot {
+    let off = sub(p, q);
+    let normal = normal.or_else(|| unit(off)).unwrap_or([0.0, 0.0, 1.0]);
+    let height = dot(off, normal);
+    let gap = norm(off);
+    // At a border or a crease the foot is not under the point, so the
+    // whole gap is the distance, and it grows straight away from the foot.
+    let aside = gap > 1e-9 && height.abs() < 0.999 * gap;
+    Foot {
+        uv,
+        signed: if aside { gap.copysign(height) } else { height },
+        normal: if aside && !border {
+            mul(off, 1.0_f64.copysign(height) / gap)
+        } else {
+            normal
+        },
+        border: aside && border,
+    }
+}
+
+/// The unit normal of two derivatives, where they have one.
+fn normal_of(du: V, dv: V) -> Option<V> {
+    let n = cross(du, dv);
+    (norm(n) > 1e-12 * (1e-300 + norm(du) * norm(dv))).then(|| unit(n))?
 }
 
 impl Surface {
@@ -1347,13 +1490,10 @@ impl Surface {
                 samples: Samples::default(),
                 ..p.clone()
             }),
-            Self::Revolution {
-                curve, f, range, ..
-            } => Self::Revolution {
-                curve: Box::new(curve.scaled(s)),
+            Self::Revolution { curve, f, range } => Self::Revolution {
+                curve: Profile::from(curve.scaled(s)),
                 f: at(f),
                 range: *range,
-                strands: Default::default(),
             },
         }
     }
@@ -1397,9 +1537,7 @@ impl Surface {
                     dv,
                 ))
             }
-            Self::Revolution {
-                curve, f, range, ..
-            } => {
+            Self::Revolution { curve, f, range } => {
                 let (_, _, dv) = self.at(uv);
                 let own = match &**curve {
                     Curve::Spline(s) => spans(&s.knots, *range, uv[1], dv),
@@ -1634,31 +1772,77 @@ impl Surface {
             _ => self.at(uv).0,
         }
     }
+    /// The parts of a line in which it can be within `near` of the surface, in
+    /// order and apart. Elsewhere no search need look.
+    pub fn along_line(&self, line: (V, V), range: [f64; 2], near: f64) -> Vec<[f64; 2]> {
+        let mut all = match self {
+            Self::Patch(p) => {
+                let held = p.cells().iter();
+                held.filter_map(|cell| cell.bounds.grown(near).clip(line.0, line.1))
+                    .map(|[a, b]| [a.max(range[0]), b.min(range[1])])
+                    .filter(|[a, b]| a <= b)
+                    .collect()
+            }
+            Self::Revolution {
+                curve,
+                f,
+                range: own,
+            } => match curve.along_line(f, *own, line, range, near) {
+                Some(all) => all,
+                None => vec![range],
+            },
+            _ => vec![range],
+        };
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in all {
+            match out.last_mut() {
+                Some(last) if a <= last[1] => last[1] = last[1].max(b),
+                _ => out.push([a, b]),
+            }
+        }
+        out
+    }
     /// The surface's own unit normal, the direction of `Su x Sv`.
     pub fn normal_at(&self, uv: Uv) -> Option<V> {
-        let (_, du, dv) = self.at(uv);
-        let n = cross(du, dv);
-        (norm(n) > 1e-12 * (1e-300 + norm(du) * norm(dv))).then(|| unit(n))?
+        self.normal_from(uv, self.at(uv))
+    }
+    /// [`Self::normal_at`] from the derivatives there. About a pole a full turn
+    /// is no longer than rounding, and what is left of it has no direction.
+    fn normal_from(&self, uv: Uv, (_, du, dv): (V, V, V)) -> Option<V> {
+        let pole = || self.pole_normal(uv);
+        let long = match self {
+            Self::Revolution { range, .. } => [TAU, range[1] - range[0]],
+            Self::Patch(patch) => patch.domain().map(|[low, high]| high - low),
+            _ => return normal_of(du, dv),
+        };
+        let (a, b) = (long[0] * norm(du), long[1] * norm(dv));
+        if a.min(b) <= 1e-9 * a.max(b) {
+            pole().or_else(|| normal_of(du, dv))
+        } else {
+            normal_of(du, dv).or_else(pole)
+        }
+    }
+    /// The normal at a point that a border of the surface is drawn together to:
+    /// what the normals inside go to on the way there. The derivative along the
+    /// border is nothing at it and grows inward by the mixed second one.
+    fn pole_normal(&self, uv: Uv) -> Option<V> {
+        let inward = |t: f64, [low, high]: [f64; 2]| if t - low <= high - t { 1.0 } else { -1.0 };
+        match self {
+            Self::Revolution { curve, f, range } => {
+                let l = f.vector_local(curve.at(uv[1]).1);
+                let (s, c) = libm::sincos(uv[0]);
+                let q = [l[0] * c - l[1] * s, l[0] * s + l[1] * c, l[2]];
+                let round = f.vector([-q[1], q[0], 0.0]);
+                normal_of(mul(round, inward(uv[1], *range)), f.vector(q))
+            }
+            Self::Patch(patch) => patch.pole_normal(uv),
+            _ => None,
+        }
     }
     fn foot_of(&self, p: V, uv: Uv, border: bool) -> Foot {
-        let q = self.point(uv);
-        let normal = self.normal_at(uv).unwrap_or([0.0, 0.0, 1.0]);
-        let off = sub(p, q);
-        let height = dot(off, normal);
-        let gap = norm(off);
-        // At a border or a crease the foot is not under the point, so the
-        // whole gap is the distance, and it grows straight away from the foot.
-        let aside = gap > 1e-9 && height.abs() < 0.999 * gap;
-        Foot {
-            uv,
-            signed: if aside { gap.copysign(height) } else { height },
-            normal: if aside && !border {
-                mul(off, 1.0_f64.copysign(height) / gap)
-            } else {
-                normal
-            },
-            border: aside && border,
-        }
+        let at = self.at(uv);
+        foot_at(p, uv, at.0, self.normal_from(uv, at), border)
     }
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
@@ -1689,13 +1873,8 @@ impl Surface {
             };
         }
         match self {
-            Self::Revolution {
-                curve,
-                f,
-                range,
-                strands,
-            } => {
-                let own = self.turned_foot(curve, f, *range, p, seed, &strands[0]);
+            Self::Revolution { curve, f, range } => {
+                let own = self.turned_foot(curve, f, *range, p, seed);
                 if !own.border || curve.period().is_none() {
                     return own;
                 }
@@ -1703,7 +1882,7 @@ impl Surface {
                 // distance on both sides of its rims.
                 let more = |v: f64, by: f64| if on_axis(curve, f, v) { v } else { v + by };
                 let wide = [more(range[0], -0.2), more(range[1], 0.2)];
-                self.turned_foot(curve, f, wide, p, seed, &strands[1])
+                self.turned_foot(curve, f, wide, p, seed)
             }
             Self::Patch(patch) => {
                 let uv = match seed {
@@ -1769,34 +1948,19 @@ impl Surface {
         }
         foot
     }
-    /// The foot on a turned curve, between two of the curve's parameters, whose
-    /// part of the curve is kept.
+    /// The foot on a turned curve, between two of the curve's parameters.
     fn turned_foot(
         &self,
-        curve: &Curve,
+        curve: &Profile,
         f: &Frame,
         range: [f64; 2],
         p: V,
         seed: Option<Uv>,
-        kept: &Kept,
     ) -> Foot {
-        let own = match curve {
-            Curve::Spline(s) => {
-                let [low, high] = s.domain();
-                [range[0].max(low), range[1].min(high)]
-            }
-            _ => range,
-        };
         // A range of no length is one point.
-        let strand = kept.strand(|| curve.strand(own));
-        let v = strand.map_or(range[0], |strand| {
-            let found = strand
-                .nearest_turned(own, p, &f.own(), false, || true)
-                .expect("a search that is paid for finds a place");
-            curve.of_strand(&strand, found.at.uv[0])
-        });
         let l = f.local(p);
-        let angle = libm::atan2(l[1], l[0]);
+        let (angle, out) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
+        let v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
         let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
         let (at, slope) = curve.at(v);
         let mut m = f.local(at);
@@ -2586,9 +2750,7 @@ impl Surface {
                 Near::of(round.and_then(|round| swing(ring, reach + major.abs() * round)))
             }
             Self::Patch(patch) => patch.leans_near(p, far, normal),
-            Self::Revolution {
-                curve, f, range, ..
-            } => {
+            Self::Revolution { curve, f, range } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
                 let (Some(round), Some(pieces)) = (swing(q, far), turned_pieces(curve, *range))
@@ -2754,6 +2916,74 @@ impl Surface {
     }
 }
 
+/// A net of controls as the curve and axis it is turned from, where it is.
+///
+/// About its axis every point of one parameter line is equally far out and
+/// equally high. Over a span of degrees p and q that is a polynomial of degrees
+/// 2p and 2q, and one that is nothing at one place more than its degree in each
+/// is nothing everywhere. So the readings here are a proof but for rounding.
+pub(super) fn turned_from(patch: &Patch) -> Option<Surface> {
+    // A circle needs weights.
+    patch.weights.as_ref()?;
+    let domain = patch.domain();
+    let whole = Surface::Patch(patch.clone());
+    let places = |i: usize| -> Vec<f64> {
+        let mut knots = patch.knots[i].clone();
+        knots.retain(|k| (domain[i][0]..=domain[i][1]).contains(k));
+        knots.dedup();
+        let count = 2 * patch.degree[i];
+        knots
+            .windows(2)
+            .flat_map(|w| (0..=count).map(|k| w[0] + (w[1] - w[0]) * k as f64 / count as f64))
+            .collect()
+    };
+    (0..2).find_map(|round| {
+        if patch.degree[round] < 2 {
+            return None;
+        }
+        let [low, high] = domain[round];
+        let at = |u: f64, v: f64| patch.at(if round == 0 { [u, v] } else { [v, u] }).0;
+        let along_it = places(1 - round);
+        // The widest of some circles gives the axis.
+        let circle = |v: f64| {
+            let [a, b, c] = [0.0, 0.3, 0.65].map(|s| at(low + s * (high - low), v));
+            let (d, e) = (sub(b, a), sub(c, a));
+            let n = cross(d, e);
+            let size = dot(n, n);
+            let off = add(mul(cross(n, d), dot(e, e)), mul(cross(e, n), dot(d, d)));
+            let off = mul(off, 0.5 / size);
+            (size > 0.0).then_some((norm(off), add(a, off), n))
+        };
+        let step = (along_it.len() / 8).max(1);
+        let wide = along_it.iter().step_by(step).filter_map(|v| circle(*v));
+        let (r, o, z) = wide.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let f = Frame::new(o, z, None)?;
+        let off = 1e-9 * (1.0 + r);
+        let read = |p: V| {
+            let l = f.local(p);
+            [l[0].hypot(l[1]), l[2]]
+        };
+        let around = places(round);
+        along_it
+            .iter()
+            .all(|v| {
+                let own = read(at(low, *v));
+                let same = |u: &f64| {
+                    let other = read(at(*u, *v));
+                    (0..2).all(|k| (own[k] - other[k]).abs() <= off)
+                };
+                around.iter().all(same)
+            })
+            .then(|| {
+                Some(Surface::Revolution {
+                    curve: Profile::from(whole.iso(1 - round, low)?),
+                    f,
+                    range: domain[1 - round],
+                })
+            })?
+    })
+}
+
 impl Frame {
     /// A vector's coordinates.
     pub fn vector_local(&self, v: V) -> V {
@@ -2867,14 +3097,11 @@ impl Map {
                 }),
                 !mirrors,
             ),
-            Surface::Revolution {
-                curve, f, range, ..
-            } => (
+            Surface::Revolution { curve, f, range } => (
                 Surface::Revolution {
-                    curve: Box::new(self.curve(curve)),
+                    curve: Profile::from(self.curve(curve)),
                     f: round(f),
                     range: *range,
-                    strands: Default::default(),
                 },
                 true,
             ),
@@ -2885,6 +3112,75 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At its pole a dome has the normal that it has beside it, whichever way it
+    /// stands, whether it is a turned curve or a net of controls, and from either
+    /// end of its parameter. A tip has one for every way that leads to it.
+    #[test]
+    fn a_pole_has_the_normal_beside_it() {
+        for (z, lean) in [
+            ([0.0, 0.0, 1.0], 0.0),
+            ([0.0, 0.0, -1.0], 0.0),
+            ([0.0, 1.0, 0.0], 0.0),
+            ([1.0, -2.0, 0.5], 0.7),
+        ] {
+            let f = Frame::new([4.0, 1.0, -3.0], z, None).unwrap();
+            let own = [[8.0, 0.0], [8.0, 4.4], [4.4, 8.0 - lean], [0.0, 8.0]];
+            for back in [false, true] {
+                let mut row = own;
+                if back {
+                    row.reverse();
+                }
+                let curve = Spline {
+                    degree: 3,
+                    knots: [[0.0; 4], [1.0; 4]].concat(),
+                    controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
+                    weights: None,
+                    kept: Default::default(),
+                };
+                let curve = Curve::Spline(curve);
+                let net = turned_patch(&curve, &f, [[0.0, 1.5], [0.0, 1.0]]).unwrap();
+                let turned = Surface::Revolution {
+                    curve: Profile::from(curve),
+                    f,
+                    range: [0.0, 1.0],
+                };
+                let (pole, beside) = if back { (0.0, 1e-7) } else { (1.0, 1.0 - 1e-7) };
+                for surface in [turned, Surface::Patch(net)] {
+                    let [at, near] = [pole, beside].map(|v| surface.normal_at([0.4, v]).unwrap());
+                    assert!(dist(at, near) < 1e-5, "{z:?} {lean}: {at:?} for {near:?}");
+                    let p = along(surface.point([0.4, pole]), at, 0.5);
+                    if lean == 0.0 {
+                        let foot = surface.foot(p, None);
+                        assert!((foot.signed - 0.5).abs() < 1e-6, "{z:?}: {foot:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A turned curve that a file states as a net is found to be one, and a net a
+    /// thousandth off it is not.
+    #[test]
+    fn a_turned_net_is_told_from_one_that_is_bent() {
+        let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
+        let row = [[8.0, 0.0], [8.0, 4.4], [4.4, 7.0], [5.0, 8.0], [3.0, 9.0]];
+        let curve = Curve::Spline(Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
+            weights: None,
+            kept: Default::default(),
+        });
+        let mut net = turned_patch(&curve, &f, [[0.2, 1.7], [0.0, 2.0]]).unwrap();
+        let Some(Surface::Revolution { f: own, .. }) = turned_from(&net) else {
+            panic!("no axis");
+        };
+        assert!(norm(cross(own.z, f.z)) < 1e-9);
+        assert!(norm(cross(sub(own.o, f.o), f.z)) < 1e-9);
+        net.controls[1][2][0] += 1e-3;
+        assert!(turned_from(&net).is_none());
+    }
 
     /// A shaft of radius 20 with one narrow rib or groove, as a turned
     /// polyline.
@@ -2897,7 +3193,7 @@ mod tests {
             [20.0, 0.0, 100.0],
         ];
         Surface::Revolution {
-            curve: Box::new(Curve::Spline(Spline {
+            curve: Profile::from(Curve::Spline(Spline {
                 degree: 1,
                 knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
                 controls,
@@ -2906,7 +3202,6 @@ mod tests {
             })),
             f: Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame"),
             range: [0.0, 4.0],
-            strands: Default::default(),
         }
     }
 
@@ -2963,10 +3258,9 @@ mod tests {
             minor: 1.3,
         };
         let turned = Surface::Revolution {
-            curve: Box::new(Curve::circle(across, 1.3)),
+            curve: Profile::from(Curve::circle(across, 1.3)),
             f,
             range: [0.0, TAU],
-            strands: Default::default(),
         };
         for k in 0..2000 {
             let (a, b) = (0.7 * f64::from(k), 0.331 * f64::from(k));
@@ -3009,7 +3303,6 @@ mod tests {
                     curve: Box::new(Curve::circle(circle, 6.0)),
                     f,
                     range,
-                    strands: Default::default(),
                 };
                 for i in 0..=60 {
                     for j in 0..40 {

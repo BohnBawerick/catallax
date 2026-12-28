@@ -64,8 +64,7 @@ fn recipe(steps: &[Value], result: &str) -> Recipe {
     Recipe::parse(&recipe.to_string()).expect("a valid recipe")
 }
 
-/// An exact body as a file with its first corner moved off its faces.
-fn loosened(built: &catallax_features::Built) -> Vec<u8> {
+fn written(built: &catallax_features::Built) -> Vec<u8> {
     let mut bytes = Vec::new();
     catallax_step::write_step(
         &built.model,
@@ -75,7 +74,12 @@ fn loosened(built: &catallax_features::Built) -> Vec<u8> {
         &mut bytes,
     )
     .unwrap();
-    let text = String::from_utf8(bytes).unwrap();
+    bytes
+}
+
+/// An exact body as a file with its first corner moved off its faces.
+fn loosened(built: &catallax_features::Built) -> Vec<u8> {
+    let text = String::from_utf8(written(built)).unwrap();
     let vertex = text.find("VERTEX_POINT(").expect("a corner");
     let from = vertex + text[vertex..].find(",#").unwrap() + 2;
     let to = from + text[from..].find(')').unwrap();
@@ -342,7 +346,17 @@ fn check(case: &Case) -> Result<(), String> {
         Ok(_) => return Err("the loosened part is exact".into()),
         Err(e) => return Err(format!("within a tolerance: {e}, {work:?}")),
     };
-    let own = EditSolid::of_model(&built.model, built.result, dec).map_err(|e| e.to_string())?;
+    // The exact result as its own file says it.
+    let own = written(&built);
+    let own = open_step(
+        &own,
+        &catallax_import::sha256_hex(&own),
+        &id,
+        Default::default(),
+        dec,
+    )
+    .map_err(|e| format!("exact, reopened: {e:?}"))?;
+    let own = EditSolid::of_opened(&own, &id, None, dec).map_err(|e| e.to_string())?;
     let other = EditSolid::of_opened(within.opened(), &id, None, dec).map_err(|e| e.to_string())?;
     let mut read = 0;
     for (i, (a, b)) in spans(&own).iter().zip(&spans(&other)).enumerate() {

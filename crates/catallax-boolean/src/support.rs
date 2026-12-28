@@ -15,7 +15,7 @@ fn dot(a: V, b: V) -> f64 {
 /// bound is known.
 ///
 /// A flat, cylindrical or conical face lies in the hull of its boundary and,
-/// for a cone, its apex. A ball or a ring is bounded whole, and a spline by its
+/// for a cone, its apex, unless it is a band between two whole rims. A ball or a ring is bounded whole, and a spline by its
 /// control points. Nothing here is charged or counted.
 pub fn face_reach(model: &Model, face: FaceId, from: V, way: V) -> f64 {
     catallax_numbers::uncounted_memo(|| reach(model, face, from, way))
@@ -74,6 +74,36 @@ fn edge(model: &Model, edge: EdgeId, from: V, way: V) -> f64 {
     }
 }
 
+/// Whether a cone's face is a band between two whole rims about its axis. It
+/// is then on one side of the apex and does not reach it.
+fn band(model: &Model, face: FaceId, cone: &catallax_shapes::Cone) -> bool {
+    let (apex, axis) = (point(&cone.apex), unit(vector(&cone.axis)));
+    let mut rims: Vec<EdgeId> = Vec::new();
+    for l in &model.face(face).loops {
+        let Loop::Coedges(coedges) = model.loop_(*l) else {
+            return false;
+        };
+        for coedge in coedges {
+            let id = model.coedge(*coedge).edge;
+            let e = model.edge(id);
+            let Curve::Circle(c) = model.geom().curve(e.curve) else {
+                continue;
+            };
+            let off: V = {
+                let center = point(&c.center);
+                std::array::from_fn(|i| center[i] - apex[i])
+            };
+            let along = dot(off, axis);
+            let square = dot(unit(vector(&c.normal)), axis).abs() > 1.0 - 1e-12;
+            let middle = dot(off, off) - along * along < 1e-12 * (1.0 + dot(off, off));
+            if e.start == e.end && square && middle && !rims.contains(&id) {
+                rims.push(id);
+            }
+        }
+    }
+    rims.len() > 1
+}
+
 fn reach(model: &Model, face: FaceId, from: V, way: V) -> f64 {
     let f = model.face(face);
     let to = |p: V| sure(dot(std::array::from_fn(|i| p[i] - from[i]), way));
@@ -81,7 +111,7 @@ fn reach(model: &Model, face: FaceId, from: V, way: V) -> f64 {
     match surface {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             let mut most = match surface {
-                Surface::Cone(cone) => to(point(&cone.apex)),
+                Surface::Cone(cone) if !band(model, face, cone) => to(point(&cone.apex)),
                 _ => f64::NEG_INFINITY,
             };
             for l in &f.loops {

@@ -16,9 +16,10 @@
 
 use super::bound::pieces;
 use super::geom::{
-    Bounds, Curve, Frame, Part, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
+    Bounds, Curve, Frame, Part, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub,
+    unit,
 };
-use super::solid::{Chords, Place, Read, patch_range};
+use super::solid::{Chords, Place, Read, patch_range, refuse};
 use catallax_numbers::{Decider, Refusal};
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -59,6 +60,8 @@ struct Cell {
     reach: f64,
     hull: Option<Vec<V>>,
     normal: Option<V>,
+    /// A cone round the normals, where one is known.
+    cone: Option<(V, f64)>,
     /// The directions of the parameters at the middle.
     along: [Option<V>; 2],
     /// What the face has in the part, read when the whole part does not tell.
@@ -89,6 +92,318 @@ impl Cell {
         let [from, to] = range(rim, from, n);
         Some([low.max(from - more), high.min(to + more)])
     }
+}
+
+impl Cell {
+    /// A part of a surface with its ball and hull.
+    fn of(surface: &Surface, part: Part) -> Self {
+        let (middle, reach, cone) = surface.hold(part);
+        let half = part.map(|[a, b]| 0.5 * (a + b));
+        let (_, du, dv) = surface.at(half);
+        Self {
+            part,
+            middle,
+            reach,
+            hull: surface.hull(part).map(|(points, _)| points),
+            normal: surface.normal_at(half),
+            cone,
+            along: [unit(du), unit(dv)],
+            piece: OnceCell::new(),
+            beside: false,
+        }
+    }
+
+    /// Whether a plane parts it from another: seen by the whole parts, or where
+    /// the faces are told by what each has in its part. That is read once and
+    /// costs far more, so it is asked last.
+    fn aside(&self, other: &Self, of: Option<[&Cut<'_>; 2]>) -> bool {
+        if dist(self.middle, other.middle) > self.reach + other.reach {
+            return true;
+        }
+        if let Some([a, b]) = of {
+            let none = |cell: &Self, cut: &Cut<'_>| {
+                matches!(cell.piece.get_or_init(|| cut.piece(cell.part)), Piece::None)
+            };
+            if none(self, a) || none(other, b) {
+                return true;
+            }
+        }
+        let ways = [
+            self.normal,
+            other.normal,
+            unit(sub(other.middle, self.middle)),
+            self.along[0],
+            self.along[1],
+            other.along[0],
+            other.along[1],
+        ];
+        let [a, b] = of.map_or([None; 2], |of| of.map(Some));
+        ways.into_iter().flatten().any(|n| {
+            let own = self.along(self.middle, n, a);
+            let next = other.along(self.middle, n, b);
+            own.zip(next).is_some_and(|([low, high], [from, to])| {
+                low > high + 1e-12 || from > to + 1e-12 || from > high || to < low
+            })
+        })
+    }
+
+    /// Whether the normals of two parts, each to its own side, all lie close
+    /// together. Two parts that go on into each other then are one sheet over
+    /// one plane, and do not meet a second time.
+    fn level(&self, other: &Self, sides: [f64; 2]) -> bool {
+        /// The most the two may turn from each other, in radians.
+        const LEVEL: f64 = 0.7;
+        self.cone
+            .zip(other.cone)
+            .is_some_and(|((n, wide), (m, more))| {
+                let cos = (dot(n, m) * sides[0] * sides[1]).clamp(-1.0, 1.0);
+                libm::acos(cos) + wide + more <= LEVEL
+            })
+    }
+}
+
+/// The parts of two sheets in which they may come together, but for where they
+/// go on into each other: along edges they share and at some corners. Beside
+/// those they are one smooth sheet, and parts that are, by how little their
+/// normals turn, are told apart by that. All other pairs are proved apart as in
+/// [`kept`], or are given back. Where nothing is given back the two sheets
+/// do not cross.
+pub(super) fn open(
+    read: &Read<'_>,
+    faces: [usize; 2],
+    edges: &[usize],
+    corners: &[V],
+    dec: &mut Decider,
+) -> Result<[Vec<Part>; 2], Refusal> {
+    /// Pairs to look at before the rest are given back.
+    const PAIRS: usize = 60_000;
+    let near = read.boxes[faces[0]]
+        .grown(1e-6)
+        .overlap(&read.boxes[faces[1]]);
+    let size = near.size();
+    let of = faces.map(|face| Cut {
+        read,
+        face,
+        surface: aligned(read, face),
+    });
+    let sides = faces.map(|face| {
+        if read.solid.faces[face].same {
+            1.0
+        } else {
+            -1.0
+        }
+    });
+    // How far a part is from what the two share.
+    let away = |cell: &Cell| {
+        let along = edges
+            .iter()
+            .map(|edge| read.chords[*edge].nearest(cell.middle).0);
+        let at = corners.iter().map(|p| dist(*p, cell.middle));
+        along.chain(at).fold(f64::INFINITY, f64::min)
+    };
+    let mut cells: Vec<(Cell, f64)> = Vec::new();
+    let mut whole = [Vec::new(), Vec::new()];
+    for i in 0..2 {
+        for part in of[i].parts(&near) {
+            let cell = of[i].cell(part, None);
+            if near.grown(cell.reach).holds(cell.middle) {
+                whole[i].push(cells.len());
+                let gap = away(&cell);
+                cells.push((cell, gap));
+            }
+        }
+    }
+    let mut halves: Vec<Option<Vec<usize>>> = (0..cells.len()).map(|_| None).collect();
+    let mut stack: Vec<[usize; 2]> = Vec::new();
+    for a in &whole[0] {
+        let near = |b: &&usize| {
+            let (a, b) = (&cells[*a].0, &cells[**b].0);
+            dist(a.middle, b.middle) <= a.reach + b.reach
+        };
+        stack.extend(whole[1].iter().filter(near).map(|b| [*a, *b]));
+    }
+    let mut left: [std::collections::BTreeSet<usize>; 2] = Default::default();
+    let mut count = 0;
+    while let Some(pair) = stack.pop() {
+        count += 1;
+        if count % 16 == 0 {
+            dec.charge_work(1)?;
+        }
+        let [(a, from), (b, to)] = pair.map(|i| &cells[i]);
+        let beside = *from <= 1.5 * a.reach + 1e-6 && *to <= 1.5 * b.reach + 1e-6;
+        if beside && a.level(b, sides) || a.aside(b, None) || a.aside(b, Some([&of[0], &of[1]])) {
+            continue;
+        }
+        let wide = a.reach.max(b.reach);
+        // Away from what they share a part need not be small to be searched.
+        let clear = from.min(*to) > 4.0 * wide;
+        if wide <= if clear { 0.03 } else { 1e-4 } * size || count > PAIRS {
+            for i in 0..2 {
+                left[i].insert(pair[i]);
+            }
+            continue;
+        }
+        let i = usize::from(b.reach > a.reach);
+        if halves[pair[i]].is_none() {
+            let part = cells[pair[i]].0.part;
+            let cut = [0, 1].map(|axis: usize| halved(part, axis));
+            let small = cut.map(|half| of[i].surface.hold(half[0]).1);
+            let mut made = Vec::with_capacity(2);
+            for half in cut[usize::from(small[1] < small[0])] {
+                let cell = of[i].cell(half, None);
+                if near.grown(cell.reach).holds(cell.middle) {
+                    if let Some(Piece::All) = cells[pair[i]].0.piece.get() {
+                        let _ = cell.piece.set(Piece::All);
+                    }
+                    made.push(cells.len());
+                    let gap = away(&cell);
+                    cells.push((cell, gap));
+                    halves.push(None);
+                }
+            }
+            halves[pair[i]] = Some(made);
+        }
+        for half in halves[pair[i]].iter().flatten() {
+            let mut next = pair;
+            next[i] = *half;
+            stack.push(next);
+        }
+    }
+    Ok(left.map(|left| left.into_iter().map(|i| cells[i].0.part).collect()))
+}
+
+/// Pairs of parts of one surface that may come together, but for parts beside
+/// each other that are one sheet over one plane. Where there is none the
+/// surface does not run into itself. Parts side by side that are together no larger
+/// than `least` are one place.
+pub(super) fn itself(
+    patch: &Patch,
+    closed: [bool; 2],
+    least: f64,
+    dec: &mut Decider,
+) -> Result<Vec<[Part; 2]>, Refusal> {
+    const PAIRS: usize = 200_000;
+    let untold = || {
+        refuse(
+            "tolerant.section",
+            "whether a moved face runs into itself could not be told in the steps allowed",
+        )
+    };
+    let surface = &Surface::Patch(patch.clone());
+    let mut bounds = Bounds::EMPTY;
+    for p in patch.controls.iter().flatten() {
+        bounds.take(*p);
+    }
+    let domain = patch.domain();
+    let touching = |p: &Part, q: &Part| {
+        (0..2).all(|k| {
+            let give = 1e-9 * (domain[k][1] - domain[k][0]);
+            let ([a, b], [c, d]) = (p[k], q[k]);
+            let round = closed[k]
+                && (a <= domain[k][0] + give && d >= domain[k][1] - give
+                    || c <= domain[k][0] + give && b >= domain[k][1] - give);
+            a <= d + give && c <= b + give || round
+        })
+    };
+    // How far it is from the middle of one part to that of another, straight in
+    // the parameters, the shorter way round where the surface closes.
+    let way = |p: &Part, q: &Part| {
+        let [from, mut to] = [p, q].map(|part| part.map(|[a, b]| 0.5 * (a + b)));
+        for k in 0..2 {
+            let turn = domain[k][1] - domain[k][0];
+            if closed[k] && (to[k] - from[k]).abs() > 0.5 * turn {
+                to[k] -= turn.copysign(to[k] - from[k]);
+            }
+        }
+        let at = |s: f64| {
+            let uv = std::array::from_fn(|k| {
+                let t = from[k] + s * (to[k] - from[k]);
+                let turn = domain[k][1] - domain[k][0];
+                if t < domain[k][0] && closed[k] {
+                    t + turn
+                } else if t > domain[k][1] && closed[k] {
+                    t - turn
+                } else {
+                    t
+                }
+            });
+            patch.at(uv).0
+        };
+        let steps = (0..8).map(|i| {
+            let s = f64::from(i) / 8.0;
+            dist(at(s), at(s + 0.125))
+        });
+        steps.sum::<f64>()
+    };
+    let poles = patch.poles();
+    let mut cells: Vec<Cell> = Vec::new();
+    let parts = surface.parts_in(&bounds.grown(1e-6)).into_iter();
+    cells.extend(parts.map(|part| Cell::of(surface, part)));
+    let mut halves: Vec<Option<[usize; 2]>> = vec![None; cells.len()];
+    let mut stack: Vec<[usize; 2]> = Vec::new();
+    // In the order of where each starts along x, none past the end of another
+    // is near it.
+    let start = |cell: &Cell| cell.middle[0] - cell.reach;
+    cells.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    for (i, a) in cells.iter().enumerate() {
+        let end = a.middle[0] + a.reach;
+        let rest = cells.iter().enumerate().skip(i);
+        let near = rest.take_while(|(_, b)| start(b) <= end);
+        let near = near.filter(|(_, b)| dist(a.middle, b.middle) <= a.reach + b.reach);
+        stack.extend(near.map(|(j, _)| [i, j]));
+    }
+    // A large face starts with many pairs, and each may be halved a few times.
+    let most = PAIRS.max(32 * stack.len());
+    let (size, mut out, mut count) = (bounds.size(), Vec::new(), 0);
+    while let Some([i, j]) = stack.pop() {
+        count += 1;
+        if count % 16 == 0 {
+            dec.charge_work(1)?;
+        }
+        let (a, b) = (&cells[i], &cells[j]);
+        if i != j && a.aside(b, None) {
+            continue;
+        }
+        let round = |p: &V| dist(*p, a.middle) <= a.reach && dist(*p, b.middle) <= b.reach;
+        let beside = touching(&a.part, &b.part) || poles.iter().any(round);
+        if beside && a.level(b, [1.0; 2]) {
+            continue;
+        }
+        // Two places far apart along the surface and near in space are two
+        // sheets of it, at any size. Two that are near both ways are one, and
+        // are told apart as they shrink.
+        let wide = a.reach.max(b.reach);
+        let sheets = !beside && way(&a.part, &b.part) > 6.0 * (a.reach + b.reach);
+        // A pair that is left over is not proved to keep apart.
+        if count > most {
+            return Err(untold());
+        }
+        if sheets && wide <= 0.03 * size || wide <= 1e-5 * size || beside && wide <= 0.5 * least {
+            if sheets {
+                out.push([a.part, b.part]);
+            }
+            continue;
+        }
+        let own = if b.reach > a.reach { j } else { i };
+        if halves[own].is_none() {
+            let cut = [0, 1].map(|axis: usize| halved(cells[own].part, axis));
+            let small = cut.map(|half| surface.hold(half[0]).1);
+            let made = cut[usize::from(small[1] < small[0])].map(|half| {
+                cells.push(Cell::of(surface, half));
+                halves.push(None);
+                cells.len() - 1
+            });
+            halves[own] = Some(made);
+        }
+        let [x, y] = halves[own].expect("halves");
+        if i == j {
+            stack.extend([[x, x], [x, y], [y, y]]);
+        } else {
+            let other = if own == i { j } else { i };
+            stack.extend([[x, other], [y, other]]);
+        }
+    }
+    Ok(out)
 }
 
 /// The equation of a plane, cylinder, cone or sphere as a form in homogeneous
@@ -380,7 +695,9 @@ impl Cut<'_> {
         };
         let last = points.len() - long;
         let corners = [0, long - 1, last, last + long - 1].map(|i| points[i]);
-        let inside = |p: &V| self.read.place(self.face, *p, 1e-9) != Place::Out;
+        // One on the outline counts: a corner of the surface is often one of the
+        // face, and more points make the piece no smaller than it is.
+        let inside = |p: &V| self.read.beside(self.face, *p, 1e-6) != Place::Out;
         rim.extend(corners.into_iter().filter(inside));
         if rim.is_empty() {
             return Piece::None;
@@ -405,20 +722,10 @@ impl Cut<'_> {
 
     /// A part with its ball and hull.
     fn cell(&self, part: Part, wide: Option<f64>) -> Cell {
-        let (middle, reach, _) = self.surface.hold(part);
-        Cell {
-            part,
-            middle,
-            reach,
-            hull: self.surface.hull(part).map(|(points, _)| points),
-            normal: self.surface.normal_at(part.map(|[a, b]| 0.5 * (a + b))),
-            along: {
-                let (_, du, dv) = self.surface.at(part.map(|[a, b]| 0.5 * (a + b)));
-                [unit(du), unit(dv)]
-            },
-            piece: OnceCell::new(),
-            beside: wide.is_some_and(|wide| wide > reach && self.beside(middle, wide - reach)),
-        }
+        let mut cell = Cell::of(&self.surface, part);
+        cell.beside = wide
+            .is_some_and(|wide| wide > cell.reach && self.beside(cell.middle, wide - cell.reach));
+        cell
     }
 }
 
@@ -502,7 +809,7 @@ pub(super) fn meeting(
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
     let Some(border) = border else {
-        return kept(reads, faces, None, dec);
+        return kept(reads, faces, None, MOST, dec);
     };
     // A point of the second tells which side to try first.
     let first = &reads[0].solid.faces[faces[0]].surface;
@@ -510,11 +817,23 @@ pub(super) fn meeting(
     let offs = points.map(|p| first.foot(p, None).signed);
     let off = offs.fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a });
     let side = if off > 0.0 { 1.0 } else { -1.0 };
-    let met = kept(reads, faces, Some((border, side)), dec)?;
+    let met = kept(reads, faces, Some((border, side)), MOST, dec)?;
     if met.is_none() {
         return Ok(None);
     }
-    Ok(kept(reads, faces, Some((border, -side)), dec)?.and(met))
+    Ok(kept(reads, faces, Some((border, -side)), MOST, dec)?.and(met))
+}
+
+/// Whether two faces of one body are proved to keep apart. The two sides of a
+/// thin wall are, however large: the number of pairs goes with the area over the
+/// wall and the size of the bends.
+pub(super) fn clear(
+    read: &Read<'_>,
+    faces: [usize; 2],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    const FEW: usize = 60_000;
+    Ok(kept([read, read], faces, None, FEW, dec)?.is_none())
 }
 
 /// [`meeting`] with the side of the first surface that the second is to keep to
@@ -523,6 +842,7 @@ fn kept(
     reads: [&Read<'_>; 2],
     faces: [usize; 2],
     border: Option<(Border, f64)>,
+    most: usize,
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
     let (border, side) = (border.map(|b| b.0), border.map_or(0.0, |b| b.1));
@@ -561,7 +881,11 @@ fn kept(
     let mut halves: Vec<Option<Vec<usize>>> = (0..cells.len()).map(|_| None).collect();
     let mut stack: Vec<[usize; 2]> = Vec::new();
     for a in &whole[0] {
-        stack.extend(whole[1].iter().map(|b| [*a, *b]));
+        let near = |b: &&usize| {
+            let (a, b) = (&cells[*a], &cells[**b]);
+            dist(a.middle, b.middle) <= a.reach + b.reach
+        };
+        stack.extend(whole[1].iter().filter(near).map(|b| [*a, *b]));
     }
     let mut count = 0;
     while let Some(pair) = stack.pop() {
@@ -649,7 +973,7 @@ fn kept(
         }
         let i = usize::from(!first);
         let (part, middle, reach) = (cells[pair[i]].part, a.middle, cells[pair[i]].reach);
-        if reach < 1e-6 || count > MOST {
+        if reach < 1e-6 || count > most {
             return Ok(Some(middle));
         }
         if halves[pair[i]].is_none() {
@@ -692,7 +1016,7 @@ fn kept(
 
 #[cfg(test)]
 mod tests {
-    use super::super::geom::{Patch, Samples};
+    use super::super::geom::Samples;
     use super::super::solid::{Edge, Face, Solid, Use, Vertex};
     use super::*;
 
@@ -730,6 +1054,33 @@ mod tests {
             body: 0,
         });
         solid
+    }
+
+    /// A band of many small spans in a loop that runs through itself. That it does
+    /// is said however many pairs its spans make.
+    #[test]
+    fn a_face_of_many_spans_is_found_to_run_into_itself() {
+        let count = 130;
+        let knots = |count: usize| -> Vec<f64> {
+            let inner = (0..count - 1).map(|k| k as f64);
+            let last = (count - 2) as f64;
+            [0.0; 2].into_iter().chain(inner).chain([last; 2]).collect()
+        };
+        let row = |i: usize| -> Vec<V> {
+            // Most of an eight, twice through its middle.
+            let (s, c) = libm::sincos(-1.9 + 4.9 * i as f64 / (count - 1) as f64);
+            let own = |j: usize| [10.0 * c, 10.0 * s * c, 10.0 * j as f64 / (count - 1) as f64];
+            (0..count).map(own).collect()
+        };
+        let patch = Patch {
+            degree: [2, 2],
+            knots: [knots(count), knots(count)],
+            controls: (0..count).map(row).collect(),
+            weights: None,
+            samples: Samples::default(),
+        };
+        let found = itself(&patch, [false; 2], 1e-3, &mut Decider::default());
+        assert!(!found.unwrap().is_empty());
     }
 
     fn line(p: V, q: V) -> (Curve, [f64; 2]) {

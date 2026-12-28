@@ -233,7 +233,8 @@ impl numerical_fillet::Context {
             .any(|(id, _)| self.edits.contains_key(*id));
         // A body with tolerances from the numerical checks is such a solid
         // too, whatever step made it: a form, a bend, a fitted corner. Only
-        // what follows a numerical fillet has older constructions of its own.
+        // what follows a numerical fillet has older constructions of its own, and
+        // none of them is a wall or an offset.
         let reads_held = step.op.inputs().iter().any(|(id, _)| self.has(id));
         let older = match &step.op {
             Operation::Boolean { kind, target, tool } => {
@@ -342,6 +343,8 @@ impl numerical_fillet::Context {
                     | Operation::Chamfer { .. }
                     | Operation::Pattern { .. }
                     | Operation::Mirror { .. }
+                    | Operation::Shell { .. }
+                    | Operation::Offset { .. }
             )
         {
             return false;
@@ -359,30 +362,6 @@ impl numerical_fillet::Context {
             wanted.extend(earlier.op.inputs().iter().map(|(id, _)| *id));
         }
         false
-    }
-
-    /// Builds a step on a body with tolerant entities, whatever made it, that
-    /// no construction of its own kind goes on from. A rolling-ball fillet has
-    /// such constructions and keeps them. False hands the step on.
-    pub(super) fn general_step(
-        &mut self,
-        step: &Step,
-        bodies: &OrdMap<StepId, BodyValue>,
-        model: &Model,
-        angles: &crate::AnglePlan,
-        recipe: &Recipe,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let inputs = step.op.inputs();
-        if !inputs.iter().any(|(id, _)| self.has(id))
-            || inputs
-                .iter()
-                .any(|(id, _)| self.continues_fillet(id, recipe))
-        {
-            return Ok(false);
-        }
-        self.edited_step(step, bodies, model, angles, dec)
-            .map_err(|refusal| from_edit(refusal, step))
     }
 
     pub(super) fn edited_step(
@@ -504,6 +483,18 @@ impl numerical_fillet::Context {
                 }
                 // The whole row is judged once, against every copy.
                 source.joined_all(&copies, dec)?
+            }
+            Operation::Shell {
+                body,
+                open,
+                thickness,
+            } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                source.shell(open, thickness.value().to_f64_nearest(), &step.id, dec)?
+            }
+            Operation::Offset { body, distance } => {
+                let source = self.solid_of(body, bodies, model, dec)?;
+                source.offset(distance.value().to_f64_nearest(), &step.id, dec)?
             }
             Operation::Mirror {
                 body,

@@ -43,7 +43,17 @@ Every recipe in `parts/` and `crates/catallax-features/tests` was built and weig
 
 ### 422 public files against OpenCASCADE
 
-PUBLIC
+1,285 solids in 422 files, opened from STEP with 20 million units for each file.
+
+- All have a weight but two loose bodies of `tur-001`. The 137 files that also open as exact solids weigh the same both ways.
+- Weighing takes 50 s in all and 0.04 s for the middle file, where opening them took 1,333 s. The dearest file takes 4.5 million units.
+- The stated error is 1.6e-7 of the volume for the middle file, under 1.1e-6 for 95 of 100, and 2.4e-3 at most.
+- Of 558 comparisons with OpenCASCADE 8.0.1.1, 552 agree within the stated error and one part in a million.
+
+| File | We differ by | Why |
+| --- | ---: | --- |
+| `tur-004`, `-005`, `-006`, `-009` | 4e-4 to 3e-3 | OpenCASCADE's two ways to integrate differ by 8e-4 to 9e-3 from each other. Its triangles come to our value as they get finer |
+| `nir-029`, `nir-139` | 8e-5, 2e-6 | OpenCASCADE leaves slits between the faces open, so its volume depends on the point it measures from. Moving that point moves `nir-029` between 920 and 982 mm³. Its triangles give 951.105, as we do |
 
 ### The FreeCAD library
 

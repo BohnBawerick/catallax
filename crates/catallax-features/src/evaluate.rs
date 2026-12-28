@@ -623,7 +623,7 @@ fn numerical_hole_impl(
             ));
         }
         crate::hole::validate(diameter.value(), depth, tip, head.as_ref())?;
-        let span = crate::hole::HoleTool::new(
+        let tool = crate::hole::HoleTool::new(
             &at[0],
             diameter.value(),
             depth,
@@ -632,9 +632,15 @@ fn numerical_hole_impl(
             &source.radius,
             &crate::AnglePlan::of(recipe, dec)?,
             dec,
-        )?
-        .cylinder_span()
-        .ok_or_else(|| {
+        )?;
+        // This construction goes through the whole body from outside it.
+        if !matches!(
+            crate::hole::tool_start(model, source.body, &tool, dec)?,
+            crate::hole::ToolStart::Beyond
+        ) {
+            return Ok(None);
+        }
+        let span = tool.cylinder_span().ok_or_else(|| {
             Refusal::new(
                 "hole.numerical-cylinder",
                 "compiled Hole has no constant-radius span",

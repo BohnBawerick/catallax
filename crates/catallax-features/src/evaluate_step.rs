@@ -1235,11 +1235,18 @@ fn build(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if model.body(body).kind != BodyKind::Empty {
+                let tools = tools
+                    .into_iter()
+                    .map(|tool| {
+                        let start = crate::hole::tool_start(model, target.body, &tool, dec)?;
+                        Ok(tool.starting(start))
+                    })
+                    .collect::<Result<Vec<_>, Refusal>>()?;
                 let disjoint = crate::hole::HoleTool::all_disjoint(&tools, dec)?;
                 if disjoint && !tools.is_empty() {
                     let mut lumps = Vec::new();
                     for (tool, placement) in tools.iter().zip(at) {
-                        let tool = tool.build(model, &step.id, &placement.id);
+                        let tool = tool.build(model, &step.id, &placement.id, dec)?;
                         lumps.extend_from_slice(&model.body(tool).lumps);
                     }
                     let tool = model.add_body(catallax_topology::Body {
@@ -1253,7 +1260,7 @@ fn build(
                         .body;
                 } else {
                     for (tool, placement) in tools.iter().zip(at) {
-                        let tool = tool.build(model, &step.id, &placement.id);
+                        let tool = tool.build(model, &step.id, &placement.id, dec)?;
                         body = boolean(model, body, tool, BoolOp::Subtract, dec)
                             .map_err(|e| e.refusal)?
                             .body;

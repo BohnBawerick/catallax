@@ -364,6 +364,23 @@ impl<const D: usize> Spline<D> {
             kept: Default::default(),
         }
     }
+    /// The same curve with its first and last controls at its two ends.
+    ///
+    /// A file may give a closed spline knots that run on past its ends on both
+    /// sides. Its end controls are then off the curve. What joins, splits or
+    /// carries on a curve goes by its controls, so every curve is brought into
+    /// this form where it is read (Piegl and Tiller, "The NURBS Book", 1997,
+    /// section 12.3).
+    pub fn ended(self) -> Self
+    where
+        [f64; D]: Into<[f64; 3]> + From<[f64; 3]>,
+    {
+        if ends_at_controls(self.degree, &self.knots, self.controls.len()) {
+            self
+        } else {
+            self.stretch(self.domain())
+        }
+    }
     /// The curve carried on straight past its ends to cover a range.
     pub fn carried_to(&self, range: [f64; 2]) -> Self {
         let mut out = self.clone();
@@ -806,12 +823,25 @@ fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f
                     } else {
                         0.0
                     };
-                    std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
+                    // At the curve's own last parameter there is no control on
+                    // this side, and none is needed.
+                    if a <= 0.0 {
+                        line[j - 1]
+                    } else {
+                        std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
+                    }
                 }
             })
             .collect();
         own.insert(k + 1, cut);
     }
+}
+
+/// Whether a spline with these knots goes through its first and its last
+/// control. The outermost knot on either side has no part in the curve.
+fn ends_at_controls(degree: usize, knots: &[f64], count: usize) -> bool {
+    let same = |a: usize, b: usize| knots[a].total_cmp(&knots[b]).is_eq();
+    degree == 0 || same(1, degree) && same(count, count + degree - 1)
 }
 
 /// A tensor product spline with full knot vectors and u-major controls.
@@ -1059,6 +1089,18 @@ impl Patch {
             weights: Some((0..m).map(|a| grid(a).map(|c| c[3]).collect()).collect()),
             samples: Samples::default(),
         }
+    }
+    /// The same patch with its outer controls on its borders
+    /// ([`Spline::ended`]).
+    pub fn ended(self) -> Self {
+        let count = [self.controls.len(), self.controls[0].len()];
+        (0..2).fold(self, |patch, i| {
+            if ends_at_controls(patch.degree[i], &patch.knots[i], count[i]) {
+                patch
+            } else {
+                patch.stretch(i, patch.domain()[i])
+            }
+        })
     }
     /// The part of the patch between two values of a parameter, as a patch that
     /// ends there.
@@ -1964,8 +2006,25 @@ impl Surface {
     /// thread or at a pole, so one that ends far off looks again everywhere.
     pub fn foot_on(&self, p: V, seed: Option<Uv>, tol: f64) -> Foot {
         let foot = self.foot(p, seed);
-        if seed.is_some() && foot.signed.abs() > 1e-5 + 2.0 * tol {
+        if seed.is_none() {
+            return foot;
+        }
+        if foot.signed.abs() > 1e-5 + 2.0 * tol {
             return self.foot(p, None);
+        }
+        // Steps from another angle lead to the pole, where no turn moves the
+        // place, and end there however near the point is.
+        if let Self::Patch(patch) = self
+            && patch.at_border(foot.uv)
+        {
+            let at = self.point(foot.uv);
+            let miss = dist(at, p);
+            if miss > 1e-9 && patch.poles().iter().any(|pole| dist(*pole, at) < 1e-9) {
+                let whole = self.foot(p, None);
+                if dist(self.point(whole.uv), p) < miss {
+                    return whole;
+                }
+            }
         }
         foot
     }

@@ -190,6 +190,62 @@ def one_solid(shape):
     return solids[0]
 
 
+def drilled(shape, point, way, radius):
+    """A through hole. It starts on the face its point is on and goes one way
+    (docs/RECIPE.md section 4.3): over the point it takes the lip of a face that
+    leans or is curved, and leaves what stands in front across open space."""
+    from OCP import BRepAlgoAPI, BRepPrimAPI
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Trsf, gp_Vec
+    low, high = box_corners(shape)
+    reach = point.Distance(low) + point.Distance(high) + low.Distance(high)
+
+    def column(start, length):
+        return BRepPrimAPI.BRepPrimAPI_MakeCylinder(gp_Ax2(start, way), radius, length).Shape()
+
+    back = point.Translated(gp_Vec(way).Multiplied(-reach))
+    upright = gp_Trsf()
+    upright.SetTransformation(gp_Ax3(point, way.Reversed()))
+
+    def heights(solid):
+        box = Bnd_Box()
+        BRepBndLib.AddOptimal_s(BRepBuilderAPI_Transform(solid, upright, True).Shape(), box, False, False)
+        return box.CornerMin().Z(), box.CornerMax().Z()
+
+    over = done(BRepAlgoAPI.BRepAlgoAPI_Common(shape, column(back, reach)))
+    lip, front = [], []
+    for solid in walk(over, 'SOLID'):
+        (lip if heights(solid)[0] <= 1e-3 else front).append(solid)
+    if any(heights(solid)[1] > 1e-3 for solid in lip) and starts_square(shape, point, way):
+        # A wall beside the mouth. How much of it stays is the rule's own
+        # business, and no plain cut tells it.
+        raise ValueError('a wall stands beside the mouth of the hole')
+    if not front:
+        return done(BRepAlgoAPI.BRepAlgoAPI_Cut(shape, column(back, 2 * reach)))
+    shape = done(BRepAlgoAPI.BRepAlgoAPI_Cut(shape, column(point, reach)))
+    for solid in lip:
+        shape = done(BRepAlgoAPI.BRepAlgoAPI_Cut(shape, solid))
+    return shape
+
+
+def starts_square(shape, point, way):
+    """Whether a flat face square to the hole goes through its point."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.GeomAbs import GeomAbs_SurfaceType
+    corner = BRepBuilderAPI_MakeVertex(point).Vertex()
+    for face in walk(shape, 'FACE'):
+        surface = BRepAdaptor_Surface(face)
+        if surface.GetType() == GeomAbs_SurfaceType.GeomAbs_Plane \
+                and surface.Plane().Axis().Direction().IsParallel(way, 1e-6) \
+                and BRepExtrema_DistShapeShape(corner, face).Value() <= 1e-3:
+            return True
+    return False
+
+
 def apply(judge, values, step, tools):
     """The value of one recipe step."""
     from OCP import BRepAlgoAPI, BRepPrimAPI
@@ -232,16 +288,9 @@ def apply(judge, values, step, tools):
         if step['depth'] != 'through' or step.get('head'):
             raise ValueError('only through holes are judged')
         for at in step['at']:
-            # A through hole's tool runs without end both ways along its line
-            # (docs/RECIPE.md, the hole step).
             way = gp_Dir(*(float(c) for c in at['direction']))
             point = gp_Pnt(*(float(c) for c in at['point']))
-            low, high = box_corners(shape)
-            reach = point.Distance(low) + point.Distance(high) + low.Distance(high)
-            start = point.Translated(gp_Vec(way).Multiplied(-reach))
-            drill = BRepPrimAPI.BRepPrimAPI_MakeCylinder(
-                gp_Ax2(start, way), number('diameter') / 2, 2 * reach).Shape()
-            shape = done(BRepAlgoAPI.BRepAlgoAPI_Cut(shape, drill))
+            shape = drilled(shape, point, way, number('diameter') / 2)
         return shape
     if op == 'fillet':
         shape = values[step['body']]

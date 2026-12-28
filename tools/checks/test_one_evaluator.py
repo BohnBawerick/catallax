@@ -100,6 +100,10 @@ STAYS = {
     "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
     "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),
+    # Beside a pole a step round it moves the point by next to nothing, and the
+    # shared search keeps the angle it was given. These steps are measured by the
+    # distance from the pole, so the angle is found too.
+    "catallax-mesh/src/preview/turning.rs": ("steps beside a pole", "stepped"),
 }
 
 NAME = re.compile(

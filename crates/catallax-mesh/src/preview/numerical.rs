@@ -8,7 +8,8 @@ use super::{
     imported::{Node, SurfaceSamples, push},
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
-    turning::{Closure, Turning, closes},
+    sides::Shared,
+    turning::{Closure, Corners, Turning, closes},
 };
 use crate::float::{
     DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_numerical_body,
@@ -153,6 +154,8 @@ pub(super) fn pass(
         });
         rows.push(row);
     }
+    let corners: Corners = vertices.into_values().map(|at| (at, tolerance)).collect();
+    let mut sides = Shared::of(&mesh);
     let chord = options.chord_tolerance.to_f64_nearest();
     let mut wanted = false;
     let mut carriers = Vec::with_capacity(description.faces.len());
@@ -214,6 +217,7 @@ pub(super) fn pass(
             boundaries,
             vertex: None,
             closure,
+            corners: &corners,
         };
         faces.push((region, carrier));
     }
@@ -225,7 +229,7 @@ pub(super) fn pass(
         let found = draw(
             region,
             *carrier,
-            false,
+            (false, &mut sides),
             |_, _| {
                 wanted |= finer;
                 Ok(finer)
@@ -244,7 +248,8 @@ pub(super) fn pass(
         drawn.extend(found);
     }
     let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
-        draw_other(&faces[face].0, faces[face].1, mesh, options, dec)
+        let (region, carrier) = &faces[face];
+        draw_other(region, *carrier, &mut sides, mesh, options, dec)
     };
     let solid = 0..drawn.len();
     settle(&mut mesh, &drawn, &[solid], &mut other, dec)?;

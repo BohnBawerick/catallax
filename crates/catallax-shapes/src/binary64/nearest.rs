@@ -11,8 +11,8 @@
 //! coefficients. This is the exclusion of Chen, Xu, Yong, Wang and Paul,
 //! "Computing the minimum distance between a point and a clamped B-spline
 //! surface", Graphical Models 71 (2009), theorem 1, taken to weights. It closes
-//! on the distance with the square of the part's size. A ball round the
-//! controls is asked first, since it costs less, and then the plane through the
+//! on the distance with the square of the part's size. A box that lies along the
+//! part is asked first, since it costs less, and then the plane through the
 //! best point square to the way to it.
 //!
 //! The part that holds the best point has points as near as one likes, so no
@@ -57,6 +57,8 @@ pub struct Climb {
     pub uv: Uv,
     /// Its point.
     pub p: V,
+    /// Its slopes in both directions.
+    pub d: [V; 2],
     /// How far that is from the target.
     pub gap: f64,
     /// Whether it ended where no small step comes nearer.
@@ -193,6 +195,7 @@ pub fn climb(
     Some(Climb {
         uv,
         p: at.p,
+        d: at.d,
         gap,
         settled,
     })
@@ -276,7 +279,7 @@ impl Law {
                 // How far a control is out along one direction and across it, and
                 // how high.
                 let ahead = {
-                    let [x, y, _] = f.local(piece.ball.0);
+                    let [x, y, _] = f.local(piece.hold.middle);
                     unit([x, y, 0.0]).unwrap_or([1.0, 0.0, 0.0])
                 };
                 let local = |c: &[f64; 4]| {
@@ -326,8 +329,7 @@ pub(super) struct Piece {
     pub part: [[f64; 2]; 2],
     pub degree: [usize; 2],
     pub controls: Vec<[f64; 4]>,
-    /// A ball that holds it.
-    ball: (V, f64),
+    hold: Hold,
 }
 
 /// How the slopes and bends of a part of a spline vary. The part is `N / w`, and
@@ -584,7 +586,7 @@ impl Piece {
         Self {
             part,
             degree,
-            ball: ball(&controls),
+            hold: Hold::new(&controls, degree[1] + 1),
             controls,
         }
     }
@@ -784,7 +786,7 @@ impl Piece {
             [row(0), row(1)]
         });
         Slopes::new(
-            self.ball.0,
+            self.hold.middle,
             &self.controls,
             self.degree[1] + 1,
             counts
@@ -836,29 +838,82 @@ impl Piece {
         out[0].part[way][1] = middle;
         out[1].part[way][0] = middle;
         for half in &mut out {
-            half.ball = ball(&half.controls);
+            half.hold = Hold::new(&half.controls, n + 1);
         }
         out
     }
 }
 
-/// A ball round the points of controls: the middle of their box, and how far
-/// the farthest is.
-pub(super) fn ball<'a>(controls: impl IntoIterator<Item = &'a [f64; 4]> + Clone) -> (V, f64) {
-    let point = |c: &[f64; 4]| [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
-    let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    for c in controls.clone() {
-        for (x, value) in point(c).into_iter().enumerate() {
-            ends[0][x] = ends[0][x].min(value);
-            ends[1][x] = ends[1][x].max(value);
+/// What holds a part of a spline: a box that lies along the part, and a ball.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hold {
+    /// The middle of the box.
+    middle: V,
+    /// How far any of the part is from there.
+    far: f64,
+    axes: [V; 3],
+    half: V,
+}
+
+impl Hold {
+    /// From the controls of the part, in rows of so many. The box has one side
+    /// along the way the part goes on in one direction and another square to
+    /// both ways, so it is as thin as the part is flat, however it is turned.
+    pub fn new(controls: &[[f64; 4]], across: usize) -> Self {
+        let point = |c: &[f64; 4]| [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
+        let count = controls.len();
+        let [a, b, c, d] =
+            [0, across - 1, count - across, count - 1].map(|at| point(&controls[at]));
+        let along = add(sub(c, a), sub(d, b));
+        let aside = add(sub(b, a), sub(d, c));
+        let first = unit(along)
+            .or_else(|| unit(aside))
+            .unwrap_or([1.0, 0.0, 0.0]);
+        let least = (0..3)
+            .min_by(|i, j| first[*i].abs().total_cmp(&first[*j].abs()))
+            .expect("three axes");
+        let other: V = std::array::from_fn(|x| f64::from(u8::from(x == least)));
+        // Two ways that are nearly one say nothing of the part's plane.
+        let normal = unit(aside)
+            .map(|aside| cross(first, aside))
+            .filter(|n| length(*n) > 1e-3)
+            .and_then(unit)
+            .or_else(|| unit(cross(first, other)))
+            .expect("a direction square to another");
+        let axes = [first, cross(normal, first), normal];
+        let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for c in controls {
+            let p = sub(point(c), a);
+            for (x, axis) in axes.iter().enumerate() {
+                let value = dot(p, *axis);
+                ends[0][x] = ends[0][x].min(value);
+                ends[1][x] = ends[1][x].max(value);
+            }
+        }
+        let half: V = std::array::from_fn(|x| 0.5 * (ends[1][x] - ends[0][x]));
+        let middle = (0..3).fold(a, |p, x| {
+            add(p, scaled(axes[x], 0.5 * (ends[0][x] + ends[1][x])))
+        });
+        let far = controls
+            .iter()
+            .map(|c| length(sub(point(c), middle)))
+            .fold(0.0, f64::max);
+        Self {
+            middle,
+            far,
+            axes,
+            half,
         }
     }
-    let middle = scaled(add(ends[0], ends[1]), 0.5);
-    let far = controls
-        .into_iter()
-        .map(|c| length(sub(point(c), middle)))
-        .fold(0.0, f64::max);
-    (middle, far)
+    pub fn middle(&self) -> V {
+        self.middle
+    }
+    /// The least that a point of the part can be away from another.
+    fn away_from(&self, target: V) -> f64 {
+        let d = sub(target, self.middle);
+        let out: V = std::array::from_fn(|x| (dot(d, self.axes[x]).abs() - self.half[x]).max(0.0));
+        length(out)
+    }
 }
 
 /// A part still to look at.
@@ -951,9 +1006,13 @@ pub(super) fn search(
             near
         }
     };
-    let round = |(middle, far): (V, f64)| {
-        let gap = law.gap(middle);
-        bound((gap - far).max(0.0), gap + far)
+    let round = |hold: &Hold| {
+        let gap = law.gap(hold.middle);
+        let near = match law {
+            Law::Own(target) => hold.away_from(*target).max(gap - hold.far),
+            Law::Swept(..) | Law::Turned(..) => (gap - hold.far).max(0.0),
+        };
+        bound(near, gap + hold.far)
     };
     let enough = |best: &Option<Found>, floor: f64| {
         best.as_ref().is_some_and(|(at, _)| floor >= at.gap - slack)
@@ -970,11 +1029,19 @@ pub(super) fn search(
             || matches!(law, Law::Own(_))
                 && place.is_some_and(|place| piece.grows_from(at, place, target, slack))
     };
-    // The best point as the net itself has it, with its slopes.
+    // The best point where it is one of the net itself, with its slopes.
     let known = |best: &Option<Found>| -> Option<(Uv, Jet)> {
-        let (_, place) = best.as_ref().filter(|_| !set_off)?;
+        let (at, place) = best.as_ref().filter(|_| !set_off)?;
         let place = place.filter(|_| matches!(law, Law::Own(_)))?;
-        Some((place, net.slopes(place, Knot::Starts)))
+        let (p, d) = (at.p, at.d);
+        Some((
+            place,
+            Jet {
+                p,
+                d,
+                ..Jet::default()
+            },
+        ))
     };
     let meets = |part: &[[f64; 2]; 2]| {
         (0..2).all(|i| part[i][0] < region[i][1] && part[i][1] > region[i][0])
@@ -985,7 +1052,7 @@ pub(super) fn search(
     if best.is_none() {
         let mut index = 0;
         while let Some(halves) = tree.groups[index].halves {
-            let near = |half: &usize| round(tree.groups[*half].ball);
+            let near = |half: &usize| round(&tree.groups[*half].hold);
             index = halves
                 .into_iter()
                 .filter(|half| meets(&tree.groups[*half].part))
@@ -998,7 +1065,7 @@ pub(super) fn search(
     }
     let mut own = known(&best);
     heap.push(Waiting {
-        floor: round(tree.groups[0].ball),
+        floor: round(&tree.groups[0].hold),
         tried: 0,
         turn,
         part: Part::Group(0),
@@ -1050,7 +1117,7 @@ pub(super) fn search(
                         if !meets(&tree.groups[half].part) {
                             continue;
                         }
-                        let floor = floor.max(round(tree.groups[half].ball));
+                        let floor = floor.max(round(&tree.groups[half].hold));
                         if !enough(&best, floor) {
                             turn += 1;
                             heap.push(Waiting {
@@ -1073,15 +1140,15 @@ pub(super) fn search(
         };
         for part in parts.into_iter().flatten() {
             let piece = part.piece().expect("a piece");
-            let mut floor = floor.max(round(piece.ball));
+            let mut floor = floor.max(round(&piece.hold));
             if enough(&best, floor) || settles(&best, piece) {
                 continue;
             }
-            let far = law.gap(piece.ball.0) + piece.ball.1;
+            let far = law.gap(piece.hold.middle) + piece.hold.far;
             // The plane square to the way to the piece's middle costs a product
             // for each control, where the bound of the square costs one for each
             // pair of them.
-            if let Some((target, n)) = law.away(piece.ball.0) {
+            if let Some((target, n)) = law.away(piece.hold.middle) {
                 floor = floor.max(bound(piece.ahead(target, n).max(0.0), far));
                 if enough(&best, floor) {
                     continue;

@@ -4,7 +4,7 @@ use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
     basis::Row,
     climb,
-    nearest::{Found, Kept, Law, Part, Piece, Slopes, ball, search, shares},
+    nearest::{Found, Hold, Kept, Law, Part, Piece, Slopes, search, shares},
     roundings,
     vector::*,
 };
@@ -35,8 +35,8 @@ pub(super) struct Tree {
 }
 #[derive(Clone, Debug)]
 pub(super) struct Group {
-    /// A ball that holds what the group makes.
-    pub ball: (V, f64),
+    /// What holds all that the group makes.
+    pub hold: Hold,
     /// The groups it is made of, or none for one span each way.
     pub halves: Option<[usize; 2]>,
     /// The parameters it covers.
@@ -87,7 +87,7 @@ impl Tree {
             let counts = counts
                 .each_ref()
                 .map(|rows| rows.each_ref().map(|row| &**row));
-            Slopes::new(group.ball.0, &controls, across, counts).map(Box::new)
+            Slopes::new(group.hold.middle(), &controls, across, counts).map(Box::new)
         });
         made.as_deref()
     }
@@ -343,21 +343,22 @@ impl Net {
     pub(super) fn degree(&self) -> [usize; 2] {
         self.degree
     }
-    /// A place in a part with the slopes that the part has there: at a knot where
-    /// the part ends they are those before it. `None` where the place is not in
-    /// the part, or at a corner of it that no one side says.
+    /// A place in a part with the slopes that the part has there. At a knot where
+    /// the part ends they are those on its own side. `None` where the place is not
+    /// in the part, or at a corner of it that no one side says.
     pub(super) fn beside(&self, known: &(Uv, Jet), part: &[[f64; 2]; 2]) -> Option<(Uv, Jet)> {
         let ((place, _), domain) = (known, self.domain());
-        let within = (0..2).all(|i| part[i][0] <= place[i] && place[i] <= part[i][1]);
-        if !within {
+        if (0..2).any(|i| place[i] < part[i][0] || place[i] > part[i][1]) {
             return None;
         }
-        let ends = (0..2).any(|i| place[i] >= part[i][1] && part[i][1] < domain[i][1]);
-        if !ends {
-            return Some(*known);
-        }
         let starts = (0..2).any(|i| place[i] <= part[i][0] && part[i][0] > domain[i][0]);
-        (!starts).then(|| (*place, self.slopes(*place, Knot::Ends)))
+        let ends = (0..2).any(|i| place[i] >= part[i][1] && part[i][1] < domain[i][1]);
+        match (starts, ends) {
+            (false, false) => Some(*known),
+            (true, false) => Some((*place, self.slopes(*place, Knot::Starts))),
+            (false, true) => Some((*place, self.slopes(*place, Knot::Ends))),
+            (true, true) => None,
+        }
     }
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| {
@@ -389,12 +390,9 @@ impl Net {
         let controls =
             ends(0).flat_map(|row| ends(1).map(move |column| row * self.count[1] + column));
         groups.push(Group {
-            ball: ball(
-                controls
-                    .map(|at| &self.controls[at])
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .copied(),
+            hold: Hold::new(
+                &controls.map(|at| self.controls[at]).collect::<Vec<_>>(),
+                ends(1).count(),
             ),
             halves: None,
             part: std::array::from_fn(|i| {

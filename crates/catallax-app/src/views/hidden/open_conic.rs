@@ -135,6 +135,7 @@ impl OpenConic {
                 hi: 1.0,
                 ctrl,
             }],
+            whole: Default::default(),
         })
     }
 

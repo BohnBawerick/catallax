@@ -143,7 +143,7 @@ pub(super) fn vertices(
             let position = spline_start(spline)?;
             if let Some((surface, region, axis)) = ring_band(model, body, id, dec)? {
                 let point = position.each_ref().map(Rational::to_f64_nearest);
-                let at = surface.invert(point, region, None, dec)?;
+                let at = nurbs::invert(&surface, point, region, None, dec)?;
                 let [lo, hi] = region[axis];
                 let noise = 1e-9 * (hi - lo);
                 if (at[axis] - lo).abs() > noise && (at[axis] - hi).abs() > noise {

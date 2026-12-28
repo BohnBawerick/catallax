@@ -7,6 +7,7 @@
 //! The contract is `docs/pieces/02-shapes.md`.
 
 mod bezier_extrusion;
+pub mod binary64;
 mod bspline;
 mod curve;
 /// Certified offsets of curves along a direction.

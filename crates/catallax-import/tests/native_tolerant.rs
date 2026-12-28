@@ -370,7 +370,7 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
 #[test]
 fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface};
-    use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};
+    use catallax_import::tolerant::native::NativeUvCurve;
     use std::collections::BTreeMap;
 
     let source = common::elliptical_extrusion::SOURCE.as_bytes();
@@ -475,20 +475,8 @@ fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
                 ]
             });
         let carrier =
-            NativeUvCurve::from_source(&parsed, pcurve, &r("1"), AngleUnit::Radians, &mut dec)
-                .unwrap();
-        let mut endpoints = limits.map(|limit| {
-            carrier
-                .sample(
-                    NativeLocation {
-                        chart: 0,
-                        parameters: [limit, 0.0],
-                    },
-                    &mut dec,
-                )
-                .unwrap()
-                .0
-        });
+            NativeUvCurve::from_source(&parsed, pcurve, AngleUnit::Radians, &mut dec).unwrap();
+        let mut endpoints = limits.map(|limit| carrier.sample(limit, &mut dec).unwrap().0);
         if forward != sense {
             endpoints.reverse();
         }

@@ -115,9 +115,11 @@ pub(crate) fn crossings_known_to(
     }
     // The nearest point of the whole surface each time: a search that goes on
     // from the last foot stays on one turn of a thread.
+    let mut last = None;
     let mut read = |t: f64| -> Reading {
         let (p, d) = curve.at(t);
-        let foot = surface.foot(p, None);
+        let foot = surface.foot_after(p, last);
+        last = Some(foot.uv);
         // Beside a border the distance grows straight away from it.
         let normal = if foot.border {
             unit(sub(p, surface.point(foot.uv))).map(|n| mul(n, foot.signed.signum()))
@@ -617,6 +619,7 @@ mod tests {
             knots,
             controls: (0..6).map(|i| [0.01 * i as f64, heights[i], 0.0]).collect(),
             weights: None,
+            kept: Default::default(),
         });
         let hits = crossings(&edge, [0.0, 1.0], &wall, 1e-6, dec).unwrap();
         let through: Vec<f64> = hits.iter().filter(|h| h.through).map(|h| h.t).collect();
@@ -699,6 +702,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             controls: vec![[0.0, 0.0, 0.0], [1.0, 0.4, 0.0], [2.0, 0.0, 0.0]],
             weights: None,
+            kept: Default::default(),
         });
         let above = Surface::Plane(Frame::new([0.0, 1e-9, 0.0], [0.0, 1.0, 0.0], None).unwrap());
         assert_eq!(turn_in(&lobe, [0.0, 1e-9], [0.0, 1.0], &above), None);
@@ -746,6 +750,7 @@ mod tests {
             knots,
             controls,
             weights: None,
+            kept: Default::default(),
         });
         let wall = Surface::Plane(Frame::new([0.0; 3], [0.0, 1.0, 0.0], None).unwrap());
         let range = [0.0, 16.0];

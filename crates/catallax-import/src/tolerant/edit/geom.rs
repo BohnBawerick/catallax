@@ -3,6 +3,9 @@
 //! Angles are radians and lengths millimetres. A frame is right handed and
 //! orthonormal.
 
+use catallax_shapes::binary64::{
+    self, Axis, Conic, Jet, Knot, Net, Round, Strand, Tube, UNIT_ROUNDOFF, climb, quotients,
+};
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, Mutex};
 
@@ -174,97 +177,16 @@ impl Frame {
     pub fn vector(&self, l: V) -> V {
         std::array::from_fn(|i| l[0] * self.x[i] + l[1] * self.y[i] + l[2] * self.z[i])
     }
+    pub(super) fn own(&self) -> binary64::Frame {
+        let Self { o, x, y, z } = *self;
+        binary64::Frame { o, x, y, z }
+    }
 }
 
-/// The span of a clamped or unclamped knot vector that holds `t`.
-fn span(degree: usize, knots: &[f64], count: usize, t: f64) -> usize {
-    let (mut low, mut high) = (degree, count);
-    if t >= knots[count] {
-        let mut s = count - 1;
-        while s > degree && knots[s] >= knots[s + 1] {
-            s -= 1;
-        }
-        return s;
-    }
-    if t <= knots[degree] {
-        let mut s = degree;
-        while s + 1 < count && knots[s] >= knots[s + 1] {
-            s += 1;
-        }
-        return s;
-    }
-    while high - low > 1 {
-        let middle = (low + high) / 2;
-        if t < knots[middle] {
-            high = middle;
-        } else {
-            low = middle;
-        }
-    }
-    low
-}
-
-/// The basis functions of one span, each with its first two derivatives. The
-/// degrees that most splines have need no memory of their own.
-struct Basis {
-    room: [[f64; 3]; Self::ROOM],
-    more: Vec<[f64; 3]>,
-    count: usize,
-}
-impl Basis {
-    const ROOM: usize = 8;
-
-    /// Piegl and Tiller, "The NURBS Book", algorithm A2.3 to the second
-    /// derivative. A derivative of one degree follows from the functions of the
-    /// degree below as the functions do.
-    fn of(degree: usize, knots: &[f64], s: usize, t: f64) -> Self {
-        let count = degree + 1;
-        let mut out = Self {
-            room: [[0.0; 3]; Self::ROOM],
-            more: if count > Self::ROOM {
-                vec![[0.0; 3]; count]
-            } else {
-                Vec::new()
-            },
-            count,
-        };
-        let row = if count > Self::ROOM {
-            &mut out.more[..]
-        } else {
-            &mut out.room[..count]
-        };
-        row[0][0] = 1.0;
-        for d in 1..=degree {
-            // What the function before gives this one.
-            let mut given = [0.0; 3];
-            for i in 0..d {
-                let (a, b) = (knots[s + 1 + i - d], knots[s + 1 + i]);
-                let ([value, slope, _], width) = (row[i], b - a);
-                let mut next = [0.0; 3];
-                row[i] = given;
-                if width > 0.0 {
-                    next = [
-                        value * (t - a) / width,
-                        d as f64 * value / width,
-                        d as f64 * slope / width,
-                    ];
-                    row[i][0] += value * (b - t) / width;
-                    row[i][1] -= next[1];
-                    row[i][2] -= next[2];
-                }
-                given = next;
-            }
-            row[d] = given;
-        }
-        out
-    }
-    fn all(&self) -> &[[f64; 3]] {
-        if self.count > Self::ROOM {
-            &self.more
-        } else {
-            &self.room[..self.count]
-        }
-    }
+/// The length under which a move at `p` says nothing.
+pub(super) fn grain(p: V) -> f64 {
+    let far = p.iter().fold(0.0_f64, |most, x| most.max(x.abs()));
+    (8.0 * UNIT_ROUNDOFF * far).max(1e-13)
 }
 
 /// A point a fitted curve goes through, with its derivatives before and after.
@@ -275,6 +197,30 @@ pub(crate) struct Node<const D: usize> {
     pub d: [[f64; D]; 2],
 }
 
+/// A curve as a search for its nearest points goes through it, made once. It
+/// follows from the curve, so it tells no two curves apart. A copy starts
+/// without it, since a copy is what is changed.
+#[derive(Debug, Default)]
+pub(crate) struct Kept(std::sync::OnceLock<Option<Arc<Strand>>>);
+impl Kept {
+    fn strand<T: Into<Arc<Strand>>>(
+        &self,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<Arc<Strand>> {
+        self.0.get_or_init(|| make().map(Into::into)).clone()
+    }
+}
+impl Clone for Kept {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for Kept {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spline<const D: usize> {
@@ -282,30 +228,48 @@ pub(crate) struct Spline<const D: usize> {
     pub knots: Vec<f64>,
     pub controls: Vec<[f64; D]>,
     pub weights: Option<Vec<f64>>,
+    pub kept: Kept,
 }
 impl<const D: usize> Spline<D> {
     pub fn domain(&self) -> [f64; 2] {
         [self.knots[self.degree], self.knots[self.controls.len()]]
     }
+    fn axis(&self) -> Axis<'_> {
+        Axis::taken(self.degree, &self.knots, &[], self.controls.len())
+    }
     pub fn at(&self, t: f64) -> ([f64; D], [f64; D]) {
+        let [p, d] = self.jet(t);
+        (p, d)
+    }
+    /// The point and its first derivatives, up to two, held to the ends.
+    fn jet<const O: usize>(&self, t: f64) -> [[f64; D]; O] {
+        let mut out = [[0.0; D]; O];
         let [low, high] = self.domain();
-        let t = t.clamp(low, high);
-        let s = span(self.degree, &self.knots, self.controls.len(), t);
-        let row = Basis::of(self.degree, &self.knots, s, t);
-        let (mut p, mut d) = ([0.0; D], [0.0; D]);
-        let (mut w, mut dw) = (0.0, 0.0);
-        for (i, [n, m, _]) in row.all().iter().enumerate() {
-            let at = s - self.degree + i;
-            let weight = self.weights.as_ref().map_or(1.0, |w| w[at]);
-            for k in 0..D {
-                p[k] += n * weight * self.controls[at][k];
-                d[k] += m * weight * self.controls[at][k];
-            }
-            w += n * weight;
-            dw += m * weight;
+        if low >= high {
+            out[0] = self.controls[0];
+            return out;
         }
-        let point: [f64; D] = std::array::from_fn(|k| p[k] / w);
-        (point, std::array::from_fn(|k| (d[k] - point[k] * dw) / w))
+        let axis = self.axis();
+        let t = t.clamp(low, high);
+        let s = axis.span(t, Knot::Starts);
+        let mut weights = [0.0; O];
+        for (k, row) in axis.rows::<O>(s, t).iter().enumerate() {
+            for (i, share) in row.iter().enumerate() {
+                let at = s - self.degree + i;
+                let share = share * self.weights.as_ref().map_or(1.0, |w| w[at]);
+                weights[k] += share;
+                for x in 0..D {
+                    out[k][x] += share * self.controls[at][x];
+                }
+            }
+        }
+        quotients(out, weights)
+    }
+    /// Whether points of it can be worked out: a knot vector with a width, of no
+    /// higher a degree than there is room for.
+    pub fn is_sound(&self) -> bool {
+        Axis::new(self.degree, &self.knots, self.controls.len()).is_some()
+            && self.weights.iter().flatten().all(|w| *w > 0.0)
     }
     /// The cubic through points with their derivatives: the one a node is
     /// reached with, and the one it is left with. They differ at a corner.
@@ -333,6 +297,7 @@ impl<const D: usize> Spline<D> {
             knots,
             controls,
             weights: None,
+            kept: Default::default(),
         }
     }
     /// The part between two parameters of one span, as Bezier controls in
@@ -341,33 +306,19 @@ impl<const D: usize> Spline<D> {
     where
         [f64; D]: Into<[f64; 3]>,
     {
-        let n = self.degree;
-        let s = span(n, &self.knots, self.controls.len(), 0.5 * (a + b));
-        (0..=n)
-            .map(|i| {
-                let mut row: Vec<[f64; 4]> = (s - n..=s)
-                    .map(|at| {
-                        let w = self.weights.as_ref().map_or(1.0, |w| w[at]);
-                        let [x, y, z]: [f64; 3] = self.controls[at].into();
-                        [x * w, y * w, z * w, w]
-                    })
-                    .collect();
-                for step in 1..=n {
-                    let t = if step <= n - i { a } else { b };
-                    row = (0..row.len() - 1)
-                        .map(|j| {
-                            let at = s - n + step + j;
-                            let (low, high) = (self.knots[at], self.knots[at + n + 1 - step]);
-                            let share = (t - low) / (high - low);
-                            std::array::from_fn(|k| {
-                                (1.0 - share) * row[j][k] + share * row[j + 1][k]
-                            })
-                        })
-                        .collect();
-                }
-                row[0]
-            })
-            .collect()
+        let axis = self.axis();
+        let s = axis.span(0.5 * (a + b), Knot::Starts);
+        let row: Vec<[f64; 4]> = (s - self.degree..=s).map(|at| self.weighted(at)).collect();
+        axis.restricted(s, &row, [a, b])
+    }
+    /// A control times its weight, with the weight.
+    fn weighted(&self, at: usize) -> [f64; 4]
+    where
+        [f64; D]: Into<[f64; 3]>,
+    {
+        let w = self.weights.as_ref().map_or(1.0, |w| w[at]);
+        let [x, y, z]: [f64; 3] = self.controls[at].into();
+        [x * w, y * w, z * w, w]
     }
     /// The part of a smooth cubic between two parameters, as a curve by itself.
     pub fn part(&self, range: [f64; 2]) -> Self {
@@ -394,6 +345,7 @@ impl<const D: usize> Spline<D> {
             knots,
             controls: patch.controls.iter().map(|row| row[0].into()).collect(),
             weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+            kept: Default::default(),
         }
     }
     /// The part between two parameters as a curve that ends there: a patch of one
@@ -409,6 +361,7 @@ impl<const D: usize> Spline<D> {
             knots,
             controls: patch.controls.iter().map(|row| row[0].into()).collect(),
             weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+            kept: Default::default(),
         }
     }
     /// The curve carried on straight past its ends to cover a range.
@@ -521,38 +474,90 @@ impl Curve {
             _ => None,
         }
     }
+    fn conic(&self) -> Option<(&Frame, Conic)> {
+        match self {
+            Self::Ellipse { f, a, b } => Some((f, Conic::Ellipse([*a, *b]))),
+            Self::Hyperbola { f, a, b } => Some((f, Conic::Hyperbola([*a, *b]))),
+            Self::Parabola { f, focal } => Some((f, Conic::Parabola(*focal))),
+            Self::Line { .. } | Self::Spline(_) => None,
+        }
+    }
     /// The point and its first derivative.
     pub fn at(&self, t: f64) -> (V, V) {
+        if let Self::Spline(s) = self {
+            let [low, high] = s.domain();
+            let (p, d) = s.at(t);
+            // Past its ends a spline runs on along its end tangent.
+            return (along(p, d, t - t.clamp(low, high)), d);
+        }
+        let [p, d, _] = self.jet(t);
+        (p, d)
+    }
+    /// The point and its first two derivatives.
+    pub(super) fn jet(&self, t: f64) -> [V; 3] {
         match self {
-            Self::Line { o, d } => (along(*o, *d, t), *d),
-            Self::Ellipse { f, a, b } => {
-                let (s, c) = libm::sincos(t);
-                (f.point([a * c, b * s, 0.0]), f.vector([-a * s, b * c, 0.0]))
-            }
-            Self::Hyperbola { f, a, b } => {
-                let (s, c) = (libm::sinh(t), libm::cosh(t));
-                (f.point([a * c, b * s, 0.0]), f.vector([a * s, b * c, 0.0]))
-            }
-            Self::Parabola { f, focal } => (
-                f.point([focal * t * t, 2.0 * focal * t, 0.0]),
-                f.vector([2.0 * focal * t, 2.0 * focal, 0.0]),
-            ),
+            Self::Line { o, d } => [along(*o, *d, t), *d, [0.0; 3]],
             Self::Spline(s) => {
                 let [low, high] = s.domain();
-                let (p, d) = s.at(t);
-                // Past its ends a spline runs on along its end tangent.
-                if t < low {
-                    (along(p, d, t - low), d)
-                } else if t > high {
-                    (along(p, d, t - high), d)
+                if (low..=high).contains(&t) {
+                    s.jet(t)
                 } else {
-                    (p, d)
+                    let (p, d) = self.at(t);
+                    [p, d, [0.0; 3]]
                 }
+            }
+            Self::Ellipse { .. } | Self::Hyperbola { .. } | Self::Parabola { .. } => {
+                let (f, conic) = self.conic().expect("a conic");
+                let [p, d, bend] = conic.jet(t).map(|[x, y]| [x, y, 0.0]);
+                [f.point(p), f.vector(d), f.vector(bend)]
             }
         }
     }
+    /// The part between two parameters as a spline through the same points. A
+    /// spline keeps its own.
+    pub(super) fn strand(&self, range: [f64; 2]) -> Option<Arc<Strand>> {
+        if let Self::Spline(s) = self {
+            return s.kept.strand(|| {
+                let controls = (0..s.controls.len()).map(|at| s.weighted(at));
+                Strand::new(s.degree, s.knots.clone(), controls.collect())
+            });
+        }
+        self.part(range).map(Arc::new)
+    }
+    fn part(&self, range: [f64; 2]) -> Option<Strand> {
+        match self {
+            Self::Line { .. } => {
+                let ends = range.map(|t| {
+                    let [x, y, z] = self.point(t);
+                    [x, y, z, 1.0]
+                });
+                let [low, high] = range;
+                Strand::new(1, vec![low, low, high, high], ends.to_vec())
+            }
+            _ => {
+                let (f, conic) = self.conic()?;
+                conic.strand(&f.own(), range)
+            }
+        }
+    }
+    /// The curve's parameter at one of [`Self::strand`]'s.
+    pub(super) fn of_strand(&self, strand: &Strand, x: f64) -> f64 {
+        let Some((_, conic)) = self.conic() else {
+            return x;
+        };
+        let ([low, high], inner) = (strand.domain(), strand.breaks());
+        let after = inner.partition_point(|knot| *knot <= x);
+        let from = if after == 0 { low } else { inner[after - 1] };
+        conic.between([from, inner.get(after).copied().unwrap_or(high)], x)
+    }
     pub fn point(&self, t: f64) -> V {
-        self.at(t).0
+        match self {
+            Self::Spline(s) if (s.domain()[0]..=s.domain()[1]).contains(&t) => {
+                let [p] = s.jet(t);
+                p
+            }
+            _ => self.at(t).0,
+        }
     }
     pub fn tangent(&self, t: f64) -> Option<V> {
         unit(self.at(t).1)
@@ -560,37 +565,18 @@ impl Curve {
     pub fn period(&self) -> Option<f64> {
         matches!(self, Self::Ellipse { .. }).then_some(TAU)
     }
-    /// The parameter of the nearest point, by Newton steps from a start.
+    /// The parameter of the nearest point that steps from a start lead to.
     pub fn refine(&self, p: V, start: f64, range: Option<[f64; 2]>) -> f64 {
-        let clamp = |t: f64| range.map_or(t, |[a, b]| t.clamp(a, b));
-        let mut t = clamp(start);
-        let mut best = (dist(self.point(t), p), t);
-        for _ in 0..30 {
-            let (q, d) = self.at(t);
-            let speed = dot(d, d);
-            if speed <= 0.0 {
-                break;
-            }
-            let h = 1e-5 * (1.0 + t.abs());
-            let second = mul(sub(self.at(t + h).1, self.at(t - h).1), 0.5 / h);
-            let off = sub(q, p);
-            let slope = dot(off, d);
-            let curve = speed + dot(off, second);
-            let step = slope / if curve > 0.25 * speed { curve } else { speed };
-            let next = clamp(t - step);
-            let moved = (next - t).abs();
-            t = next;
-            let gap = dist(self.point(t), p);
-            if gap < best.0 {
-                best = (gap, t);
-            }
-            // Where the numbers are large, their last digit is a longer step.
-            let last = 4.0 * f64::EPSILON * p.iter().map(|x| x.abs()).fold(0.0, f64::max);
-            if moved * speed.sqrt() < last.max(1e-13) {
-                break;
-            }
-        }
-        best.1
+        let jet = |[t, _]: Uv| {
+            let [q, d, bend] = self.jet(t);
+            Some(Jet {
+                p: q,
+                d: [d, [0.0; 3]],
+                dd: [bend, [0.0; 3], [0.0; 3]],
+            })
+        };
+        let found = climb(jet, p, [start, 0.0], [range, None], [false; 2], grain(p));
+        found.map_or(start, |found| found.uv[0])
     }
     /// The parameter of the nearest point of the whole curve, on the branch
     /// nearest `near` for a closed one.
@@ -598,51 +584,25 @@ impl Curve {
         let turn = |t: f64| t + ((near - t) / TAU).round() * TAU;
         match self {
             Self::Line { o, d } => dot(sub(p, *o), *d) / dot(*d, *d),
-            Self::Ellipse { f, a, b } => {
+            Self::Ellipse { f, a, b } if a.total_cmp(b).is_eq() => {
                 let l = f.local(p);
-                if a.total_cmp(b).is_eq() {
-                    return turn(libm::atan2(l[1], l[0]));
-                }
-                let start = libm::atan2(l[1] * a, l[0] * b);
-                let mut best = (f64::INFINITY, start);
-                for k in 0..4 {
-                    let t = self.refine(p, start + f64::from(k) * PI / 2.0, None);
-                    let gap = dist(self.point(t), p);
-                    if gap < best.0 - 1e-14 {
-                        best = (gap, t);
-                    }
-                }
-                turn(best.1)
+                turn(libm::atan2(l[1], l[0]))
             }
-            Self::Hyperbola { f, b, .. } => self.refine(p, libm::asinh(f.local(p)[1] / b), None),
-            Self::Parabola { f, focal } => self.refine(p, f.local(p)[1] / (2.0 * focal), None),
             Self::Spline(s) => {
                 let range = s.domain();
-                let breaks = s.breaks(range);
-                let mut best = (f64::INFINITY, range[0]);
-                for pair in breaks.windows(2) {
-                    for k in 0..=6 {
-                        let t = pair[0] + (pair[1] - pair[0]) * f64::from(k) / 6.0;
-                        let gap = dist(self.point(t), p);
-                        if gap < best.0 {
-                            best = (gap, t);
-                        }
-                    }
-                }
-                let t = self.refine(p, best.1, Some(range));
-                // A closed curve goes on past its joint: near it, the other
-                // end may hold the nearest point.
-                let joint = self.point(range[0]);
-                if dist(joint, self.point(range[1])) > 1e-9 {
-                    return t;
-                }
-                let step = 1e-3 * (range[1] - range[0]);
-                [range[0] + step, range[1] - step]
-                    .into_iter()
-                    .map(|start| self.refine(p, start, Some(range)))
-                    .chain([t])
-                    .min_by(|a, b| dist(self.point(*a), p).total_cmp(&dist(self.point(*b), p)))
-                    .expect("three candidates")
+                // A closed curve has its joint at both ends. The search starts at
+                // the first, and the other is no nearer.
+                let joint =
+                    (dist(self.point(range[0]), self.point(range[1])) < 1e-9).then_some(range[0]);
+                self.strand(range)
+                    .and_then(|strand| strand.nearest(p, joint, false, || true))
+                    .map_or(range[0], |found| found.at.uv[0])
+            }
+            Self::Ellipse { .. } | Self::Hyperbola { .. } | Self::Parabola { .. } => {
+                let (f, conic) = self.conic().expect("a conic");
+                let [x, y, _] = f.local(p);
+                let t = conic.foot([x, y]);
+                if self.period().is_some() { turn(t) } else { t }
             }
         }
     }
@@ -690,6 +650,7 @@ impl Curve {
                 knots: vec![low; 3],
                 controls: vec![self.point(low)],
                 weights: None,
+                kept: Default::default(),
             };
             let mut weights = vec![1.0];
             for k in 0..n {
@@ -869,16 +830,12 @@ struct Cell {
     bounds: Bounds,
     part: [[f64; 2]; 2],
 }
-impl Cell {
-    fn middle(&self) -> Uv {
-        self.part.map(|[a, b]| 0.5 * (a + b))
-    }
-}
 
 /// The pieces of a patch that a search for a foot goes through, and whether
 /// the patch closes on itself in each direction. Read once.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Samples {
+    net: std::sync::OnceLock<std::sync::Arc<Net>>,
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
@@ -897,29 +854,37 @@ impl Patch {
         let count = [self.controls.len(), self.controls[0].len()];
         std::array::from_fn(|i| [self.knots[i][self.degree[i]], self.knots[i][count[i]]])
     }
+    /// The patch as points are worked out on it.
+    fn net(&self) -> &Net {
+        self.samples.net.get_or_init(|| {
+            std::sync::Arc::new(self.read().expect("a patch checked where it was made"))
+        })
+    }
+    /// The controls, to be changed. What was kept of the patch as it was is
+    /// dropped, or it would go on answering for the old one.
+    pub fn change(&mut self) -> &mut Vec<Vec<V>> {
+        self.samples = Samples::default();
+        &mut self.controls
+    }
+    fn read(&self) -> Option<Net> {
+        let controls = self.homogeneous().into_iter().flatten().collect();
+        Net::new(self.degree, self.knots.clone(), controls)
+    }
+    /// The patch, if points of it can be worked out.
+    pub fn sound(self) -> Option<Self> {
+        let net = self.read()?;
+        let _ = self.samples.net.set(std::sync::Arc::new(net));
+        Some(self)
+    }
     pub fn at(&self, uv: Uv) -> (V, V, V) {
-        let sums = self.sums(uv, |[n, dn, _], [m, dm, _]| [n * m, dn * m, n * dm]);
-        let (p, w) = place(sums[0]);
-        (p, slope(sums[1], p, w), slope(sums[2], p, w))
+        let Jet { p, d: [du, dv], .. } = self.net().slopes(uv, Knot::Starts);
+        (p, du, dv)
     }
     /// The three second derivatives beside what [`Self::at`] gives: twice along
     /// the first parameter, once along each, and twice along the second.
     fn bends(&self, uv: Uv) -> ((V, V, V), [V; 3]) {
-        let sums = self.sums(uv, |[n, dn, ddn], [m, dm, ddm]| {
-            [n * m, dn * m, n * dm, ddn * m, dn * dm, n * ddm]
-        });
-        let (p, w) = place(sums[0]);
-        let (du, dv) = (slope(sums[1], p, w), slope(sums[2], p, w));
-        let [wu, wv] = [sums[1][3], sums[2][3]];
-        let twice = |sum: [f64; 4], a: (V, f64), b: (V, f64)| -> V {
-            std::array::from_fn(|k| (sum[k] - p[k] * sum[3] - a.0[k] * a.1 - b.0[k] * b.1) / w)
-        };
-        let bends = [
-            twice(sums[3], (du, wu), (du, wu)),
-            twice(sums[4], (du, wv), (dv, wu)),
-            twice(sums[5], (dv, wv), (dv, wv)),
-        ];
-        ((p, du, dv), bends)
+        let Jet { p, d: [du, dv], dd } = self.net().jet(uv, Knot::Starts);
+        ((p, du, dv), dd)
     }
     /// [`Surface::pole_normal`] of a border along either parameter.
     fn pole_normal(&self, uv: Uv) -> Option<V> {
@@ -940,50 +905,6 @@ impl Patch {
             normal_of(du, inward(0))
         }
     }
-    /// Sums of the controls in homogeneous coordinates, by factors from the
-    /// basis functions of both directions.
-    fn sums<const N: usize>(
-        &self,
-        uv: Uv,
-        factors: impl Fn([f64; 3], [f64; 3]) -> [f64; N],
-    ) -> [[f64; 4]; N] {
-        let domain = self.domain();
-        let count = [self.controls.len(), self.controls[0].len()];
-        let read = |i: usize| {
-            let t = uv[i].clamp(domain[i][0], domain[i][1]);
-            let s = span(self.degree[i], &self.knots[i], count[i], t);
-            (s, Basis::of(self.degree[i], &self.knots[i], s, t))
-        };
-        let [(first, along), (second, across)] = [read(0), read(1)];
-        let mut sums = [[0.0f64; 4]; N];
-        for (i, n) in along.all().iter().enumerate() {
-            let a = first - self.degree[0] + i;
-            for (j, m) in across.all().iter().enumerate() {
-                let b = second - self.degree[1] + j;
-                let w = self.weights.as_ref().map_or(1.0, |w| w[a][b]);
-                let p = self.controls[a][b];
-                let h = [p[0] * w, p[1] * w, p[2] * w, w];
-                for (sum, factor) in sums.iter_mut().zip(factors(*n, *m)) {
-                    for k in 0..4 {
-                        sum[k] += factor * h[k];
-                    }
-                }
-            }
-        }
-        sums
-    }
-}
-
-/// A point from homogeneous coordinates, and its weight.
-fn place(sum: [f64; 4]) -> (V, f64) {
-    let w = sum[3];
-    (std::array::from_fn(|k| sum[k] / w), w)
-}
-
-/// A derivative of the point `p` of weight `w` from that of its homogeneous
-/// coordinates.
-fn slope(sum: [f64; 4], p: V, w: f64) -> V {
-    std::array::from_fn(|k| (sum[k] - p[k] * sum[3]) / w)
 }
 
 impl Patch {
@@ -1182,54 +1103,14 @@ impl Patch {
     /// direction, as that part's own Bezier patch (Ramshaw, "Blossoming",
     /// 1987), in homogeneous coordinates. The part lies in their hull.
     pub fn net4(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
-        let [p, q] = self.degree;
-        // One control of the part, from the controls of its span in place.
-        let blossom = |i: usize, d: &mut [[f64; 4]], high: usize| {
-            let (degree, knots, s) = (self.degree[i], &self.knots[i], spans[i]);
-            for r in 1..=degree {
-                let t = part[i][usize::from(r <= high)];
-                for j in (r..=degree).rev() {
-                    let (from, to) = (knots[s + j - degree], knots[s + 1 + j - r]);
-                    let a = if to > from {
-                        (t - from) / (to - from)
-                    } else {
-                        0.0
-                    };
-                    d[j] = std::array::from_fn(|k| (1.0 - a) * d[j - 1][k] + a * d[j][k]);
-                }
-            }
-            d[degree]
-        };
-        let own = |a: usize, b: usize| {
-            let (c, w) = (
-                self.controls[a][b],
-                self.weights.as_ref().map_or(1.0, |w| w[a][b]),
-            );
-            [c[0] * w, c[1] * w, c[2] * w, w]
-        };
-        let mut line = vec![[0.0; 4]; p.max(q) + 1];
-        let mut rows = vec![vec![[0.0; 4]; q + 1]; p + 1];
-        for (a, row) in rows.iter_mut().enumerate() {
-            for (high, out) in row.iter_mut().enumerate() {
-                for (b, c) in line[..=q].iter_mut().enumerate() {
-                    *c = own(spans[0] - p + a, spans[1] - q + b);
-                }
-                *out = blossom(1, &mut line[..=q], high);
-            }
-        }
-        let mut out = vec![vec![[0.0; 4]; q + 1]; p + 1];
-        for (high, row) in out.iter_mut().enumerate() {
-            for (b, out) in row.iter_mut().enumerate() {
-                for (c, own) in line.iter_mut().zip(&rows) {
-                    *c = own[b];
-                }
-                *out = blossom(0, &mut line[..=p], high);
-            }
-        }
-        out
+        self.net()
+            .piece_on(spans, part)
+            .chunks(self.degree[1] + 1)
+            .map(<[_]>::to_vec)
+            .collect()
     }
     /// [`Self::net4`] as points.
-    fn net(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
+    fn points(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
         self.net4(spans, part)
             .into_iter()
             .map(|row| {
@@ -1260,7 +1141,7 @@ impl Patch {
             }
             let mut out = Vec::new();
             while let Some((spans, part, depth)) = stack.pop() {
-                let net = self.net(spans, part);
+                let net = self.points(spans, part);
                 let mut bounds = Bounds::EMPTY;
                 // How far the net bends along each direction: its second
                 // differences against its size.
@@ -1439,7 +1320,7 @@ impl Patch {
         };
         let mut all = self.knots.clone();
         all[i] = knots;
-        Some(Self {
+        Self {
             degree: self.degree,
             knots: all,
             controls: net(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
@@ -1449,7 +1330,8 @@ impl Patch {
                     .collect()
             }),
             samples: Samples::default(),
-        })
+        }
+        .sound()
     }
     /// A box round the patch over a range of its parameters.
     pub fn bounds_over(&self, range: [[f64; 2]; 2]) -> Bounds {
@@ -1472,7 +1354,7 @@ impl Patch {
                     .find(|s| cell.part[i][0] < self.knots[i][s + 1])
                     .unwrap_or(last)
             });
-            for c in self.net(spans, part).into_iter().flatten() {
+            for c in self.points(spans, part).into_iter().flatten() {
                 out.take(c);
             }
         }
@@ -1483,183 +1365,28 @@ impl Patch {
         let (domain, closed) = (self.domain(), self.closed());
         (0..2).any(|i| !closed[i] && (uv[i] <= domain[i][0] || uv[i] >= domain[i][1]))
     }
-    /// The nearest point.
-    ///
-    /// The search goes down from the middle of the piece whose box is
-    /// nearest, then from every other piece whose box is nearer than the best
-    /// point so far. A piece it leaves out has nothing nearer.
-    fn nearest(&self, p: V) -> Spot {
-        let cells = self.cells();
-        count_uncharged_work(cells.len() as u64 / 16);
-        let away = |cell: &Cell| {
-            let b = &cell.bounds;
-            let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
-            norm(off)
-        };
-        // The nearest box first, and of boxes that hold the point the one
-        // whose middle is nearest.
-        let mut order: Vec<(f64, f64, usize)> = cells
-            .iter()
-            .enumerate()
-            .map(|(i, cell)| {
-                (
-                    away(cell),
-                    dist(mid(cell.bounds.low, cell.bounds.high), p),
-                    i,
-                )
-            })
-            .collect();
-        let mut best = Spot {
-            gap: f64::INFINITY,
-            uv: [0.0; 2],
-            at: ([0.0; 3], [0.0; 3], [0.0; 3]),
-        };
-        while let Some(k) = (0..order.len()).min_by(|a, b| {
-            let (a, b) = (order[*a], order[*b]);
-            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-        }) {
-            let (gap, _, i) = order.swap_remove(k);
-            if gap >= best.gap - 1e-9 {
-                break;
-            }
-            let found = self.descend(p, cells[i].middle());
-            if found.gap < best.gap {
-                best = found;
-            }
-            order.retain(|cell| cell.0 < best.gap - 1e-9);
-        }
-        best
-    }
-    /// The nearest point that steps from a start lead to.
-    ///
-    /// They are Newton's for the square of the distance (Piegl and Tiller, "The
-    /// NURBS Book", section 6.1). The surface's own bends count: for a point as
-    /// far off a nose as the nose is round, steps by the first derivatives
-    /// alone go as far past the foot as they came from before it.
-    fn descend(&self, p: V, start: Uv) -> Spot {
-        let domain = self.domain();
-        let closed = self.closed();
-        // A closed direction has no borders to stop at.
-        let into = |t: f64, i: usize| {
-            let [from, to] = domain[i];
-            if closed[i] && !(from..=to).contains(&t) {
-                from + (t - from).rem_euclid(to - from)
-            } else {
-                t.clamp(from, to)
-            }
-        };
-        let mut uv: Uv = std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
-        // On the surface the bends change nothing, to the last digits.
-        const ON: f64 = 1e-7;
-        let read = |uv: Uv, off: bool| -> ((V, V, V), [V; 3]) {
+    /// The parameters of the nearest point there is. `near` is where the search
+    /// looks first, and does not change what it finds.
+    fn nearest(&self, p: V, near: Option<Uv>) -> Uv {
+        let look = || {
             count_uncharged_work(1);
-            if off {
-                self.bends(uv)
-            } else {
-                (self.at(uv), [[0.0; 3]; 3])
-            }
+            true
         };
-        // Each place is read once: where a step ends, the next starts.
-        let (mut at, mut bends) = read(uv, true);
-        let mut best = Spot {
-            gap: f64::INFINITY,
-            uv,
-            at,
-        };
-        // Near the foot of a point off the surface the distance turns so
-        // slowly that its last digit hides a step of 1e-8. So a step that is
-        // no farther but for that digit counts, and the last one is the best.
-        let last = 4.0 * f64::EPSILON * p.iter().map(|x| x.abs()).fold(0.0, f64::max);
-        for _ in 0..40 {
-            let (q, du, dv) = at;
-            let off = sub(p, q);
-            let gap = norm(off);
-            if gap <= best.gap + last {
-                best = Spot { gap, uv, at };
-            }
-            // The borders are held.
-            let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
-            let (e, g) = (dot(off, du), dot(off, dv));
-            let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
-                !closed[i] && ((t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0))
-            });
-            if held == [true; 2] {
-                break;
-            }
-            let step = |[a, b, c]: [f64; 3]| match held {
-                [true, _] => [0.0, if c > 0.0 { g / c } else { 0.0 }],
-                [_, true] => [if a > 0.0 { e / a } else { 0.0 }, 0.0],
-                _ => {
-                    let det = a * c - b * b;
-                    if det <= 1e-14 * a * c {
-                        [
-                            if a > 0.0 { e / a } else { 0.0 },
-                            if a > 0.0 || c <= 0.0 { 0.0 } else { g / c },
-                        ]
-                    } else {
-                        [(e * c - g * b) / det, (g * a - e * b) / det]
-                    }
-                }
-            };
-            // Where the bends leave no least, as past the middle of a hollow,
-            // the first derivatives alone lead on. Far from the foot the bends
-            // may say little of the way to it. That shows where the distance
-            // falls by less than a quarter of what they tell, the usual measure
-            // of a trust region (Nocedal and Wright, Numerical Optimization,
-            // 4.1). Then the step that leads nearer is taken.
-            let [x, y, z] = bends.map(|bend| dot(off, bend));
-            let [x, y, z] = [a - x, b - y, c - z];
-            let least = x > 0.0 && z > 0.0 && x * z - y * y > 1e-6 * a * c;
-            let tried = |step: Uv, halvings: i32| {
-                (0..halvings).find_map(|k| {
-                    let share = 0.5f64.powi(k);
-                    let next: Uv = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
-                    let there = read(next, gap > ON);
-                    let far = dist(there.0.0, p);
-                    (far <= gap + last).then_some((next, there, far))
-                })
-            };
-            let told = |next: Uv, far: f64| {
-                let [s, t] = [next[0] - uv[0], next[1] - uv[1]];
-                let fall = e * s + g * t - 0.5 * (x * s * s + 2.0 * y * s * t + z * t * t);
-                0.5 * (gap - far) * (gap + far) + gap * last >= 0.25 * fall
-            };
-            let full = if least {
-                tried(step([x, y, z]), 3)
-            } else {
-                None
-            };
-            let found = match full {
-                Some((next, _, far)) if told(next, far) => full,
-                _ => [full, tried(step([a, b, c]), 8)]
-                    .into_iter()
-                    .flatten()
-                    .min_by(|a, b| a.2.total_cmp(&b.2)),
-            };
-            let Some((next, there, _)) = found else {
-                break;
-            };
-            let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
-            (uv, (at, bends)) = (next, there);
-            if moved < last.max(1e-13) {
-                break;
-            }
-        }
-        let gap = dist(at.0, p);
-        if gap <= best.gap + last {
-            best = Spot { gap, uv, at };
-        }
-        best
+        let found = self.net().nearest(p, near, self.closed(), look);
+        found.map_or(self.domain().map(|[a, b]| 0.5 * (a + b)), |found| {
+            found.at.uv
+        })
     }
-}
-
-/// A place on a patch that was found for a point: how far it is from the point,
-/// and what the patch is there.
-#[derive(Clone, Copy, Debug)]
-struct Spot {
-    gap: f64,
-    uv: Uv,
-    at: (V, V, V),
+    /// The parameters of the nearest point that steps from a start lead to.
+    fn descend(&self, p: V, start: Uv) -> Uv {
+        let net = self.net();
+        let jet = |uv| {
+            count_uncharged_work(1);
+            Some(net.jet(uv, Knot::Starts))
+        };
+        let limits = self.domain().map(Some);
+        climb(jet, p, start, limits, self.closed(), net.grain(p)).map_or(start, |found| found.uv)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2001,57 +1728,55 @@ impl Surface {
             _ => None,
         }
     }
+    /// A surface with a formula, and its frame.
+    fn round(&self) -> Option<(&Frame, Round)> {
+        Some(match self {
+            Self::Plane(f) => (f, Round::Plane),
+            Self::Cylinder { f, r } => (f, Round::Cylinder(*r)),
+            Self::Cone { f, r, slope } => (
+                f,
+                Round::Cone {
+                    r: *r,
+                    slope: *slope,
+                },
+            ),
+            Self::Sphere { f, r } => (f, Round::Sphere(*r)),
+            Self::Torus { f, major, minor } => (
+                f,
+                Round::Torus {
+                    major: *major,
+                    minor: *minor,
+                    tube: Tube::Outer,
+                },
+            ),
+            Self::Patch(_) | Self::Revolution { .. } => return None,
+        })
+    }
     /// The point and the two first derivatives.
-    pub fn at(&self, [u, v]: Uv) -> (V, V, V) {
+    pub fn at(&self, uv: Uv) -> (V, V, V) {
         match self {
-            Self::Plane(f) => (f.point([u, v, 0.0]), f.x, f.y),
-            Self::Cylinder { f, r } => {
-                let (s, c) = libm::sincos(u);
-                (
-                    f.point([r * c, r * s, v]),
-                    f.vector([-r * s, r * c, 0.0]),
-                    f.z,
-                )
-            }
-            Self::Cone { f, r, slope } => {
-                let (s, c) = libm::sincos(u);
-                let q = r + v * slope;
-                (
-                    f.point([q * c, q * s, v]),
-                    f.vector([-q * s, q * c, 0.0]),
-                    f.vector([slope * c, slope * s, 1.0]),
-                )
-            }
-            Self::Sphere { f, r } => {
-                let ((s, c), (sv, cv)) = (libm::sincos(u), libm::sincos(v));
-                (
-                    f.point([r * cv * c, r * cv * s, r * sv]),
-                    f.vector([-r * cv * s, r * cv * c, 0.0]),
-                    f.vector([-r * sv * c, -r * sv * s, r * cv]),
-                )
-            }
-            Self::Torus { f, major, minor } => {
-                let ((s, c), (sv, cv)) = (libm::sincos(u), libm::sincos(v));
-                let q = major + minor * cv;
-                (
-                    f.point([q * c, q * s, minor * sv]),
-                    f.vector([-q * s, q * c, 0.0]),
-                    f.vector([-minor * sv * c, -minor * sv * s, minor * cv]),
-                )
-            }
-            Self::Patch(p) => p.at([u, v]),
+            Self::Patch(p) => p.at(uv),
             Self::Revolution { curve, f, .. } => {
-                let (p, d) = curve.at(v);
-                let (l, m) = (f.local(p), f.local(add(f.o, d)));
-                let (s, c) = libm::sincos(u);
+                let (p, d) = curve.at(uv[1]);
+                let (l, m) = (f.local(p), f.vector_local(d));
+                let (s, c) = libm::sincos(uv[0]);
                 let turn = |q: V| [q[0] * c - q[1] * s, q[0] * s + q[1] * c, q[2]];
                 let q = turn(l);
                 (f.point(q), f.vector([-q[1], q[0], 0.0]), f.vector(turn(m)))
             }
+            _ => {
+                let (f, round) = self.round().expect("a surface with a formula");
+                let Jet { p, d: [du, dv], .. } = round.jet(&f.own(), uv);
+                (p, du, dv)
+            }
         }
     }
     pub fn point(&self, uv: Uv) -> V {
-        self.at(uv).0
+        match (self, self.round()) {
+            (_, Some((f, round))) => round.point(&f.own(), uv).0,
+            (Self::Patch(p), _) => p.net().point(uv),
+            _ => self.at(uv).0,
+        }
     }
     /// The parts of a line in which it can be within `near` of the surface, in
     /// order and apart. Elsewhere no search need look.
@@ -2125,101 +1850,35 @@ impl Surface {
         let at = self.at(uv);
         foot_at(p, uv, at.0, self.normal_from(uv, at), border)
     }
-    fn foot_of_spot(&self, p: V, patch: &Patch, spot: Spot) -> Foot {
-        let normal = self.normal_from(spot.uv, spot.at);
-        foot_at(p, spot.uv, spot.at.0, normal, patch.at_border(spot.uv))
-    }
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
     pub fn foot(&self, p: V, seed: Option<Uv>) -> Foot {
-        let near =
-            |t: f64, axis: usize| seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU);
+        self.foot_near(p, seed, None)
+    }
+    /// The nearest of the whole surface. `near` is where the search looks first:
+    /// a foot close by makes it shorter, and does not change what it finds.
+    pub fn foot_after(&self, p: V, near: Option<Uv>) -> Foot {
+        self.foot_near(p, None, near)
+    }
+    fn foot_near(&self, p: V, seed: Option<Uv>, near: Option<Uv>) -> Foot {
+        if let Some((f, round)) = self.round() {
+            let l = f.local(p);
+            let own = round.foot(l, 0.0, 0.0);
+            let normal = round.outward(own);
+            let mut uv = own;
+            for (axis, turn) in self.periods().into_iter().enumerate() {
+                if let (Some(turn), Some(seed)) = (turn, seed) {
+                    uv[axis] += ((seed[axis] - uv[axis]) / turn).round() * turn;
+                }
+            }
+            return Foot {
+                uv,
+                signed: dot(sub(l, round.place(own)), normal),
+                normal: f.vector(normal),
+                border: false,
+            };
+        }
         match self {
-            Self::Plane(f) => {
-                let l = f.local(p);
-                Foot {
-                    uv: [l[0], l[1]],
-                    signed: l[2],
-                    normal: f.z,
-                    border: false,
-                }
-            }
-            Self::Cylinder { f, r } => {
-                let l = f.local(p);
-                let q = l[0].hypot(l[1]);
-                let (c, s) = if q > 0.0 {
-                    (l[0] / q, l[1] / q)
-                } else {
-                    (1.0, 0.0)
-                };
-                Foot {
-                    uv: [near(libm::atan2(s, c), 0), l[2]],
-                    signed: q - r,
-                    normal: f.vector([c, s, 0.0]),
-                    border: false,
-                }
-            }
-            Self::Cone { f, r, slope } => {
-                let l = f.local(p);
-                let q = l[0].hypot(l[1]);
-                // The half cone that the point is nearer to, by its height.
-                let side = if r + l[2] * slope < 0.0 { -1.0 } else { 1.0 };
-                let (mut c, mut s) = if q > 0.0 {
-                    (l[0] / q, l[1] / q)
-                } else {
-                    (1.0, 0.0)
-                };
-                let size = slope.hypot(1.0);
-                let signed = (side * q - (r + l[2] * slope)) / size;
-                // The foot along the generator.
-                let v = l[2] + signed * slope / size;
-                c *= side;
-                s *= side;
-                Foot {
-                    uv: [near(libm::atan2(s, c), 0), v],
-                    signed: signed * side,
-                    normal: f.vector([c * side / size, s * side / size, -slope * side / size]),
-                    border: false,
-                }
-            }
-            Self::Sphere { f, r } => {
-                let l = f.local(p);
-                let q = l[0].hypot(l[1]);
-                let whole = q.hypot(l[2]);
-                let n = if whole > 0.0 {
-                    l.map(|x| x / whole)
-                } else {
-                    [1.0, 0.0, 0.0]
-                };
-                Foot {
-                    uv: [near(libm::atan2(l[1], l[0]), 0), libm::atan2(l[2], q)],
-                    signed: whole - r,
-                    normal: f.vector(n),
-                    border: false,
-                }
-            }
-            Self::Torus { f, major, minor } => {
-                let l = f.local(p);
-                let q = l[0].hypot(l[1]);
-                let (c, s) = if q > 0.0 {
-                    (l[0] / q, l[1] / q)
-                } else {
-                    (1.0, 0.0)
-                };
-                let out = q - major;
-                let whole = out.hypot(l[2]);
-                let (cv, sv) = if whole > 0.0 {
-                    (out / whole, l[2] / whole)
-                } else {
-                    (1.0, 0.0)
-                };
-                Foot {
-                    uv: [near(libm::atan2(s, c), 0), near(libm::atan2(sv, cv), 1)],
-                    signed: whole - minor,
-                    normal: f.vector([c * cv, s * cv, sv]),
-                    border: false,
-                }
-            }
             Self::Revolution { curve, f, range } => {
                 let own = self.turned_foot(curve, f, *range, p, seed);
                 if !own.border || curve.period().is_none() {
@@ -2232,11 +1891,11 @@ impl Surface {
                 self.turned_foot(curve, f, wide, p, seed)
             }
             Self::Patch(patch) => {
-                let best = match seed {
+                let uv = match seed {
                     Some(start) => patch.descend(p, start),
-                    None => patch.nearest(p),
+                    None => patch.nearest(p, near),
                 };
-                let foot = self.foot_of_spot(p, patch, best);
+                let foot = self.foot_of(p, uv, patch.at_border(uv));
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.
                     let whole = self.foot(p, None);
@@ -2246,6 +1905,7 @@ impl Surface {
                 }
                 foot
             }
+            _ => unreachable!("every other surface has a formula"),
         }
     }
     /// The values of each parameter where a spline surface may bend otherwise
@@ -2281,8 +1941,8 @@ impl Surface {
         let Self::Patch(patch) = self else {
             return self.foot(p, Some(start));
         };
-        let spot = patch.descend(p, start);
-        self.foot_of_spot(p, patch, spot)
+        let uv = patch.descend(p, start);
+        self.foot_of(p, uv, patch.at_border(uv))
     }
     /// The foot of a point that is known to be on the surface, but for a
     /// tolerance. A search from the last foot may stay on another turn of a
@@ -2303,33 +1963,23 @@ impl Surface {
         p: V,
         seed: Option<Uv>,
     ) -> Foot {
-        let turn =
-            |t: f64, axis: usize| seed.map_or(t, |s| t + ((s[axis] - t) / TAU).round() * TAU);
+        // A range of no length is one point.
         let l = f.local(p);
-        let (angle, q) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
-        let v = curve.nearest(f, range, [q, l[2]]).unwrap_or_else(|| {
-            // A curve with no pieces to hold it is read at even steps.
-            let gap = |v: f64| {
-                let m = f.local(curve.point(v));
-                (m[0].hypot(m[1]) - q).hypot(m[2] - l[2])
+        let (angle, out) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
+        let v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
+        let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
+        let (at, slope) = curve.at(v);
+        let mut m = f.local(at);
+        if m[0].hypot(m[1]) < 1e-7 {
+            // On the axis the curve stands where it goes on to.
+            let onward = if v > 0.5 * (range[0] + range[1]) {
+                -1.0
+            } else {
+                1.0
             };
-            let step = (range[1] - range[0]) / 48.0;
-            let at = (0..=48).map(|i| range[0] + step * f64::from(i));
-            let start = at.min_by(|a, b| gap(*a).total_cmp(&gap(*b)));
-            let start = start.expect("a step");
-            let (mut a, mut b) = ((start - step).max(range[0]), (start + step).min(range[1]));
-            for _ in 0..60 {
-                let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
-                if gap(c) < gap(d) {
-                    b = d;
-                } else {
-                    a = c;
-                }
-            }
-            0.5 * (a + b)
-        });
-        let m = f.local(curve.point(v));
-        let u = turn(angle - libm::atan2(m[1], m[0]), 0);
+            m = mul(f.vector_local(slope), onward);
+        }
+        let u = turn(angle - libm::atan2(m[1], m[0]));
         let rim = 1e-7 * (range[1] - range[0]);
         // Where the curve ends on the axis the surface has a point and no rim.
         let border = v <= range[0] + rim && !on_axis(curve, f, range[0])
@@ -2487,15 +2137,7 @@ impl Patch {
     /// The middle of a part that lies in one span each way, how far any of it
     /// is from there, and a cone round its normals where one is proved.
     fn hold(&self, part: Part) -> (V, f64, Option<(V, f64)>) {
-        let count = [self.controls.len(), self.controls[0].len()];
-        let spans: [usize; 2] = std::array::from_fn(|i| {
-            span(
-                self.degree[i],
-                &self.knots[i],
-                count[i],
-                0.5 * (part[i][0] + part[i][1]),
-            )
-        });
+        let spans = std::array::from_fn(|i| self.span_at(i, 0.5 * (part[i][0] + part[i][1])));
         let net = self.net4(spans, part);
         let middle = self.at(part.map(|[a, b]| 0.5 * (a + b))).0;
         let moved = |c: &[f64; 4]| -> V { std::array::from_fn(|k| c[k] - middle[k] * c[3]) };
@@ -2550,8 +2192,7 @@ impl Patch {
     }
     /// The knot span that holds a parameter.
     pub fn span_at(&self, i: usize, t: f64) -> usize {
-        let count = [self.controls.len(), self.controls[0].len()];
-        span(self.degree[i], &self.knots[i], count[i], t)
+        self.net().axis(i).span(t, Knot::Starts)
     }
     /// How far each parameter goes round, where the patch closes on itself.
     pub fn periods(&self) -> [Option<f64>; 2] {
@@ -2692,13 +2333,14 @@ impl Patch {
         let count = [self.controls.len(), self.controls[0].len()];
         let [low, high] = self.domain()[other];
         let t = at.clamp(low, high);
-        let s = span(self.degree[other], &self.knots[other], count[other], t);
-        let basis = Basis::of(self.degree[other], &self.knots[other], s, t);
+        let axis = self.net().axis(other);
+        let s = axis.span(t, Knot::Starts);
+        let [shares] = axis.rows::<1>(s, t);
         let mut controls = Vec::with_capacity(count[along]);
         let mut weights = Vec::with_capacity(count[along]);
         for k in 0..count[along] {
             let mut sum = [0.0f64; 4];
-            for (j, [share, ..]) in basis.all().iter().enumerate() {
+            for (j, share) in shares.iter().enumerate().take(self.degree[other] + 1) {
                 let l = s - self.degree[other] + j;
                 let (a, b) = if along == 0 { (k, l) } else { (l, k) };
                 let w = self.weights.as_ref().map_or(1.0, |w| w[a][b]);
@@ -2716,6 +2358,7 @@ impl Patch {
             knots: self.knots[along].clone(),
             controls,
             weights: self.weights.is_some().then_some(weights),
+            kept: Default::default(),
         }
     }
 }
@@ -2788,13 +2431,14 @@ pub(super) fn turned_patch(curve: &Curve, f: &Frame, [angles, along]: Part) -> O
         weights.push(own);
     }
     let first = [vec![angles[0]; 3], vec![angles[1]; 3]].concat();
-    Some(Patch {
+    Patch {
         degree: [2, degree],
         knots: [first, knots],
         controls,
         weights: Some(weights),
         samples: Samples::default(),
-    })
+    }
+    .sound()
 }
 
 /// The Bezier pieces of a curve between two parameters, each with whether it
@@ -3038,11 +2682,8 @@ impl Surface {
                 return Some((all.map(|p| [p[0], p[1], p[2], 1.0]).to_vec(), 2, true));
             }
             Self::Patch(p) => {
-                let spans = std::array::from_fn(|i| {
-                    let middle = 0.5 * (part[i][0] + part[i][1]);
-                    let count = p.knots[i].len() - p.degree[i] - 1;
-                    span(p.degree[i], &p.knots[i], count, middle)
-                });
+                let middle = part.map(|[a, b]| 0.5 * (a + b));
+                let spans = std::array::from_fn(|i| p.span_at(i, middle[i]));
                 let net = p.net4(spans, part);
                 let long = net[0].len();
                 return Some((net.into_iter().flatten().collect(), long, true));
@@ -3501,6 +3142,7 @@ mod tests {
                     knots: [[0.0; 4], [1.0; 4]].concat(),
                     controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
                     weights: None,
+                    kept: Default::default(),
                 };
                 let curve = Curve::Spline(curve);
                 let net = turned_patch(&curve, &f, [[0.0, 1.5], [0.0, 1.0]]).unwrap();
@@ -3534,6 +3176,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
             controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
             weights: None,
+            kept: Default::default(),
         });
         let mut net = turned_patch(&curve, &f, [[0.2, 1.7], [0.0, 2.0]]).unwrap();
         let Some(Surface::Revolution { f: own, .. }) = turned_from(&net) else {
@@ -3541,7 +3184,7 @@ mod tests {
         };
         assert!(norm(cross(own.z, f.z)) < 1e-9);
         assert!(norm(cross(sub(own.o, f.o), f.z)) < 1e-9);
-        net.controls[1][2][0] += 1e-3;
+        net.change()[1][2][0] += 1e-3;
         assert!(turned_from(&net).is_none());
     }
 
@@ -3561,6 +3204,7 @@ mod tests {
                 knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
                 controls,
                 weights: None,
+                kept: Default::default(),
             })),
             f: Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame"),
             range: [0.0, 4.0],
@@ -3631,6 +3275,50 @@ mod tests {
             let p = [r * libm::cos(a), r * libm::sin(a), z];
             let far = [&ring, &turned].map(|s| s.foot(p, None).signed.abs());
             assert!((far[0] - far[1]).abs() < 1e-9, "{k}: {far:?}");
+        }
+    }
+
+    /// A ring wider than its circle meets its own axis. Its outside is an arc
+    /// turned from the axis to the axis, which its writer counts from zero.
+    #[test]
+    fn an_arc_from_axis_to_axis_has_its_nearest_point_all_along() {
+        let half = libm::acos(-1.0 / 6.0);
+        let (s, c) = libm::sincos(half);
+        for (o, z, x) in [
+            ([-81.0, 29.0, 4.0], [0.0, 0.0, -1.0], [0.6, -0.8, 0.0]),
+            ([-81.0, 29.0, 4.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+            ([3.0, -7.0, 11.0], [1.0, 2.0, 2.0], [2.0, 1.0, -2.0]),
+        ] {
+            let f = Frame::new(o, z, Some(x)).expect("a frame");
+            for (turned, range) in [(false, [0.0, 2.0 * half]), (true, [-half, half])] {
+                let (x, y) = if turned {
+                    (f.x, f.z)
+                } else {
+                    (
+                        add(mul(f.x, c), mul(f.z, -s)),
+                        add(mul(f.x, s), mul(f.z, c)),
+                    )
+                };
+                let circle = Frame {
+                    o: add(f.o, f.x),
+                    x,
+                    y,
+                    z: cross(x, y),
+                };
+                let ring = Surface::Revolution {
+                    curve: Profile::from(Curve::circle(circle, 6.0)),
+                    f,
+                    range,
+                };
+                for i in 0..=60 {
+                    for j in 0..40 {
+                        let v = range[0] + (range[1] - range[0]) * f64::from(i) / 60.0;
+                        let q = ring.point([0.157 * f64::from(j), v]);
+                        let foot = ring.foot(q, None);
+                        assert!(dist(ring.point(foot.uv), q) < 1e-9, "{j} {v}: {foot:?}");
+                    }
+                }
+            }
         }
     }
 

@@ -190,14 +190,7 @@ impl Writer<'_> {
             }];
             (sample.curve.parameters[0], sample.surface.parameters)
         };
-        let (curve, surface) = match curve
-            .binary64(dec)
-            .and_then(|curve| Ok((curve, surface.binary64(dec)?)))
-        {
-            Ok(pair) => pair,
-            Err(error) if crate::tolerant::native::control(&error) => return Err(error),
-            Err(_) => return Ok(None),
-        };
+        let (curve, surface) = (curve.binary64(), surface.binary64());
         let limits = std::array::from_fn(|i| {
             let [lo, hi] = surface.extent(i);
             [lo.unwrap_or(f64::NEG_INFINITY), hi.unwrap_or(f64::INFINITY)]

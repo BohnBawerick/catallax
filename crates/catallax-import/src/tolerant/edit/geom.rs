@@ -559,8 +559,25 @@ impl Curve {
             _ => self.at(t).0,
         }
     }
+    /// The way the curve goes. A spline may slow to a stand, at an end most of
+    /// all, as one often does that a fit runs into a pole. What is left of its
+    /// derivative beside that place is rounding and points anywhere, so there it
+    /// is the way from a little before to a little after.
     pub fn tangent(&self, t: f64) -> Option<V> {
-        unit(self.at(t).1)
+        let Self::Spline(s) = self else {
+            return unit(self.at(t).1);
+        };
+        let [low, high] = s.domain();
+        let [_, d, bend] = self.jet(t);
+        // At a distance s from a stand of any order the derivative is at most s
+        // times the next one.
+        if norm(d) > 1e-5 * (high - low) * norm(bend) {
+            return unit(d);
+        }
+        let step = 1e-4 * (high - low);
+        let ends = [(t - step).max(low), (t + step).min(high)];
+        let [from, to] = ends.map(|t| self.point(t));
+        unit(sub(to, from)).or_else(|| unit(d))
     }
     pub fn period(&self) -> Option<f64> {
         matches!(self, Self::Ellipse { .. }).then_some(TAU)
@@ -3231,6 +3248,42 @@ mod tests {
     /// The foot of a point as far off a round wall as the wall is round, or
     /// nearly at its middle, is where a formula says, though steps that take the
     /// wall for flat go as far past it as they came.
+    /// A cubic whose last controls are one point but for rounding comes to a
+    /// stand at its end. Its derivative there is that rounding.
+    #[test]
+    fn a_curve_that_slows_to_a_stand_keeps_its_direction() {
+        for noise in [[0.0; 3], [1e-12, -2e-12, 3e-12], [0.0, 0.0, -4e-9]] {
+            for back in [false, true] {
+                let mut controls = vec![
+                    [0.0, 0.0, 0.0],
+                    [4.0, 1.0, 0.0],
+                    [7.0, 5.0, 2.0],
+                    add([7.0, 5.0, 2.0], noise),
+                ];
+                if back {
+                    controls.reverse();
+                }
+                let curve = Curve::Spline(Spline::<3> {
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    controls,
+                    weights: None,
+                    kept: Default::default(),
+                });
+                let way = unit([3.0, 4.0, 2.0]).unwrap();
+                let way = mul(way, if back { -1.0 } else { 1.0 });
+                for near in [0.0, 1e-12, 1e-9, 1e-7, 1e-6, 1e-5] {
+                    let t = if back { near } else { 1.0 - near };
+                    let found = curve.tangent(t).unwrap();
+                    assert!(
+                        dist(found, way) < 1e-3,
+                        "{noise:?}, {near:e} from the stand: {found:?} for {way:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_foot_far_off_a_bent_spline_is_exact() {
         let w = std::f64::consts::FRAC_1_SQRT_2;

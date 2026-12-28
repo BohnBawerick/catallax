@@ -19,16 +19,19 @@ use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Spline, Surface, V, add, cross, dist, dot, mid, mul, norm,
     sub, unit,
 };
+use super::roll::{Halt, Piece, Pieces, pieces};
 use super::roots;
 use super::section::{between, has_closed_form, sections};
-use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex};
-use super::strip::{
-    FIT, Lost, Section, Side, Stretch, Strip, Support, Supports, solve, spine, stretches,
-};
+use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
+use super::strip::{FIT, Lost, NEXT, Section, Side, Strip, Support, Supports, solve, spine};
 
 /// How far two strips that go on smoothly may miss each other where they meet,
 /// in millimetres: half of what an imported edge may stray. The gap is stored.
 pub(super) const JOINT: f64 = 5e-3;
+
+/// Two places no farther apart than this differ by their last digits, in
+/// millimetres.
+const LEVEL: f64 = 1e-8;
 
 /// Two corners of a mitre no farther apart than this are one, in millimetres.
 /// The gap is stored.
@@ -47,14 +50,6 @@ pub(super) struct Link {
 pub(super) struct Made {
     pub sheet: Sheet,
     pub walls: Vec<usize>,
-}
-
-/// One strip of a run.
-struct Piece<'a> {
-    side: Side<'a>,
-    range: [f64; 2],
-    forward: bool,
-    link: usize,
 }
 
 /// Where a strip ends: the place on each rail with its vertex, and the way
@@ -81,13 +76,17 @@ enum Stop {
     Joint,
     /// On the strip after or before it, at a corner.
     Mitre(f64),
+    /// With the strip after or before it, where the ball rests on one place of a
+    /// face and on another at once, this far away. The ball may roll no farther on
+    /// the first, so the strip's surface is carried on over the way between.
+    Rest(f64),
 }
 
 impl Stop {
     fn over(&self) -> f64 {
         match self {
             Self::Free(l) | Self::Walls(_, _, l) | Self::Mitre(l) | Self::Square(l) => *l,
-            Self::Joint => 0.0,
+            Self::Joint | Self::Rest(_) => 0.0,
         }
     }
 }
@@ -565,6 +564,158 @@ impl Builder<'_> {
         Ok(end)
     }
 
+    /// Where a ball that rests on two places of a side passes from the one to the
+    /// other: the point of the edge between the two faces it rests on there. The
+    /// outer `None` is for faces that share no edge, and the inner one for a
+    /// single face.
+    #[allow(clippy::option_option)]
+    fn between_rests(&self, faces: [usize; 2], q: [V; 2]) -> Option<Option<V>> {
+        if faces[0] == faces[1] {
+            return Some(None);
+        }
+        let middle = mid(q[0], q[1]);
+        let near = self.read.solid.faces[faces[0]]
+            .loops
+            .iter()
+            .flatten()
+            .filter(|u| self.read.users[u.edge].iter().any(|(f, _)| *f == faces[1]))
+            .map(|u| (self.read.nearest_on(u.edge, middle), u.edge))
+            .min_by(|a, b| a.0.gap.total_cmp(&b.0.gap))?;
+        let p = self.read.solid.edges[near.1].curve.point(near.0.t);
+        (near.0.gap <= dist(q[0], q[1])).then_some(Some(p))
+    }
+
+    /// Whether the ball that ends one strip and begins the next touches the
+    /// faces all the way between its two places on a side, but for a joint.
+    ///
+    /// A face that bends as tightly as the ball does touches it along a stretch.
+    /// Where it bends a little tighter on the way, the ball rests on both sides
+    /// of that place and on none between. Never for a bevel, which has no ball.
+    fn rests(&self, own: [&Piece<'_>; 2], [a, b]: [&Section; 2]) -> bool {
+        matches!(self.blend, Blend::Round(_))
+            && (0..2).all(|i| {
+                let q = [a.q[i], b.q[i]];
+                if dist(q[0], q[1]) <= NEXT {
+                    return true;
+                }
+                let on = own.map(|piece| &piece.side.on[i]);
+                if self.between_rests([on[0].face, on[1].face], q).is_none() {
+                    return false;
+                }
+                let radius = dist(a.c, q[0]);
+                (1..8).all(|k| {
+                    let way = sub(add(q[0], mul(sub(q[1], q[0]), f64::from(k) / 8.0)), a.c);
+                    let x = add(a.c, mul(way, radius / norm(way)));
+                    on.iter()
+                        .map(|on| on.own.foot(x, None).signed.abs())
+                        .fold(f64::MAX, f64::min)
+                        <= 0.5 * JOINT
+                })
+            })
+    }
+
+    /// Ends two strips on one arc of a ball that rests on two places of a side at
+    /// once. The arc comes down between the two, on the edge of the faces that
+    /// they are on, and a short way along the ball leads from there to each
+    /// contact. `None` where those lines leave the strips or the faces by more
+    /// than a joint may.
+    fn rest(
+        &mut self,
+        [i, j]: [usize; 2],
+        pieces: &[Piece<'_>],
+        strips: &[Strip],
+        dec: &mut Decider,
+    ) -> Result<Option<[End; 2]>, Refusal> {
+        let own = [&pieces[i], &pieces[j]];
+        let strip = [&strips[i], &strips[j]];
+        let t = [
+            own[0].range[own[0].end(true)],
+            own[1].range[own[1].end(false)],
+        ];
+        let [Some(a), Some(b)] = [0, 1].map(|n: usize| own[n].side.section(t[n])) else {
+            return Ok(None);
+        };
+        dec.charge_work(256)?;
+        let radius = dist(a.c, a.q[0]);
+        // The arc of the ball from one point near it to another.
+        let arc = |p: V, q: V| -> Option<(Curve, [f64; 2])> {
+            let (x, y) = (sub(p, a.c), sub(q, a.c));
+            let f = Frame::new(a.c, cross(x, y), Some(x))?;
+            Some((
+                Curve::circle(f, radius),
+                [0.0, norm(cross(x, y)).atan2(dot(x, y))],
+            ))
+        };
+        let off = |curve: &Curve, range: [f64; 2], on: &[&Surface]| {
+            (0..=16)
+                .map(|k| curve.point(range[0] + (range[1] - range[0]) * f64::from(k) / 16.0))
+                .flat_map(|p| on.iter().map(move |s| s.foot(p, None).signed.abs()))
+                .fold(0.0, f64::max)
+        };
+        let mut ends = [End::default(), End::default()];
+        let mut feet = [0usize; 2];
+        let mut ways: [[Option<Use>; 2]; 2] = Default::default();
+        for side in 0..2 {
+            let q = [0, 1].map(|n: usize| strip[n].rails[side].point(t[n]));
+            let gap = dist(q[0], q[1]);
+            if gap <= NEXT {
+                let made = self.vertex(q[0], 1.1 * gap);
+                feet[side] = made;
+                for n in 0..2 {
+                    ends[n].at[side] = (t[n], made);
+                }
+                continue;
+            }
+            let on = own.map(|piece| &piece.side.on[side]);
+            let Some(between) =
+                self.between_rests([on[0].face, on[1].face], [a.q[side], b.q[side]])
+            else {
+                return Ok(None);
+            };
+            let first = self.vertex(q[0], 0.0);
+            let last = self.vertex(q[1], 0.0);
+            ends[0].at[side] = (t[0], first);
+            ends[1].at[side] = (t[1], last);
+            let foot = between.map_or(first, |p| self.vertex(p, 0.0));
+            feet[side] = foot;
+            for (n, from) in [first, last].into_iter().enumerate() {
+                if from == foot {
+                    continue;
+                }
+                let [p, x] = [from, foot].map(|v| self.solid.vertices[v].p);
+                let Some((curve, range)) = arc(p, x) else {
+                    return Ok(None);
+                };
+                let far = off(&curve, range, &[&on[n].own, &strip[n].surface]);
+                if far > JOINT {
+                    return Ok(None);
+                }
+                let way = self.edge(Arc::new(curve), range, [from, foot], far + 2.0 * FIT);
+                self.on.insert(way.edge);
+                ways[n][side] = Some(way);
+            }
+        }
+        let [p, q] = feet.map(|v| self.solid.vertices[v].p);
+        let Some((curve, range)) = arc(p, q) else {
+            return Ok(None);
+        };
+        let far = off(&curve, range, &[&strip[0].surface, &strip[1].surface]);
+        if far > JOINT {
+            return Ok(None);
+        }
+        let across = self.edge(Arc::new(curve), range, feet, far + 2.0 * FIT);
+        for n in 0..2 {
+            let [first, second] = ways[n];
+            ends[n].path.extend(first);
+            ends[n].path.push(across);
+            ends[n].path.extend(second.map(|u| Use {
+                edge: u.edge,
+                forward: !u.forward,
+            }));
+        }
+        Ok(Some(ends))
+    }
+
     /// Ends two strips on each other at a corner of a run. `None` where their
     /// surfaces share no curve there.
     fn mitre(
@@ -686,11 +837,11 @@ impl Builder<'_> {
             }
         }
         let [a, b] = joints.map(|v| self.solid.vertices[v].p);
-        let Some((curve, range)) = shared_edge(own, strip, t, [a, b], dec)? else {
+        let Some((curve, range, off)) = shared_edge(own, strip, t, [a, b], dec)? else {
             return Ok(None);
         };
         dec.charge_work(256)?;
-        let across = self.edge(Arc::new(curve), range, joints, 4.0 * FIT);
+        let across = self.edge(Arc::new(curve), range, joints, off);
         for n in 0..2 {
             let [first, second] = std::mem::take(&mut ways[n]);
             ends[n].path.extend(first);
@@ -741,14 +892,16 @@ fn pulled(a: &Surface, b: &Surface, ends: [V; 2]) -> Option<Curve> {
 }
 
 /// The curve two strips share from one point to another, by its share of the
-/// way across the first.
+/// way across the first. With it goes how far it is off them.
 fn shared_edge(
     own: [&Piece<'_>; 2],
     strip: [&Strip; 2],
     t: [f64; 2],
     ends: [V; 2],
     dec: &mut Decider,
-) -> Result<Option<(Curve, [f64; 2])>, Refusal> {
+) -> Result<Option<(Curve, [f64; 2], f64)>, Refusal> {
+    // What a fitted curve strays by.
+    const CLOSE: f64 = 4.0 * FIT;
     let side = &own[0].side;
     // Next to a rail the curve may be a little past either strip's own.
     let wide: [Arc<Surface>; 2] = std::array::from_fn(|n| match &*strip[n].surface {
@@ -777,7 +930,7 @@ fn shared_edge(
         && near_joints(p, q)
         && let Some(curve) = fit([p, q], &at, &off)
     {
-        return Ok(Some((curve, [0.0, 1.0])));
+        return Ok(Some((curve, [0.0, 1.0], CLOSE)));
     }
     // Strips that are nearly level with each other cross far off, or nowhere,
     // and yet keep close where they meet. Then both end on a curve across the
@@ -801,7 +954,7 @@ fn shared_edge(
     if let Some((curve, most)) = &level
         && *most <= STEP
     {
-        return Ok(Some((curve.clone(), [0.0, 1.0])));
+        return Ok(Some((curve.clone(), [0.0, 1.0], CLOSE.max(1.1 * most))));
     }
     // Where the two leave a rail nearly level with each other, steps to the
     // nearest point on both wander. The search for shared curves follows them
@@ -819,13 +972,13 @@ fn shared_edge(
             let middle = 0.5 * (s.range[0] + s.range[1]);
             let [x, y] = ends.map(|p| s.curve.project(p, middle));
             if near_joints(s.curve.point(x), s.curve.point(y)) && (x - y).abs() > 1e-9 {
-                return Ok(Some((s.curve, [x, y])));
+                return Ok(Some((s.curve, [x, y], CLOSE)));
             }
         }
     }
     Ok(level
         .filter(|(_, most)| *most <= JOINT)
-        .map(|(curve, _)| (curve, [0.0, 1.0])))
+        .map(|(curve, most)| (curve, [0.0, 1.0], CLOSE.max(1.1 * most))))
 }
 
 /// A cubic from one point to another through the points that a share of the way
@@ -875,8 +1028,13 @@ fn fit(ends: [V; 2], at: &dyn Fn(f64) -> Option<V>, off: &dyn Fn(V) -> f64) -> O
     None
 }
 
+/// A point as a refusal names it.
+fn place(p: V) -> String {
+    format!("({:.4}, {:.4}, {:.4})", p[0], p[1], p[2])
+}
+
 /// The angle between the ways of two links where they meet.
-fn turn_at(read: &Read<'_>, a: &Link, b: &Link) -> f64 {
+pub(super) fn turn_at(read: &Read<'_>, a: &Link, b: &Link) -> f64 {
     let way = |link: &Link, start: bool| {
         let e = &read.solid.edges[link.edge];
         let k = usize::from(link.forward != start);
@@ -1136,6 +1294,7 @@ pub(super) fn sheet<'a>(
     // for a face or a bend there and never touches it. The strips before and
     // after it meet each other over it.
     let mut folded = BTreeSet::new();
+    let mut halt: Option<Halt> = None;
     loop {
         let mut make = Builder {
             read: supports.read,
@@ -1150,11 +1309,21 @@ pub(super) fn sheet<'a>(
             stops: Vec::new(),
             rounds: Vec::new(),
         };
-        let more = make.run(run, &folded, dec)?;
+        // Where the ball stopped, that is why the strips beside it do not meet.
+        let stopped = |halt: &Option<Halt>, refusal: Refusal| match halt {
+            Some(Halt { at, why }) if blend.misses(&refusal) => {
+                blend.large(format!("near {} {why}", place(*at)))
+            }
+            _ => refusal,
+        };
+        let more = make
+            .run(run, &folded, &mut halt, dec)
+            .map_err(|refusal| stopped(&halt, refusal))?;
         if !more.is_empty() {
             folded.extend(more);
             if folded.len() == run.links.len() {
-                return Err(blend.large("the strip does not fit between the edge's two faces"));
+                let refusal = blend.large("the strip does not fit between the edge's two faces");
+                return Err(stopped(&halt, refusal));
             }
             continue;
         }
@@ -1192,37 +1361,20 @@ impl<'a> Builder<'a> {
         &mut self,
         run: &Run,
         gone: &BTreeSet<usize>,
+        halt: &mut Option<Halt>,
         dec: &mut Decider,
     ) -> Result<Vec<usize>, Refusal> {
         let make = self;
         let (supports, blend) = (make.supports, make.blend);
         let (links, closed) = (&run.links, run.closed);
         let read = supports.read;
-        let mut pieces: Vec<Piece<'a>> = Vec::new();
-        let mut folded = Vec::new();
-        for (n, link) in links.iter().enumerate() {
-            if gone.contains(&n) {
-                continue;
-            }
-            let side = Side::new(supports, link.edge, link.faces, blend).ok_or_else(|| {
-                super::solid::refuse(
-                    blend.code("fillet.tolerant-support", "chamfer.tolerant-support"),
-                    "the edge's two faces run on smoothly, so there is no corner to replace",
-                )
-            })?;
-            let Some(mut parts) = stretches(&side, dec)? else {
-                folded.push(n);
-                continue;
-            };
-            if !link.forward {
-                parts.reverse();
-            }
-            pieces.extend(parts.into_iter().map(|Stretch { side, range }| Piece {
-                side,
-                range,
-                forward: link.forward,
-                link: n,
-            }));
+        let Pieces {
+            all: mut pieces,
+            lost: mut folded,
+            halt: stopped,
+        } = pieces(supports, run, gone, blend, dec)?;
+        if halt.is_none() {
+            *halt = stopped;
         }
         if !folded.is_empty() {
             return Ok(folded);
@@ -1232,48 +1384,97 @@ impl<'a> Builder<'a> {
         let ring = closed && count == 1 && gone.is_empty();
         // How each piece ends: before and after, the way the run goes.
         let next = |n: usize| (n + 1 < count || closed && count > 1).then(|| (n + 1) % count);
-        let end_of = |piece: &Piece<'_>, after: bool| usize::from(piece.forward == after);
         let mut stops: Vec<[Stop; 2]> = vec![[Stop::Joint, Stop::Joint]; count];
         for n in 0..count {
             if ring {
                 break;
             }
             let Some(m) = next(n) else {
-                let k = end_of(&pieces[n], true);
+                let k = pieces[n].end(true);
                 stops[n][k] = make.stop(&pieces[n], k, dec)?;
                 continue;
             };
             if n == 0 && !closed {
-                let k = end_of(&pieces[0], false);
+                let k = pieces[0].end(false);
                 stops[0][k] = make.stop(&pieces[0], k, dec)?;
             }
-            let k = [end_of(&pieces[n], true), end_of(&pieces[m], false)];
+            let k = [pieces[n].end(true), pieces[m].end(false)];
             let at =
                 [(n, k[0]), (m, k[1])].map(|(n, k)| pieces[n].side.section(pieces[n].range[k]));
             let [Some(a), Some(b)] = at else {
                 return Err(blend.large("the strip does not reach the end of the edge"));
             };
             let gap = (0..2).map(|i| dist(a.q[i], b.q[i])).fold(0.0, f64::max);
-            if gap <= 2e-5 && pieces[n].link.abs_diff(pieces[m].link) <= 1 {
+            // The next link of a closed run after its last is its first.
+            let [from, to] = [n, m].map(|n: usize| pieces[n].link);
+            let beside = from == to || (from + 1) % links.len() == to;
+            if beside && gap <= NEXT {
+                // Where one of the two starts at the border that its contact goes
+                // over, the other comes up to there, however little that is.
+                let cut = |n: usize, k: usize| {
+                    let side = &pieces[n].side;
+                    let e = &read.solid.edges[side.edge];
+                    side.on_path() || (pieces[n].range[k] - e.range[k]).abs() > 0.0
+                };
+                let moved = match (cut(n, k[0]), cut(m, k[1])) {
+                    (false, true) => Some((n, k[0], b.c)),
+                    (true, false) => Some((m, k[1], a.c)),
+                    _ => None,
+                };
+                if let Some((n, k, c)) = moved.filter(|_| gap > LEVEL)
+                    && let Some((t, s)) = pieces[n].side.about(c, pieces[n].range[k])
+                    && dist(s.c, c) <= LEVEL
+                {
+                    pieces[n].range[k] = t;
+                }
                 continue;
             }
-            let turn = turn_at(read, &links[pieces[n].link], &links[pieces[m].link]);
-            let e = &read.solid.edges[pieces[n].side.edge];
-            let p = e.curve.point(e.range[k[0]]);
-            let other = &read.solid.edges[pieces[m].side.edge];
-            let apart = dist(p, other.curve.point(pieces[m].range[k[1]]));
+            // Two edges that go on smoothly may still end on planes that lean
+            // from each other, or a little apart. The ball rolls on over both
+            // all the same, so the strips meet in the section they have about
+            // one centre.
+            if beside
+                && let Some((t, b)) = pieces[m].side.about(a.c, pieces[m].range[k[1]])
+                && (0..2).all(|i| dist(a.q[i], b.q[i]) <= NEXT)
+                && (t - pieces[m].range[1 - k[1]])
+                    * (pieces[m].range[k[1]] - pieces[m].range[1 - k[1]])
+                    > 0.0
+            {
+                pieces[m].range[k[1]] = t;
+                continue;
+            }
+            let ends = [(n, k[0]), (m, k[1])];
+            let speed =
+                |(n, k): (usize, usize)| norm(spine(pieces[n].side.curve(), pieces[n].range[k]).1);
+            // One ball that touches a face at two places rests on both. Two that
+            // are near enough for one corner are one.
+            if gap > JOINT
+                && dist(a.c, b.c) <= NEXT
+                && make.rests([&pieces[n], &pieces[m]], [&a, &b])
+            {
+                for (n, k) in ends {
+                    stops[n][k] = Stop::Rest(gap);
+                }
+                continue;
+            }
+            let [p, q] = ends.map(|(n, k)| spine(pieces[n].side.curve(), pieces[n].range[k]).0);
+            let turn = if from == to {
+                0.0
+            } else {
+                turn_at(read, &links[from], &links[to])
+            };
+            let apart = dist(p, q);
             let wide = a.q.iter().map(|q| dist(*q, p)).fold(0.0, f64::max);
-            for (n, k) in [(n, k[0]), (m, k[1])] {
-                let speed = norm(spine(pieces[n].side.curve(), pieces[n].range[k]).1);
+            for (n, k) in ends {
                 let half = (0.5 * turn.min(3.0)).tan();
                 // Strips that differ at the corner and turn little meet farther on,
                 // and those on either side of a folded one over all of it.
                 let more = (1.5 * gap / turn.max(1e-3)).min(6.0 * wide) + 1.5 * apart;
-                stops[n][k] = Stop::Mitre((wide * (2.0 * half + 0.1) + more) / speed);
+                stops[n][k] = Stop::Mitre((wide * (2.0 * half + 0.1) + more) / speed((n, k)));
             }
         }
         if count == 1 && !closed {
-            let k = end_of(&pieces[0], false);
+            let k = pieces[0].end(false);
             stops[0][k] = make.stop(&pieces[0], k, dec)?;
         }
         let mut strips: Vec<Strip> = Vec::with_capacity(count);
@@ -1299,7 +1500,7 @@ impl<'a> Builder<'a> {
             // The faces may end, or bend, close past the edge.
             let mut made = Strip::of(&piece.side, range, dec);
             for share in [0.5, 0.25, 0.0] {
-                if !matches!(made, Err(Lost::Folds)) {
+                if !matches!(made, Err(Lost::Folds | Lost::Loose)) {
                     break;
                 }
                 let part =
@@ -1307,8 +1508,35 @@ impl<'a> Builder<'a> {
                 made = Strip::of(&piece.side, part, dec);
             }
             match made {
-                Ok(strip) => strips.push(strip),
-                Err(Lost::Folds) => folded.push(piece.link),
+                Ok(mut strip) => {
+                    let by = stops.iter().map(|stop| match stop {
+                        Stop::Rest(gap) => *gap,
+                        _ => 0.0,
+                    });
+                    let by = by.fold(0.0, f64::max);
+                    if by > 0.0
+                        && let Surface::Patch(patch) = &*strip.surface
+                    {
+                        strip.surface = Arc::new(Surface::Patch(patch.carried_on(by)));
+                    }
+                    strips.push(strip);
+                }
+                Err(Lost::Folds) => {
+                    halt.get_or_insert_with(|| Halt {
+                        at: piece.middle(),
+                        why: "the strip folds over itself: the ball or bevel is too large there",
+                    });
+                    folded.push(piece.link);
+                }
+                Err(Lost::Loose) => {
+                    return Err(refuse(
+                        blend.code("fillet.tolerant-support", "chamfer.tolerant-support"),
+                        format!(
+                            "the strip could not be followed closely enough near {}",
+                            place(piece.middle())
+                        ),
+                    ));
+                }
                 Err(Lost::Refused(refusal)) => return Err(refusal),
             }
         }
@@ -1343,15 +1571,15 @@ impl<'a> Builder<'a> {
                         let t = piece.range[k] + if k == 1 { *over } else { -over };
                         ends[n][k] = make.across(piece, &strips[n], t)?;
                     }
-                    Stop::Joint | Stop::Mitre(_) => {}
+                    Stop::Joint | Stop::Mitre(_) | Stop::Rest(_) => {}
                 }
             }
             let Some(m) = next(n).filter(|_| !ring) else {
                 continue;
             };
-            let k = [end_of(&pieces[n], true), end_of(&pieces[m], false)];
+            let k = [pieces[n].end(true), pieces[m].end(false)];
             let mut made = None;
-            if matches!(stops[n][k[0]], Stop::Mitre(_)) {
+            if matches!(stops[n][k[0]], Stop::Mitre(_) | Stop::Rest(_)) {
                 // Everything a mitre writes, so that one given up half way
                 // leaves nothing behind: the edges it marked as lying on the
                 // body's faces would be the numbers of the next edges made.
@@ -1363,7 +1591,10 @@ impl<'a> Builder<'a> {
                     make.on.clone(),
                     make.rounds.len(),
                 );
-                made = make.mitre([n, m], &pieces, &strips, dec)?;
+                made = match stops[n][k[0]] {
+                    Stop::Rest(_) => make.rest([n, m], &pieces, &strips, dec)?,
+                    _ => make.mitre([n, m], &pieces, &strips, dec)?,
+                };
                 if made.is_none() {
                     make.solid = before.0;
                     make.settled.truncate(before.1);
@@ -1379,14 +1610,35 @@ impl<'a> Builder<'a> {
                     let own = make.across(&pieces[n], &strips[n], pieces[n].range[k[0]])?;
                     let t = pieces[m].range[k[1]];
                     let mut other = own.clone();
+                    let gaps = [0, 1].map(|i: usize| {
+                        let end = make.solid.vertices[own.at[i].1].p;
+                        (dist(strips[m].rails[i].point(t), end), end)
+                    });
+                    let (gap, at) = if gaps[0].0 > gaps[1].0 {
+                        gaps[0]
+                    } else {
+                        gaps[1]
+                    };
+                    if gap > JOINT {
+                        let c = [(n, k[0]), (m, k[1])]
+                            .map(|(n, k)| pieces[n].side.section(pieces[n].range[k]))
+                            .map(|s| s.map_or([f64::MAX; 3], |s| s.c));
+                        let round = matches!(blend, Blend::Round(_));
+                        let why = if round && dist(c[0], c[1]) <= JOINT {
+                            "the ball there rests on two places of a face at once, with too \
+                             much of the face between them"
+                        } else {
+                            "the faces beside the edge turn there, and the two strips do not \
+                             cross in one curve"
+                        };
+                        return Err(blend.end(format!(
+                            "near {} one strip ends {gap:.1e} mm from where the next begins: {why}",
+                            place(at)
+                        )));
+                    }
                     for i in 0..2 {
                         let v = own.at[i].1;
-                        let gap = dist(strips[m].rails[i].point(t), make.solid.vertices[v].p);
-                        if gap > JOINT {
-                            return Err(blend.end(format!(
-                                "two strips of the run miss each other by {gap:.1e} mm"
-                            )));
-                        }
+                        let gap = gaps[i].0;
                         let tol = &mut make.solid.vertices[v].tol;
                         *tol = tol.max(1.1 * gap);
                         other.at[i].0 = t;
@@ -1661,7 +1913,12 @@ impl Builder<'_> {
         let face = piece.side.on[side].face;
         let row = &solid.faces[face].loops[start.row];
         let q = strip.rails[side].point(start.at);
-        let towards = sub(spine(piece.side.curve(), start.at).0, q);
+        let edge = if piece.side.on_path() {
+            piece.side.section(start.at)?.m
+        } else {
+            spine(piece.side.curve(), start.at).0
+        };
+        let towards = sub(edge, q);
         let ways = |u: Use| {
             let e = &solid.edges[u.edge];
             if u.forward {

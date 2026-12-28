@@ -16,10 +16,11 @@ use catallax_recipe::{EdgeSelection, OriginPattern, StepId};
 use super::apart::{Border, meeting};
 use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
 use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
+use super::roll::pieces;
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
 use super::solid::{Edge, Face, Read, Solid, Use, Vertex, refuse};
-use super::strip::{Side, Supports, Wedge, stretches};
-use super::wedge::Sharp;
+use super::strip::{Side, Supports, Wedge};
+use super::wedge::{Asked, Sharp};
 
 /// The sharpest corner that a run goes on over, in radians. OpenCASCADE carries
 /// a strip on over the same.
@@ -48,11 +49,28 @@ impl Blend {
             Self::Bevel([a, b]) => a.max(*b),
         }
     }
+    /// A share of the same.
+    pub(super) fn sized(&self, share: f64) -> Self {
+        match self {
+            Self::Round(r) => Self::Round(share * r),
+            Self::Bevel(far) => Self::Bevel(far.map(|x| share * x)),
+        }
+    }
     pub(super) fn end(&self, detail: impl Into<String>) -> Refusal {
         refuse(
             self.code("fillet.tolerant-end", "chamfer.tolerant-end"),
             detail,
         )
+    }
+    /// Whether a refusal says that the strips of a run could not be made or do
+    /// not meet.
+    pub(super) fn misses(&self, refusal: &Refusal) -> bool {
+        [
+            self.code("fillet.tolerant-end", "chamfer.tolerant-end"),
+            self.code("fillet.radius-too-large", "chamfer.tolerant-clearance"),
+            self.code("fillet.tolerant-support", "chamfer.tolerant-support"),
+        ]
+        .contains(&refusal.code)
     }
     pub(super) fn large(&self, detail: impl Into<String>) -> Refusal {
         refuse(
@@ -514,7 +532,8 @@ fn waiting(
     out
 }
 
-/// Replaces the chosen edges.
+/// Replaces the chosen edges of a body of [`whole_edges`]. Also gives what is
+/// asked of the result.
 pub(crate) fn blend(
     source: &Solid,
     selection: &EdgeSelection,
@@ -522,7 +541,7 @@ pub(crate) fn blend(
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<Solid, Refusal> {
+) -> Result<(Solid, Asked), Refusal> {
     if !(kind.reach() > 0.0 && kind.reach().is_finite()) {
         return Err(refuse(
             kind.code(
@@ -532,8 +551,6 @@ pub(crate) fn blend(
             "the size must be positive",
         ));
     }
-    let joined = whole_edges(source);
-    let source = &joined;
     let shells = source.shells();
     let lumps = super::write::lumps(source, &shells, dec)?;
     let mut chosen = select(source, selection, &kind, ordered)?;
@@ -545,6 +562,7 @@ pub(crate) fn blend(
     // strip comes to lie against a face it does not end on.
     let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
     let mut whole = Solid::default();
+    let mut asked = Asked::default();
     for (outer, voids) in lumps {
         let faces = std::iter::once(outer)
             .chain(voids)
@@ -563,6 +581,7 @@ pub(crate) fn blend(
         let seen = Seen {
             found: &mut found,
             near: &mut near,
+            asked: &mut asked,
         };
         whole.append(&replace(lump, &wants, seen, kind, ordered, step, dec)?);
     }
@@ -580,13 +599,13 @@ pub(crate) fn blend(
         ));
     }
     touching(&mut whole, near, dec)?;
-    Ok(whole)
+    Ok((whole, asked))
 }
 
 /// The body with the pieces of each cut edge joined to one edge. Edges are
 /// chosen on this body, and it is the one the strips are put into: an edge
 /// chosen as a piece and then joined would not be the chosen one any more.
-fn whole_edges(source: &Solid) -> Solid {
+pub(crate) fn whole_edges(source: &Solid) -> Solid {
     let mut joined = source.clone();
     joined.join_edges();
     joined.compact();
@@ -594,35 +613,31 @@ fn whole_edges(source: &Solid) -> Solid {
 }
 
 /// What the lumps of a body tell of it as their edges are replaced: which of
-/// the chosen edges were found, and where a strip came to lie against a face
-/// it does not end on.
+/// the chosen edges were found, where a strip came to lie against a face it
+/// does not end on, and what is asked of the result.
 struct Seen<'a> {
     found: &'a mut [bool],
     near: &'a mut Vec<Vec<V>>,
+    asked: &'a mut Asked,
 }
 
 /// Replaces the chosen edges of one lump.
 fn replace(
     mut lump: Solid,
     wants: &[Want],
-    Seen { found, near }: Seen<'_>,
+    Seen { found, near, asked }: Seen<'_>,
     kind: Blend,
     ordered: bool,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let loose = lump.tolerance();
-    let source = lump.clone();
-    // The wedges of every edge that a strip replaces, in whatever pass.
-    let mut wedges: Vec<Wedge> = Vec::new();
     let mut wants = wants.to_vec();
     let mut strips = false;
     let mut carried = Vec::new();
     // What stands where a strip took a face away. Its walls are carried on
     // once every strip is in, to whatever strip is under it then.
     let mut feet: Vec<Stand> = Vec::new();
-    // Places on every edge a strip is to replace, in whatever pass.
-    let mut sharp: Vec<Sharp> = Vec::new();
     for pass in 0..8 {
         let users = users(&lump);
         let mut chosen: Vec<Chosen> = Vec::new();
@@ -641,7 +656,6 @@ fn replace(
                 lump = carry(lump, &feet, kind, dec)?;
                 join_walls(&mut lump, &carried);
                 check(&lump, step, &kind, dec)?;
-                super::wedge::judge(&source, &lump, &wedges, &sharp, dec)?;
             }
             return Ok(lump);
         }
@@ -649,18 +663,24 @@ fn replace(
             run_on(&lump, &mut chosen, ordered)?;
         }
         wants = chosen.iter().map(|c| Want::of(&lump, &users, *c)).collect();
-        strips = true;
+        let again = std::mem::replace(&mut strips, true);
         let before = lump.clone();
         let read = Read::new(&before, dec)?;
-        sharp.extend(chosen.iter().flat_map(|(edge, _)| Sharp::of(&read, *edge)));
+        // No pass may leave an edge that it was to replace. What may change
+        // is said by the edges of the body as it was.
+        let places = chosen.iter().flat_map(|(edge, _)| Sharp::of(&read, *edge));
+        asked.sharp.extend(places);
         let supports = Supports::new(&read, &kind);
+        if !again {
+            let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
+            asked.wedges.extend(wedges);
+        }
         let wait = waiting(&read, &supports, &chosen, kind);
         if chosen.iter().any(|(e, _)| !wait.contains(e)) {
             chosen.retain(|(e, _)| !wait.contains(e));
         }
         let runs = runs(&read, &supports, &chosen, kind);
         let balls = balls(&read, &supports, &chosen, kind, step);
-        wedges.extend(wedges_of(&read, &supports, &chosen, kind, dec)?);
         for run in &runs {
             dec.charge_work(200 * run.links.len() as u64)?;
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
@@ -1071,7 +1091,7 @@ fn column(
     Ok(Err(why))
 }
 
-/// The wedge of each chosen edge, in stretches by the faces its strip rests on.
+/// The wedge of each chosen edge, in pieces by the faces its strip rests on.
 fn wedges_of(
     read: &Read<'_>,
     supports: &Supports<'_>,
@@ -1079,47 +1099,48 @@ fn wedges_of(
     kind: Blend,
     dec: &mut Decider,
 ) -> Result<Vec<Wedge>, Refusal> {
+    // An edge whose two faces run on smoothly has no wedge.
+    let angled: Vec<Chosen> = chosen
+        .iter()
+        .filter(|(edge, _)| match read.users[*edge][..] {
+            [(a, _), (b, _)] => Side::new(supports, *edge, [a, b], kind).is_some(),
+            _ => false,
+        })
+        .copied()
+        .collect();
     let mut out = Vec::new();
-    for (edge, first) in chosen {
-        let [(a, _), (b, _)] = read.users[*edge][..] else {
-            continue;
-        };
-        // The face that takes the first setback first, as the strip has
-        // them ([`runs`]): a bevel of two distances is another wedge the
-        // other way round.
-        let faces = if a == *first { [a, b] } else { [b, a] };
-        let Some(side) = Side::new(supports, *edge, faces, kind) else {
-            continue;
-        };
-        if let Some(all) = stretches(&side, dec)? {
-            out.extend(all.iter().map(Wedge::of));
-        }
+    for run in runs(read, supports, &angled, kind) {
+        let found = pieces(supports, &run, &BTreeSet::new(), kind, dec)?;
+        out.extend(
+            found
+                .all
+                .iter()
+                .map(|piece| Wedge::of(&piece.side, piece.range)),
+        );
     }
     Ok(out)
 }
 
-/// Refuses a body that is not the source with some of its edges rounded or
-/// bevelled, by what such a step may change: the wedges of the edges alone.
-pub(crate) fn within(
+/// What is asked of a body in which the edges a selection names were replaced,
+/// and those that run on from them.
+pub(crate) fn asked(
     source: &Solid,
     selection: &EdgeSelection,
     kind: Blend,
     ordered: bool,
-    result: &Solid,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let joined = whole_edges(source);
-    let source = &joined;
+) -> Result<Asked, Refusal> {
     let mut chosen = select(source, selection, &kind, ordered)?;
     run_on(source, &mut chosen, ordered)?;
     let read = Read::new(source, dec)?;
     let supports = Supports::new(&read, &kind);
-    let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;
-    let sharp: Vec<Sharp> = chosen
-        .iter()
-        .flat_map(|(edge, _)| Sharp::of(&read, *edge))
-        .collect();
-    super::wedge::judge(source, result, &wedges, &sharp, dec)
+    Ok(Asked {
+        wedges: wedges_of(&read, &supports, &chosen, kind, dec)?,
+        sharp: chosen
+            .iter()
+            .flat_map(|(edge, _)| Sharp::of(&read, *edge))
+            .collect(),
+    })
 }
 
 /// The corners of exactly three chosen edges, where one ball ends all three

@@ -47,6 +47,12 @@ pub(super) const CODE: &str = "direct.move-face";
 /// other there: the sine of the angle.
 const SMOOTH: f64 = 4e-3;
 
+/// How many times farther than the move a rounding may slide along what it
+/// rests on: the two sides meet at six degrees then. A very large arc that
+/// goes on from the face at less is no rounding of it, and the face would leave
+/// its place sideways.
+const SLIDE: f64 = 10.0;
+
 fn at(p: V) -> String {
     format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
 }
@@ -550,7 +556,7 @@ impl<'a> Move<'a> {
                 }
                 let rests = !rest.is_empty();
                 let own = self.rolled(face, &rest);
-                match own.filter(|own| rests && norm(*own) < 50.0 * self.by.abs()) {
+                match own.filter(|own| rests && norm(*own) < SLIDE * self.by.abs()) {
                     Some(own) => {
                         moves.insert(face, own);
                     }
@@ -2463,6 +2469,12 @@ impl Build<'_, '_> {
         row: &[Use],
         cut: &BTreeSet<usize>,
     ) -> Result<Vec<Use>, Refusal> {
+        // An edge that has shrunk away has no new place.
+        let row: Vec<Use> = row
+            .iter()
+            .filter(|u| cut.contains(&u.edge) || self.edges.contains_key(&u.edge))
+            .copied()
+            .collect();
         let count = row.len();
         let stays = |k: usize| !cut.contains(&row[k % count].edge);
         let first = (0..count)

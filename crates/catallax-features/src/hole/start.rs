@@ -12,6 +12,10 @@ use super::*;
 /// What is built is then settled exactly.
 const ON: f64 = 1e-6;
 
+/// A placement point is written to three or four decimals. A face this near it,
+/// in millimetres, is at it.
+const NEAR: f64 = 1e-3;
+
 /// The least room, in millimetres, for a tool to start in the open.
 const ROOM: f64 = 1e-3;
 
@@ -122,49 +126,27 @@ pub fn find(
     if over.is_empty() {
         return Ok(ToolStart::Beyond);
     }
-    // The planes the placement point is on that the hole goes into.
-    let mut level: Vec<(FaceId, Plane)> = Vec::new();
-    for face in model.faces_of_body(body) {
-        if let Some(plane) = plane(model, face) {
-            let n = unit(vector(&plane.normal));
-            if dot(n, column.w) < -1e-6 && dot(less(point(&plane.origin), column.p), n).abs() <= ON
-            {
-                level.push((face, plane));
-            }
-        }
-    }
-    // The least height at which something may stand in front of a plane.
-    let front = |plane: &Plane| {
+    if let Some(plane) = flat_start(model, body, tool, &column, dec)? {
         let (o, n) = (point(&plane.origin), unit(vector(&plane.normal)));
-        over.iter()
+        // The least height at which something may stand in front of the plane.
+        let front = over
+            .iter()
             .filter(|face| face_reach(model, **face, o, n) > ON)
             .map(|face| -face_reach(model, *face, column.p, column.w))
-            .fold(f64::INFINITY, f64::min)
-    };
-    if level.iter().any(|(_, plane)| front(plane) == f64::INFINITY) {
-        return Ok(ToolStart::Beyond);
-    }
-    // Questions may add points to a model, and these are not the result's.
-    let mut probe = model.clone();
-    let mut on: Vec<Plane> = Vec::new();
-    for (face, plane) in &level {
-        if face_contains(&mut probe, *face, &tool.point, dec)? {
-            on.push(plane.clone());
+            .fold(f64::INFINITY, f64::min);
+        if front == f64::INFINITY {
+            return Ok(ToolStart::Beyond);
         }
-    }
-    if let Some(first) = on.first()
-        && on.iter().all(|next| same(first, next))
-    {
         // A tool that starts in the open touches nothing where it starts.
-        let lean = -dot(unit(vector(&first.normal)), column.w);
-        let top = column.r * (1.0 - lean * lean).max(0.0).sqrt() / lean;
-        let front = front(first);
+        let lean = -dot(n, column.w);
+        let lip = column.r * (1.0 - lean * lean).max(0.0).sqrt() / lean;
+        let top = (dot(less(o, column.p), n) / lean + lip).max(0.0);
         if front - top > ROOM
             && let Some(height) = Rational::from_f64_exact(0.5 * (top + front))
         {
             return Ok(ToolStart::Height(Real::from(height)));
         }
-        return settle(tool, first, dec);
+        return settle(tool, &plane, dec);
     }
     let solid = EditSolid::of_model(model, body, dec)?;
     let found = solid.hole_start(column.p, column.w, column.r, dec)?;
@@ -192,14 +174,122 @@ pub fn find(
     }
 }
 
+/// The start face where it is flat and within [`NEAR`] of the placement point
+/// along the axis: the one the axis crosses there, proven to hold the place.
+/// `None` where there is none, or where another face the hole can enter comes as
+/// near, as at the bottom of a groove. The rule for every start is asked then
+/// ([`EditSolid::hole_start`]).
+fn flat_start(
+    model: &Model,
+    body: BodyId,
+    tool: &HoleTool,
+    column: &Column,
+    dec: &mut Decider,
+) -> Result<Option<Plane>, Refusal> {
+    let mut level: Vec<(FaceId, Plane)> = Vec::new();
+    for face in model.faces_of_body(body) {
+        if let Some(plane) = plane(model, face) {
+            let n = unit(vector(&plane.normal));
+            let lean = -dot(n, column.w);
+            let height = dot(less(point(&plane.origin), column.p), n) / lean;
+            if lean > 1e-6 && height.abs() <= NEAR {
+                level.push((face, plane));
+            }
+        }
+    }
+    let mut start: Option<Plane> = None;
+    if !level.is_empty() {
+        // Questions may add points to a model, and these are not the result's.
+        let mut probe = model.clone();
+        for (face, plane) in &level {
+            let far =
+                &plane.origin.minus(&tool.point).dot(&plane.normal) / &tool.axis.dot(&plane.normal);
+            let at = tool.point.plus(&tool.axis.scaled(&far));
+            if !face_contains(&mut probe, *face, &at, dec)? {
+                continue;
+            }
+            match &start {
+                Some(known) if !same(known, plane) => return Ok(None),
+                _ => start = Some(plane.clone()),
+            }
+        }
+    }
+    let Some(plane) = start else {
+        return Ok(None);
+    };
+    let n = unit(vector(&plane.normal));
+    let height = dot(less(point(&plane.origin), column.p), n) / -dot(n, column.w);
+    let at = less(column.p, times(column.w, height));
+    let beside = model.faces_of_body(body).into_iter().any(|face| {
+        let own = self::plane(model, face).is_some_and(|other| same(&plane, &other));
+        !own && comes_near(model, face, at, column.w)
+    });
+    Ok((!beside).then_some(plane))
+}
+
+/// Whether a face that a hole along `w` can enter may come within [`NEAR`] of a
+/// place.
+fn comes_near(model: &Model, face: FaceId, at: V, w: V) -> bool {
+    let sides = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    if sides
+        .into_iter()
+        .any(|way| face_reach(model, face, at, way) < -NEAR)
+    {
+        return false;
+    }
+    // How far a place is from an axis, and how far along it.
+    let about = |origin: &Point3, axis: &Vector3| {
+        let (d, z) = (less(at, point(origin)), unit(vector(axis)));
+        let along = dot(d, z);
+        let aside = less(d, times(z, along));
+        (dot(aside, aside).sqrt(), along, z)
+    };
+    match model.geom().surface(model.face(face).surface) {
+        Surface::Plane(_) => plane(model, face).is_none_or(|plane| {
+            let n = unit(vector(&plane.normal));
+            dot(n, w) < -1e-6 && dot(less(at, point(&plane.origin)), n).abs() <= NEAR
+        }),
+        Surface::Cylinder(c) => {
+            let (aside, _, z) = about(&c.origin, &c.axis);
+            let radius = c.radius_sq.approx().mid().max(0.0).sqrt();
+            dot(z, w).abs() < 1.0 - 1e-12 && (aside - radius).abs() <= NEAR
+        }
+        Surface::Sphere(s) => {
+            let (aside, along, _) = about(&s.center, &s.axis);
+            (aside.hypot(along) - s.radius.approx().mid()).abs() <= NEAR
+        }
+        Surface::Torus(t) => {
+            let (aside, along, _) = about(&t.center, &t.axis);
+            let tube = (aside - t.major.approx().mid()).hypot(along);
+            (tube - t.minor.approx().mid()).abs() <= NEAR
+        }
+        _ => true,
+    }
+}
+
 fn same(a: &Plane, b: &Plane) -> bool {
     let n = unit(vector(&a.normal));
     dot(n, unit(vector(&b.normal))) > 1.0 - 1e-12
         && dot(less(point(&a.origin), point(&b.origin)), n).abs() <= 2.0 * ON
 }
 
-/// A flat start face, exactly: a height where it is square to the axis.
+/// A flat start face, exactly: a height where it is square to the axis, and
+/// where it is below the tool's start all over the mouth.
 fn settle(tool: &HoleTool, plane: &Plane, dec: &mut Decider) -> Result<ToolStart, Refusal> {
+    let column = Column::of(tool);
+    let n = unit(vector(&plane.normal));
+    let lean = -dot(n, column.w);
+    let lip = column.r * (1.0 - lean * lean).max(0.0).sqrt() / lean;
+    if dot(less(point(&plane.origin), column.p), n) / lean + lip < 0.0 {
+        return Ok(ToolStart::Height(Real::zero()));
+    }
     if sign(&tool.axis.cross(&plane.normal).norm_squared(), dec)? != Sign::Zero {
         return Ok(ToolStart::Behind(plane.clone()));
     }

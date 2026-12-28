@@ -105,9 +105,12 @@ fn loosened(built: &catallax_features::Built) -> Vec<u8> {
 
 /// The parts of upright lines inside a solid, over a square.
 fn spans(solid: &EditSolid) -> Vec<Option<Vec<[f64; 2]>>> {
-    let at = |k: i32| f64::from(k) * 0.1937 + 0.0713;
-    let lines: Vec<_> = (-60..170)
-        .flat_map(|i| (-60..170).map(move |j| [[at(i), at(j), -50.0], [0.0, 0.0, 1.0]]))
+    let [low, high] = solid.bounds(&mut Decider::default()).unwrap();
+    let at = move |axis: usize, k: i32| {
+        low[axis] + (f64::from(k) + 0.4371) * (high[axis] - low[axis]) / 230.0
+    };
+    let lines: Vec<_> = (0..230)
+        .flat_map(|i| (0..230).map(move |j| [[at(0, i), at(1, j), low[2] - 1.0], [0.0, 0.0, 1.0]]))
         .collect();
     solid.spans_inside(&lines, &mut Decider::default()).unwrap()
 }
@@ -117,6 +120,189 @@ struct Case {
     part: Vec<Value>,
     hole: Value,
     taken: f64,
+}
+
+/// A block from two corners written as numbers of any kind.
+fn slab(id: &str, low: [&str; 3], size: [&str; 3]) -> Value {
+    json!({"id": id, "op": "block", "size": size, "pose": pose(["1", "0", "0", "0"], low)})
+}
+
+/// The integral over a disc about the origin of a function of x and of the
+/// distance from the middle.
+fn over_round(r: f64, height: impl Fn(f64, f64) -> f64) -> f64 {
+    let n = 2000;
+    let step = |k: i32| (f64::from(k) + 0.5) / f64::from(n);
+    (0..n)
+        .flat_map(|i| (0..n).map(move |j| (step(i), step(j))))
+        .map(|(s, t)| {
+            let (rho, turn) = (r * s, 2.0 * PI * t);
+            height(rho * turn.cos(), rho) * rho * r * 2.0 * PI / f64::from(n * n)
+        })
+        .sum()
+}
+
+/// Points written a little off the face they mean, and faces that only seem to
+/// be the one a hole starts on.
+fn written_points() -> Vec<Case> {
+    let down = ["0", "0", "-1"];
+    let none = Value::Null;
+    let through = || json!("through");
+    let blind = |h: &str| json!({"blind": h});
+    // The top is z = 5 + x / 3.
+    let wedge = || {
+        extruded(json!([
+            line("bottom", ["30", "0"]),
+            line("back", ["30", "15"]),
+            line("top", ["0", "5"]),
+            line("front", ["0", "0"]),
+        ]))
+    };
+    let mut bored = wedge();
+    bored.last_mut().unwrap()["id"] = json!("solid");
+    bored.push(
+        json!({"id": "bore", "op": "cylinder", "radius": "2", "height": "22",
+        "pose": pose(["1", "0", "0", "0"], ["15", "10", "-1"])}),
+    );
+    bored.push(boolean("part", "subtract", "solid", "bore"));
+    let groove = extruded(json!([
+        line("bottom", ["20", "0"]),
+        line("right", ["20", "10"]),
+        line("top-right", ["15", "10"]),
+        line("rising", ["10", "5"]),
+        line("falling", ["5", "10"]),
+        line("top-left", ["0", "10"]),
+        line("left", ["0", "0"]),
+    ]));
+    // The slanted side of the notch lies in x + z = 17, as the point does.
+    let mut shelf = made(
+        slab("plate", ["0", "0", "0"], ["30", "20", "2"]),
+        &[
+            ("union", slab("post", ["0", "5", "2"], ["2", "12", "4/5"])),
+            (
+                "union",
+                slab("ledge", ["0", "5", "12/5"], ["14", "12", "2/5"]),
+            ),
+        ],
+    );
+    shelf.last_mut().unwrap()["id"] = json!("solid");
+    let outline = json!([
+        line("under", ["20", "-2"]),
+        line("right", ["20", "4"]),
+        line("over", ["14", "4"]),
+        line("left", ["14", "3"]),
+        line("slant", ["19", "-2"]),
+    ]);
+    shelf.push(json!({"id": "section", "op": "sketch",
+        "plane": pose(["1", "1", "0", "0"], ["0", "18", "0"]), "loops": [outline]}));
+    shelf.push(json!({"id": "notch", "op": "extrude", "profile": "section",
+        "direction": ["0", "1", "0"], "distance": "3"}));
+    shelf.push(boolean("part", "subtract", "solid", "notch"));
+    let sink = json!({"countersink": {"diameter": "8", "angle": "90"}});
+    let round = |x: f64| (100.0 - x * x).sqrt();
+    let mut out: Vec<Case> = [
+        ("wedge, on its face", "25/3", 25.0 / 3.0),
+        ("wedge, a little under", "83333/10000", 8.3333),
+        ("wedge, a little over", "83334/10000", 8.3334),
+        ("wedge, over by more", "834/100", 8.34),
+    ]
+    .into_iter()
+    .map(|(name, z, height)| Case {
+        name,
+        part: wedge(),
+        hole: hole(["10", "10", z], down, "6", blind("4"), none.clone()),
+        taken: 9.0 * PI * (37.0 / 3.0 - height),
+    })
+    .collect();
+    out.extend([
+        Case {
+            name: "wedge, through",
+            part: wedge(),
+            hole: hole(
+                ["15", "10", "100001/10000"],
+                down,
+                "6",
+                through(),
+                none.clone(),
+            ),
+            taken: 90.0 * PI,
+        },
+        Case {
+            name: "wedge, countersunk",
+            part: wedge(),
+            hole: hole(["15", "10", "100001/10000"], down, "4", blind("6"), sink),
+            taken: over_round(4.0, |x, rho| {
+                let deep = if rho < 2.0 { 6.0 } else { 4.0 - rho };
+                (x / 3.0 - 1e-4 + deep).max(0.0)
+            }),
+        },
+        Case {
+            name: "wedge, an older bore made wider",
+            part: bored,
+            hole: hole(
+                ["15", "10", "100001/10000"],
+                down,
+                "6",
+                through(),
+                none.clone(),
+            ),
+            taken: 50.0 * PI,
+        },
+        Case {
+            name: "bottom of a groove",
+            part: groove,
+            hole: hole(
+                ["100003/10000", "10", "50002/10000"],
+                down,
+                "4",
+                through(),
+                none.clone(),
+            ),
+            taken: 20.0 * PI + 32.0 / 3.0,
+        },
+        Case {
+            name: "side of a bar, a little over",
+            part: bar(),
+            hole: hole(
+                ["6", "15", "8001/1000"],
+                down,
+                "4",
+                blind("5"),
+                none.clone(),
+            ),
+            taken: over_disc([6.0, 2.0], |x| round(x) - 3.001),
+        },
+        Case {
+            name: "a far face in line with the point",
+            part: shelf,
+            hole: hole(["15", "8", "2"], down, "4", through(), none.clone()),
+            taken: 8.0 * PI,
+        },
+        Case {
+            name: "channel far from the origin",
+            part: made(
+                block("whole", [1000, 1000, 1000], [1030, 1020, 1020]),
+                &[(
+                    "subtract",
+                    block("slot", [999, 999, 1002], [1031, 1016, 1018]),
+                )],
+            ),
+            hole: hole(["1015", "1008", "1002"], down, "4", through(), none),
+            taken: 8.0 * PI,
+        },
+    ]);
+    out
+}
+
+/// A bar 20 across under a plate 4 above it.
+fn bar() -> Vec<Value> {
+    made(
+        json!({"id": "bar", "op": "cylinder", "radius": "10", "height": "40",
+            "pose": pose(["1", "-1", "0", "0"], ["0", "0", "0"])}),
+        &[
+            ("union", block("web", [-8, 34, 0], [8, 38, 16])),
+            ("union", block("plate", [-8, 2, 14], [8, 38, 16])),
+        ],
+    )
 }
 
 fn hole(at: [&str; 3], direction: [&str; 3], diameter: &str, depth: Value, head: Value) -> Value {
@@ -178,17 +364,6 @@ fn cases() -> Vec<Case> {
             line("ceiling", ["0", "3"]),
             line("inner", ["0", "0"]),
         ]))
-    };
-    // A bar 20 across under a plate 4 above it.
-    let bar = || {
-        made(
-            json!({"id": "bar", "op": "cylinder", "radius": "10", "height": "40",
-                "pose": pose(["1", "-1", "0", "0"], ["0", "0", "0"])}),
-            &[
-                ("union", block("web", [-8, 34, 0], [8, 38, 16])),
-                ("union", block("plate", [-8, 2, 14], [8, 38, 16])),
-            ],
-        )
     };
     let under_plate = || {
         made(
@@ -315,7 +490,9 @@ fn check(case: &Case) -> Result<(), String> {
         return Err("exact: topology".into());
     }
     let taken = volume(&source) - volume(&built);
-    if (taken - case.taken).abs() > 1e-5 {
+    // Where the point is off by a last digit, or the sum is a coarse one, the
+    // volume is known a little less well.
+    if (taken - case.taken).abs() > 1e-3 {
         return Err(format!("exact: {taken} taken, not {}", case.taken));
     }
     // The same part within a tolerance.
@@ -378,6 +555,7 @@ fn check(case: &Case) -> Result<(), String> {
 fn a_hole_starts_on_its_face_in_both_ways() {
     let wrong: Vec<String> = cases()
         .iter()
+        .chain(&written_points())
         .filter_map(|case| check(case).err().map(|e| format!("{}: {e}", case.name)))
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -439,7 +617,8 @@ fn a_hole_starts_on_its_face_in_the_field() {
             [("21/2", "8", "9", false), ("21/2", "8", "15", true)],
         ),
     ] {
-        let case = cases().into_iter().find(|case| case.name == name).unwrap();
+        let mut all = cases().into_iter().chain(written_points());
+        let case = all.find(|case| case.name == name).unwrap();
         let mut steps = case.part;
         steps.push(case.hole);
         let plan = match Plan::compile(&recipe(&steps, "drilled")) {

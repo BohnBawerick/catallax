@@ -1269,7 +1269,7 @@ impl Plan {
                                 &angles,
                                 dec,
                             )?;
-                            let start = plan.hole_start(target, &tool, bound.to_f64_nearest())?;
+                            let start = plan.hole_start(target, &tool)?;
                             for (index, band) in tool.bands.iter().enumerate() {
                                 if index == 0 && matches!(start, hole_start::Start::Level) {
                                     continue;

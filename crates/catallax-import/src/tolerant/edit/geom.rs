@@ -862,7 +862,13 @@ fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f
                     } else {
                         0.0
                     };
-                    std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
+                    // At the curve's own last parameter there is no control on
+                    // this side, and none is needed.
+                    if a <= 0.0 {
+                        line[j - 1]
+                    } else {
+                        std::array::from_fn(|c| a * line[j][c] + (1.0 - a) * line[j - 1][c])
+                    }
                 }
             })
             .collect();

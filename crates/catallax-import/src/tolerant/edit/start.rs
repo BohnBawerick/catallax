@@ -27,6 +27,10 @@ use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, rays, refuse};
 /// Closer than this, in millimetres, a place is on a face.
 const ON: f64 = 1e-6;
 
+/// Faces this near one place, in millimetres, meet there: a place is written to
+/// three or four decimals.
+const NEAR: f64 = 1e-3;
+
 /// The least room, in millimetres, for a tool to start in the open: a height a
 /// face is bounded by may be higher than the face.
 const ROOM: f64 = 1e-3;
@@ -154,7 +158,7 @@ fn entered(read: &Read, face: usize, q: V, w: V) -> bool {
 
 fn reaches(read: &Read, face: usize, q: V) -> bool {
     let f = &read.solid.faces[face];
-    f.surface.foot(q, None).signed.abs() <= ON + f.tol
+    f.surface.foot(q, None).signed.abs() <= NEAR + f.tol
 }
 
 /// One start face from faces that may share a surface.
@@ -185,58 +189,168 @@ fn one(read: &Read, faces: &[usize], q: V) -> Start {
     }
 }
 
-/// The start face of a hole ([`HoleStart`]).
+/// A place where the hole's axis crosses a face that the hole can enter.
+struct Crossing {
+    /// How far it is above the placement point.
+    height: f64,
+    at: V,
+    face: usize,
+}
+
+/// The start face of a hole ([`HoleStart`]): of the faces that the axis
+/// crosses, in the face or in an opening of it, and that the hole can enter
+/// there, the nearest to the placement point.
+///
+/// A placement point is a number somebody wrote. On a slanted face written to
+/// four decimals it is a little above the face or a little under it, and the
+/// hole is the same one. So the rule asks for the nearest face and never
+/// whether the point is on one.
+///
+/// A face above the point counts only where the material the tool starts in
+/// goes up to it without a break: from a point inside the material the first
+/// face on the way out, and from a point in the mouth of an older bore the face
+/// that the material round the bore ends at. A roof over the point does not.
 fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, Refusal> {
     let Column { p, w, r } = *column;
-    let here: Vec<usize> = (0..read.solid.faces.len())
-        .filter(|face| {
-            let f = &read.solid.faces[*face];
-            read.boxes[*face].grown(ON + f.tol).holds(p)
-                && reaches(read, *face, p)
-                && read.beside(*face, p, ON) != Place::Out
-        })
-        .collect();
-    let on: Vec<usize> = here
-        .iter()
-        .copied()
-        .filter(|face| entered(read, *face, p, w))
-        .collect();
-    if !on.is_empty() {
-        return Ok(one(read, &on, p));
-    }
-    // A point on a wall that the hole runs along is judged beside the wall,
-    // in the material.
-    let step = 1e-3 * r;
-    let within = here
-        .first()
-        .map_or(p, |face| along(p, read.normal(*face, p), -step));
-    if read.contains(within, dec)? {
-        // Back out of the material. A line that meets an edge says nothing of
-        // the face it leaves by, so the lines beside it are asked.
-        let aside = rays().filter_map(|d| unit(along(d, w, -dot(d, w))));
-        let from = std::iter::once(within).chain(aside.map(|d| along(within, d, step)));
-        for from in from {
-            if let Some(passes) = read.passes(from, mul(w, -1.0), 0.0, dec)?
-                && let Some(first) = passes.first()
-            {
-                return Ok(one(read, &[first.face], along(from, w, -first.t)));
+    let up = mul(w, -1.0);
+    // Where the axis runs along a wall, a line just inside it tells of the
+    // material.
+    let wall = (0..read.solid.faces.len()).find(|face| {
+        read.boxes[*face].grown(NEAR).holds(p)
+            && read.solid.faces[*face].surface.foot(p, None).signed.abs() <= ON
+            && read.beside(*face, p, ON) != Place::Out
+            && dot(read.normal(*face, p), w).abs() <= 1e-6
+    });
+    let inner = wall.map_or(p, |face| along(p, read.normal(face, p), -1e-3 * r));
+    let far = 1.0 + read.bounds.size() + read.bounds.away(p);
+    let path = Curve::Line { o: p, d: up };
+    let mut found: Vec<(Crossing, bool)> = Vec::new();
+    for face in 0..read.solid.faces.len() {
+        if column.heights(read, face).is_none() {
+            continue;
+        }
+        let surface = &read.solid.faces[face].surface;
+        for hit in super::roots::crossings(&path, [-far, far], surface, ON, dec)? {
+            let at = path.point(hit.t);
+            if !entered(read, face, at, w) {
+                continue;
+            }
+            let inside = read.beside(face, at, NEAR) != Place::Out;
+            if inside || surrounds(read, face, at, column) {
+                let height = hit.t;
+                found.push((Crossing { height, at, face }, inside));
             }
         }
-        return Err(refuse(
-            "hole.start-unclear",
-            "the face this hole starts on could not be found, so start it on a face",
-        ));
     }
-    // The mouth of an older bore is an opening of the face the point is
-    // level with.
-    let level: Vec<usize> = (0..read.solid.faces.len())
-        .filter(|face| {
-            column.heights(read, *face).is_some()
-                && reaches(read, *face, p)
-                && entered(read, *face, p, w)
-        })
-        .collect();
-    Ok(one(read, &level, p))
+    read.charge(dec)?;
+    found.sort_by(|a, b| a.0.height.abs().total_cmp(&b.0.height.abs()));
+    let near = |(crossing, _): &(Crossing, bool)| crossing.height.abs() <= NEAR;
+    let held = !found.first().is_some_and(near) && read.contains(inner, dec)?;
+    for (crossing, inside) in &found {
+        let starts = if crossing.height.abs() <= NEAR {
+            true
+        } else if held {
+            // Out of the material on the way back, and not into what comes
+            // after it.
+            *inside && crossing.height > 0.0 && !broken(read, inner, up, crossing.height, dec)?
+        } else if crossing.height > 0.0 {
+            !*inside && rises_to(read, crossing, column, dec)?
+        } else {
+            true
+        };
+        if !starts {
+            continue;
+        }
+        // Every face the hole can enter at this place starts it, as the two
+        // sides of a groove do.
+        let here: Vec<usize> = (0..read.solid.faces.len())
+            .filter(|face| {
+                read.boxes[*face].grown(NEAR).holds(crossing.at)
+                    && reaches(read, *face, crossing.at)
+                    && read.beside(*face, crossing.at, NEAR) != Place::Out
+                    && entered(read, *face, crossing.at, w)
+            })
+            .chain([crossing.face])
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        return Ok(one(read, &here, crossing.at));
+    }
+    Ok(Start::None)
+}
+
+/// The directions round the axis that are asked, and how far out.
+fn round_about(column: &Column) -> impl Iterator<Item = (usize, V)> {
+    let f = Frame::new(column.p, column.w, None).expect("a unit axis");
+    let r = column.r;
+    (0..AROUND).flat_map(move |k| {
+        let (sin, cos) = libm::sincos(std::f64::consts::TAU * (k as f64 + 0.31) / AROUND as f64);
+        [0.35, 0.7, 0.985].map(|share| (k, f.vector([share * r * cos, share * r * sin, 0.0])))
+    })
+}
+
+/// How many directions round the axis are asked.
+const AROUND: usize = 16;
+
+/// Whether a face lies round a place of its surface that it does not hold, so
+/// that the place is in an opening of it: seen from there within the mouth, it
+/// leaves no gap of half a turn.
+fn surrounds(read: &Read, face: usize, at: V, column: &Column) -> bool {
+    let surface = &read.solid.faces[face].surface;
+    let mut seen = [false; AROUND];
+    for (k, aside) in round_about(column) {
+        if !seen[k] {
+            let q = add(at, aside);
+            // The place of the surface over or under that one.
+            let foot = surface.foot(q, None);
+            let lean = dot(foot.normal, column.w);
+            if lean.abs() > 1e-6 {
+                let on = surface.point(
+                    surface
+                        .foot(along(q, column.w, -foot.signed / lean), None)
+                        .uv,
+                );
+                seen[k] = read.place(face, on, ON) != Place::Out;
+            }
+        }
+    }
+    (0..AROUND).all(|k| (0..AROUND / 2).any(|i| seen[(k + i) % AROUND]))
+}
+
+/// Whether a line leaves the material before a height.
+fn broken(read: &Read, p: V, up: V, height: f64, dec: &mut Decider) -> Result<bool, Refusal> {
+    // A line that meets an edge tells nothing, and one beside it does.
+    let aside = rays().filter_map(|d| unit(along(d, up, -dot(d, up))));
+    for from in std::iter::once(p).chain(aside.map(|d| along(p, d, 1e-4))) {
+        if let Some(passes) = read.passes(from, up, 1e-9, dec)? {
+            return Ok(passes
+                .first()
+                .is_some_and(|pass| pass.t < height - 2.0 * NEAR));
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the material beside an opening goes up to the opening's face from
+/// the level of the placement point, on any line within the mouth.
+fn rises_to(
+    read: &Read,
+    crossing: &Crossing,
+    column: &Column,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let up = mul(column.w, -1.0);
+    for (_, aside) in round_about(column) {
+        let from = add(column.p, aside);
+        if let Some(passes) = read.passes(from, up, 0.0, dec)?
+            && let Some(first) = passes.first()
+            && first.face == crossing.face
+            && first.lean > 0.0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The least height above the placement point at which something of the body
@@ -282,9 +396,7 @@ pub(crate) fn find(
     if !(0..solid.faces.len()).any(above) {
         return Ok(HoleStart::Beyond);
     }
-    let face = start_face(&read, &column, dec)?;
-    read.charge(dec)?;
-    match face {
+    match start_face(&read, &column, dec)? {
         Start::None => {
             let low = |face: usize| column.heights(&read, face).filter(|h| h[1] > ON);
             let front = (0..solid.faces.len())
@@ -300,9 +412,13 @@ pub(crate) fn find(
             // The highest place of the plane over the mouth.
             let lean = dot(normal, w);
             let lip = r * (1.0 - lean * lean).max(0.0).sqrt() / -lean;
-            let top = dot(sub(p, point), normal) / lean + lip;
+            let level = dot(sub(p, point), normal) / lean;
+            let top = level + lip;
             // A tool that starts in the open touches nothing where it starts.
-            Ok(between(top.max(0.0), front).unwrap_or(if lip <= 1e-9 {
+            Ok(between(top.max(0.0), front).unwrap_or(if top <= 0.0 {
+                // The face is below the tool's start all over the mouth.
+                HoleStart::Height(0.0)
+            } else if lip <= 1e-9 {
                 HoleStart::Flush { point, normal }
             } else {
                 HoleStart::Behind { point, normal }

@@ -249,6 +249,15 @@ jobs:
           name: check-binary
           path: target/release/catallax-verify
           if-no-files-found: error
+      - name: Runner for the public parts
+        if: needs.select.outputs.guard == 'true'
+        run: cargo build --release --locked -p catallax-features --example guard_probe
+      - uses: actions/upload-artifact@v4
+        if: needs.select.outputs.guard == 'true'
+        with:
+          name: check-guard-probe
+          path: target/release/examples/guard_probe
+          if-no-files-found: error
       - uses: ./.github/actions/check-evidence
         with:
           job: build
@@ -448,6 +457,64 @@ jobs:
           job: scoreboard
           binary: ${{ runner.temp }}/binary/catallax-verify
 
+  # Public parts, one step of each kind on each, the way the app sends it,
+  # against main's recorded answers (docs/PART-CHECK.md). The shards run
+  # side by side on GitHub so the whole set takes about ten minutes.
+  guard:
+    needs: [select, build]
+    if: needs.select.outputs.guard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-selection
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-guard-probe
+          path: ${{ runner.temp }}/guard
+      - name: No recorded answer weakened without a reason
+        if: matrix.shard == 1
+        env:
+          BASE: ${{ needs.select.outputs.base_commit }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BASE"
+          python3 -B tools/guard/guard.py records --base "$BASE"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/catallax-guard
+          key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list.jsonl') }}
+          restore-keys: guard-files-${{ matrix.shard }}-
+      - name: OpenCASCADE to read the saved files
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - name: Public parts against their recorded answers
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x "$RUNNER_TEMP/guard/guard_probe"
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe "$RUNNER_TEMP/guard/guard_probe" \
+            --shard "$SHARD/6" --out "$RUNNER_TEMP/guard-answers.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-guard-answers-${{ matrix.shard }}
+          path: ${{ runner.temp }}/guard-answers.jsonl
+          if-no-files-found: ignore
+      - uses: ./.github/actions/check-evidence
+        with:
+          job: guard
+          partition: ${{ matrix.shard }}
+
   # Preserve the independently gated release workflow and its packaging path.
   release-evidence:
     if: github.event_name == 'workflow_dispatch' && (inputs.release_dry_run || inputs.replay_summary != '')
@@ -470,7 +537,7 @@ jobs:
 
   check:
     if: always()
-    needs: [select, fmt, clippy, build, test-build, tests, step-regressions, step-regressions-slow, replay, scoreboard, release-evidence, release-dry-run]
+    needs: [select, fmt, clippy, build, test-build, tests, step-regressions, step-regressions-slow, replay, scoreboard, guard, release-evidence, release-dry-run]
     runs-on: ${{ fromJSON(needs.select.outputs.light || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:

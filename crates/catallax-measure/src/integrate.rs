@@ -13,7 +13,7 @@ pub(crate) mod disk;
 mod gauss;
 mod gauss_nodes;
 pub(crate) mod section;
-pub(crate) use analytic::{Analytic, Reduced};
+pub(crate) use analytic::{Analytic, ArcInputs, Polynomial, Reduced};
 pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 
 const ORDER: usize = 20;
@@ -31,6 +31,15 @@ impl From<Refusal> for Stop {
     fn from(refusal: Refusal) -> Self {
         Self::Refusal(refusal)
     }
+}
+
+/// A rule with what making it took from the measure's own allowance and from
+/// the request's.
+#[derive(Clone)]
+struct KeptRule {
+    rule: Arc<GaussRule>,
+    cost: u64,
+    checkpoints: Option<u64>,
 }
 
 pub(crate) type Checked<T> = Result<T, Stop>;
@@ -126,7 +135,7 @@ impl<'a> Work<'a> {
         if let Some(rule) = &self.gauss {
             return Ok(rule.clone());
         }
-        let rule = Arc::new(GaussRule::new(self)?);
+        let rule = self.kept_rule(false)?;
         self.gauss = Some(rule.clone());
         Ok(rule)
     }
@@ -136,8 +145,53 @@ impl<'a> Work<'a> {
         if let Some(rule) = &self.wide_gauss {
             return Ok(rule.clone());
         }
-        let rule = Arc::new(GaussRule::wide(self)?);
+        let rule = self.kept_rule(true)?;
         self.wide_gauss = Some(rule.clone());
+        Ok(rule)
+    }
+
+    /// The rule at this precision, made once for the process. A caller that
+    /// asks for each face of a part on its own would otherwise find and prove
+    /// the same nodes again for every face. The work of making it is charged
+    /// each time, so no request's work depends on what ran before it.
+    fn kept_rule(&mut self, wide: bool) -> Checked<Arc<GaussRule>> {
+        static RULES: Mutex<BTreeMap<(bool, u32), KeptRule>> = Mutex::new(BTreeMap::new());
+        let rules = || {
+            RULES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        let key = (wide, self.precision);
+        let kept = rules().get(&key).cloned();
+        if let Some(kept) = kept
+            && self.reuse(kept.cost, kept.checkpoints)?
+        {
+            return Ok(kept.rule);
+        }
+        let before = catallax_numbers::operation_budget_active()
+            .then(catallax_numbers::current_operation_work);
+        let remaining = self.remaining;
+        let rule = catallax_numbers::uncounted_memo(|| {
+            if wide {
+                GaussRule::wide(self)
+            } else {
+                GaussRule::new(self)
+            }
+        });
+        let rule = Arc::new(rule?);
+        let checkpoints = before.and_then(|before| {
+            let after = catallax_numbers::current_operation_work();
+            (!before.exhausted && !after.exhausted).then(|| after.used - before.used)
+        });
+        // One made without an allowance says nothing of its price under one.
+        if checkpoints.is_some() || !rules().contains_key(&key) {
+            let kept = KeptRule {
+                rule: rule.clone(),
+                cost: remaining - self.remaining,
+                checkpoints,
+            };
+            rules().insert(key, kept);
+        }
         Ok(rule)
     }
 
@@ -199,6 +253,19 @@ impl<'a> Work<'a> {
         }
         self.charge()?;
         Ok(Ball::from_rational(r, self.precision))
+    }
+
+    /// A fraction that need not be in lowest terms, over a positive denominator.
+    pub(crate) fn ratio(
+        &mut self,
+        numerator: &catallax_numbers::Integer,
+        denominator: &catallax_numbers::Integer,
+    ) -> Checked<Ball> {
+        if numerator.is_zero() {
+            return Ok(self.zero.clone());
+        }
+        self.charge()?;
+        Ok(Ball::from_ratio(numerator, denominator, self.precision).expect("a denominator"))
     }
 
     pub(crate) fn real(&mut self, value: &Real) -> Checked<Ball> {

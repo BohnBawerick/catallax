@@ -36,11 +36,6 @@ fn reusable(
     dec: &mut Decider,
 ) -> Result<Option<Sense>, Refusal> {
     let (x, y) = natural_ends(model, edge);
-    // Endpoints are canonical. Different ends cannot bound the same arc,
-    // even if their complete carriers coincide.
-    if !((a == x && b == y) || (a == y && b == x)) {
-        return Ok(None);
-    }
     let other = model.edge(edge).curve;
     let Some(origin) = curve_coincidence_origin(same_curve(model.geom(), curve, other, dec))?
     else {
@@ -78,7 +73,9 @@ struct Builder {
     canonical: BTreeMap<PointId, PointId>,
     cuts: Option<Vec<PointId>>,
     vertices: BTreeMap<PointId, VertexId>,
-    edges: Vec<EdgeId>,
+    /// By their two canonical ends, the lesser first. Edges between other ends
+    /// are other arcs, so a new arc is compared with none of them.
+    edges: BTreeMap<[Option<PointId>; 2], Vec<EdgeId>>,
 }
 impl Builder {
     fn point(
@@ -117,12 +114,22 @@ impl Builder {
         let _append = catallax_numbers::work_span::append();
         #[cfg(feature = "work-span")]
         let span_tasks = catallax_numbers::work_span::search("edge merge");
-        let mut ahead = catallax_numbers::run_ahead!(dec, self.edges.len());
-        for (index, &edge) in self.edges.iter().enumerate() {
+        let known = self.edges.entry([a.min(b), a.max(b)]).or_default();
+        let mut ahead = catallax_numbers::run_ahead!(dec, known.len());
+        // Rings have no ends to tell them apart, but most have boxes that do.
+        let bounds = catallax_numbers::uncounted_memo(|| {
+            crate::carrier_bounds::enclosure(model.geom(), curve)
+        });
+        for (index, &edge) in known.iter().enumerate() {
             #[cfg(feature = "work-span")]
             let _span_task = span_tasks.task();
+            if let (Some(bounds), Some(other)) = (&bounds, crate::graph::edge_box(model, edge))
+                && crate::graph::boxes_apart(bounds, &other)
+            {
+                continue;
+            }
             ahead.at(index, || {
-                let (model, edges) = (model.clone(), self.edges.clone());
+                let (model, edges) = (model.clone(), known.clone());
                 move |index: usize, dec: &mut Decider| {
                     let _ = reusable(&mut model.clone(), edges[index], curve, (a, b), dec);
                 }
@@ -143,7 +150,10 @@ impl Builder {
             end,
             tolerance: None,
         });
-        self.edges.push(edge);
+        self.edges
+            .entry([a.min(b), a.max(b)])
+            .or_default()
+            .push(edge);
         Ok((edge, Sense::Same))
     }
     fn split(
@@ -494,25 +504,7 @@ fn cuts_follow_boundary(
     sections.iter().all(|(edge, _)| parts.contains(edge))
 }
 
-/// Whether a row that a builder recorded on an embedded wall patch is among
-/// the face's boundary curves.
-fn bounded_by_wall_row(model: &Model, face: FaceId) -> bool {
-    model
-        .face(face)
-        .loops
-        .iter()
-        .any(|&lp| match model.loop_(lp) {
-            Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
-                crate::curve_pair::PatchWalls::is_recorded_row(
-                    model,
-                    model.edge(model.coedge(coedge).edge).curve,
-                )
-            }),
-            Loop::Vertex(_) => false,
-        })
-}
-
-/// Reuse the split boundary of a fitted face without probing its winding.
+/// A face whose region is whole, on its split boundary, without a probe.
 /// A repeated vertex can change the walk successors; use the arrangement then.
 fn unsectioned_piece(
     model: &mut Model,
@@ -821,7 +813,7 @@ fn imprint_groups(
         cuts: None,
         points: Vec::new(),
         vertices: BTreeMap::new(),
-        edges: Vec::new(),
+        edges: BTreeMap::new(),
     };
     let mut additional_edges = None;
     if graph.a == graph.b
@@ -1007,24 +999,11 @@ fn imprint_groups(
                     && cuts_follow_boundary(model, face, &boundary, sections.get(&face));
             // A face that no section edge lies on keeps its region whole,
             // whatever cuts its boundary took, so its split boundary is its
-            // one piece and no cell of it needs a probe. Only a face bounded
-            // by a recorded row of an embedded wall takes this way, as a
-            // screw sweep's caps and the wall its thread winds round do.
-            // Every other face keeps the arrangement, whose probe adds the
-            // entities that number every later one.
-            let uncut = local && !sections.contains_key(&face);
-            let wall_bounded = uncut
-                && bounded_by_wall_row(model, face)
-                && model
-                    .face(face)
-                    .loops
-                    .iter()
-                    .all(|&lp| matches!(model.loop_(lp), Loop::Coedges(_)));
-            // A fitted trim's boundary may not have the equations needed by
-            // the ordinary winding probe. A face without cuts needs no probe.
+            // one piece and no cell of it needs a probe. A cut through a body of
+            // many walls leaves most of them so.
+            let uncut = !sections.contains_key(&face);
             let face_outside = graph.outside.contains(&face);
-            let fitted_whole = fitted && (face_outside || uncut);
-            if (follows_rows || wall_bounded || fitted_whole)
+            if (follows_rows || uncut || (fitted && face_outside))
                 && let Some(piece) = unsectioned_piece(model, face, &boundary)
             {
                 if face_outside {

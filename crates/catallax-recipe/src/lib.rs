@@ -70,4 +70,5 @@ pub use recipe::{
 };
 pub use stock::CanonicalStock;
 
-catallax_numbers::transfer_json!(Recipe, StepId, Origin, EdgeName, VertexName);
+catallax_numbers::transfer_json!(Recipe, StepId);
+catallax_numbers::transfer_json_once!(Origin);

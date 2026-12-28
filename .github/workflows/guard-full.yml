@@ -1,0 +1,107 @@
+name: guard full
+
+# The guard's full run, by hand: every public source and every made part, one
+# step of each kind, on the chosen base and on this branch. It takes hours of
+# runner time, so no push starts it (docs/PART-CHECK.md).
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch, or a full commit hash, to compare with
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  probes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          path: .guard-base
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Runner on this branch and on the base
+        run: |
+          cargo build --release --locked -p catallax-features --example guard_probe
+          mkdir probes
+          cp target/release/examples/guard_probe probes/head
+          cp crates/catallax-features/examples/guard_probe.rs .guard-base/crates/catallax-features/examples/
+          cargo build --release --locked --manifest-path .guard-base/Cargo.toml --target-dir target-base \
+            -p catallax-features --example guard_probe
+          cp target-base/release/examples/guard_probe probes/base
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guard-probes
+          path: probes
+
+  made:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Made parts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/make_parts.py "$RUNNER_TEMP/made"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guard-made-parts
+          path: ${{ runner.temp }}/made
+
+  full:
+    needs: [probes, made]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: guard-probes
+          path: ${{ runner.temp }}/probes
+      - uses: actions/download-artifact@v4
+        with:
+          name: guard-made-parts
+          path: ${{ runner.temp }}/made
+      - name: OpenCASCADE to judge volumes
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - name: Base against this branch
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          chmod +x "$RUNNER_TEMP"/probes/*
+          cat tools/guard/public-parts.jsonl tools/guard/turned-parts.jsonl "$RUNNER_TEMP/made/made.jsonl" \
+            > "$RUNNER_TEMP/sources.jsonl"
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py full --judge --sources "$RUNNER_TEMP/sources.jsonl" \
+            --base-probe "$RUNNER_TEMP/probes/base" --probe "$RUNNER_TEMP/probes/head" \
+            --shard "$SHARD/16" --out "$RUNNER_TEMP/guard-full.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guard-full-${{ matrix.shard }}
+          path: ${{ runner.temp }}/guard-full.jsonl
+          if-no-files-found: ignore

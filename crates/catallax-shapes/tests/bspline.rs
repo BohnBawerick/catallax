@@ -445,3 +445,38 @@ fn mixed_degree_rational_constructor_returns_queryable_boundaries_in_both_axes()
         }
     }
 }
+
+/// A curve's ends are known without a search, but not where the curve comes back
+/// through one of them.
+#[test]
+fn an_end_is_found_without_a_search_unless_the_curve_returns_to_it() {
+    let cubic = |controls: [[&str; 2]; 4]| {
+        BSplineCurve::new(
+            3,
+            ["0", "0", "0", "0", "1", "1", "1", "1"].map(r).to_vec(),
+            controls.map(|[x, y]| p(x, y, "0")).to_vec(),
+            vec![Real::one(); 4],
+            &mut Decider::default(),
+        )
+        .unwrap()
+    };
+    let bow = cubic([["1/3", "0"], ["2", "5"], ["4", "5"], ["7", "1/7"]]);
+    for (end, expected) in [(["1/3", "0"], "0"), (["7", "1/7"], "1")] {
+        let (found, work) = with_operation_budget(1_000_000, || {
+            let at = p(end[0], end[1], "0");
+            let found = bow
+                .parameter_on(&at, &mut Decider::default())
+                .unwrap()
+                .unwrap();
+            found.value().as_rational()
+        });
+        assert_eq!(found, Some(r(expected)));
+        assert!(work.used <= 2, "{work:?}");
+    }
+    // (2t^2 - t, (2t^2 - t)(t + 1)) is at the origin at 0 and at 1/2.
+    let back = cubic([["0", "0"], ["-1/3", "-1/3"], ["0", "-1/3"], ["1", "2"]]);
+    let refused = back
+        .parameter_on(&p("0", "0", "0"), &mut Decider::default())
+        .unwrap_err();
+    assert_eq!(refused.code, "shapes.spline-ambiguous-parameter");
+}

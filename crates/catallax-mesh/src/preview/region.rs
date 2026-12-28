@@ -12,7 +12,8 @@ use super::{
         Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, off_chord, push,
         seed_rectangles,
     },
-    turning::{Closure, Frame, Part, Rim, Turning, mean_height, turn_above},
+    sides::Shared,
+    turning::{Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
 };
 use crate::{PreviewMesh, PreviewOptions};
 
@@ -41,6 +42,7 @@ pub(super) struct Region<'a> {
     /// The chart limits that bound a face with no boundary.
     pub natural: Option<[[f64; 2]; 2]>,
     pub closure: Closure,
+    pub corners: &'a Corners,
 }
 
 /// How a face came out.
@@ -111,8 +113,9 @@ fn outline<C: SurfaceSamples>(
     let vertex = vertex.filter(|(at, _)| !on_boundary(*at));
     let turns = region.closure.periods.iter().any(Option::is_some);
     let boundaries = surface.close(&region.boundaries, dec)?;
-    let read =
-        |sense: bool, dec: &mut Decider| surface.read(&boundaries, sense, vertex, options, dec);
+    let read = |sense: bool, dec: &mut Decider| {
+        surface.read(&boundaries, sense, (vertex, region.corners), options, dec)
+    };
     let told = read(sense, dec)?;
     // Only where the surface closes on itself is there another part, and then
     // the one boundary of a patch always has it on its other side.
@@ -242,7 +245,7 @@ fn outline<C: SurfaceSamples>(
 pub(super) fn draw(
     region: &Region<'_>,
     carrier: &impl SurfaceSamples,
-    other: bool,
+    (other, shared): (bool, &mut Shared),
     mut split: impl FnMut(&[Vec<Node>], &mut Decider) -> Result<bool, Refusal>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
@@ -331,6 +334,7 @@ pub(super) fn draw(
         FaceOutput {
             name: region.name,
             same_sense: sense,
+            shared,
         },
         &even,
         cdt,
@@ -393,11 +397,13 @@ fn weld(loops: &mut [Vec<Node>]) {
 pub(super) fn draw_other(
     region: &Region<'_>,
     carrier: &impl SurfaceSamples,
+    shared: &mut Shared,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Drawn, Refusal> {
-    draw(region, carrier, true, |_, _| Ok(false), mesh, options, dec)?
+    let whole = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+    draw(region, carrier, (true, shared), whole, mesh, options, dec)?
         .ok_or_else(|| failure("the other part of a surface was left undrawn"))
 }
 
@@ -1152,10 +1158,18 @@ mod tests {
             vertex: None,
             natural: None,
             closure: Closure::of(charts, 0.0, [0.0; 2]),
+            corners: &Corners::new(),
         };
+        let mut shared = Shared::of(&mesh);
         let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
         let drawn = draw(
-            &region, &carrier, false, whole_pass, &mut mesh, &options, dec,
+            &region,
+            &carrier,
+            (false, &mut shared),
+            whole_pass,
+            &mut mesh,
+            &options,
+            dec,
         );
         let drawn =
             drawn.unwrap_or_else(|reason| panic!("ring {ring}, {rows} by {around}: {reason:?}"));

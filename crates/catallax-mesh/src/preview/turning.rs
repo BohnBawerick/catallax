@@ -10,7 +10,7 @@
 //!
 //! Everything here is a property of the surface and of the boundary. The chord
 //! target has no say in it.
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::BTreeMap};
 
 use catallax_numbers::{Decider, Refusal};
 
@@ -28,9 +28,18 @@ type Uv = [f64; 2];
 const STATIONS: usize = 8;
 
 /// How close to nothing, against the widest place of a surface, its turning
-/// circle shrinks at a pole, and how far from the pole a file's rounding can
-/// leave a point that is meant to lie there.
+/// circle shrinks at a pole that a file's rounding has left open.
 const ROUNDING: f64 = 1e-5;
+
+/// How far from a pole, against the widest place of its surface, a point's own
+/// coordinates no longer say on which side of it the point lies.
+const NO_SIDE: f64 = 1e-11;
+
+/// The part of a turn past which a chord may have gone round a pole the other way.
+/// A drawn edge bends by a quarter turn between two samples at most, so one that
+/// passes a pole goes round it by three quarters at most, or a quarter the short
+/// way.
+const ASKS_FOR_POLES: f64 = 0.125;
 
 /// What a carrier's chart joins up, found once for a face. Its poles are looked
 /// for when a boundary gives cause to: most turning faces have none, and the
@@ -54,12 +63,44 @@ pub(super) struct Turning<'a, C> {
     pub closure: &'a Closure,
 }
 
-/// The places across a turning axis where its circle has no length, with the
-/// point each one is, and the width of the widest circle.
+/// A place across a turning axis where its circle has no length.
+#[derive(Clone, Copy)]
+struct Pole {
+    at: f64,
+    point: P,
+    /// How far the circle there strays from that point.
+    spread: f64,
+}
+
+/// The poles of a turning axis, and the width of its widest circle.
 #[derive(Clone, Default)]
 struct Poles {
-    at: Vec<(f64, P)>,
+    at: Vec<Pole>,
     widest: f64,
+}
+impl Poles {
+    /// How far from a pole a point of a boundary can be and still be the pole. A
+    /// corner is, where its edges end no nearer to it than that: each then comes
+    /// from its own side. Every other point has a side of its own, as far as its
+    /// digits say.
+    fn meant(&self, pole: &Pole, slack: f64) -> f64 {
+        let digits = (self.widest * NO_SIDE).max(pole.spread * 2.0);
+        slack.min(self.widest * 1e-3).max(digits)
+    }
+}
+
+/// How far the edges that meet at a corner of a face can end from it, by the
+/// corner's mesh point.
+pub(super) type Corners = BTreeMap<usize, f64>;
+
+/// One chord of a boundary, with the piece of its edge that it stands for.
+pub(super) struct Chord {
+    pub uv: [Uv; 2],
+    pub points: [P; 2],
+    /// How far each end can be from where the edge ends. See [`Corners`].
+    pub slack: [f64; 2],
+    /// The edge's own parameters at the ends.
+    pub range: [f64; 2],
 }
 
 /// Turns of a chart counted along a rim and across it.
@@ -352,7 +393,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         // nothing beside the rest of its surface: a thin tube has none.
         let reach = self.closure.reach(widest);
         let apart = range.map_or(0.0, |[low, high]| (high - low) / STATIONS as f64);
-        let mut poles: Vec<(f64, P)> = Vec::new();
+        let mut poles: Vec<Pole> = Vec::new();
         for at in found {
             let mut uv = place(at);
             let Some([point, opposite]) = self.across((axis, period), uv, dec)? else {
@@ -360,27 +401,30 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             };
             uv[axis] += period * 0.25;
             let beside = self.across((axis, period), uv, dec)?;
-            let beside = beside.map(|[a, b]| distance(a, point).max(distance(b, point)));
-            if beside.is_some_and(|beside| beside.max(distance(point, opposite)) <= reach)
-                && poles.iter().all(|(other, pole)| {
-                    distance(*pole, point) > reach || (at - other).abs() > apart
-                })
+            let Some([a, b]) = beside else { continue };
+            let spread = [a, b, opposite]
+                .into_iter()
+                .fold(0.0, |most: f64, other| most.max(distance(other, point)));
+            if spread <= reach
+                && poles
+                    .iter()
+                    .all(|pole| distance(pole.point, point) > reach || (at - pole.at).abs() > apart)
             {
-                poles.push((at, point));
+                poles.push(Pole { at, point, spread });
             }
         }
-        poles.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        poles.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
         Ok(Poles { at: poles, widest })
     }
 
-    /// Whether a boundary's point lies at a pole of one turning axis. The circle
-    /// through it is then next to nothing against the one through the middle of
-    /// the boundary's reach, which is looked at first: the boundary's own points
-    /// can all lie by poles.
+    /// Whether a boundary's point is a pole of one turning axis, given how far it
+    /// can be from where it is meant to lie. The circle through it is then next to
+    /// nothing against the one through the middle of the boundary's reach, which is
+    /// looked at first: the boundary's own points can all lie by poles.
     fn pole_at(
         &self,
         axis: usize,
-        [uv, middle]: [Uv; 2],
+        ([uv, middle], slack): ([Uv; 2], f64),
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if self.closure.periods[axis].is_none() {
@@ -392,15 +436,14 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             return Ok(false);
         }
         let poles = self.poles(axis, dec)?;
-        let reach = self.closure.reach(poles.widest);
         let point = self.carrier.position(uv, dec)?;
         Ok(poles
             .at
             .iter()
-            .any(|(_, pole)| distance(*pole, point) <= reach))
+            .any(|pole| distance(pole.point, point) <= poles.meant(pole, slack)))
     }
 
-    /// Whether a point of a boundary lies at a pole, given the middle of the
+    /// Whether a point of a boundary is a pole, given the middle of the
     /// boundary's reach, and of which axis.
     pub(super) fn at_pole(
         &self,
@@ -408,11 +451,242 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         dec: &mut Decider,
     ) -> Result<Option<usize>, Refusal> {
         for axis in 0..2 {
-            if self.pole_at(axis, ends, dec)? {
+            if self.pole_at(axis, (ends, self.closure.tolerance), dec)? {
                 return Ok(Some(axis));
             }
         }
         Ok(None)
+    }
+
+    /// The place of a point beside a pole, and how far off it is.
+    ///
+    /// Beside a pole the parameters are polar: one is the way out from it and the
+    /// other the way round. A search that goes by steps along both has to start on
+    /// the right side of the pole, and stops while the way round is still open: a
+    /// micrometre off is any side at all, a micrometre from the pole. So the way
+    /// out is found from the point's distance, then the way round by a look all
+    /// round at that distance, and steps from there keep every digit the point has.
+    /// `None` for a point that is a pole, or lies away from every one.
+    pub(super) fn beside_pole(
+        &self,
+        point: P,
+        near: Uv,
+        dec: &mut Decider,
+    ) -> Result<Option<(Uv, f64)>, Refusal> {
+        // Past this part of the widest circle a search's own accuracy will do.
+        const BESIDE: f64 = 0.02;
+        const AROUND: u32 = 16;
+        let mut best: Option<(Uv, f64)> = None;
+        for axis in 0..2 {
+            let Some(period) = self.closure.periods[axis] else {
+                continue;
+            };
+            let across = 1 - axis;
+            let poles = self.poles(axis, dec)?;
+            for pole in &poles.at {
+                let away = distance(point, pole.point);
+                if away > poles.widest * BESIDE || away <= poles.meant(pole, 0.0) {
+                    continue;
+                }
+                let limits =
+                    self.closure.limits[across].filter(|_| self.closure.periods[across].is_none());
+                for side in [1.0, -1.0] {
+                    let room = limits.map_or(f64::INFINITY, |[low, high]| {
+                        (if side > 0.0 { high } else { low } - pole.at) * side
+                    });
+                    if room <= 0.0 {
+                        continue;
+                    }
+                    dec.charge_work(1)?;
+                    let place = |round: f64, out: f64| {
+                        let mut uv = near;
+                        (uv[axis], uv[across]) = (round, pole.at + side * out);
+                        uv
+                    };
+                    let reached = |out: f64, dec: &mut Decider| {
+                        let there = optional(self.carrier.position(place(near[axis], out), dec))?;
+                        Ok::<_, Refusal>(there.is_none_or(|at| distance(at, pole.point) >= away))
+                    };
+                    let whole = if room.is_finite() { room } else { 1.0 };
+                    let (mut low, mut high) = (0.0, whole);
+                    while !reached(high, dec)? && high < room && high < whole * 1e6 {
+                        (low, high) = (high, (high * 2.0).min(room));
+                    }
+                    for _ in 0..60 {
+                        let middle = (low + high) * 0.5;
+                        if reached(middle, dec)? {
+                            high = middle;
+                        } else {
+                            low = middle;
+                        }
+                    }
+                    let mut start: Option<(Uv, f64)> = None;
+                    for i in 0..AROUND {
+                        let round = near[axis] + period * f64::from(i) / f64::from(AROUND);
+                        let uv = place(round, high);
+                        if let Some(at) = optional(self.carrier.position(uv, dec))? {
+                            let off = distance(at, point);
+                            if start.is_none_or(|(_, least)| off < least) {
+                                start = Some((uv, off));
+                            }
+                        }
+                    }
+                    let Some(start) = start else { continue };
+                    let found = self.stepped(point, start, (axis, pole.at, room * side), dec)?;
+                    if best.is_none_or(|(_, least)| found.1 < least) {
+                        best = Some(found);
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Goes from a start to the nearest place of a point beside the pole of an
+    /// axis, for as long as a step comes nearer. The steps along the two parameters
+    /// are measured by the distance from the pole, so neither vanishes there.
+    fn stepped(
+        &self,
+        point: P,
+        (mut uv, mut off): (Uv, f64),
+        (axis, pole, room): (usize, f64, f64),
+        dec: &mut Decider,
+    ) -> Result<(Uv, f64), Refusal> {
+        let across = 1 - axis;
+        let period = self.closure.periods[axis].unwrap_or(1.0);
+        let held = |out: f64| {
+            if room > 0.0 {
+                out.clamp(0.0, room)
+            } else {
+                out.clamp(room, 0.0)
+            }
+        };
+        for _ in 0..32 {
+            let mut widths = [0.0; 2];
+            widths[axis] = period * 1e-4;
+            widths[across] = (uv[across] - pole) * 1e-4;
+            let mut slopes = [[0.0; 3]; 2];
+            for (slope, i) in slopes.iter_mut().zip(0..2) {
+                let mut ends = [uv; 2];
+                ends[0][i] -= widths[i];
+                ends[1][i] += widths[i];
+                if i == across {
+                    ends[1][i] = pole + held(ends[1][i] - pole);
+                }
+                let width = ends[1][i] - ends[0][i];
+                let [Some(a), Some(b)] = [
+                    optional(self.carrier.position(ends[0], dec))?,
+                    optional(self.carrier.position(ends[1], dec))?,
+                ] else {
+                    return Ok((uv, off));
+                };
+                *slope = std::array::from_fn(|k| (b[k] - a[k]) / width);
+            }
+            let here = self.carrier.position(uv, dec)?;
+            let miss: P = std::array::from_fn(|k| point[k] - here[k]);
+            let dot = |a: P, b: P| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let [u, v] = slopes;
+            let (a, b, d) = (dot(u, u), dot(u, v), dot(v, v));
+            let whole = a * d - b * b;
+            let step = [
+                (d * dot(u, miss) - b * dot(v, miss)) / whole,
+                (a * dot(v, miss) - b * dot(u, miss)) / whole,
+            ];
+            if !step.iter().all(|step| step.is_finite()) {
+                break;
+            }
+            let mut nearer = false;
+            for halving in 0..8 {
+                let part = 0.5f64.powi(halving);
+                let mut next = [uv[0] + step[0] * part, uv[1] + step[1] * part];
+                next[across] = pole + held(next[across] - pole);
+                let there = optional(self.carrier.position(next, dec))?;
+                if let Some(there) = there.map(|at| distance(at, point))
+                    && there < off
+                {
+                    (uv, off) = (next, there);
+                    nearer = true;
+                    break;
+                }
+            }
+            if !nearer {
+                break;
+            }
+        }
+        Ok((uv, off))
+    }
+
+    /// Where an edge needs points of its own for a chord of it to go round a pole
+    /// the way the edge does.
+    ///
+    /// The nodes of a boundary are joined the short way round. That is the edge's
+    /// own way while the piece between them is shorter than its distance from the
+    /// pole: a ball round the piece then leaves the pole outside, and is seen from
+    /// there under less than half a turn. An edge that passes close by a pole can
+    /// go round it by more than half a turn between two samples. It then gets its
+    /// point nearest the pole, and from there others as far apart as the pole is
+    /// away, which are few: each step nearly doubles the distance. One that goes
+    /// through the pole has a side of it before and one after, and needs that
+    /// point alone.
+    pub(super) fn round_poles(
+        &self,
+        chord: &Chord,
+        curve: &mut dyn FnMut(f64, &mut Decider) -> Result<P, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<Vec<f64>, Refusal> {
+        // How much further than its length a piece may be from the pole.
+        const CLEAR: f64 = 1.05;
+        let mut places = Vec::new();
+        for axis in 0..2 {
+            let turns = self.closure.periods[axis].is_some_and(|period| {
+                (chord.uv[1][axis] - chord.uv[0][axis]).abs() > period * ASKS_FOR_POLES
+            });
+            if !turns {
+                continue;
+            }
+            let poles = self.poles(axis, dec)?;
+            for pole in &poles.at {
+                let [first, last] = chord.points;
+                let away = chord.points.map(|point| distance(point, pole.point));
+                if (0..2).any(|end| away[end] <= poles.meant(pole, chord.slack[end]))
+                    || away[0].max(away[1]) > distance(first, last) * CLEAR
+                {
+                    continue;
+                }
+                let nearest = nearest(pole.point, chord.range, curve, dec)?;
+                let from = curve(nearest, dec)?;
+                places.push(nearest);
+                if distance(from, pole.point) <= poles.meant(pole, 0.0) {
+                    continue;
+                }
+                for end in chord.range {
+                    let (mut at, mut point) = (nearest, from);
+                    let goal = curve(end, dec)?;
+                    loop {
+                        dec.charge_work(1)?;
+                        let away = distance(point, pole.point);
+                        let rest = distance(point, goal);
+                        if rest * CLEAR <= away {
+                            break;
+                        }
+                        let mut step = (end - at) * (0.9 * away / rest).min(0.5);
+                        let mut next = curve(at + step, dec)?;
+                        while distance(point, next) * CLEAR > away {
+                            step *= 0.5;
+                            next = curve(at + step, dec)?;
+                        }
+                        if (at + step).to_bits() == at.to_bits() {
+                            break;
+                        }
+                        (at, point) = (at + step, next);
+                        places.push(at);
+                    }
+                }
+            }
+        }
+        let inside = |at: &f64| chord.range.iter().all(|end| end.to_bits() != at.to_bits());
+        places.retain(inside);
+        Ok(places)
     }
 
     /// Whether the surface closes on itself all round, so that a boundary leaves
@@ -450,13 +724,13 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         &self,
         boundaries: &[Vec<Node>],
         sense: bool,
-        vertex: Option<(P, f64)>,
+        (vertex, corners): (Option<(P, f64)>, &Corners),
         options: &PreviewOptions,
         dec: &mut Decider,
     ) -> Result<Option<Reading>, Refusal> {
         let mut rings = Vec::with_capacity(boundaries.len());
         for nodes in boundaries {
-            rings.push(self.past_poles(nodes, sense, options, dec)?);
+            rings.push(self.past_poles(nodes, (sense, corners), options, dec)?);
         }
         let turns: Vec<[i64; 2]> = rings.iter().map(|ring| self.turns(ring)).collect();
         let around: Vec<usize> = (0..rings.len()).filter(|&i| turns[i] != [0; 2]).collect();
@@ -616,13 +890,13 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         };
         let poles = &self.poles(axis, dec)?.at;
         let declared =
-            vertex.and_then(|vertex| poles.iter().position(|(_, pole)| self.names(vertex, *pole)));
-        let found = poles.iter().enumerate().filter_map(|(i, &(at, point))| {
+            vertex.and_then(|vertex| poles.iter().position(|pole| self.names(vertex, pole.point)));
+        let found = poles.iter().enumerate().filter_map(|(i, pole)| {
             if declared.is_some_and(|declared| declared != i) {
                 return None;
             }
             let mut uv = [0.0; 2];
-            uv[1 - axis] = at;
+            uv[1 - axis] = pole.at;
             let mut at = frame.to(uv)[1];
             if frame.ring {
                 at += if up {
@@ -633,7 +907,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             }
             let away = if up { at - mean } else { mean - at };
             let past = if up { at >= most } else { at <= least };
-            (away > 0.0 && past).then_some((away, at, point))
+            (away > 0.0 && past).then_some((away, at, pole.point))
         });
         Ok(found
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -694,14 +968,14 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     fn past_poles(
         &self,
         nodes: &[Node],
-        sense: bool,
+        (sense, corners): (bool, &Corners),
         options: &PreviewOptions,
         dec: &mut Decider,
     ) -> Result<Vec<Node>, Refusal> {
         for axis in 0..2 {
             if let Some(period) = self.closure.periods[axis]
                 && let Some(ring) =
-                    self.past_poles_of(nodes, sense, (axis, period), options, dec)?
+                    self.past_poles_of(nodes, (sense, corners), (axis, period), options, dec)?
             {
                 return Ok(ring);
             }
@@ -712,7 +986,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     fn past_poles_of(
         &self,
         nodes: &[Node],
-        sense: bool,
+        (sense, corners): (bool, &Corners),
         (axis, period): (usize, f64),
         options: &PreviewOptions,
         dec: &mut Decider,
@@ -733,7 +1007,8 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         for i in 0..count {
             let [before, at, after] = [stops[(i + count - 1) % count], stops[i], stops[i + 1]];
             let rise = [before, after].map(|node| at.uv[across] - node.uv[across]);
-            if rise[0] * rise[1] > 0.0 && self.pole_at(axis, [at.uv, middle], dec)? {
+            let slack = corners.get(&at.mesh).copied().unwrap_or(0.0);
+            if rise[0] * rise[1] > 0.0 && self.pole_at(axis, ([at.uv, middle], slack), dec)? {
                 let way = if (rise[0] > 0.0) == (sense == (axis == 0)) {
                     -1.0
                 } else {
@@ -825,6 +1100,56 @@ pub(super) fn closes(
         }
     }
     Ok(gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0)
+}
+
+/// The place on a piece of an edge that comes nearest a point beside it, or runs
+/// through it. A piece turns too little to come near twice: where it passes, it
+/// goes from before the point to after it along its own direction, and the
+/// halving keeps every digit of a piece that runs through.
+fn nearest(
+    to: P,
+    [first, last]: [f64; 2],
+    curve: &mut dyn FnMut(f64, &mut Decider) -> Result<P, Refusal>,
+    dec: &mut Decider,
+) -> Result<f64, Refusal> {
+    const PIECES: u32 = 16;
+    let place = |i: u32| {
+        if i == PIECES {
+            last
+        } else {
+            first + (last - first) * f64::from(i) / f64::from(PIECES)
+        }
+    };
+    let mut best = (f64::INFINITY, 0);
+    for i in 0..=PIECES {
+        let away = distance(curve(place(i), dec)?, to);
+        if away < best.0 {
+            best = (away, i);
+        }
+    }
+    let near = best.1;
+    let [mut low, mut high] = [near.saturating_sub(1), (near + 1).min(PIECES)].map(place);
+    let [from, onto] = [curve(low, dec)?, curve(high, dec)?];
+    let past = |point: P| -> f64 {
+        (0..3)
+            .map(|i| (point[i] - to[i]) * (onto[i] - from[i]))
+            .sum()
+    };
+    if past(from) >= 0.0 || past(onto) <= 0.0 {
+        return Ok(place(near));
+    }
+    dec.charge_work(1)?;
+    for _ in 0..64 {
+        let middle = (low + high) * 0.5;
+        if past(curve(middle, dec)?) < 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let ends = [low, high];
+    let away = [curve(low, dec)?, curve(high, dec)?].map(|point| distance(point, to));
+    Ok(ends[usize::from(away[1] < away[0])])
 }
 
 /// The middle of a boundary's reach along each axis.

@@ -12,7 +12,7 @@ use catallax_import::{
     Curve,
     geometry_source::Topology,
     tolerant::{
-        TolerantBody, TolerantFace, TolerantUse,
+        TolerantBody, TolerantEdge, TolerantFace, TolerantUse,
         admission::{NativeTrim, TolerantImport},
         native::{DisplayCurve, DisplaySurface, NativeLocation, NativeSurface},
     },
@@ -27,7 +27,8 @@ use super::{
         fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
-    turning::{Closure, Turning, closes},
+    sides::Shared,
+    turning::{Chord, Closure, Corners, Turning, closes},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -192,6 +193,22 @@ enum EdgeCarrier {
     Line([P; 2]),
 }
 impl EdgeCarrier {
+    /// What an edge is drawn along: the retained curve, or between the points at
+    /// its ends where it is straight.
+    fn of_edge(
+        import: &TolerantImport,
+        edge: &TolerantEdge,
+        trim: &NativeTrim,
+        ends: [P; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        if edge.degenerate || matches!(edge.curve, Curve::Line(..)) {
+            Ok(Self::Line(ends))
+        } else {
+            Self::of(import, &edge.name, trim, dec)
+        }
+    }
+
     /// The retained curve of an edge that is not straight.
     fn of(
         import: &TolerantImport,
@@ -811,11 +828,8 @@ fn build_once(
             if !row.is_empty() && missing.is_empty() {
                 return Ok(());
             }
-            let carrier = if straight {
-                EdgeCarrier::Line(ends.map(|index| mesh.positions[index]))
-            } else {
-                EdgeCarrier::of(import, &edge.name, trim, dec)?
-            };
+            let ends = ends.map(|index| mesh.positions[index]);
+            let carrier = EdgeCarrier::of_edge(import, edge, trim, ends, dec)?;
             if row.is_empty() {
                 let pieces = if straight { 1 } else { pieces[index] };
                 *row = edge_samples(&carrier, pieces, options, dec)?;
@@ -860,6 +874,11 @@ fn build_once(
         .filter(|edge| !matches!(edge.curve, Curve::Line(..)))
         .map(|edge| edge.name.as_str())
         .collect();
+    let corners: Corners = (vertices.iter().zip(body.vertices()))
+        .map(|(at, vertex)| (*at, vertex.tolerance_mm().to_f64_nearest()))
+        .collect();
+    let slack = |at: usize| corners.get(&at).copied().unwrap_or(0.0);
+    let mut sides = Shared::of(&mesh);
     let mut drawn = Vec::new();
     // The boundary of each drawn face whose surface has another part for it.
     let mut regions: BTreeMap<usize, (Region<'_>, usize)> = BTreeMap::new();
@@ -941,7 +960,8 @@ fn build_once(
                         .fold(edge.tolerance_mm(), |most, each| most.max(each))
                         .to_f64_nearest();
                     let reach = options.chord_tolerance.to_f64_nearest() + recorded;
-                    let mut before: Option<(f64, Uv)> = None;
+                    let mut before: Option<(f64, Node)> = None;
+                    let mut curve: Option<EdgeCarrier> = None;
                     for offset in 0..row.len() {
                         let (fraction, index) = row[if usage.forward == boundary.orientation {
                             offset
@@ -953,7 +973,7 @@ fn build_once(
                             && let Some(node) = nodes.last()
                             && node.mesh == index
                         {
-                            before = Some((fraction, node.uv));
+                            before = Some((fraction, *node));
                             continue;
                         }
                         let seed = trim_seed(
@@ -981,7 +1001,16 @@ fn build_once(
                                 let project = |start, dec: &mut Decider| {
                                     display.project(target, start, dec).map_err(source_error)
                                 };
-                                let mut projection = project(Some(chart.start(seed)), dec)?;
+                                let beside = surface_of_face.beside_pole(
+                                    target,
+                                    chart.start(seed).parameters,
+                                    dec,
+                                )?;
+                                let beside = beside.filter(|(_, off)| *off <= chord);
+                                let start = beside
+                                    .and_then(|(uv, _)| display.location(chart.wrap(uv)).ok());
+                                let mut projection =
+                                    project(start.or(Some(chart.start(seed))), dec)?;
                                 // The evidence keeps the start of a search that
                                 // failed. The node before this one, or the
                                 // nearest of a grid, can still lead to the point.
@@ -1052,7 +1081,36 @@ fn build_once(
                             let span = (at_use, [start, fraction].map(f64::to_bits));
                             // Later rounds ask only about the chords they split.
                             if !kept.straight.contains(&span) {
-                                if bends(&surface_of_face, [from, uv], chord, dec)? {
+                                let ends = [from.mesh, index];
+                                let piece = Chord {
+                                    uv: [from.uv, uv],
+                                    points: ends.map(|at| mesh.positions[at]),
+                                    slack: ends.map(slack),
+                                    range: [start, fraction],
+                                };
+                                let mut along = |at: f64, dec: &mut Decider| {
+                                    let curve = match &mut curve {
+                                        Some(curve) => curve,
+                                        empty => {
+                                            let ends = edge
+                                                .vertices
+                                                .map(|end| mesh.positions[vertices[end]]);
+                                            let trim = first_trim[edge.name.as_str()];
+                                            empty.insert(EdgeCarrier::of_edge(
+                                                import, edge, trim, ends, dec,
+                                            )?)
+                                        }
+                                    };
+                                    curve.sample(at, dec)
+                                };
+                                let places =
+                                    surface_of_face.round_poles(&piece, &mut along, dec)?;
+                                if !places.is_empty() {
+                                    requests
+                                        .entry(edge.name.clone())
+                                        .or_default()
+                                        .extend(places);
+                                } else if bends(&surface_of_face, piece.uv, chord, dec)? {
                                     requests
                                         .entry(edge.name.clone())
                                         .or_default()
@@ -1062,8 +1120,9 @@ fn build_once(
                                 }
                             }
                         }
-                        before = Some((fraction, uv));
-                        nodes.push(Node { uv, mesh: index });
+                        let node = Node { uv, mesh: index };
+                        before = Some((fraction, node));
+                        nodes.push(node);
                     }
                 }
                 if nodes.len() < 4 || nodes[0].mesh != nodes.last().unwrap().mesh {
@@ -1111,11 +1170,12 @@ fn build_once(
                 vertex,
                 natural: natural.map(|domain| domain.bounds),
                 closure: closure.clone(),
+                corners: &corners,
             };
             let found = draw(
                 &region,
                 carrier,
-                false,
+                (false, &mut sides),
                 |loops, dec| {
                     let Some(requests) = requests.as_deref_mut() else {
                         return Ok(false);
@@ -1151,7 +1211,7 @@ fn build_once(
         let carriers = &kept.carriers;
         let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
             let (region, at) = &regions[&face];
-            draw_other(region, &carriers[at].0, mesh, options, dec)
+            draw_other(region, &carriers[at].0, &mut sides, mesh, options, dec)
         };
         let solid = 0..drawn.len();
         settle(&mut mesh, &drawn, &[solid], &mut other, dec)?;

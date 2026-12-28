@@ -978,7 +978,7 @@ fn a_group_of_spans_is_closed_only_where_nothing_in_it_is_nearer() {
 fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
     let place = |eighth: usize| {
         let (sin, cos) = libm::sincos(PI / 4.0 * eighth as f64);
-        let (out, weight) = if eighth % 2 == 0 {
+        let (out, weight) = if eighth.is_multiple_of(2) {
             (1.0, 1.0)
         } else {
             (2.0_f64.sqrt(), 0.5_f64.sqrt())
@@ -1152,7 +1152,7 @@ fn steps_end_where_nothing_pulls_on() {
         let wave = [0.05, 0.4, 1.5][turn % 3];
         let controls = (0..49)
             .map(|k| {
-                let w = if turn % 2 == 0 {
+                let w = if turn.is_multiple_of(2) {
                     1.0
                 } else {
                     dice.between(0.5, 2.0)

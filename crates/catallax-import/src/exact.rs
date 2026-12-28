@@ -51,6 +51,23 @@ pub(crate) fn rational_sqrt(q: &Rational) -> Option<Rational> {
         .then(|| Rational::new(n, d).expect("nonzero denominator"))
 }
 
+/// How far the numbers of a file that writes binary64 may be off, as a share.
+pub(crate) fn last_digit() -> Rational {
+    Rational::from_ratio(1, 1_000_000_000_000_000).expect("nonzero")
+}
+
+/// The square root of a length a file gives by the ends of a line. Their last
+/// digits seldom leave a rational one, so it is the simplest number within them.
+/// Whether what is built from it fits is for the solid's own checks.
+pub(crate) fn root_near(squared: &Rational) -> Rational {
+    rational_sqrt(squared).unwrap_or_else(|| {
+        let near = Rational::from_f64_exact(squared.to_f64_nearest().sqrt())
+            .unwrap_or_else(Rational::zero);
+        let slack = &near * &last_digit();
+        Rational::simplest_between(&(&near - &slack), &(&near + &slack)).unwrap_or(near)
+    })
+}
+
 /// The direction scaled to length one, when its length is rational.
 pub(crate) fn unit(v: &Vec3) -> Option<Vec3> {
     let len = rational_sqrt(&dot(v, v))?;

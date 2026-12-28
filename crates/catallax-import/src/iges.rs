@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::{Decider, Integer, Rational};
+use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
 use catallax_shapes::{Pose, RVector3, Rotation};
 use catallax_step::assembly::{Assembly, Occurrence, Product, ProductContent};
@@ -745,52 +745,6 @@ fn placement(origin: Vec3, axis: Vec3, ref_dir: Option<Vec3>) -> Result<Placemen
         axis,
         ref_dir,
     })
-}
-
-/// The floor of the square root of a nonnegative integer, by Newton's method
-/// from above.
-fn isqrt(n: &Integer) -> Integer {
-    if n.is_zero() {
-        return Integer::zero();
-    }
-    let two = Integer::from_i64(2);
-    let mut x = Integer::one().mul_pow2(n.bit_length().div_ceil(2));
-    loop {
-        let (q, _) = n.div_rem_floor(&x).expect("nonzero divisor");
-        let (y, _) = (&x + &q).div_rem_floor(&two).expect("nonzero divisor");
-        if y >= x {
-            return x;
-        }
-        x = y;
-    }
-}
-
-/// How far the numbers of a file that writes binary64 may be off, as a share.
-fn last_digit() -> Rational {
-    Rational::from_ratio(1, 1_000_000_000_000_000).expect("nonzero")
-}
-
-/// The radius of an arc, which a file gives by the arc's centre and an end. Their
-/// last digits seldom leave a rational one, so it is the simplest number within
-/// them. Whether the arc then lies on its surfaces is for the body's own checks.
-fn arc_radius(squared: &Rational) -> Rational {
-    exact_sqrt(squared).unwrap_or_else(|| {
-        let near = Rational::from_f64_exact(squared.to_f64_nearest().sqrt())
-            .unwrap_or_else(Rational::zero);
-        let slack = &near * &last_digit();
-        Rational::simplest_between(&(&near - &slack), &(&near + &slack)).unwrap_or(near)
-    })
-}
-
-/// The exact square root of a nonnegative rational, if it has one.
-fn exact_sqrt(q: &Rational) -> Option<Rational> {
-    if q.sign() == catallax_numbers::Sign::Negative {
-        return None;
-    }
-    let (n, d) = (isqrt(q.numerator()), isqrt(q.denominator()));
-    (&(&n * &n) == q.numerator() && &(&d * &d) == q.denominator())
-        .then(|| Rational::new(n, d))
-        .flatten()
 }
 
 fn source_error(error: catallax_numbers::Refusal) -> ImportRefusal {
@@ -1805,12 +1759,12 @@ impl Reader<'_> {
                     let (dx, dy) = (&q[0] - &centre[0], &q[1] - &centre[1]);
                     &dx * &dx + &dy * &dy
                 };
-                let radius = arc_radius(&squared(&start));
+                let radius = crate::exact::root_near(&squared(&start));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
-                let other = arc_radius(&squared(&end));
-                if (&other - &radius).abs() > &radius * &last_digit() {
+                let other = crate::exact::root_near(&squared(&end));
+                if (&other - &radius).abs() > &radius * &crate::exact::last_digit() {
                     return Err(unsupported(
                         sequence,
                         "IGES 100 (CIRCULAR ARC whose end is not on its circle)",
@@ -2054,7 +2008,7 @@ impl Reader<'_> {
                 let centre = [self.length(p, 1)?, self.length(p, 2)?, z];
                 let dx = &self.length(p, 3)? - &centre[0];
                 let dy = &self.length(p, 4)? - &centre[1];
-                let radius = arc_radius(&(&dx * &dx + &dy * &dy));
+                let radius = crate::exact::root_near(&(&dx * &dx + &dy * &dy));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }

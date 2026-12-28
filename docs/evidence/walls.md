@@ -48,13 +48,13 @@ The recipe builds the form, hollows it and is judged as above. The expected volu
 
 | Part | Wall | Expected | Result | Work |
 | --- | ---: | ---: | ---: | ---: |
-| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 9.1 M |
-| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 16.1 M |
-| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 18.3 M |
-| Mouse, closed | 2 mm | | 33,219.12 mm³ | 8.4 M |
-| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 5.6 M |
-| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 15.6 M |
-| Grip, grown | 2 mm | | 130,051.85 mm³ | 11.3 M |
+| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 7.9 M |
+| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 14.3 M |
+| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 16.3 M |
+| Mouse, closed | 2 mm | | 33,219.12 mm³ | 7.3 M |
+| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 4.1 M |
+| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 11.0 M |
+| Grip, grown | 2 mm | | 130,051.85 mm³ | 8.6 M |
 
 No point of these is off by more than 0.0000037 mm.
 
@@ -79,7 +79,7 @@ Whole recipes with their forms, before and after the changes above, one after th
 - A line was held against the whole of every surface. It is held only where it goes through a box of the surface.
 - The two sides of a thin wall are proved apart from the parts of both, and no shared curve is searched for.
 
-A wall on one of the random public parts took 0.13 s at the middle, less than 0.8 s for nine in ten, and 154 s at most, on a shared machine with more jobs than cores. A unit of work takes 0.8 microseconds at the middle and 31 at most there. It took over 100 on the turned ring before.
+A wall on one of the random public parts took 0.10 s at the middle, less than 0.5 s for nine in ten, and 90 s at most, on a shared machine with more jobs than cores. A unit of work takes 0.5 microseconds at the middle and 25 at most there. It took over 100 on the turned ring before.
 
 ## What is left
 

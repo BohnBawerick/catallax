@@ -1771,6 +1771,36 @@ impl Surface {
             }
         }
     }
+    /// The point with its first and second derivatives.
+    pub fn jet(&self, uv: Uv) -> Jet {
+        match self {
+            Self::Patch(p) => p.net().jet(uv, Knot::Starts),
+            Self::Revolution { curve, f, .. } => {
+                let [p, d, bend] = curve.jet(uv[1]);
+                let (s, c) = libm::sincos(uv[0]);
+                let turn = |q: V| [q[0] * c - q[1] * s, q[0] * s + q[1] * c, q[2]];
+                let around = |q: V| [-q[1], q[0], 0.0];
+                let (q, m) = (turn(f.local(p)), turn(f.vector_local(d)));
+                Jet {
+                    p: f.point(q),
+                    d: [f.vector(around(q)), f.vector(m)],
+                    dd: [
+                        f.vector([-q[0], -q[1], 0.0]),
+                        f.vector(around(m)),
+                        f.vector(turn(f.vector_local(bend))),
+                    ],
+                }
+            }
+            _ => {
+                let (f, round) = self.round().expect("a surface with a formula");
+                round.jet(&f.own(), uv)
+            }
+        }
+    }
+    /// The forms that other readers share: a surface with a formula and its frame.
+    pub fn formula(&self) -> Option<(binary64::Frame, Round)> {
+        self.round().map(|(f, round)| (f.own(), round))
+    }
     pub fn point(&self, uv: Uv) -> V {
         match (self, self.round()) {
             (_, Some((f, round))) => round.point(&f.own(), uv).0,

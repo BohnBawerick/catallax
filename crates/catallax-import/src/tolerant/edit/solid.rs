@@ -79,6 +79,9 @@ pub(crate) struct Solid {
     /// body, or the gap between two lumps, has no thickness there: one point
     /// for each contact of two faces.
     pub touches: Vec<V>,
+    /// Why it is not sure which side of a face is material, where it is not: a file whose
+    /// marks do not agree and whose faces could bound more than one solid.
+    pub unsure: Option<String>,
 }
 
 /// Where a point is on a face.
@@ -293,7 +296,7 @@ impl<'a> Read<'a> {
     }
 
     /// A face's boundary in the parameters of its surface.
-    fn chart(&self, face: usize) -> &Chart {
+    pub(super) fn chart(&self, face: usize) -> &Chart {
         self.charts[face].get_or_init(|| {
             let uses = || self.solid.faces[face].loops.iter().flatten();
             let pieces = uses().map(|u| {
@@ -1312,6 +1315,9 @@ impl Solid {
             .max()
             .unwrap_or(0);
         self.touches.extend(&other.touches);
+        if self.unsure.is_none() {
+            self.unsure.clone_from(&other.unsure);
+        }
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -1343,6 +1349,7 @@ impl Solid {
         let mirrors = map.mirrors();
         Self {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
+            unsure: self.unsure.clone(),
             vertices: self
                 .vertices
                 .iter()

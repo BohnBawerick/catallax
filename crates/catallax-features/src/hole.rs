@@ -231,7 +231,7 @@ impl HoleTool {
         } else {
             Vector3::new(Real::zero(), Real::zero(), Real::one())
         };
-        let reference = axis.cross(&basis);
+        let reference = along.cross(&basis);
         let [x, y, z] = at.point.0.each_ref().map(|n| Real::from(n.value().clone()));
         let point = Point3::new(x, y, z);
         let extent = bound.clone()

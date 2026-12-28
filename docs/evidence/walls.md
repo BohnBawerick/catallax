@@ -22,6 +22,12 @@
 | A pin with a waist, a round at a pin's foot, a ring grown over its hole | A turned face past its axis was refused, with a largest wall that was none | It ends on the axis in a point |
 | A neck 0.5 mm wide in a smooth form | Two sides of a smooth skin that would meet refused the whole wall | They are cut along each other, and the neck stays solid |
 | A drinks can | A corner needs a ball where little of it shows, less than the spacing of the directions tried. A cut with wall on both sides was left in the rim | Directions between the ball's own arcs are tried too. A face is joined again across a cut that parts nothing |
+| A countersunk hole, a frustum, a chamfered pin, where the file turns a line about an axis | A cone has two halves. The reader stated these by the other one, with a radius below zero, and their circles were not found | A cone is stated by the half that its face is on, once, where a body is read |
+| A chamfered hole grown by 1 mm | A moved cone had its heights counted from another place than the face's, so too much of it was taken for past the axis | A moved face keeps the parameters of its face. A cone is moved by its profile like any other turned face |
+| A dome that does not point up | Where a face is drawn together to a point it has no normal, and the world's upward axis stood in for it | The normal there is what the normals beside it go to. A tip that is not smooth parts, and a ball closes it, whatever curve it is turned from |
+| A barrel with waves | A turned spline came as a net of controls and was fitted as one | A net whose every line round is a circle about one axis is a turned face. Enough readings in each span make that a proof |
+| Closed walls of domes, up to 27 s | A point on the seam of a turned face was looked at along 128 paths that all start on a boundary | A seam bounds nothing, so a point on it is on the face |
+| The bottle, open at both ends | The proof that a pipe does not run into itself gave up in silence on what was left when its steps ran out | What is left over is refused. The proof ends at places a thousandth of the wall across, where a fold moves nothing by more than a millionth of it |
 | A button head screw | The inner side touches, far outside the faces, the surface it was moved from | The wall is put together with its hollow in one go. Two of its shells that are proved apart are not searched for shared curves |
 
 ## Judged from outside
@@ -38,9 +44,11 @@ A judge that cannot see a fault proves nothing: asked for a wall of 2.001 mm on 
 
 On the hex nut OpenCASCADE reads three points as 0.01 to 0.055 mm too far. The file closes the nut's bevels with an edge of no length, and OpenCASCADE takes the foot of those points for outside the face. A point that seems too far is therefore measured a second way: its foot on each surface, with the face's outline taken from its edges in space. There the wall is right.
 
-The parts that a moved face crosses itself or its neighbour on have a judge of their own, in `walls_in_parts.rs`. Each is drawn as a profile, written to a STEP file or built by exact steps, and up to 38,000 points of the result are held to the distance from the profile alone. All 43 walls and moves of these parts are right, and a distance 0.02 mm off is found.
+The parts that a moved face crosses itself or its neighbour on have a judge of their own, in `walls_in_parts.rs`. Each is drawn as a profile, written to a STEP file or built by exact steps, and up to 38,000 points of the result are held to the distance from the profile alone. All 45 walls and moves of these parts are right, and a distance 0.02 mm off is found.
 
-The wall was 3 % of each public part's smallest size. The five refusals in the random files are three parts: a shared curve that is not followed closely enough (two), two faces that run along each other too closely to tell apart (one), and a boundary in the file that all but touches itself (two). In the last row two walls are too thick for a tight curve, and the place and limit are named. Two have an edge where a rounding runs out into a flat face, and two have a spline face with knots 0.00000007 apart, which is refused as too tight without a limit.
+Ordinary turned parts are in `turned_walls.rs`: a countersunk plate, a frustum, a taper, a chamfered pin and hole, an hourglass hole, a pointed cone, a drilled hole, a funnel, a dome, a dish, an ogive, a lens, a dimple and a barrel with nine waves. Each is written with its sloped sides as cones and as turned lines, with the axis both ways, and stands in five places, one of them the way it is drawn and two of them tilted and off the origin. Four of them are also built at 0.05 and 40 times the size. All 398 walls and moves, closed and open, are right by the profile, and none takes over a second. OpenCASCADE judged 37 walls and moves of eleven of these parts as above. All are right, and no point is off by more than 0.0000009 mm.
+
+The wall was 3 % of each public part's smallest size. The five refusals in the random files are three parts: a shared curve that is not followed closely enough (two), two faces that run along each other too closely to tell apart (one), and a boundary in the file that all but touches itself (two). In the last row two walls are too thick for a tight curve, and the place and limit are named. In two the proof that a moved face does not run into itself does not end, and two have a spline face with knots 0.00000007 apart, which is refused as too tight without a limit.
 
 ## The agreed parts
 
@@ -49,8 +57,8 @@ The recipe builds the form, hollows it and is judged as above. The expected volu
 | Part | Wall | Expected | Result | Work |
 | --- | ---: | ---: | ---: | ---: |
 | Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 7.9 M |
-| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 14.3 M |
-| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 16.3 M |
+| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 14.2 M |
+| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 16.1 M |
 | Mouse, closed | 2 mm | | 33,219.12 mm³ | 7.3 M |
 | Palm stone, closed | 2 mm | | 35,971.81 mm³ | 4.1 M |
 | Joint, closed | 1.5 mm | | 23,565.83 mm³ | 11.0 M |
@@ -79,12 +87,13 @@ Whole recipes with their forms, before and after the changes above, one after th
 - A line was held against the whole of every surface. It is held only where it goes through a box of the surface.
 - The two sides of a thin wall are proved apart from the parts of both, and no shared curve is searched for.
 
-A wall on one of the random public parts took 0.10 s at the middle, less than 0.5 s for nine in ten, and 90 s at most, on a shared machine with more jobs than cores. A unit of work takes 0.5 microseconds at the middle and 25 at most there. It took over 100 on the turned ring before.
+A wall on one of the random public parts took 0.08 s at the middle, less than 0.6 s for nine in ten, and 131 s at most, on a shared machine with more jobs than cores. A unit of work takes 0.6 microseconds at the middle and 21 at most there. It took over 100 on the turned ring before.
 
 ## What is left
 
 - An edge along which a rounding runs out into a flat face, or that turns from hollow to round, is refused. The end of a round can leave such an edge: a block with a pocket whose rim is rounded grows by 0.5 mm as it should, and its wall of 2 mm is refused.
 - The largest wall is 5 to 15 % under the true limit on a skin of spline faces, so a wall just under the limit is refused.
 - A spline face that is curved too tightly for the wall in a part of it is refused, where a cylinder or a turned face of the same shape vanishes and lets its neighbours meet.
+- For a side with very many bends the largest distance is not named: with 25 waves the search for it uses all the work allowed. The figure that is found with more work may then be refused for a curve that is not followed closely enough.
 - Most of the time of a smooth form is spent on moving its skin and on reading the written file back.
 - These walls were built with an allowance of 100 M of work. Four of them, on two files, need more than the usual 20 M: the sprocket 42 M, and one random part 56 M. With the usual allowance they are refused.

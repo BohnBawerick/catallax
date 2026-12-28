@@ -9,7 +9,7 @@ use catallax_intersect::{
     CurveForm, Cyclic, TracePiece, curve_form, cyclic_order, order_on_curve, trace,
 };
 use catallax_numbers::{
-    Answer, Answered, BudgetPolicy, Decider, MarkLog, Outcome, Rational, Real, Refusal,
+    Answer, Answered, BudgetPolicy, Decider, Interval, MarkLog, Outcome, Rational, Real, Refusal,
 };
 use catallax_shapes::{Point3, PointDef, SplineSupport, Surface, Torus, TorusSheet, Vector3};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
@@ -133,23 +133,121 @@ struct Query<'a> {
     edges: BTreeMap<EdgeId, Extrema>,
     spline_faces: BTreeMap<FaceId, Extrema>,
     spline_rims: Option<BTreeSet<EdgeId>>,
+    twin: finite_spline::Twin,
+    held: Option<Reach>,
 }
+
+/// How far a body's vertices reach.
+struct Reach {
+    /// On each axis, between the outermost vertices, rounded inward.
+    between: Extrema,
+    /// Those vertices, where the body was made.
+    ends: [[Point3; 2]; 3],
+}
+
+impl Reach {
+    fn of(model: &Model, body: BodyId, twin: &finite_spline::Twin) -> Option<Self> {
+        let mut found: Option<[[(f64, Point3); 2]; 3]> = None;
+        for vertex in model.vertices_of_body(twin.own(body)) {
+            let p = model.geom().position(model.vertex(vertex).point);
+            let at = twin.placed([&p.x, &p.y, &p.z].map(Real::approx));
+            if let Some(found) = &mut found {
+                for (ends, x) in found.iter_mut().zip(at) {
+                    if x.hi() < ends[0].0 {
+                        ends[0] = (x.hi(), p.clone());
+                    }
+                    if x.lo() > ends[1].0 {
+                        ends[1] = (x.lo(), p.clone());
+                    }
+                }
+            } else {
+                found = Some(at.map(|x| [(x.hi(), p.clone()), (x.lo(), p.clone())]));
+            }
+        }
+        let found = found?;
+        let mut between = Vec::with_capacity(3);
+        for ends in &found {
+            let [lo, hi] = ends.each_ref().map(|(x, _)| Rational::from_f64_exact(*x));
+            between.push(Enclosure { lo: lo?, hi: hi? });
+        }
+        let between: [Enclosure; 3] = between.try_into().ok()?;
+        if between.iter().any(|x| x.lo > x.hi) {
+            return None;
+        }
+        Some(Self {
+            between: Extrema {
+                min: between.clone(),
+                max: between,
+            },
+            ends: found.map(|ends| ends.map(|(_, p)| p)),
+        })
+    }
+
+    /// Whether a point is on no side of the body past its outermost vertices.
+    /// Only its differences to them are looked at, so that a point level with one
+    /// counts whatever the turn is.
+    fn holds(&self, twin: &finite_spline::Twin, point: &Point3) -> bool {
+        self.ends.iter().enumerate().all(|(axis, ends)| {
+            [1.0, -1.0].into_iter().zip(ends).all(|(side, end)| {
+                let apart = [(&point.x, &end.x), (&point.y, &end.y), (&point.z, &end.z)]
+                    .map(|(x, y)| (!x.same_definition(y)).then(|| x.approx() - y.approx()));
+                twin.beyond(axis, apart, side)
+            })
+        })
+    }
+
+    /// As [`Self::holds`], for all points of a box.
+    fn holds_box(&self, twin: &finite_spline::Twin, bounds: &[Interval; 3]) -> bool {
+        self.ends.iter().enumerate().all(|(axis, ends)| {
+            [1.0, -1.0].into_iter().zip(ends).all(|(side, end)| {
+                let end = [&end.x, &end.y, &end.z].map(Real::approx);
+                let apart = std::array::from_fn(|k| {
+                    let (x, y) = (bounds[k], end[k]);
+                    let level = x == y && x.lo().total_cmp(&x.hi()).is_eq();
+                    (!level).then(|| x - y)
+                });
+                twin.beyond(axis, apart, side)
+            })
+        })
+    }
+}
+
 impl<'a> Query<'a> {
+    /// An enclosure for a piece of the body whose controls, as the body has them that
+    /// this one was made from, lie within the reach of the body's own vertices. The
+    /// piece lies in the hull of its controls, so no end of the body's box is on it,
+    /// and where between them its own extrema are makes no difference. Nothing for
+    /// any other piece.
+    fn inside<'b>(&self, controls: impl IntoIterator<Item = &'b Point3>) -> Option<Extrema> {
+        let held = self.held.as_ref()?;
+        controls
+            .into_iter()
+            .all(|point| held.holds(&self.twin, point))
+            .then(|| held.between.clone())
+    }
+
     fn new(
         model: &'a Model,
         body: Option<BodyId>,
         accuracy: &'a Accuracy,
         dec: &Decider,
     ) -> Result<Self, Refusal> {
+        let budget = Budget::new(dec)?;
+        let twin = match body {
+            Some(body) => finite_spline::Twin::of(model, body, budget.bits, dec)?,
+            None => finite_spline::Twin::default(),
+        };
         Ok(Self {
             model,
             body,
             accuracy,
             scratch: None,
-            budget: Budget::new(dec)?,
+            budget,
             edges: BTreeMap::new(),
             spline_faces: BTreeMap::new(),
             spline_rims: None,
+            held: body.and_then(|body| Reach::of(model, body, &twin)),
+            twin,
         })
     }
     fn face(&mut self, id: FaceId, dec: &mut Decider) -> Result<Extrema, Refusal> {
@@ -235,7 +333,23 @@ impl<'a> Query<'a> {
             self.spline_faces.insert(id, extrema.clone());
             return Ok(extrema);
         }
-        if let Some(extrema) = finite_spline::band(self.model, id, accuracy, &mut self.budget, dec)?
+        if let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) = self
+            .model
+            .geom()
+            .surface(self.model.face(self.twin.face(id)).surface)
+        {
+            let far: Vec<Point3> = wall
+                .controls()
+                .iter()
+                .map(|p| p.plus(wall.direction()))
+                .collect();
+            if let Some(extrema) = self.inside(wall.controls().iter().chain(&far)) {
+                self.spline_faces.insert(id, extrema.clone());
+                return Ok(extrema);
+            }
+        }
+        if let Some(extrema) =
+            finite_spline::band(self.model, id, &self.twin, accuracy, &mut self.budget, dec)?
         {
             self.spline_faces.insert(id, extrema.clone());
             return Ok(extrema);
@@ -247,7 +361,9 @@ impl<'a> Query<'a> {
                 Surface::Plane(_)
             ) {
             if self.spline_rims.is_none() {
-                self.spline_rims = Some(finite_spline::rims(self.model, self.body, id, dec)?);
+                self.spline_rims = Some(finite_spline::rims(
+                    self.model, self.body, id, &self.twin, dec,
+                )?);
             }
             finite_spline::cap(
                 self.model,
@@ -424,7 +540,14 @@ impl<'a> Query<'a> {
                         catallax_shapes::Curve::BSpline(_)
                     );
                     let found = if spline {
-                        finite_spline::edge(self.model, edge, accuracy, &mut self.budget, dec)?
+                        finite_spline::edge(
+                            self.model,
+                            edge,
+                            &self.twin,
+                            accuracy,
+                            &mut self.budget,
+                            dec,
+                        )?
                     } else {
                         self.edge(edge, accuracy, dec)?
                     };
@@ -451,7 +574,22 @@ impl<'a> Query<'a> {
             .as_ref()
             .is_some_and(|rims| rims.contains(&id))
         {
-            return finite_spline::edge(self.model, id, accuracy, &mut self.budget, dec);
+            if let catallax_shapes::Curve::BSpline(curve) = self
+                .model
+                .geom()
+                .curve(self.model.edge(self.twin.edge(id)).curve)
+                && let Some(extrema) = self.inside(curve.controls())
+            {
+                return Ok(extrema);
+            }
+            return finite_spline::edge(
+                self.model,
+                id,
+                &self.twin,
+                accuracy,
+                &mut self.budget,
+                dec,
+            );
         }
         let edge = self.model.edge(id);
         let (mut from, mut to) = (
@@ -460,6 +598,12 @@ impl<'a> Query<'a> {
         );
         if edge.sense == Sense::Reversed {
             std::mem::swap(&mut from, &mut to);
+        }
+        if let Some(held) = &self.held
+            && let Some(bounds) = catallax_boolean::edge_bounds(self.model, self.twin.edge(id))
+            && held.holds_box(&self.twin, &bounds)
+        {
+            return Ok(held.between.clone());
         }
         let form = curve_form(self.model.geom(), edge.curve, dec)?;
         if matches!(
@@ -882,6 +1026,8 @@ pub(crate) fn body(
     if faces.is_empty() {
         return Ok(Answer::exact(None));
     }
+    // A turn by an angle puts the same few roots into every coordinate.
+    catallax_numbers::reuse_operation_enclosures();
     let mut query = Query::new(model, Some(body), accuracy, dec)?;
     let mut total = None;
     for face in faces {

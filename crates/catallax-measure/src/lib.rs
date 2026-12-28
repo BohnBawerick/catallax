@@ -41,8 +41,8 @@
 use catallax_numbers::{
     Answer, Answered, Ball, BoundKind, Decider, Mark, MarkLog, Rational, Real, Refusal, Sign,
 };
-use catallax_shapes::{Point3, Vector3};
-use catallax_topology::{BodyId, BodyKind, FaceId, Model};
+use catallax_shapes::{Isometry, Point3, Vector3};
+use catallax_topology::{BodyId, BodyKind, FaceId, Model, made_from};
 
 mod bezier_extrusion;
 mod bounds;
@@ -179,6 +179,168 @@ pub struct MassProperties {
     pub inertia: Option<InertiaTensor>,
 }
 
+impl MassProperties {
+    /// What a turn mixes: the coordinates of the centre and the entries of the
+    /// tensor.
+    fn mixed(&self) -> impl Iterator<Item = &Enclosure> {
+        self.centroid
+            .iter()
+            .flatten()
+            .chain(self.inertia.iter().flatten().flatten())
+    }
+
+    /// The same body after a rigid motion: the volume and area stay, the centre
+    /// moves with it and the inertia tensor turns. No face is read again.
+    pub fn moved(&self, map: &Isometry, dec: &Decider) -> Result<Self, Refusal> {
+        const BITS: u32 = 256;
+        let read = |value: &Real| -> Result<Enclosure, Refusal> {
+            Ok(match value.rational_ref() {
+                Some(value) => Enclosure::exact(value.clone()),
+                None => Enclosure::from_ball(&dec.enclose_at(value, BITS)?),
+            })
+        };
+        let mut turn = Vec::with_capacity(3);
+        for [x, y, z] in map.matrix() {
+            turn.push([read(x)?, read(y)?, read(z)?]);
+        }
+        let t = &map.translation;
+        let shift = [read(&t.x)?, read(&t.y)?, read(&t.z)?];
+        let zero = || Enclosure::exact(Rational::zero());
+        Ok(Self {
+            volume: self.volume.clone(),
+            area: self.area.clone(),
+            centroid: self.centroid.as_ref().map(|centre| {
+                std::array::from_fn(|i| {
+                    turn[i]
+                        .iter()
+                        .zip(centre)
+                        .fold(shift[i].clone(), |total, (a, x)| {
+                            sum(&total, &product(a, x))
+                        })
+                })
+            }),
+            inertia: self.inertia.as_ref().map(|tensor| {
+                std::array::from_fn(|i| {
+                    std::array::from_fn(|j| {
+                        // The tensor is symmetric, and so is what is stated.
+                        let (i, j) = (i.min(j), i.max(j));
+                        (0..9).fold(zero(), |total, at| {
+                            let (k, l) = (at / 3, at % 3);
+                            let turned = product(&turn[i][k], &turn[j][l]);
+                            sum(&total, &product(&turned, &tensor[k][l]))
+                        })
+                    })
+                })
+            }),
+        })
+    }
+}
+
+/// How much finer a source is measured than its turned copy was asked for. An
+/// entry of a turned tensor sums nine products, each as wide as an entry.
+const TURNED_SHARE: i64 = 16;
+
+/// The properties of a turned copy from those of the body it was made from.
+/// Nothing for any other body, and for a source that does not reach the accuracy
+/// asked.
+fn from_source(
+    model: &Model,
+    body: BodyId,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<Option<Answer<MassProperties>>, Refusal> {
+    let (source, map) = made_from(model, body);
+    if source == body || junction::of(model, source)?.is_some() {
+        return Ok(None);
+    }
+    accuracy.validate();
+    let share = Rational::from_i64(TURNED_SHARE);
+    let finer = Accuracy {
+        relative: &accuracy.relative / &share,
+        absolute: &accuracy.absolute / &share,
+    };
+    let mut traces = engine::TraceCache::grouped();
+    let base = base_properties(model, source, &finer, &mut traces, dec)?;
+    if !base.marks.is_empty() {
+        return Ok(None);
+    }
+    let VolumeAreaCentroid {
+        volume,
+        area,
+        centroid,
+    } = base.value;
+    let inertia = inertia_from_centroid(
+        model,
+        source,
+        &finer,
+        &volume,
+        centroid.as_ref(),
+        None,
+        &mut traces,
+        dec,
+    )?;
+    if !inertia.marks.is_empty() {
+        return Ok(None);
+    }
+    let own = MassProperties {
+        volume,
+        area,
+        centroid,
+        inertia: inertia.value,
+    };
+    let moved = own.moved(&map, dec)?;
+    if moved.mixed().all(|value| accuracy.reached(value)) {
+        return Ok(Some(Answer::exact(moved)));
+    }
+    if accuracy.absolute.is_zero() {
+        return Ok(None);
+    }
+    // A turn mixes the coordinates of the centre and the entries of the tensor.
+    // One that comes out near zero is held to the absolute accuracy, and so all
+    // that went into it have to be. The copy's own integrals would be held to it
+    // too, from longer numbers, so what a limit stops here is stated and not
+    // tried again there.
+    let absolute = Accuracy {
+        relative: Rational::zero(),
+        absolute: finer.absolute,
+    };
+    let Answer { value: volume, .. } = scalar(
+        model,
+        source,
+        &absolute,
+        surface::Property::Volume,
+        &mut traces,
+        dec,
+    )?;
+    let centroid = base_centroid(model, source, &absolute, &volume, &mut traces, dec)?;
+    let inertia = inertia_from_centroid(
+        model,
+        source,
+        &absolute,
+        &volume,
+        centroid.as_ref(),
+        None,
+        &mut traces,
+        dec,
+    )?;
+    let moved = MassProperties {
+        volume: own.volume,
+        area: own.area,
+        centroid,
+        inertia: inertia.value,
+    }
+    .moved(&map, dec)?;
+    let mut marks = MarkLog::default();
+    if let Some(centre) = &moved.centroid {
+        accuracy.mark(&mut marks, &centre.each_ref(), "centroid");
+    }
+    if let Some(tensor) = &moved.inertia {
+        let entries: Vec<&Enclosure> = tensor.iter().flatten().collect();
+        accuracy.mark(&mut marks, &entries, "inertia");
+    }
+    Ok(Some(Answer::with_marks(moved, marks)))
+}
+
 /// The three original properties, without requesting second-moment integration.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct VolumeAreaCentroid {
@@ -198,6 +360,11 @@ pub fn mass_properties(
     dec: &mut Decider,
 ) -> Answered<MassProperties> {
     require_solid(model, body)?;
+    // A turn by an angle puts the same few roots into every coordinate.
+    catallax_numbers::reuse_operation_enclosures();
+    if let Some(answer) = from_source(model, body, accuracy, dec)? {
+        return Ok(answer);
+    }
     let junction = junction::of(model, body)?;
     let mut traces = engine::TraceCache::grouped();
     let (base, ring) = if let Some(junction) = &junction {
@@ -609,6 +776,13 @@ fn product(a: &Enclosure, b: &Enclosure) -> Enclosure {
     Enclosure {
         lo: values.iter().min().unwrap().clone(),
         hi: values.iter().max().unwrap().clone(),
+    }
+}
+
+fn sum(a: &Enclosure, b: &Enclosure) -> Enclosure {
+    Enclosure {
+        lo: &a.lo + &b.lo,
+        hi: &a.hi + &b.hi,
     }
 }
 

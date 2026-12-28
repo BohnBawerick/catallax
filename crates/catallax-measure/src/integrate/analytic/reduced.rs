@@ -4,7 +4,7 @@ use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Circle, Curve, Ellipse, Line, Point3, RPoint3, RVector3, Vector3};
 
 use super::endpoints::Placed;
-use super::{Analytic, Node, Program};
+use super::{Analytic, ArcInputs, Node, Program};
 
 fn value(value: &Real, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
     match value.as_rational() {
@@ -112,7 +112,9 @@ pub(crate) struct Reduced {
     ends: [Point3; 2],
     /// Whether the ends are already recorded on the curve.
     held: bool,
-    rational: Option<[RPoint3; 2]>,
+    /// The arc between rational ends, where it has a form in plain numbers.
+    rational: Option<ArcInputs>,
+    plain_ends: bool,
     placed: Option<Option<Placed>>,
 }
 
@@ -124,12 +126,17 @@ impl Reduced {
         held: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let rational = point(from, dec)?.zip(point(to, dec)?);
+        let ends = point(from, dec)?.zip(point(to, dec)?);
+        let plain_ends = ends.is_some();
+        let curve = curve(source, dec)?;
         Ok(Self {
-            curve: curve(source, dec)?,
+            rational: ends
+                .zip(curve.as_ref())
+                .and_then(|((from, to), curve)| ArcInputs::new(curve, &from, &to)),
+            plain_ends,
+            curve,
             ends: [from.clone(), to.clone()],
             held,
-            rational: rational.map(|(from, to)| [from, to]),
             placed: None,
         })
     }
@@ -152,8 +159,11 @@ impl Program {
                 constants[*i] = value(&self.exact[*i], dec)?;
             }
         }
-        if let Some([from, to]) = &arc.rational {
-            let whole = self.analytic_rational(curve, from, to, &constants);
+        if arc.plain_ends {
+            let whole = arc
+                .rational
+                .as_ref()
+                .and_then(|arc| self.analytic_along(arc, &constants));
             // A spline cut at rational points still has inner ends.
             if whole.is_some() || !matches!(curve, Curve::BSpline(_)) {
                 return Ok(whole);

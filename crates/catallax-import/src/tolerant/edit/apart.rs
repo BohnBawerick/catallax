@@ -222,6 +222,18 @@ pub(super) fn open(
         };
         stack.extend(whole[1].iter().filter(near).map(|b| [*a, *b]));
     }
+    // Whether all of a part is at an edge that the two share, nearer than two
+    // corners are told apart. A fit that turns sharply at an edge leaves spans
+    // no wider than that beside it. They have no normals to speak of, and what
+    // the two have there is the edge.
+    let at_edge = |cell: &Cell, gap: f64| {
+        const PLACE: f64 = 10.0 * super::boolean::JOIN;
+        gap <= cell.reach + PLACE
+            && cell.hull.as_ref().is_some_and(|hull| {
+                let near = |p: &V, edge: &usize| read.nearest_on(*edge, *p).gap <= PLACE;
+                edges.iter().any(|edge| hull.iter().all(|p| near(p, edge)))
+            })
+    };
     let mut left: [std::collections::BTreeSet<usize>; 2] = Default::default();
     let mut count = 0;
     while let Some(pair) = stack.pop() {
@@ -231,7 +243,12 @@ pub(super) fn open(
         }
         let [(a, from), (b, to)] = pair.map(|i| &cells[i]);
         let beside = *from <= 1.5 * a.reach + 1e-6 && *to <= 1.5 * b.reach + 1e-6;
-        if beside && a.level(b, sides) || a.aside(b, None) || a.aside(b, Some([&of[0], &of[1]])) {
+        if beside && a.level(b, sides)
+            || a.aside(b, None)
+            || a.aside(b, Some([&of[0], &of[1]]))
+            || at_edge(a, *from)
+            || at_edge(b, *to)
+        {
             continue;
         }
         let wide = a.reach.max(b.reach);

@@ -223,17 +223,6 @@ impl<'a> Work<'a> {
         }
         let gap = dist(at, self.vertices[v].p);
         self.vertices[v].tol = self.vertices[v].tol.max(gap);
-        // Two cuts at one place of an edge are one corner, however far beside
-        // the edge the two were found. A piece between them would have no
-        // length and no way to say which side of it is which.
-        let beside = self.paves[side][edge]
-            .iter()
-            .find(|(s, _)| dist(e.curve.point(*s), at) <= JOIN)
-            .map(|(_, w)| *w);
-        if let Some(w) = beside {
-            self.join(w, v);
-            return;
-        }
         self.paves[side][edge].push((t, v));
     }
 

@@ -67,6 +67,8 @@ mod saddle;
 mod surface;
 mod torus;
 mod trimmed_patch;
+/// The weight of any closed solid over its real faces, with a stated error.
+pub mod weigh;
 
 pub use entity::{PairEntity, PairRequest};
 pub use offset_prism::{

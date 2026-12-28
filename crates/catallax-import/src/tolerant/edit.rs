@@ -50,6 +50,7 @@ mod sheet;
 mod solid;
 mod strip;
 mod wedge;
+mod weigh;
 mod write;
 
 pub use blend::Blend;
@@ -422,6 +423,17 @@ impl EditSolid {
             .collect()
     }
 
+    /// What the body weighs, over its own faces, with an error that holds its
+    /// tolerances ([`catallax_measure::weigh`]). `within` is the accuracy of the
+    /// quadrature against the body's size.
+    pub fn weigh(
+        &self,
+        within: f64,
+        dec: &mut Decider,
+    ) -> Result<catallax_measure::weigh::Weight, Refusal> {
+        self.solid.weigh(within, dec)
+    }
+
     /// The largest tolerance stored on the body, in millimetres.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.tolerance()
@@ -469,6 +481,17 @@ impl EditSolid {
             touches: self.solid.touches.clone(),
         })
     }
+}
+
+/// What one body of an opened file weighs, over its own faces
+/// ([`EditSolid::weigh`]).
+pub fn weigh_opened(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<catallax_measure::weigh::Weight, Refusal> {
+    opened_body(opened, index, &|_| Vec::new(), dec)?.weigh(within, dec)
 }
 
 /// Reads one body of an opened file, whichever way it was opened.

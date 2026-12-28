@@ -796,7 +796,11 @@ pub(super) fn share(
             let apart: Sums = std::array::from_fn(|k| (part.value[k] - before.value[k]).abs());
             let settled = (0..PLACE).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));
             if settled || at + 1 == rules().len() {
-                return Ok(stated(face, edges, reach, &part, &apart));
+                let share = stated(face, edges, reach, &part, &apart);
+                if share.area() < -share.error[AREA] {
+                    return Err(open("its boundary runs the wrong way round it"));
+                }
+                return Ok(share);
             }
         }
         last = Some(part);
@@ -860,6 +864,10 @@ fn poles(surface: &dyn Carrier, ways: &[Way; 2]) -> Vec<Pole> {
     out
 }
 
+/// Where a boundary is, the pole it is at with whether it came from below, and the edge
+/// it came by.
+type Reached = (Uv, Option<(Pole, bool)>, usize);
+
 /// Follows a boundary once round.
 fn outline<'a>(
     row: &[super::Use],
@@ -906,9 +914,7 @@ fn outline<'a>(
         });
     }
     let mut pieces: Vec<Piece<'a>> = Vec::with_capacity(runs.len() + 1);
-    // Where the boundary is, the pole it is at with the side it came from, and the
-    // edge it came by.
-    let mut last: Option<(Uv, Option<(Pole, bool)>, usize)> = None;
+    let mut last: Option<Reached> = None;
     let mut start = [0.0; 2];
     for mut run in runs {
         let near = last.filter(|at| at.1.is_none()).map(|at| at.0);
@@ -948,13 +954,7 @@ fn outline<'a>(
 /// At a pole the parameter that goes round has no value, and the boundary goes along
 /// that side of the parameters with the face on its left. An edge that reaches a pole
 /// and is travelled back from it goes all the way round.
-fn joint(
-    (at, pole, came): (Uv, Option<(Pole, bool)>, usize),
-    first: Uv,
-    next: usize,
-    side: f64,
-    by: &Follower<'_>,
-) -> Uv {
+fn joint((at, pole, came): Reached, first: Uv, next: usize, side: f64, by: &Follower<'_>) -> Uv {
     let mut onto = by.onto(first, at);
     let Some((pole, top)) = pole else {
         return onto;

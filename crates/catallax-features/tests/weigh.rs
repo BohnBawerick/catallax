@@ -1,0 +1,186 @@
+//! One weight for every kind of solid: exact, fitted, freeform, edited and opened.
+
+use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_import::tolerant::{edit, opened};
+use catallax_measure::weigh::{Measured, WITHIN, Weight, weigh_body, weigh_numerical};
+use catallax_numbers::{Decider, with_operation_budget};
+use catallax_recipe::{FORMAT_V6, Recipe};
+use serde_json::{Value, json};
+use std::f64::consts::PI;
+
+#[allow(dead_code)]
+mod form_cages;
+use form_cages::fixture;
+
+fn evaluated(recipe: &Recipe) -> EvaluationOutcome {
+    let dec = &mut Decider::default();
+    evaluate_incremental_outcome(recipe, None, &ImportFiles::new(), dec)
+        .unwrap_or_else(|error| panic!("{}: {error:?}", recipe.name))
+}
+
+fn part(steps: &[Value]) -> Recipe {
+    let result = steps.last().unwrap()["id"].clone();
+    let recipe = json!({"format": FORMAT_V6, "name": "part", "steps": steps, "result": result});
+    Recipe::parse(&recipe.to_string()).unwrap()
+}
+
+/// Weighs a result of any kind, for less than a tenth of an edit's allowance.
+fn weight(outcome: &EvaluationOutcome) -> Weight {
+    let dec = &mut Decider::default();
+    let (found, work) = with_operation_budget(2_000_000, || match outcome {
+        EvaluationOutcome::Exact(built) => {
+            let built = built.built();
+            weigh_body(&built.model, built.result, WITHIN, dec)
+        }
+        EvaluationOutcome::Numerical(built) => weigh_numerical(built.body(), WITHIN, dec),
+        EvaluationOutcome::Tolerant(built) => edit::weigh_opened(built.opened(), 0, WITHIN, dec),
+    });
+    found.unwrap_or_else(|error| panic!("{error:?} {work:?}"))
+}
+
+/// The number holds what is known within the error it states, and the error is no more
+/// than `most`.
+fn holds(what: &str, found: Measured, known: f64, most: f64) {
+    assert!(
+        (found.value - known).abs() <= found.error && found.error <= most,
+        "{what}: {found:?} for {known}, within {most}"
+    );
+}
+
+#[test]
+fn an_exact_part_and_its_file_weigh_what_is_proved_of_it() {
+    for text in [
+        include_str!("../../../parts/P1-bracket.json"),
+        include_str!("../../../parts/P3-filleted-boss.json"),
+        include_str!("../../../parts/P5-flanged-housing.json"),
+    ] {
+        let recipe = Recipe::parse(text).unwrap();
+        let outcome = evaluated(&recipe);
+        let EvaluationOutcome::Exact(built) = &outcome else {
+            panic!("{} is exact", recipe.name)
+        };
+        let (model, body) = (&built.built().model, built.built().result);
+        let dec = &mut Decider::default();
+        let proved = catallax_measure::mass_properties(model, body, &Default::default(), dec)
+            .unwrap()
+            .value;
+        let mut bytes = Vec::new();
+        catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes).unwrap();
+        let opened = opened::open_step(
+            &bytes,
+            &catallax_import::sha256_hex(&bytes),
+            &catallax_recipe::StepId::new("part").unwrap(),
+            Default::default(),
+            dec,
+        )
+        .unwrap();
+        let read = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        for (way, found) in [("built", weight(&outcome)), ("opened", read)] {
+            let name = format!("{} {way}", recipe.name);
+            let known = |x: &catallax_measure::Enclosure| x.lo.to_f64_nearest();
+            let (volume, area) = (known(&proved.volume), known(&proved.area));
+            // An opened part states the tolerance its file gave it.
+            let room = if way == "built" { 1e-8 } else { 1e-5 };
+            holds(&name, found.volume, volume, room * volume);
+            holds(&name, found.area, area, room * area);
+            let long = area.sqrt();
+            let (centre, inertia) = (proved.centroid.as_ref().unwrap(), &proved.inertia);
+            for i in 0..3 {
+                holds(&name, found.centroid[i], known(&centre[i]), room * long);
+                for j in 0..3 {
+                    let known = known(&inertia.as_ref().unwrap()[i][j]);
+                    holds(&name, found.inertia[i][j], known, room * volume * area);
+                }
+            }
+        }
+    }
+}
+
+/// Proving these took up to 100 million units and more than a minute.
+#[test]
+fn a_round_on_a_spline_wall_is_weighed_at_once() {
+    let pose = |turn: [&str; 4], at: [&str; 3]| json!({"rotation": turn, "translation": at});
+    let mut steps = vec![
+        json!({"id": "section", "op": "sketch", "plane": pose(["1", "1", "0", "0"], ["0", "0", "0"]),
+            "loops": [[{"kind": "bezier", "id": "wall", "controls": [["2", "4"]], "to": ["4", "0"]},
+                       {"kind": "line", "id": "floor", "to": ["0", "0"]}]]}),
+        json!({"id": "target", "op": "extrude", "profile": "section",
+            "direction": ["0", "1", "0"], "distance": "4"}),
+        json!({"id": "profile", "op": "sketch",
+            "plane": pose(["1", "0", "0", "0"], ["21/10", "19/10", "6"]),
+            "loops": [[{"kind": "circle", "id": "round", "centre": ["0", "0"], "radius": "1/2"}]]}),
+        json!({"id": "boss", "op": "extrude_from", "target": "target", "profile": "profile",
+            "start": {"face": {"step": "target", "role": {"side": {"segment": "wall"}}}},
+            "direction": ["0", "0", "-1"], "distance": "-2"}),
+        json!({"id": "joined", "op": "boolean", "kind": "union", "target": "target", "tool": "boss"}),
+    ];
+    let one = 64.0 / 3.0 + 0.5 * PI;
+    holds(
+        "joined",
+        weight(&evaluated(&part(&steps))).volume,
+        one,
+        1e-6,
+    );
+    // Copies turned by a third have coordinates in the root of three.
+    steps.push(json!({"id": "three", "op": "pattern", "body": "joined", "layout": {"circular": {
+        "axis": {"point": ["20", "0", "0"], "direction": ["0", "0", "1"]}, "count": 3, "angle": "120"}}}));
+    holds(
+        "three",
+        weight(&evaluated(&part(&steps))).volume,
+        3.0 * one,
+        1e-5,
+    );
+}
+
+#[test]
+fn freeform_and_bent_solids_weigh_what_was_worked_by_hand() {
+    // From an independent program (forms.rs).
+    for (name, volume) in [
+        ("grip", 101_007.450_6),
+        ("joint", 160_259.742_8),
+        ("bottle", 730_304.590_8),
+    ] {
+        let cage = serde_json::to_value(fixture(name)).unwrap();
+        let form = weight(&evaluated(&part(&[
+            json!({"id": "form", "op": "form", "cage": cage}),
+        ])));
+        // The reference has ten digits.
+        let off = (form.volume.value / volume - 1.0).abs();
+        assert!(
+            off < 1e-9 + form.volume.error / volume,
+            "{name}: {off:e} {:?}",
+            form.volume
+        );
+        assert!(
+            form.volume.error < 1e-4 * volume,
+            "{name}: {:?}",
+            form.volume
+        );
+    }
+    // A twist keeps the volume, and so does a bend about the middle of a plate.
+    let block = |id: &str, at: [&str; 3], size: [&str; 3]| {
+        json!({"id": id, "op": "block", "size": size,
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}})
+    };
+    let axis = json!({"point": ["0", "0", "0"], "direction": ["0", "0", "1"]});
+    let bar = block("bar", ["-10", "-10", "0"], ["20", "20", "40"]);
+    let twist = json!({"id": "twisted", "op": "twist", "body": "bar", "axis": axis,
+        "angle": "20", "length": "40"});
+    let plate = block("plate", ["-15", "19", "0"], ["30", "2", "20"]);
+    let bend = json!({"id": "bent", "op": "bend", "body": "plate", "axis": axis,
+        "toward": ["0", "1", "0"], "radius": "20"});
+    let tool = block("tool", ["-4", "-3", "30"], ["8", "6", "20"]);
+    let cut = json!({"id": "cut", "op": "boolean", "kind": "subtract", "target": "twisted", "tool": "tool"});
+    for (name, steps, volume) in [
+        ("twisted", vec![bar.clone(), twist.clone()], 16_000.0),
+        ("bent", vec![plate, bend], 1_200.0),
+        ("twisted and cut", vec![bar, twist, tool, cut], 15_520.0),
+    ] {
+        holds(
+            name,
+            weight(&evaluated(&part(&steps))).volume,
+            volume,
+            1e-2 * volume,
+        );
+    }
+}

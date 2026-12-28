@@ -4,7 +4,7 @@ use super::skins::{Bent, Meeting, NetSkin, RoundSkin, Straight, Threaded};
 use super::{Boundary, Carrier, Edge, Face, Jet, Path, Use, Uv, Way, refuse};
 use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
-use catallax_shapes::binary64::vector::{V, cross, length, scaled, sub, unit};
+use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
 use catallax_shapes::{Curve, Point3, SplineSupport, Surface, Vector3};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};

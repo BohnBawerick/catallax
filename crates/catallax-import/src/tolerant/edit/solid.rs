@@ -110,21 +110,37 @@ pub(crate) struct Chords {
     pub p: Vec<V>,
     pub bounds: Bounds,
     pub sag: f64,
+    /// The box of each stretch of [`Self::STRETCH`] chords: a point that is
+    /// farther from a box than from a chord already read is no nearer to
+    /// any chord in it, and they are not read.
+    stretches: Vec<Bounds>,
 }
 
 impl Chords {
+    /// How many chords have one box.
+    const STRETCH: usize = 8;
+
     pub fn of(edge: &Edge, sag: f64) -> Self {
         let t = edge.curve.stations(edge.range, sag);
         let p: Vec<V> = t.iter().map(|t| edge.curve.point(*t)).collect();
-        let mut bounds = Bounds::EMPTY;
-        for q in &p {
-            bounds.take(*q);
-        }
+        let boxed = |points: &[V]| {
+            let mut bounds = Bounds::EMPTY;
+            for q in points {
+                bounds.take(*q);
+            }
+            bounds
+        };
+        let last = p.len() - 1;
+        let stretches = (0..last.max(1))
+            .step_by(Self::STRETCH)
+            .map(|k| boxed(&p[k..=(k + Self::STRETCH).min(last)]))
+            .collect();
         Self {
+            bounds: boxed(&p).grown(2.0 * sag),
             t,
             p,
-            bounds: bounds.grown(2.0 * sag),
             sag,
+            stretches,
         }
     }
     /// The nearest point of the edge itself.
@@ -134,22 +150,37 @@ impl Chords {
     }
     /// The nearest chord point: its distance and parameter.
     pub fn nearest(&self, q: V) -> (f64, f64) {
+        self.nearest_read(q).0
+    }
+    /// The nearest chord point, and how many chords and boxes were read to
+    /// find it.
+    pub fn nearest_read(&self, q: V) -> ((f64, f64), u64) {
         let mut best = (f64::INFINITY, self.t[0]);
-        for i in 0..self.p.len() - 1 {
-            let (a, b) = (self.p[i], self.p[i + 1]);
-            let d = sub(b, a);
-            let l = dot(d, d);
-            let s = if l > 0.0 {
-                (dot(sub(q, a), d) / l).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let gap = dist(q, along(a, d, s));
-            if gap < best.0 {
-                best = (gap, self.t[i] + (self.t[i + 1] - self.t[i]) * s);
+        let last = self.p.len() - 1;
+        let mut read = 0;
+        for (n, held) in self.stretches.iter().enumerate() {
+            read += 1;
+            if held.away(q) > best.0 * (1.0 + 1e-9) {
+                continue;
+            }
+            let (from, to) = (n * Self::STRETCH, ((n + 1) * Self::STRETCH).min(last));
+            read += (to - from) as u64;
+            for i in from..to {
+                let (a, b) = (self.p[i], self.p[i + 1]);
+                let d = sub(b, a);
+                let l = dot(d, d);
+                let s = if l > 0.0 {
+                    (dot(sub(q, a), d) / l).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let gap = dist(q, along(a, d, s));
+                if gap < best.0 {
+                    best = (gap, self.t[i] + (self.t[i + 1] - self.t[i]) * s);
+                }
             }
         }
-        best
+        (best, read)
     }
 }
 
@@ -305,24 +336,42 @@ impl<'a> Read<'a> {
         if f.points.iter().any(corner) {
             return Place::In;
         }
-        let mut uses: Vec<(f64, Use)> = Vec::new();
-        let mut read = 0;
-        for u in f.loops.iter().flatten() {
+        // The edges of the face by how far the point is from the box of
+        // each: it is no nearer to the edge's chords. They are read from
+        // the nearest box on, and those whose box alone is farther off than
+        // the edges to be kept are not read.
+        let mut boxes: Vec<(f64, usize, Use)> = Vec::new();
+        for (order, u) in f.loops.iter().flatten().enumerate() {
             if !self.is_seam(face, u.edge) {
-                read += self.chords[u.edge].p.len() as u64;
-                uses.push((self.chords[u.edge].nearest(q).0, *u));
+                boxes.push((self.chords[u.edge].bounds.away(q), order, *u));
             }
+        }
+        let mut read = boxes.len() as u64;
+        boxes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
+        let mut least = f64::INFINITY;
+        let mut uses: Vec<(f64, usize, Use)> = Vec::new();
+        for (away, order, u) in boxes {
+            if away > (least + slack) * (1.0 + 1e-9) {
+                break;
+            }
+            let ((gap, _), more) = self.chords[u.edge].nearest_read(q);
+            read += more;
+            least = least.min(gap);
+            uses.push((gap, order, u));
         }
         self.visits
             .fetch_add(read, std::sync::atomic::Ordering::Relaxed);
-        let Some(least) = uses.iter().map(|(gap, _)| *gap).min_by(f64::total_cmp) else {
+        if uses.is_empty() {
             return Place::In;
-        };
-        let slack = 4.0 * self.chords.first().map_or(0.0, |c| c.sag) + tol;
+        }
+        // In the order the face lists them, as edges equally near are told
+        // apart by it below.
+        uses.retain(|(gap, ..)| *gap <= least + slack);
+        uses.sort_by_key(|(_, order, _)| *order);
         let mut found: Vec<(Near, Use)> = uses
             .into_iter()
-            .filter(|(gap, _)| *gap <= least + slack)
-            .map(|(_, u)| (self.nearest_on(u.edge, q), u))
+            .map(|(_, _, u)| (self.nearest_on(u.edge, q), u))
             .collect();
         found.sort_by(|a, b| a.0.gap.total_cmp(&b.0.gap));
         let (near, first) = found[0];

@@ -179,7 +179,7 @@ pub fn weigh_body(
 ) -> Result<Weight, Refusal> {
     if model.body(body).kind != BodyKind::Solid {
         return Err(refuse(
-            "measure.not-a-solid",
+            "measure.not-solid",
             "only a closed solid has a weight",
         ));
     }
@@ -194,7 +194,7 @@ pub fn weigh_numerical(
 ) -> Result<Weight, Refusal> {
     if body.kind() != BodyKind::Solid {
         return Err(refuse(
-            "measure.not-a-solid",
+            "measure.not-solid",
             "only a closed solid has a weight",
         ));
     }

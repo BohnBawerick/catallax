@@ -117,6 +117,11 @@ impl Enclosure {
 }
 
 /// Requested width: at most `max(relative * |value|, absolute)`.
+///
+/// A centre of mass is one vector and an inertia one tensor. Each coordinate and entry
+/// is asked for against the size of the whole, since one of them may be zero: the
+/// distance of the centre from the origin with the size of the solid, and the largest
+/// entry of the tensor. A turn of the solid then changes nothing.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Accuracy {
     /// Relative part.
@@ -151,6 +156,34 @@ impl Accuracy {
         (&self.relative * &magnitude).max(self.absolute.clone())
     }
 
+    /// The same request for numbers that are parts of one quantity of this size: the
+    /// coordinates of a vector, or the entries of a tensor. One of them may be zero,
+    /// and no width is small against zero. It is as accurate as the whole is.
+    fn of_size(&self, size: &Rational) -> Self {
+        Self {
+            relative: self.relative.clone(),
+            absolute: (&self.relative * size).max(self.absolute.clone()),
+        }
+    }
+
+    /// What is asked of a centre of mass: against its distance from the origin and the
+    /// size of its solid.
+    fn of_centre(&self, centre: &[Enclosure; 3], volume: &Enclosure) -> Self {
+        let far = centre
+            .iter()
+            .map(least_size)
+            .max()
+            .expect("three coordinates");
+        self.of_size(&(far + length_within(volume)))
+    }
+
+    /// What is asked of an inertia tensor: against its largest entry, which is on the
+    /// diagonal.
+    fn of_tensor(&self, tensor: &InertiaTensor) -> Self {
+        let most = (0..3).map(|i| least_size(&tensor[i][i])).max();
+        self.of_size(&most.expect("three entries"))
+    }
+
     fn reached(&self, enclosure: &Enclosure) -> bool {
         enclosure.width() <= self.allowed_width(enclosure)
     }
@@ -168,6 +201,33 @@ impl Accuracy {
     }
 }
 
+/// The least size that an enclosed number may have.
+fn least_size(value: &Enclosure) -> Rational {
+    if value.lo.sign() == value.hi.sign() {
+        value.lo.abs().min(value.hi.abs())
+    } else {
+        Rational::zero()
+    }
+}
+
+/// A length no longer than a solid of this volume is wide: a power of two whose cube is
+/// no more than the volume.
+fn length_within(volume: &Enclosure) -> Rational {
+    let least = least_size(volume);
+    let power = (least.to_f64_nearest().log2() / 3.0).floor();
+    if !power.is_finite() {
+        return Rational::zero();
+    }
+    // Rounding may have led one too high.
+    let power = power as i64;
+    let length = Rational::one().mul_pow2(power);
+    if &(&length * &length) * &length <= least {
+        length
+    } else {
+        length.mul_pow2(-1)
+    }
+}
+
 /// Mass properties of a body.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MassProperties {
@@ -182,13 +242,17 @@ pub struct MassProperties {
 }
 
 impl MassProperties {
-    /// What a turn mixes: the coordinates of the centre and the entries of the
-    /// tensor.
-    fn mixed(&self) -> impl Iterator<Item = &Enclosure> {
-        self.centroid
-            .iter()
-            .flatten()
-            .chain(self.inertia.iter().flatten().flatten())
+    /// Whether the centre and the tensor are as accurate as asked.
+    fn reached(&self, accuracy: &Accuracy) -> bool {
+        let centre = self.centroid.iter().all(|centre| {
+            let asked = accuracy.of_centre(centre, &self.volume);
+            centre.iter().all(|value| asked.reached(value))
+        });
+        centre
+            && self.inertia.iter().all(|tensor| {
+                let asked = accuracy.of_tensor(tensor);
+                tensor.iter().flatten().all(|value| asked.reached(value))
+            })
     }
 
     /// The same body after a rigid motion: the volume and area stay, the centre
@@ -290,57 +354,10 @@ fn from_source(
         centroid,
         inertia: inertia.value,
     };
+    // A turn mixes the coordinates of the centre and the entries of the tensor. Each is
+    // held to the size of the whole, which a turn keeps.
     let moved = own.moved(&map, dec)?;
-    if moved.mixed().all(|value| accuracy.reached(value)) {
-        return Ok(Some(Answer::exact(moved)));
-    }
-    if accuracy.absolute.is_zero() {
-        return Ok(None);
-    }
-    // A turn mixes the coordinates of the centre and the entries of the tensor.
-    // One that comes out near zero is held to the absolute accuracy, and so all
-    // that went into it have to be. The copy's own integrals would be held to it
-    // too, from longer numbers, so what a limit stops here is stated and not
-    // tried again there.
-    let absolute = Accuracy {
-        relative: Rational::zero(),
-        absolute: finer.absolute,
-    };
-    let Answer { value: volume, .. } = scalar(
-        model,
-        source,
-        &absolute,
-        surface::Property::Volume,
-        &mut traces,
-        dec,
-    )?;
-    let centroid = base_centroid(model, source, &absolute, &volume, &mut traces, dec)?;
-    let inertia = inertia_from_centroid(
-        model,
-        source,
-        &absolute,
-        &volume,
-        centroid.as_ref(),
-        None,
-        &mut traces,
-        dec,
-    )?;
-    let moved = MassProperties {
-        volume: own.volume,
-        area: own.area,
-        centroid,
-        inertia: inertia.value,
-    }
-    .moved(&map, dec)?;
-    let mut marks = MarkLog::default();
-    if let Some(centre) = &moved.centroid {
-        accuracy.mark(&mut marks, &centre.each_ref(), "centroid");
-    }
-    if let Some(tensor) = &moved.inertia {
-        let entries: Vec<&Enclosure> = tensor.iter().flatten().collect();
-        accuracy.mark(&mut marks, &entries, "inertia");
-    }
-    Ok(Some(Answer::with_marks(moved, marks)))
+    Ok(moved.reached(accuracy).then(|| Answer::exact(moved)))
 }
 
 /// The three original properties, without requesting second-moment integration.
@@ -465,7 +482,8 @@ fn base_properties(
     marks.extend(&area.marks);
     let centroid = base_centroid(model, body, accuracy, &volume.value, traces, dec)?;
     if let Some(values) = &centroid {
-        accuracy.mark(&mut marks, &values.each_ref(), "centroid");
+        let asked = accuracy.of_centre(values, &volume.value);
+        asked.mark(&mut marks, &values.each_ref(), "centroid");
     }
     Ok(Answer::with_marks(
         VolumeAreaCentroid {
@@ -500,7 +518,7 @@ fn base_centroid(
         model,
         &faces,
         &anchor,
-        accuracy,
+        &accuracy.of_size(&length_within(volume)),
         surface::Property::Centroid,
         traces,
         dec,
@@ -554,24 +572,24 @@ pub fn centroid(
             .centroid(model, accuracy, &mut engine::TraceCache::grouped(), dec)
             .map(|answer| answer.map(Some));
     }
-    let faces = solid_faces(model, body)?;
     if model.body(body).kind == BodyKind::Empty {
         return Ok(Answer::exact(None));
     }
-    let anchor = engine::anchor(model, &faces);
-    let answer = engine::measure(
-        model,
-        &faces,
-        &anchor,
-        accuracy,
-        surface::Property::Centroid,
-        &mut engine::TraceCache::new(),
-        dec,
-    )?;
-    let values: [Enclosure; 3] = answer.value.try_into().unwrap();
-    let mut marks = answer.marks;
-    accuracy.mark(&mut marks, &values.each_ref(), "centroid");
-    Ok(Answer::with_marks(Some(values), marks))
+    // The solid's size, which a rough volume tells.
+    let rough = Accuracy {
+        relative: Rational::one().mul_pow2(-4),
+        absolute: Rational::zero(),
+    };
+    let traces = &mut engine::TraceCache::grouped();
+    let property = surface::Property::Volume;
+    let volume = scalar(model, body, &rough, property, traces, dec)?.value;
+    let centre = base_centroid(model, body, accuracy, &volume, traces, dec)?;
+    let mut marks = MarkLog::new();
+    if let Some(values) = &centre {
+        let asked = accuracy.of_centre(values, &volume);
+        asked.mark(&mut marks, &values.each_ref(), "centroid");
+    }
+    Ok(Answer::with_marks(centre, marks))
 }
 
 /// Proven unit-density inertia about the centroid. Measurement does not mutate
@@ -627,6 +645,11 @@ fn inertia_from_centroid(
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
+    // No solid of a volume has a smaller inertia than a ball, about 0.15 times the fifth
+    // power of the cube root of it. An eighth of the power is less.
+    let length = length_within(volume);
+    let square = &length * &length;
+    let accuracy = &accuracy.of_size(&(&(&square * &square) * &length).mul_pow2(-3));
     let raw_accuracy = Accuracy {
         relative: &accuracy.relative / &Rational::from_i64(4),
         absolute: &accuracy.absolute / &Rational::from_i64(4),
@@ -742,7 +765,7 @@ fn centroidal(
         };
     }
     let mut marks = MarkLog::new();
-    accuracy.mark(
+    accuracy.of_tensor(&tensor).mark(
         &mut marks,
         &[
             &tensor[0][0],

@@ -49,6 +49,46 @@ impl PatchPairCurve {
         Arc::ptr_eq(&self.pieces, &other.pieces)
     }
 
+    /// The image under a rigid motion, in the same traversal order.
+    ///
+    /// Where both sources move together, the equations of their meeting in
+    /// the four source parameters only turn into independent combinations of
+    /// each other, with the same roots. The certified arcs, the graph
+    /// coordinate and the parameter tubes therefore hold unchanged, and only
+    /// what lies in space is remade. A reflection reverses the first normal
+    /// cross the second, so the pieces then run against it.
+    pub(crate) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        let mut known: Vec<(Arc<Definition>, Arc<Definition>)> = Vec::new();
+        let pieces = self
+            .pieces
+            .iter()
+            .map(|piece| {
+                let found = known
+                    .iter()
+                    .find(|(source, _)| Arc::ptr_eq(source, &piece.definition));
+                let definition = if let Some((_, moved)) = found {
+                    moved.clone()
+                } else {
+                    let source = &piece.definition;
+                    let moved = Arc::new(Definition {
+                        first: source.first.moved(mover),
+                        second: source.second.moved(mover),
+                        branch: source.branch.clone(),
+                        reconstruct: source.reconstruct,
+                    });
+                    known.push((source.clone(), moved.clone()));
+                    moved
+                };
+                PairTracePiece {
+                    definition,
+                    side_boxes: Arc::default(),
+                    ..piece.clone()
+                }
+            })
+            .collect();
+        Self { pieces }
+    }
+
     /// The natural normal of the source whose atlas is `atlas` at a point of
     /// this refined curve, from the source span at the point's own
     /// parameters, which the curve placed when it made the point. `None` for
@@ -105,9 +145,20 @@ impl PatchPairCurve {
         })
     }
 
-    /// Exact graph pieces in first-normal cross second-normal traversal order.
+    /// Exact graph pieces in traversal order: the first normal cross the
+    /// second, or against it on the image of a reflection.
     pub fn pieces(&self) -> &[PairTracePiece] {
         &self.pieces
+    }
+
+    /// Whether the pieces run against the first normal cross the second, as on
+    /// the image of a reflection. Read from enclosures, for a display.
+    pub fn runs_against_normals(&self) -> bool {
+        let piece = &self.pieces[0];
+        piece.arc().ends.iter().any(|end| {
+            let heading = heading(piece, end.parameters());
+            (heading.slope * heading.directional).approx().lo() > 0.0
+        })
     }
 
     /// Whether the complete endpoint graph is a cycle.
@@ -311,7 +362,27 @@ fn same_point(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal
     Ok(exact_sign(&a.minus(b).norm_squared(), dec)? == Sign::Zero)
 }
 
+/// Where a piece runs at one of its places: along `across`, the first normal
+/// cross the second, times `-slope / directional`.
+struct Heading {
+    across: Vector3,
+    directional: Real,
+    slope: Real,
+}
+
 fn tangent(piece: &PairTracePiece, at: &[Real; 4], dec: &mut Decider) -> Result<Vector3, Refusal> {
+    let heading = heading(piece, at);
+    if exact_sign(&heading.directional, dec)? == Sign::Zero {
+        return Err(failure(
+            "the regular pair tangent lost its strict graph coordinate",
+        ));
+    }
+    Ok(heading
+        .across
+        .scaled(&(-heading.slope / heading.directional)))
+}
+
+fn heading(piece: &PairTracePiece, at: &[Real; 4]) -> Heading {
     let arc = piece.arc();
     let [a, b] = piece.first().derivatives(&[at[0].clone(), at[1].clone()]);
     let [c, d] = piece
@@ -332,15 +403,12 @@ fn tangent(piece: &PairTracePiece, at: &[Real; 4], dec: &mut Decider) -> Result<
     for (column, speed) in velocity.iter().enumerate() {
         directional = directional + &piece.parameter_jacobian[column].eval_real(&values) * speed;
     }
-    if exact_sign(&directional, dec)? == Sign::Zero {
-        return Err(failure(
-            "the regular pair tangent lost its strict graph coordinate",
-        ));
-    }
     let slope = piece.parameter.partial(4).eval_real(&values);
-    Ok(first_normal
-        .cross(&second_normal)
-        .scaled(&(-slope / directional)))
+    Heading {
+        across: first_normal.cross(&second_normal),
+        directional,
+        slope,
+    }
 }
 
 type Preimages = BTreeMap<(usize, usize), Option<[Real; 2]>>;

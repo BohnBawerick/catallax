@@ -448,9 +448,12 @@ impl Revision {
         }
         let (preview_allowance, proof_allowance) = allocation.reserve()?;
         let (answer, work) = preview_allowance.run(|| {
-            let checkpoint = evaluate_incremental(recipe, None, decider).map_err(Error::Build)?;
-            let preview = preview_body(checkpoint.built(), preview_options, decider)?;
-            Ok((checkpoint, preview))
+            crate::guarded(|| {
+                let checkpoint =
+                    evaluate_incremental(recipe, None, decider).map_err(Error::Build)?;
+                let preview = preview_body(checkpoint.built(), preview_options, decider)?;
+                Ok((checkpoint, preview))
+            })
         });
         let (checkpoint, preview) = answer?;
         if work.exhausted {
@@ -596,12 +599,14 @@ impl ProofJob {
                 Some(previous) => previous.edit(&recipe, &options, decider),
                 None => crate::build_incremental(&recipe, None, &options, decider),
             },
-            ProofSource::Retained(checkpoint) => IncrementalApplicationBody::from_checkpoint(
-                checkpoint,
-                previous.as_deref(),
-                &options,
-                decider,
-            ),
+            ProofSource::Retained(checkpoint) => crate::guarded(|| {
+                IncrementalApplicationBody::from_checkpoint(
+                    checkpoint,
+                    previous.as_deref(),
+                    &options,
+                    decider,
+                )
+            }),
         });
         snapshot.work.proof = Some(work);
         snapshot.status = match answer {

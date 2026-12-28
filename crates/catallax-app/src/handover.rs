@@ -11,6 +11,7 @@ use catallax_numbers::{
 use catallax_topology::numerical::NumericalBody;
 
 fn bounded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+    let run = || catallax_numbers::guard(run).and_then(|answer| answer);
     if operation_budget_active() {
         return run();
     }

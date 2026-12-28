@@ -340,7 +340,11 @@ impl OpenedStep {
             })
             .collect::<Result<_, _>>()?;
         let source_roots: BTreeSet<_> = source_entities.iter().copied().collect();
-        let product_roots = product_representations(source.source_graph(), dec)?;
+        let links = crate::assembly::RepresentationLinks::read(source.source_graph()).0;
+        let product_roots: Vec<u64> = product_representations(source.source_graph(), dec)?
+            .into_iter()
+            .flat_map(|root| links.all_related(root))
+            .collect();
         let represented =
             step_reachable(source.source_graph(), &Graph::new(), &product_roots, dec)?;
         if !source_roots.is_subset(&represented) {

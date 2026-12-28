@@ -233,6 +233,76 @@ impl BezierExtrusion {
         Ok(None)
     }
 
+    /// The patch as an extruded wall, where it is one: a polynomial profile of
+    /// degree two or three moved straight along the second parameter. The wall
+    /// has the patch's points at the same parameters.
+    pub fn of_patch(
+        patch: &crate::RationalPatch,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
+        let carrier = patch.carrier();
+        let [degree, sweep] = carrier.degrees();
+        if !(2..=3).contains(&degree) || sweep != 1 || carrier.control_count() != [degree + 1, 2] {
+            return Ok(None);
+        }
+        let weight = carrier.weights().first().and_then(Real::rational_ref);
+        if weight.is_none()
+            || carrier
+                .weights()
+                .iter()
+                .any(|other| other.rational_ref() != weight)
+        {
+            return Ok(None);
+        }
+        let Some(controls) = carrier
+            .controls()
+            .iter()
+            .map(Point3::as_rational)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let direction = controls[1].minus(&controls[0]);
+        if controls
+            .chunks(2)
+            .any(|row| row[1].minus(&row[0]) != direction)
+        {
+            return Ok(None);
+        }
+        let profile = controls.iter().step_by(2).cloned().collect();
+        match Self::new(profile, direction, dec) {
+            Ok(wall) => Ok(Some(wall)),
+            // A sweep that is not square to its profile, or one that folds over
+            // its chord, stays a patch.
+            Err(refusal) if refusal.code.starts_with("shapes.") => Ok(None),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    /// The curve of an edge of a face on this wall as the wall itself writes it,
+    /// where it runs along one of the wall's own directions: a line along the
+    /// extrusion, or the profile at one height. A patch writes such a line as a
+    /// spline of degree one. The curve is on the wall.
+    pub fn own_side(
+        &self,
+        curve: &crate::Curve,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::Curve>, Refusal> {
+        let line = match curve {
+            crate::Curve::Line(line) => line.clone(),
+            crate::Curve::BSpline(section) if section.control_count() == 2 => crate::Line {
+                origin: section.control(0).clone(),
+                dir: section.control(1).minus(section.control(0)),
+            },
+            crate::Curve::BSpline(section) => {
+                return Ok(self.section_parameter(section, dec)?.map(|_| curve.clone()));
+            }
+            _ => return Ok(None),
+        };
+        let across = line.dir.cross(self.direction()).norm_squared();
+        Ok((exact_sign(&across, dec)? == Sign::Zero).then_some(crate::Curve::Line(line)))
+    }
+
     pub(crate) fn same_patch(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
         if self.carrier().same_definition(other.carrier()) {
             return Ok(true);

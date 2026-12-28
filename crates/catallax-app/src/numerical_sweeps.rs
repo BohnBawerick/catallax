@@ -69,7 +69,9 @@ impl SweepBody {
         options: &catallax_mesh::PreviewOptions,
         dec: &mut Decider,
     ) -> Result<catallax_mesh::PreviewMesh, Refusal> {
-        catallax_mesh::preview_mesh_body(&self.fitted, self.fitted_body, options, dec)
+        crate::measured(|| {
+            catallax_mesh::preview_mesh_body(&self.fitted, self.fitted_body, options, dec)
+        })
     }
 
     /// Certified display of the fit. This does not certify its modelling error.
@@ -78,11 +80,13 @@ impl SweepBody {
         options: &MeshOptions,
         dec: &mut Decider,
     ) -> Result<SweepDisplay, Refusal> {
-        let mesh = catallax_mesh::mesh_body(&self.fitted, self.fitted_body, options, dec)?;
-        Ok(SweepDisplay {
-            fitted_mesh: mesh.value,
-            marks: mesh.marks,
-            source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+        crate::measured(|| {
+            let mesh = catallax_mesh::mesh_body(&self.fitted, self.fitted_body, options, dec)?;
+            Ok(SweepDisplay {
+                fitted_mesh: mesh.value,
+                marks: mesh.marks,
+                source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+            })
         })
     }
 
@@ -93,16 +97,18 @@ impl SweepBody {
         accuracy: &Accuracy,
         dec: &mut Decider,
     ) -> Result<SweepProperties, Refusal> {
-        let answer = catallax_measure::swept_volume_area_centroid(
-            &self.fitted,
-            self.fitted_body,
-            accuracy,
-            dec,
-        )?;
-        Ok(SweepProperties {
-            fitted: answer.value,
-            marks: answer.marks,
-            source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+        crate::measured(|| {
+            let answer = catallax_measure::swept_volume_area_centroid(
+                &self.fitted,
+                self.fitted_body,
+                accuracy,
+                dec,
+            )?;
+            Ok(SweepProperties {
+                fitted: answer.value,
+                marks: answer.marks,
+                source_tolerance_mm: self.body().options().tolerance_mm.clone(),
+            })
         })
     }
 }

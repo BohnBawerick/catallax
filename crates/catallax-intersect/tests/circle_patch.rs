@@ -1,5 +1,4 @@
-//! Circles against a finite rational patch, through the circle's exact
-//! rational quadratic spline.
+//! Circles in a plane along a straight swept patch.
 use catallax_intersect::{Contact, CurveSurface, intersect_curve_surface};
 use catallax_numbers::{Decider, Outcome, Real, StrictSign};
 use catallax_shapes::{BSplineSurface, Circle, Curve, GeomStore, RationalPatch, Surface, Vector3};
@@ -89,12 +88,20 @@ fn a_level_circle_crosses_the_roof_at_four_exact_points_in_order() {
     }
 }
 
-/// The circle of radius 1 touches both lines; the spline solver labels no
-/// contact, so the touch is refused rather than called a crossing.
+/// The circle of radius 1 touches both lines, at its seam and half a turn on.
 #[test]
-fn a_circle_touching_the_roof_is_refused() {
-    let (_, answer, _) = meet("3/2", 1);
-    assert_eq!(answer.unwrap_err(), "intersect.parametric-surface");
+fn a_circle_touching_the_roof_is_told_from_a_crossing() {
+    let (geom, answer, mut dec) = meet("3/2", 1);
+    let CurveSurface::Meets(hits) = answer.unwrap() else {
+        panic!("the circle touches the roof");
+    };
+    assert_eq!(hits.len(), 2);
+    for (hit, x) in hits.iter().zip([3, 1]) {
+        assert_eq!(hit.contact, Contact::Tangent);
+        let at = geom.position(hit.point);
+        assert!(zero(&(&at.x - &Real::from_i64(x)), &mut dec));
+        assert!(zero(&(&at.y - &Real::from_i64(2)), &mut dec));
+    }
 }
 
 /// Above the roof's top at height 2.

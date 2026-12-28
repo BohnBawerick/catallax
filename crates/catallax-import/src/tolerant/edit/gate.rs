@@ -886,11 +886,19 @@ fn outlines(
             let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
-        // What the last listed use of each edge is.
+        // What the last listed use of each edge is. On a spline surface the
+        // face's sense is not counted for the listing ("write::listed").
+        let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
-                closing.insert(listed.edge, ahead(boundary, listed));
+                let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
+                let last = if patch {
+                    along == boundary.orientation
+                } else {
+                    ahead(boundary, listed)
+                };
+                closing.insert(listed.edge, last);
             }
         }
         'rows: for boundary in &face.loops {

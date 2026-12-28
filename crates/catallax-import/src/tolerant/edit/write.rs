@@ -1492,7 +1492,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
 /// for no other), which is the order the plain reading has wrong on the
 /// other surfaces. So a face on a turned or a spline surface is listed that
 /// way, as measured with the reader people have, and a plain reading of such
-/// a face is not held to anything. "What is left" in
+/// a face is not held to anything. On a spline surface the face's sense is
+/// not counted: the use that goes against the edge comes last. "What is left" in
 /// docs/evidence/tolerant-parts.md has this.
 ///
 /// A ball's face has no seam that ends at a pole: there that reader has
@@ -1515,6 +1516,12 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             | Surface::Sphere { .. }
             | Surface::Torus { .. }
     );
+    // On a spline surface the use that goes against the edge is listed last
+    // whichever way the face looks. Listed the other way on a face that looks
+    // against its surface, the mirror image of a spline ball cut through its
+    // pole was read as the cap that was cut off, and 44 other such faces read
+    // right either way.
+    let plain = matches!(surface_written(solid, at), Surface::Patch(_));
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -1530,7 +1537,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
                     // Whether the first of the two is the one listed first.
-                    let own = (a.2 == face.same) != onward;
+                    let own = (a.2 == (face.same || plain)) != onward;
                     let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }

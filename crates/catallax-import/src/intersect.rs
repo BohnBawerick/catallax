@@ -614,7 +614,12 @@ fn check_pairs(
                             if apart {
                                 Ok(false)
                             } else {
-                                crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
+                                crate::curved::pair_intersects_checked(
+                                    &mut s.model,
+                                    fa,
+                                    fb,
+                                    &mut dec,
+                                )
                             }
                         })
                 }

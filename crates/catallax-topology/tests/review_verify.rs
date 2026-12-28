@@ -324,7 +324,7 @@ fn a_long_edge_through_a_small_face() {
         for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
             let dir = Vector3::new(f(pts[b][0] - pts[a][0]).into(), f(pts[b][1] - pts[a][1]).into(), f(pts[b][2] - pts[a][2]).into());
             let curve = m.geom_mut().add_curve(Curve::Line(Line { origin: pf(pts[a][0], pts[a][1], pts[a][2]), dir }));
-            edges.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(vs[a]), end: Some(vs[b]), tolerance: None }));
+            edges.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(vs[a]), end: Some(vs[b]), tolerance: Some(Tolerance::new(q("0.000001")).unwrap()) }));
         }
         let det = {
             let e: Vec<[f64; 3]> = (1..4).map(|i| [0, 1, 2].map(|k| pts[i][k] - pts[0][k])).collect();
@@ -562,7 +562,7 @@ fn a_part_beside_a_spline_face() {
         for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
             let dir = Vector3::new(f(t[b][0] - t[a][0]).into(), f(t[b][1] - t[a][1]).into(), f(t[b][2] - t[a][2]).into());
             let curve = m.geom_mut().add_curve(Curve::Line(Line { origin: pf(t[a][0], t[a][1], t[a][2]), dir }));
-            te.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(tv[a]), end: Some(tv[b]), tolerance: None }));
+            te.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(tv[a]), end: Some(tv[b]), tolerance: tol() }));
         }
         let det = {
             let e: Vec<[f64; 3]> = (1..4).map(|i| [0, 1, 2].map(|k| t[i][k] - t[0][k])).collect();

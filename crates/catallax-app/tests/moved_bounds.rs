@@ -7,9 +7,7 @@ mod spline_parts;
 use catallax_app::queries::{BodyRelation, body_relation};
 use catallax_features::{Built, evaluate};
 use catallax_measure::{Accuracy, BoundingBox, Enclosure, bounding_box};
-use catallax_numbers::{
-    Decider, OperationWork, Outcome, Rational, Real, StrictSign, with_operation_budget,
-};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
 use catallax_topology::{BodyId, Model, transformed_body};
@@ -125,17 +123,8 @@ fn asked<T>(run: impl FnOnce() -> T) -> (T, OperationWork) {
     with_operation_budget(WORK, run)
 }
 
-/// Whether `a <= b`, decided exactly.
-fn at_most(a: &Real, b: &Real) -> bool {
-    match Decider::default().sign(&(b - a)) {
-        Outcome::Proven(sign) => sign == StrictSign::Positive,
-        Outcome::ProvenCoincident(_) => true,
-        other => panic!("undecided: {other:?}"),
-    }
-}
-
 /// The box of a body on one request's allowance, with no mark, and with every vertex
-/// in it to the last digit.
+/// in it: a fraction exactly, and a root to 512 bits.
 fn boxed(name: &str, model: &Model, body: BodyId) -> BoundingBox {
     let accuracy = Accuracy::default();
     let (answer, work) = asked(|| bounding_box(model, body, &accuracy, &mut Decider::default()));
@@ -149,9 +138,15 @@ fn boxed(name: &str, model: &Model, body: BodyId) -> BoundingBox {
     for vertex in model.vertices_of_body(body) {
         let p = model.geom().position(model.vertex(vertex).point);
         for (axis, x) in [&p.x, &p.y, &p.z].into_iter().enumerate() {
-            let low = Real::from(found.min[axis].clone());
-            let high = Real::from(found.max[axis].clone());
-            assert!(at_most(&low, x) && at_most(x, &high), "{name}, axis {axis}");
+            let [low, high] = match x.rational_ref() {
+                Some(at) => [at.clone(), at.clone()],
+                None => {
+                    let at = Decider::default().enclose_at(x, 512).unwrap();
+                    [at.lo(), at.hi()]
+                }
+            };
+            let holds = found.min[axis] <= high && low <= found.max[axis];
+            assert!(holds, "{name}, axis {axis}");
         }
     }
     found

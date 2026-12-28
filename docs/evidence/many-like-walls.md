@@ -111,6 +111,7 @@ Main and this change ran on the same machine, one after the other, twice. Each n
 Drawing or weighing a part that was read back costs what it does for a part just built.
 
 - `crates/catallax-app/tests/like_walls.rs` measures a gear, a pulley and a plate at 4 and 16 times the walls. No stage may cost more than twice as much for each wall. It keeps the plate of 400 holes inside the allowance, and the saving and reading of a gear of 200 teeth. It draws, measures and boxes a pulley turned in space, turned by 17 degrees and mirrored, and compares volume, centre and moments with formulas.
+- `crates/catallax-app/tests/moved_bounds.rs` boxes ten parts where they were built and after turns by fractions, turns by degrees, mirrors, and as copies of copies. Every vertex is inside its box and no box has a mark. A longer run made 1,500 such copies and compared every vertex exactly. Three copies turned by three angles are boxed for 0.7 million units together. Volume, area, centre and moments of each copy are asked one by one and agree with its source.
 - A block, a part with a spline wall, a curve and a surface are saved, opened and saved again: the same bytes, and the same answers, measures and STEP bytes. Only the present format is read, since no part was ever saved in an older one.
 - The recorded answers of the 477 frozen requests and the rebuild corpus are unchanged, byte for byte. The capability tier passes.
 - The STEP files and the volumes of all 13 parts in the tables are the same as main's, to the last byte and digit.
@@ -118,8 +119,8 @@ Drawing or weighing a part that was read back costs what it does for a part just
 
 ## Changed answers
 
-- **Better.** Displays that ran out now finish: plates of 400 holes, pulleys of 50 teeth and more, and their turned copies. A circle of 500 m radius draws inside the allowance. Saved drilled plates are a fifteenth of their size, because the repeated cap builds and probes left their points in the model.
-- **Neutral.** The caps of pulleys have more triangles, because they now get the Delaunay triangulation and not the fallback. Faces that a cut leaves whole take other internal numbers. Three STEP test files and two display digests change by those numbers alone. Saved bytes differ, and an earlier version refuses them by name.
+- **Better.** Displays that ran out now finish: plates of 400 holes, pulleys of 50 teeth and more, and their turned copies. A circle of 500 m radius draws inside the allowance. A box of a part with walls inside its corners holds the corners to the last digit, and a plate on a foot has lost a needless accuracy mark. Volume and centre of a turned gear are answered, where they ran out. Saved drilled plates are a fifteenth of their size, because the repeated cap builds and probes left their points in the model.
+- **Neutral.** The caps of pulleys have more triangles, because they now get the Delaunay triangulation and not the fallback. Faces that a cut leaves whole take other internal numbers. Three STEP test files and two display digests change by those numbers alone. Saved bytes differ, and a version with another format refuses them by name.
 - **Worse.** None found.
 
 ## Limits

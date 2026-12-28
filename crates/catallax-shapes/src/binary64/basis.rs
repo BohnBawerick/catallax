@@ -152,35 +152,49 @@ impl<'a> Axis<'a> {
     }
     /// The functions that are not zero on a span, and as many of their
     /// derivatives as there are more rows.
+    ///
+    /// Each degree follows from the one below ("The NURBS Book", equations 2.5
+    /// and 2.7): the functions and their slopes from the same shares of the
+    /// functions below, so each is divided once, and a derivative of a higher
+    /// order from the derivatives below.
     pub fn rows<const O: usize>(&self, span: usize, t: f64) -> [Row; O] {
         let degree = self.degree;
         let mut rows: [Row; O] = std::array::from_fn(|_| Row::new(degree + 1));
-        let mut own = Row::new(degree + 1);
-        let values: &mut [f64] = &mut own;
-        values[0] = 1.0;
-        for round in 0..=degree {
-            if round > 0 {
-                let mut saved = 0.0;
+        let mut own = rows.each_mut().map(|row| &mut **row);
+        own[0][0] = 1.0;
+        for round in 1..=degree {
+            let factor = round as f64;
+            let width = |r: usize| self.width(span + 1 + r - round, span + r + 1);
+            // A derivative is taken once for each degree that is still to come,
+            // so only these orders reach a row that is asked for.
+            let orders = O.saturating_sub(degree - round).min(round + 1);
+            for order in (2..orders).rev() {
+                let (lower, upper) = own.split_at_mut(order);
+                let mut before = 0.0;
                 for r in 0..round {
-                    let right = -self.past(span + r + 1, t);
-                    let left = self.past(span + 1 + r - round, t);
-                    let share = values[r] / self.width(span + 1 + r - round, span + r + 1);
-                    values[r] = saved + right * share;
-                    saved = left * share;
+                    let share = lower[order - 1][r] / width(r);
+                    upper[0][r] = factor * (before - share);
+                    before = share;
                 }
-                values[round] = saved;
+                upper[0][round] = factor * before;
             }
-            // A derivative of order k starts from the functions k degrees down.
-            if degree - round < O {
-                rows[degree - round].copy_from_slice(values);
+            let (values, slopes) = own.split_at_mut(1);
+            let mut slopes = slopes.first_mut().filter(|_| orders > 1);
+            let (mut saved, mut before) = (0.0, 0.0);
+            for r in 0..round {
+                let right = -self.past(span + r + 1, t);
+                let left = self.past(span + 1 + r - round, t);
+                let share = values[0][r] / width(r);
+                values[0][r] = saved + right * share;
+                saved = left * share;
+                if let Some(slopes) = &mut slopes {
+                    slopes[r] = factor * (before - share);
+                }
+                before = share;
             }
-        }
-        for (order, row) in rows.iter_mut().enumerate().skip(1) {
-            if order > degree {
-                break;
-            }
-            for up in degree - order + 1..=degree {
-                *row = self.slopes(span, up, row);
+            values[0][round] = saved;
+            if let Some(slopes) = slopes {
+                slopes[round] = factor * before;
             }
         }
         rows
@@ -211,25 +225,6 @@ impl<'a> Axis<'a> {
                 points[degree]
             })
             .collect()
-    }
-    /// The derivatives of the functions of one degree from those one below.
-    fn slopes(&self, span: usize, degree: usize, lower: &Row) -> Row {
-        let mut out = Row::new(lower.len());
-        for (r, slope) in out.iter_mut().enumerate().take(degree + 1) {
-            let share = |value: f64, end: usize| value / self.width(end - degree, end);
-            let before = if r > 0 {
-                share(lower[r - 1], span + r)
-            } else {
-                0.0
-            };
-            let after = if r < degree {
-                share(lower[r], span + r + 1)
-            } else {
-                0.0
-            };
-            *slope = degree as f64 * (before - after);
-        }
-        out
     }
 }
 

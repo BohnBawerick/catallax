@@ -12,7 +12,7 @@ pub(crate) use patch_net::{
     Fraction, Net, line_crosses_patch_once, patch_centre, point_misses_chart, point_misses_patch,
     ray_misses_patch,
 };
-pub(crate) use plane_region::{clears_path, planar_location};
+pub(crate) use plane_region::{clears_path, planar_location, planar_windings};
 
 pub(crate) type Box3 = [Interval; 3];
 fn zero() -> Interval {

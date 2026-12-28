@@ -862,6 +862,21 @@ impl Clearance<'_> {
         } = *self;
         let edge = model.edge(edge_id);
         let curve = model.geom().curve(edge.curve);
+        // A straight path does not meet an edge whose box is clear of its own.
+        // These are hardware intervals and cost no work.
+        if straight
+            && crate::graph::edge_box(model, edge_id).is_some_and(|bounds| {
+                [(&p.x, &q.x), (&p.y, &q.y), (&p.z, &q.z)]
+                    .into_iter()
+                    .zip(&bounds)
+                    .any(|((from, to), bounds)| {
+                        let path = crate::carrier_bounds::segment_axis(from, to);
+                        path.hi() < bounds.lo() || bounds.hi() < path.lo()
+                    })
+            })
+        {
+            return Ok(true);
+        }
         if let (Surface::Cylinder(cylinder), Some(chart)) = (surface, &path.cylindrical)
             && let Some(line) = cylinder_generator(model, surface_id, cylinder, edge.curve, dec)?
             && chart.clears_generator(cylinder, &line, edge.curve == source_curve, dec)?

@@ -8,6 +8,7 @@ use std::{
 
 /// Exact real expression. Cloning shares its immutable definition and caches.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
+#[transfer(value)]
 pub struct Real {
     pub(crate) node: Arc<Node>,
 }
@@ -27,6 +28,7 @@ pub(crate) enum Expr {
     Pow(Real, u32),
 }
 #[derive(catallax_numbers::Transfer)]
+#[transfer(value)]
 pub(crate) struct Node {
     pub expr: Expr,
     pub approx: Interval,
@@ -680,6 +682,11 @@ impl Real {
     /// distinct nodes do not prove distinct mathematical values.
     pub fn same_node(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.node, &other.node)
+    }
+    /// Whether this is `a * b` as it is made from exactly these two values,
+    /// so that making the product again gives the same definition.
+    pub fn is_product_of(&self, a: &Self, b: &Self) -> bool {
+        matches!(&self.node.expr, Expr::Mul(x, y) if x.same_node(a) && y.same_node(b))
     }
     /// Cached, conservative double enclosure.
     pub fn approx(&self) -> Interval {

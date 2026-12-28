@@ -6,6 +6,9 @@ use std::fmt;
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use catallax_numbers::Refusal;
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer, invalid};
+
 use crate::ids::{ElementId, StepId};
 use crate::number::Point3;
 
@@ -358,6 +361,44 @@ impl TryFrom<RawVertexName> for VertexName {
     type Error = NameError;
     fn try_from(raw: RawVertexName) -> Result<Self, NameError> {
         VertexName::new(raw.faces)
+    }
+}
+
+// A body names each edge and vertex by its faces, so an origin is in many names.
+// It is written once, and a name refers to it.
+impl Codec for EdgeName {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.between.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let between = <Box<[Origin; 2]>>::read(reader)?;
+        if between[0] == between[1] {
+            return Err(invalid("an edge name repeats a face"));
+        }
+        Ok(EdgeName { between })
+    }
+
+    fn register(registry: &mut Registry) {
+        registry.add::<Origin>();
+    }
+}
+
+impl Codec for VertexName {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.faces.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let faces = <Vec<Origin>>::read(reader)?;
+        if faces.is_empty() || faces.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid("a vertex name has no face or repeats one"));
+        }
+        Ok(VertexName { faces })
+    }
+
+    fn register(registry: &mut Registry) {
+        registry.add::<Origin>();
     }
 }
 

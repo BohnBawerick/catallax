@@ -61,7 +61,7 @@ fn p3_scoreboard_comparison_has_complete_unchanged_coverage() {
 fn p3_incomplete_comparison_resource_exhaustion_remains_a_refusal() {
     // Below construction plus distance-domain work; the 1M scoreboard is a
     // separate positive control, not a replacement allowance for this refusal.
-    let (report, work) = check(750_000);
+    let (report, work) = check(200_000);
     assert!(work.exhausted);
     assert_eq!(report.refusal.unwrap().code, "numbers.operation-budget");
     assert_eq!(report.verdict, Verdict::Unresolved);

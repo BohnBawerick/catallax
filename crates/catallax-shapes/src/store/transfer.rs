@@ -24,11 +24,7 @@ impl Codec for GeomStore {
             curve_equations: Codec::read(reader)?,
             approximate_points: Codec::read(reader)?,
             closed_conic_supports: Codec::read(reader)?,
-            shared_sphere_ellipses: if reader.version() >= 4 {
-                Codec::read(reader)?
-            } else {
-                OrdSet::new()
-            },
+            shared_sphere_ellipses: Codec::read(reader)?,
             ..Self::default()
         })
     }

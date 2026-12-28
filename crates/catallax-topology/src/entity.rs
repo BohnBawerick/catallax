@@ -94,18 +94,6 @@ impl Codec for Tolerance {
     }
 }
 
-/// Reads the tolerance of a vertex, an edge or a face. A record written
-/// before format version 3 has none. That is right for an exact body. The
-/// reader of a numerical body gives its model's entities theirs again
-/// (`NumericalBody::restore_model_tolerances`).
-fn read_tolerance(reader: &mut Reader<'_>) -> Result<Option<Tolerance>, Refusal> {
-    if reader.version() < 3 {
-        Ok(None)
-    } else {
-        Codec::read(reader)
-    }
-}
-
 /// A vertex: a point stored by definition.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Vertex {
@@ -126,7 +114,7 @@ impl Codec for Vertex {
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             point: Codec::read(reader)?,
-            tolerance: read_tolerance(reader)?,
+            tolerance: Codec::read(reader)?,
         })
     }
 
@@ -168,7 +156,7 @@ impl Codec for Edge {
             sense: Codec::read(reader)?,
             start: Codec::read(reader)?,
             end: Codec::read(reader)?,
-            tolerance: read_tolerance(reader)?,
+            tolerance: Codec::read(reader)?,
         })
     }
 
@@ -227,7 +215,7 @@ impl Codec for Face {
             surface: Codec::read(reader)?,
             sense: Codec::read(reader)?,
             loops: Codec::read(reader)?,
-            tolerance: read_tolerance(reader)?,
+            tolerance: Codec::read(reader)?,
         })
     }
 
@@ -299,11 +287,7 @@ impl Codec for Body {
         Ok(Self {
             kind: Codec::read(reader)?,
             lumps: Codec::read(reader)?,
-            wires: if reader.version() == 1 {
-                Vec::new()
-            } else {
-                Codec::read(reader)?
-            },
+            wires: Codec::read(reader)?,
             marks: Codec::read(reader)?,
         })
     }

@@ -66,6 +66,12 @@ const JOINED: f64 = 5e-3;
 /// How closely a new curve or pipe follows its definition, in mm.
 pub(super) const FIT: f64 = 1e-6;
 
+/// Parts of a sheet side by side that are together no larger than this share of the
+/// distance are one place. A sheet moved almost as far as its face is round is drawn
+/// together there, and a fold in so small a place moves no point by more than a
+/// millionth of the distance: by the square of its size over the distance.
+const ONE_PLACE: f64 = 1e-3;
+
 /// Refusal code of a wall or an offset that has no room.
 const THICK: &str = "tolerant.too-thick";
 
@@ -1449,7 +1455,8 @@ impl Build<'_> {
                 close(&mut patch, closed);
             }
             if options.may_meet
-                && let Some(strips) = apart_from_itself(&patch, closed, dec)?
+                && let Some(strips) =
+                    apart_from_itself(&patch, closed, ONE_PLACE * self.wall(), dec)?
             {
                 let division = divided(self.read, f, strips, dec)?;
                 self.parts(f, &division, lives)?;
@@ -2148,7 +2155,7 @@ impl Build<'_> {
             // itself. It is parted between the two places.
             let closed = [dist(e.curve.point(low), e.curve.point(high)) <= 1e-6, false];
             let pairs = match &surface {
-                Surface::Patch(patch) => itself(patch, closed, dec)?,
+                Surface::Patch(patch) => itself(patch, closed, ONE_PLACE * r, dec)?,
                 _ => Vec::new(),
             };
             let mut gaps: Vec<[f64; 2]> = pairs

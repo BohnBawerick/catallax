@@ -235,3 +235,54 @@ fn the_smallest_limit_is_named_in_any_order() {
     });
     assert!((largest[0] - largest[1]).abs() < 1e-9, "{largest:?}");
 }
+
+/// A pipe about an edge folds where the edge bends more tightly than the pipe is
+/// wide, however short the bend. A hole with one small corner in its outline is
+/// grown over as far as the figure that is named, and no farther.
+#[test]
+fn a_short_bend_in_an_edge_is_read() {
+    // Mostly a large oval, with a corner of less than a millimetre at one place.
+    let outline = vec![
+        [2.0, 5.0],
+        [2.0, 9.0],
+        [5.0, 13.0],
+        [10.0, 14.0],
+        [13.1, 14.0],
+        [14.0, 14.0],
+        [14.0, 13.1],
+        [14.0, 9.0],
+        [14.0, 6.0],
+        [12.0, 2.0],
+        [8.0, 2.0],
+        [6.0, 2.0],
+        [4.0, 2.0],
+    ];
+    let frame = |inner: &Drawn| {
+        // The hole is reached through a slit, so that one profile holds it.
+        let mut row = vec![To([20.0, -4.0]), To([20.0, 20.0]), To([-4.0, 20.0])];
+        row.extend([To([-4.0, -4.0]), To([4.0, -4.0]), To([4.0, 2.0])]);
+        row.extend(inner.0.iter().cloned());
+        row.push(To([4.6, -4.0]));
+        Drawn(row)
+    };
+    let mut inner = outline;
+    inner.pop();
+    inner.push([4.6, 2.0]);
+    let drawn = frame(&Drawn(vec![Curve(inner)]));
+    let part = drawn.imported(Some(6.0));
+    let id = StepId::new("wall").unwrap();
+    let dec = &mut Decider::default();
+    let refusal = part.offset(1.5, &id, dec).unwrap_err();
+    println!("short bend: {}: {}", refusal.code, refusal.detail);
+    assert_eq!(refusal.code, "tolerant.too-thick");
+    let figure = refusal.detail.split("works is ").nth(1).unwrap();
+    let most: f64 = figure.trim_end_matches(" mm").parse().unwrap();
+    let off = judged(
+        "short bend",
+        &part,
+        &drawn,
+        Some(6.0),
+        &[Move(most), Move(0.2)],
+    );
+    assert!(off.is_empty(), "{off:#?}");
+}

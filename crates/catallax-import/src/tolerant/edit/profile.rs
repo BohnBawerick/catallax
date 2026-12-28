@@ -363,3 +363,37 @@ impl Profile {
         Some(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::Spline;
+    use super::*;
+
+    /// A barrel with a groove round it has two bulges. From outside the groove both
+    /// are feet, and the nearer one may be cut out of the face.
+    #[test]
+    fn a_profile_has_a_foot_on_every_bulge() {
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 1.0, 1.0], None).unwrap();
+        let row = [[5.0, 0.0], [8.0, 2.0], [2.0, 5.0], [8.0, 8.0], [5.0, 10.0]];
+        let profile = Profile::from(Curve::Spline(Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
+            weights: None,
+        }));
+        let q = [9.0, 4.6];
+        let gap = |t: f64| {
+            let l = f.local(profile.point(t));
+            (l[0].hypot(l[1]) - q[0]).hypot(l[2] - q[1])
+        };
+        let nearest = profile.nearest(&f, [0.0, 2.0], q).unwrap();
+        assert!(nearest < 1.0, "{nearest}");
+        // The other side is told by itself.
+        let other = profile.nearest(&f, [1.0, 2.0], q).unwrap();
+        let feet = profile.feet(&f, [0.0, 2.0], q);
+        for foot in [nearest, other] {
+            assert!(feet.iter().any(|t| (gap(*t) - gap(foot)).abs() < 1e-9));
+        }
+        assert!(gap(other) > gap(nearest));
+    }
+}

@@ -274,10 +274,12 @@ pub(super) fn open(
 
 /// Pairs of parts of one surface that may come together, but for parts beside
 /// each other that are one sheet over one plane. Where there is none the
-/// surface does not run into itself.
+/// surface does not run into itself. Parts side by side that are together no larger
+/// than `least` are one place.
 pub(super) fn itself(
     patch: &Patch,
     closed: [bool; 2],
+    least: f64,
     dec: &mut Decider,
 ) -> Result<Vec<[Part; 2]>, Refusal> {
     const PAIRS: usize = 200_000;
@@ -376,7 +378,7 @@ pub(super) fn itself(
         if count > most {
             return Err(untold());
         }
-        if sheets && wide <= 0.03 * size || wide <= 1e-5 * size {
+        if sheets && wide <= 0.03 * size || wide <= 1e-5 * size || beside && wide <= 0.5 * least {
             if sheets {
                 out.push([a.part, b.part]);
             }
@@ -1077,7 +1079,7 @@ mod tests {
             weights: None,
             samples: Samples::default(),
         };
-        let found = itself(&patch, [false; 2], &mut Decider::default());
+        let found = itself(&patch, [false; 2], 1e-3, &mut Decider::default());
         assert!(!found.unwrap().is_empty());
     }
 

@@ -94,13 +94,14 @@ pub(super) fn between(gaps: &mut [[f64; 2]]) -> Vec<f64> {
 }
 
 /// The strips of a moved spline that keep clear of themselves, where the whole
-/// may not. `None` where it does.
+/// may not. `None` where it does. `least` is that of [`itself`].
 pub(super) fn apart_from_itself(
     patch: &Patch,
     closed: [bool; 2],
+    least: f64,
     dec: &mut Decider,
 ) -> Result<Option<Strips>, Refusal> {
-    let pairs = itself(patch, closed, dec)?;
+    let pairs = itself(patch, closed, least, dec)?;
     if pairs.is_empty() {
         return Ok(None);
     }

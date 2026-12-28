@@ -455,10 +455,19 @@ fn trace(
             None => uv[i],
         })
     };
-    // Read a little inside an end at a pole, where there is no angle.
+    // Read a little inside an end at a pole, where there is no angle: a ten
+    // millionth of the edge, and on a long edge no farther than moves the
+    // point by an eighth of what the path is held to. A share of the edge
+    // alone grows with the edge, and the reading of a long one was farther
+    // from the pole than the path may be from the face.
     let short = [a, b].map(|t| {
         if pole_at(surface, e.curve.point(t)) {
-            1e-7 * span
+            let speed = norm(e.curve.at(t).1);
+            if speed * 1e-7 * span > CLOSE / 8.0 {
+                CLOSE / (8.0 * speed)
+            } else {
+                1e-7 * span
+            }
         } else {
             0.0
         }
@@ -550,6 +559,30 @@ fn trace(
     if !u.forward {
         path.reverse();
     }
+    // A path that keeps to a border where its patch meets itself is that
+    // border: a seam. A foot is found there to no more than its point's
+    // digits tell, which beside a pole is any angle, and a reader that works
+    // in the parameters knows a seam by its curve lying on the border itself.
+    let held: [Option<f64>; 2] = std::array::from_fn(|i| {
+        let p = patch.filter(|_| closed[i])?;
+        let [low, high] = p.domain()[i];
+        [low, high].into_iter().find(|border| {
+            path.iter()
+                .all(|(_, uv)| (uv[i] - border).abs() <= give(*uv, i, high - low))
+        })
+    });
+    let on_border = |mut uv: Uv| -> Uv {
+        for i in 0..2 {
+            if let Some(border) = held[i] {
+                uv[i] = border;
+            }
+        }
+        uv
+    };
+    for (_, uv) in &mut path {
+        *uv = on_border(*uv);
+    }
+    let read = |t: f64, seed: Uv| -> Uv { on_border(read(t, seed)) };
     // A straight path at an even pace is a line.
     let (from, to) = (path[2], path[path.len() - 3]);
     let d: Uv = std::array::from_fn(|i| (to.1[i] - from.1[i]) / (to.0 - from.0));
@@ -587,6 +620,9 @@ fn trace(
                 [0.0, if z > 0.0 { h / z } else { 0.0 }]
             }
         });
+        // Along a border the path does not leave it, whatever the edge's own
+        // curve leans by in its last digits.
+        let d = d.map(|way| std::array::from_fn(|i| if held[i].is_some() { 0.0 } else { way[i] }));
         Node { t, p: uv, d }
     };
     let mut nodes: Vec<Node<2>> = match &*e.curve {
@@ -606,6 +642,20 @@ fn trace(
             .map(|(t, uv)| node(*t, *uv))
             .collect(),
     };
+    // An end at a pole is on the side of the parameters that is the pole. It
+    // was read a little inside, for its angle, and a path that stopped there
+    // would leave a small circle round the pole open.
+    let shape = super::outline::Shape::of(surface);
+    let sides = [a, b].map(|t| {
+        let p = e.curve.point(t);
+        shape.pole_at(p).filter(|_| pole_at(surface, p))
+    });
+    let last = nodes.len() - 1;
+    for (k, side) in [(0, sides[0]), (last, sides[1])] {
+        if let Some((fixed, value)) = side {
+            nodes[k].p[fixed] = value;
+        }
+    }
     // Each round halves what is not close enough, down to any corner.
     for _ in 0..24 {
         let fit = Spline::hermite(&nodes);

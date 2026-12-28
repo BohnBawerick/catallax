@@ -1368,7 +1368,8 @@ fn a_turned_copy_measures_as_the_same_block_built_in_its_place() {
     let all = |found: &MassProperties| -> Vec<Enclosure> {
         [&found.volume, &found.area]
             .into_iter()
-            .chain(found.mixed())
+            .chain(found.centroid.iter().flatten())
+            .chain(found.inertia.iter().flatten().flatten())
             .cloned()
             .collect()
     };

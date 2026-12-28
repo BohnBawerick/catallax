@@ -98,8 +98,11 @@ impl Mesh {
     /// the rounding of the moved coordinates.
     ///
     /// Nothing where the two bodies do not match, or where rounding would leave a
-    /// triangle flat or facing the other way: [`crate::mesh_body`] meshes the copy
-    /// then. Angular and edge-length controls are not carried over.
+    /// triangle of a curved face flat or facing the other way:
+    /// [`crate::mesh_body`] meshes the copy then. On a flat face no triangle is
+    /// looked at. It stays within rounding of its plane, and one that is thinner
+    /// than rounding can come out flat or turned over. Angular and edge-length
+    /// controls are not carried over.
     pub fn moved(
         &self,
         model: &Model,
@@ -170,7 +173,10 @@ impl Mesh {
 }
 
 impl PreviewMesh {
-    /// As [`Mesh::moved`], for a preview, which states no bound.
+    /// As [`Mesh::moved`], for a preview, which states no bound. No triangle is
+    /// looked at: one that is thinner than rounding can come out flat or turned
+    /// over. Nothing only where the two bodies do not match or a coordinate leaves
+    /// the range of its numbers.
     pub fn moved(
         &self,
         model: &Model,

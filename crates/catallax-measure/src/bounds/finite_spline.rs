@@ -2,12 +2,15 @@
 
 use super::{Accuracy, Budget, Extrema, spline};
 use catallax_numbers::{Ball, Decider, Interval, Real, Refusal};
-use catallax_shapes::{Curve, SplineSupport, Surface};
+use catallax_shapes::{Curve, Isometry, Point3, SplineSupport, Surface};
 use catallax_topology::{
     BezierExtrusionWall, BodyId, EdgeId, FaceId, Loop, Model, RationalPatchFace, counterparts,
     made_from,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// What a number of a turn is read to for hardware numbers, which keep 53 bits.
+const MOTION_BITS: u32 = 64;
 
 /// What a body that is a turned copy was made from. A turn changes no parameter
 /// and no incidence, so which edges are rails and where edges end on their
@@ -18,12 +21,26 @@ pub(super) struct Twin {
     faces: BTreeMap<FaceId, FaceId>,
     edges: BTreeMap<EdgeId, EdgeId>,
     copies: BTreeMap<EdgeId, EdgeId>,
-    /// The turn and the shift, row by row.
+    /// The turn and the shift.
+    map: Option<Isometry>,
+    /// The same row by row, in hardware numbers that hold it.
     motion: Option<[[Interval; 4]; 3]>,
 }
 
+/// Whether a body is a copy that a turn by a root made, such as one by an angle.
+pub(super) fn turned_by_root(model: &Model, body: BodyId) -> bool {
+    let (source, map) = made_from(model, body);
+    let t = &map.translation;
+    source != body
+        && (map.rational_matrix().is_none()
+            || [&t.x, &t.y, &t.z]
+                .iter()
+                .any(|x| x.rational_ref().is_none()))
+}
+
 impl Twin {
-    /// Roots are read to `bits`, which the query needs of them again.
+    /// Roots are read to `bits` at most. Hardware numbers keep no more than a few
+    /// of them, and any number of them holds the turn.
     pub(super) fn of(
         model: &Model,
         body: BodyId,
@@ -43,7 +60,7 @@ impl Twin {
         let read = |value: &Real| -> Result<Interval, Refusal> {
             Ok(match value.rational_ref() {
                 Some(_) => value.approx(),
-                None => dec.enclose_at(value, bits)?.to_interval(),
+                None => dec.enclose_at(value, bits.min(MOTION_BITS))?.to_interval(),
             })
         };
         let [a, b, c] = map.matrix();
@@ -54,6 +71,7 @@ impl Twin {
         }
         Ok(Self {
             motion: motion.try_into().ok(),
+            map: Some(map),
             body: Some(source),
             faces: faces.into_iter().map(|(own, copy)| (copy, own)).collect(),
             edges: copies.iter().map(|(&own, &copy)| (copy, own)).collect(),
@@ -64,6 +82,13 @@ impl Twin {
     /// The body to read a boundary from.
     pub(super) fn own(&self, body: BodyId) -> BodyId {
         self.body.unwrap_or(body)
+    }
+
+    /// A point of the source as the copy has it.
+    pub(super) fn point(&self, own: &Point3) -> Point3 {
+        self.map
+            .as_ref()
+            .map_or_else(|| own.clone(), |map| map.apply_point(own))
     }
 
     /// Where a box of the source is on the copy. The numbers of a copy turned by
@@ -161,7 +186,13 @@ pub(super) fn edge(
     ];
     let mut extrema = spline::curve_extrema(curve, outer.each_ref(), accuracy, budget, dec)?;
     let inner = [ends[0].hi(), ends[1].lo()];
-    if inner != outer {
+    if inner[0] > inner[1] {
+        // Its ends are read too coarsely to say which part it surely holds.
+        for axis in 0..3 {
+            extrema.min[axis].hi = extrema.max[axis].hi.clone();
+            extrema.max[axis].lo = extrema.min[axis].lo.clone();
+        }
+    } else if inner != outer {
         // The edge holds the inner range and lies in the outer one.
         let held = spline::curve_extrema(curve, inner.each_ref(), accuracy, budget, dec)?;
         for axis in 0..3 {

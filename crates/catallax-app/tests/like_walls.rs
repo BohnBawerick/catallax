@@ -191,7 +191,7 @@ fn a_gear_of_200_teeth_is_saved_and_opened_within_one_request() {
 
 /// What the sine and cosine of an angle in degrees cost once at the precision that
 /// mass asks for, however large the part is.
-const ANGLE: u64 = 10_000_000;
+const ANGLE: u64 = 2_000_000;
 
 /// A turned copy's display and mass come from the body it was copied from, at
 /// that body's cost, and are where the turn takes them.

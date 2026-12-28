@@ -60,7 +60,10 @@ fn a_forged_derivative_does_not_mutate_the_destination_model() {
         &record,
         None,
     );
-    assert!(matches!(result, Err(ImportRefusal::HashMismatch { .. })));
+    assert!(matches!(
+        result,
+        Err(ImportRefusal::ValidationFailed { .. })
+    ));
     assert_eq!(format!("{model:?}"), before);
 }
 
@@ -109,7 +112,7 @@ fn other_bytes_or_a_forged_record_are_refused() {
     forged.derivative.as_mut().unwrap().sha256 = sha256_hex(b"x");
     assert!(matches!(
         again(&t, &forged).unwrap_err(),
-        ImportRefusal::HashMismatch { expected, .. } if expected == sha256_hex(b"x")
+        ImportRefusal::ValidationFailed { .. }
     ));
     let mut moved = record.clone();
     moved.changes[0].max_movement_mm = "0.001".into();
@@ -122,6 +125,24 @@ fn other_bytes_or_a_forged_record_are_refused() {
     assert!(matches!(
         again(&t, &format).unwrap_err(),
         ImportRefusal::Malformed { .. }
+    ));
+}
+
+/// Records that the version before the whole solid was fitted wrote. Its flat was
+/// mended alone, which left a kind of change that no version makes now.
+#[test]
+fn a_record_of_an_earlier_repair_says_to_import_again() {
+    let saved = include_str!("fixtures/records/leaning-flat.json");
+    let record: RepairRecord = serde_json::from_str(saved).unwrap();
+    let source = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
+    let Err(ImportRefusal::ValidationFailed { detail, .. }) = again(&source, &record) else {
+        panic!("the repair is gone")
+    };
+    assert!(detail.ends_with("import the file again"), "{detail}");
+    // Another file is told apart from an outdated record.
+    assert!(matches!(
+        again("ISO-10303-21;", &record),
+        Err(ImportRefusal::HashMismatch { .. })
     ));
 }
 

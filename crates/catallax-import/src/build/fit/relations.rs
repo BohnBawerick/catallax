@@ -79,7 +79,11 @@ impl Wall {
         }
         let e = unit64(across);
         Some(match self.kind {
-            Kind::Cone => add64(e.map(|v| v * self.angle.cos()), self.a, -self.angle.sin()),
+            Kind::Cone => add64(
+                e.map(|v| v * libm::cos(self.angle)),
+                self.a,
+                -libm::sin(self.angle),
+            ),
             Kind::Ring => unit64(add64(w, e, -self.big)),
             _ => e,
         })
@@ -94,8 +98,8 @@ impl Wall {
             Kind::Flat => h,
             Kind::Ball => length64(w) - self.r,
             Kind::Cylinder => across - self.r,
-            Kind::Cone => across * self.angle.cos() - h * self.angle.sin(),
-            Kind::Ring => (across - self.big).hypot(h) - self.r,
+            Kind::Cone => across * libm::cos(self.angle) - h * libm::sin(self.angle),
+            Kind::Ring => libm::hypot(across - self.big, h) - self.r,
         }
     }
 
@@ -236,7 +240,7 @@ pub(super) fn samples(edge: &OrientedEdge) -> Vec<V> {
         let y = cross64(axis_of(p), x);
         let turn = |p: V| {
             let w = add64(p, o, -1.0);
-            (dot64(w, y) / b).atan2(dot64(w, x) / a)
+            libm::atan2(dot64(w, y) / b, dot64(w, x) / a)
         };
         let (mut from, mut to) = (turn(start), turn(end));
         if !edge.curve_same_sense {
@@ -247,7 +251,7 @@ pub(super) fn samples(edge: &OrientedEdge) -> Vec<V> {
         }
         for k in 1..4 {
             let t = from + (to - from) * f64::from(k) / 4.0;
-            points.push(add64(add64(o, x, a * t.cos()), y, b * t.sin()));
+            points.push(add64(add64(o, x, a * libm::cos(t)), y, b * libm::sin(t)));
         }
     }
     points
@@ -342,7 +346,7 @@ impl<'f> Body<'f> {
         let angle = match &self.faces[face].surface {
             Surface::Cone45(..) => std::f64::consts::FRAC_PI_4,
             Surface::Cone(_, _, half) => match &half.slope {
-                Some(slope) => slope.to_f64_nearest().atan(),
+                Some(slope) => libm::atan(slope.to_f64_nearest()),
                 None if half.degrees => half.value.to_f64_nearest().to_radians(),
                 None => half.value.to_f64_nearest(),
             },
@@ -359,7 +363,7 @@ impl<'f> Body<'f> {
         }
         let mut o = near(&p.origin);
         let at = if kind == Kind::Cone {
-            o = add64(o, a, -r / angle.tan());
+            o = add64(o, a, -r / libm::tan(angle));
             o.map(|value| self.unknown(None, value, true))
         } else {
             std::array::from_fn(|i| self.unknown(Some(&p.origin[i]), o[i], true))
@@ -377,7 +381,7 @@ impl<'f> Body<'f> {
                 Kind::Ball => None,
                 _ => Some(self.directions.round(a)),
             },
-            half: (kind == Kind::Cone).then(|| circle(angle.cos(), angle.sin())),
+            half: (kind == Kind::Cone).then(|| circle(libm::cos(angle), libm::sin(angle))),
             o,
             a,
             r,

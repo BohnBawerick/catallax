@@ -236,7 +236,7 @@ pub(super) fn run(
     let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
     let mut changes = Changes::default();
     // The exact steps have no construction for many edges of an opened part, and
-    // no end within the allowance for some cuts of one. The part is a solid like
+    // no end within the allowance for some steps on one. The part is a solid like
     // any other, so the step goes on within a stated tolerance, as it does on a
     // part that opened with one. A request that contradicts itself is refused
     // whatever builds it, and is not tried again. Nor is a step that the
@@ -248,13 +248,11 @@ pub(super) fn run(
         .numerical
         .as_deref()
         .is_some_and(|context| context.goes_on_from_file(step, recipe));
-    let cuts = matches!(step.op, Operation::Boolean { .. } | Operation::Hole { .. });
     let mut exact = |modes: &mut Modes<'_, '_>, model: &mut Model, dec: &mut Decider| {
         build(recipe, files, modes, step, inputs, &mut changes, model, dec)
     };
-    let mut result = if goes_on && cuts {
-        // A cut that ran out of work leaves the second construction its
-        // allowance.
+    let mut result = if goes_on {
+        // What the refused attempt charged is left to the second construction.
         catallax_numbers::refund_on_refusal(|| exact(modes, model, dec))
     } else {
         exact(modes, model, dec)
@@ -264,8 +262,9 @@ pub(super) fn run(
             if goes_on
                 && context.tried.is_none()
                 && !own_fault(refusal)
-                && (refusal.undecided().is_none()
-                    || cuts && refusal.code == "numbers.operation-budget") =>
+                && refusal
+                    .undecided()
+                    .is_none_or(|cause| cause.code != "numbers.deadline") =>
         {
             Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
         }

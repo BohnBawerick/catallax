@@ -51,9 +51,19 @@ pub(crate) fn rational_sqrt(q: &Rational) -> Option<Rational> {
         .then(|| Rational::new(n, d).expect("nonzero denominator"))
 }
 
-/// How far the numbers of a file that writes binary64 may be off, as a share.
-pub(crate) fn last_digit() -> Rational {
-    Rational::from_ratio(1, 1_000_000_000_000_000).expect("nonzero")
+/// How far a length may be off that is worked out from these numbers of a file.
+///
+/// A file rounds each number it writes, to 15 digits or more, so each is off by
+/// as much as half a unit in the 15th: at most 5 parts in 10^15 of itself.
+/// Subtracting two keeps that much of the larger one however small the
+/// difference is. So the limit is a share of the numbers subtracted, and
+/// a part far from the origin is measured as one at the origin.
+pub(crate) fn rounding<'a>(numbers: impl IntoIterator<Item = &'a Rational>) -> f64 {
+    1e-14
+        * numbers
+            .into_iter()
+            .map(|n| n.to_f64_nearest().abs())
+            .fold(0.0, f64::max)
 }
 
 /// The square root of a length a file gives by the ends of a line. Their last
@@ -63,7 +73,7 @@ pub(crate) fn root_near(squared: &Rational) -> Rational {
     rational_sqrt(squared).unwrap_or_else(|| {
         let near = Rational::from_f64_exact(squared.to_f64_nearest().sqrt())
             .unwrap_or_else(Rational::zero);
-        let slack = &near * &last_digit();
+        let slack = &near * &Rational::from_ratio(1, 1_000_000_000_000_000).expect("nonzero");
         Rational::simplest_between(&(&near - &slack), &(&near + &slack)).unwrap_or(near)
     })
 }

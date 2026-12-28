@@ -148,10 +148,6 @@ pub(crate) fn revolved(
     })
 }
 
-/// How far, as a share, the last digits of a file may put an arc out of the plane
-/// it is turned in.
-const ROUNDED: f64 = 1e-14;
-
 #[derive(Clone)]
 pub(crate) struct Revolution {
     profile: StepSplineCurve,
@@ -297,17 +293,18 @@ impl Reader<'_> {
         let (origin, axis) = self.axis(reference(args, 2)?)?;
         let arm = sub(&circle.origin, &origin);
         // How far the arc's plane leans from the axis, and how far it passes it,
-        // against the lengths they come from.
+        // against the numbers they come from.
+        let places = circle.origin.iter().chain(&origin).chain([&radius]);
+        let rounding = crate::exact::rounding(places);
         let size = |v: &Vec3| dot(v, v).to_f64_nearest().sqrt();
         let off = |v: &Vec3| dot(&circle.axis, v).to_f64_nearest().abs() / size(&circle.axis);
-        let reach = radius.to_f64_nearest().max(1.0);
-        if off(&axis) > ROUNDED * size(&axis) || off(&arm) > ROUNDED * reach {
+        if off(&axis) > crate::exact::rounding(&axis) || off(&arm) > rounding {
             return Err(refused("its arc is not in a plane through the axis"));
         }
         let height = &dot(&arm, &axis) / &dot(&axis, &axis);
         let offset: Vec3 = std::array::from_fn(|i| &arm[i] - &(&axis[i] * &height));
         // A centre on the axis but for its last digits is a ball's.
-        let distance = if size(&offset) <= ROUNDED * reach {
+        let distance = if size(&offset) <= rounding {
             Rational::zero()
         } else {
             crate::exact::root_near(&dot(&offset, &offset))
@@ -329,7 +326,8 @@ impl Reader<'_> {
             };
             dot(&offset, &outwards).to_f64_nearest()
                 + radius.to_f64_nearest()
-                    * (middle.cos() * unit(&circle.ref_dir) + middle.sin() * unit(&across))
+                    * (libm::cos(middle) * unit(&circle.ref_dir)
+                        + libm::sin(middle) * unit(&across))
         } else if distance > radius {
             dot(&offset, &outwards).to_f64_nearest()
         } else {

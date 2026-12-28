@@ -172,19 +172,27 @@ fn a_gap_up_to_the_cap_is_admitted_and_a_wider_one_or_a_finer_request_refuses() 
     let imported = admitted(&displaced_carrier("1.009", "1", false));
     assert_eq!(imported.bodies()[0].1.options().tolerance_mm, r("0.01"));
     assert!(checked(&displaced_carrier("1.0101", "1", false)).is_err());
-    let source = displaced_carrier("1.005", "1", false);
-    let finer = n::NumericalOptions {
-        tolerance_mm: r("0.001"),
-        vertex_tolerance_mm: None,
+    let within = |top: &str, tolerance: &str| {
+        let source = displaced_carrier(top, "1", false);
+        numerical::import_step(
+            &source,
+            &sha256_hex(&source),
+            &StepId::new("source").unwrap(),
+            &n::NumericalOptions {
+                tolerance_mm: r(tolerance),
+                vertex_tolerance_mm: None,
+            },
+            &mut Decider::default(),
+        )
     };
-    let refused = numerical::import_step(
-        &source,
-        &sha256_hex(&source),
-        &StepId::new("source").unwrap(),
-        &finer,
-        &mut Decider::default(),
-    );
-    assert!(refused.is_err());
+    assert!(within("1.005", "0.001").is_err());
+    // A caller may allow up to 0.1 mm, for a gap of any size within it.
+    for (top, tolerance) in [("1.005", "0.05"), ("1.03", "0.05"), ("1.05", "0.1")] {
+        let imported = within(top, tolerance).unwrap_or_else(|e| panic!("{top}: {e:?}"));
+        assert!(matches!(imported, StepImport::Numerical(_)), "{top}");
+    }
+    assert!(within("1.06", "0.05").is_err());
+    assert!(within("1.005", "0.2").is_err());
 }
 
 #[test]

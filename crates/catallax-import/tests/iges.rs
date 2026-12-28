@@ -440,9 +440,32 @@ fn unsupported_content_is_a_typed_refusal() {
 
 #[test]
 fn an_arc_with_an_irrational_radius_is_read_to_its_last_digits() {
+    // An arc between two angles no decimal holds, about two centres. Far from
+    // the origin its ends are off by the last digits of their own numbers.
+    for [x, y] in [[0., 0.], [10000.3, -5000.7]] {
+        let radius = read_radius(&[
+            [x, y],
+            [x + 3. * 0.7f64.cos(), y + 3. * 0.7f64.sin()],
+            [x + 3. * 2.1f64.cos(), y + 3. * 2.1f64.sin()],
+        ]);
+        assert!(
+            (radius.to_f64_nearest() - 3.).abs() < 1e-11,
+            "{x}: {radius}"
+        );
+    }
+    let radius = read_radius(&[[0., 0.], [1., 1.], [-1., 1.]]);
+    let off = (&(&radius * &radius) - &r(2)).abs();
+    assert!(off < Rational::from_ratio(1, 100_000_000_000_000).unwrap());
+}
+
+/// The radius read for an arc about a centre, from its start to its end.
+fn read_radius(&[centre, from, to]: &[[f64; 2]; 3]) -> Rational {
     let mut f = Fixture::new(2, "MM");
-    let arc = f.add(100, 0, 0, "0.,0.,0.,1.,1.,-1.,1.");
-    let start = f.add(502, 1, 0, "2,1.,1.,0.,-1.,1.,0.");
+    let pair = |[x, y]: [f64; 2]| format!("{x:?},{y:?}");
+    let ends = format!("{},{}", pair(from), pair(to));
+    let arc = f.add(100, 0, 0, &format!("0.,{},{ends}", pair(centre)));
+    let ends = format!("2,{},0.,{},0.", pair(from), pair(to));
+    let start = f.add(502, 1, 0, &ends);
     let edges = f.add(504, 1, 0, &format!("1,{arc},{start},1,{start},2"));
     let lp = f.add(508, 1, 0, &format!("1,0,{edges},1,1,0"));
     let point = f.add(116, 0, 0, "0.,0.,0.");
@@ -455,8 +478,7 @@ fn an_arc_with_an_irrational_radius_is_read_to_its_last_digits() {
     let Curve::Circle(_, radius) = &file.solids[0].faces[0].loops[0].edges[0].curve else {
         panic!("an arc")
     };
-    let off = (&(radius * radius) - &r(2)).abs();
-    assert!(off < Rational::from_ratio(1, 100_000_000_000_000).unwrap());
+    radius.clone()
 }
 
 /// Files from another writer: OpenCASCADE 8.0 (`cadquery-ocp==8.0.1.1.0`,

@@ -54,7 +54,7 @@ fn simple(value: f64) -> Rational {
 
 /// The rational point of the unit circle nearest a written one.
 pub(super) fn circle(cos: f64, sin: f64) -> [Rational; 2] {
-    let length = cos.hypot(sin);
+    let length = libm::hypot(cos, sin);
     let (c, s) = ((cos / length).abs(), (sin / length).abs());
     let turned = s > c;
     let (c, s) = if turned { (s, c) } else { (c, s) };

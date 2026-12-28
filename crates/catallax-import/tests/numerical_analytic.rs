@@ -277,7 +277,9 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
 fn over_cap_residual_and_a_smaller_requested_tolerance_refuse() {
     assert!(checked(&displaced_wall("0.0101"), "0.01").is_err());
     assert!(checked(&displaced_wall("0.00001"), "0.0000001").is_err());
-    assert!(checked(&displaced_wall("0.00001"), "0.0101").is_err());
+    // A caller may allow more than the automatic 0.01 mm, up to 0.1 mm.
+    assert!(checked(&displaced_wall("0.00001"), "0.0101").is_ok());
+    assert!(checked(&displaced_wall("0.00001"), "0.1001").is_err());
 }
 
 #[test]

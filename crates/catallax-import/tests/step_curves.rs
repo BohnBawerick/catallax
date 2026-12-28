@@ -577,8 +577,26 @@ fn swept(
     f.add(format!("SURFACE_OF_REVOLUTION('',#{arc},#{axis})"))
 }
 
+/// The file with every point moved, each number as binary64 adds it.
+fn moved(source: &[u8], by: P) -> Vec<u8> {
+    let head = "CARTESIAN_POINT('',(";
+    let text = std::str::from_utf8(source).unwrap();
+    let mut parts = text.split(head);
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let (numbers, rest) = part.split_once(')').unwrap();
+        let p: Vec<String> = (numbers.split(',').zip(by))
+            .map(|(n, by)| format!("{:?}", n.trim().parse::<f64>().unwrap() + by))
+            .collect();
+        out += &format!("{head}{}){rest}", p.join(","));
+    }
+    out.into_bytes()
+}
+
 #[test]
 fn a_revolved_arc_imports_as_its_sphere_or_ring() {
+    // Far from the origin the same arcs are off by more, as their numbers are.
+    let places = [[0.; 3], [1000.3, -517.7, 23.1], [10000., 5000., 0.]];
     // An arc turned from the xz plane misses the axis by its last digits, and a
     // ball's centre may be written a trace off it.
     for (turn, trace) in [(0., 0.), (0.7, 0.), (2.1, 3e-17)] {
@@ -587,7 +605,9 @@ fn a_revolved_arc_imports_as_its_sphere_or_ring() {
             let ring = wide_round(1., 3., |f| {
                 (swept(f, (turn, 1.), 3., trim, forward), forward)
             });
-            close(exact_volume(&ring), rounded_disc(1., 3.));
+            for by in places {
+                close(exact_volume(&moved(&ring, by)), rounded_disc(1., 3.));
+            }
         }
         // A dome of radius 5 over a rim of radius 4, whose cap is 2 high.
         let mut f = File::default();
@@ -599,7 +619,9 @@ fn a_revolved_arc_imports_as_its_sphere_or_ring() {
             f.face(floor, &[vec![(rim, false)]], true),
         ];
         let source = f.solid(&faces);
-        close(exact_volume(&source), PI * 4. * (15. - 2.) / 3.);
+        for by in places {
+            close(exact_volume(&moved(&source, by)), PI * 4. * (15. - 2.) / 3.);
+        }
     }
 }
 

@@ -73,10 +73,18 @@ impl Part {
     }
 
     fn build(&self, steps: &[Value]) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
+        self.build_within(steps, 20_000_000)
+    }
+
+    fn build_within(
+        &self,
+        steps: &[Value],
+        allowance: u64,
+    ) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
         let recipe = self.recipe(steps);
         let files = ImportFiles::from([(self.sha256.clone(), self.bytes)]);
         let opened = OpenedFiles::from([(self.sha256.clone(), Arc::clone(&self.opened))]);
-        with_operation_budget(20_000_000, || {
+        with_operation_budget(allowance, || {
             evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
         })
     }
@@ -1915,7 +1923,6 @@ fn a_loose_part_writes_iges() {
     }
 }
 
-/// An exact part opened by the caller is built as it always was.
 /// A part of one step, opened from the file it is written to.
 fn exact_part(step: Value) -> Part {
     let recipe = Recipe::parse(
@@ -1972,6 +1979,7 @@ fn a_cut_with_no_exact_form_goes_on_within_a_tolerance() {
     );
 }
 
+/// An exact part opened by the caller is built as it always was.
 #[test]
 fn an_exact_part_stays_exact() {
     let part = exact_part(block("a", [0, 0, 0], [2, 3, 4]));
@@ -3583,7 +3591,17 @@ fn an_exact_part_goes_on_within_a_tolerance() {
         .collect();
     let round = json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
         "edges": [{"between": [names[6], names[0]]}]});
-    let result = part.tolerant("round", &[round]);
+    let steps = [round];
+    let result = part.tolerant("round", &steps);
+    // The exact attempt may take the whole allowance and leaves it all: what the
+    // step costs in the end is enough for both.
+    let (_, work) = part.build(&steps);
+    assert!(work.refunded > 0, "{work:?}");
+    let (short, spent) = part.build_within(&steps, work.used);
+    assert!(
+        matches!(short, Ok(EvaluationOutcome::Tolerant(_))),
+        "{spent:?}"
+    );
     // Two sides of 10.0125 mm, less what the corner of 5.7 degrees shares.
     let long = 2.0 * 10.0f64.hypot(0.5);
     let gone = 20.0 * 9.0 * 6.0 + 30.0 - volume(&result);

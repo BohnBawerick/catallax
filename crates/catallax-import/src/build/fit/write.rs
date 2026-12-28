@@ -231,7 +231,7 @@ fn pole(ball: &Fitted, p: &Vec3) -> Option<Vec3> {
 /// A point of a ball near a direction, in rational numbers.
 fn free(o: &Vec3, r: &Rational, out: V) -> Option<Vec3> {
     let i = (0..3).max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))?;
-    let across = out[(i + 1) % 3].hypot(out[(i + 2) % 3]);
+    let across = libm::hypot(out[(i + 1) % 3], out[(i + 2) % 3]);
     let [up, side] = circle(out[i], across);
     let [c, s] = if across == 0.0 {
         [Rational::one(), Rational::zero()]
@@ -602,7 +602,7 @@ fn shift(body: &Body, wall: usize, new: &Fitted, face: &Face) -> f64 {
         }
         Kind::Cylinder | Kind::Cone => {
             let slope = new.half.as_ref().map_or(0.0, |[_, sin]| {
-                (sin.to_f64_nearest().asin() - old.angle).abs()
+                (libm::asin(sin.to_f64_nearest()) - old.angle).abs()
             });
             hull.iter()
                 .map(|p| {
@@ -614,7 +614,7 @@ fn shift(body: &Body, wall: usize, new: &Fitted, face: &Face) -> f64 {
                     } else {
                         0.0
                     };
-                    length64(across) + along + radius + slope * h.abs() / old.angle.cos()
+                    length64(across) + along + radius + slope * h.abs() / libm::cos(old.angle)
                 })
                 .fold(0.0, f64::max)
         }

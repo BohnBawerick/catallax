@@ -26,6 +26,7 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 - **OpenCASCADE 8.0** read the source and the exported result of 941 of them. All 2,148 solids are valid, the number of solids matches in every file, volumes agree to 3.3 parts in 10^8 and boxes to 0.0000001 mm.
 - **Movement.** The largest is 0.0000008 mm, under the 0.000001 mm limit. Half of the parts that became exact moved 0.0000000001 mm or less.
 - **Planted faults.** One surface of a fitted solid was shifted by 0.000000001 mm and the exact build asked again, five times in each file. It refused all 1,260.
+- **Turned copies.** An independent review of the branch turned and moved 453 files, 171 of which are exact as written. 156 of the copies are exact, where 2 were before. The other 15 are fitted too, but 10 run out of work in the proofs of face pairs, whose numbers are longer in a turned part. Two reach a pair of faces with no exact answer yet, and three are made with gaps or splines.
 - **Speed.** Files run back to back take about the processor time they did: on eight slow ones, from an eighth less to a third more. A part of flats and rounds that stays approximate for want of work pays for the attempt. The worst seen, aut-013, went from about 7 to 13 seconds for both entries together.
 
 ## Steps on parts that became exact
@@ -34,15 +35,21 @@ A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were 
 
 | Step | Built before | Built now, exact | Built now, within a tolerance | Lost |
 |---|---:|---:|---:|---:|
-| Hole | 188 | 179 | 8 | 1 |
+| Hole | 188 | 179 | 9 | 0 |
 | Corner cut | 188 | 185 | 3 | 0 |
-| Cut in half | 188 | 185 | 2 | 1 |
+| Cut in half | 188 | 185 | 3 | 0 |
 | Boss | 188 | 185 | 3 | 0 |
 | Mirror | 188 | 188 | 0 | 0 |
-| Round | 155 of 177 | 72 | 80 | 3 |
-| Bevel | 155 of 177 | 21 | 131 | 3 |
+| Round | 155 of 177 | 72 | 83 | 0 |
+| Bevel | 155 of 177 | 21 | 134 | 0 |
 
-A step's own middle time is 0.04 to 0.2 seconds beside the import's. The numbers are long, up to about 1,000 digits, and that alone does not make a step slow. Two things did, and both are fixed: a search for the length of a round's end that halved for ever where the curve is read with more rounding than it asked for, and a proof of the whole opened file that every rebuild made again.
+An exact part takes the exact path first. Where that has no answer, or none within the allowance, the step is built within a tolerance, as it was when the part was approximate. Eight steps did not come back at first, for three reasons:
+
+- **Four had an edge that could not be handed over** to the construction within a tolerance: a hole and a bevel in 00008107, a cut in half of 00006691 and a bevel in 00002318. An edge where two surfaces meet is now followed between its own two corners.
+- **Three ran out of work:** rounds in 00006385, 00009106 and nir-267. The exact attempt had spent most of the allowance before it refused. What it spent is now given back.
+- **One had a face in which no point was found** to check the result from, a bevel in 00006488. The face is a ring between a circle and 80 sides, and every line that was tried ran inside the 80 sides. Lines now go on past the whole boundary, in flat and round faces alike.
+
+A step takes longer on an exact part. With the import, the middle hole takes 0.3 seconds where it took 0.1, the middle round 0.6 where it took 0.2, and the slowest round 26 where it took 20, on a loaded machine. A step's own middle time is 0.04 to 0.2 seconds beside the import's. The numbers are long, up to about 1,000 digits, and that alone does not make a step slow. Two things did, and both are fixed: a search for the length of a round's end that halved for ever where the curve is read with more rounding than it asked for, and a proof of the whole opened file that every rebuild made again.
 
 ## What is still not exact
 

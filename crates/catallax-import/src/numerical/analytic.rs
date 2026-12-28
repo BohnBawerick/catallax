@@ -1334,12 +1334,14 @@ pub(super) fn import(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
+    // Rule T3: the automatic cap is 0.01 mm; a user may opt in up to 0.1 mm
+    // by stating a larger cap.
     if options.tolerance_mm.sign() != Sign::Positive
-        || options.tolerance_mm > crate::gap::auto_cap()
+        || options.tolerance_mm > n::tolerance::import_opt_in_limit_mm()
     {
         return Err(Refusal::new(
             "import.numerical-tolerance",
-            "source tolerance must be positive and at most 0.01 mm",
+            "source tolerance must be positive and at most the 0.1 mm a user may opt in to (rule T3)",
         )
         .into());
     }

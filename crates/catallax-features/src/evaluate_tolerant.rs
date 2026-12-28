@@ -307,8 +307,8 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step cuts, joins, rounds or bevels a body that came from a file
-    /// the caller has opened, by way of any steps.
+    /// Whether a step that the construction within a tolerance has works on a
+    /// body that came from a file the caller has opened, by way of any steps.
     pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
         let inputs = step.op.inputs();
         if self.opened.is_empty()
@@ -319,6 +319,8 @@ impl numerical_fillet::Context {
                     | Operation::Hole { .. }
                     | Operation::Fillet { .. }
                     | Operation::Chamfer { .. }
+                    | Operation::Pattern { .. }
+                    | Operation::Mirror { .. }
             )
         {
             return false;

@@ -1764,7 +1764,8 @@ impl Reader<'_> {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
                 let other = crate::exact::root_near(&squared(&end));
-                if (&other - &radius).abs() > &radius * &crate::exact::last_digit() {
+                let places = [&centre, &start, &end].into_iter().flat_map(|q| &q[..2]);
+                if (&other - &radius).abs().to_f64_nearest() > crate::exact::rounding(places) {
                     return Err(unsupported(
                         sequence,
                         "IGES 100 (CIRCULAR ARC whose end is not on its circle)",

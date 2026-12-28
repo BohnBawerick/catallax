@@ -22,6 +22,10 @@ pub enum GapKind {
     BodyGap,
     /// A boundary loop with no neighbouring face. Never closed automatically.
     Opening,
+    /// A kind that only records of earlier versions hold. It is read so that
+    /// rebuilding one can say what to do, and is never measured or written.
+    #[serde(other)]
+    Retired,
 }
 
 /// Whether the policy table settles a proposal without the user.

@@ -353,6 +353,7 @@ pub(crate) fn disposition(gap: &Gap) -> (Disposition, String) {
             Disposition::Ask,
             "bodies are never merged automatically".into(),
         ),
+        GapKind::Retired => (Disposition::Ask, "this version measures no such gap".into()),
         GapKind::SeamClose => {
             if gap.d2 > &cap * &cap {
                 return (

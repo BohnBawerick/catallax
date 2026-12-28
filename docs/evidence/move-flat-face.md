@@ -73,7 +73,7 @@ These questions do not see everything. They ask how high a change reaches and no
 
 A refusal's distance was tried on 980 random parts, blocks with bosses, pockets, holes and some rounded or bevelled edges: every distance that was offered has a result.
 
-After that main got one point search for every spline, and a side turned from a spline is carried on along its curve instead of getting a square wall. A tenth of the files was run again: 930 of 931 moves still give a result, with volumes that agree to a part in 8,000 or better. On `nir-124` a curve can no longer be followed closely enough. Of the 183 face moves in the [list of public parts](../PART-CHECK.md) 80 give a result that main refuses.
+After that main got one point search for every spline and new rules for solids that touch, and a side turned from a spline is carried on along its curve instead of getting a square wall. A tenth of the files was run again on all of it: 930 of 931 moves still give a result, with volumes that agree to a part in 8,000 or better. On `nir-124` a curve can no longer be followed closely enough. Of the 183 face moves in the [list of public parts](../PART-CHECK.md) 80 give a result that main refuses.
 
 The median move takes 0.7 s on the 422 files and 0.06 s on the fresh ones, and 95 of 100 take less than 10.4 s and 1.8 s. The longest took 61 s on a runner that made four at a time.
 

@@ -4,7 +4,7 @@ use catallax_numbers::{Rational, Refusal};
 use catallax_shapes::{Curve, Surface};
 use catallax_topology::{
     Sense,
-    numerical::{NumericalBody, NumericalEdge},
+    numerical::{NumericalBody, NumericalEdge, NumericalFace},
 };
 
 use super::{
@@ -18,6 +18,21 @@ use super::{
 pub fn describe_numerical_body(
     body: &NumericalBody,
     options: &DisplayOptions,
+) -> Result<DisplayDescription<String, String>, Refusal> {
+    let mut unread = Vec::new();
+    let description = describe_readable_numerical(body, options, &mut unread)?;
+    match unread.into_iter().next() {
+        Some((_, reason)) => Err(reason),
+        None => Ok(description),
+    }
+}
+
+/// [`describe_numerical_body`], with each face that cannot be read left out
+/// and named with the reason, as `describe_readable` does for a model.
+pub(crate) fn describe_readable_numerical(
+    body: &NumericalBody,
+    options: &DisplayOptions,
+    unread: &mut Vec<(String, Refusal)>,
 ) -> Result<DisplayDescription<String, String>, Refusal> {
     super::validate_options(options)?;
     let def = body.definition();
@@ -62,7 +77,10 @@ pub fn describe_numerical_body(
     for e in &def.edges {
         let mut ts = Vec::new();
         let mut points = Vec::new();
-        read_edge(e, false, &mut ts, &mut points)?;
+        if read_edge(e, false, &mut ts, &mut points).is_err() {
+            ts.clear();
+            points.clear();
+        }
         parameters.push(ts);
         result.edges.push(DisplayEdge {
             edge: e.key.clone(),
@@ -75,7 +93,7 @@ pub fn describe_numerical_body(
     for row in def.faces.iter().flat_map(|face| &face.loops) {
         if row
             .iter()
-            .map(|usage| parameters[usage.edge].len() - 1)
+            .map(|usage| parameters[usage.edge].len().saturating_sub(1))
             .sum::<usize>()
             >= 3
         {
@@ -83,13 +101,13 @@ pub fn describe_numerical_body(
         }
         for usage in row {
             let i = usage.edge;
-            if parameters[i].len() < 4 && !matches!(def.edges[i].curve, Curve::Line(_)) {
-                read_edge(
-                    &def.edges[i],
-                    true,
-                    &mut parameters[i],
-                    &mut result.edges[i].points,
-                )?;
+            let (ts, points) = (&mut parameters[i], &mut result.edges[i].points);
+            if (1..4).contains(&ts.len())
+                && !matches!(def.edges[i].curve, Curve::Line(_))
+                && read_edge(&def.edges[i], true, ts, points).is_err()
+            {
+                ts.clear();
+                points.clear();
             }
         }
     }
@@ -98,7 +116,7 @@ pub fn describe_numerical_body(
         .iter()
         .map(|b| ((b.face.as_str(), b.boundary, b.use_index), &b.curve))
         .collect::<BTreeMap<_, _>>();
-    for face in &def.faces {
+    let read_face = |face: &NumericalFace| -> Result<DisplayFace<String>, Refusal> {
         let surface = describe(&face.surface, origin)
             .ok_or_else(|| failed(format!("numerical face {} has no float carrier", face.key)))?;
         let mut chart = Projector::new(&surface, Some(&face.surface))
@@ -133,6 +151,10 @@ pub fn describe_numerical_body(
                 let edge = trim.edge;
                 let ts = &parameters[edge];
                 let points = &result.edges[edge].points;
+                if points.is_empty() {
+                    let key = &def.edges[edge].key;
+                    return Err(failed(format!("numerical edge {key} could not be sampled")));
+                }
                 let reverse = trim.sense == Sense::Reversed;
                 let [start, end] = if reverse {
                     [ts[ts.len() - 1], ts[0]]
@@ -182,15 +204,23 @@ pub fn describe_numerical_body(
             )));
         }
         let periods = chart.periods;
-        result.faces.push(DisplayFace {
+        Ok(DisplayFace {
             face: face.key.clone(),
             reversed: face.sense == Sense::Reversed,
             surface,
             bounds,
             periods,
             loops,
-        });
+        })
+    };
+    let mut described = Vec::with_capacity(def.faces.len());
+    for face in &def.faces {
+        match read_face(face) {
+            Ok(read) => described.push(read),
+            Err(reason) => unread.push((face.key.clone(), reason)),
+        }
     }
+    result.faces = described;
     Ok(result)
 }
 

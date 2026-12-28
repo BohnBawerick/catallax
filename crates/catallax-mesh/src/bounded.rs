@@ -30,9 +30,9 @@ fn rings(
                 } else {
                     vertices.len() - 1 - i
                 };
-                ring.push(
-                    chart.canonical(chart.project(boundaries.mesh.positions[vertices[index]])),
-                );
+                ring.push(chart.canonical(
+                    chart.place(vertices[index], boundaries.mesh.positions[vertices[index]]),
+                ));
             }
         }
         if ring.len() < 3 {

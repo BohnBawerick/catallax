@@ -22,16 +22,14 @@ use std::collections::BTreeMap;
 use catallax_boolean::{BoolOp, Interiors, boolean, face_point, share_no_interior};
 use catallax_features::Built;
 use catallax_measure::{Accuracy, Enclosure};
-use catallax_numbers::{
-    Answer, Answered, Ball, BoundKind, Decider, Mark, MarkLog, Rational, Refusal,
-};
+use catallax_numbers::{Answer, Answered, Ball, Decider, MarkLog, Rational, Refusal};
 use catallax_recipe::{BooleanKind, Operation, StepId};
 use catallax_shapes::{Isometry, Point3};
 use catallax_topology::{BodyId, FaceId, Loop, Model, transformed_body};
 
 use super::{
-    BodyRelation, CONTACT_WITHIN, QueryRefusal, Slack, arrangement, body_relation, envelope_steps,
-    mark_width, query, separation::separation,
+    BodyRelation, QueryRefusal, Slack, arrangement, body_relation_within, envelope_steps,
+    mark_width, query, separation::separation, touch,
 };
 
 /// What the B-rep holds of one placed part's material.
@@ -179,7 +177,7 @@ pub fn material_bounds(
 }
 
 /// The relation of two placed parts, each held between its envelope and its
-/// core ([`MaterialBounds`]). Exact parts answer as [`body_relation`].
+/// core ([`MaterialBounds`]). Exact parts answer as [`super::body_relation`].
 /// Otherwise the envelopes' relation and the cores' relation bound the
 /// parts': a gap between the envelopes' lower end and the cores' upper end,
 /// an overlap between the cores' lower end and the envelopes' upper end, and
@@ -193,16 +191,29 @@ pub fn relation_within_bounds(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Result<Answer<BodyRelation>, QueryRefusal> {
+    material_relation(model, first, second, &Rational::zero(), accuracy, dec)
+}
+
+/// [`relation_within_bounds`] with a contact tolerance, as
+/// [`body_relation_within`] takes one.
+pub fn material_relation(
+    model: &Model,
+    first: &MaterialBounds,
+    second: &MaterialBounds,
+    tolerance: &Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<Answer<BodyRelation>, QueryRefusal> {
+    let relate = |a: BodyId, b: BodyId, dec: &mut Decider| {
+        body_relation_within(model, a, b, tolerance, accuracy, dec)
+    };
     if first.is_exact() && second.is_exact() {
-        return body_relation(model, first.envelope, second.envelope, accuracy, dec);
+        return relate(first.envelope, second.envelope, dec);
     }
     query(model, &[first.envelope, second.envelope], || {
-        let outer = body_relation(model, first.envelope, second.envelope, accuracy, dec)
-            .map_err(|e| e.refusal);
+        let outer = relate(first.envelope, second.envelope, dec).map_err(|e| e.refusal);
         let inner = match (first.core, second.core) {
-            (Some(a), Some(b)) => {
-                Some(body_relation(model, a, b, accuracy, dec).map_err(|e| e.refusal))
-            }
+            (Some(a), Some(b)) => Some(relate(a, b, dec).map_err(|e| e.refusal)),
             _ => None,
         };
         let undecided = |why: String| {
@@ -300,6 +311,7 @@ pub(super) fn tolerant_relation(
     first: BodyId,
     second: BodyId,
     slack: &Slack,
+    tolerance: &Rational,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<BodyRelation> {
@@ -324,7 +336,7 @@ pub(super) fn tolerant_relation(
     let Some(floor) = floor else {
         let bounds = slack.faces(model);
         let bound = |face: FaceId| bounds[&face].clone();
-        let contact = share_no_interior(model, first, second, &bound, dec)?;
+        let contact = share_no_interior(model, first, second, &bound, tolerance, dec)?;
         let Interiors::Disjoint(contact) = contact else {
             return match arrangement::deeper_than(model, [first, second], total, accuracy, dec)? {
                 Some(clash) => Ok(clash),
@@ -343,15 +355,7 @@ pub(super) fn tolerant_relation(
         // Nearer than the faces that meet are known, the parts touch as far as
         // anyone can say.
         if gap.as_ref().is_ok_and(|gap| gap.value.hi <= contact.within) {
-            if !contact.within.is_zero() {
-                marks.push(Mark::new(
-                    CONTACT_WITHIN,
-                    BoundKind::Distance,
-                    contact.within,
-                    "the parts touch; faces that meet there are known to within this distance",
-                ));
-            }
-            return Ok(Answer::with_marks(BodyRelation::Contact, marks));
+            return Ok(touch(marks, contact.within));
         }
         return match gap {
             Ok(gap) if gap.value.lo > *total => {

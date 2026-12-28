@@ -564,7 +564,6 @@ impl Curve {
                 p: q,
                 d: [d, [0.0; 3]],
                 dd: [bend, [0.0; 3], [0.0; 3]],
-                ..Jet::default()
             })
         };
         let found = climb(jet, p, [start, 0.0], [range, None], [false; 2], grain(p));

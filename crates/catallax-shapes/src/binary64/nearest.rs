@@ -138,59 +138,66 @@ pub fn climb(
         // What the bend of the surface takes from the squares.
         let bent = at.dd.map(|d| dot(r, d));
         let [p, q, s] = [a - bent[0], b - bent[1], c - bent[2]];
-        let alone = |i: usize, square: f64, bent: f64| {
-            let mut step = [0.0; 2];
-            step[i] = pull[i]
-                / if damping == 0.0 && bent > 0.1 * square {
-                    bent
-                } else {
-                    square * (1.0 + damping)
-                };
-            step
-        };
-        let step = if held[0] || a <= 0.0 {
-            if c <= 0.0 { break } else { alone(1, c, s) }
-        } else if held[1] || c <= 0.0 {
-            alone(0, a, p)
-        } else {
-            let whole = p * s - q * q;
-            if damping == 0.0 && p > 0.0 && whole > 1e-6 * a * c {
-                [
-                    (pull[0] * s - pull[1] * q) / whole,
-                    (pull[1] * p - pull[0] * q) / whole,
-                ]
-            } else {
-                let (d, e) = (a * (1.0 + damping), c * (1.0 + damping));
-                let whole = d * e - b * b;
-                if whole > 1e-14 * d * e {
+        let free: [bool; 2] = std::array::from_fn(|i| !held[i] && [a, c][i] > 0.0);
+        if free == [false; 2] {
+            break;
+        }
+        // The bends lead on where they have a least place. Past the middle of a
+        // hollow they have none, and the slopes alone do.
+        let bends = damping == 0.0
+            && match free {
+                [true, true] => p > 0.0 && p * s - q * q > 1e-6 * a * c,
+                [true, false] => p > 0.1 * a,
+                [false, true] => s > 0.1 * c,
+                [false, false] => false,
+            };
+        let step = |[a, b, c]: [f64; 3], least: f64| match free {
+            [true, false] => [pull[0] / a, 0.0],
+            [false, _] => [0.0, pull[1] / c],
+            [true, true] => {
+                let whole = a * c - b * b;
+                if whole > least * a * c {
                     [
-                        (pull[0] * e - pull[1] * b) / whole,
-                        (pull[1] * d - pull[0] * b) / whole,
+                        (pull[0] * c - pull[1] * b) / whole,
+                        (pull[1] * a - pull[0] * b) / whole,
                     ]
                 } else {
-                    [pull[0] / (2.0 * d), pull[1] / (2.0 * e)]
+                    [pull[0] / (2.0 * a), pull[1] / (2.0 * c)]
                 }
             }
         };
-        let next = inside([uv[0] + step[0], uv[1] + step[1]]);
-        let there = jet(next)?;
-        let reached = length(sub(target, there.p));
-        let after = pulls(next, &there);
-        // How much half the square should fall by, as the slopes and bends tell
-        // it. Where it falls by less than a quarter of that they say little of
-        // the way there: the step went over a fold, or into the fall toward
-        // another place (Nocedal and Wright, "Numerical Optimization", 2006,
-        // chapter 4). Steps from a start lead to the place below it.
-        let told = {
-            let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
-            let [e, f, g] = if damping == 0.0 { [p, q, s] } else { [a, b, c] };
-            let fall = pull[0] * x + pull[1] * y - 0.5 * (e * x * x + 2.0 * f * x * y + g * y * y);
-            0.5 * (gap - reached) * (gap + reached) >= 0.25 * fall
+        let slopes = [a * (1.0 + damping), b, c * (1.0 + damping)];
+        let mut go = |step: Uv| {
+            let next = inside([uv[0] + step[0], uv[1] + step[1]]);
+            let there = jet(next)?;
+            Some((next, there, length(sub(target, there.p))))
         };
+        let (mut next, mut there, mut reached) = go(if bends {
+            step([p, q, s], 0.0)
+        } else {
+            step(slopes, 1e-14)
+        })?;
+        if bends {
+            // Far from the foot the bends may say little of the way to it, and
+            // lead over a fold to another place that is nearer too. That shows
+            // where the distance falls by less than a quarter of what they tell,
+            // the usual measure of a trust region (Nocedal and Wright,
+            // "Numerical Optimization", 2006, chapter 4). Then the step of the
+            // slopes is tried as well, and the one that leads nearer is taken.
+            let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
+            let fall = pull[0] * x + pull[1] * y - 0.5 * (p * x * x + 2.0 * q * x * y + s * y * y);
+            if 0.5 * (gap - reached) * (gap + reached) + gap * stop < 0.25 * fall {
+                let other = go(step(slopes, 1e-14))?;
+                if other.2 < reached {
+                    (next, there, reached) = other;
+                }
+            }
+        }
+        let after = pulls(next, &there);
         // Near the foot of a point off the carrier the distance turns so slowly
         // that rounding hides a move. There the pull tells which place is it.
-        let nearer = reached < gap - stop && told;
-        let blind = !nearer && (reached - gap).abs() <= stop;
+        let nearer = reached < gap - stop;
+        let blind = !nearer && reached <= gap + stop;
         if nearer || blind && after.2 < most {
             (uv, at, gap) = (next, there, reached);
             (pull, held, most) = after;

@@ -468,9 +468,10 @@ fn no_place_of_a_spline_is_nearer_than_the_one_found() {
                 };
                 proved(
                     "turned",
-                    strand.nearest_turned(strand.domain(), target, &f, false, || true),
+                    strand.nearest_turned(strand.domain(), target, &f, None, false, || true),
                     line(&turned),
                 );
+                assert!(strand.half_plane(&f).is_none(), "it winds round the axis");
             }
         }
     }
@@ -839,7 +840,8 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                             1.0
                         };
                         let out = far + 1.0 + dice.between(0.0, rough);
-                        let lean = dice.between(-rough, rough);
+                        // Half of them lie in one plane with the axis.
+                        let lean = f64::from(turn % 4 / 2) * dice.between(-rough, rough);
                         // Half of them pass each point many times.
                         let up = if turn % 2 == 0 {
                             dice.between(0.0, 3.0 * rough)
@@ -855,6 +857,8 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                     })
                     .collect();
                 let strand = Strand::new(3, knots, controls).unwrap();
+                let half = strand.half_plane(&base);
+                assert!(half.is_some() || turn % 4 > 1, "axis {far}: a flat profile");
                 let on = strand.point(dice.between(0.0, (count - 3) as f64));
                 let shift = dice.vector([1e-3 * rough, rough, 3.0][turn % 3]);
                 let target = add(on, shift);
@@ -863,7 +867,7 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                     (a[0].hypot(a[1]) - b[0].hypot(b[1])).hypot(a[2] - b[2])
                 };
                 let found = strand
-                    .nearest_turned(strand.domain(), target, &base, false, || true)
+                    .nearest_turned(strand.domain(), target, &base, half, false, || true)
                     .unwrap();
                 let truth = forced(strand.domain(), 900, |t| law(strand.point(t)));
                 let own = law(strand.point(found.at.uv[0]));
@@ -875,6 +879,30 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
             }
         }
     }
+}
+
+/// A profile that goes over the axis, or stands off from it beside it, makes
+/// another surface than the same curve in a plane, and is told apart.
+#[test]
+fn a_curve_across_the_axis_is_no_half_plane_of_it() {
+    let base = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    let half = |from: V, to: V| {
+        let ends = [from, to].map(|[x, y, z]| [x, y, z, 1.0]);
+        Strand::new(1, vec![0.0, 0.0, 1.0, 1.0], ends.to_vec())
+            .unwrap()
+            .half_plane(&base)
+    };
+    assert!(half([-1.0, 0.0, 0.0], [3.0, 0.0, 1.0]).is_none());
+    assert!(half([1.0, 1e-3, 0.0], [3.0, 0.0, 1.0]).is_none());
+    assert!(half([0.0, 1e-9, 0.0], [3.0, 0.0, 1.0]).is_none());
+    assert!(half([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]).is_none());
+    let [x, y, z] = half([0.0, 0.0, 0.0], [-3.0, -4.0, 1.0]).unwrap();
+    assert!((x + 0.6).abs() < 1e-15 && (y + 0.8).abs() < 1e-15 && z.abs() < 1e-15);
 }
 
 /// Smooth nets of many spans, whose slopes are bounded for whole groups of

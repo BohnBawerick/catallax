@@ -125,6 +125,15 @@ fn mark(solid: &Solid, face: usize) -> Mark {
     (Arc::as_ptr(&f.surface), f.same, uses)
 }
 
+/// What is asked of a body whose chosen edges were replaced.
+#[derive(Default)]
+pub(crate) struct Asked {
+    /// Where the body may differ from the one before.
+    pub wedges: Vec<Wedge>,
+    /// Places on the edges that are to be gone.
+    pub sharp: Vec<Sharp>,
+}
+
 /// Refuses a body that differs from the one before outside the wedges of the
 /// chosen edges, or that still has one of those edges.
 ///
@@ -134,8 +143,7 @@ fn mark(solid: &Solid, face: usize) -> Mark {
 pub(super) fn judge(
     before: &Solid,
     after: &Solid,
-    wedges: &[Wedge],
-    sharp: &[Sharp],
+    Asked { wedges, sharp }: &Asked,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];

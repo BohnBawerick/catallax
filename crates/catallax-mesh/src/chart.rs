@@ -743,3 +743,29 @@ pub(crate) fn positive_turn(a: Uv, b: Uv, c: Uv) -> bool {
 pub(crate) fn key(uv: Uv) -> [u64; 2] {
     uv.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::{Cone, Point3};
+
+    /// A corner a file's rounding beside a cone's point has some longitude by
+    /// chance. Its rulings still come to it along their own.
+    #[test]
+    fn a_chord_to_a_cones_point_keeps_the_longitude_of_its_other_end() {
+        let axis = |x: i64, y: i64, z: i64| Vector3::new(x.into(), y.into(), z.into());
+        let cone = Surface::Cone(Cone {
+            apex: Point3::origin(),
+            axis: axis(0, 0, 1),
+            slope: 1.into(),
+            ref_dir: axis(1, 0, 0),
+        });
+        let chart = Chart::new(&cone, &Decider::default()).unwrap();
+        let tip = [6e-12, 3e-12, 7e-12];
+        for base in [[2.0, 0.0, 2.0], [-1.2, 1.6, 2.0]] {
+            let [from, to] = chart.chord(base, tip);
+            assert_eq!([from[0], 0.0].map(f64::to_bits), to.map(f64::to_bits));
+            assert_eq!(chart.chord(tip, base), [to, from]);
+        }
+    }
+}

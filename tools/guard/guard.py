@@ -69,6 +69,10 @@ def worse(old, new, truth=None, fault=False):
         right = agrees(new, truth)
         if not right and not (fault and same):
             wrong = [f"wrong volume {new['volume']:.9g}, outside measure gives {truth:.9g}"]
+    # Its own fault: the file holds the volume and OpenCASCADE's mesh of it
+    # does not, so other programs draw and weigh it wrong.
+    if built(new) and 'mesh' in new and not (fault and built(old) and 'mesh' in old):
+        wrong.append(f"OpenCASCADE meshes the saved file to {new['mesh']:.9g}, not {new['file']:.9g}")
     if built(new) and misread(new, truth):
         unchanged = (built(old) and 'file' in old and abs(new['file'] - old['file'])
                      <= old['within'] + TRUTH_SHARE * abs(old['file']))
@@ -221,7 +225,11 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
             files = answer.pop('files', None)
             if files:
                 # A file that cannot be read holds nothing.
-                answer['file'] = float(f"{sum(read.get(name, 0.0) for name in files):.10g}")
+                held = [read.get(name, [0.0, 0.0]) for name in files]
+                answer['file'] = float(f"{sum(v for v, _ in held):.10g}")
+                if any(mesh is not None for _, mesh in held):
+                    meshed = sum(v if mesh is None else mesh for v, mesh in held)
+                    answer['mesh'] = float(f"{meshed:.10g}")
     for name in steps:
         if name not in found:
             # A file that does not open answers for every step on it.

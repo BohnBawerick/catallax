@@ -2,6 +2,7 @@
 import unittest
 
 import guard
+import truth
 
 SOLID = {'is': 'exact', 'solids': 1, 'volume': 1000.0, 'within': 0.5, 'closed': 'closed', 'reopen': 'exact',
          'read': True}
@@ -63,6 +64,33 @@ class Truth(unittest.TestCase):
         self.assertTrue(guard.worse({'is': 'refused', 'code': 'x'}, bad, truth=1000.0))
         self.assertEqual(guard.worse(bad, bad, fault=True), [])
         self.assertEqual(guard.worse(bad, good, fault=True), [])
+
+
+class Measures(unittest.TestCase):
+    """OpenCASCADE's measures, as they have gone wrong on real saved files."""
+
+    def test_the_middle_measure_is_the_volume(self):
+        for measured, held in (
+            ((1393.66, 1393.70, 1393.6), (1393.66, None)),
+            # The mesh alone is wrong: the file is right, and meshes wrong.
+            ((1059.74, 1059.62, 517.98), (1059.62, 517.98)),
+            # One integral alone is wrong, either of them.
+            ((819.18, 822.96, 822.93), (822.93, None)),
+            ((233210.6, 235017.6, 233161.5), (233210.6, None)),
+            # A face that could not be meshed, and a file that holds nothing.
+            ((839867.3, 839865.5, None), (839865.5, 0.0)),
+            ((-1006.6, 5368.8, None), (0.0, 0.0)),
+        ):
+            with self.subTest(measured=measured):
+                self.assertEqual(truth.consensus(*measured), held)
+
+    def test_a_wrong_mesh_is_a_fault_of_its_own(self):
+        good = changed(file=1000.0)
+        meshed = changed(file=1000.0, mesh=480.0)
+        self.assertTrue(guard.worse(good, meshed))
+        self.assertTrue(guard.worse({'is': 'refused', 'code': 'x'}, meshed, truth=1000.0))
+        self.assertEqual(guard.worse(meshed, meshed, fault=True), [])
+        self.assertEqual(guard.worse(meshed, good, fault=True), [])
 
 
 class Records(unittest.TestCase):

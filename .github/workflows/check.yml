@@ -102,6 +102,8 @@ jobs:
     if: needs.select.outputs.test-build == 'true'
     runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 45
+    outputs:
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -119,11 +121,13 @@ jobs:
         with:
           tool: nextest@0.9.148
       - name: Archive selected release tests
+        id: archive
         env:
           PACKAGES: ${{ needs.select.outputs.packages }}
         run: |
           read -r -a packages <<< "$PACKAGES"
           cargo nextest archive "${packages[@]}" --release --archive-file "$RUNNER_TEMP/tests.tar.zst"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/tests.tar.zst" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Selected documentation tests
         env:
           PACKAGES: ${{ needs.select.outputs.packages }}
@@ -137,6 +141,7 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: test-build
@@ -166,6 +171,14 @@ jobs:
         with:
           name: check-test-archive
           path: ${{ runner.temp }}
+      # A download can break off and still report success.
+      - name: Fetch the archive again unless it is the one built
+        env:
+          SHA256: ${{ needs.test-build.outputs.archive_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B tools/checks/fetch_archive.py --file "$RUNNER_TEMP/tests.tar.zst" \
+            --sha256 "$SHA256" --run-id "$GITHUB_RUN_ID" --name check-test-archive
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.148
@@ -194,6 +207,7 @@ jobs:
           path: ${{ runner.temp }}/cores
           retention-days: 3
           if-no-files-found: ignore
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: tests
@@ -244,11 +258,13 @@ jobs:
           name: check-base-binary
           path: ${{ runner.temp }}/base-binary/catallax-verify-base
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v4
         with:
           name: check-binary
           path: target/release/catallax-verify
           if-no-files-found: error
+          overwrite: true
       - name: Runner for the public parts
         if: needs.select.outputs.guard == 'true'
         run: cargo build --release --locked -p catallax-features --example guard_probe
@@ -258,6 +274,7 @@ jobs:
           name: check-guard-probe
           path: target/release/examples/guard_probe
           if-no-files-found: error
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: build
@@ -406,12 +423,14 @@ jobs:
           name: check-replay-summary-${{ matrix.partition }}
           path: ${{ runner.temp }}/replay-summary.json
           if-no-files-found: ignore
+          overwrite: true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: check-raw-step-summary-${{ matrix.partition }}
           path: ${{ runner.temp }}/raw-step-summary.json
           if-no-files-found: ignore
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: replay
@@ -452,6 +471,7 @@ jobs:
           name: target-parts
           path: ${{ runner.temp }}/parts
           if-no-files-found: error
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: scoreboard
@@ -510,6 +530,7 @@ jobs:
           name: check-guard-answers-${{ matrix.shard }}
           path: ${{ runner.temp }}/guard-answers.jsonl
           if-no-files-found: ignore
+          overwrite: true
       - uses: ./.github/actions/check-evidence
         with:
           job: guard
@@ -597,3 +618,4 @@ jobs:
           name: check-timings
           path: ${{ runner.temp }}/timings.json
           if-no-files-found: error
+          overwrite: true

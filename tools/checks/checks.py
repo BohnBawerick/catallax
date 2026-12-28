@@ -413,7 +413,16 @@ def raw_step_errors(observations, policy):
     return errors
 
 
-def decide(plan, reported, records, binary_sha256=None, actual_jobs=()):
+def earlier_attempt(recorded, latest):
+    """Whether an attempt number is this run's own, this attempt or one before."""
+    return (isinstance(recorded, str) and recorded.isdecimal() and str(latest).isdecimal()
+            and 1 <= int(recorded) <= int(latest))
+
+
+def decide(plan, reported, records, binary_sha256=None, actual_jobs=(), attempt=None):
+    # A rerun of failed jobs keeps what passed before. A proof of an earlier
+    # attempt of this run stands when everything else it names is the same.
+    latest = attempt or plan['identity'].get('run_attempt')
     errors = selection_errors(plan['selection'])
     if errors:
         return errors
@@ -467,6 +476,8 @@ def decide(plan, reported, records, binary_sha256=None, actual_jobs=()):
                             graded_indices=[row['index'] for row in plan['changed_base_answers']
                                             if row['index'] in selected['indices']])
         for field, value in expected.items():
+            if field == 'run_attempt' and earlier_attempt(record.get(field), latest):
+                continue
             if type(record.get(field)) is not type(value) or record.get(field) != value:
                 errors.append(f'{name}: stale {field}: evidence={record.get(field)!r}, candidate={value!r}')
         if name in BINARY_JOBS and not binary_sha256:
@@ -532,6 +543,9 @@ def prepare(args):
             'identity': {'commit': git('rev-parse', 'HEAD').decode().strip(),
                          'head': args.head,
                          'run_id': str(args.run_id), 'run_attempt': str(args.run_attempt),
+                         'base': args.base,
+                         'plan_sha256': hashlib.sha256(
+                             json.dumps(selection, sort_keys=True).encode()).hexdigest(),
                          'corpus_sha256': base_rules['corpus_sha256'],
                          'raw_policy_sha256': sha(ROOT / RAW_POLICY),
                          'trade_offs_sha256': sha(ROOT / grade.TRADE_OFFS),
@@ -581,9 +595,12 @@ def gate(args):
     errors = selection_errors(plan['selection'], read(ROOT / INVENTORY))
     if errors:
         raise ValueError('; '.join(errors))
+    attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '1')
+    # The selection of an earlier attempt of this run stays the plan of a rerun.
+    if not earlier_attempt(plan['identity'].get('run_attempt'), attempt):
+        raise ValueError('select: stale run_attempt')
     current = {'commit': git('rev-parse', 'HEAD').decode().strip(),
                'run_id': os.environ.get('GITHUB_RUN_ID', 'local'),
-               'run_attempt': os.environ.get('GITHUB_RUN_ATTEMPT', '1'),
                'raw_policy_sha256': sha(ROOT / RAW_POLICY),
                'trade_offs_sha256': sha(ROOT / grade.TRADE_OFFS),
                'metadata_sha256': sha(ROOT / INVENTORY), 'driver_sha256': sha(ROOT / DRIVER)}
@@ -598,7 +615,8 @@ def gate(args):
     records = [read(path) for path in Path(args.evidence).glob('*.json')]
     builds = [record for record in records if record.get('job') == 'build']
     binary_hash = builds[0].get('binary_sha256') if len(builds) == 1 else None
-    errors = decide(plan, reported, records, binary_hash, Path(args.jobs).read_text().splitlines())
+    errors = decide(plan, reported, records, binary_hash, Path(args.jobs).read_text().splitlines(),
+                    attempt)
     if errors:
         raise ValueError('\n'.join(errors))
     print('Every selected check and partition passed with exact-candidate evidence')

@@ -125,6 +125,22 @@ class GateTests(unittest.TestCase):
                 self.assertIn('replay (${{ matrix.partition }}): unexpected job', checks.decide(
                     plan, reported, records, actual_jobs=actual))
 
+    def test_a_rerun_of_failed_jobs_counts_earlier_proofs(self):
+        # The second attempt reruns only what failed: the plan and the proofs
+        # of what passed are the first attempt's.
+        records = copy.deepcopy(self.records)
+        again = next(r for r in records if (r['job'], r['partition']) == ('tests', 2))
+        again['run_attempt'] = '2'
+        self.assertEqual(checks.decide(self.plan, self.reported, records, 'binary', attempt='2'), [])
+        for field, value in (('run_attempt', '3'), ('run_attempt', None), ('commit', 'another'),
+                             ('run_id', '124'), ('metadata_sha256', 'another')):
+            with self.subTest(field=field, value=value):
+                changed = copy.deepcopy(records)
+                changed[0][field] = value
+                self.assertTrue(any(f'stale {field}' in error for error in checks.decide(
+                    self.plan, self.reported, changed, 'binary', attempt='2')))
+        self.assertFalse(checks.earlier_attempt('2', '1'))
+
     def test_selected_replay_rejects_unexpanded_placeholder(self):
         actual = 'replay (${{ matrix.partition }})'
         self.assertIn(f'{actual}: unexpected job', checks.decide(

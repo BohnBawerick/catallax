@@ -107,4 +107,5 @@ jobs:
           name: check-selection
           path: ${{ runner.temp }}/selection.json
           if-no-files-found: error
+          overwrite: true
 

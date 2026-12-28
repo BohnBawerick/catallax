@@ -104,18 +104,39 @@ def walk(shape, kind):
     return out
 
 
-def volume(shape):
-    """OpenCASCADE's volume, checked against a fine mesh of the same faces: its
-    integration over some spline faces is off by a part in two hundred."""
+# A mesh further than this share from the file's volume is meshed wrong. Its
+# own measures of one spline face differ by several parts in a thousand.
+MESH_OFF = 5e-3
+
+
+def consensus(integral, gauss, mesh):
+    """The volume a file holds: the middle of OpenCASCADE's adaptive integral,
+    its fixed Gauss integral and its mesh, each of which goes wrong on some
+    spline faces, seldom two at once. A mesh that could not be made counts as
+    nothing. The second value is the mesh's figure where the mesh is off."""
+    meshed = mesh or 0.0
+    found = sorted((integral, gauss, meshed))[1]
+    off = mesh is None or abs(mesh - found) > MESH_OFF * abs(found)
+    return found, meshed if off else None
+
+
+def measures(shape):
+    """OpenCASCADE's volume of a shape's solids and, where it meshes them to
+    another one, the mesh's."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
-    total = 0.0
+    integral = gauss = 0.0
     for solid in walk(shape, 'SOLID'):
-        found = GProp_GProps()
-        BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)
-        total += found.Mass()
-    meshed = mesh_volume(shape)
-    return total if meshed is None or abs(total - meshed) <= 5e-4 * abs(meshed) else meshed
+        adaptive, fixed = GProp_GProps(), GProp_GProps()
+        BRepGProp.VolumeProperties_s(solid, adaptive, 1e-7, True)
+        BRepGProp.VolumeProperties_s(solid, fixed, True)
+        integral += adaptive.Mass()
+        gauss += fixed.Mass()
+    return consensus(integral, gauss, mesh_volume(shape))
+
+
+def volume(shape):
+    return measures(shape)[0]
 
 
 def mesh_volume(shape):
@@ -348,12 +369,13 @@ def judge_part(job):
 
 
 def read_files(paths):
-    """Prints the volume OpenCASCADE reads in each saved file."""
+    """Prints what OpenCASCADE reads in each saved file: its volume, and the
+    mesh's where that is another."""
     from OCP.Message import Message, Message_Printer
     Message.DefaultMessenger_s().RemovePrinters(Message_Printer.get_type_descriptor_s())
     for path in paths:
         try:
-            found = volume(Judge(path).shape)
+            found = measures(Judge(path).shape)
         except Exception as error:
             print(f'{path}: {error}', file=sys.stderr)
             continue
@@ -379,7 +401,8 @@ def judged(job):
 
 
 def file_volumes(paths):
-    """{path: volume} of saved files. A file OpenCASCADE cannot read is left out."""
+    """{path: [volume, mesh]} of saved files. A file OpenCASCADE cannot read is
+    left out."""
     return apart('--read', paths)
 
 
@@ -416,6 +439,9 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
                 if guard.misread(row['answer'], truth):
                     read, expected = guard.misread(row['answer'], truth)
                     differ.append(f"{name} {row['step']}: the saved file reads {read}, not {expected}")
+                if 'mesh' in row['answer']:
+                    differ.append(f"{name} {row['step']}: the saved file reads {row['answer']['file']} "
+                                  f"and meshes to {row['answer']['mesh']}")
             print(f'{name}: {len(found)} judged', flush=True)
     return differ
 

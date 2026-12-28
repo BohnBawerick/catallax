@@ -35,3 +35,4 @@ runs:
         name: check-proof-${{ inputs.job }}-${{ inputs.partition }}
         path: ${{ runner.temp }}/check-proof/${{ inputs.job }}-${{ inputs.partition }}.json
         if-no-files-found: error
+        overwrite: true

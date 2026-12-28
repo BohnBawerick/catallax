@@ -26,7 +26,8 @@ For each, the list records:
 | `closed` | whether the drawing is a closed mesh |
 | `read` | on `open`: whether the opening left work to read the solid, in the one allowance a job on a file has |
 | `reopen` | what saving and opening again gave |
-| `file` | the volume OpenCASCADE reads in the saved file |
+| `file` | the volume OpenCASCADE reads in the saved file: the middle one of its adaptive integral, Gauss integral and mesh |
+| `mesh` | the volume of OpenCASCADE's mesh of the saved file, only where it is more than 0.5 % off `file` |
 
 Beside the answer, a line carries `truth`: the volume the step should give, from
 outside the code. It is a formula for the ellipsoids (`"truth_by":"formula"`)
@@ -40,6 +41,8 @@ with `"truth_by":"none"` and a `"note"`.
 
 - a volume that differs from `truth`, also on a step that was refused before
 - a saved file OpenCASCADE reads with another volume
+- a saved file OpenCASCADE reads right but meshes to another volume, which is
+  its own fault: other programs would draw and weigh it wrong
 - built to refused, or a crash where there was a refusal
 - exact to approximate
 - drawing closed to open

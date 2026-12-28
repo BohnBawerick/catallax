@@ -9,6 +9,7 @@ use super::carrier::{Carrier, Range};
 use super::cell::{Cell, F3, Net, P3, cross, dot, fdot, fminus, length, point, size, unit, work};
 use super::poly::Poly;
 use catallax_numbers::Interval;
+use catallax_shapes::binary64::{bezier, quotients};
 use std::cell::RefCell;
 
 fn fcross(a: &F3, b: &F3) -> F3 {
@@ -45,73 +46,40 @@ pub(super) struct Sheet {
 
 /// A span in plain numbers, for the places that polynomials are to name.
 struct Rough {
-    count: [usize; 2],
+    /// How many controls run along the second parameter.
+    along: usize,
     controls: Vec<[f64; 4]>,
 }
 
-/// More controls along one parameter than any span here has.
-const MOST: usize = 32;
-
-/// The Bernstein polynomials of some controls at a parameter, and their
-/// derivatives.
-fn basis(count: usize, t: f64) -> [[f64; MOST]; 2] {
-    let (mut value, mut slope) = ([0.0; MOST], [0.0; MOST]);
-    value[0] = 1.0;
-    let s = 1.0 - t;
-    for n in 1..count {
-        if n + 1 == count {
-            for (i, slope) in slope.iter_mut().enumerate().take(count) {
-                let below = if i > 0 { value[i - 1] } else { 0.0 };
-                let above = if i < n { value[i] } else { 0.0 };
-                *slope = n as f64 * (below - above);
-            }
-        }
-        for i in (0..=n).rev() {
-            let below = if i > 0 { value[i - 1] } else { 0.0 };
-            let own = if i < n { value[i] } else { 0.0 };
-            value[i] = own * s + below * t;
-        }
-    }
-    [value, slope]
-}
-
 impl Rough {
-    fn new(net: &Net) -> Option<Self> {
-        if net.count.iter().any(|n| *n > MOST) {
-            return None;
-        }
+    fn new(net: &Net) -> Self {
         let [x, y, z, w] = net.polys();
         let terms = x.terms().iter().zip(y.terms());
         let terms = terms.zip(z.terms().iter().zip(w.terms()));
-        Some(Self {
-            count: net.count,
+        Self {
+            along: net.count[1],
             controls: terms
                 .map(|((x, y), (z, w))| [x.mid(), y.mid(), z.mid(), w.mid()])
                 .collect(),
-        })
+        }
     }
 
-    /// The place at some parameters, and its ways along both.
+    /// The place at some parameters, and its ways along both. Past its sides the
+    /// span goes on by the same polynomials.
     fn at(&self, [s, t]: [f64; 2]) -> [F3; 3] {
-        let [n, m] = self.count;
-        let ([u, du], [v, dv]) = (basis(n, s), basis(m, t));
-        let mut sums = [[0.0_f64; 4]; 3];
-        for i in 0..n {
-            for j in 0..m {
-                let c = &self.controls[i * m + j];
-                let shares = [u[i] * v[j], du[i] * v[j], u[i] * dv[j]];
-                for (sum, share) in sums.iter_mut().zip(shares) {
-                    for (x, c) in sum.iter_mut().zip(c) {
-                        *x += share * c;
-                    }
-                }
-            }
-        }
-        let [place, a, b] = sums;
-        let w = place[3];
-        let p: F3 = [place[0] / w, place[1] / w, place[2] / w];
-        let way = |d: &[f64; 4]| [0, 1, 2].map(|k| (d[k] - p[k] * d[3]) / w);
-        [p, way(&a), way(&b)]
+        let rows = self.controls.chunks(self.along);
+        let (values, slopes): (Vec<_>, Vec<_>) = rows
+            .map(|row| {
+                let [value, slope] = bezier::<4, 2>(row, t);
+                (value, slope)
+            })
+            .unzip();
+        let [place, a] = bezier::<4, 2>(&values, s);
+        let [b] = bezier::<4, 1>(&slopes, s);
+        let part = |sum: [f64; 4]| -> F3 { [sum[0], sum[1], sum[2]] };
+        let ways = [a, b].map(|way| quotients([part(place), part(way)], [place[3], way[3]]));
+        let [[p, a], [_, b]] = ways;
+        [p, a, b]
     }
 }
 
@@ -139,7 +107,7 @@ impl Sheet {
     /// The wall at the place of a span next to another place. The front is where
     /// the cross product of the span's two ways points, or behind it.
     fn new(span: &Net, near: &F3, sign: f64) -> Option<Self> {
-        let rough = Rough::new(span)?;
+        let rough = Rough::new(span);
         let grid = [0.0, 0.25, 0.5, 0.75, 1.0];
         let far = |t: &[f64; 2]| {
             let way = fminus(&rough.at(*t)[0], near);

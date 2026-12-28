@@ -92,18 +92,20 @@ Right means that the integral over the faces of the written file is right. OpenC
 
 Main builds wrong bodies there without a refusal. With the rule for the seam switched off this branch does too: 78, 15, 24. So that rule decides.
 
-A right volume does not prove a file right, since a reader may repair it. So the seams were also read in the text of the files: the two uses of a seam have to lie on the two borders, a full turn apart, and the right way round.
+A right volume does not prove a file right, since a reader may repair it. So the seams were also read in the text of the files. The two uses of a seam have to lie on the two borders, a full turn apart. Nothing in a file says which of the two curves is for which use: OpenCASCADE's reader has a rule for it, and each use has to get its own curve by that rule.
 
 | Seams written | Main | Now |
 | --- | ---: | ---: |
-| On the 117 steps: both uses on one border, inside out | 6 and 16 of 73 | 0 of 92 |
-| On the 294 steps | 13 and 39 of 289 | 0 and 2 of 315 |
+| On the 117 steps: both uses on one border | 6 of 73 | 0 of 92 |
+| On the 294 steps: the same | 13 of 289 | 0 of 315 |
+| Uses that get the other one's curve | 0 | 0 |
+
+An earlier state of this page counted seams that were inside out, two of them here. The count took the curve that is listed first for that of the use going the seam's way, which no reader does. The two files have the right volume by integral, mesh and lines.
 
 These three sets were run before the last two changes, the search of flat profiles and the room for reading. After them 105 steps on 14 parts and the 422 public files were run again, and no volume moved.
 
 **Left.**
 
-- Two mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`) have their seam inside out. Main writes both the same way. OpenCASCADE reads the right volume from them.
 - Joins and cuts of an ellipsoid with the corner of a block hold the right solid, and OpenCASCADE's mesh of the file fills the wrong side: four of the 117 steps, and two of the guard's parts. Two paths of the hole miss each other by a last digit at a corner. The lane that owns the writer has the cause and a fix.
 - One hollow of a ball with its pole beside the opening is wrong: the file holds 233,211 mm3, the drawing is open, and about 233,934 would be right. Main refuses it.
 - Three steps that main builds are refused, each with an edge or a border through a pole: a hollow of a cone, a hollow of a dome and a cut of a ball.

@@ -2027,6 +2027,34 @@ END-ISO-10303-21;
         }
     }
 
+    /// A ring set off by any distance, as far as past the middle of its tube and
+    /// past its own axis, has every point of its own at no distance.
+    #[test]
+    fn a_ring_set_off_past_its_middle_finds_its_own_points() {
+        let mut meter = Meter::default();
+        let frame = Frame {
+            o: [4.0, -2.0, 7.0],
+            x: [0.6, 0.8, 0.0],
+            y: [-0.8, 0.6, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        for by in [-0.5, -1.0, -1.5, -3.5, -4.5, 0.5, 1.9, 2.0, 2.5] {
+            let (major, minor, tube) = (3.0, 1.0, Tube::Whole);
+            let round = Round::Torus { major, minor, tube };
+            let ring = PlainSurface::new(SurfaceForm::Round(frame, round), 1.0, 1.0, 12.0);
+            let ring = ring.set_off(by);
+            for i in 0..24 {
+                for j in 0..24 {
+                    let uv = [f64::from(i), f64::from(j)].map(|k| 0.26 * k);
+                    let p = ring.evaluate(uv, &mut meter)[0];
+                    let found = ring.project(p, None, &mut meter);
+                    let gap = norm(sub(found.point, p));
+                    assert!(gap < 1e-9, "{by} at {uv:?}: {gap:e}");
+                }
+            }
+        }
+    }
+
     /// No place of a grid is nearer to a far point than the one found, on every
     /// kind of surface that has no formula for it.
     #[test]

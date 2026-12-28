@@ -71,6 +71,21 @@ STAYS = {
     ),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),
+    # One Bezier span inside a builder that rounds and proves its own result. A
+    # changed last digit there is a changed answer, so these keep their own steps.
+    "catallax-app/src/soliddraft.rs": ("reads a sketch's span", "bezier"),
+    "catallax-app/src/views/fit.rs": ("the spans of a drawn curve's fit", "bezier bezier_point"),
+    "catallax-features/src/general_sweep/guided_loft.rs": ("a guide's span", "bezier"),
+    "catallax-features/src/tapered_fit.rs": ("the cells of a tapered wall", "bernstein"),
+    "catallax-features/src/wrap.rs": ("least squares on one span", "bernstein"),
+    "catallax-import/src/tolerant/edit/series.rs": ("powers of a series", "bernstein"),
+    "catallax-shapes/src/curve_offset.rs": ("exact spans of an offset", "bernstein"),
+    "catallax-shapes/src/spline_fillet/cut_curve.rs": ("where to cut, then proved", "bernstein"),
+    # The middle of a rolling ball beside a rim or a saddle, which is no spline
+    # and has no evaluator: the best of many places, closed in on.
+    "catallax-field/src/rolling_region/rim.rs": ("a rolling ball's middle", "nearest"),
+    "catallax-field/src/rolling_region/saddle.rs": ("a rolling ball's middle", "nearest"),
+    "catallax-field/src/rolling_region/seam.rs": ("a rolling ball's middle", "nearest"),
     # Steps from a known start on exact or enclosed points.
     "catallax-app/src/views/hidden/surface.rs": ("steps on exact points", "invert"),
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),
@@ -87,7 +102,7 @@ STAYS = {
 
 NAME = re.compile(
     r"\bfn\s+(casteljau|de_casteljau|de_boor|cox_de_boor|basis_functions|basis_values|"
-    r"basis|find_span|knot_span|bezier_piece|blossom|polar)\b"
+    r"basis|bernstein|bezier|bezier_point|find_span|knot_span|bezier_piece|blossom|polar)\b"
 )
 FUNCTION = re.compile(r"(?m)^(?=\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s)")
 # A knot that is read. Two of them, a difference and a division are a share of
@@ -98,6 +113,9 @@ SHARE = re.compile(r"[^/]/[^/=]")
 # slopes: steps toward a nearest point.
 PAIR = re.compile(r"\b(\w+)\s*\*\s*(\w+)\s*-\s*(\w+)\s*\*\s*\3\b")
 AGAIN = re.compile(r"\bfor _ in|\bloop\b|\bwhile\b")
+# A nearest place taken from so many places looked at.
+LOOKED = re.compile(r"\bfn\s+\w*(?:nearest|foot|project)\w*\b")
+MANY = re.compile(r"\bconst (?:SAMPLES|GRID|STARTS)\b")
 PRODUCT = re.compile(r"\bdot\(&?\w+, &?\w+\)")
 
 
@@ -116,7 +134,8 @@ def works_out(body):
     share = SHARE.search(body)
     knots = len(KNOT.findall(body)) >= 2 and share and " - " in body
     steps = PAIR.search(body) and share and AGAIN.search(body) and len(PRODUCT.findall(body)) >= 3
-    return bool(NAME.search(body) or knots or steps)
+    looked = LOOKED.search(body) and MANY.search(body)
+    return bool(NAME.search(body) or knots or steps or looked)
 
 
 def evaluators(text):

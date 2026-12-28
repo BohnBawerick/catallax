@@ -2,9 +2,9 @@
 
 Pieces: 2 (shapes), 3 (topology), 8 (STEP import), features, mesh, application views
 
-Change: new `catallax_shapes::binary64`. It is the only code that works out a point, a derivative or a nearest point of a curve or surface in ordinary binary64 numbers. `Net` and `Strand` are spline surfaces and curves of any degree, `Round` the plane and the round surfaces, `Conic` the conics, `Axis` one direction of knots. `Net::nearest`, `Strand::nearest` and `Round::foot` give the nearest point of the whole carrier. `Nearest::short` says by how much a point elsewhere could still be nearer where a search met its limit, and is zero otherwise. `catallax_shapes::binary64::vector` has the vector operations.
+Change: new `catallax_shapes::binary64`. Opening, edits, fits, measured gaps, drawing and hidden lines ask it for a point, a derivative or a nearest point of a curve or surface in ordinary binary64 numbers. `Net` and `Strand` are spline surfaces and curves of any degree, `Round` the plane and the round surfaces, `Conic` the conics, `Axis` one direction of knots. `Net::nearest`, `Strand::nearest` and `Round::foot` give the nearest point of the whole carrier. `Nearest::short` says by how much a point elsewhere could still be nearer where a search met its limit, and is zero otherwise. `catallax_shapes::binary64::vector` has the vector operations.
 
-Exact and interval evaluation are unchanged. They are what proofs use.
+Exact and interval evaluation are unchanged. They are what proofs use. A few builders keep a Bezier span of their own, because they round and prove their result and a changed last digit would change it. The middle of a rolling ball in the field is no spline and keeps its own search. `tools/checks/test_one_evaluator.py` names every such function with its reason.
 
 In `catallax_import`:
 

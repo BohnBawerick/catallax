@@ -176,10 +176,21 @@ pub fn climb(
         let there = jet(next)?;
         let reached = length(sub(target, there.p));
         let after = pulls(next, &there);
+        // How much half the square should fall by, as the slopes and bends tell
+        // it. Where it falls by less than a quarter of that they say little of
+        // the way there: the step went over a fold, or into the fall toward
+        // another place (Nocedal and Wright, "Numerical Optimization", 2006,
+        // chapter 4). Steps from a start lead to the place below it.
+        let told = {
+            let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
+            let [e, f, g] = if damping == 0.0 { [p, q, s] } else { [a, b, c] };
+            let fall = pull[0] * x + pull[1] * y - 0.5 * (e * x * x + 2.0 * f * x * y + g * y * y);
+            0.5 * (gap - reached) * (gap + reached) >= 0.25 * fall
+        };
         // Near the foot of a point off the carrier the distance turns so slowly
         // that rounding hides a move. There the pull tells which place is it.
-        let nearer = reached < gap - stop;
-        let blind = !nearer && reached <= gap + stop;
+        let nearer = reached < gap - stop && told;
+        let blind = !nearer && (reached - gap).abs() <= stop;
         if nearer || blind && after.2 < most {
             (uv, at, gap) = (next, there, reached);
             (pull, held, most) = after;

@@ -44,6 +44,9 @@ macro_rules! room {
 
 /// Newton steps of one climb.
 const STEPS: usize = 40;
+/// The least share of the slopes' squares that is left once the bends are taken
+/// off, for a step to trust it. Below it the figures may not tell its sign.
+const LEAST: f64 = 1e-9;
 /// Parts one search looks at. A point as far from a whole stretch of the
 /// carrier as from its nearest place, such as the centre of a ball, would
 /// take any number of them. The answer then says how much nearer another
@@ -80,8 +83,8 @@ pub struct Nearest {
 }
 
 /// Newton's method on the squared distance from a start, inside the limits.
-/// Where the distance bends the wrong way for it, or the step comes no nearer,
-/// the step is that of Gauss and Newton, shortened as Levenberg and Marquardt
+/// Where the distance bends the wrong way for it the step is that of Gauss and
+/// Newton. A step that comes no nearer is shortened as Levenberg and Marquardt
 /// do. `round` marks a direction whose two limits are one place. A place there
 /// has two names, and is given the one beside the start. `stop` is the length
 /// under which a move says nothing: a direction that moves the point by less
@@ -144,35 +147,32 @@ pub fn climb(
             settled = most <= stop;
             break;
         }
-        // The bends lead on where they have a least place. Past the middle of a
-        // hollow they have none, and the slopes alone do.
-        let bends = damping == 0.0
-            && match free {
-                [true, true] => p > 0.0 && p * s - q * q > 1e-6 * a * c,
-                [true, false] => p > 0.1 * a,
-                [false, true] => s > 0.1 * c,
-                [false, false] => false,
-            };
-        let step = |[a, b, c]: [f64; 3], least: f64| match free {
-            [true, false] => [pull[0] / a, 0.0],
-            [false, _] => [0.0, pull[1] / c],
+        // The bends lead on where they have a least place, damped or not. Past
+        // the middle of a hollow they have none, and the slopes alone do. For a
+        // point farther off than the surface bends, steps of the slopes go past
+        // the foot by more than they came from before it, so no damping of those
+        // ever ends there.
+        let bends = match free {
+            [true, true] => p > 0.0 && p * s - q * q > LEAST * a * c,
+            [true, false] => p > LEAST * a,
+            _ => s > LEAST * c,
+        };
+        let [e, g, h] = if bends { [p, q, s] } else { [a, b, c] };
+        let (e, h) = (e + damping * a, h + damping * c);
+        let step = match free {
+            [true, false] => [pull[0] / e, 0.0],
+            [false, _] => [0.0, pull[1] / h],
             [true, true] => {
-                let whole = a * c - b * b;
-                if whole > least * a * c {
+                let whole = e * h - g * g;
+                if whole > 1e-14 * e * h {
                     [
-                        (pull[0] * c - pull[1] * b) / whole,
-                        (pull[1] * a - pull[0] * b) / whole,
+                        (pull[0] * h - pull[1] * g) / whole,
+                        (pull[1] * e - pull[0] * g) / whole,
                     ]
                 } else {
-                    [pull[0] / (2.0 * a), pull[1] / (2.0 * c)]
+                    [pull[0] / (2.0 * e), pull[1] / (2.0 * h)]
                 }
             }
-        };
-        let slopes = [a * (1.0 + damping), b, c * (1.0 + damping)];
-        let step = if bends {
-            step([p, q, s], 0.0)
-        } else {
-            step(slopes, 1e-14)
         };
         // Done where the pull and the move it asks for are both under what
         // rounding tells. The pull alone does not say so: about as far off as
@@ -194,6 +194,9 @@ pub fn climb(
             (uv, at, gap) = (next, there, reached);
             (pull, held, most) = after;
             damping = if damping < 1e-3 { 0.0 } else { 0.1 * damping };
+        } else if blind && damping > 0.0 {
+            // The shortened step tells nothing more. The full one may.
+            damping = 0.0;
         } else if blind {
             // No nearer than rounding tells.
             settled = true;

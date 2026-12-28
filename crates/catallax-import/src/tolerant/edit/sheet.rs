@@ -585,27 +585,28 @@ impl Builder<'_> {
     ///
     /// A face that bends as tightly as the ball does touches it along a stretch.
     /// Where it bends a little tighter on the way, the ball rests on both sides
-    /// of that place and on none between.
+    /// of that place and on none between. Never for a bevel, which has no ball.
     fn rests(&self, own: [&Piece<'_>; 2], [a, b]: [&Section; 2]) -> bool {
-        (0..2).all(|i| {
-            let q = [a.q[i], b.q[i]];
-            if dist(q[0], q[1]) <= NEXT {
-                return true;
-            }
-            let on = own.map(|piece| &piece.side.on[i]);
-            if self.between_rests([on[0].face, on[1].face], q).is_none() {
-                return false;
-            }
-            let radius = dist(a.c, q[0]);
-            (1..8).all(|k| {
-                let way = sub(add(q[0], mul(sub(q[1], q[0]), f64::from(k) / 8.0)), a.c);
-                let x = add(a.c, mul(way, radius / norm(way)));
-                on.iter()
-                    .map(|on| on.own.foot(x, None).signed.abs())
-                    .fold(f64::MAX, f64::min)
-                    <= 0.5 * JOINT
+        matches!(self.blend, Blend::Round(_))
+            && (0..2).all(|i| {
+                let q = [a.q[i], b.q[i]];
+                if dist(q[0], q[1]) <= NEXT {
+                    return true;
+                }
+                let on = own.map(|piece| &piece.side.on[i]);
+                if self.between_rests([on[0].face, on[1].face], q).is_none() {
+                    return false;
+                }
+                let radius = dist(a.c, q[0]);
+                (1..8).all(|k| {
+                    let way = sub(add(q[0], mul(sub(q[1], q[0]), f64::from(k) / 8.0)), a.c);
+                    let x = add(a.c, mul(way, radius / norm(way)));
+                    on.iter()
+                        .map(|on| on.own.foot(x, None).signed.abs())
+                        .fold(f64::MAX, f64::min)
+                        <= 0.5 * JOINT
+                })
             })
-        })
     }
 
     /// Ends two strips on one arc of a ball that rests on two places of a side at
@@ -1609,7 +1610,8 @@ impl<'a> Builder<'a> {
                         let c = [(n, k[0]), (m, k[1])]
                             .map(|(n, k)| pieces[n].side.section(pieces[n].range[k]))
                             .map(|s| s.map_or([f64::MAX; 3], |s| s.c));
-                        let why = if dist(c[0], c[1]) <= JOINT {
+                        let round = matches!(blend, Blend::Round(_));
+                        let why = if round && dist(c[0], c[1]) <= JOINT {
                             "the ball there rests on two places of a face at once, with too \
                              much of the face between them"
                         } else {

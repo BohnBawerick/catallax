@@ -1511,8 +1511,10 @@ A run of edges that go on from one another without a corner has one bevel, with 
 
 | Where | What the strip does |
 |---|---|
-| The contact reaches a smooth edge of its face | It goes on onto the next face, as often as it takes, also where the ball has no place beside the face at the edge itself. The strip breaks where the contact turns a corner. |
-| Two chosen edges meet | The strips end on each other, along the curve their surfaces share. Two that miss each other by no more than 0.005 mm share a corner, and the gap is stored. |
+| The contact reaches a smooth edge of its face | It goes on onto the next face, as often as it takes, also where the ball has no place beside the face at the edge itself. The strip breaks where the contact turns a corner. The ball goes on from where it was, and never to another ball that the plane square to the edge also holds. |
+| The edge bends little wider than the ball | The strip goes the way of the ball's centre there, and each of its sections is square to that way and not to the edge. |
+| The ball rests on two places of one side at once | The strips before and after end on one arc of that ball, between the two places. No line of the joint may leave a face or a strip by more than 0.005 mm, and how far it does is stored. |
+| Two chosen edges meet | The strips end on each other, along the curve their surfaces share. Two that miss each other by no more than 0.005 mm share a corner. The gap is stored, and so is how far the shared curve is off either strip. |
 | Three rounded edges meet, all hollow or none | They end on the ball that touches all three faces. A bevelled corner ends in the curves the bevels share. |
 | A face is narrower than the strip | The strip goes over it, and the face is gone. |
 | A wall stands closer than the strip is wide | The strip goes round it, and the wall goes on down to the strip. |
@@ -1521,6 +1523,8 @@ A run of edges that go on from one another without a corner has one bevel, with 
 | The run ends at a wall | The strip ends on the wall. |
 | Neither, such as where the faces go on past the edge | The strip ends square to the edge, on a flat piece. |
 | A hollow lies behind the faces | The strip opens it. |
+
+A ball that cannot go on, or whose strip folds, refuses with `fillet.radius-too-large` and the place where it stops, unless the strips before and after it meet over that part. Two strips that end farther apart than a joint may be refuse with `fillet.tolerant-end`, the place, the distance and the reason.
 
 The strips replace the part of the boundary that holds the edges, from contact curve to contact curve. Which part that is follows from the curves alone, however many faces it runs over. Where they do not close round one, no body comes out and the step refuses. Nothing looks for crossings of a strip with the faces it touches along its border, so each such pair is proved clear: away from the border the two do not meet, and beside it, within a quarter of the strip's size, the strip goes no deeper through the face than 0.0001 mm and the tolerance of its own edges. What is not proved is refused.
 

@@ -8,4 +8,6 @@ Why: a smooth form could be made and then not cut or rounded.
 
 Work: the pieces of a spline in a file that its own writer has just written are worked out only where something reads a point of them. A Boolean, round or bevel on a body with spline faces is charged less. No shape changes by it.
 
+Refusals: a round whose ball cannot go on along a rim now refuses with `fillet.radius-too-large` and the place where it stops. Some of these refused with `fillet.tolerant-end` or `fillet.tolerant-support` before. The refusal for strips that do not meet, `fillet.tolerant-end`, names the place, the distance and the reason.
+
 Migration: none in code. A caller that expected a refusal, or `EvaluationOutcome::Numerical`, after these steps has to read the outcome.

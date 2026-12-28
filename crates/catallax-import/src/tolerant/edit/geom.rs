@@ -860,6 +860,12 @@ impl Patch {
             std::sync::Arc::new(self.read().expect("a patch checked where it was made"))
         })
     }
+    /// The controls, to be changed. What was kept of the patch as it was is
+    /// dropped, or it would go on answering for the old one.
+    pub fn change(&mut self) -> &mut Vec<Vec<V>> {
+        self.samples = Samples::default();
+        &mut self.controls
+    }
     fn read(&self) -> Option<Net> {
         let controls = self.homogeneous().into_iter().flatten().collect();
         Net::new(self.degree, self.knots.clone(), controls)
@@ -3178,7 +3184,7 @@ mod tests {
         };
         assert!(norm(cross(own.z, f.z)) < 1e-9);
         assert!(norm(cross(sub(own.o, f.o), f.z)) < 1e-9);
-        net.controls[1][2][0] += 1e-3;
+        net.change()[1][2][0] += 1e-3;
         assert!(turned_from(&net).is_none());
     }
 

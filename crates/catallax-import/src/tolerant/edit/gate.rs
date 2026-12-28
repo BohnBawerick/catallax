@@ -878,6 +878,8 @@ fn outlines(
         // comes from first, and how far the edge's own curve in space passes
         // from each.
         let mut corner_rows: Vec<Vec<[(V, f64); 2]>> = Vec::new();
+        // For each curve, whether the face uses its edge twice.
+        let mut twice_rows: Vec<Vec<bool>> = Vec::new();
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
@@ -886,10 +888,12 @@ fn outlines(
             let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
-        // What the last listed use of each edge is. On a spline surface the
-        // face's sense is not counted for the listing ("write::listed").
+        // What the last listed use of each edge is, and how often the face
+        // uses the edge. On a spline surface the face's sense is not counted
+        // for the listing ("write::listed").
         let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
                 let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
@@ -899,12 +903,14 @@ fn outlines(
                     ahead(boundary, listed)
                 };
                 closing.insert(listed.edge, last);
+                *used.entry(listed.edge).or_default() += 1;
             }
         }
         'rows: for boundary in &face.loops {
             let mut row = Vec::new();
             let mut seam_row = Vec::new();
             let mut corner_row = Vec::new();
+            let mut twice_row = Vec::new();
             let count = boundary.edges.len();
             for n in 0..count {
                 // A boundary the file turns round is travelled from its last
@@ -1101,11 +1107,13 @@ fn outlines(
                 row.push((flat, [low.min(high), low.max(high)], along));
                 seam_row.push(seam);
                 corner_row.push(loose);
+                twice_row.push(used.get(&usage.edge).is_some_and(|n| *n > 1));
             }
             if !row.is_empty() {
                 rows.push(row);
                 seams.push(seam_row);
                 corner_rows.push(corner_row);
+                twice_rows.push(twice_row);
             }
         }
         if !whole || rows.is_empty() {
@@ -1289,14 +1297,35 @@ fn outlines(
                 // One place. A curve written by its controls can end where
                 // the next begins, and does: no farther from it in the
                 // parameters than a share of the corner's width makes by the
-                // surface's stretch. A straight line along a parameter is
-                // where its edge is, and two of them end as far apart in
+                // surface's stretch. That holds a curve the writer can move:
+                // one of an edge the face uses once, whose end is one place
+                // of the face with the other's or has room to be moved there
+                // ("write::step" joins those). A straight line along a
+                // parameter, a seam and the path of a short edge at a loose
+                // corner are where their edges are, and end as far apart in
                 // space as their edges pass from the corner, which is what
                 // makes a corner wide for any reader.
                 let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
-                let fitted = [c, next]
-                    .iter()
-                    .any(|k| matches!(rows[r][*k].0, Flat::Spline(_)));
+                let close_by = dist(p, q) <= 2.0 * super::write::CLOSE;
+                let room = |k: usize, start: bool, to: [f64; 2]| {
+                    let (Flat::Spline(s), _, along) = &rows[r][k] else {
+                        return false;
+                    };
+                    let n = s.controls.len();
+                    if twice_rows[r][k] || n < 2 {
+                        return false;
+                    }
+                    let by = moves[r][k];
+                    let (own, inner) = if start == *along {
+                        (s.controls[0], s.controls[1])
+                    } else {
+                        (s.controls[n - 1], s.controls[n - 2])
+                    };
+                    close_by
+                        || (to[0] - own[0] - by[0]).hypot(to[1] - own[1] - by[1])
+                            <= 0.25 * (inner[0] - own[0]).hypot(inner[1] - own[1])
+                };
+                let fitted = room(next, true, a) || room(c, false, b);
                 let share = if surface.is_round() {
                     ROUND_SHARE
                 } else {

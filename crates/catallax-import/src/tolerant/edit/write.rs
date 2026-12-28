@@ -372,7 +372,7 @@ fn as_written(s: &Surface) -> Surface {
 
 /// How close the path of an edge in a face's parameters is held to the face,
 /// and so how close two places of the face are that the path takes for one.
-const CLOSE: f64 = 1e-6;
+pub(super) const CLOSE: f64 = 1e-6;
 
 /// The parameters of an edge's points on a face, as one unbroken path that
 /// goes on from `last`.

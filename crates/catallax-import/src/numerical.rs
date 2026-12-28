@@ -18,6 +18,7 @@ pub(crate) use analytic::{
     OffsetFits, SplineFamily, extended_parts, has_ellipse_extrusion_declaration, spline_parts,
 };
 mod cones;
+mod corners;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
 pub use analytic::constructed::{SewnSurfaceBody, sew_constructed_surfaces};
@@ -178,7 +179,7 @@ impl From<Refusal> for ImportError {
 pub struct CertifiedImport {
     model: Model,
     bodies: Vec<BodyId>,
-    pub(crate) incidence_faces: BTreeMap<usize, Arc<[crate::Face]>>,
+    pub(crate) faces: BTreeMap<usize, Arc<[crate::Face]>>,
     source_sha256: String,
 }
 impl CertifiedImport {
@@ -229,8 +230,7 @@ impl NumericalImport {
                 derivative: None,
                 changes: vec![],
                 face_tolerances: vec![],
-                source_incidence: vec![],
-                cylinder_radius: vec![],
+                solid: None,
                 iges_repair: None,
             },
             source_admission: None,
@@ -308,7 +308,15 @@ pub fn import_step(
         let size = bytes.len() as u64;
         let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
         let recorded = parsed.recorded_tolerance_for_recognition();
-        import_document(&mut cap, &parsed, step, options, recorded.as_ref(), dec)
+        import_document(
+            &mut cap,
+            &parsed,
+            step,
+            options,
+            recorded.as_ref(),
+            None,
+            dec,
+        )
     };
     if operation_budget_active() {
         return import();
@@ -341,19 +349,29 @@ impl EdgeCap {
     }
 }
 
-/// Checked admission of the document already verified by tolerant open.
+/// Numerical admission of a document that tolerant open has verified and whose
+/// exact build ended in `refusal`.
 pub(crate) fn import_document_under(
     cap: &mut EdgeCap,
     parsed: &ParsedStep,
     step: &StepId,
     options: &n::NumericalOptions,
+    refusal: ImportRefusal,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     // Keep the admission allowance and refusal boundary even though the bytes
     // have already been verified. No second hash or parse is performed.
     charge_source(parsed.byte_len(), dec)?;
     let recorded = parsed.recorded_tolerance_for_recognition();
-    import_document(cap, parsed, step, options, recorded.as_ref(), dec)
+    import_document(
+        cap,
+        parsed,
+        step,
+        options,
+        recorded.as_ref(),
+        Some(refusal),
+        dec,
+    )
 }
 
 fn charge_source(bytes: u64, dec: &mut Decider) -> Result<(), ImportError> {
@@ -372,132 +390,48 @@ fn import_document(
     step: &StepId,
     options: &n::NumericalOptions,
     recorded: Option<&crate::recorded::RecordedTolerance>,
+    known: Option<ImportRefusal>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     let expected_sha256 = parsed.source_sha256();
     let recorded = recorded.map(|record| &record.tolerance_mm);
-    let mut model = Model::new();
-    let strict = parsed
-        .certified_view(&crate::request::decider())
-        .and_then(|file| crate::consume::build_step_file(&mut model, &file, step));
-    let strict_refusal = match strict {
-        Ok(built) => {
-            let mut incidence_faces = BTreeMap::new();
-            let bodies = built
-                .into_iter()
-                .enumerate()
-                .map(|(index, built)| {
-                    if let Some(faces) = built.incidence_faces {
-                        incidence_faces.insert(index, Arc::from(faces));
-                    }
-                    built.body
-                })
-                .collect();
-            return Ok(StepImport::Certified(Box::new(CertifiedImport {
-                model,
-                bodies,
-                incidence_faces,
-                source_sha256: expected_sha256.to_owned(),
-            })));
+    let strict_refusal = match known {
+        Some(refusal) => refusal,
+        None => {
+            let mut model = Model::new();
+            let strict = parsed
+                .certified_view(&crate::request::decider())
+                .and_then(|file| crate::consume::build_step_file(&mut model, &file, step));
+            match strict {
+                Ok(built) => {
+                    let mut repaired = BTreeMap::new();
+                    let bodies = built
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, built)| {
+                            if let Some(faces) = built.faces {
+                                repaired.insert(index, Arc::from(faces));
+                            }
+                            built.body
+                        })
+                        .collect();
+                    return Ok(StepImport::Certified(Box::new(CertifiedImport {
+                        model,
+                        bodies,
+                        faces: repaired,
+                        source_sha256: expected_sha256.to_owned(),
+                    })));
+                }
+                Err(refusal) => refusal,
+            }
         }
-        Err(error) if cones::eligible(parsed, &error, dec)? => {
-            return analytic::import(cap, parsed, error, options, recorded, dec);
-        }
-        Err(error @ ImportRefusal::NotSolid { .. }) if matches!(&error, ImportRefusal::NotSolid { detail } if detail.contains("exactly")) => {
-            error
-        }
-        Err(error) if analytic::eligible(&error) => {
-            return analytic::import(cap, parsed, error, options, recorded, dec);
-        }
-        Err(error) => return Err(error.into()),
     };
-    // Rule T3: the automatic cap is 0.01 mm; a user may opt in up to 0.1 mm
-    // by stating a larger cap.
-    if options.tolerance_mm.sign() != Sign::Positive
-        || options.tolerance_mm > n::tolerance::import_opt_in_limit_mm()
-    {
-        return Err(Refusal::new(
-            "import.numerical-tolerance",
-            "source tolerance must be positive and at most the 0.1 mm a user may opt in to (rule T3)",
-        )
-        .into());
-    }
-    let file = parsed.certified_view(&crate::request::decider())?;
-    if cones::in_file(&file, None, dec)? {
+    let misses =
+        matches!(&strict_refusal, ImportRefusal::NotSolid { detail } if detail.contains("exactly"));
+    if misses || cones::eligible(parsed, &strict_refusal, dec)? {
         return analytic::import(cap, parsed, strict_refusal, options, recorded, dec);
     }
-    let imported = match crate::repair::apply_file(
-        &mut Model::new(),
-        file,
-        expected_sha256,
-        "source.step",
-        &Default::default(),
-        &[],
-        Some(step),
-        crate::repair::Attempt::Continued,
-    ) {
-        Ok(imported) => imported,
-        Err(error) if cones::eligible(parsed, &error, dec)? => {
-            return analytic::import(cap, parsed, error, options, recorded, dec);
-        }
-        Err(error) if analytic::eligible(&error) => {
-            return analytic::import(cap, parsed, error, options, recorded, dec);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if !imported.left_open.is_empty() {
-        return Err(unsupported("the source repair left an open solid"));
-    }
-    for bound in &imported.record.face_tolerances {
-        let upper = Rational::parse(&bound.deviation_upper_mm).expect("producer bound");
-        if upper > options.tolerance_mm {
-            return Err(Refusal::new(
-                "import.numerical-source-limit",
-                format!(
-                    "source bound {} mm exceeds the requested {} mm",
-                    bound.deviation_upper_mm, options.tolerance_mm
-                ),
-            )
-            .into());
-        }
-    }
-    let definition = imported.comparison.complete_definition().ok_or_else(|| {
-        unsupported("the builder did not retain the complete repaired definition")
-    })?;
-    if !definition.surface_models.is_empty() {
-        return Err(unsupported(
-            "numerical continuation must retain every surface model and its surface body kind",
-        ));
-    }
-    // The recorded tolerance is that of the file's own entities. A repair
-    // moves them, so a repaired source is measured.
-    let recorded = recorded.filter(|_| {
-        imported.record.changes.is_empty()
-            && imported.record.face_tolerances.is_empty()
-            && imported.record.cylinder_radius.is_empty()
-    });
-    let mut bodies = Vec::new();
-    for solid in &definition.solids {
-        let definition = planar_definition(solid, dec)?;
-        bodies.push((
-            solid.name.clone(),
-            admit(
-                BodyKind::Solid,
-                &solid.name,
-                definition,
-                Vec::new(),
-                options,
-                recorded,
-                cap,
-                dec,
-            )?,
-        ));
-    }
-    Ok(StepImport::Numerical(Box::new(NumericalImport {
-        bodies,
-        record: imported.record,
-        source_admission: None,
-    })))
+    Err(strict_refusal.into())
 }
 
 /// Admission of one definition read from a file: with the tolerance the file
@@ -593,7 +527,6 @@ pub(crate) fn admit_retained_definition(
         verified_sha256,
         strict_refusal,
         options,
-        true,
         recorded,
         dec,
     )
@@ -604,157 +537,4 @@ fn point(value: &Vec3) -> catallax_shapes::Point3 {
 }
 fn vector(value: &Vec3) -> catallax_shapes::Vector3 {
     RVector3::new(value[0].clone(), value[1].clone(), value[2].clone()).to_real()
-}
-
-fn vertex(
-    vertices: &mut Vec<n::NumericalVertex>,
-    indices: &mut BTreeMap<Vec3, usize>,
-    source: &crate::Vertex,
-    dec: &mut Decider,
-) -> Result<usize, ImportError> {
-    dec.charge_work(1)?;
-    if let Some(index) = indices.get(&source.point) {
-        return Ok(*index);
-    }
-    let index = vertices.len();
-    indices.insert(source.point.clone(), index);
-    vertices.push(n::NumericalVertex {
-        key: source.name.clone(),
-        position: source.point.clone(),
-    });
-    Ok(index)
-}
-
-fn planar_definition(
-    solid: &Solid,
-    dec: &mut Decider,
-) -> Result<n::NumericalDefinition, ImportError> {
-    let mut definition = n::NumericalDefinition {
-        name: solid.name.clone(),
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        faces: Vec::new(),
-    };
-    let mut vertices = BTreeMap::new();
-    let mut edges = BTreeMap::new();
-    for face in &solid.faces {
-        dec.charge_work(1)?;
-        let crate::Surface::Plane(plane) = &face.surface else {
-            return Err(unsupported("this numerical family requires planar faces"));
-        };
-        let mut frame = plane.clone();
-        let nonzero: Vec<_> = (0..3).filter(|i| !frame.axis[*i].is_zero()).collect();
-        if nonzero.len() == 1 {
-            // A coordinate plane has a cheap canonical unit frame. This changes
-            // only its parameterization, not the retained world-space geometry.
-            let axis = nonzero[0];
-            let sign = frame.axis[axis].sign();
-            frame.axis = std::array::from_fn(|_| Rational::zero());
-            frame.axis[axis] = if sign == Sign::Positive {
-                Rational::one()
-            } else {
-                -Rational::one()
-            };
-            frame.ref_dir = std::array::from_fn(|_| Rational::zero());
-            frame.ref_dir[(axis + 1) % 3] = Rational::one();
-        }
-        let plane = &frame;
-        // ElSLib::PlaneParameters uses the inverse orthonormal placement.
-        // Keep the accepted plane's actual frame, including oblique directions;
-        // retain 128-bit enclosure midpoints as numerical UV coordinates and let
-        // N01 check their actual world-space residuals at the fixed tolerance.
-        let y = crate::planar_arithmetic::cross(&plane.axis, &plane.ref_dir, dec)?;
-        let axes = [&plane.ref_dir, &y];
-        let squared = [
-            crate::planar_arithmetic::dot(axes[0], axes[0], dec)?,
-            crate::planar_arithmetic::dot(axes[1], axes[1], dec)?,
-        ];
-        if squared.iter().any(|q| q.sign() != Sign::Positive) {
-            return Err(unsupported(
-                "the retained repaired plane has a degenerate parameter frame",
-            ));
-        }
-        let lengths = squared.map(|q| Real::from(q).sqrt());
-        let uv = |p: &Vec3, dec: &mut Decider| -> Result<_, ImportError> {
-            let delta = crate::planar_arithmetic::sub(p, &plane.origin, dec)?;
-            let mut result = [Rational::zero(), Rational::zero()];
-            for i in 0..2 {
-                let projection = crate::planar_arithmetic::dot(&delta, axes[i], dec)?;
-                let value = &Real::from(projection) / &lengths[i];
-                result[i] = dec.enclose_budgeted_at(&value, 128)?.mid();
-            }
-            Ok(result)
-        };
-        let mut loops = Vec::new();
-        for bound in face.outer_first() {
-            if bound.vertex.is_some() {
-                return Err(unsupported(
-                    "vertex-loop faces are outside this numerical family",
-                ));
-            }
-            for chain in crate::build::chains(&face.name, bound.orientation, &bound.edges)? {
-                let mut trims = Vec::new();
-                for (edge, forward) in chain {
-                    if !matches!(edge.curve, crate::Curve::Line(..)) {
-                        return Err(unsupported(
-                            "this numerical family requires finite straight boundaries",
-                        ));
-                    }
-                    let (a, b) = if forward {
-                        (&edge.start, &edge.end)
-                    } else {
-                        (&edge.end, &edge.start)
-                    };
-                    let ai = vertex(&mut definition.vertices, &mut vertices, a, dec)?;
-                    let bi = vertex(&mut definition.vertices, &mut vertices, b, dec)?;
-                    let pair = [ai.min(bi), ai.max(bi)];
-                    let index = if let Some(index) = edges.get(&pair) {
-                        *index
-                    } else {
-                        let index = definition.edges.len();
-                        let start = &definition.vertices[pair[0]].position;
-                        let end = &definition.vertices[pair[1]].position;
-                        let direction = crate::planar_arithmetic::sub(end, start, dec)?;
-                        definition.edges.push(n::NumericalEdge {
-                            key: edge.edge.clone(),
-                            curve: Curve::Line(Line {
-                                origin: point(start),
-                                dir: vector(&direction),
-                            }),
-                            vertices: pair,
-                            parameters: [Rational::zero(), Rational::one()],
-                        });
-                        edges.insert(pair, index);
-                        index
-                    };
-                    trims.push(n::NumericalTrim {
-                        tag: catallax_topology::numerical::CopyTag::Independent,
-                        edge: index,
-                        sense: if ai == pair[0] {
-                            Sense::Same
-                        } else {
-                            Sense::Reversed
-                        },
-                        uv: [uv(&a.point, dec)?, uv(&b.point, dec)?],
-                    });
-                }
-                loops.push(trims);
-            }
-        }
-        definition.faces.push(n::NumericalFace {
-            key: face.name.clone(),
-            surface: Surface::Plane(Plane {
-                origin: point(&plane.origin),
-                normal: vector(&plane.axis),
-                ref_dir: vector(&plane.ref_dir),
-            }),
-            sense: if face.same_sense {
-                Sense::Same
-            } else {
-                Sense::Reversed
-            },
-            loops,
-        });
-    }
-    Ok(definition)
 }

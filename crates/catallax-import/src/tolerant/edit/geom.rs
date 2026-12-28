@@ -1000,6 +1000,13 @@ impl Patch {
                 .collect()
         })
     }
+    /// The same surface with its parameter in direction `i` so much larger.
+    fn a_turn_on(&self, i: usize, turn: f64) -> Self {
+        let mut next = self.clone();
+        next.knots[i].iter_mut().for_each(|k| *k += turn);
+        next.samples = Samples::default();
+        next
+    }
     /// The same closed surface with its borders in direction `i` moved to
     /// `cut`. The old seam becomes an inner knot of full multiplicity.
     ///
@@ -1017,10 +1024,7 @@ impl Patch {
             return self.clone();
         }
         if cut >= to - near {
-            let mut next = self.clone();
-            next.knots[i].iter_mut().for_each(|k| *k += to - from);
-            next.samples = Samples::default();
-            return next;
+            return self.a_turn_on(i, to - from);
         }
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];

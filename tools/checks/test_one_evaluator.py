@@ -66,8 +66,8 @@ STAYS = {
     "catallax-features/src/deform/source.rs": ("exact jets of a deformed curve", "de_boor"),
     "catallax-import/src/tolerant/admission.rs": ("the ends of an edge's copy", "uv"),
     "catallax-import/src/tolerant/edit/geom.rs": (
-        "boxes, a patch carried on past its border, and knots that start elsewhere",
-        "carried cells rolled smooth_way",
+        "boxes, and a patch carried on past its border",
+        "carried cells smooth_way",
     ),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),

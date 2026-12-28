@@ -23,6 +23,11 @@ use super::roots;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
+mod arrange;
+mod lines;
+pub(super) use arrange::{Arranged, Known, Stay, arrange};
+pub(super) use lines::{Line, Parted, Stretch, Whole, parted};
+
 /// Which of the two solids' material is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

@@ -3959,6 +3959,58 @@ fn leaning_sides_close_over_a_moved_face() {
     assert!((9.7..=10.0).contains(&limit(&refusal)), "{refusal}");
 }
 
+/// A side that is turned from a curve goes on along the curve, as a flat or a
+/// spline does, and past the reach of the curve straight on.
+#[test]
+fn a_turned_side_goes_on_along_its_curve() {
+    let mut file = step_file::File::default();
+    // From (10, 0) to (8, 10) by the parabola 10 + 8 t - 10 t^2, t = z / 10.
+    let row = [[10.0, 0.0, 0.0], [14.0, 0.0, 5.0], [8.0, 0.0, 10.0]].map(|p| file.point(p));
+    let curve = file.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+        row[0], row[1], row[2]
+    ));
+    let (o, z) = (file.point([0.0; 3]), file.direction(step_file::Z));
+    let axis = file.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let side = file.add(format!("SURFACE_OF_REVOLUTION('',#{curve},#{axis})"));
+    let [low, high] = [(0.0, 10.0), (10.0, 8.0)].map(|(z, r): (f64, f64)| {
+        let at = file.vertex([r, 0.0, z]);
+        let circle = file.on(
+            "CIRCLE",
+            [[0.0, 0.0, z], step_file::Z, step_file::X],
+            &format!("{r:?}"),
+        );
+        file.edge(at, at, circle)
+    });
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    let top = file.on("PLANE", [[0.0, 0.0, 10.0], step_file::Z, step_file::X], "");
+    let faces = [
+        file.face(side, &[vec![(low, true)], vec![(high, false)]], true),
+        file.face(base, &[vec![(low, false)]], true),
+        file.face(top, &[vec![(high, true)]], true),
+    ];
+    let part = read(&file.solid(&faces));
+    let top = part.origins().nth(2).unwrap()[0].clone();
+    for by in [1.0, 3.0, -1.0] {
+        let made = moved(&part, &top, by).unwrap();
+        assert_eq!(made.origins().count(), 3, "{by}");
+        let inside = |[x, y, z]: [f64; 3]| {
+            let t = 0.1 * z;
+            let wide = if by > 2.0 && z > 10.0 {
+                8.0 - 1.2 * (z - 10.0)
+            } else {
+                10.0 + 8.0 * t - 10.0 * t * t
+            };
+            (0.6 * (wide - x.hypot(y))).min(z).min(10.0 + by - z)
+        };
+        let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 13.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+    }
+    // The side comes to its axis 6.67 mm on, and the face can go no farther.
+    let refusal = moved(&part, &top, 8.0).err().unwrap();
+    assert!((5.0..=6.67).contains(&limit(&refusal)), "{refusal}");
+}
+
 /// The check of a moved face tells a right result from one that did not move,
 /// moved half way or too far, or changed somewhere else too.
 #[test]

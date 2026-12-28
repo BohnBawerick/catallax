@@ -731,15 +731,17 @@ impl<'a> Move<'a> {
     /// A face that stays, carried on past its borders.
     fn stays(&self, face: usize) -> Arc<Surface> {
         let own = &self.read.solid.faces[face].surface;
-        let Surface::Patch(patch) = &**own else {
+        let mut all = self.longer.borrow_mut();
+        if let Some(long) = all.get(&face) {
+            return Arc::clone(long);
+        }
+        let by = (4.0 * self.by.abs()).max(0.05 * self.read.bounds.size());
+        let Some(long) = own.carried_on(by) else {
             return Arc::clone(own);
         };
-        let mut all = self.longer.borrow_mut();
-        let long = all.entry(face).or_insert_with(|| {
-            let by = (4.0 * self.by.abs()).max(0.05 * self.read.bounds.size());
-            Arc::new(Surface::Patch(patch.carried_on(by)))
-        });
-        Arc::clone(long)
+        let long = Arc::new(long);
+        all.insert(face, Arc::clone(&long));
+        long
     }
 
     fn carried(&self) -> Vec<[Arc<Surface>; 2]> {

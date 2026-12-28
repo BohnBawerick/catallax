@@ -345,10 +345,6 @@ pub(crate) fn decimal(q: &Rational) -> String {
 pub(crate) fn disposition(gap: &Gap) -> (Disposition, String) {
     let cap = auto_cap();
     match gap.kind {
-        GapKind::PlanarIncidence => (
-            Disposition::Ask,
-            "planar incidence needs its complete face certificate".into(),
-        ),
         GapKind::Opening => (
             Disposition::Ask,
             "the faces fold onto each other, so closing would close an opening".into(),
@@ -429,18 +425,10 @@ pub fn propose_source(
 ) -> Result<ProposalSet, ImportRefusal> {
     let file = format.read(source)?;
     let sha = sha256_hex(source);
-    let prepared = crate::planar_incidence::prepare(&file, &sha)?;
-    let gaps = measure(&prepared.file, &options.search_radius_mm)?;
-    let mut props: Vec<_> = prepared.plans.iter().map(|p| p.proposal.clone()).collect();
-    let format = if props.is_empty() {
-        crate::PROPOSALS_FORMAT
-    } else {
-        crate::INCIDENCE_PROPOSALS_FORMAT
-    };
-    props.extend(proposals(&prepared.file, &sha, &gaps));
+    let gaps = measure(&file, &options.search_radius_mm)?;
     Ok(ProposalSet {
-        format: format.to_string(),
-        proposals: props,
+        format: crate::PROPOSALS_FORMAT.to_string(),
+        proposals: proposals(&file, &sha, &gaps),
         source_sha256: sha,
     })
 }

@@ -171,7 +171,7 @@ fn import(bytes: &[u8]) -> Result<StepImport, numerical::ImportError> {
 #[test]
 fn sampled_bore_exports_both_sides_of_one_shared_cut() {
     use catallax_import::tolerant::admission;
-    let original = String::from_utf8(source("-1.99999999")).unwrap();
+    let original = String::from_utf8(source("-1.99999")).unwrap();
     let mut input = original.clone();
     for wrapper in original.lines().filter(|s| s.contains("=SURFACE_CURVE(")) {
         let id = wrapper.split_once('=').unwrap().0;
@@ -224,7 +224,7 @@ fn sampled_bore_exports_both_sides_of_one_shared_cut() {
 
 #[test]
 fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
-    let bytes = source("-1.99999999");
+    let bytes = source("-1.99999");
     let before = bytes.clone();
     let recognized = catallax_import::read_step(&bytes).unwrap();
     let source_vertices = recognized.solids[0]
@@ -335,7 +335,7 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
     use catallax_numbers::NumericalCheck;
     use catallax_shapes::Surface;
 
-    let input = elliptic_bore(String::from_utf8(source("-1.99999999")).unwrap());
+    let input = elliptic_bore(String::from_utf8(source("-1.99999")).unwrap());
     let mut dec = Decider::default();
     let opened = opened::open_step(
         input.as_bytes(),
@@ -692,14 +692,14 @@ fn oblique_ellipse_wall_with_open_rims_is_refused() {
 #[test]
 fn over_cap_source_incidence_and_exhausted_requests_return_no_body() {
     assert!(import(&source("-1.98")).is_err());
-    let bytes = source("-1.99999999");
+    let bytes = source("-1.99999");
     let (result, work) = catallax_numbers::with_operation_budget(0, || import(&bytes));
     assert!(result.is_err() && work.exhausted);
 }
 
 #[test]
 fn separated_rim_anchors_do_not_trigger_nearest_seam_guessing() {
-    let bytes = source("-1.99999999");
+    let bytes = source("-1.99999");
     let text = std::str::from_utf8(&bytes).unwrap();
     let vertex = text
         .lines()
@@ -716,7 +716,7 @@ fn separated_rim_anchors_do_not_trigger_nearest_seam_guessing() {
 
 #[test]
 fn a_circular_wall_crossing_stock_between_samples_is_refused() {
-    let bytes = source("-1.99999999");
+    let bytes = source("-1.99999");
     let original = std::str::from_utf8(&bytes).unwrap();
     let line = |id| {
         original

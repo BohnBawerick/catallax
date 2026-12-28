@@ -99,23 +99,16 @@ pub(crate) struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
-    pub(crate) fn complete_definition(&self) -> Option<&StepFile> {
-        self.unverified.is_empty().then_some(&self.file)
-    }
-
     pub(crate) fn new(
         sha256: String,
         file: StepFile,
         bodies: &[(String, BodyId)],
         left_open: &[String],
-        refitted: &BTreeSet<String>,
         model: &Model,
     ) -> Self {
         let unverified = left_open
             .iter()
             .cloned()
-            // A refitted solid is built on carriers its file does not hold.
-            .chain(refitted.iter().cloned())
             // Spline incidence repair currently returns marks but keeps
             // its accepted derivative private inside the strict builder.
             // Raw source definitions must not stand in for that result.
@@ -238,8 +231,8 @@ fn inventory(source: &SourceSnapshot, dec: &mut Decider) -> Result<Inventory, Re
 /// may remain unresolved. Open solids and internally repaired spline geometry
 /// whose resulting definitions are unavailable always remain unresolved.
 ///
-/// Planar/seam/cylinder repairs performed by the recorded importer compare the
-/// actual retained derivative, not the inconsistent original source. Public
+/// A solid the importer fitted compares by what its file writes. One with a
+/// closed gap compares by the retained derivative, not the open source. Public
 /// record edits cannot change the producer-owned definitions or source digests.
 /// The caller's operation allowance applies, with the unchanged 20M default
 /// when no request is active. Failure returns no partial report.
@@ -404,7 +397,6 @@ mod tests {
                 file,
                 &bodies,
                 &[],
-                &BTreeSet::new(),
                 &model,
             );
             compare_inner(&snapshot, &snapshot, &mut Decider::default())

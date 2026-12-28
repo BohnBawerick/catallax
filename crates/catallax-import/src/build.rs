@@ -1,8 +1,11 @@
 //! Topology construction from recognised faces.
 //!
 //! Every built edge lies exactly on both faces and every vertex on its edges.
-//! A failed source incidence may use a bounded exact planar derivative, with
-//! the attained deviation recorded on the body. Other repairs refuse explicitly.
+//! There is one order for every solid, however its file was opened: built as
+//! written; then on its own surfaces, where those already fit together; then with
+//! all of them fitted to each other ([`fit`]). An edge or corner that no number
+//! gives is placed where its faces meet ([`derived`]). A solid with a spline
+//! takes a bounded incidence repair instead.
 //! Vertices join by exact coordinate equality and straight edges by their two
 //! joined vertices. Nothing joins by proximity.
 
@@ -23,13 +26,18 @@ use catallax_topology::{
 
 use crate::exact::{cross, dot, is_zero, sub, unit};
 use crate::{
-    Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Solid, StepFile, Surface,
-    SurfaceModel, Vec3,
+    Curve, Face as StepFace, FaceTolerance, ImportRefusal, OrientedEdge, Placement, Solid,
+    StepFile, Surface, SurfaceModel, Vec3,
 };
 
 pub(crate) mod derived;
-pub(crate) mod refit;
+pub(crate) mod fit;
 mod voids;
+
+pub(crate) use fit::turn as exact_turn;
+
+/// What each way of building a solid that does not build as written may spend.
+const FIT_WORK: u64 = 200_000_000;
 
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
@@ -96,14 +104,18 @@ pub fn build_file(
 
 pub(crate) struct BuiltBody {
     pub body: BodyId,
-    pub incidence_faces: Option<Vec<StepFace>>,
+    /// The faces it was built from, where they are not the file's own.
+    pub faces: Option<Vec<StepFace>>,
+    /// How far the fit moved each face.
+    pub moved: Vec<FaceTolerance>,
 }
 
 impl From<BodyId> for BuiltBody {
     fn from(body: BodyId) -> Self {
         Self {
             body,
-            incidence_faces: None,
+            faces: None,
+            moved: Vec::new(),
         }
     }
 }
@@ -131,7 +143,6 @@ pub(crate) fn build_file_labelled(
 ) -> Result<Vec<BuiltBody>, BuildRefusal> {
     let none = MarkLog::new();
     let label = |name: &str| labels.get(name).unwrap_or(&none);
-    let repair = file.solids.iter().any(has_spline);
     let mut bodies = file
         .solids
         .iter()
@@ -140,7 +151,6 @@ pub(crate) fn build_file_labelled(
                 model,
                 solid,
                 step,
-                repair,
                 deadline,
                 joined_faces,
                 label(&solid.name),
@@ -241,17 +251,17 @@ pub fn build_solid(
     solid: &Solid,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(
-        model,
-        solid,
-        step,
-        has_spline(solid),
-        None,
-        &[],
-        &MarkLog::new(),
-    )
-    .map(|built| built.body)
-    .map_err(|failure| *failure.error)
+    build_solid_measured(model, solid, step).map(|built| built.body)
+}
+
+/// [`build_solid`] with the faces it was built from and how far they moved.
+pub(crate) fn build_solid_measured(
+    model: &mut Model,
+    solid: &Solid,
+    step: Option<&StepId>,
+) -> Result<BuiltBody, ImportRefusal> {
+    build_solid_with_repair(model, solid, step, None, &[], &MarkLog::new())
+        .map_err(|failure| *failure.error)
 }
 
 /// [`build_solid`] that stops at `deadline`.
@@ -260,30 +270,21 @@ pub(crate) fn build_solid_until(
     solid: &Solid,
     deadline: Option<Instant>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(
-        model,
-        solid,
-        None,
-        has_spline(solid),
-        deadline,
-        &[],
-        &MarkLog::new(),
-    )
-    .map(|built| built.body)
-    .map_err(|failure| *failure.error)
+    build_solid_with_repair(model, solid, None, deadline, &[], &MarkLog::new())
+        .map(|built| built.body)
+        .map_err(|failure| *failure.error)
 }
 
 fn build_solid_with_repair(
     model: &mut Model,
     solid: &Solid,
     step: Option<&StepId>,
-    repair: bool,
     deadline: Option<Instant>,
     joined_faces: &[&str],
     marks: &MarkLog,
 ) -> Result<BuiltBody, BuildRefusal> {
-    if !repair {
-        return build_solid_exact(model, solid, step, marks, deadline).map(BuiltBody::from);
+    if !has_spline(solid) {
+        return build_solid_fitted(model, solid, step, deadline, marks);
     }
     let original = model.clone();
     let result = build_solid_exact(model, solid, step, marks, deadline);
@@ -329,7 +330,8 @@ fn build_solid_with_repair(
     match build_solid_exact(model, &prepared.solid, step, &combined, deadline) {
         Ok(body) => Ok(BuiltBody {
             body,
-            incidence_faces: Some(prepared.solid.faces),
+            faces: Some(prepared.solid.faces),
+            moved: Vec::new(),
         }),
         Err(next) => {
             *model = original;
@@ -343,6 +345,131 @@ fn build_solid_with_repair(
             }))
         }
     }
+}
+
+/// A solid without splines: as it is written, or fitted, or with only its edges
+/// and corners placed. A refusal is always the written solid's own.
+fn build_solid_fitted(
+    model: &mut Model,
+    solid: &Solid,
+    step: Option<&StepId>,
+    deadline: Option<Instant>,
+    marks: &MarkLog,
+) -> Result<BuiltBody, BuildRefusal> {
+    if let Some(refusal) = crate::intersect::refused(solid) {
+        return Err(refusal);
+    }
+    let original = model.clone();
+    let written = solid;
+    // An edge off its face refuses the solid whatever its face pairs do, and
+    // costs little to find. The proofs of near-tangent pairs can cost it all.
+    let refusal = match check_incidence(solid)
+        .and_then(|()| build_solid_exact(model, solid, step, marks, deadline))
+    {
+        Ok(body) => return Ok(body.into()),
+        Err(refusal) => refusal,
+    };
+    *model = original.clone();
+    if catallax_numbers::current_operation_work().exhausted {
+        return Err(refusal);
+    }
+    let read = read_for_build(solid);
+    let solid = read.as_ref().unwrap_or(solid);
+    // Surfaces that stand as written in plain numbers are what someone drew, and
+    // none of them moves. Rounded ones are fitted first even where they stand: a
+    // flat that is 1e-16 off upright becomes upright. Placing alone would keep the
+    // trace, and an upright cut would then meet the flat in an ellipse longer than
+    // any number can say.
+    let stands = fit::stands(&solid.faces);
+    let fit_first = !stands || !fit::plain(&solid.faces);
+    for fitted in [fit_first, !fit_first] {
+        if (fitted || stands)
+            && let Some(built) =
+                build_fitted(model, &original, solid, fitted, step, deadline, marks)
+        {
+            return Ok(built);
+        }
+    }
+    crate::intersect::refuse(written, &refusal);
+    Err(refusal)
+}
+
+/// The solid with its edges and corners placed where its faces meet, once its
+/// surfaces are fitted to each other if `fitted`. `None` when it does not build,
+/// and then `model` is as it was.
+fn build_fitted(
+    model: &mut Model,
+    original: &Model,
+    solid: &Solid,
+    fitted: bool,
+    step: Option<&StepId>,
+    deadline: Option<Instant>,
+    marks: &MarkLog,
+) -> Option<BuiltBody> {
+    let built = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(FIT_WORK);
+        let mut dec = catallax_numbers::Decider::default();
+        dec.set_deadline(crate::request::or_import(deadline));
+        let fit = if fitted {
+            fit::fit(solid, &mut dec)?
+        } else {
+            None
+        };
+        let moved = fit.map(|fit| {
+            let solid = Solid {
+                name: solid.name.clone(),
+                faces: fit.faces,
+                voids: solid.voids.clone(),
+            };
+            (solid, fit.moved)
+        });
+        let solid = moved.as_ref().map_or(solid, |(solid, _)| solid);
+        let _placed = derived::place(&solid.faces, &mut dec)?
+            .map(|placed| derived::keep(&solid.faces, placed));
+        let body = build_solid_exact(model, solid, step, marks, deadline)
+            .map_err(|refusal| not_fitted(&refusal))?;
+        dec.check_deadline()?;
+        let (faces, moved) = match moved {
+            Some((solid, moved)) => (Some(solid.faces), moved),
+            None => (None, Vec::new()),
+        };
+        Ok(BuiltBody { body, faces, moved })
+    });
+    if built.is_err() {
+        *model = original.clone();
+    }
+    built.ok()
+}
+
+fn not_fitted(refusal: &BuildRefusal) -> catallax_numbers::Refusal {
+    catallax_numbers::Refusal::new(
+        "import.not-fitted",
+        format!("the fitted solid does not build: {:?}", refusal.error),
+    )
+}
+
+/// A solid with each carrier its file spells in another way read the way an
+/// exact build takes it, such as a hyperbola or a ring that touches itself.
+/// `None` when it has none, or when one has no such reading.
+fn read_for_build(solid: &Solid) -> Option<Solid> {
+    let dec = &crate::request::decider();
+    let mut read = solid.clone();
+    let mut changed = false;
+    for face in &mut read.faces {
+        for edge in face.loops.iter_mut().flat_map(|bound| &mut bound.edges) {
+            if let Curve::Retained(source) = &edge.curve {
+                edge.curve = source.built_curve(dec).ok()?;
+                changed = true;
+            }
+        }
+        if let Surface::Retained(source) = &face.surface {
+            let (surface, opposite) = source.built_surface(&face.loops, dec).ok()?;
+            face.surface = surface;
+            face.same_sense = face.same_sense != opposite;
+            changed = true;
+        }
+    }
+    changed.then_some(read)
 }
 
 fn has_spline(solid: &Solid) -> bool {
@@ -437,25 +564,10 @@ fn build_source_faces(
     Ok(faces)
 }
 
-/// Whether a solid has an ellipse or hyperbola that nothing places on its
-/// faces yet.
-pub(crate) fn lacks_conics(solid: &Solid) -> bool {
-    derived::for_faces(&solid.faces, None).is_none()
-        && solid
-            .faces
-            .iter()
-            .flat_map(|face| &face.loops)
-            .flat_map(|bound| &bound.edges)
-            .any(|edge| matches!(edge.curve, Curve::Ellipse(..) | Curve::Hyperbola(..)))
-}
-
 /// Whether every line and circle of an analytic solid lies on its faces and
 /// ends on its vertices: what the builder asks of each edge, asked before the
 /// costly face-pair proofs. Seams are left out, as the builder leaves them out.
-pub(crate) fn check_incidence(solid: &Solid) -> Result<(), ImportRefusal> {
-    if has_spline(solid) || derived::for_faces(&solid.faces, None).is_some() {
-        return Ok(());
-    }
+fn check_incidence(solid: &Solid) -> Result<(), BuildRefusal> {
     for face in &solid.faces {
         for bound in &face.loops {
             // A bound that does not close is the builder's to refuse.
@@ -467,9 +579,10 @@ pub(crate) fn check_incidence(solid: &Solid) -> Result<(), ImportRefusal> {
                     continue;
                 }
                 if let Err(error @ ImportRefusal::NotSolid { .. }) = check_on_surface(face, edge) {
-                    return Err(error);
+                    return Err(BuildRefusal::at_face(error, face));
                 }
-                check_on_curve(edge, |_| false)?;
+                check_on_curve(edge, |_| false)
+                    .map_err(|error| BuildRefusal::at_face(error, face))?;
             }
         }
     }
@@ -488,7 +601,7 @@ struct Builder<'a> {
     edges: BTreeMap<String, Joined>,
     /// Straight edges by their joined vertex pair, lower id first.
     segments: BTreeMap<(VertexId, VertexId), Joined>,
-    /// Rounded vertices and edges rebuilt on their exact carriers.
+    /// Corners and edges placed where the faces meet.
     derived: Option<std::rc::Rc<derived::Derived>>,
     /// Faces whose carriers already stand in the model, by name.
     placed: BTreeMap<String, SurfaceId>,
@@ -524,7 +637,7 @@ impl<'a> Builder<'a> {
         deadline: Option<Instant>,
     ) -> Self {
         let mut builder = Self::with_deadline(model, scratch, deadline);
-        builder.derived = derived::for_faces(faces, deadline);
+        builder.derived = derived::for_faces(faces);
         builder
     }
 }

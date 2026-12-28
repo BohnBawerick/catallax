@@ -226,6 +226,66 @@ fn selects_iges_solids_by_directory_entity() {
     selected_solids(&bytes, SourceFormat::Iges, &["8", "12"]);
 }
 
+/// A solid that cannot be read or built refuses its own file, and does not
+/// refuse the import of another solid by name.
+#[test]
+fn a_named_solid_is_not_refused_for_another_of_its_file() {
+    let mut second = BoxFixture::new(["3", "2", "2"]);
+    second.origin[0] = r("10");
+    let step = boxes_step(&[BoxFixture::new(["2", "2", "2"]), second]);
+    let mut model = catallax_topology::Model::new();
+    let source = SourceFormat::Step.read(step.as_bytes()).unwrap();
+    let bodies = catallax_import::build_file(&mut model, &source, None).unwrap();
+    let mut iges = Vec::new();
+    let dec = &mut Decider::default();
+    catallax_iges::write_iges(&model, &bodies, &Default::default(), dec, &mut iges).unwrap();
+    let iges = String::from_utf8(iges).unwrap();
+    // The last of these in the STEP file is the second box's own, and so is the
+    // last list of corners in the IGES file.
+    let broken = |text: &str, from: &str, to: &str| {
+        let at = match text.rfind("\n502,") {
+            Some(list) => text[list..].find(from).map(|at| list + at),
+            None => text.rfind(from),
+        };
+        let at = at.unwrap_or_else(|| panic!("no {from}"));
+        format!("{}{to}{}", &text[..at], &text[at + from.len()..])
+    };
+    for (format, bytes) in [
+        (SourceFormat::Step, broken(&step, "=PLANE(", "=NO_SUCH(")),
+        (SourceFormat::Step, broken(&step, "(13", "(14")),
+        (SourceFormat::Iges, broken(&iges, ",13", ",14")),
+    ] {
+        let bytes = bytes.as_bytes();
+        let whole = if format == SourceFormat::Step {
+            &step
+        } else {
+            &iges
+        };
+        let entities = format.solid_entities(whole.as_bytes()).unwrap();
+        let files = ImportFiles::from([(sha256_hex(bytes), bytes)]);
+        let build = |entity: Option<&str>| {
+            evaluate_with_files(
+                &recipe(bytes, format, entity),
+                &files,
+                &mut Decider::default(),
+            )
+        };
+        assert!(build(None).is_err());
+        assert!(build(Some(&entities[1])).is_err());
+        let built = build(Some(&entities[0])).unwrap();
+        assert_eq!(measured(&built), r("8"));
+        // The record says which solid it is of, and replays.
+        let record = built.import_record(&StepId::new("source").unwrap());
+        let record = record.unwrap();
+        assert_eq!(record.solid.as_ref(), Some(&entities[0]));
+        let mut again = catallax_topology::Model::new();
+        let options = Default::default();
+        let replayed =
+            catallax_import::rebuild_source(&mut again, format, bytes, &options, record, None);
+        assert_eq!(&replayed.unwrap().record, record);
+    }
+}
+
 #[test]
 fn omitted_selector_keeps_recipe_bytes_and_missing_entity_refuses() {
     let text = boxes_step(&[BoxFixture::new(["1", "1", "1"])]);

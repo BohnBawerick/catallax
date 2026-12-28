@@ -25,7 +25,7 @@ For each, the list records:
 | `volume`, `within` | the volume and what the figure can be off by: the exact interval, or the surface area times the stored tolerance and the drawing's chord |
 | `closed` | whether the drawing is a closed mesh |
 | `read` | on `open`: whether the opening left work to read the solid, in the one allowance a job on a file has |
-| `reopen` | what saving and opening again gave |
+| `reopen` | what saving and opening again gave. An exact solid may be fitted by 1 nm to the rounded numbers of its file, so a volume that differs by no more than that over its surface is the same |
 | `file` | the volume OpenCASCADE reads in the saved file |
 
 Beside the answer, a line carries `truth`: the volume the step should give, from

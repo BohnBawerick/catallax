@@ -1,20 +1,25 @@
 //! Vectors of three binary64 numbers.
 
-pub(crate) type V = [f64; 3];
+/// A point or a vector.
+pub type V = [f64; 3];
 
-pub(crate) fn sub(a: V, b: V) -> V {
+/// `a - b`.
+pub fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-pub(crate) fn add(a: V, b: V) -> V {
+/// `a + b`.
+pub fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-pub(crate) fn dot(a: V, b: V) -> f64 {
+/// The inner product.
+pub fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-pub(crate) fn cross(a: V, b: V) -> V {
+/// The outer product.
+pub fn cross(a: V, b: V) -> V {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -22,15 +27,23 @@ pub(crate) fn cross(a: V, b: V) -> V {
     ]
 }
 
-pub(crate) fn scaled(a: V, s: f64) -> V {
+/// `a` times `s`.
+pub fn scaled(a: V, s: f64) -> V {
     a.map(|x| x * s)
 }
 
-pub(crate) fn length(a: V) -> f64 {
+/// `a + s d`.
+pub fn along(a: V, d: V, s: f64) -> V {
+    [a[0] + s * d[0], a[1] + s * d[1], a[2] + s * d[2]]
+}
+
+/// The length.
+pub fn length(a: V) -> f64 {
     dot(a, a).sqrt()
 }
 
-pub(crate) fn unit(a: V) -> Option<V> {
+/// The vector of length one the same way. `None` where it has no length.
+pub fn unit(a: V) -> Option<V> {
     let long = length(a);
     (long > 0.0 && long.is_finite()).then(|| scaled(a, 1.0 / long))
 }

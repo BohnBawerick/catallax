@@ -370,6 +370,7 @@ impl numerical_fillet::Context {
         angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
+        self.tried = Some(step.id.clone());
         let built = match &step.op {
             Operation::Boolean { kind, target, tool } => {
                 let a = self.solid_of(target, bodies, model, dec)?;

@@ -239,7 +239,11 @@ pub(super) fn run(
     // no end within the allowance for some cuts of one. The part is a solid like
     // any other, so the step goes on within a stated tolerance, as it does on a
     // part that opened with one. A request that contradicts itself is refused
-    // whatever builds it, and is not tried again.
+    // whatever builds it, and is not tried again. Nor is a step that the
+    // construction within a tolerance has refused already.
+    if let Some(context) = modes.numerical.as_deref_mut() {
+        context.tried = None;
+    }
     let goes_on = modes
         .numerical
         .as_deref()
@@ -258,6 +262,7 @@ pub(super) fn run(
     let again = match (&result, modes.numerical.as_deref_mut()) {
         (Err(refusal), Some(context))
             if goes_on
+                && context.tried.is_none()
                 && !own_fault(refusal)
                 && (refusal.undecided().is_none()
                     || cuts && refusal.code == "numbers.operation-budget") =>

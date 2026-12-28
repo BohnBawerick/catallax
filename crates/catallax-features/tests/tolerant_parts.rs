@@ -3863,3 +3863,68 @@ fn a_body_falls_apart_where_only_a_contact_holds_it() {
 fn under_slot() -> f64 {
     2.0 * (0.5 * 2.0 * 12f64.sqrt() + 8.0 * 0.5f64.asin())
 }
+
+/// A strip that rests nowhere on a wall beside its edge is wider than that wall
+/// and is refused, by the code the exact way has for it. It may come to the
+/// wall's far border, and a hole in the wall may take part of its contact away.
+#[test]
+fn a_strip_wider_than_the_wall_beside_its_edge_is_refused() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let plate = prism(
+        &[[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]],
+        [0.0, 6.0],
+    );
+    // The wall x = 16 stands 6 high over a ledge, and x = 26 over a slope.
+    let outline = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 5.0],
+        [16.0, 5.0],
+        [16.0, 11.0],
+        [0.0, 11.0],
+    ];
+    let ledge = prism(&outline, [0.0, 20.0]);
+    let slope = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [26.0, 6.0],
+        [26.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let slope = prism(&slope, [0.0, 20.0]);
+    let drilled = read(&plate)
+        .boolean(
+            &rod_at("1", "8", LAID, [15.0, 4.0, 3.0]),
+            BooleanKind::Subtract,
+            dec,
+        )
+        .unwrap();
+    for (name, body, face, other, size, fits) in [
+        ("plate", read(&plate), 5, 0, 5.0, true),
+        ("plate", read(&plate), 5, 0, 6.0, true),
+        ("plate", read(&plate), 5, 0, 6.001, false),
+        ("plate", read(&plate), 5, 0, 9.0, false),
+        ("ledge", read(&ledge), 3, 4, 5.0, true),
+        ("ledge", read(&ledge), 3, 4, 7.0, false),
+        ("slope", read(&slope), 2, 3, 5.0, true),
+        ("slope", read(&slope), 2, 3, 7.0, false),
+        ("over a hole in the wall", drilled, 5, 0, 3.0, true),
+    ] {
+        let edges = edges_of(&body, face, &[other]);
+        for blend in [Blend::Round(size), Blend::Bevel([size, size])] {
+            let made = body.blend(&edges, blend, false, &step, dec);
+            let code = match blend {
+                Blend::Round(_) => "fillet.radius-too-large",
+                Blend::Bevel(_) => "chamfer.tolerant-clearance",
+            };
+            match made {
+                Ok(_) => assert!(fits, "{name}: {blend:?} is wider than the wall"),
+                Err(refusal) => {
+                    assert!(!fits, "{name}: {blend:?}: {refusal:?}");
+                    assert_eq!(refusal.code, code, "{name}: {blend:?}: {refusal:?}");
+                }
+            }
+        }
+    }
+}

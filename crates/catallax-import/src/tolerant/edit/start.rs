@@ -260,7 +260,7 @@ fn front_from(read: &Read, column: &Column, (point, normal): Side) -> f64 {
 
 /// A height in the open space between two, where there is room for one.
 fn between(top: f64, front: f64) -> Option<HoleStart> {
-    (front - top > ROOM).then(|| HoleStart::Height(0.5 * (top + front)))
+    (front - top > ROOM).then_some(HoleStart::Height(0.5 * (top + front)))
 }
 
 pub(crate) fn find(

@@ -439,7 +439,7 @@ fn unsupported_content_is_a_typed_refusal() {
 }
 
 #[test]
-fn an_arc_with_an_irrational_radius_is_refused() {
+fn an_arc_with_an_irrational_radius_is_read_to_its_last_digits() {
     let mut f = Fixture::new(2, "MM");
     let arc = f.add(100, 0, 0, "0.,0.,0.,1.,1.,-1.,1.");
     let start = f.add(502, 1, 0, "2,1.,1.,0.,-1.,1.,0.");
@@ -451,10 +451,12 @@ fn an_arc_with_an_irrational_radius_is_refused() {
     let face = f.add(510, 1, 0, &format!("{plane},1,1,{lp}"));
     let shell = f.add(514, 1, 0, &format!("1,{face},1"));
     f.add(186, 0, 0, &format!("{shell},1,0"));
-    assert!(matches!(
-        read_iges(&f.bytes()).unwrap_err(),
-        ImportRefusal::Unsupported { type_name, .. } if type_name.contains("radius")
-    ));
+    let file = read_iges(&f.bytes()).unwrap();
+    let Curve::Circle(_, radius) = &file.solids[0].faces[0].loops[0].edges[0].curve else {
+        panic!("an arc")
+    };
+    let off = (&(radius * radius) - &r(2)).abs();
+    assert!(off < Rational::from_ratio(1, 100_000_000_000_000).unwrap());
 }
 
 /// Files from another writer: OpenCASCADE 8.0 (`cadquery-ocp==8.0.1.1.0`,
@@ -489,22 +491,6 @@ fn another_writers_box_and_bored_plate_build_exactly() {
     .body;
     let (a, b) = (measured(&m, bodies[0]), measured(&source, bored));
     assert!(a.0 <= b.1 && b.0 <= a.1, "{a:?} {b:?}");
-}
-
-#[test]
-fn another_writers_rounded_trig_values_are_refused_not_moved() {
-    // The seam vertex sits at y = -7.3e-16, the binary sine of a full turn:
-    // not exactly on the cap circle, so nothing is built until it is repaired.
-    let mut m = Model::new();
-    assert!(matches!(
-        build_file(&mut m, &read_iges(&occt("cylinder")).unwrap(), None),
-        Err(ImportRefusal::NotSolid { .. })
-    ));
-    // The sphere's seam arc is placed by a matrix with 2.4e-16 entries.
-    assert!(matches!(
-        read_iges(&occt("sphere")).unwrap_err(),
-        ImportRefusal::Unsupported { type_name, .. } if type_name.contains("orthonormal")
-    ));
 }
 
 #[test]
@@ -625,9 +611,10 @@ fn huge_entity_counts_are_malformed_before_allocation() {
     }
 }
 
-/// Binary noise is cleaned only through the repair entry, with a record.
+/// A seam's end sits at the binary sine of a full turn, and a matrix turns by the
+/// binary cosine of a quarter one. Neither moves a surface.
 #[test]
-fn another_writers_curved_parts_import_through_a_recorded_cleanup() {
+fn another_writers_rounded_trig_values_build_exactly_and_replay() {
     use catallax_import::{SourceFormat, apply_source, rebuild_source};
     let pi = std::f64::consts::PI;
     for (name, expected) in [
@@ -656,18 +643,13 @@ fn another_writers_curved_parts_import_through_a_recorded_cleanup() {
             "{name}: {lo} {hi}"
         );
         let record = &imported.record;
-        assert!(imported.derivative.is_some(), "{name}");
-        assert!(!record.face_tolerances.is_empty(), "{name}");
-        // Far below the 1 nm modelling tolerance; the bound is conservative.
+        assert!(imported.derivative.is_none(), "{name}");
         let limit = Rational::from_ratio(1, 1_000_000_000).unwrap();
         for tolerance in &record.face_tolerances {
             let upper = Rational::parse(&tolerance.deviation_upper_mm).unwrap();
-            assert!(
-                upper.sign() == catallax_numbers::Sign::Positive && upper < limit,
-                "{name}"
-            );
+            assert!(upper < limit, "{name}");
         }
-        // The record rebuilds the same derivative from the source alone.
+        // The record rebuilds the same solid from the source alone.
         let mut again = Model::new();
         rebuild_source(
             &mut again,

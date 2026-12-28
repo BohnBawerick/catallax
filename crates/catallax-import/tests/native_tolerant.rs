@@ -816,12 +816,19 @@ fn counts_and_saved(source: &str) -> ([usize; 4], String) {
     )
 }
 
-const HALF_BALL: &str = include_str!("fixtures/half-sphere-missing-poles.step");
+/// Half a ball with no edges at its poles. One of its circles is written ten
+/// nanometres too wide, further than an exact solid may move it.
+fn half_ball() -> String {
+    let source = include_str!("fixtures/half-sphere-missing-poles.step");
+    let wide = source.replace("#59 = CIRCLE('',#60,1.);", "#59 = CIRCLE('',#60,1.00001);");
+    assert_ne!(wide, source);
+    wide
+}
 
 /// The half ball with an edge of `curve` at its lower pole, from the vertex
 /// there to `end`, where the edge after it starts.
 fn half_ball_with_an_edge_at_the_pole(curve: &str, end: &str) -> String {
-    HALF_BALL
+    half_ball()
         .replace("EDGE_LOOP('',(#20,#56))", "EDGE_LOOP('',(#20,#200,#56))")
         .replace(
             "#57 = EDGE_CURVE('',#22,",
@@ -855,7 +862,7 @@ const POINT_TWICE: &str =
 
 #[test]
 fn an_edge_of_no_length_bounds_nothing() {
-    let (plain, _) = counts_and_saved(HALF_BALL);
+    let (plain, _) = counts_and_saved(&half_ball());
     for (curve, end) in [
         (POINT_TWICE, "#22"),
         (POINT_TWICE, "#203"),
@@ -892,7 +899,7 @@ fn an_edge_of_no_length_bounds_nothing() {
 
 #[test]
 fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
-    let (first, saved) = counts_and_saved(HALF_BALL);
+    let (first, saved) = counts_and_saved(&half_ball());
     let (again, saved_again) = counts_and_saved(&saved);
     assert_eq!(first, again);
     // The same from a file taken as written, at the tolerance it records.

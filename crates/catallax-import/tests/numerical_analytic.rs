@@ -122,7 +122,7 @@ fn combine_sources(first: &[u8], second: &str) -> Vec<u8> {
 
 #[test]
 fn an_incidence_gap_cannot_hide_a_crossing_in_another_solid_in_either_order() {
-    let gapped = displaced_wall("0.000001");
+    let gapped = displaced_wall("0.00001");
     let mut soup = common::Soup::new();
     soup.box_(["0", "0", "0"], ["2", "2", "2"]);
     soup.box_(["1", "1", "1"], ["3", "3", "3"]);
@@ -167,7 +167,7 @@ fn an_incidence_gap_cannot_hide_a_crossing_in_another_solid_in_either_order() {
 #[test]
 fn source_pair_coverage_includes_every_unaffected_solid() {
     let source = combine_sources(
-        &displaced_wall("0.000001"),
+        &displaced_wall("0.00001"),
         &common::box_step(common::BoxFixture::new(["2", "3", "4"])),
     );
     let recognized = catallax_import::read_step(&source).unwrap();
@@ -198,7 +198,7 @@ fn source_pair_coverage_includes_every_unaffected_solid() {
 
 #[test]
 fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
-    let source = displaced_wall("0.000001");
+    let source = displaced_wall("0.00001");
     let before = source.clone();
     let StepImport::Numerical(imported) = checked(&source, "0.01").unwrap() else {
         panic!("expected numerical admission")
@@ -212,7 +212,7 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
     )));
     let recognized = catallax_import::read_step(&source).unwrap();
     let affected = recognized.solids[0].faces.iter().find(|face|
-        matches!(&face.surface, catallax_import::Surface::Plane(frame) if frame.origin[1] == q("0.000001")))
+        matches!(&face.surface, catallax_import::Surface::Plane(frame) if frame.origin[1] == q("0.00001")))
         .unwrap().name.clone();
     for check in &admission.intersection_checks {
         if let numerical::NumericalSourcePairCheck::Unresolved { faces, refusal, .. } = check
@@ -237,9 +237,10 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
         }
     }
     assert_eq!(admission.tolerance_mm, q("0.01"));
-    assert!(
-        matches!(&admission.strict_refusal,catallax_import::ImportRefusal::PlanarRepairNotVerified { detail } if detail.stage=="nearest_feature" && detail.feature_size_squared_mm2.is_none())
-    );
+    assert!(matches!(
+        &admission.strict_refusal,
+        catallax_import::ImportRefusal::NotSolid { .. }
+    ));
     let body = &imported.bodies()[0].1;
     let counts = body.counts();
     assert_eq!((counts.faces, counts.edges, counts.vertices), (5, 9, 6));
@@ -275,13 +276,13 @@ fn curved_dependency_rebuilds_finite_parameters_and_retains_shared_vertices() {
 #[test]
 fn over_cap_residual_and_a_smaller_requested_tolerance_refuse() {
     assert!(checked(&displaced_wall("0.0101"), "0.01").is_err());
-    assert!(checked(&displaced_wall("0.000001"), "0.0000001").is_err());
-    assert!(checked(&displaced_wall("0.000001"), "0.0101").is_err());
+    assert!(checked(&displaced_wall("0.00001"), "0.0000001").is_err());
+    assert!(checked(&displaced_wall("0.00001"), "0.0101").is_err());
 }
 
 #[test]
 fn exhausted_analytic_imports_return_no_body() {
-    let source = displaced_wall("0.000001");
+    let source = displaced_wall("0.00001");
     let (result, work) = with_operation_budget(1, || checked(&source, "0.01"));
     assert!(result.is_err() && work.exhausted);
 }
@@ -346,7 +347,7 @@ fn a_gapped_cone_retains_its_fitted_carrier_and_records_both_tolerances() {
         .unwrap();
     let gapped = source.replace(
         original,
-        &format!("#{origin}=CARTESIAN_POINT('',(0.,0.,0.000001));"),
+        &format!("#{origin}=CARTESIAN_POINT('',(0.,0.,0.00001));"),
     );
     let (result, work) = with_operation_budget(20_000_000, || checked(gapped.as_bytes(), "0.01"));
     assert!(!work.exhausted, "{work:?}");
@@ -401,7 +402,7 @@ fn cone_export_source(angle: &str, top: &str, mode: &str) -> Vec<u8> {
         .unwrap();
     let source = source.replace(
         original,
-        &format!("#{origin}=CARTESIAN_POINT('',(0.,0.,0.000000001));"),
+        &format!("#{origin}=CARTESIAN_POINT('',(0.,0.,0.00001));"),
     );
     let mut result = String::new();
     for line in source.lines() {
@@ -526,12 +527,12 @@ fn numerical_cones_export_step_axial_parameters_and_checked_geometry() {
 #[test]
 fn a_reopened_quarter_cylinder_runs_the_finite_loop_proof_measured_or_recorded() {
     // Its top and bottom faces are two lines and a finite arc. A wall moved
-    // by 0.000001 mm keeps the file off the exact path, so reopening admits
+    // by 0.00001 mm keeps the file off the exact path, so reopening admits
     // the faces numerically: measured without the export's stamp, at the
     // recorded tolerance with it.
     for stamped in [false, true] {
         let (reopened, work) = with_operation_budget(n::DEFAULT_WORK, || {
-            checked(&wall_at("0.000001", stamped), "0.01")
+            checked(&wall_at("0.00001", stamped), "0.01")
         });
         assert!(!work.exhausted, "stamped {stamped}");
         let numerical::StepImport::Numerical(reopened) = reopened.unwrap() else {

@@ -488,8 +488,6 @@ pub(crate) fn imported(
         derivative: opened.record.derivative.clone(),
         changes: Vec::new(),
         face_tolerances: Vec::new(),
-        source_incidence: Vec::new(),
-        cylinder_radius: Vec::new(),
         iges_repair: Some(Box::new(opened.record.clone())),
     };
     let comparison = crate::correspondence::SourceSnapshot::new(
@@ -497,7 +495,6 @@ pub(crate) fn imported(
         opened.file.clone(),
         &bodies,
         &[],
-        &std::collections::BTreeSet::new(),
         &candidate,
     );
     *model = candidate;

@@ -93,6 +93,9 @@ pub struct SemiAngle {
     /// Degrees when the representation context of the body's geometry assigns a
     /// degree unit, otherwise radians.
     pub degrees: bool,
+    /// The exact radius the cone gains along each length of its axis, where
+    /// the fit of its solid has settled it. A file only writes the angle.
+    pub slope: Option<Rational>,
 }
 
 /// A supported curve.
@@ -952,7 +955,15 @@ impl<'a> Reader<'a> {
                     if radius.sign() == catallax_numbers::Sign::Negative {
                         return Err(malformed("cone radius must not be negative"));
                     }
-                    Surface::Cone(pl()?, radius, SemiAngle { value, degrees })
+                    Surface::Cone(
+                        pl()?,
+                        radius,
+                        SemiAngle {
+                            value,
+                            degrees,
+                            slope: None,
+                        },
+                    )
                 }
             }
             _ => return Err(unsupported(id, e)),
@@ -1157,9 +1168,7 @@ pub(crate) fn number(p: &Param) -> Result<Rational, ImportRefusal> {
     } else {
         fixed
     };
-    Rational::parse(&fixed)
-        .map(|value| crate::clean::adjust(text, value))
-        .map_err(|_| malformed(format!("unreadable number `{text}`")))
+    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable number `{text}`")))
 }
 
 /// Longest chain of conversion-based units followed before the file is refused. It
@@ -1308,30 +1317,6 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
         .filter(|value| *value > Rational::zero())
         .ok_or_else(|| unknown_unit(&name))?;
     Ok(&value * &unit_millimetres(g, *base, depth + 1)?)
-}
-
-/// The smallest length uncertainty the file states for its geometry, in
-/// millimetres: the distance its writer takes as no distance at all. `None`
-/// when it states none.
-pub(crate) fn stated_tolerance_mm(bytes: &[u8]) -> Option<Rational> {
-    let graph = parse(bytes).ok()?;
-    graph
-        .values()
-        .filter_map(|e| {
-            let own = e.part("UNCERTAINTY_MEASURE_WITH_UNIT")?;
-            let measure = if own.len() == 4 {
-                own
-            } else {
-                e.part("MEASURE_WITH_UNIT")?
-            };
-            let value = length_factor(measure.first()?)?;
-            let Param::Ref(unit) = measure.get(1)? else {
-                return None;
-            };
-            Some(&value * &unit_millimetres(&graph, *unit, 0).ok()?)
-        })
-        .filter(|value| *value > Rational::zero())
-        .min()
 }
 
 /// True when a semi-angle parameter is exactly 45 in a degree context, or pi/4 is

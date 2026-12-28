@@ -1,46 +1,25 @@
-//! Rounded vertices and edges rebuilt on their faces' exact carriers.
+//! Corners and edges placed where the faces of a solid meet.
 //!
-//! A STEP file holds decimals. Where a curved carrier meets another at points
-//! no decimal can hold, such as a plane 7 mm from the axis of a radius 10
-//! cylinder, the file can only round the edges and vertices there, and the
-//! rounded copies miss the carriers. The faces' carriers define the solid. An
-//! edge is where its two faces meet and a vertex is where its edges meet, so
-//! their written coordinates are derived values, as the architecture treats
-//! rounded coordinates.
-//!
-//! While a [`scope`] is open, [`for_faces`] rebuilds a straight edge whose
-//! written line misses one of its two faces as the one component of the faces'
-//! carrier intersection that passes within 1 nm of both its written ends. It
-//! rebuilds each vertex on such an edge, or off one of its written edges, as
-//! the one point within 1 nm of the written one where an incident edge meets
-//! another incident face. Then it proves exactly that every rebuilt vertex lies
-//! on all its edges and faces. 1 nm is the architecture's near-coincidence
-//! limit.
-//!
-//! Only what no recorded repair reads is rebuilt. Every rebuilt edge or vertex
-//! touches a curved face, and a circle is never rebuilt, so planar misses and
-//! refitted cylinder rims keep their recorded repairs. A solid that the
-//! binary-noise cleanup alone would bring onto its carriers is left to that
-//! cleanup, which records its change. A solid with a miss this cannot rebuild
-//! is left as written, unless [`meeting`] rebuilds the whole of it: a solid
-//! with hyperbolas, ellipses or ring faces.
+//! The fit writes every number it can. What is left has none: the ellipse where
+//! two pipes meet, or the corner where a flat cuts a cylinder beside its axis.
+//! [`place`] takes each such edge as the one component of its two faces'
+//! intersection within 1 nm of the written one, and each such corner as the one
+//! point there where its edges and faces meet, and proves that every one lies on
+//! all of them. See [`meeting`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::time::Instant;
 
-use catallax_intersect::{Component, CurveForm, CurveSurface, SurfacePair};
-use catallax_numbers::{Ball, Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::{
-    Circle, Curve as GeomCurve, CurveId, Ellipse, Line, Point3, SurfaceId, Vector3,
-};
-use catallax_topology::Model;
+use catallax_numbers::{Ball, Decider, Rational, Refusal};
+use catallax_shapes::{Curve as GeomCurve, Ellipse, Line, Point3, Vector3};
 
-pub(super) mod meeting;
+mod meeting;
 
-use super::{Builder, check_on_surface, on_written_curve, point, vector};
-use crate::{Curve, Face as StepFace, ImportRefusal, OrientedEdge, Placement, Surface, Vec3};
+pub(super) use meeting::derive as place;
+
+use super::{point, vector};
+use crate::{Curve, Face as StepFace, Vec3};
 
 /// Bits of the distance enclosures.
 const BITS: u32 = 128;
@@ -55,17 +34,14 @@ pub(super) fn gap() -> Rational {
 pub(crate) struct Derived {
     /// Exact positions by written position.
     pub points: BTreeMap<Vec3, Point3>,
-    /// Carriers by face name: one refitted by [`super::refit`], or one that must
-    /// stand in the model before its neighbour's edges do.
+    /// Carriers by face name that must stand in the model before their
+    /// neighbour's edges do.
     pub surfaces: BTreeMap<String, catallax_shapes::Surface>,
     /// Exact lines by edge name, running the way the written lines run.
     pub curves: BTreeMap<String, GeomCurve>,
     /// Edges held as one component of their two faces' intersection, by edge
     /// name.
     pub sections: BTreeMap<String, Section>,
-    /// Whether every edge and vertex of the solid lies exactly on its faces, so
-    /// that no face needs a repair.
-    pub whole: bool,
     /// Names of the faces with a rebuilt vertex or edge. Their written
     /// boundaries lie within 1 nm of the built ones, not on them.
     pub faces: BTreeSet<String>,
@@ -98,479 +74,38 @@ pub(crate) fn widen([low, high]: [Vec3; 2]) -> [Vec3; 2] {
     ]
 }
 
-/// One solid's faces, what was rebuilt for them, and whether a refit gave it.
-type Kept = (Vec<StepFace>, Option<Rc<Derived>>, bool);
+/// One solid's faces and what was placed for them.
+type Kept = (Vec<StepFace>, Rc<Derived>);
 
 thread_local! {
-    static KEPT: RefCell<Option<Vec<Kept>>> = const { RefCell::new(None) };
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Rebuilds rounded incidence until the outermost scope ends.
-pub(crate) struct Scope(bool);
+/// Builds and checks faces with what was placed for them until it is dropped.
+pub(super) struct Placed(());
 
-impl Drop for Scope {
+impl Drop for Placed {
     fn drop(&mut self) {
-        if self.0 {
-            let _ = KEPT.try_with(|kept| kept.borrow_mut().take());
-        }
+        let _ = KEPT.try_with(|kept| kept.borrow_mut().pop());
     }
 }
 
-pub(crate) fn scope() -> Scope {
+pub(super) fn keep(faces: &[StepFace], derived: Derived) -> Placed {
     KEPT.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        let outermost = kept.is_none();
-        if outermost {
-            *kept = Some(Vec::new());
-        }
-        Scope(outermost)
-    })
-}
-
-/// Whether a scope is open, so that pair verdicts are kept apart from those
-/// reached without it.
-pub(crate) fn active() -> bool {
-    KEPT.with(|kept| kept.borrow().is_some())
-}
-
-/// The rebuilt geometry of a solid with these faces, once per scope. `None`
-/// outside a scope, when nothing misses, and when a miss cannot be rebuilt.
-pub(crate) fn for_faces(faces: &[StepFace], deadline: Option<Instant>) -> Option<Rc<Derived>> {
-    let found = KEPT.with(|kept| {
-        let kept = kept.borrow();
-        let kept = kept.as_ref()?;
-        Some(
-            kept.iter()
-                .find(|(seen, ..)| seen.as_slice() == faces)
-                .map(|(_, derived, _)| derived.clone()),
-        )
-    })?;
-    if let Some(derived) = found {
-        return derived;
-    }
-    let mut dec = Decider::default();
-    dec.set_deadline(crate::request::or_import(deadline));
-    let derived = derive(faces, &mut dec)
-        .ok()
-        .flatten()
-        .or_else(|| meeting::derive(faces, &mut dec).ok().flatten())
-        .map(Rc::new);
-    KEPT.with(|kept| {
-        if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.push((faces.to_vec(), derived.clone(), false));
-        }
+        kept.borrow_mut().push((faces.to_vec(), Rc::new(derived)));
     });
-    derived
+    Placed(())
 }
 
-/// The refit these faces are built from now, `None` when they are built from
-/// what is written. A verdict proved on one does not hold for another.
-pub(crate) fn refit_of(faces: &[StepFace]) -> Option<Rc<Derived>> {
+/// What was placed for these faces, while they are being built.
+pub(crate) fn for_faces(faces: &[StepFace]) -> Option<Rc<Derived>> {
     KEPT.with(|kept| {
         kept.borrow()
-            .as_ref()?
             .iter()
-            .find(|(seen, _, refit)| *refit && seen.as_slice() == faces)
-            .and_then(|(_, derived, _)| derived.clone())
+            .rev()
+            .find(|(seen, _)| seen.as_slice() == faces)
+            .map(|(_, derived)| Rc::clone(derived))
     })
-}
-
-/// Builds these faces from their refit until [`forget_refits`] or the end of
-/// the outermost scope.
-pub(crate) fn keep_refit(faces: &[StepFace], derived: Derived) {
-    KEPT.with(|kept| {
-        if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.retain(|(seen, ..)| seen.as_slice() != faces);
-            kept.push((faces.to_vec(), Some(Rc::new(derived)), true));
-        }
-    });
-}
-
-/// Drops every refit, so that a later attempt starts from the written faces
-/// and records each movement it makes.
-pub(crate) fn forget_refits() {
-    KEPT.with(|kept| {
-        if let Some(kept) = kept.borrow_mut().as_mut() {
-            kept.retain(|(.., refit)| !refit);
-        }
-    });
-}
-
-/// Where each written edge and vertex is used.
-struct Uses<'f> {
-    /// Each edge, and the faces that use it, once per use.
-    edges: BTreeMap<&'f str, (&'f OrientedEdge, Vec<usize>)>,
-    /// Each written vertex, its edges and its faces.
-    ends: BTreeMap<&'f Vec3, (BTreeSet<&'f str>, BTreeSet<usize>)>,
-    /// Edges whose written curve misses a face.
-    missed: BTreeSet<&'f str>,
-    /// Vertices off one of their written curves.
-    off: BTreeSet<&'f Vec3>,
-}
-
-/// The uses and misses of a solid made only of what this module can rebuild.
-fn uses(faces: &[StepFace]) -> Option<Uses<'_>> {
-    let mut uses = Uses {
-        edges: BTreeMap::new(),
-        ends: BTreeMap::new(),
-        missed: BTreeSet::new(),
-        off: BTreeSet::new(),
-    };
-    for (index, face) in faces.iter().enumerate() {
-        if !matches!(
-            face.surface,
-            Surface::Plane(_)
-                | Surface::Cylinder(..)
-                | Surface::Cone45(..)
-                | Surface::Sphere(..)
-                | Surface::Torus(..)
-        ) {
-            return None;
-        }
-        for bound in &face.loops {
-            if bound.vertex.is_some() {
-                return None;
-            }
-            for e in &bound.edges {
-                match e.curve {
-                    Curve::Line(..) | Curve::Circle(..) => match check_on_surface(face, e) {
-                        Ok(()) => {}
-                        Err(ImportRefusal::NotSolid { .. }) => {
-                            uses.missed.insert(&e.edge);
-                        }
-                        Err(_) => return None,
-                    },
-                    // An ellipse where two curved carriers meet, such as the
-                    // mitre of two rounds, has semi-axes and a frame that
-                    // decimals seldom hold. On a curved face it is taken as
-                    // where the face's carrier meets its neighbour's.
-                    Curve::Ellipse(..) => {
-                        if !matches!(face.surface, Surface::Plane(_)) {
-                            uses.missed.insert(&e.edge);
-                        }
-                    }
-                    _ => return None,
-                }
-                for p in [&e.start.point, &e.end.point] {
-                    if !on_written_curve(&e.curve, p) {
-                        uses.off.insert(p);
-                    }
-                    let (edges, faces) = uses.ends.entry(p).or_default();
-                    edges.insert(&e.edge);
-                    faces.insert(index);
-                }
-                uses.edges
-                    .entry(&e.edge)
-                    .or_insert((e, Vec::new()))
-                    .1
-                    .push(index);
-            }
-        }
-    }
-    Some(uses)
-}
-
-/// Whether the binary-noise cleanup alone would leave every edge and vertex
-/// of the solid on its carriers. Its retry then reads the solid and records
-/// the change, so nothing is rebuilt here.
-fn cleanup_suffices(faces: &[StepFace]) -> bool {
-    fn clean(value: &mut Rational) {
-        if let Some(replacement) = crate::clean::replacement(value) {
-            *value = replacement;
-        }
-    }
-    fn placement(p: &mut Placement) {
-        p.origin
-            .iter_mut()
-            .chain(&mut p.axis)
-            .chain(&mut p.ref_dir)
-            .for_each(clean);
-    }
-    let mut cleaned = faces.to_vec();
-    for face in &mut cleaned {
-        match &mut face.surface {
-            Surface::Plane(p) => placement(p),
-            Surface::Cylinder(p, r)
-            | Surface::Cone45(p, r)
-            | Surface::Sphere(p, r)
-            | Surface::Cone(p, r, _) => {
-                placement(p);
-                clean(r);
-            }
-            Surface::Torus(p, major, minor) => {
-                placement(p);
-                clean(major);
-                clean(minor);
-            }
-            // Neither is ever rebuilt here.
-            Surface::TorusSheet(..) | Surface::BSpline(_) | Surface::Retained(_) => {}
-        }
-        for e in face.loops.iter_mut().flat_map(|bound| &mut bound.edges) {
-            match &mut e.curve {
-                Curve::Line(origin, direction) => {
-                    origin.iter_mut().chain(direction).for_each(clean);
-                }
-                Curve::Circle(p, r) => {
-                    placement(p);
-                    clean(r);
-                }
-                Curve::Ellipse(..)
-                | Curve::Hyperbola(..)
-                | Curve::BSpline(_)
-                | Curve::Retained(_) => {}
-            }
-            e.start
-                .point
-                .iter_mut()
-                .chain(&mut e.end.point)
-                .for_each(clean);
-        }
-    }
-    uses(&cleaned).is_some_and(|uses| uses.missed.is_empty() && uses.off.is_empty())
-}
-
-fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refusal> {
-    let Some(uses) = uses(faces) else {
-        return Ok(None);
-    };
-    if (uses.missed.is_empty() && uses.off.is_empty()) || cleanup_suffices(faces) {
-        return Ok(None);
-    }
-    let curved = |index: &usize| !matches!(faces[*index].surface, Surface::Plane(_));
-    let mut model = Model::new();
-    let carriers = {
-        let mut builder = Builder::with_deadline(&mut model, true, None);
-        faces
-            .iter()
-            .map(|face| builder.surface(face))
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let Ok(carriers) = carriers else {
-        return Ok(None);
-    };
-    let surfaces: Vec<SurfaceId> = carriers
-        .into_iter()
-        .map(|carrier| model.geom_mut().add_surface(carrier))
-        .collect();
-
-    // Each missed edge: the one carrier component within 1 nm of both its ends.
-    let mut rebuilt: BTreeMap<&str, (CurveId, GeomCurve)> = BTreeMap::new();
-    for &name in &uses.missed {
-        let (edge, users) = &uses.edges[name];
-        let mut pair = users.clone();
-        pair.sort_unstable();
-        pair.dedup();
-        let [a, b] = pair[..] else {
-            return Ok(None);
-        };
-        let ellipse = matches!(edge.curve, Curve::Ellipse(..));
-        // A closed ellipse has one vertex, which cannot choose between two
-        // components that cross near it, so it is left as written.
-        if users.len() != 2
-            || !(curved(&a) || curved(&b))
-            || !(matches!(edge.curve, Curve::Line(..)) || ellipse)
-            || (ellipse && edge.start.point == edge.end.point)
-        {
-            return Ok(None);
-        }
-        let meeting = catallax_intersect::intersect_surfaces(
-            model.geom_mut(),
-            surfaces[a],
-            surfaces[b],
-            dec,
-        )?;
-        if !meeting.is_exact() {
-            return Ok(None);
-        }
-        let SurfacePair::Meets(components) = meeting.value else {
-            return Ok(None);
-        };
-        let mut found = None;
-        for component in components {
-            let Component::Curve { curve, .. } = component else {
-                continue;
-            };
-            let geometry = match catallax_intersect::curve_form(model.geom(), curve, dec)? {
-                CurveForm::Line { origin, dir } => GeomCurve::Line(Line { origin, dir }),
-                CurveForm::Circle {
-                    center,
-                    normal,
-                    radius_sq,
-                    ref_dir,
-                } => GeomCurve::Circle(Circle {
-                    center,
-                    normal,
-                    radius_sq,
-                    ref_dir,
-                }),
-                CurveForm::Ellipse {
-                    center,
-                    normal,
-                    major_dir,
-                    major_sq,
-                    minor_sq,
-                } => GeomCurve::Ellipse(Ellipse {
-                    center,
-                    normal,
-                    major_dir,
-                    major_sq,
-                    minor_sq,
-                }),
-                _ => return Ok(None),
-            };
-            let mut within = true;
-            for end in [&edge.start.point, &edge.end.point] {
-                match near_curve(&geometry, end, dec)? {
-                    Near::Within => {}
-                    Near::Beyond => within = false,
-                    Near::Unknown => return Ok(None),
-                }
-            }
-            if within {
-                // A line is rebuilt as a line and an ellipse as an ellipse.
-                if matches!(geometry, GeomCurve::Ellipse(_)) != ellipse
-                    || !matches!(geometry, GeomCurve::Line(_) | GeomCurve::Ellipse(_))
-                {
-                    return Ok(None);
-                }
-                if found.is_some() {
-                    return Ok(None);
-                }
-                found = Some(geometry);
-            }
-        }
-        let Some(geometry) = found else {
-            return Ok(None);
-        };
-        let curve = model.geom_mut().add_curve(geometry.clone());
-        rebuilt.insert(name, (curve, geometry));
-    }
-
-    // Each vertex on a rebuilt edge or off a written one: the one point within
-    // 1 nm where an incident edge meets another incident face.
-    let mut written: BTreeMap<&str, CurveId> = BTreeMap::new();
-    let mut points = BTreeMap::new();
-    let mut touched: BTreeSet<usize> = BTreeSet::new();
-    for (&p, (edges, at)) in &uses.ends {
-        if !uses.off.contains(p) && !edges.iter().any(|name| rebuilt.contains_key(name)) {
-            continue;
-        }
-        if !at.iter().any(curved) {
-            return Ok(None);
-        }
-        let mut curves = Vec::new();
-        for &name in edges {
-            let curve = match rebuilt.get(name) {
-                Some((curve, _)) => *curve,
-                None => match written.get(name) {
-                    Some(curve) => *curve,
-                    None => {
-                        let Some(geometry) = written_geometry(&uses.edges[name].0.curve) else {
-                            return Ok(None);
-                        };
-                        let curve = model.geom_mut().add_curve(geometry);
-                        written.insert(name, curve);
-                        curve
-                    }
-                },
-            };
-            curves.push((name, curve));
-        }
-        let mut found = None;
-        'search: for &(name, curve) in &curves {
-            for &face in at {
-                if uses.edges[name].1.contains(&face) {
-                    continue;
-                }
-                let meeting = catallax_intersect::intersect_curve_surface(
-                    model.geom_mut(),
-                    curve,
-                    surfaces[face],
-                    dec,
-                )?;
-                if !meeting.is_exact() {
-                    return Ok(None);
-                }
-                let CurveSurface::Meets(hits) = meeting.value else {
-                    continue;
-                };
-                for hit in hits {
-                    match near_point(&model.geom().position(hit.point), p, dec)? {
-                        Near::Within if found.is_none() => found = Some(hit.point),
-                        Near::Within | Near::Unknown => return Ok(None),
-                        Near::Beyond => {}
-                    }
-                }
-                break 'search;
-            }
-        }
-        let Some(found) = found else {
-            return Ok(None);
-        };
-        let position = model.geom().position(found);
-        for &(_, curve) in &curves {
-            if !matches!(
-                catallax_intersect::on_curve(model.geom(), curve, found, dec),
-                Outcome::ProvenCoincident(_)
-            ) {
-                return Ok(None);
-            }
-        }
-        for &face in at {
-            if !matches!(
-                model.geom().side(surfaces[face], found, dec),
-                Outcome::ProvenCoincident(_)
-            ) {
-                return Ok(None);
-            }
-        }
-        points.insert(p.clone(), position);
-        touched.extend(at.iter().copied());
-    }
-
-    let mut curves = BTreeMap::new();
-    for (name, (_, geometry)) in rebuilt {
-        let (edge, users) = &uses.edges[name];
-        touched.extend(users.iter().copied());
-        let curve = match (&edge.curve, geometry) {
-            (Curve::Line(_, direction), GeomCurve::Line(line)) => {
-                let along = dot(&enclose_vector(&line.dir, dec)?, &exact(direction));
-                let dir = match along.sign() {
-                    Some(StrictSign::Positive) => line.dir,
-                    Some(StrictSign::Negative) => line.dir.scaled(&Real::from_i64(-1)),
-                    None => return Ok(None),
-                };
-                GeomCurve::Line(Line {
-                    origin: line.origin,
-                    dir,
-                })
-            }
-            // The rebuilt ellipse turns the way the written one does about
-            // its plane's normal.
-            (Curve::Ellipse(frame, ..), GeomCurve::Ellipse(ellipse)) => {
-                let along = dot(&enclose_vector(&ellipse.normal, dec)?, &exact(&frame.axis));
-                let normal = match along.sign() {
-                    Some(StrictSign::Positive) => ellipse.normal,
-                    Some(StrictSign::Negative) => ellipse.normal.scaled(&Real::from_i64(-1)),
-                    None => return Ok(None),
-                };
-                GeomCurve::Ellipse(Ellipse { normal, ..ellipse })
-            }
-            _ => unreachable!("a line is rebuilt as a line and an ellipse as an ellipse"),
-        };
-        curves.insert(name.to_owned(), curve);
-    }
-    Ok(Some(Derived {
-        points,
-        surfaces: BTreeMap::new(),
-        curves,
-        sections: BTreeMap::new(),
-        whole: false,
-        faces: touched
-            .into_iter()
-            .map(|index| faces[index].name.clone())
-            .collect(),
-    }))
 }
 
 /// A written line or circle as built geometry.
@@ -775,6 +310,8 @@ fn near_ellipse(ellipse: &Ellipse, p: &Vec3, dec: &Decider) -> Result<Near, Refu
 
 #[cfg(test)]
 mod tests {
+    use catallax_numbers::{Outcome, Real};
+
     use super::*;
 
     fn faces(text: &str) -> Vec<StepFace> {
@@ -786,17 +323,19 @@ mod tests {
     }
 
     /// A radius 10 bar with a recess whose floor is 7 mm from the axis, as the
-    /// exact writer writes it: the floor meets the bar at x = +-sqrt(51).
+    /// exact writer writes it: the floor meets the bar at x = +-sqrt(51). The bar
+    /// and the floor fit, so neither moves.
     #[test]
-    fn rounded_irrational_incidence_is_rebuilt_only_in_a_scope() {
+    fn a_floor_with_irrational_corners_is_placed_on_the_written_surfaces() {
         let faces = faces(include_str!(
             "../../tests/fixtures/rounded/bar-recess-irrational-floor.step"
         ));
-        assert!(for_faces(&faces, None).is_none());
-        let _scope = scope();
-        let derived = for_faces(&faces, None).expect("the floor's vertices and lines rebuild");
-        assert_eq!((derived.points.len(), derived.curves.len()), (4, 2));
+        assert!(crate::build::fit::stands(&faces));
         let mut dec = Decider::default();
+        let derived = place(&faces, &mut dec)
+            .unwrap()
+            .expect("the floor's corners have a place");
+        assert_eq!(derived.points.len(), 4);
         for (written, exact) in &derived.points {
             assert_eq!(near_point(exact, written, &dec).unwrap(), Near::Within);
             let radius = &(&exact.x * &exact.x) + &(&exact.y * &exact.y);
@@ -805,12 +344,11 @@ mod tests {
                 Outcome::ProvenCoincident(_)
             ));
         }
-        for line in derived.curves.values() {
-            let GeomCurve::Line(line) = line else {
-                panic!("a rebuilt edge is a line")
-            };
-            assert!(line.origin.as_rational().is_none());
-        }
+        assert!(for_faces(&faces).is_none());
+        let kept = keep(&faces, derived);
+        assert!(for_faces(&faces).is_some());
+        drop(kept);
+        assert!(for_faces(&faces).is_none());
     }
 
     /// The mitre where rounds of radius 2 on two edges of a block's top meet,
@@ -840,19 +378,5 @@ mod tests {
         assert_eq!(near(["33", "23", "25.00001"]), Near::Beyond);
         assert_eq!(near(["33.00001", "23", "25"]), Near::Beyond);
         assert_eq!(near(["33", "23", "23"]), Near::Beyond);
-    }
-
-    /// The same bar with its floor 6 mm from the axis, where it meets the bar at
-    /// x = +-8, but with those coordinates written with binary noise. The
-    /// cleanup restores them and records the change, so nothing is rebuilt.
-    #[test]
-    fn a_floor_the_cleanup_restores_is_left_to_it() {
-        let faces = faces(include_str!(
-            "../../tests/fixtures/rounded/bar-recess-noisy-floor.step"
-        ));
-        let _scope = scope();
-        assert!(uses(&faces).is_some_and(|uses| !uses.off.is_empty()));
-        assert!(cleanup_suffices(&faces));
-        assert!(for_faces(&faces, None).is_none());
     }
 }

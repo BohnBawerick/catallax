@@ -130,7 +130,7 @@ fn names(body: &NumericalBody) -> Vec<&str> {
         .collect()
 }
 
-/// The quarter cylinder with one of its side planes a micrometre off the
+/// The quarter cylinder with one of its side planes ten nanometres off the
 /// edges that bound it. With every face on its edges the written file is
 /// exact and the certified import takes it; this one has a real gap, so the
 /// numerical import takes it.
@@ -150,7 +150,7 @@ fn gapped_quarter_named(name: &str) -> NumericalBody {
     let catallax_shapes::Surface::Plane(plane) = &mut side.surface else {
         panic!("face f2 of the quarter is a plane");
     };
-    plane.origin.y = &plane.origin.y + &catallax_numbers::Real::from(q("0.000001"));
+    plane.origin.y = &plane.origin.y + &catallax_numbers::Real::from(q("0.00001"));
     n::build(definition, options(), &mut Decider::default()).unwrap()
 }
 
@@ -176,7 +176,7 @@ fn import(bytes: &[u8]) -> (NumericalBody, OperationWork) {
 fn an_analytic_file_is_reopened_with_the_tolerance_it_records() {
     let body = gapped_quarter();
     let (bytes, recorded) = written(&body);
-    assert!(recorded > q("0.000001"), "{recorded}");
+    assert!(recorded > q("0.00001"), "{recorded}");
     let read = recorded_tolerance(&bytes).unwrap();
     assert_eq!(read.tolerance_mm, recorded);
     assert_eq!(read.field, RecordedField::Recorded);
@@ -628,7 +628,7 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
     let moved = text
         .replace(
             original,
-            &format!("{origin}=CARTESIAN_POINT('',(0.,0.000001,0.));"),
+            &format!("{origin}=CARTESIAN_POINT('',(0.,0.00001,0.));"),
         )
         .into_bytes();
     assert_ne!(moved, bytes);

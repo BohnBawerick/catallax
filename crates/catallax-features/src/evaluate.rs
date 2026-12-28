@@ -1036,7 +1036,6 @@ fn evaluate_impl(
 pub(crate) fn import_refusal(error: catallax_import::ImportRefusal) -> Refusal {
     use catallax_import::ImportRefusal;
     let code = match &error {
-        ImportRefusal::PlanarRepairNotVerified { .. } => "import.planar-repair-not-verified",
         ImportRefusal::Malformed { .. } => "import.malformed",
         ImportRefusal::Unsupported { .. } => "import.unsupported",
         ImportRefusal::UnknownUnit { .. } => "import.unknown-unit",

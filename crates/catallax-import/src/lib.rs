@@ -13,13 +13,11 @@ pub mod assembly;
 /// Solids from the arrays of a USD `BrepArray` prim.
 pub mod brep_array;
 mod build;
-mod clean;
 mod cone;
 mod consume;
 /// Verified entity correspondence between two completed imports.
 pub mod correspondence;
 mod curved;
-mod cylinder_radius;
 mod deviation;
 /// Transactional direct edits with retained imported source and numerical results.
 pub mod direct;
@@ -49,8 +47,6 @@ pub mod mesh;
 pub mod numerical;
 mod part21;
 mod planar_arithmetic;
-mod planar_deviation;
-mod planar_incidence;
 /// Read and edit AP242 manufacturing information.
 pub mod pmi;
 mod prism;

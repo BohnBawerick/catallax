@@ -571,9 +571,7 @@ fn real(token: &Token) -> Result<Rational, ImportRefusal> {
         body
     };
     fixed = format!("{}{body}", if sign == "-" { "-" } else { "" });
-    Rational::parse(&fixed)
-        .map(|value| crate::clean::adjust(text, value))
-        .map_err(|_| malformed(format!("unreadable IGES number `{text}`")))
+    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable IGES number `{text}`")))
 }
 
 fn integer(token: &Token) -> Result<usize, ImportRefusal> {
@@ -767,6 +765,23 @@ fn isqrt(n: &Integer) -> Integer {
     }
 }
 
+/// How far the numbers of a file that writes binary64 may be off, as a share.
+fn last_digit() -> Rational {
+    Rational::from_ratio(1, 1_000_000_000_000_000).expect("nonzero")
+}
+
+/// The radius of an arc, which a file gives by the arc's centre and an end. Their
+/// last digits seldom leave a rational one, so it is the simplest number within
+/// them. Whether the arc then lies on its surfaces is for the body's own checks.
+fn arc_radius(squared: &Rational) -> Rational {
+    exact_sqrt(squared).unwrap_or_else(|| {
+        let near = Rational::from_f64_exact(squared.to_f64_nearest().sqrt())
+            .unwrap_or_else(Rational::zero);
+        let slack = &near * &last_digit();
+        Rational::simplest_between(&(&near - &slack), &(&near + &slack)).unwrap_or(near)
+    })
+}
+
 /// The exact square root of a nonnegative rational, if it has one.
 fn exact_sqrt(q: &Rational) -> Option<Rational> {
     if q.sign() == catallax_numbers::Sign::Negative {
@@ -940,18 +955,26 @@ impl Reader<'_> {
                 }
             }
             // Only a frame with more digits than binary64 can state a turn this
-            // finely. A shorter one that is not exact holds binary noise, which
-            // the recorded cleanup removes.
+            // finely. A shorter one is a rounded turn, and is read as the exact
+            // turn nearest it.
             let fine = rows.iter().flatten().any(|value| {
                 let (lower, upper) = value.to_decimal_bounds(17);
                 lower != upper
             });
-            if !worst.is_zero() && (worst > *slack || !fine) {
-                return Err(unsupported(
-                    next,
-                    "IGES 124 (TRANSFORMATION MATRIX that is not exactly orthonormal)",
-                ));
-            }
+            let rows = if worst.is_zero() || (fine && worst <= *slack) {
+                rows
+            } else {
+                let rounding = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
+                (worst < rounding)
+                    .then(|| crate::build::exact_turn(&rows))
+                    .flatten()
+                    .ok_or_else(|| {
+                        unsupported(
+                            next,
+                            "IGES 124 (TRANSFORMATION MATRIX that is not exactly orthonormal)",
+                        )
+                    })?
+            };
             motion = Motion { rows, shift }.after(&motion);
             next = e.transform;
         }
@@ -1782,16 +1805,12 @@ impl Reader<'_> {
                     let (dx, dy) = (&q[0] - &centre[0], &q[1] - &centre[1]);
                     &dx * &dx + &dy * &dy
                 };
-                let radius = exact_sqrt(&squared(&start)).ok_or_else(|| {
-                    unsupported(
-                        sequence,
-                        "IGES 100 (CIRCULAR ARC whose radius is not rational)",
-                    )
-                })?;
+                let radius = arc_radius(&squared(&start));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
-                if squared(&end) != squared(&start) {
+                let other = arc_radius(&squared(&end));
+                if (&other - &radius).abs() > &radius * &last_digit() {
                     return Err(unsupported(
                         sequence,
                         "IGES 100 (CIRCULAR ARC whose end is not on its circle)",
@@ -2035,12 +2054,7 @@ impl Reader<'_> {
                 let centre = [self.length(p, 1)?, self.length(p, 2)?, z];
                 let dx = &self.length(p, 3)? - &centre[0];
                 let dy = &self.length(p, 4)? - &centre[1];
-                let radius = exact_sqrt(&(&dx * &dx + &dy * &dy)).ok_or_else(|| {
-                    unsupported(
-                        sequence,
-                        "IGES 100 (CIRCULAR ARC whose radius is not rational)",
-                    )
-                })?;
+                let radius = arc_radius(&(&dx * &dx + &dy * &dy));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
@@ -2287,6 +2301,7 @@ impl Reader<'_> {
                         SemiAngle {
                             value: angle,
                             degrees: true,
+                            slope: None,
                         },
                     )
                 }

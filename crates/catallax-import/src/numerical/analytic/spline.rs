@@ -2372,7 +2372,6 @@ fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
                     detail: "the offset requires numerical admission".into(),
                 },
                 &options,
-                true,
                 None,
                 &mut Decider::default(),
             )
@@ -2477,7 +2476,6 @@ fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
                     detail: "the skew profile needs a meridian certificate".into(),
                 },
                 &options,
-                true,
                 None,
                 dec,
             )

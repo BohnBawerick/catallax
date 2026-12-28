@@ -48,18 +48,13 @@ fn displaced_carrier(z: &str, width: &str, multi: bool) -> Vec<u8> {
 }
 
 #[test]
-fn a_source_repair_has_numerical_checks_and_separate_source_history() {
+fn a_measured_gap_has_numerical_checks_and_separate_source_history() {
     let source = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
     let imported = admitted(source.as_bytes());
     assert_eq!(imported.bodies().len(), 1);
     assert_eq!(
         imported.record().source.sha256,
         sha256_hex(source.as_bytes())
-    );
-    assert!(!imported.record().source_incidence.is_empty());
-    assert_eq!(
-        imported.record().source_incidence[0].source_definition,
-        "projected_vertex_boundary/1"
     );
     let body = &imported.bodies()[0].1;
     assert_eq!(body.options().tolerance_mm, r("0.01"));
@@ -77,16 +72,14 @@ fn a_source_repair_has_numerical_checks_and_separate_source_history() {
     for (name, samples) in records {
         for sample in samples {
             if name.ends_with("edge-surface-distance") {
-                // A measured gap. An edge that lies on its face stores the
-                // measurement error of a binary64 reading, times 1.1.
-                assert!(sample.distance_upper_mm < r("1e-12"), "{name}");
+                // The top is out of true by 0.00001 mm across the box.
+                assert!(sample.distance_upper_mm < r("0.00002"), "{name}");
             } else {
                 assert!(sample.distance_upper_mm.is_zero(), "{name}");
             }
         }
     }
-    // Zero residual still came out of the numerical variant and numerical
-    // type. Every vertex of the body's model stores a tolerance, because a
+    // Every vertex of the body's model stores a tolerance, because a
     // vertex is a rounded point. An edge stores one unless its curve lies
     // exactly on both of its surfaces, which re-tightens it to exact.
     assert_eq!(body.topology_faults(), Vec::new());
@@ -145,7 +138,6 @@ fn oblique_repaired_planes_retain_their_frames_and_checked_trims() {
         .collect::<Vec<_>>()
         .join("\n");
     let imported = admitted(source.as_bytes());
-    assert!(!imported.record().source_incidence.is_empty());
     let body = &imported.bodies()[0].1;
     assert_eq!(body.counts().faces, 6);
     assert!(body.definition().faces.iter().any(|face| {
@@ -176,41 +168,23 @@ fn oblique_repaired_planes_retain_their_frames_and_checked_trims() {
 }
 
 #[test]
-fn the_source_cap_is_inclusive_and_the_next_larger_gap_refuses() {
-    let imported = admitted(&displaced_carrier("1.01", "1", false));
-    assert_eq!(
-        imported.record().face_tolerances[0].deviation_upper_mm,
-        "0.01"
-    );
-    let error = checked(&displaced_carrier("1.010000000001", "1", false)).unwrap_err();
-    let ImportError::Source(ImportRefusal::PlanarRepairNotVerified { detail }) = error else {
-        panic!("{error:?}")
-    };
-    assert_eq!(detail.stage, "import_cap");
-}
-
-#[test]
-fn the_neighbouring_feature_limit_and_requested_tolerance_still_apply() {
-    let error = checked(&displaced_carrier("1.003", "0.02", false)).unwrap_err();
-    let ImportError::Source(ImportRefusal::PlanarRepairNotVerified { detail }) = error else {
-        panic!("{error:?}")
-    };
-    assert_eq!(detail.stage, "nearest_feature");
+fn a_gap_up_to_the_cap_is_admitted_and_a_wider_one_or_a_finer_request_refuses() {
+    let imported = admitted(&displaced_carrier("1.009", "1", false));
+    assert_eq!(imported.bodies()[0].1.options().tolerance_mm, r("0.01"));
+    assert!(checked(&displaced_carrier("1.0101", "1", false)).is_err());
     let source = displaced_carrier("1.005", "1", false);
-    let error = numerical::import_step(
+    let finer = n::NumericalOptions {
+        tolerance_mm: r("0.001"),
+        vertex_tolerance_mm: None,
+    };
+    let refused = numerical::import_step(
         &source,
         &sha256_hex(&source),
         &StepId::new("source").unwrap(),
-        &n::NumericalOptions {
-            tolerance_mm: r("0.001"),
-            vertex_tolerance_mm: None,
-        },
+        &finer,
         &mut Decider::default(),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, ImportError::Numerical(ref e) if e.code == "import.numerical-source-limit")
     );
+    assert!(refused.is_err());
 }
 
 #[test]

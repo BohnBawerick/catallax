@@ -4,12 +4,10 @@ use serde::{Deserialize, Serialize};
 pub const PROPOSALS_FORMAT: &str = "catallax-import-proposals/1";
 /// Format tag of [`RepairRecord`].
 pub const REPAIR_FORMAT: &str = "catallax-import-repair/2";
-/// Repair records with an explicit interpretation of inconsistent planar source data.
-pub const INCIDENCE_REPAIR_FORMAT: &str = "catallax-import-repair/3";
-/// Repair records with an explicit complete-cylinder source interpretation.
-pub const CYLINDER_REPAIR_FORMAT: &str = "catallax-import-repair/4";
-/// Proposals that include bounded planar source-incidence repair.
-pub const INCIDENCE_PROPOSALS_FORMAT: &str = "catallax-import-proposals/2";
+/// Formats of records that hold repairs of single flats and cylinders. The fit
+/// of the whole solid replaced those, so such a record cannot be replayed.
+pub const OLDER_REPAIR_FORMATS: [&str; 2] =
+    ["catallax-import-repair/3", "catallax-import-repair/4"];
 /// Largest gap repaired without asking, in millimetres.
 pub const AUTO_CAP_MM: &str = "0.01";
 
@@ -17,8 +15,6 @@ pub const AUTO_CAP_MM: &str = "0.01";
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GapKind {
-    /// A planar carrier or straight boundary disagrees with its source vertices.
-    PlanarIncidence,
     /// Two boundary features of one shell that the file declares distinct and
     /// that closing would join into one seam.
     SeamClose,
@@ -151,9 +147,8 @@ pub struct DerivativeRef {
 }
 
 /// A whole trimmed-face distance enclosure against the retained source definition.
-/// Convex polygon covers and complete cylinder bands prove both directions.
-/// `/3` records identify their projected source in [`SourceIncidence`]; `/4`
-/// records identify their cylindrical source in [`CylinderRadiusRepair`].
+/// It covers a face the fit of its solid moved, a cone built through its rims and
+/// a flat of a closed gap.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct FaceTolerance {
     /// Source solid entity.
@@ -168,69 +163,6 @@ pub struct FaceTolerance {
     pub approved_tolerance_mm: String,
     /// Conservative nearest-feature size squared, an exact rational in mm².
     pub feature_size_squared_mm2: String,
-}
-
-/// How an inconsistent planar source was made exactly incident.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanarRepairMethod {
-    /// Keep shared vertices and refit planar carriers through their boundary wires.
-    RefitPlanes,
-    /// Keep carriers and project each shared vertex onto all its incident planes.
-    SnapSharedVertices,
-}
-
-/// Source interpretation and complete face bounds for one planar incidence repair.
-///
-/// The source face is its vertex boundary projected onto its declared plane.
-/// The measured discrepancy covers the supplied vertices and finite line-carrier
-/// pieces separately from geometric deviation against that projected patch.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct SourceIncidence {
-    /// Source solid entity.
-    pub solid: String,
-    /// Source face entity.
-    pub face: String,
-    /// Candidate construction, selected deterministically for the solid.
-    pub method: PlanarRepairMethod,
-    /// Versioned source interpretation, always `projected_vertex_boundary/1`.
-    pub source_definition: String,
-    /// Lower bound on maximum source-to-projection correspondence displacement.
-    pub source_discrepancy_lower_mm: String,
-    /// Upper bound over the complete source fan and finite boundary pieces.
-    pub source_discrepancy_upper_mm: String,
-    /// Whole-face Hausdorff lower bound from the projected source to the result.
-    pub geometric_deviation_lower_mm: String,
-    /// Whole-face Hausdorff upper bound from the projected source to the result.
-    pub geometric_deviation_upper_mm: String,
-    /// Direct bound against source constraints, not a sum of the preceding bounds.
-    pub source_to_result_upper_mm: String,
-    /// Maximum movement of a supplied vertex, separate from face deviation.
-    pub vertex_movement_upper_mm: String,
-}
-
-/// Measured, typed explanation of an unfinished planar incidence repair.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct PlanarRepairDiagnostic {
-    /// Source solid entity.
-    pub solid: String,
-    /// Source face that first prevented the repair.
-    pub face: String,
-    /// Stable stage, such as `source_cover`, `import_cap` or `nearest_feature`.
-    pub stage: String,
-    /// Quantity enclosed; a point residual is never called a whole-face proof.
-    pub measurement: String,
-    /// Certified lower endpoint when available.
-    pub deviation_lower_mm: Option<String>,
-    /// Certified upper endpoint when available.
-    pub deviation_upper_mm: Option<String>,
-    /// The unchanged automatic import cap, in millimetres.
-    pub limit_mm: String,
-    /// Proven neighbouring-feature size when that check determined the refusal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feature_size_squared_mm2: Option<String>,
-    /// Why a complete repair was not returned.
-    pub reason: String,
 }
 
 /// Certified distance enclosure for one failed source incidence check.
@@ -255,31 +187,11 @@ pub struct IncidenceGap {
     pub converged: bool,
 }
 
-/// Source interpretation for an automatic radius repair. The circular rims and
-/// cap planes stay unchanged; the source is the complete cylindrical band at
-/// its declared radius between those planes, as named by `source_definition`.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct CylinderRadiusRepair {
-    /// Source solid entity.
-    pub solid: String,
-    /// Source cylindrical face entity.
-    pub face: String,
-    /// Versioned interpretation, `cylinder_between_cap_planes/1`.
-    pub source_definition: String,
-    /// Declared radius in millimetres, as an exact rational.
-    pub source_radius_mm: String,
-    /// Common radius of the two unchanged rims, in millimetres.
-    pub repaired_radius_mm: String,
-    /// Source edges defining the two complete rims, in face order.
-    pub unchanged_rim_edges: Vec<String>,
-}
-
 /// The persisted change record. Stored beside the recipe and rebuilt into the
 /// derivative from the source and this record alone.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct RepairRecord {
-    /// [`REPAIR_FORMAT`], [`INCIDENCE_REPAIR_FORMAT`], [`CYLINDER_REPAIR_FORMAT`] or
-    /// [`crate::iges_repair::IGES_REPAIR_FORMAT`].
+    /// [`REPAIR_FORMAT`] or [`crate::iges_repair::IGES_REPAIR_FORMAT`].
     pub format: String,
     /// The immutable source.
     pub source: SourceRef,
@@ -291,12 +203,6 @@ pub struct RepairRecord {
     /// Nonzero whole-face exceptions against source geometry, not output error.
     /// Empty for clean sources and declined repairs.
     pub face_tolerances: Vec<FaceTolerance>,
-    /// Source interpretation and measured discrepancy for planar repairs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_incidence: Vec<SourceIncidence>,
-    /// Explicit cylindrical source interpretation, present only in `/4` records.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cylinder_radius: Vec<CylinderRadiusRepair>,
     /// The IGES repair route's record, present only in records of format
     /// [`crate::iges_repair::IGES_REPAIR_FORMAT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,12 +223,6 @@ pub enum ImportRefusal {
         /// The strict solid check reached by a bounded exact derivative, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_refusal: Option<Box<ImportRefusal>>,
-    },
-    /// Bounded planar repair could not meet its source or complete-proof requirements.
-    PlanarRepairNotVerified {
-        /// Face, stage, measurement enclosure and unchanged cap.
-        #[serde(flatten)]
-        detail: Box<PlanarRepairDiagnostic>,
     },
     /// Not a readable Part 21 file.
     Malformed {

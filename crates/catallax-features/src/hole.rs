@@ -22,6 +22,8 @@ mod cylinder_wall;
 pub use cylinder_wall::{CylinderWallBoundary, append_cylinder_wall};
 mod ring;
 pub use ring::{CylinderRingCurve, cylinder_ring_curve};
+mod start;
+pub use start::{ToolStart, find as tool_start};
 
 /// One positive-height cylindrical or conical band of a drill tool.
 #[derive(Clone, Debug)]
@@ -36,8 +38,9 @@ pub struct HoleBand {
     pub end: Vec<HolePart>,
 }
 
-/// Exact finite tool whose construction caps are strictly outside its target.
-/// The bound is a certified sphere about world zero supplied by the evaluator.
+/// Exact finite tool. As compiled, its construction caps are strictly outside
+/// its target: the bound is a certified sphere about world zero supplied by the
+/// evaluator. [`Self::starting`] then puts its upper end where the hole starts.
 #[derive(Clone, Debug)]
 pub struct HoleTool {
     /// The authored placement point.
@@ -48,6 +51,11 @@ pub struct HoleTool {
     pub reference: Vector3,
     /// Bands in increasing depth order, before regularised subtraction.
     pub bands: Vec<HoleBand>,
+    /// Whether the upper end is the flat the hole starts with, and no
+    /// construction cap.
+    flat: bool,
+    /// The leaning plane the tool starts on.
+    behind: Option<Plane>,
 }
 
 /// One cylindrical carrier shared by contiguous compiled hole bands.
@@ -304,6 +312,8 @@ impl HoleTool {
             axis,
             reference,
             bands,
+            flat: false,
+            behind: None,
         })
     }
 
@@ -440,13 +450,15 @@ impl HoleTool {
         })
     }
 
-    /// Builds the connected meridian directly, without intermediate tool unions.
+    /// Builds the connected meridian directly, without intermediate tool
+    /// unions, and cuts it off at a leaning start plane.
     pub fn build(
         &self,
         model: &mut Model,
         step: &StepId,
         at: &catallax_recipe::ElementId,
-    ) -> BodyId {
+        dec: &mut Decider,
+    ) -> Result<BodyId, Refusal> {
         let origins = |parts: &[HolePart]| {
             parts
                 .iter()
@@ -497,7 +509,11 @@ impl HoleTool {
             Sense::Same,
             vec![vec![(lower, Sense::Reversed)]],
             None,
-            vec![],
+            if self.flat {
+                origins(&[HolePart::Start])
+            } else {
+                vec![]
+            },
         )];
         for (i, band) in self.bands.iter().enumerate() {
             let apex = band.radius[1].rational_ref().is_some_and(Rational::is_zero);
@@ -562,11 +578,15 @@ impl HoleTool {
         let lump = model.add_lump(Lump {
             shells: vec![shell],
         });
-        model.add_body(Body {
+        let body = model.add_body(Body {
             kind: BodyKind::Solid,
             lumps: vec![lump],
             wires: Vec::new(),
             marks: Default::default(),
-        })
+        });
+        match &self.behind {
+            Some(plane) => self.behind(model, body, plane, &origins(&[HolePart::Start]), dec),
+            None => Ok(body),
+        }
     }
 }

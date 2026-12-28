@@ -18,7 +18,7 @@ use super::boolean::{Glued, Kind, Stand, boolean, glue, touching};
 use super::geom::{Curve, Surface, V, along, cross, dist, dot, mul, norm, unit};
 use super::roll::pieces;
 use super::sheet::{Ball, JOINT, Link, Made, Run, fan, sheet, unite};
-use super::solid::{Edge, Face, Read, Solid, Use, Vertex, refuse};
+use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
 use super::strip::{Side, Supports, Wedge};
 use super::wedge::{Asked, Sharp};
 
@@ -1111,6 +1111,8 @@ fn wedges_of(
     let mut out = Vec::new();
     for run in runs(read, supports, &angled, kind) {
         let found = pieces(supports, &run, &BTreeSet::new(), kind, dec)?;
+        let sides = found.all.iter().map(|piece| (&piece.side, piece.range));
+        fits(read, sides, &kind, dec)?;
         out.extend(
             found
                 .all
@@ -1120,6 +1122,54 @@ fn wedges_of(
     }
     Ok(out)
 }
+
+/// Refuses a strip that rests nowhere on a wall beside its edge.
+///
+/// A strip ends on the faces beside its edge, or on what goes on from them
+/// without a crease. Where its contact runs past a sharp border of a wall, the
+/// strip is cut off there. That is an end like any other while part of the
+/// contact is on the wall, as beside a hole in it. Where none is, the wall is
+/// lower than the strip is wide: nothing is left of the wall, and what is built
+/// is no round or bevel between the two faces. The exact way refuses there too
+/// (docs/RECIPE.md section 4.5). A contact along the border itself still fits.
+fn fits<'s, 'a: 's>(
+    read: &Read<'_>,
+    sides: impl Iterator<Item = (&'s Side<'a>, [f64; 2])>,
+    kind: &Blend,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    const PLACES: u32 = 8;
+    // For each wall of the run, whether the strip rests on it anywhere, and a
+    // place across from it.
+    let mut walls: Vec<(Arc<Surface>, bool, V)> = Vec::new();
+    for (side, [from, to]) in sides {
+        dec.charge_work(4 * u64::from(PLACES))?;
+        for k in 0..PLACES {
+            let t = from + (to - from) * (f64::from(k) + 0.5) / f64::from(PLACES);
+            let Some(section) = side.section(t) else {
+                continue;
+            };
+            for i in 0..2 {
+                let rests = read.place(side.on[i].face, section.q[i], ON_WALL) != Place::Out;
+                let own = &side.own[i].own;
+                match walls.iter_mut().find(|(wall, ..)| **wall == **own) {
+                    Some((_, some, _)) => *some |= rests,
+                    None => walls.push((Arc::clone(own), rests, section.q[1 - i])),
+                }
+            }
+        }
+    }
+    match walls.iter().find(|(_, rests, _)| !rests) {
+        Some((.., p)) => Err(kind.large(format!(
+            "the strip is wider than a face beside its edge near ({:.4}, {:.4}, {:.4})",
+            p[0], p[1], p[2]
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// A contact this near the border of a wall, in mm, is on the wall.
+const ON_WALL: f64 = 1e-5;
 
 /// What is asked of a body in which the edges a selection names were replaced,
 /// and those that run on from them.

@@ -15,7 +15,9 @@ use catallax_numbers::{Decider, Refusal};
 use super::apart::{Border, meeting};
 use super::chart::{Chart, Side};
 use super::check;
-use super::geom::{Bounds, Curve, Surface, V, along, cross, dist, dot, mul, norm, sub, unit};
+use super::geom::{
+    Bounds, Curve, Frame, Surface, V, along, cross, dist, dot, mul, norm, sub, unit,
+};
 use super::read::seams;
 use super::roots;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
@@ -117,6 +119,8 @@ struct Work<'a> {
     /// The faces of the other solid that go through a face along a piece of
     /// a shared curve: by the face's side, the face and the piece.
     passes: BTreeMap<[usize; 3], BTreeSet<usize>>,
+    /// The pieces along which two faces only touch.
+    touching: BTreeSet<usize>,
 }
 
 impl<'a> Work<'a> {
@@ -158,6 +162,7 @@ impl<'a> Work<'a> {
             pieces: Vec::new(),
             of_edges: 0,
             passes: BTreeMap::new(),
+            touching: BTreeSet::new(),
             reads,
             vertices,
         })
@@ -1409,9 +1414,18 @@ struct Cuts<'a> {
     partners: BTreeMap<(usize, usize), Vec<usize>>,
     /// Pieces of edges that lie on the other's boundary.
     shared: BTreeSet<usize>,
+    /// Lines and circles along which two faces only touch.
+    contacts: Vec<Contact>,
     /// Whether the second is an open sheet.
     open: bool,
 }
+
+/// A curve along which a face of each solid touches the other's.
+type Contact = ([usize; 2], Section);
+
+/// A curve along which two faces of one of the solids touch: its number, the
+/// faces and the curve.
+type OwnContact = (usize, [usize; 2], Section);
 
 impl Cuts<'_> {
     /// The parts that some pieces cut a face into.
@@ -1533,11 +1547,14 @@ const SLACK: f64 = super::sheet::JOINT;
 /// Finds where two boundaries meet. `None` where their boxes do not.
 ///
 /// Where the second is an open sheet, it tells which pairs of faces share
-/// nothing but edges it has already, and which lie in one surface.
+/// nothing but edges it has already, and which lie in one surface. The faces are
+/// cut along the contacts in `along` too.
 fn cuts<'a>(
     target: &'a Solid,
     tool: &'a Solid,
     sheet: Option<&Sheet>,
+    along_contacts: &[Contact],
+    own_contacts: &[OwnContact],
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Option<Cuts<'a>>, Refusal> {
@@ -1581,7 +1598,8 @@ fn cuts<'a>(
     });
     let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     // The curves that pairs of faces share, each with the corners on both.
-    let mut found: Vec<([usize; 2], Section, Vec<usize>)> = Vec::new();
+    let mut found: Vec<([usize; 2], Section, Vec<usize>, bool)> = Vec::new();
+    let mut contacts: Vec<Contact> = Vec::new();
     let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
     let widest = widest_corner(size.max(other));
     for a in 0..target.faces.len() {
@@ -1613,7 +1631,7 @@ fn cuts<'a>(
             let bounds = common.grown(1e-3 + 1e-3 * work.reads[1].bounds.size());
             let surfaces = [&*target.faces[a].surface, &*tool.faces[b].surface];
             let Shared {
-                curves,
+                mut curves,
                 corners,
                 touch,
             } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
@@ -1622,6 +1640,21 @@ fn cuts<'a>(
                     && work.reads[1].place(b, *p, JOIN) != Place::Out
             };
             let touch: Vec<V> = touch.into_iter().filter(on_both).collect();
+            if sheet.is_none() {
+                for p in &touch {
+                    let known = contacts.iter().filter(|(faces, _)| *faces == [a, b]);
+                    if known
+                        .into_iter()
+                        .all(|(_, curve)| dist(curve.near(*p), *p) > CONTACT)
+                        && let Some(curve) = contact(surfaces, *p, &bounds)
+                    {
+                        contacts.push(([a, b], curve));
+                    }
+                }
+            }
+            let crossing = curves.len();
+            let cut = along_contacts.iter().filter(|(faces, _)| *faces == [a, b]);
+            curves.extend(cut.map(|(_, curve)| curve.clone()));
             if !touch.is_empty() {
                 near.push(touch);
             }
@@ -1671,7 +1704,8 @@ fn cuts<'a>(
             found.extend(
                 curves
                     .into_iter()
-                    .map(|curve| ([a, b], curve, both.clone())),
+                    .enumerate()
+                    .map(|(k, curve)| ([a, b], curve, both.clone(), k >= crossing)),
             );
         }
     }
@@ -1785,14 +1819,28 @@ fn cuts<'a>(
             .map(|piece| vec![work.pieces[*piece].middle()]),
     );
     // Every corner is on its edges by now. The curves are cut at them.
-    for ([a, b], curve, mut both) in found {
+    for ([a, b], curve, mut both, touches) in found {
         for v in on[0][a].intersection(&on[1][b]) {
             let v = work.stand(*v);
             if !both.contains(&v) {
                 both.push(v);
             }
         }
+        let first = work.pieces.len();
         add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
+        if touches {
+            work.touching.extend(first..work.pieces.len());
+        }
+    }
+    for (side, faces, curve) in own_contacts {
+        add_own(
+            &mut work,
+            &on[*side],
+            &mut inner[*side],
+            *side,
+            *faces,
+            curve,
+        );
     }
     stands.extend((stands.len()..work.pieces.len()).map(|i| (i, true)));
     Ok(Some(Cuts {
@@ -1802,11 +1850,53 @@ fn cuts<'a>(
         inner,
         partners,
         shared,
+        contacts,
         open: false,
     }))
 }
 
+/// The line or the circle through a point along which two surfaces that touch
+/// there keep touching, across a box. `None` where they touch at the point only,
+/// or along another curve.
+fn contact(surfaces: [&Surface; 2], p: V, bounds: &Bounds) -> Option<Section> {
+    let both = |q: V| {
+        let gap = |s: &Surface| s.foot(q, None).signed.abs();
+        surfaces.iter().all(|s| gap(s) <= CONTACT)
+    };
+    surfaces.iter().find_map(|s| {
+        let straight = match s {
+            Surface::Cylinder { f, .. } => Some(f.z),
+            Surface::Cone { f, r, slope } => unit(sub(p, along(f.o, f.z, -r / slope))),
+            _ => None,
+        };
+        if let Some(line) = straight.and_then(|d| Section::line(p, d, bounds)) {
+            let [from, to] = line.range;
+            let at = |k: i32| line.curve.point(from + (to - from) * f64::from(k) / 16.0);
+            if (0..=16).all(|k| both(at(k))) {
+                return Some(line);
+            }
+        }
+        let (o, z) = s.axis()?;
+        let o = along(o, z, dot(sub(p, o), z));
+        let r = dist(o, p);
+        let f = Frame::new(o, z, Some(sub(p, o)))?;
+        let ring = Section::round(f, r, r);
+        let at = |k: i32| {
+            ring.curve
+                .point(f64::from(k) * std::f64::consts::TAU / 16.0)
+        };
+        (r > JOIN && (0..16).all(|k| both(at(k)))).then_some(ring)
+    })
+}
+
 /// The Boolean of two lumps.
+///
+/// Where a face of the tool only touches a face of the target from inside, no
+/// face is cut there, and the body is one piece with a wall of no thickness
+/// along the contact. Where that wall is all that holds two pieces together,
+/// as beside a bore as wide as its block, there are two pieces and no wall. So
+/// the faces are then cut along the contacts too, and the cut stands where
+/// the body falls apart by it.
 fn pair(
     target: &Solid,
     tool: &Solid,
@@ -1814,13 +1904,142 @@ fn pair(
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Outcome, Refusal> {
-    let Some(cuts) = cuts(target, tool, None, near, dec)? else {
-        return Ok(if kind == Kind::Intersect {
+    let (made, contacts) = pair_along(target, tool, kind, (&[], &[]), near, dec)?;
+    let Outcome::Joined(whole) = &made else {
+        return Ok(made);
+    };
+    if kind == Kind::Unite {
+        return Ok(made);
+    }
+    let mut own = own_contacts(0, target, dec)?;
+    own.extend(own_contacts(1, tool, dec)?);
+    if contacts.is_empty() && own.is_empty() {
+        return Ok(made);
+    }
+    let mut close = Vec::new();
+    match pair_along(target, tool, kind, (&contacts, &own), &mut close, dec) {
+        Ok((Outcome::Joined(parted), _)) if parted.shells().len() > whole.shells().len() => {
+            near.extend(close);
+            Ok(Outcome::Joined(parted))
+        }
+        // A contact that ends inside a face holds nothing together.
+        Err(refusal) if refusal.undecided().is_some() => Err(refusal),
+        _ => Ok(made),
+    }
+}
+
+/// The lines and circles along which a solid touches itself already.
+fn own_contacts(side: usize, solid: &Solid, dec: &mut Decider) -> Result<Vec<OwnContact>, Refusal> {
+    let mut out: Vec<OwnContact> = Vec::new();
+    if solid.touches.is_empty() {
+        return Ok(out);
+    }
+    let read = Read::new(solid, dec)?;
+    for p in &solid.touches {
+        dec.charge_work(4)?;
+        let here: Vec<usize> = (0..solid.faces.len())
+            .filter(|face| {
+                read.boxes[*face].grown(CONTACT).holds(*p)
+                    && solid.faces[*face].surface.foot(*p, None).signed.abs() <= CONTACT
+                    && read.place(*face, *p, CONTACT) != Place::Out
+            })
+            .collect();
+        for (i, a) in here.iter().enumerate() {
+            for b in &here[i + 1..] {
+                let level = norm(cross(read.normal(*a, *p), read.normal(*b, *p))) < 1e-3;
+                let known = out.iter().any(|(_, faces, curve)| {
+                    *faces == [*a, *b] && dist(curve.near(*p), *p) <= CONTACT
+                });
+                let bounds = read.boxes[*a].overlap(&read.boxes[*b]).grown(1e-3);
+                let surfaces = [a, b].map(|face| &*solid.faces[*face].surface);
+                if level
+                    && !known
+                    && let Some(curve) = contact(surfaces, *p, &bounds)
+                {
+                    out.push((side, [*a, *b], curve));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cuts two faces of one solid along a curve on which they touch, from corner
+/// to corner. The rims of walls that touch share a corner there.
+fn add_own(
+    work: &mut Work<'_>,
+    on: &[BTreeSet<usize>],
+    inner: &mut [BTreeSet<usize>],
+    side: usize,
+    faces: [usize; 2],
+    section: &Section,
+) {
+    let curve = Arc::new(section.curve.clone());
+    let mut at: Vec<(f64, usize)> = Vec::new();
+    for v in on[faces[0]].union(&on[faces[1]]) {
+        let (v, p) = (work.stand(*v), work.vertices[work.stand(*v)]);
+        let t = curve.project(p.p, 0.5 * (section.range[0] + section.range[1]));
+        let known = at.iter().any(|(_, w)| *w == v);
+        if !known && dist(curve.point(t), p.p) <= CONTACT + p.tol {
+            at.push((t, v));
+        }
+    }
+    at.sort_by(|x, y| x.0.total_cmp(&y.0));
+    if section.closed
+        && let Some(first) = at.first().copied()
+    {
+        at.push((first.0 + section.range[1] - section.range[0], first.1));
+    }
+    for pair in at.windows(2) {
+        let [(from, a), (to, b)] = [pair[0], pair[1]];
+        let piece = Piece {
+            curve: Arc::clone(&curve),
+            range: [from, to],
+            ends: [a, b],
+            tol: CONTACT,
+        };
+        let middle = piece.middle();
+        let within = |face: usize| work.reads[side].place(face, middle, CONTACT) == Place::In;
+        if piece.length() > CONTACT && faces.into_iter().all(within) {
+            work.pieces.push(piece);
+            let piece = work.pieces.len() - 1;
+            work.touching.insert(piece);
+            for face in faces {
+                inner[face].insert(piece);
+            }
+        }
+    }
+}
+
+/// [`pair`], with the faces cut along some contacts between the two solids
+/// and in each. Returns the contacts found between them, too.
+fn pair_along(
+    target: &Solid,
+    tool: &Solid,
+    kind: Kind,
+    (between, own): (&[Contact], &[OwnContact]),
+    near: &mut Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<(Outcome, Vec<Contact>), Refusal> {
+    let Some(mut cuts) = cuts(target, tool, None, between, own, near, dec)? else {
+        let outcome = if kind == Kind::Intersect {
             Outcome::Empty
         } else {
             Outcome::Apart
-        });
+        };
+        return Ok((outcome, Vec::new()));
     };
+    let contacts = std::mem::take(&mut cuts.contacts);
+    Ok((made(&cuts, [target, tool], kind, dec)?, contacts))
+}
+
+/// What two lumps make, once their faces are cut.
+fn made(
+    cuts: &Cuts<'_>,
+    [target, tool]: [&Solid; 2],
+    kind: Kind,
+    dec: &mut Decider,
+) -> Result<Outcome, Refusal> {
     let work = &cuts.work;
     // Cut the faces.
     let mut all: Vec<Region> = Vec::new();
@@ -2074,7 +2293,7 @@ pub(super) struct Stand {
 /// returned. Such a border in a boundary of other borders too refuses.
 pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glued, Refusal> {
     let mut near = Vec::new();
-    let Some(mut cuts) = cuts(body, &sheet.solid, Some(sheet), &mut near, dec)? else {
+    let Some(mut cuts) = cuts(body, &sheet.solid, Some(sheet), &[], &[], &mut near, dec)? else {
         return Ok(Glued::Lost);
     };
     cuts.open = true;
@@ -3280,7 +3499,7 @@ fn classify(
             }
             let region = &all[i];
             for d in region.loops.iter().flatten() {
-                if d.piece < work.of_edges {
+                if d.piece < work.of_edges || work.touching.contains(&d.piece) {
                     continue;
                 }
                 let beside = all.iter().enumerate().find_map(|(j, other)| {
@@ -3314,7 +3533,8 @@ fn classify(
     let classes: Vec<Class> = classes.into_iter().map(|c| c.expect("a class")).collect();
     // Two faces go through each other along the curve they share, so of each
     // face one side of it is in the other body and one is out.
-    // A piece may part two faces of one body, where they touch along it.
+    // A piece may part two faces of one body, where they touch along it. And
+    // where a face of each only touches the other's, both sides are alike.
     let mut sides: BTreeMap<[usize; 3], Vec<Class>> = BTreeMap::new();
     for (region, class) in all.iter().zip(&classes) {
         for d in region.loops.iter().flatten() {
@@ -3327,7 +3547,12 @@ fn classify(
         }
     }
     for ([_, _, piece], found) in sides {
-        if !matches!(found[..], [Class::In, Class::Out] | [Class::Out, Class::In]) {
+        let good = if work.touching.contains(&piece) {
+            found.windows(2).all(|pair| pair[0] == pair[1])
+        } else {
+            matches!(found[..], [Class::In, Class::Out] | [Class::Out, Class::In])
+        };
+        if !good {
             let p = work.pieces[piece].middle();
             return Err(refuse(
                 "tolerant.section",

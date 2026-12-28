@@ -1243,6 +1243,11 @@ pub(crate) fn edge_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
     })
 }
 
+/// A box around a face, where one is known.
+pub(crate) fn face_bounds(model: &Model, face: FaceId) -> Option<HardwareBox> {
+    FaceFilters(BTreeMap::from([(face, std::sync::OnceLock::new())])).bounds(model, face)
+}
+
 impl FaceFilters {
     pub(crate) fn of<'a>(faces: impl IntoIterator<Item = &'a FaceId>) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self(

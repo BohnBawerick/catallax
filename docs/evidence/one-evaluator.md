@@ -29,22 +29,20 @@ Every file was opened, drawn, saved, opened again and edited in up to a dozen wa
 | | Main | Now |
 | --- | ---: | ---: |
 | Files that open | 422 | 422 |
-| Time to open them all | 1,033 s | 1,022 s |
-| Work to open them all | 3.622 billion | 3.620 billion |
+| Time to open them all | 950 s | 936 s |
+| Work to open them all | 3.622 billion | 3.500 billion |
 | Files that do not save, or do not open again | the same | the same |
-| Time to draw them all | 324 s | 37 s |
+| Time to draw them all | 300 s | 33 s |
 | Work to draw them all | 1.40 billion | 0.59 billion |
 | Edits built | 4,382 | 4,501 |
 | Edits refused with a reason | 190 | 87 |
 | Edits that run out of allowance | 54 | 38 |
-| Time for the 4,381 edits both build | 5,112 s | 4,046 s |
+| Time for the 4,381 edits both build | 4,691 s | 3,531 s |
 | Work for them | 8.10 billion | 6.26 billion |
 
 Main refuses 102 edits here that it built at batch 66, all with "an edge of the written file leaves its faces". They are built again, with volumes within 1e-7 of those at batch 66. Of the 4,189 volumes measured both here and with main at batch 66, 9 differ by more than 1e-6. The largest difference is 1.7e-4, a chamfer of `nir-143`.
 
-Drawing takes about a ninth of the time, and the edits together a fifth less.
-
-**Some edits are slower than with main at batch 67.** Of the 4,381, 62 take more than half as long again, 40 more than twice and 18 more than three times as long. They are on eight parts: `fin-014`, `fin-020`, `nir-020`, `nir-039`, `nir-077`, `nir-084`, `nir-085` and `pri-017`. The worst is a slot in `fin-014`, 25 s where main takes 3.3 s. The largest loss in seconds is a slot in `fin-020`, 83 s where main takes 20 s. Their recorded work is lower than main's, so the work count does not show this. For 60 of the 62, main at batch 66 was slow as well, measured on another day's runners. Batch 67 made them faster, and that gain is lost here. The likely cause is that its own search for turned profiles is replaced by the shared one, but no profile of these edits has been taken. This is left to do.
+Drawing takes about a ninth of the time, and the edits together a quarter less. Of the 4,381 edits none takes twice as long as with main, and two take more than half as long again, by 14 and 45 milliseconds. An earlier state took up to seven times as long for edits of turned parts: 25 s for a slot in `fin-014` that takes main 3 s. The recorded work was lower all the while, so it does not show such a thing.
 
 Freeform solids are cut, drilled, rounded and joined in [`form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) and built in [`forms.rs`](../../crates/catallax-features/tests/forms.rs). Their volumes are worked out another way in the tests, and all agree.
 
@@ -58,6 +56,7 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | 102 edits that main refuses since batch 67 are built | `az9-001`, `fen-004`, `fin-020`, `lou-001`, `nir-023`, `nir-024`, `pri-001`, `pri-002` and 15 more | Main writes an edge that leaves its face. It fits the seam fault shown below on closed faces, but was not traced on these parts | Better. Same volumes as at batch 66 |
 | Two fillets are built that were refused | `nir-029`, `nir-176` | Both turn on last digits at a corner | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged |
 | One fillet is refused that was built | `nir-186` | It turns on last digits at a corner: "two boundaries of a face touch where they share no corner". `nir-176`, the same fillet on the mirrored part, is refused by main at batch 66 and built here | A loss |
+| One body of seven is approximate that was exact | `tur-009` | The search for an exact solid leaves room to read the file now, and ends sooner | A loss for that body. With main nothing could be read of this file after it was opened |
 | One more body is drawn | `az9-001` | Drawing it ran out of allowance before | Better |
 | Two parts are drawn 1.5 % larger, two 0.04 % larger | `nir-215`, `nir-216`, `tur-004`, `tur-009` | The old drawing used nearly all its allowance and has fewer triangles | Better, nearer to the solid |
 | One part is drawn 0.006 % smaller | `nir-030` | Other points of the same surface, inside the drawing tolerance | Neither better nor worse |
@@ -74,6 +73,8 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | Each question built the search of its spline again | It was not kept | Edits, hidden lines, deformations | It is kept beside the spline. A copy starts without it |
 | A foot could stop 0.00001 mm short, where a ball is about as large as the bend it rolls on | After one step that came no nearer, steps no longer used the bend of the surface, and steps of the slopes alone never end there | Every point about as far off as the surface bends, or farther | The bends are damped and never dropped. A step ends where the move that is left says nothing, not where the pull does |
 | A hollowed bottle was refused | The proof that two sheets keep apart measured from the chords of their shared edge, which leave it by more than the parts it judges | Sheets that share a bent edge | It measures from the edge |
+| An edit of a turned part took up to seven times as long as with main | Only one dear bound could close the part of a profile round the foot, so it was halved many times for every question | Every turned face | A profile that is flat with its axis is laid into its half plane once and searched as the plain curve it is |
+| A file could be opened and then not be read, also on main | The search for an exact solid could spend all of the allowance | Every file whose search runs out: 115 of 628 measured, public ones among them | The search leaves what building the solid had cost. Reading took at most 0.84 of that |
 
 [`binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) holds the nearest points against a search by force: points on both axes of a conic and from 1e-300 to 0.3 beside them, axes up to ten kilometres away, rings of every kind, groups of spans, steps along a seam into a pole, and closed faces up to 100,000 times as long as wide. Faults put back on purpose make a test fail. The fold is tested on a ring, a dome and a turned spline in `strip.rs`.
 
@@ -96,7 +97,15 @@ A right volume does not prove a file right, since a reader may repair it. So the
 | On the 117 steps: both uses on one border, inside out | 6 and 16 of 73 | 0 of 92 |
 | On the 294 steps | 13 and 39 of 289 | 0 and 2 of 315 |
 
-**Left.** The two are mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`). Main writes both the same way. OpenCASCADE reads the right volume from them. The 9 and 20 refusals are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
+These three sets were run before the last two changes, the search of flat profiles and the room for reading. After them 105 steps on 14 parts and the 422 public files were run again, and no volume moved.
+
+**Left.**
+
+- Two mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`) have their seam inside out. Main writes both the same way. OpenCASCADE reads the right volume from them.
+- Two joins of an ellipsoid with a block hold the right solid, and OpenCASCADE's mesh of the file fills the wrong side. Two paths of the hole miss each other by a last digit at a corner. The lane that owns the writer has the cause and a fix.
+- One hollow of a ball with its pole beside the opening is wrong: the file holds 233,211 mm3, the drawing is open, and about 233,934 would be right. Main refuses it.
+- Three steps that main builds are refused, each with an edge or a border through a pole: a hollow of a cone, a hollow of a dome and a cut of a ball.
+- The 9 and 20 refusals above are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
 
 A public part, census 00004544, is mirrored again. It was refused since batch 66, because the search went down once from each long box of a swept ellipse and ended on its far side.
 

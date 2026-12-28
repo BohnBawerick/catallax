@@ -241,6 +241,68 @@ pub fn mass_properties(
     ))
 }
 
+/// Each mass property by itself, proven or with the reason it is not.
+///
+/// The centroid is asked only where the volume is proven, and the inertia only
+/// where the centroid is: otherwise each has the refusal of the one it needs.
+#[derive(Clone, Debug)]
+pub struct PropertiesInTurn {
+    /// Volume.
+    pub volume: Answered<Enclosure>,
+    /// Surface area.
+    pub area: Answered<Enclosure>,
+    /// Centre of mass; `None` exactly for an empty body.
+    pub centroid: Answered<Option<[Enclosure; 3]>>,
+    /// Unit-density inertia about the centroid. `None` for an empty body.
+    pub inertia: Answered<Option<InertiaTensor>>,
+}
+
+/// Asks for the mass properties one after another, the volume first, each with
+/// at most `each` units of the request's work.
+///
+/// [`mass_properties`] answers all of them or refuses. The properties of one
+/// body can differ in cost by a hundred times: where a round stands on a spline
+/// wall the volume is a few line integrals, and each of the six second moments
+/// a long one. A request for all of them then spends its whole allowance on
+/// the last, and its refusal takes the volume with it. Here a property that
+/// runs out of its share refuses alone with [`catallax_numbers::ATTEMPT_CAP`],
+/// gives its work back, and leaves the others as they were proven. The share
+/// is a number of work units, so the answer is the same on every machine.
+///
+/// An error is a body that has no mass properties at all.
+pub fn properties_in_turn(
+    model: &Model,
+    body: BodyId,
+    accuracy: &Accuracy,
+    each: u64,
+    dec: &mut Decider,
+) -> Result<PropertiesInTurn, Refusal> {
+    fn capped<T>(each: u64, run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+        catallax_numbers::capped_attempt(|| {
+            catallax_numbers::cap_attempt(each);
+            run()
+        })
+    }
+    require_solid(model, body)?;
+    accuracy.validate();
+    let volume = capped(each, || volume(model, body, accuracy, dec));
+    let area = capped(each, || area(model, body, accuracy, dec));
+    let centroid = match &volume {
+        Err(refusal) => Err(refusal.clone()),
+        Ok(_) => capped(each, || centroid(model, body, accuracy, dec)),
+    };
+    let inertia = match &centroid {
+        Err(refusal) => Err(refusal.clone()),
+        Ok(_) => capped(each, || inertia(model, body, accuracy, dec)),
+    };
+    Ok(PropertiesInTurn {
+        volume,
+        area,
+        centroid,
+        inertia,
+    })
+}
+
 /// Requests volume, area and centroid without requesting inertia. Each property
 /// retains its own budget; edge traces and failed sphere-gauge attempts are shared.
 pub fn volume_area_centroid(

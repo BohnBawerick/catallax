@@ -492,7 +492,7 @@ fn a_deadline_during_the_first_reading_of_a_large_net() {
 /// level of the top. Nothing is near anything.
 #[test]
 fn a_part_beside_a_spline_face() {
-    for (what, x) in [("5 mm beyond the low side of the patch", -5.0), ("5 mm beyond its high side", 15.0)] {
+    for (what, x, reach) in [("a tetrahedron well clear of the face", -5.0, -4.0), ("the same with one corner lifted and reaching over the face, 2 mm above it", -5.0, 1.0)] {
         let mut dec = Decider::default();
         let mut m = Model::new();
         let (on, back) = (Sense::Same, Sense::Reversed);
@@ -556,7 +556,7 @@ fn a_part_beside_a_spline_face() {
             let surface = m.geom_mut().add_surface(surface);
             faces.push(m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None }));
         }
-        let t = [[x, 5.0, 9.0], [x, 5.0, 11.0], [x + 1.0, 5.0, 10.0], [x, 6.0, 10.0]];
+        let t = [[x, 5.0, 9.0], [reach, 5.0, 12.0], [x, 6.0, 9.0], [x, 5.0, 12.0]];
         let tv: Vec<_> = t.iter().map(|a| vertex(&mut m, pf(a[0], a[1], a[2]), Some("0.001"))).collect();
         let mut te = std::collections::BTreeMap::new();
         for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {

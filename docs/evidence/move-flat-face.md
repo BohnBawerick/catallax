@@ -1,6 +1,6 @@
 # Moving a flat face
 
-Measured on 28 December 2026 on Linux x86, release builds, against main at `fdc0f768d`.
+Measured on 28 and 29 December 2026 on Linux x86, release builds. "Before" is main at `fdc0f768d`.
 
 ## Root cause
 
@@ -53,27 +53,31 @@ Each sampled face was moved, saved, and read by OpenCASCADE 8.0.1 beside the bod
 | Set | Moves | Give a result | True limit | Refused otherwise |
 | --- | --- | --- | --- | --- |
 | 422 files, before | 2,020, by 0.1 mm outward | 245 (12%) | | |
-| 422 files, 0.1 mm out and in | 4,186 | 3,618 (86%) | 212 (5%) | 356 (9%) |
-| 190 fresh files, 0.1 mm out and in | 1,602 | 1,541 (96%) | 16 (1%) | 45 (3%) |
-| 190 fresh files, 1 mm out and in | 1,602 | 1,412 (88%) | 88 (5%) | 102 (6%) |
-| 190 fresh files, 5 mm out and in | 1,602 | 1,276 (80%) | 188 (12%) | 138 (9%) |
+| 422 files, 0.1 mm out and in | 4,194 | 3,619 (86%) | 233 (6%) | 342 (8%) |
+| 190 fresh files, 0.1 mm out and in | 1,930 | 1,851 (96%) | 19 (1%) | 60 (3%) |
+| 190 fresh files, 1 mm out and in | 1,930 | 1,706 (88%) | 106 (5%) | 118 (6%) |
+| 190 fresh files, 5 mm out and in | 1,930 | 1,519 (79%) | 257 (13%) | 154 (8%) |
 
-A true limit is a move at which the neighbours have closed over the face, nothing of the body is left, or the ground beside the face would go too. 370 of the other refusals say how far the face can go.
+A true limit is a move at which the neighbours have closed over the face, nothing of the body is left, or the ground beside the face would go too. 928 of all 1,289 refusals say how far the face can go.
 
-None of the 7,847 results was found wrong. What was asked of each:
+None of the 8,695 results was found wrong. What was asked of each:
 
 - The volume is the area of the face times the move, with what the sides that lean and the roundings add, within 2%. Where a side ends on the way, or a body with ball and spline faces has a volume that OpenCASCADE itself gives differently by its two methods, the volume alone says nothing.
 - No point away from the move changes sides, and points over the old face have changed sides, of 290 tried on each result.
 - Where the volume alone does not settle it, the body is measured along 6,000 lines square to the face, before and after. No line may change by less than nothing or by more than the move, but beside a rounding that slid, and the sum has to be the change of volume.
 - For the same results, every face lies on a surface of the body before, on the moved plane, on a moved rounding or bevel, or on a wall square to the face.
 
-11 results met one of these only in part. Each of them, or its twin in a copy of the same part, was looked at by itself.
+Some 65 results met one of these only in part. In most of them a rounding slid along what it rests on, as it should. One of each kind was looked at by itself.
 
-The figures are of the last version but for one check, that a face which is gone has come through. It can only change rows whose face is gone, so those 95 were run again: 12 are refused since, because the neighbours had closed over the face before it came through. One heat sink of over a thousand faces ran past the time limit of the run and is not counted. Three of its moves were made by hand: all gave a result, in 21, 22 and 171 s on a busy machine.
+These questions do not see everything. They ask how high a change reaches and not how far sideways, so they let through a boss that took sloped or round ground along. A review found that. The ground is now found from the shape of the body, with tests for ground that is sloped, a shaft and a ball. 19 moves of the two sets are refused since. Each would cut something beside the face too: a sloped arm, a peg on a side, a collar level with the face, the next tooth of a gear.
 
-The median move takes 0.7 s on the 422 files and 0.05 s on the fresh ones, and 95 of 100 take less than 8.1 s and 1.6 s.
+A refusal's distance was tried on 980 random parts, blocks with bosses, pockets, holes and some rounded or bevelled edges: every distance that was offered has a result.
 
-Tests in `crates/catallax-features/tests/tolerant_parts.rs` hold moved bodies to formulas along 400 random lines: a box with every edge rounded, a boss and a hole that end on the way, a slab with round ends, sides that lean and close, and a bevel round rounded corners. One test plants faults and asks the check to find them: a body that did not move, one that moved half way or twice as far, and one with a hole somewhere else.
+After that main got one point search for every spline, and a side turned from a spline is carried on along its curve instead of getting a square wall. A tenth of the files was run again: 930 of 931 moves still give a result, with volumes that agree to a part in 8,000 or better. On `nir-124` a curve can no longer be followed closely enough. Of the 183 face moves in the [list of public parts](../PART-CHECK.md) 80 give a result that main refuses.
+
+The median move takes 0.7 s on the 422 files and 0.06 s on the fresh ones, and 95 of 100 take less than 10.4 s and 1.8 s. The longest took 61 s on a runner that made four at a time.
+
+Tests in `crates/catallax-features/tests/tolerant_parts.rs` hold moved bodies to formulas along 400 random lines: a box with every edge rounded, a boss and a hole that end on the way, a slab with round ends, sides that lean and close, a side turned from a curve, a dome, and a bevel round rounded corners. One test plants faults and asks the check to find them: a body that did not move, one that moved half way or twice as far, and one with a hole somewhere else.
 
 ## What still refuses
 
@@ -88,4 +92,4 @@ A refusal of the first two kinds suggests to extrude from the face, or to cut in
 - A rounding keeps its radius, so a tip between two sides that meet at a small angle can go back much farther than the move. On a spoke whose sides meet at 15 degrees, 1 mm on one side takes 3.9 mm off the tip.
 - One flat of a bevel round rounded corners moves the whole bevel.
 - A result is within a stated tolerance and no exact model, as after a round on such a part.
-- A refusal costs up to about twice what the move itself would, because the farthest move that works is searched for. On large spline bodies that can take a minute, and a body of over a thousand faces can take longer for the move itself.
+- A refusal costs a few times what the move itself would, because the farthest move that works is searched for, and then made and checked. On large spline bodies that can take a minute, and a body of over a thousand faces can take longer for the move itself.

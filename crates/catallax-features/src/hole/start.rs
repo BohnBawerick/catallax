@@ -12,6 +12,9 @@ use super::*;
 /// What is built is then settled exactly.
 const ON: f64 = 1e-6;
 
+/// The least room, in millimetres, for a tool to start in the open.
+const ROOM: f64 = 1e-3;
+
 /// How far a tool goes above its placement point.
 #[derive(Clone, Debug)]
 pub enum ToolStart {
@@ -130,11 +133,15 @@ pub fn find(
             }
         }
     }
-    let ahead = |plane: &Plane| {
+    // The least height at which something may stand in front of a plane.
+    let front = |plane: &Plane| {
         let (o, n) = (point(&plane.origin), unit(vector(&plane.normal)));
-        over.iter().any(|face| face_reach(model, *face, o, n) > ON)
+        over.iter()
+            .filter(|face| face_reach(model, **face, o, n) > ON)
+            .map(|face| -face_reach(model, *face, column.p, column.w))
+            .fold(f64::INFINITY, f64::min)
     };
-    if level.iter().any(|(_, plane)| !ahead(plane)) {
+    if level.iter().any(|(_, plane)| front(plane) == f64::INFINITY) {
         return Ok(ToolStart::Beyond);
     }
     // Questions may add points to a model, and these are not the result's.
@@ -148,6 +155,15 @@ pub fn find(
     if let Some(first) = on.first()
         && on.iter().all(|next| same(first, next))
     {
+        // A tool that starts in the open touches nothing where it starts.
+        let lean = -dot(unit(vector(&first.normal)), column.w);
+        let top = column.r * (1.0 - lean * lean).max(0.0).sqrt() / lean;
+        let front = front(first);
+        if front - top > ROOM
+            && let Some(height) = Rational::from_f64_exact(0.5 * (top + front))
+        {
+            return Ok(ToolStart::Height(Real::from(height)));
+        }
         return settle(tool, first, dec);
     }
     let solid = EditSolid::of_model(model, body, dec)?;

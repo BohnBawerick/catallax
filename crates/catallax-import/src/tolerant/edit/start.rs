@@ -27,6 +27,10 @@ use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, rays, refuse};
 /// Closer than this, in millimetres, a place is on a face.
 const ON: f64 = 1e-6;
 
+/// The least room, in millimetres, for a tool to start in the open: a height a
+/// face is bounded by may be higher than the face.
+const ROOM: f64 = 1e-3;
+
 /// How far the tool of a hole goes above its placement point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HoleStart {
@@ -235,24 +239,28 @@ fn start_face(read: &Read, column: &Column, dec: &mut Decider) -> Result<Start, 
     Ok(one(read, &level, p))
 }
 
-/// Whether nothing of the body but its start face's own plane is in front of
-/// that plane over the mouth.
-fn clear(read: &Read, column: &Column, (point, normal): Side) -> bool {
-    (0..read.solid.faces.len()).all(|face| {
-        let Some([_, high]) = column.heights(read, face) else {
-            return true;
-        };
-        if high <= ON {
-            return true;
-        }
-        let front = |q: V| dot(sub(q, point), normal) > ON;
+/// The least height above the placement point at which something of the body
+/// may stand in front of its start face's plane over the mouth: endless where
+/// nothing does.
+fn front_from(read: &Read, column: &Column, (point, normal): Side) -> f64 {
+    let front = |q: V| dot(sub(q, point), normal) > ON;
+    let ahead = |face: usize| {
         if read.solid.faces[face].surface.plane_frame().is_some() {
             let mut uses = read.solid.faces[face].loops.iter().flatten();
-            !uses.any(|u| read.chords[u.edge].p.iter().any(|q| front(*q)))
+            uses.any(|u| read.chords[u.edge].p.iter().any(|q| front(*q)))
         } else {
-            !read.boxes[face].corners().iter().any(|q| front(*q))
+            read.boxes[face].corners().iter().any(|q| front(*q))
         }
-    })
+    };
+    (0..read.solid.faces.len())
+        .filter_map(|face| Some((face, column.heights(read, face)?)))
+        .filter(|(face, [_, high])| *high > ON && ahead(*face))
+        .fold(f64::INFINITY, |least, (_, [low, _])| least.min(low))
+}
+
+/// A height in the open space between two, where there is room for one.
+fn between(top: f64, front: f64) -> Option<HoleStart> {
+    (front - top > ROOM).then(|| HoleStart::Height(0.5 * (top + front)))
 }
 
 pub(crate) fn find(
@@ -277,18 +285,28 @@ pub(crate) fn find(
     let face = start_face(&read, &column, dec)?;
     read.charge(dec)?;
     match face {
-        Start::None => Ok(HoleStart::Height(0.0)),
+        Start::None => {
+            let low = |face: usize| column.heights(&read, face).filter(|h| h[1] > ON);
+            let front = (0..solid.faces.len())
+                .filter_map(low)
+                .fold(f64::INFINITY, |least, [low, _]| least.min(low));
+            Ok(between(0.0, front).unwrap_or(HoleStart::Height(0.0)))
+        }
         Start::Flat((point, normal)) => {
-            if clear(&read, &column, (point, normal)) {
+            let front = front_from(&read, &column, (point, normal));
+            if front == f64::INFINITY {
                 return Ok(HoleStart::Beyond);
             }
+            // The highest place of the plane over the mouth.
             let lean = dot(normal, w);
             let lip = r * (1.0 - lean * lean).max(0.0).sqrt() / -lean;
-            Ok(if lip <= 1e-9 {
+            let top = dot(sub(p, point), normal) / lean + lip;
+            // A tool that starts in the open touches nothing where it starts.
+            Ok(between(top.max(0.0), front).unwrap_or(if lip <= 1e-9 {
                 HoleStart::Flush { point, normal }
             } else {
                 HoleStart::Behind { point, normal }
-            })
+            }))
         }
         Start::Curved(start) => in_front(&read, &column, &[start], dec),
         Start::Several(starts) => in_front(&read, &column, &starts, dec),
@@ -398,19 +416,16 @@ fn in_front(
     let beside = lip
         .iter()
         .any(|face| !known.contains(face) && inside(*face).is_some_and(|q| up(*face, q)));
-    // The gap must be plain to see: a box may be wider than its face.
-    if beside || front - top <= 1e-4 {
-        return Err(refuse(
+    if front == f64::INFINITY && !beside {
+        return Ok(HoleStart::Beyond);
+    }
+    between(top, front).filter(|_| !beside).ok_or_else(|| {
+        refuse(
             "hole.start-beside-wall",
             "part of the body stands beside the curved face this hole starts on, \
              within the width of the hole, so start the hole farther from it or cut it \
              with a tool of its own",
-        ));
-    }
-    Ok(if front.is_finite() {
-        HoleStart::Height(0.5 * (top + front))
-    } else {
-        HoleStart::Beyond
+        )
     })
 }
 

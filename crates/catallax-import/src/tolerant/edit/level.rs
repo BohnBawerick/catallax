@@ -949,12 +949,14 @@ impl Level<'_> {
             } else {
                 ((b, fb), (a, fa))
             };
+            let shapes = [a, b].map(|f| super::outline::Shape::of(&solid.faces[f].surface));
             let mut span = [f64::INFINITY, f64::NEG_INFINITY];
             for t in e.curve.samples(e.range) {
-                let (p, Some(way)) = (e.curve.point(t), e.curve.tangent(t)) else {
+                let Some(way) = e.curve.tangent(t) else {
                     continue;
                 };
-                let [n, m] = [a, b].map(|f| outward(&solid.faces[f], p));
+                let [n, m] =
+                    [(a, 0), (b, 1)].map(|(f, k)| outward_along(&solid.faces[f], &shapes[k], e, t));
                 let into =
                     |n: V, forward: bool| cross(n, if forward { way } else { mul(way, -1.0) });
                 let back = mul(into(n, fa), -1.0);
@@ -1953,16 +1955,17 @@ impl Build<'_> {
         let [low, high] = e.range;
         // The edge's point, the way to the first rail, the way round from it
         // and how far round.
+        let shapes = [a, b].map(|f| super::outline::Shape::of(&solid.faces[f].surface));
         let section = |t: f64| -> Option<(V, V, V, f64)> {
             let (p, d) = (e.curve.point(t), e.curve.tangent(t)?);
-            let n = outward(&solid.faces[a], p);
+            let n = outward_along(&solid.faces[a], &shapes[0], e, t);
             let from = mul(n, way);
             let back = cross(if fa { d } else { mul(d, -1.0) }, n);
             let back = unit(along(back, from, -dot(back, from)))?;
             let round = match far {
                 Some(far) => far,
                 None => {
-                    let m = mul(outward(&solid.faces[b], p), way);
+                    let m = mul(outward_along(&solid.faces[b], &shapes[1], e, t), way);
                     libm::atan2(dot(m, back), dot(m, from))
                 }
             };

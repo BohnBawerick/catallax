@@ -195,9 +195,17 @@ pub(super) fn open(
     });
     // How far a part is from what the two share.
     let away = |cell: &Cell| {
-        let along = edges
-            .iter()
-            .map(|edge| read.chords[*edge].nearest(cell.middle).0);
+        // The chords of an edge leave it by more than a small part is wide.
+        // What they leave open is read from the edge.
+        let along = edges.iter().map(|edge| {
+            let chords = &read.chords[*edge];
+            let gap = chords.nearest(cell.middle).0;
+            if gap > 2.0 * chords.sag + 4.0 * cell.reach {
+                gap
+            } else {
+                read.nearest_on(*edge, cell.middle).gap
+            }
+        });
         let at = corners.iter().map(|p| dist(*p, cell.middle));
         along.chain(at).fold(f64::INFINITY, f64::min)
     };

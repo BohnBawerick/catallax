@@ -198,11 +198,15 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             ("pattern", &pattern[..], 2.0 * BLOCK, 2),
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
+            // Of the one block the corner is put where its three flats meet. The
+            // other keeps it, 0.003 mm off them, and says so.
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(
-                (0.0029..0.01).contains(&tolerance),
-                "{which} {name}: {tolerance}"
-            );
+            let stated = if which == "numerical" {
+                0.0..1e-6
+            } else {
+                0.0029..0.01
+            };
+            assert!(stated.contains(&tolerance), "{which} {name}: {tolerance}");
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -1914,7 +1918,8 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!((0.0029..0.01).contains(&report.tolerance_mm));
+        // Its loose corner is put where its flats meet.
+        assert!((0.0..1e-6).contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);

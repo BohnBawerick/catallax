@@ -1087,6 +1087,9 @@ impl RationalPatch {
             affine::Preimage::Absent => return Ok(None),
             affine::Preimage::Unsupported => {}
         }
+        if let Some(found) = spline::swept_parameters(self, point, dec)? {
+            return Ok(found);
+        }
         // A turned profile gives its preimages one parameter at a time.
         if let [span] = self.spans()
             && let Some((eliminant, axis)) = turned_eliminant(self.carrier(), span, point)

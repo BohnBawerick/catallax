@@ -225,143 +225,145 @@ pub fn solid_from_mesh(
     fit: Option<&FitOptions>,
     dec: &mut Decider,
 ) -> Result<MeshSolid, Refusal> {
-    let refuse = |detail: &str| Err(Refusal::new("scene.mesh", detail));
-    let scale = mesh.millimetres_per_unit;
-    if !(scale.is_finite() && scale > 0.0) {
-        return refuse("the units must be a positive length");
-    }
-    dec.charge_work((mesh.points.len() + mesh.triangles.len()) as u64)?;
-    let points: Vec<[f64; 3]> = mesh
-        .points
-        .iter()
-        .map(|p| p.map(|x| x * scale + 0.0))
-        .collect();
-    if points.iter().flatten().any(|x| !x.is_finite()) {
-        return refuse("a vertex position is not a finite number");
-    }
-    let count = points.len();
-    if mesh
-        .triangles
-        .iter()
-        .flatten()
-        .any(|&v| v as usize >= count)
-    {
-        return refuse("a triangle names a vertex the mesh does not have");
-    }
-    let mut text = String::new();
-    let mut ids: HashMap<[u64; 3], u32> = HashMap::new();
-    let mut weld = |v: u32, text: &mut String| -> u32 {
-        let p = points[v as usize];
-        let next = ids.len() as u32;
-        *ids.entry(p.map(f64::to_bits)).or_insert_with(|| {
-            text.push_str(&format!("v {} {} {}\n", p[0], p[1], p[2]));
-            next
-        })
-    };
-    let mut faces = String::new();
-    let mut kept = Vec::new();
-    let mut empty_triangles = Vec::new();
-    for (t, triangle) in mesh.triangles.iter().enumerate() {
-        let [a, b, c] = triangle.map(|v| weld(v, &mut text) + 1);
-        if a == b || b == c || c == a {
-            empty_triangles.push(t as u32);
-        } else {
-            faces.push_str(&format!("f {a} {b} {c}\n"));
-            kept.push(t as u32);
+    crate::measured(|| {
+        let refuse = |detail: &str| Err(Refusal::new("scene.mesh", detail));
+        let scale = mesh.millimetres_per_unit;
+        if !(scale.is_finite() && scale > 0.0) {
+            return refuse("the units must be a positive length");
         }
-    }
-    if kept.is_empty() {
-        return refuse("the mesh has no triangles");
-    }
-    text.push_str(&faces);
-    let file = text.into_bytes();
-    let closed = ClosedMesh::read(&file, &Rational::one(), dec)?;
-    let original = |triangles: Vec<u32>| -> Vec<u32> {
-        triangles.into_iter().map(|t| kept[t as usize]).collect()
-    };
-    // Read before fitting, which may use up the time or the allowance.
-    let flat = closed.planar_faces(&[], dec)?;
-    let mut unfitted = Vec::new();
-    if let Some(options) = fit {
-        match bounded(dec, |dec| fitted(&closed, options, dec)) {
-            Ok(solid) => {
-                return Ok(MeshSolid {
-                    file: solid.step,
-                    sha256: solid.sha256,
-                    kind: SolidFile::Step,
-                    pose: solid.pose,
-                    takes_features: solid.takes_features,
-                    faces: solid
-                        .faces
-                        .into_iter()
-                        .map(|f| FittedFace {
-                            triangles: original(f.triangles),
-                            ..f
-                        })
-                        .collect(),
-                    unfitted: solid
-                        .unfitted
-                        .into_iter()
-                        .map(|u| Unfitted {
-                            triangles: original(u.triangles),
-                            ..u
-                        })
-                        .collect(),
-                    deviation_mm: solid.deviation_mm,
-                    empty_triangles,
-                });
-            }
-            // The mesh is a sound solid either way; only its fit was refused.
-            Err(refusal)
-                if matches!(
-                    refusal.code,
-                    "mesh-fit.free-form" | "mesh-fit.no-curved-face"
-                ) =>
-            {
-                unfitted.push(Unfitted {
-                    reason: refusal.detail.to_string(),
-                    triangles: kept.clone(),
-                });
-            }
-            Err(refusal) if refusal.code == "mesh-fit.not-solid" => {
-                unfitted.push(Unfitted {
-                    reason: "the fitted faces did not pass the solid checks".into(),
-                    triangles: kept.clone(),
-                });
-            }
-            Err(refusal)
-                if matches!(
-                    refusal.code,
-                    "numbers.deadline" | "numbers.operation-budget"
-                ) =>
-            {
-                unfitted.push(Unfitted {
-                    reason: "fitting its faces took too long".into(),
-                    triangles: kept.clone(),
-                });
-            }
-            Err(refusal) => return Err(refusal),
+        dec.charge_work((mesh.points.len() + mesh.triangles.len()) as u64)?;
+        let points: Vec<[f64; 3]> = mesh
+            .points
+            .iter()
+            .map(|p| p.map(|x| x * scale + 0.0))
+            .collect();
+        if points.iter().flatten().any(|x| !x.is_finite()) {
+            return refuse("a vertex position is not a finite number");
         }
-    }
-    Ok(MeshSolid {
-        sha256: catallax_import::sha256_hex(&file),
-        file,
-        kind: SolidFile::Mesh,
-        pose: Pose::identity(),
-        takes_features: true,
-        faces: flat
-            .into_iter()
-            .map(|face| FittedFace {
-                key: face.key(),
-                surface: plane_of(&closed, face.triangles[0]),
-                triangles: original(face.triangles),
-                deviation_mm: 0.0,
-                facet: fit.is_some(),
+        let count = points.len();
+        if mesh
+            .triangles
+            .iter()
+            .flatten()
+            .any(|&v| v as usize >= count)
+        {
+            return refuse("a triangle names a vertex the mesh does not have");
+        }
+        let mut text = String::new();
+        let mut ids: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut weld = |v: u32, text: &mut String| -> u32 {
+            let p = points[v as usize];
+            let next = ids.len() as u32;
+            *ids.entry(p.map(f64::to_bits)).or_insert_with(|| {
+                text.push_str(&format!("v {} {} {}\n", p[0], p[1], p[2]));
+                next
             })
-            .collect(),
-        unfitted,
-        deviation_mm: 0.0,
-        empty_triangles,
+        };
+        let mut faces = String::new();
+        let mut kept = Vec::new();
+        let mut empty_triangles = Vec::new();
+        for (t, triangle) in mesh.triangles.iter().enumerate() {
+            let [a, b, c] = triangle.map(|v| weld(v, &mut text) + 1);
+            if a == b || b == c || c == a {
+                empty_triangles.push(t as u32);
+            } else {
+                faces.push_str(&format!("f {a} {b} {c}\n"));
+                kept.push(t as u32);
+            }
+        }
+        if kept.is_empty() {
+            return refuse("the mesh has no triangles");
+        }
+        text.push_str(&faces);
+        let file = text.into_bytes();
+        let closed = ClosedMesh::read(&file, &Rational::one(), dec)?;
+        let original = |triangles: Vec<u32>| -> Vec<u32> {
+            triangles.into_iter().map(|t| kept[t as usize]).collect()
+        };
+        // Read before fitting, which may use up the time or the allowance.
+        let flat = closed.planar_faces(&[], dec)?;
+        let mut unfitted = Vec::new();
+        if let Some(options) = fit {
+            match bounded(dec, |dec| fitted(&closed, options, dec)) {
+                Ok(solid) => {
+                    return Ok(MeshSolid {
+                        file: solid.step,
+                        sha256: solid.sha256,
+                        kind: SolidFile::Step,
+                        pose: solid.pose,
+                        takes_features: solid.takes_features,
+                        faces: solid
+                            .faces
+                            .into_iter()
+                            .map(|f| FittedFace {
+                                triangles: original(f.triangles),
+                                ..f
+                            })
+                            .collect(),
+                        unfitted: solid
+                            .unfitted
+                            .into_iter()
+                            .map(|u| Unfitted {
+                                triangles: original(u.triangles),
+                                ..u
+                            })
+                            .collect(),
+                        deviation_mm: solid.deviation_mm,
+                        empty_triangles,
+                    });
+                }
+                // The mesh is a sound solid either way; only its fit was refused.
+                Err(refusal)
+                    if matches!(
+                        refusal.code,
+                        "mesh-fit.free-form" | "mesh-fit.no-curved-face"
+                    ) =>
+                {
+                    unfitted.push(Unfitted {
+                        reason: refusal.detail.to_string(),
+                        triangles: kept.clone(),
+                    });
+                }
+                Err(refusal) if refusal.code == "mesh-fit.not-solid" => {
+                    unfitted.push(Unfitted {
+                        reason: "the fitted faces did not pass the solid checks".into(),
+                        triangles: kept.clone(),
+                    });
+                }
+                Err(refusal)
+                    if matches!(
+                        refusal.code,
+                        "numbers.deadline" | "numbers.operation-budget"
+                    ) =>
+                {
+                    unfitted.push(Unfitted {
+                        reason: "fitting its faces took too long".into(),
+                        triangles: kept.clone(),
+                    });
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        Ok(MeshSolid {
+            sha256: catallax_import::sha256_hex(&file),
+            file,
+            kind: SolidFile::Mesh,
+            pose: Pose::identity(),
+            takes_features: true,
+            faces: flat
+                .into_iter()
+                .map(|face| FittedFace {
+                    key: face.key(),
+                    surface: plane_of(&closed, face.triangles[0]),
+                    triangles: original(face.triangles),
+                    deviation_mm: 0.0,
+                    facet: fit.is_some(),
+                })
+                .collect(),
+            unfitted,
+            deviation_mm: 0.0,
+            empty_triangles,
+        })
     })
 }
 
@@ -381,14 +383,16 @@ pub fn solids_from_brep_array(
     millimetres_per_unit: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Result<BrepSolid, Refusal>>, Refusal> {
-    bounded(dec, |dec| {
-        catallax_import::brep_array::solids(array, millimetres_per_unit, dec)?
-            .into_iter()
-            .map(|solid| match solid {
-                Ok(solid) => checked(solid, dec),
-                Err(refusal) => Ok(Err(refusal)),
-            })
-            .collect()
+    crate::measured(|| {
+        bounded(dec, |dec| {
+            catallax_import::brep_array::solids(array, millimetres_per_unit, dec)?
+                .into_iter()
+                .map(|solid| match solid {
+                    Ok(solid) => checked(solid, dec),
+                    Err(refusal) => Ok(Err(refusal)),
+                })
+                .collect()
+        })
     })
 }
 

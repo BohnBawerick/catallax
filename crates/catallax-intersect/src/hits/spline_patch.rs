@@ -49,6 +49,11 @@ pub(super) fn disjoint(
         // separation of the branch's cells from the atlas's charts settles it.
         return branch.proves_apart_from_atlas(atlas, dec);
     }
+    if let (Curve::PatchSection(branch), Surface::BSpline(SplineSupport::RationalPatch(patch))) =
+        (geom.curve(curve), geom.surface(surface))
+    {
+        return branch.proves_apart_from_patch(patch, dec);
+    }
     let (Curve::BSpline(curve), Surface::BSpline(support)) =
         (geom.curve(curve), geom.surface(surface))
     else {

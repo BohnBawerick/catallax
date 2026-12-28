@@ -191,7 +191,7 @@ impl SpanForms {
         let base = k.r(face.base.clone());
         let (u, v, rate) = face.chart(&k, &face.sources[term.source]);
         let u = match &term.u {
-            Some(far) => k.r(far.clone()),
+            Some(far) => k.exact(far),
             None => u,
         };
         let weight = factor(&k, &self.b, v);

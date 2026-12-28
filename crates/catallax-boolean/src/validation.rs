@@ -4,7 +4,8 @@ use catallax_numbers::{Decider, Outcome, Refusal, StrictSign};
 use catallax_shapes::Surface;
 use catallax_topology::{BodyId, FaceId, Model, TopologyFault};
 
-/// Checks topology and rejects positive-area overlaps of oppositely oriented faces.
+/// Checks topology and rejects positive-area overlaps of oppositely oriented faces,
+/// and faces cut from a rational patch whose edges have no place on it.
 ///
 /// Carrier matching covers analytic supports and definition-identical spline
 /// carriers. This is not a general surface self-intersection test. Shared edges,
@@ -26,6 +27,14 @@ pub fn check_body(
     let faces = model.faces_of_body(body);
     if faces.len() < 2 {
         return Ok(faults);
+    }
+    for &face in &faces {
+        if let Some(why) = crate::patch_chart::unread(model, face, dec)? {
+            faults.push(TopologyFault {
+                code: "topology.patch-boundary",
+                detail: format!("face {face:?}: {why}"),
+            });
+        }
     }
     dec.charge_work(faces.len() as u64)?;
     let mut work = model.clone();

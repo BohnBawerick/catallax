@@ -240,7 +240,8 @@ fn run_with_limit(recipe: &str, expected: &Expected, limit: u64) -> Outcome {
     }
 }
 fn failing(o: &Outcome) -> bool {
-    o.status != "checked" && !o.status.starts_with("refused:")
+    o.status.ends_with(catallax_numbers::INTERNAL_FAULT)
+        || o.status != "checked" && !o.status.starts_with("refused:")
 }
 fn variants(c: &Case) -> Vec<(String, Expected)> {
     let mut v = vec![

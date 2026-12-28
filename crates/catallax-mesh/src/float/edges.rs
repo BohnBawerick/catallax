@@ -67,7 +67,9 @@ impl Reader<'_> {
                 spline::SplineEdge::new(c, origin)?.samples(ends, tolerance, max)?
             }
             Curve::Intersection(c) => {
-                let [a, b] = c.surfaces.map(|i| &self.surfaces[&i]);
+                let [Some(a), Some(b)] = c.surfaces.map(|i| self.surfaces.get(&i)) else {
+                    return None;
+                };
                 let [s, t] = c.surfaces.map(|i| geom.surface(i));
                 let cap = match (s, t, a, b, ends) {
                     (
@@ -104,8 +106,10 @@ impl Reader<'_> {
                 finite(v)?;
                 let mut a = Projector::new(&a, None)?;
                 let witness = a.jet([u, v]).0;
+                // A reflected curve keeps its order and turns its normals.
+                let sense = if c.runs_against_normals() { -1.0 } else { 1.0 };
                 Intersection::new(a, Projector::new(&b, None)?)
-                    .trace(ends, witness, 1.0, tolerance, max)?
+                    .trace(ends, witness, sense, tolerance, max)?
             }
             _ => return None,
         };

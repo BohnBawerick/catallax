@@ -917,6 +917,20 @@ fn search<T>(
     ))
 }
 
+/// The face's patch where the patch's four complete rows, and nothing else,
+/// bound it. `None` for a trimmed patch face, whose boundary has to be read as
+/// it is, and for any other surface.
+pub(crate) fn whole_patch<'a>(
+    model: &'a Model,
+    face: FaceId,
+    dec: &mut Decider,
+) -> Result<Option<catallax_topology::RationalPatchFace<'a>>, Refusal> {
+    match catallax_topology::RationalPatchFace::of_face(model, face, dec) {
+        Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => Ok(None),
+        answer => answer,
+    }
+}
+
 /// The point at the middle of a rational patch's parameters, when the face
 /// is bounded by exactly the patch's four complete rows.
 fn whole_patch_middle(
@@ -928,14 +942,8 @@ fn whole_patch_middle(
     if !crate::curve_pair::PatchWalls::records(model, model.face(face).surface) {
         return Ok(None);
     }
-    // A trimmed patch fails the whole-patch check; that is no refusal here.
-    let whole = match catallax_topology::RationalPatchFace::of_face(model, face, dec) {
-        Ok(Some(whole)) => whole,
-        Ok(None) => return Ok(None),
-        Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
-            return Ok(None);
-        }
-        Err(refusal) => return Err(refusal),
+    let Some(whole) = whole_patch(model, face, dec)? else {
+        return Ok(None);
     };
     let patch = whole.support();
     let carrier = patch.carrier();
@@ -1193,17 +1201,7 @@ pub(crate) fn left_probe<T>(
 }
 
 pub(crate) fn face_point(model: &mut Model, face: FaceId, dec: &mut Decider) -> Answered<Point3> {
-    if matches!(
-        model.geom().surface(model.face(face).surface),
-        catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
-    ) {
-        let checked =
-            catallax_topology::RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {
-                Refusal::new(
-                    "boolean.rational-patch-domain",
-                    "a face witness needs the checked complete rational chart",
-                )
-            })?;
+    if let Some(checked) = whole_patch(model, face, dec)? {
         let at = checked
             .support()
             .domain()

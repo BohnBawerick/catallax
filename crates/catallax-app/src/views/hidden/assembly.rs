@@ -1304,38 +1304,40 @@ pub fn assembly_drawing(
     view: &AssemblyView,
     dec: &mut Decider,
 ) -> Answered<Vec<Result<DrawnCurve, Refusal>>> {
-    type Key = (usize, CurveId, Option<PointId>, Option<PointId>);
-    let mut known: BTreeMap<Key, Result<DrawnCurve, Refusal>> = BTreeMap::new();
-    let mut marks = MarkLog::new();
-    let mut out = Vec::with_capacity(view.strokes.len());
-    for AssemblyStroke {
-        instance, stroke, ..
-    } in &view.strokes
-    {
-        let instance = &view.instances[*instance];
-        let index = instance.view;
-        let key = (index, stroke.curve, stroke.start, stroke.end);
-        let drawn = match known.entry(key) {
-            Entry::Occupied(drawn) => drawn.into_mut(),
-            Entry::Vacant(new) => {
-                let model: &Model = &view.views[index].model;
-                let ends = (stroke.start, stroke.end);
-                new.insert(
-                    match drawing_curve(model, stroke.curve, ends.0, ends.1, dec) {
-                        Ok(drawn) => {
-                            marks.extend(&drawn.marks);
-                            Ok(drawn.value)
-                        }
-                        Err(refusal) if stops_the_view(&refusal) => return Err(refusal),
-                        Err(refusal) => Err(refusal),
-                    },
-                )
-            }
-        };
-        out.push(drawn.clone().map(|drawn| DrawnCurve {
-            curve: instance.placement.curve(&drawn.curve),
-            fit: drawn.fit.or_else(|| stroke.fit.clone()),
-        }));
-    }
-    Ok(Answer::with_marks(out, marks))
+    crate::measured(|| {
+        type Key = (usize, CurveId, Option<PointId>, Option<PointId>);
+        let mut known: BTreeMap<Key, Result<DrawnCurve, Refusal>> = BTreeMap::new();
+        let mut marks = MarkLog::new();
+        let mut out = Vec::with_capacity(view.strokes.len());
+        for AssemblyStroke {
+            instance, stroke, ..
+        } in &view.strokes
+        {
+            let instance = &view.instances[*instance];
+            let index = instance.view;
+            let key = (index, stroke.curve, stroke.start, stroke.end);
+            let drawn = match known.entry(key) {
+                Entry::Occupied(drawn) => drawn.into_mut(),
+                Entry::Vacant(new) => {
+                    let model: &Model = &view.views[index].model;
+                    let ends = (stroke.start, stroke.end);
+                    new.insert(
+                        match drawing_curve(model, stroke.curve, ends.0, ends.1, dec) {
+                            Ok(drawn) => {
+                                marks.extend(&drawn.marks);
+                                Ok(drawn.value)
+                            }
+                            Err(refusal) if stops_the_view(&refusal) => return Err(refusal),
+                            Err(refusal) => Err(refusal),
+                        },
+                    )
+                }
+            };
+            out.push(drawn.clone().map(|drawn| DrawnCurve {
+                curve: instance.placement.curve(&drawn.curve),
+                fit: drawn.fit.or_else(|| stroke.fit.clone()),
+            }));
+        }
+        Ok(Answer::with_marks(out, marks))
+    })
 }

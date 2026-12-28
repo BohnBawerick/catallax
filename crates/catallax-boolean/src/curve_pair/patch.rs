@@ -291,19 +291,17 @@ pub(super) fn meetings(
     {
         return Ok(Some(Meetings::Coincident));
     }
-    if let Curve::PatchSection(other) = model.geom().curve(b)
-        && let Some(same) = branch.same_component(other, dec)?
-    {
-        if same {
-            return Ok(Some(Meetings::Coincident));
-        }
-        // Distinct maximal components of this same section are disjoint.
-        if branch
-            .surface()
-            .surface()
-            .same_definition(&other.surface().surface())
-        {
-            return Ok(Some(Meetings::Points(Vec::new())));
+    if let Curve::PatchSection(other) = model.geom().curve(b) {
+        let on_one = catallax_intersect::section_on_one_wall(&branch, other, dec)?;
+        let other = on_one.as_ref().unwrap_or(other);
+        if let Some(same) = branch.same_component(other, dec)? {
+            if same {
+                return Ok(Some(Meetings::Coincident));
+            }
+            // Distinct maximal components of this same section are disjoint.
+            if branch.same_section(other, dec)? {
+                return Ok(Some(Meetings::Points(Vec::new())));
+            }
         }
     }
     let mut points = Vec::new();

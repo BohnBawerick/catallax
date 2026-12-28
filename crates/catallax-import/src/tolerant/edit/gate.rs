@@ -42,12 +42,13 @@ use catallax_numbers::{Decider, Rational, Refusal};
 
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
-use super::geom::{Bounds, BoxTree, V, add, along, cross, dist, dot, mid, mul, sub, unit};
+use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
 use super::read;
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
 };
+use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
 use crate::tolerant::opened::{BodyView, OpenedStep};
 use crate::tolerant::plain::{Meter, PlainReader};
@@ -318,16 +319,8 @@ fn own_turn(between: [f64; 2], period: Option<f64>) -> [f64; 2] {
 /// spline with its knots written out. These are the two forms the writer
 /// gives one.
 enum Flat {
-    Line {
-        o: [f64; 2],
-        d: [f64; 2],
-    },
-    Spline {
-        degree: usize,
-        knots: Vec<f64>,
-        /// Each control point's two parameters and its weight.
-        controls: Vec<[f64; 3]>,
-    },
+    Line { o: [f64; 2], d: [f64; 2] },
+    Spline(Spline<2>),
 }
 
 impl Flat {
@@ -374,17 +367,24 @@ impl Flat {
                     .flat_map(|(n, value)| std::iter::repeat_n(number(value), *n))
                     .collect();
                 let mut controls = Vec::with_capacity(spline.controls.len());
-                for (k, id) in spline.controls.iter().enumerate() {
-                    let [u, v] = pair(*id, dec)?;
-                    let weight = spline.weights.as_ref().map_or(1.0, |all| number(&all[k]));
-                    controls.push([u, v, weight]);
+                for id in &spline.controls {
+                    controls.push(pair(*id, dec)?);
                 }
-                (knots.len() == controls.len() + spline.degree + 1 && !controls.is_empty())
-                    .then_some(Self::Spline {
-                        degree: spline.degree,
-                        knots,
-                        controls,
-                    })
+                let weights: Option<Vec<f64>> = spline
+                    .weights
+                    .as_ref()
+                    .map(|all| all.iter().map(number).collect());
+                (knots.len() == controls.len() + spline.degree + 1
+                    && !controls.is_empty()
+                    && weights
+                        .as_ref()
+                        .is_none_or(|all| all.len() == controls.len()))
+                .then_some(Self::Spline(Spline {
+                    degree: spline.degree,
+                    knots,
+                    controls,
+                    weights,
+                }))
             }
             _ => None,
         }
@@ -394,9 +394,7 @@ impl Flat {
     fn range(&self) -> Option<[f64; 2]> {
         match self {
             Self::Line { .. } => None,
-            Self::Spline { degree, knots, .. } => {
-                Some([knots[*degree], knots[knots.len() - 1 - degree]])
-            }
+            Self::Spline(spline) => Some(spline.domain()),
         }
     }
 
@@ -405,34 +403,24 @@ impl Flat {
     fn at(&self, t: f64) -> [f64; 2] {
         match self {
             Self::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
-            Self::Spline {
-                degree,
-                knots,
-                controls,
-            } => {
-                let (p, last) = (*degree, knots.len() - 1 - degree);
-                let t = t.clamp(knots[p], knots[last]);
-                // The span that holds the parameter, and de Boor's steps on
-                // weighted points.
-                let span = (p..last).rev().find(|k| knots[*k] <= t).unwrap_or(p);
-                let mut d: Vec<[f64; 3]> = (0..=p)
-                    .map(|j| {
-                        let [u, v, w] = controls[span - p + j];
-                        [u * w, v * w, w]
-                    })
-                    .collect();
-                for r in 1..=p {
-                    for j in (r..=p).rev() {
-                        let (low, high) = (knots[span - p + j], knots[span + 1 + j - r]);
-                        let s = if high > low {
-                            (t - low) / (high - low)
-                        } else {
-                            0.0
-                        };
-                        d[j] = std::array::from_fn(|i| (1.0 - s) * d[j - 1][i] + s * d[j][i]);
-                    }
-                }
-                [d[p][0] / d[p][2], d[p][1] / d[p][2]]
+            Self::Spline(spline) => spline.at(t).0,
+        }
+    }
+
+    /// Half the integral of `u dv - v du` along a stretch of it: the area
+    /// that the line from the parameters' origin to its point sweeps. Summed
+    /// round a closed outline this is the area inside, however the outline
+    /// is cut into curves. A line has it in closed form, and a spline is
+    /// summed between its knots ([`summed`]).
+    fn swept(&self, [low, high]: [f64; 2]) -> f64 {
+        match self {
+            Self::Line { o, d } => 0.5 * (o[0] * d[1] - o[1] * d[0]) * (high - low),
+            Self::Spline(spline) => {
+                let [sum] = summed(&spline.breaks([low, high]), spline.parts(), |t| {
+                    let (p, d) = spline.at(t);
+                    [0.5 * (p[0] * d[1] - p[1] * d[0])]
+                });
+                sum
             }
         }
     }
@@ -575,13 +563,13 @@ fn copies(
                 // Every other copy is read at thirteen.
                 let even = match &flat {
                     Flat::Line { d, .. } => space.is_even() && surface.line_is_even(*d),
-                    Flat::Spline { .. } => false,
+                    Flat::Spline(_) => false,
                 };
                 // A copy can jump to another turn only in a parameter its
                 // surface closes in, and a straight one never does.
                 let closes = match &flat {
                     Flat::Line { .. } => [false; 2],
-                    Flat::Spline { .. } => surface.closes(&mut meter),
+                    Flat::Spline(_) => surface.closes(&mut meter),
                 };
                 let from = |p: V, s: f64, meter: &mut Meter| dist(p, space.point(s, meter).0);
                 let mut worst: (f64, V) = (0.0, [0.0; 3]);
@@ -874,7 +862,7 @@ fn outlines(
                         // end.
                         let chord = |flat: &Flat| match flat {
                             Flat::Line { o, d } => [*o, *d],
-                            Flat::Spline { .. } => {
+                            Flat::Spline(_) => {
                                 let [low, high] = flat.range().unwrap_or([0.0, 1.0]);
                                 let (a, b) = (flat.at(low), flat.at(high));
                                 [a, [b[0] - a[0], b[1] - a[1]]]
@@ -1293,18 +1281,32 @@ fn outlines(
                 }
             }
         }
-        // The face is on the left of its boundaries.
-        let area: f64 = paths
-            .iter()
-            .map(|path| {
-                (0..path.len())
-                    .map(|k| {
-                        let (a, b) = (path[k], path[(k + 1) % path.len()]);
-                        0.5 * (a[0] * b[1] - a[1] * b[0])
-                    })
-                    .sum::<f64>()
-            })
-            .sum();
+        // The face is on the left of its boundaries: what they hold in all
+        // is more than nothing. Each curve gives what it sweeps itself, as
+        // it is written. A sum over the chords between its readings is
+        // larger for a rim written as two curves than for the same rim
+        // written as one, and on a thin ring by more than the ring holds.
+        let mut area = 0.0;
+        for (r, row) in rows.iter().enumerate() {
+            let path = &paths[r];
+            for (c, (flat, range, along)) in row.iter().enumerate() {
+                let [from, to] = range.map(|t| flat.at(t));
+                // A whole turn on, the same curve sweeps what its move and
+                // its chord span more.
+                let by = moves[r][c];
+                let own = flat.swept(*range)
+                    + 0.5 * (by[0] * (to[1] - from[1]) - by[1] * (to[0] - from[0]));
+                area += if *along { own } else { -own };
+                // The straight way from its end to where the next starts: no
+                // way at all where they meet, and a side of the parameters
+                // at a pole.
+                let (a, b) = (
+                    path[(c + 1) * READINGS - 1],
+                    path[(c + 1) * READINGS % path.len()],
+                );
+                area += 0.5 * (a[0] * b[1] - a[1] * b[0]);
+            }
+        }
         if (area > 0.0) != face.same_sense {
             return Err(failed(format!(
                 "a face is written on the right of its boundaries in the parameters of its surface near {}",
@@ -1771,7 +1773,17 @@ pub(super) fn moved(
     let edge_boxes: Vec<Bounds> = (0..back.edges.len())
         .map(|edge| read.chords[edge].bounds.grown(by + back.edges[edge].tol))
         .collect();
-    let (corners, edges_near) = (BoxTree::new(&corner_boxes), BoxTree::new(&edge_boxes));
+    let tree = |boxes: &[Bounds]| Bvh::new(boxes.iter().map(|b| (b.low, b.high)).collect());
+    let (corners, edges_near) = (tree(&corner_boxes), tree(&edge_boxes));
+    // The boxes of a tree that hold a point, and how many were asked.
+    let holding = |tree: &Bvh, p: V| {
+        let mut found: Vec<usize> = Vec::new();
+        let asked = tree.query(&(p, p), |index| {
+            found.push(index as usize);
+            true
+        });
+        (found, asked)
+    };
     let mut asked = 0;
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
@@ -1789,7 +1801,7 @@ pub(super) fn moved(
         }
         for (v, _) in source.vertices.iter().zip(&used).filter(|(_, used)| **used) {
             let p = map.point(v.p);
-            let (near, more) = corners.holding(&corner_boxes, p);
+            let (near, more) = holding(&corners, p);
             asked += more;
             if !near.iter().any(|w| {
                 let w = &back.vertices[*w];
@@ -1817,7 +1829,7 @@ pub(super) fn moved(
                 // they are not asked whether it is in them: on a spline
                 // face that question alone took a mirror of 34 faces from
                 // 0.2 s to 25.
-                let (boxed, more) = edges_near.holding(&edge_boxes, p);
+                let (boxed, more) = holding(&edges_near, p);
                 asked += more;
                 let mut faces: Vec<usize> = Vec::new();
                 for found in boxed {
@@ -3277,5 +3289,138 @@ mod tests {
             judge(&inputs, Kind::Unite, Some(&twice), dec).is_err(),
             "a body left in whole was passed"
         );
+    }
+
+    /// What a curve sweeps in the parameters of a surface is its own, and the
+    /// sum does not depend on where the curve is cut: a quarter circle of
+    /// radius 2 with its two radii holds a quarter of the disc.
+    #[test]
+    fn a_curve_in_the_parameters_sweeps_the_same_however_it_is_cut() {
+        let arc = Flat::Spline(Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            controls: vec![[7.0, 7.0], [7.0, 9.0], [5.0, 9.0]],
+            weights: Some(vec![1.0, 0.5f64.sqrt(), 1.0]),
+        });
+        let down = Flat::Line {
+            o: [5.0, 9.0],
+            d: [0.0, -1.0],
+        };
+        let out = Flat::Line {
+            o: [5.0, 7.0],
+            d: [1.0, 0.0],
+        };
+        let whole = arc.swept([0.0, 1.0]) + down.swept([0.0, 2.0]) + out.swept([0.0, 2.0]);
+        assert!((whole - std::f64::consts::PI).abs() < 1e-12, "{whole}");
+        let cut = arc.swept([0.0, 0.3]) + arc.swept([0.3, 1.0]);
+        assert!((cut - arc.swept([0.0, 1.0])).abs() < 1e-12, "{cut}");
+    }
+
+    /// A boundary in a plane holds its area whatever its corners are off by
+    /// and wherever the plane's origin is: a strip of 100 by 0.01 whose first
+    /// edge ends a hundredth short of its corner, on a plane with its origin
+    /// twenty metres away. Without the straight way from the edge's end to
+    /// the corner the strip would hold a hundred times its area.
+    #[test]
+    fn a_boundary_with_a_loose_corner_holds_its_area_far_from_the_origin() {
+        use crate::tolerant::edit::geom::Frame;
+        use crate::tolerant::edit::solid::{Edge, Use, Vertex};
+        let frame = Frame::new([1.0e4, -2.0e4, 5.0], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0]))
+            .expect("a frame");
+        let corners = [
+            [0.0, 0.0, 5.0],
+            [100.0, 0.0, 5.0],
+            [100.0, 0.01, 5.0],
+            [0.0, 0.01, 5.0],
+        ];
+        let mut solid = Solid::default();
+        for (k, a) in corners.into_iter().enumerate() {
+            let b = corners[(k + 1) % 4];
+            let long = dist(a, b);
+            solid.vertices.push(Vertex { p: a, tol: 0.02 });
+            solid.edges.push(Edge {
+                curve: Arc::new(Curve::Line {
+                    o: a,
+                    d: mul(sub(b, a), 1.0 / long),
+                }),
+                range: [0.0, if k == 0 { long - 0.01 } else { long }],
+                ends: [k, (k + 1) % 4],
+                tol: 0.02,
+            });
+        }
+        let row: Vec<Use> = (0..4)
+            .map(|edge| Use {
+                edge,
+                forward: true,
+            })
+            .collect();
+        let held = solid.held(&row, &frame);
+        assert!((held - 1.0).abs() < 1e-7, "{held}");
+        let back: Vec<Use> = (0..4)
+            .rev()
+            .map(|edge| Use {
+                edge,
+                forward: false,
+            })
+            .collect();
+        assert!((solid.held(&back, &frame) + 1.0).abs() < 1e-7);
+    }
+
+    /// A rim on a ball holds the same in the ball's parameters whether it is
+    /// one edge or several: a circle across the ball's own circles, whole and
+    /// cut unevenly. Over the chords between its readings the cut rim holds
+    /// more by a part in ten thousand.
+    #[test]
+    fn a_rim_on_a_ball_holds_the_same_in_its_parameters_however_it_is_cut() {
+        use crate::tolerant::edit::geom::{Frame, Surface};
+        use crate::tolerant::edit::outline::{Shape, flat};
+        use crate::tolerant::edit::solid::{Edge, Use, Vertex};
+        let frame = |o: V, z: V, x: V| Frame::new(o, z, Some(x)).expect("a frame");
+        let ball = Surface::Sphere {
+            f: frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            r: 15.0,
+        };
+        let rim = Arc::new(Curve::circle(
+            frame([12.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            9.0,
+        ));
+        let held = |cuts: &[f64]| {
+            let mut solid = Solid::default();
+            let mut row = Vec::new();
+            for (k, from) in cuts.iter().enumerate() {
+                let to = match cuts.get(k + 1) {
+                    Some(to) => *to,
+                    None => cuts[0] + std::f64::consts::TAU,
+                };
+                solid.vertices.push(Vertex {
+                    p: rim.point(*from),
+                    tol: 0.0,
+                });
+                solid.edges.push(Edge {
+                    curve: Arc::clone(&rim),
+                    range: [*from, to],
+                    ends: [k, (k + 1) % cuts.len()],
+                    tol: 0.0,
+                });
+                row.push(Use {
+                    edge: k,
+                    forward: true,
+                });
+            }
+            flat(&solid, &ball, true, &row, &Shape::of(&ball)).area
+        };
+        let whole = held(&[0.0]);
+        assert!(whole.abs() > 0.1, "{whole}");
+        for cuts in [
+            &[0.0, 1.0][..],
+            &[0.0, 0.3, 3.0, 3.1],
+            &[0.0, 2.0, 4.0, 5.0, 6.0],
+        ] {
+            let cut = held(cuts);
+            assert!(
+                (cut - whole).abs() < 1e-7 * whole.abs(),
+                "{cuts:?}: {cut} for {whole}"
+            );
+        }
     }
 }

@@ -4,8 +4,8 @@
 //! The expected records are those the bracket's drawing names, and the same
 //! ones quiddity 0.5.4 reports on the bracket's STEP file.
 
+use catallax_app::recognition::{Recognised, recognise};
 use catallax_features::evaluate;
-use catallax_measure::recognition::{Recognised, recognise};
 use catallax_numbers::Decider;
 use catallax_numbers::{Fact, FactKind, FactOrigin, Real};
 use catallax_recipe::Recipe;
@@ -20,7 +20,7 @@ fn is(size: f64, expected: f64) -> bool {
 fn bracket() -> Recognised {
     let recipe = Recipe::parse(include_str!("../../../parts/P1-bracket.json")).unwrap();
     let built = evaluate(&recipe, &mut Decider::default()).unwrap();
-    recognise(&built.model, built.result, &mut Decider::default()).unwrap()
+    recognise(&built.model, built.result, &Decider::default()).unwrap()
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn the_bracket_has_a_bore_a_boss_four_patterned_holes_and_a_slot() {
     let mut holes: Vec<(f64, bool, Option<f64>)> = found
         .holes
         .iter()
-        .map(|hole| (hole.diameter, hole.through, hole.depth))
+        .map(|hole| (hole.diameter, hole.through == Some(true), hole.depth))
         .collect();
     holes.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(
@@ -76,7 +76,10 @@ fn the_bracket_has_a_bore_a_boss_four_patterned_holes_and_a_slot() {
 
     assert_eq!(found.slots.len(), 1, "one slot");
     let slot = &found.slots[0];
-    assert_eq!((slot.length, slot.width, slot.through), (20.0, 6.0, true));
+    assert_eq!(
+        (slot.length, slot.width, slot.through == Some(true)),
+        (20.0, 6.0, true)
+    );
     assert!(slot.ends.iter().all(|end| !end.is_empty()));
     assert_ne!(slot.flats[0], slot.flats[1]);
 }
@@ -88,7 +91,7 @@ fn block_with(cuts: &[&str]) -> Recognised {
         &mut Decider::default(),
     )
     .unwrap();
-    recognise(&built.model, built.result, &mut Decider::default()).unwrap()
+    recognise(&built.model, built.result, &Decider::default()).unwrap()
 }
 
 /// The recipe of [`block_with`].
@@ -140,7 +143,7 @@ fn a_hole_with_a_floor_is_blind() {
     assert_eq!(found.holes.len(), 1);
     let hole = &found.holes[0];
     assert_eq!(
-        (hole.diameter, hole.through, hole.depth),
+        (hole.diameter, hole.through == Some(true), hole.depth),
         (4.0, false, Some(4.0))
     );
     assert_eq!((hole.opens_onto.len(), hole.bottoms.len()), (1, 1));
@@ -172,7 +175,7 @@ fn a_cylinder_on_a_face_is_a_boss_and_a_bare_cylinder_is_not() {
         cylinder("3", "4", ["0", "0", "0"])
     );
     let built = evaluate(&Recipe::parse(&text).unwrap(), &mut Decider::default()).unwrap();
-    let found = recognise(&built.model, built.result, &mut Decider::default()).unwrap();
+    let found = recognise(&built.model, built.result, &Decider::default()).unwrap();
     assert_eq!(
         found,
         Recognised::default(),
@@ -191,7 +194,10 @@ fn a_slot_with_a_floor_is_blind_and_a_wider_pocket_is_not_a_slot() {
     let found = block_with(&blind.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(found.slots.len(), 1, "{found:?}");
     let slot = &found.slots[0];
-    assert_eq!((slot.length, slot.width, slot.through), (12.0, 4.0, false));
+    assert_eq!(
+        (slot.length, slot.width, slot.through == Some(true)),
+        (12.0, 4.0, false)
+    );
     assert!(found.holes.is_empty(), "a slot's ends are not holes");
 
     // The same ends with a stretch wider than their diameter: the flats are
@@ -216,7 +222,7 @@ fn opposed_blind_holes_on_one_axis_are_two_holes() {
     assert_eq!(found.holes.len(), 2, "{found:?}");
     for hole in &found.holes {
         assert_eq!(
-            (hole.diameter, hole.through, hole.depth),
+            (hole.diameter, hole.through == Some(true), hole.depth),
             (4.0, false, Some(2.0)),
             "{hole:?}"
         );
@@ -302,11 +308,11 @@ fn a_hole_wall_split_into_two_faces_that_meet_is_one_hole() {
     });
     assert!(model.check(body).is_empty(), "{:?}", model.check(body));
 
-    let found = recognise(model, body, &mut Decider::default()).unwrap();
+    let found = recognise(model, body, &Decider::default()).unwrap();
     assert_eq!(found.holes.len(), 1, "{found:?}");
     let hole = &found.holes[0];
     assert_eq!(
-        (hole.diameter, hole.through, hole.depth),
+        (hole.diameter, hole.through == Some(true), hole.depth),
         (4.0, true, Some(6.0)),
         "{hole:?}"
     );

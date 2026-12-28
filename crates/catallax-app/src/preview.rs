@@ -10,7 +10,7 @@ use catallax_mesh::{PreviewMesh, PreviewOptions, preview_mesh_body};
 use catallax_numbers::Decider;
 use catallax_recipe::{Origin, Recipe};
 
-use crate::{Error, Names, NumericalApplicationBody, bounded_build, result_names};
+use crate::{Error, Names, NumericalApplicationBody, bounded_build, guarded, result_names};
 
 pub use catallax_field::display::PreviewOptions as ConstructionOptions;
 
@@ -48,9 +48,12 @@ pub fn display_description(
     built: &Built,
     options: &DisplayOptions,
 ) -> Result<DescribedDisplay, Error> {
-    Ok(DescribedDisplay {
-        description: describe_body(&built.model, built.result, options).map_err(Error::Display)?,
-        names: result_names(&built.model, built.result),
+    guarded(|| {
+        Ok(DescribedDisplay {
+            description: describe_body(&built.model, built.result, options)
+                .map_err(Error::Display)?,
+            names: result_names(&built.model, built.result),
+        })
     })
 }
 
@@ -68,9 +71,11 @@ pub fn numerical_display_description(
     built: &NumericalApplicationBody,
     options: &DisplayOptions,
 ) -> Result<DescribedNumericalDisplay, Error> {
-    Ok(DescribedNumericalDisplay {
-        description: describe_numerical_body(built.body(), options).map_err(Error::Display)?,
-        face_origins: built.face_origins().clone(),
+    guarded(|| {
+        Ok(DescribedNumericalDisplay {
+            description: describe_numerical_body(built.body(), options).map_err(Error::Display)?,
+            face_origins: built.face_origins().clone(),
+        })
     })
 }
 
@@ -92,15 +97,17 @@ pub fn preview_body(
     options: &PreviewOptions,
     decider: &mut Decider,
 ) -> Result<PreviewDisplay, Error> {
-    let faults = built.model.check(built.result);
-    if !faults.is_empty() {
-        return Err(Error::InvalidBody(faults));
-    }
-    let mesh =
-        preview_mesh_body(&built.model, built.result, options, decider).map_err(Error::Display)?;
-    Ok(PreviewDisplay {
-        mesh,
-        names: result_names(&built.model, built.result),
+    guarded(|| {
+        let faults = built.model.check(built.result);
+        if !faults.is_empty() {
+            return Err(Error::InvalidBody(faults));
+        }
+        let mesh = preview_mesh_body(&built.model, built.result, options, decider)
+            .map_err(Error::Display)?;
+        Ok(PreviewDisplay {
+            mesh,
+            names: result_names(&built.model, built.result),
+        })
     })
 }
 
@@ -112,9 +119,11 @@ pub fn build_preview(
     options: &PreviewOptions,
     decider: &mut Decider,
 ) -> Result<PreviewApplicationBody, Error> {
-    let built = evaluate(recipe, decider).map_err(Error::Build)?;
-    let preview = preview_body(&built, options, decider)?;
-    Ok(PreviewApplicationBody { built, preview })
+    guarded(|| {
+        let built = evaluate(recipe, decider).map_err(Error::Build)?;
+        let preview = preview_body(&built, options, decider)?;
+        Ok(PreviewApplicationBody { built, preview })
+    })
 }
 
 /// Construction display from immutable definitions, before B-rep evaluation.

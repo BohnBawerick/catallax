@@ -2057,8 +2057,15 @@ fn a_hollow_lost_far_from_the_tool_is_refused() {
 /// A tube about the z axis from z = 0 to 8. Each outer rim is one circle and
 /// each inner rim is cut into `arcs` equal arcs, and one corner stands 0.002 mm
 /// off its faces.
-fn tube([outer, inner]: [f64; 2], arcs: usize) -> Vec<u8> {
-    const HIGH: f64 = 8.0;
+fn tube(radii: [f64; 2], arcs: usize) -> Vec<u8> {
+    tube_to(radii, arcs, None)
+}
+
+/// The tube of [`tube`], or with `ball` one that ends on a ball of that
+/// radius about the origin: its far end is then a thin ring on the ball.
+fn tube_to([outer, inner]: [f64; 2], arcs: usize, ball: Option<f64>) -> Vec<u8> {
+    // How high the tube is at a distance from its axis.
+    let high = |r: f64| ball.map_or(8.0, |ball| (ball * ball - r * r).sqrt());
     let mut file = step_file::File::default();
     let radius = |r: f64| format!("{r:?}");
     let circle = |file: &mut step_file::File, z: f64, r: f64| {
@@ -2071,22 +2078,25 @@ fn tube([outer, inner]: [f64; 2], arcs: usize) -> Vec<u8> {
     // The outer wall: a rim at each end and the seam between them.
     let ends = [
         file.vertex([outer, 0.0, 0.0]),
-        file.vertex([outer, 0.0, HIGH + 0.002]),
+        file.vertex([outer, 0.0, high(outer) + 0.002]),
     ];
-    let rims = [0.0, HIGH].map(|z| circle(&mut file, z, outer));
+    let rims = [0.0, high(outer)].map(|z| circle(&mut file, z, outer));
     let rims = [0, 1].map(|k| file.edge(ends[k], ends[k], rims[k]));
-    let seam = file.segment((ends[0], [outer, 0.0, 0.0]), (ends[1], [outer, 0.0, HIGH]));
+    let seam = file.segment(
+        (ends[0], [outer, 0.0, 0.0]),
+        (ends[1], [outer, 0.0, high(outer)]),
+    );
     // The inner wall, its rims in arcs from the seam round.
     let at = |k: usize, z: f64| {
         let (sine, cosine) = (std::f64::consts::TAU * k as f64 / arcs as f64).sin_cos();
         [inner * cosine, inner * sine, z]
     };
-    let corners = [0.0, HIGH].map(|z| {
+    let corners = [0.0, high(inner)].map(|z| {
         (0..arcs)
             .map(|k| file.vertex(at(k, z)))
             .collect::<Vec<usize>>()
     });
-    let inner_rims = [0.0, HIGH].map(|z| {
+    let inner_rims = [0.0, high(inner)].map(|z| {
         let end = usize::from(z > 0.0);
         (0..arcs)
             .map(|k| {
@@ -2095,7 +2105,10 @@ fn tube([outer, inner]: [f64; 2], arcs: usize) -> Vec<u8> {
             })
             .collect::<Vec<usize>>()
     });
-    let inner_seam = file.segment((corners[0][0], at(0, 0.0)), (corners[1][0], at(0, HIGH)));
+    let inner_seam = file.segment(
+        (corners[0][0], at(0, 0.0)),
+        (corners[1][0], at(0, high(inner))),
+    );
     let wall = |file: &mut step_file::File, r: f64| {
         let frame = [[0.0; 3], step_file::Z, step_file::X];
         file.on("CYLINDRICAL_SURFACE", frame, &radius(r))
@@ -2124,7 +2137,16 @@ fn tube([outer, inner]: [f64; 2], arcs: usize) -> Vec<u8> {
     let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
     let bounds = [vec![(rims[0], false)], forward(&inner_rims[0])];
     faces.push(file.face(base, &bounds, true));
-    let top = file.on("PLANE", [[0.0, 0.0, HIGH], step_file::Z, step_file::X], "");
+    // The ball's own axis lies across the tube's, so that neither rim is one
+    // of its circles of latitude.
+    let top = match ball {
+        Some(ball) => file.on(
+            "SPHERICAL_SURFACE",
+            [[0.0; 3], step_file::X, step_file::Y],
+            &radius(ball),
+        ),
+        None => file.on("PLANE", [[0.0, 0.0, 8.0], step_file::Z, step_file::X], ""),
+    };
     let bounds = [vec![(rims[1], true)], back(&inner_rims[1])];
     faces.push(file.face(top, &bounds, true));
     file.solid(&faces)
@@ -2232,6 +2254,73 @@ fn a_thin_tube_takes_every_step_however_its_rims_are_cut() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A thin ring on a ball is on the left of its two rims in the ball's
+/// parameters too, however the rims are cut. A file gives the rims there as
+/// curves, and what they hold is summed from the curves themselves: over
+/// chords a rim in two arcs holds more than the same rim in one, by more than
+/// the ring does. The tube that ends on a ball is mirrored, with and without
+/// the tube it is the image of, and both are where they belong.
+#[test]
+fn a_thin_ring_on_a_ball_is_mirrored_however_its_rims_are_cut() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    for (radii, arcs) in [
+        ([10.0, 9.0], 2),
+        ([10.0, 9.9], 1),
+        ([10.0, 9.9], 2),
+        ([10.0, 9.9], 3),
+        ([10.0, 9.9], 4),
+        ([10.0, 9.99], 2),
+        ([5.0, 4.95], 2),
+    ] {
+        let part = part(tube_to(radii, arcs, Some(15.0)).leak());
+        let [outer, inner] = radii;
+        let shell = move |p: [f64; 3]| {
+            let from_axis = p[0].hypot(p[1]);
+            let from_centre = from_axis.hypot(p[2]);
+            (outer - from_axis)
+                .min(from_axis - inner)
+                .min(p[2])
+                .min(15.0 - from_centre)
+        };
+        for keep in [true, false] {
+            let name = format!("{outer} / {inner} in {arcs}, original kept {keep}");
+            let (built, _) = part.build(&[json!({"id": "pair", "op": "mirror", "body": "part",
+                "keep_original": keep,
+                "plane": {"point": ["40", "0", "0"], "normal": ["1", "0", "0"]}})]);
+            let result = match built {
+                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                other => {
+                    wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                    continue;
+                }
+            };
+            if result.opened().bodies().len() != 1 + usize::from(keep) {
+                wrong.push(format!("{name}: {} bodies", result.opened().bodies().len()));
+            }
+            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                .unwrap();
+            // Round the far ends of the tube and of its image, where the
+            // thin rings are.
+            for (which, centre) in [("image", 80.0), ("original", 0.0)] {
+                if which == "original" && !keep {
+                    continue;
+                }
+                let around = [
+                    [centre - outer - 1.0, -outer - 1.0, 9.0],
+                    [centre + outer + 1.0, outer + 1.0, 15.0],
+                ];
+                let why = wrong_place(&made, around, |p| {
+                    let image = shell([80.0 - p[0], p[1], p[2]]);
+                    if keep { image.max(shell(p)) } else { image }
+                });
+                wrong.extend(why.map(|why| format!("{name}, {which}: {why}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Where a body has no wall thickness is read on the body a round leaves,
 /// not copied from the one before: a contact on a wall that the round takes
 /// away is gone, and a strip that comes to lie against a bore is one.
@@ -2248,24 +2337,18 @@ fn a_round_says_where_its_body_touches_itself() {
     let bore = rod_at("1", "40", STILL, [1.0, 2.5, -5.0]);
     let bored = plate.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
     assert!(!bored.touches().is_empty());
-    match bored.blend(&corner, round, false, &step, dec) {
-        Ok(made) => assert!(made.touches().is_empty(), "{:?}", made.touches()),
-        Err(refusal) => assert_eq!(refusal.code, "fillet.radius-too-large", "{refusal:?}"),
-    }
+    let made = bored.blend(&corner, round, false, &step, dec).unwrap();
+    assert!(made.touches().is_empty(), "{:?}", made.touches());
     // A bore clear of both walls that the strip is tangent to: 4 mm from the
     // strip's axis at (5, 5), and 1 mm across.
     let at = 5.0 - 4.0 * 0.5f64.sqrt();
     let bore = rod_at("1", "40", STILL, [at, at, -5.0]);
     let bored = plate.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
     assert!(bored.touches().is_empty(), "{:?}", bored.touches());
-    match bored.blend(&corner, round, false, &step, dec) {
-        Ok(made) => {
-            let line = 5.0 - 5.0 * 0.5f64.sqrt();
-            let on_line = |p: &[f64; 3]| (p[0] - line).hypot(p[1] - line) < 1e-3;
-            assert!(made.touches().iter().any(on_line), "{:?}", made.touches());
-        }
-        Err(refusal) => assert_eq!(refusal.code, "fillet.radius-too-large", "{refusal:?}"),
-    }
+    let made = bored.blend(&corner, round, false, &step, dec).unwrap();
+    let line = 5.0 - 5.0 * 0.5f64.sqrt();
+    let on_line = |p: &[f64; 3]| (p[0] - line).hypot(p[1] - line) < 1e-3;
+    assert!(made.touches().iter().any(on_line), "{:?}", made.touches());
 }
 
 /// An import that no step changed is its file as it opened, whatever kind
@@ -2501,6 +2584,341 @@ fn two_distances_the_other_way_round_refuse_in_either_order() {
             assert_eq!(refusal.code, "chamfer.conflicting-distances", "{refusal:?}");
         }
     }
+}
+
+/// The bored block with the top rim of its bore written as arcs that start at
+/// the given angles in degrees, the first at 0. With `own`, each arc is on a
+/// circle of its own, whose reference direction is at the arc's start.
+fn rim_in_arcs(starts: &[f64], own: bool, loose: bool) -> &'static [u8] {
+    assert!(starts[0].abs() <= 0.0);
+    let mut text = String::from_utf8(SAMPLED.to_vec()).unwrap();
+    let mut swap = |old: &str, new: &str| {
+        assert!(text.contains(old), "{old}");
+        text = text.replace(old, new);
+    };
+    if !loose {
+        swap("(-10.,-8.,6.003)", "(-10.,-8.,6.)");
+    }
+    let mut more = String::new();
+    let mut last = 300;
+    let mut add = |entity: String| {
+        last += 1;
+        more += &format!("#{last}={entity};\n");
+        last
+    };
+    let mut corners = vec![80];
+    for degrees in &starts[1..] {
+        let (sine, cosine) = degrees.to_radians().sin_cos();
+        let point = add(format!(
+            "CARTESIAN_POINT('',({:?},{:?},6.))",
+            3.0 * cosine,
+            3.0 * sine
+        ));
+        corners.push(add(format!("VERTEX_POINT('',#{point})")));
+    }
+    let mut edges = Vec::new();
+    for (k, degrees) in starts.iter().enumerate() {
+        let circle = if own {
+            let (sine, cosine) = degrees.to_radians().sin_cos();
+            let way = add(format!("DIRECTION('',({cosine:?},{sine:?},0.))"));
+            let frame = add(format!("AXIS2_PLACEMENT_3D('',#89,#90,#{way})"));
+            add(format!("CIRCLE('',#{frame},3.)"))
+        } else {
+            93
+        };
+        let (from, to) = (corners[k], corners[(k + 1) % starts.len()]);
+        edges.push(add(format!("EDGE_CURVE('',#{from},#{to},#{circle},.T.)")));
+    }
+    // The top goes round its hole against the arcs, and the bore with them.
+    let against: Vec<String> = edges
+        .iter()
+        .rev()
+        .map(|edge| format!("#{}", add(format!("ORIENTED_EDGE('',*,*,#{edge},.F.)"))))
+        .collect();
+    let with: Vec<String> = edges
+        .iter()
+        .map(|edge| format!("#{}", add(format!("ORIENTED_EDGE('',*,*,#{edge},.T.)"))))
+        .collect();
+    swap(
+        "#134=EDGE_LOOP('',(#132,#133));",
+        &format!("#134=EDGE_LOOP('',({}));", against.join(",")),
+    );
+    swap(
+        "#195=EDGE_LOOP('',(#190,#191,#192,#193,#194));",
+        &format!("#195=EDGE_LOOP('',(#190,#191,{},#194));", with.join(",")),
+    );
+    swap(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        &format!("{more}ENDSEC;\nEND-ISO-10303-21;"),
+    );
+    text.into_bytes().leak()
+}
+
+/// An edge that is not named takes its two distances the way the named edge
+/// has them that it goes on from. Named edges on either side of it that have
+/// them the other way round ask for two bevels of one run. None is built,
+/// whichever reference is read first, however the rim is cut into arcs and
+/// whether each arc has a circle of its own. References that agree give the
+/// one bevel all the way round.
+#[test]
+fn a_run_between_two_references_has_one_bevel_or_none() {
+    let step = StepId::new("part").unwrap();
+    let key = |name: &str| json!({"step": "part", "role": {"imported": {"key": name}}});
+    let [top, bore] = ["#136", "#197"].map(key);
+    let near = |degrees: f64| {
+        let (sine, cosine) = degrees.to_radians().sin_cos();
+        json!([(3.0 * cosine).to_string(), (3.0 * sine).to_string(), "6"])
+    };
+    let bevel = |edges: Value| {
+        json!({"id": "bevel", "op": "chamfer", "body": "part",
+            "distance": "1", "other_distance": "0.3", "edges": edges})
+    };
+    let mut wrong = Vec::new();
+    for (starts, own) in [
+        (&[0.0, 100.0, 200.0][..], true),
+        (&[0.0, 100.0, 200.0][..], false),
+        (&[0.0, 72.0, 144.0, 216.0, 288.0][..], false),
+    ] {
+        for loose in [true, false] {
+            let name = format!("{} arcs, own circles {own}, loose {loose}", starts.len());
+            let part = part(rim_in_arcs(starts, own, loose));
+            // The top first at 50 degrees, and the bore first at 260.
+            let one = json!({"between": [top, bore], "near": near(50.0)});
+            let other = json!({"between": [bore, top], "near": near(260.0)});
+            for (order, edges) in [("ab", [&one, &other]), ("ba", [&other, &one])] {
+                match part.build(&[bevel(json!(edges))]).0 {
+                    Err(BuildError::Geometry { refusal, .. })
+                        if refusal.code == "chamfer.conflicting-distances" => {}
+                    built => wrong.push(format!("{name}, {order}: {:?}", built.map(|_| "built"))),
+                }
+            }
+            // One reference, or two that agree, in either order: the face
+            // named first is set back by 1 and the other by 0.3 all the way
+            // round, whichever of the two that is.
+            let same = json!({"between": [top, bore], "near": near(260.0)});
+            for (order, edges, sizes) in [
+                ("a", vec![&one], [1.0, 0.3]),
+                ("ac", vec![&one, &same], [1.0, 0.3]),
+                ("ca", vec![&same, &one], [1.0, 0.3]),
+                ("b", vec![&other], [0.3, 1.0]),
+            ] {
+                let result = match part.build(&[bevel(json!(edges))]).0 {
+                    Ok(EvaluationOutcome::Tolerant(result)) => result,
+                    other => {
+                        wrong.push(format!(
+                            "{name}, {order}: {:?}",
+                            other.map(|_| "not tolerant")
+                        ));
+                        continue;
+                    }
+                };
+                let made =
+                    EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                        .unwrap();
+                // From the top to the bore: how far in from the wall, and
+                // how far below the top.
+                let around = [[-4.5, -4.5, 4.5], [4.5, 4.5, 6.5]];
+                let why = wrong_place(&made, around, |p| {
+                    block_blended(true, Blend::Bevel(sizes), p)
+                });
+                wrong.extend(why.map(|why| format!("{name}, {order}: {why}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A block of 20 by 8 with round ends, 10 high: its faces are the top, the
+/// base, the walls at y = -4 and y = 4, and the round ends at x = 6 and -6.
+fn stadium() -> Vec<u8> {
+    let mut file = step_file::File::default();
+    // The corners of the base and the top, round from (-6, -4).
+    let places = [[-6.0, -4.0], [6.0, -4.0], [6.0, 4.0], [-6.0, 4.0]];
+    let corners = [0.0, 10.0].map(|z| places.map(|[x, y]| file.vertex([x, y, z])));
+    // The rim of each: a line, the end at x = 6, a line back, the other end.
+    let rims = [0.0, 10.0].map(|z| {
+        let level = usize::from(z > 0.0);
+        let at = |k: usize| (corners[level][k], [places[k][0], places[k][1], z]);
+        let arc = |file: &mut step_file::File, x: f64, from: usize, to: usize| {
+            let circle = file.on("CIRCLE", [[x, 0.0, z], step_file::Z, step_file::X], "4.0");
+            file.edge(corners[level][from], corners[level][to], circle)
+        };
+        [
+            file.segment(at(0), at(1)),
+            arc(&mut file, 6.0, 1, 2),
+            file.segment(at(2), at(3)),
+            arc(&mut file, -6.0, 3, 0),
+        ]
+    });
+    let up: Vec<usize> = (0..4)
+        .map(|k| {
+            let [x, y] = places[k];
+            file.segment((corners[0][k], [x, y, 0.0]), (corners[1][k], [x, y, 10.0]))
+        })
+        .collect();
+    let round =
+        |rim: &[usize; 4]| -> Vec<(usize, bool)> { rim.iter().map(|e| (*e, true)).collect() };
+    let back = |rim: &[usize; 4]| -> Vec<(usize, bool)> {
+        rim.iter().rev().map(|e| (*e, false)).collect()
+    };
+    // A wall over the kth edge of the rims, seen from outside.
+    let wall = |k: usize| {
+        vec![
+            (rims[0][k], true),
+            (up[(k + 1) % 4], true),
+            (rims[1][k], false),
+            (up[k], false),
+        ]
+    };
+    let mut faces = Vec::new();
+    let top = file.on("PLANE", [[0.0, 0.0, 10.0], step_file::Z, step_file::X], "");
+    faces.push(file.face(top, &[round(&rims[1])], true));
+    let base = file.on("PLANE", [[0.0; 3], step_file::DOWN, step_file::X], "");
+    faces.push(file.face(base, &[back(&rims[0])], true));
+    let front = file.on(
+        "PLANE",
+        [[0.0, -4.0, 0.0], [0.0, -1.0, 0.0], step_file::X],
+        "",
+    );
+    faces.push(file.face(front, &[wall(0)], true));
+    let rear = file.on("PLANE", [[0.0, 4.0, 0.0], step_file::Y, step_file::X], "");
+    faces.push(file.face(rear, &[wall(2)], true));
+    for (x, k) in [(6.0, 1), (-6.0, 3)] {
+        let frame = [[x, 0.0, 0.0], step_file::Z, step_file::X];
+        let end = file.on("CYLINDRICAL_SURFACE", frame, "4.0");
+        faces.push(file.face(end, &[wall(k)], true));
+    }
+    file.solid(&faces)
+}
+
+/// A bevel of two distances goes all the way round a rim of lines and arcs,
+/// whichever of the edge's two faces the reference names first: the first
+/// named is set back by the first distance.
+#[test]
+fn a_bevel_of_two_distances_goes_round_a_rim_either_way_round() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let body = read(&stadium());
+    let mut wrong = Vec::new();
+    // The top is face 0 and the wall at y = -4 face 2.
+    for (name, [first, other], [on_top, on_wall]) in [
+        ("the top first", [0, 2], [1.0, 2.0]),
+        ("the wall first", [2, 0], [2.0, 1.0]),
+    ] {
+        let edges = edges_of(&body, first, &[other]);
+        let made = match body.blend(&edges, Blend::Bevel([1.0, 2.0]), true, &step, dec) {
+            Ok(made) => made,
+            Err(refusal) => {
+                wrong.push(format!("{name}: {refusal:?}"));
+                continue;
+            }
+        };
+        let why = wrong_place(&made, [[-11.0, -5.0, 6.0], [11.0, 5.0, 11.0]], |p| {
+            let [x, y, z] = p;
+            // How far in from the wall, and how far below the top.
+            let in_wall = 4.0 - (x.abs() - 6.0).max(0.0).hypot(y);
+            let below = 10.0 - z;
+            let strip = (in_wall / on_top + below / on_wall - 1.0) * 0.5f64.sqrt();
+            in_wall.min(below).min(z).min(strip)
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A second lump that stands along a chosen edge has an edge of its own on the
+/// same points: a block along the top edge, a plug on the rim of the bore.
+/// The chosen edge is the one between its two faces, and it alone is rounded
+/// or bevelled.
+#[test]
+fn a_lump_along_a_chosen_edge_keeps_its_own_edge() {
+    let step = StepId::new("part").unwrap();
+    let part = part(SAMPLED);
+    let mut wrong = Vec::new();
+    for rim in [false, true] {
+        let (tool, faces, around) = if rim {
+            (
+                json!({"id": "tool", "op": "cylinder", "radius": "3", "height": "3",
+                    "pose": pose([0, 0, 6])}),
+                ["#136", "#197"],
+                [[-4.5, -4.5, 4.5], [4.5, 4.5, 9.5]],
+            )
+        } else {
+            (
+                block("tool", [10, -8, 6], [4, 16, 4]),
+                ["#136", "#160"],
+                [[8.5, -9.0, 4.5], [14.5, 9.0, 10.5]],
+            )
+        };
+        let lump = move |p: [f64; 3]| {
+            if rim {
+                post(p, [0.0, 0.0], 3.0, [6.0, 9.0])
+            } else {
+                within(p, [10.0, -8.0, 6.0], [14.0, 8.0, 10.0])
+            }
+        };
+        for (op, key, blend) in [
+            ("chamfer", "distance", Blend::Bevel([0.5, 0.5])),
+            ("fillet", "radius", Blend::Round(0.5)),
+        ] {
+            let name = format!("{op}, rim {rim}");
+            let mut strip = json!({"id": "strip", "op": op, "body": "both", "edges": edge(faces)});
+            strip[key] = json!("0.5");
+            let steps = [
+                tool.clone(),
+                boolean("both", "union", "part", "tool"),
+                strip,
+            ];
+            let result = match part.build(&steps).0 {
+                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                other => {
+                    wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                    continue;
+                }
+            };
+            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                .unwrap();
+            let why = wrong_place(&made, around, |p| block_blended(rim, blend, p).max(lump(p)));
+            wrong.extend(why.map(|why| format!("{name}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A point that picks an edge may be at the place where the file cuts that
+/// edge in two, as near to one piece as to the other. It picks the edge: on a
+/// loose part, and on one that opens exact, where the exact builder sees two
+/// edges and the step goes on within a tolerance.
+#[test]
+fn a_point_at_a_cut_of_an_edge_picks_the_edge() {
+    let step = StepId::new("part").unwrap();
+    let key = |name: &str| json!({"step": "part", "role": {"imported": {"key": name}}});
+    let mut wrong = Vec::new();
+    for loose in [true, false] {
+        let part = part(in_pieces(false, loose));
+        let between = ["#136", "#160"].map(key);
+        let edges = json!([{"between": between, "near": ["10", "-3.2", "6"]}]);
+        let bevel = json!({"id": "bevel", "op": "chamfer", "body": "part", "distance": "1",
+            "edges": edges});
+        let result = match part.build(&[bevel]).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!(
+                    "loose {loose}: {:?}",
+                    other.map(|_| "not tolerant")
+                ));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let around = [[8.0, -9.0, 4.0], [10.5, 9.0, 6.5]];
+        let why = wrong_place(&made, around, |p| {
+            block_blended(false, Blend::Bevel([1.0, 1.0]), p)
+        });
+        wrong.extend(why.map(|why| format!("loose {loose}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A prism over an outline, counterclockwise from above. Its faces are the

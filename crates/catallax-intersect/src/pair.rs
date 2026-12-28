@@ -10,6 +10,57 @@ use catallax_shapes::{
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 mod bezier;
+
+/// Where two walls along one direction meet.
+pub(crate) enum WallMeeting {
+    /// They are one wall.
+    Same,
+    /// Along lines through these points, each with how the walls meet there, and
+    /// at isolated points where one wall ends at the other's end.
+    Apart {
+        lines: Vec<(Point3, Contact)>,
+        points: Vec<Point3>,
+    },
+}
+
+/// The lines in which a plane that runs along a wall cuts it, each by one of its
+/// points and with how the plane meets the wall there. The caller has proved
+/// that the plane runs along the wall.
+pub(crate) fn plane_along_wall(
+    plane: &Plane,
+    wall: &catallax_shapes::BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<Vec<(Point3, Contact)>, Refusal> {
+    Ok(lines(bezier::plane(plane, wall, false, dec)?.curves))
+}
+
+fn lines(curves: Vec<Spec>) -> Vec<(Point3, Contact)> {
+    curves
+        .into_iter()
+        .filter_map(|spec| match spec.form {
+            CurveForm::Line { origin, .. } => Some((origin, spec.contact)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The meeting of two walls. Walls along different directions keep the refusal
+/// `intersect.unsupported-pair`.
+pub(crate) fn walls(
+    a: &catallax_shapes::BezierExtrusion,
+    b: &catallax_shapes::BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<WallMeeting, Refusal> {
+    let plan = bezier::walls(a, b, dec)?;
+    if let Some(SurfacePair::Coincident { .. }) = plan.terminal {
+        return Ok(WallMeeting::Same);
+    }
+    Ok(WallMeeting::Apart {
+        lines: lines(plan.curves),
+        points: plan.points,
+    })
+}
+
 pub(super) mod cone_torus;
 mod conics;
 mod cylinder_torus;
@@ -971,6 +1022,10 @@ fn uncached_plan(
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(first)),
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(second)),
         ) => rational_patch::atlas_pair(first, second, dec),
+        (
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(first)),
+            Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(second)),
+        ) => rational_patch::patch_pair(first, second, dec),
         (
             Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(first)),
             Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(second)),

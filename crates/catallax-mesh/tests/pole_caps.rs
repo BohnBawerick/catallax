@@ -1,13 +1,16 @@
 //! Balls cut by a flat whose rim passes through a pole of the ball or beside
 //! it, drawn by both ways an approximate part is, and again from the file each is
-//! saved as. Wedges of a ball, whose edges end at both poles.
+//! saved as. Caps cut open from the rim to the pole, and cones split beside their
+//! point. Wedges of a ball, whose edges end at both poles.
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_step, preview_tolerant_body};
+use catallax_mesh::{
+    PreviewMesh, PreviewOptions, Triangle, preview_mesh_body, preview_step, preview_tolerant_body,
+};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -146,6 +149,21 @@ fn spline_ball(f: &mut File, [x, y, z]: [P; 3]) -> usize {
     ))
 }
 
+/// Whether every side of the drawn solid has one triangle on either hand.
+fn whole(preview: &PreviewMesh<String, String>) -> bool {
+    let mut sides = std::collections::BTreeMap::new();
+    for triangle in &preview.triangles {
+        let [a, b, c] = triangle.vertices;
+        for side in [(a, b), (b, c), (c, a)] {
+            *sides.entry(side).or_insert(0) += 1;
+        }
+    }
+    let twins = |(&(a, b), &count): (&(usize, usize), &i32)| {
+        count == 1 && sides.get(&(b, a)).is_some_and(|count| *count == 1)
+    };
+    preview.omitted.is_empty() && !sides.is_empty() && sides.iter().all(twins)
+}
+
 fn volume(preview: &PreviewMesh<String, String>) -> f64 {
     let triangles = preview.triangles.iter();
     triangles
@@ -179,8 +197,8 @@ fn opened(source: &[u8]) -> Result<Option<(f64, Vec<u8>)>, String> {
         Some(BodyView::Tolerant { import, body }) => {
             let drawn = preview_tolerant_body(import, body, &options(), dec)
                 .map_err(|refusal| format!("{refusal:?}"))?;
-            if !drawn.omitted.is_empty() {
-                return Err(format!("{:?}", drawn.omitted));
+            if !whole(&drawn) {
+                return Err(format!("not closed, left out {:?}", drawn.omitted));
             }
             let saved = import
                 .export_body(body, dec)
@@ -243,6 +261,173 @@ fn a_ball_cut_through_a_pole_or_beside_it_is_drawn_whole() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The cap round a pole of the ball, whose rim passes the pole `off` inside it, as
+/// other programs write it: the ball's face is cut open along a meridian from the
+/// rim to the pole. `side` is where the rim comes nearest, from that meridian.
+fn seamed_cap(off: f64, side: f64, spline: bool) -> (Vec<u8>, f64) {
+    let mut f = File::default();
+    let lean: f64 = 0.7;
+    let up = [lean.sin() * side.cos(), lean.sin() * side.sin(), lean.cos()];
+    let height = RADIUS * lean.cos() - off;
+    // Where the meridian over X leaves the flat.
+    let from_pole = up[0].atan2(up[2]) + (height / RADIUS / up[0].hypot(up[2])).acos();
+    let start = [RADIUS * from_pole.sin(), 0., RADIUS * from_pole.cos()];
+    let centre = up.map(|c| c * height);
+    let rim = (RADIUS * RADIUS - height * height).sqrt();
+    let toward: P = std::array::from_fn(|k| (start[k] - centre[k]) / rim);
+    let ball = if spline {
+        spline_ball(&mut f, [X, [0., 1., 0.], Z])
+    } else {
+        f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.")
+    };
+    let flat = f.on("PLANE", [centre, up.map(|c| -c), toward], "");
+    let ends = [start, [0., 0., RADIUS]].map(|p| f.vertex(p));
+    let circle = f.on("CIRCLE", [centre, up, toward], &format!("{rim:?}"));
+    let round = f.edge(ends[0], ends[0], circle);
+    let circle = f.on("CIRCLE", [[0.; 3], [0., -1., 0.], X], "10.");
+    let seam = f.edge(ends[0], ends[1], circle);
+    let faces = [
+        f.face(
+            ball,
+            &[vec![(round, true), (seam, true), (seam, false)]],
+            true,
+        ),
+        f.face(flat, &[vec![(round, false)]], true),
+    ];
+    let depth = RADIUS - height;
+    (
+        f.solid(&faces),
+        PI * depth * depth * (3. * RADIUS - depth) / 3.,
+    )
+}
+
+/// The part of a cone in front of a flat along its axis, `off` behind its point.
+fn split_cone(off: f64) -> (Vec<u8>, f64) {
+    const TALL: f64 = 12.;
+    let mut f = File::default();
+    let slope = HEIGHT / TALL;
+    let reach = (HEIGHT * HEIGHT - off * off).sqrt();
+    let cone = f.on(
+        "CONICAL_SURFACE",
+        [[0.; 3], DOWN, X],
+        &format!("8.,{:?}", slope.atan()),
+    );
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let flat = f.on("PLANE", [[-off, 0., 0.], [-1., 0., 0.], Z], "");
+    let corners = [[-off, -reach, 0.], [HEIGHT, 0., 0.], [-off, reach, 0.]];
+    let [low, front, high] = corners.map(|p| f.vertex(p));
+    let point = [0., 0., TALL];
+    let tip = f.vertex(point);
+    let circle = f.on("CIRCLE", [[0.; 3], Z, X], "8.");
+    let arcs = [f.edge(low, front, circle), f.edge(front, high, circle)];
+    let hyperbola = f.on(
+        "HYPERBOLA",
+        [[-off, 0., TALL], X, DOWN],
+        &format!("{:?},{off:?}", off / slope),
+    );
+    let crest = f.edge(low, high, hyperbola);
+    let seam = f.segment((front, corners[1]), (tip, point));
+    let line = f.segment((low, corners[0]), (high, corners[2]));
+    let faces = [
+        f.face(
+            cone,
+            &[vec![
+                (arcs[0], true),
+                (seam, true),
+                (seam, false),
+                (arcs[1], true),
+                (crest, false),
+            ]],
+            true,
+        ),
+        f.face(
+            bottom,
+            &[vec![(arcs[1], false), (arcs[0], false), (line, true)]],
+            true,
+        ),
+        f.face(flat, &[vec![(line, false), (crest, true)]], true),
+    ];
+    // Half the cone and the slab behind its axis, which is as good as flat.
+    let half = PI * HEIGHT * HEIGHT * TALL / 6.;
+    (f.solid(&faces), half + off * HEIGHT * TALL)
+}
+
+/// A boundary beside a pole or a point goes round it by almost a turn between two
+/// samples that are far apart for it, and the drawing has to follow it at any
+/// chord target. An exact solid is drawn by a way of its own.
+#[test]
+fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
+    let mut parts = Vec::new();
+    for off in [1e-7, 1e-4, 1e-2] {
+        for side in [0.4, 2., PI] {
+            for spline in [false, true] {
+                let name = format!("ball {off} {side} {spline}");
+                parts.push((name, seamed_cap(off, side, spline)));
+            }
+        }
+    }
+    for off in [1e-4, 1e-2] {
+        parts.push((format!("cone {off}"), split_cone(off)));
+    }
+    let mut wrong = Vec::new();
+    for (name, (source, truth)) in parts {
+        let dec = &mut Decider::default();
+        let step = StepId::new("beside").unwrap();
+        let opened = with_operation_budget(20_000_000, || {
+            opened::open_step(
+                &source,
+                &sha256_hex(&source),
+                &step,
+                Default::default(),
+                dec,
+            )
+        })
+        .0
+        .unwrap();
+        for chord in ["0.64", "0.1", "0.01"] {
+            let options = PreviewOptions {
+                chord_tolerance: Rational::parse(chord).unwrap(),
+                ..options()
+            };
+            let found = match opened.body(0) {
+                Some(BodyView::Certified { model, body }) => {
+                    preview_mesh_body(model, body, &options, dec).map(|mesh| named(&mesh))
+                }
+                Some(BodyView::Tolerant { import, body }) => {
+                    preview_tolerant_body(import, body, &options, dec)
+                }
+                _ => panic!("{name}: {:?}", opened.first_refusal()),
+            };
+            // No triangle is further than the target from faces this size.
+            let room = options.chord_tolerance.to_f64_nearest() * 300. + truth * 0.002;
+            match found {
+                Ok(mesh) if whole(&mesh) && (volume(&mesh) - truth).abs() < room => {}
+                Ok(mesh) => wrong.push(format!(
+                    "{name} at {chord}: {} of {truth}, left out {:?}",
+                    volume(&mesh),
+                    mesh.omitted
+                )),
+                Err(refusal) => wrong.push(format!("{name} at {chord}: {refusal:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The drawing of an exact solid, its faces by their numbers.
+fn named(mesh: &PreviewMesh) -> PreviewMesh<String, String> {
+    PreviewMesh {
+        positions: mesh.positions.clone(),
+        triangles: (mesh.triangles.iter())
+            .map(|triangle| Triangle {
+                vertices: triangle.vertices,
+                face: format!("{:?}", triangle.face),
+            })
+            .collect(),
+        ..PreviewMesh::default()
+    }
 }
 
 /// The part of the ball between two meridians `angle` apart. The further one is

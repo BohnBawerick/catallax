@@ -52,7 +52,12 @@ impl Support {
         // From the border itself on, though the foot may still be under the
         // point: held there it would jump once it no longer is.
         if self.own.at_border(own.uv) && !Arc::ptr_eq(&self.own, &self.surface) {
-            return self.surface.foot_from(p, own.uv);
+            let on = self.surface.foot_from(p, own.uv);
+            // A bent face carried on may fold over. Past the fold it shows its
+            // other side, and is no part of the face: the border is the end.
+            if dot(on.normal, own.normal) > 0.0 {
+                return on;
+            }
         }
         own
     }

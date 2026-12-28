@@ -110,7 +110,7 @@ fn crossing_chords(
     model: &Model,
     face: FaceId,
     axes: [usize; 2],
-    boundary: &FaceDraft<'_>,
+    boundary: &mut FaceDraft<'_>,
     dec: &mut Decider,
 ) -> Result<BTreeSet<[usize; 2]>, Refusal> {
     let edges = model
@@ -155,7 +155,14 @@ fn crossing_chords(
                         .get(&index)
                         .or_else(|| boundary.exact_positions.get(&index))
                         .ok_or_else(|| failure("planar boundary lacks its exact trace sample"))?;
-                    let balls = position.enclose(dec)?;
+                    // The other face on this edge, and the triangles, read the same
+                    // enclosure.
+                    let balls = match boundary.enclosures.entry(index) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(position.enclose(dec)?)
+                        }
+                    };
                     entry.insert(Point {
                         position: position.clone(),
                         axes,
@@ -183,7 +190,7 @@ fn crossing_chords(
     });
     let mut polygon = Polygon {
         points: projected,
-        straight: Straight::of_face(model, face, axes, |id| {
+        lines: straight_lines(model, face, |id| {
             &boundary.mesh.edges[boundary.edges[&id]].vertices
         }),
         dec,
@@ -227,60 +234,32 @@ fn crossing_chords(
 
 struct Polygon<'a> {
     points: BTreeMap<usize, Point>,
-    /// What the straight edges say, and the point sets proved to lie on one
-    /// line by exact zero turns.
-    straight: Straight,
+    /// Point sets on one line: on one straight edge's carrier, or proved so by
+    /// exact zero turns.
+    lines: Vec<BTreeSet<usize>>,
     dec: &'a mut Decider,
 }
 
-/// What a face's straight edges say of its boundary points without a proof.
-struct Straight {
-    /// Points on one straight carrier.
-    lines: Vec<BTreeSet<usize>>,
-    /// For each projected axis, points on a carrier square to it, which share
-    /// that coordinate whatever each was built from.
-    levels: [Vec<BTreeSet<usize>>; 2],
-}
-
-impl Straight {
-    fn of_face<'a>(
-        model: &Model,
-        face: FaceId,
-        axes: [usize; 2],
-        samples: impl Fn(EdgeId) -> &'a [usize],
-    ) -> Self {
-        let mut runs: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
-        for &lp in &model.face(face).loops {
-            let Loop::Coedges(uses) = model.loop_(lp) else {
-                continue;
-            };
-            for &coedge in uses {
-                let id = model.coedge(coedge).edge;
-                runs.entry(model.edge(id).curve)
-                    .or_default()
-                    .extend(samples(id));
-            }
-        }
-        let mut found = Self {
-            lines: Vec::new(),
-            levels: [Vec::new(), Vec::new()],
+/// Boundary points that a face's straight edges put on one line without a proof.
+fn straight_lines<'a>(
+    model: &Model,
+    face: FaceId,
+    samples: impl Fn(EdgeId) -> &'a [usize],
+) -> Vec<BTreeSet<usize>> {
+    let mut runs: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
+    for &lp in &model.face(face).loops {
+        let Loop::Coedges(uses) = model.loop_(lp) else {
+            continue;
         };
-        for (curve, run) in runs {
-            let catallax_shapes::Curve::Line(line) = model.geom().curve(curve) else {
-                continue;
-            };
-            let way = [&line.dir.x, &line.dir.y, &line.dir.z];
-            for (level, axis) in found.levels.iter_mut().zip(axes) {
-                if way[axis].rational_ref().is_some_and(Rational::is_zero) {
-                    level.push(run.clone());
-                }
-            }
-            if run.len() > 2 {
-                found.lines.push(run);
+        for &coedge in uses {
+            let id = model.coedge(coedge).edge;
+            let curve = model.edge(id).curve;
+            if matches!(model.geom().curve(curve), catallax_shapes::Curve::Line(_)) {
+                runs.entry(curve).or_default().extend(samples(id));
             }
         }
-        found
     }
+    runs.into_values().filter(|run| run.len() > 2).collect()
 }
 
 /// Bounds that part in either axis prove two projected points distinct
@@ -305,7 +284,6 @@ impl Polygon<'_> {
         // of exactly collinear points. Each zero turn among them needs an
         // algebraic proof, so three points of a proved line skip it.
         if self
-            .straight
             .lines
             .iter()
             .any(|line| line.contains(&a) && line.contains(&b) && line.contains(&c))
@@ -341,8 +319,8 @@ impl Polygon<'_> {
             return;
         }
         let mut merged: BTreeSet<usize> = triple.into_iter().collect();
-        let mut kept = Vec::with_capacity(self.straight.lines.len() + 1);
-        for line in std::mem::take(&mut self.straight.lines) {
+        let mut kept = Vec::with_capacity(self.lines.len() + 1);
+        for line in std::mem::take(&mut self.lines) {
             let shared: Vec<usize> = triple.into_iter().filter(|p| line.contains(p)).collect();
             if parted(&self.points, &shared) {
                 merged.extend(line);
@@ -351,7 +329,7 @@ impl Polygon<'_> {
             }
         }
         kept.push(merged);
-        self.straight.lines = kept;
+        self.lines = kept;
     }
 
     fn area(&mut self, ring: &[usize]) -> Result<Real, Refusal> {
@@ -434,88 +412,17 @@ impl Polygon<'_> {
         })
     }
 
-    fn coordinate_order(&mut self, a: usize, b: usize, axis: usize) -> Result<Sign, Refusal> {
-        let level = self.straight.levels[axis]
-            .iter()
-            .any(|level| level.contains(&a) && level.contains(&b));
-        let (a, b) = (&self.points[&a], &self.points[&b]);
-        if a.bounds[axis][1] < b.bounds[axis][0] {
-            Ok(Sign::Negative)
-        } else if a.bounds[axis][0] > b.bounds[axis][1] {
-            Ok(Sign::Positive)
-        } else if level {
-            Ok(Sign::Zero)
-        } else {
-            sign(
-                &(&a.exact(self.dec)?[axis] - &b.exact(self.dec)?[axis]),
-                self.dec,
-            )
-        }
-    }
-
-    fn hull(
-        &mut self,
-        positions: &(impl Index<usize, Output = [f64; 3]> + ?Sized),
-        axes: [usize; 2],
-    ) -> Result<Option<BTreeSet<(usize, usize)>>, Refusal> {
-        let mut order: Vec<_> = self.points.keys().copied().collect();
-        order.sort_unstable_by(|&a, &b| {
-            positions[a][axes[0]]
-                .total_cmp(&positions[b][axes[0]])
-                .then_with(|| positions[a][axes[1]].total_cmp(&positions[b][axes[1]]))
-                .then_with(|| a.cmp(&b))
-        });
-        // Rounded coordinates propose an order, but near-equal coordinates can
-        // reverse it (including on concentric circular rails). Repair only those
-        // inversions with exact comparisons instead of abandoning the CDT and
-        // doing a quadratic bridge/ear search over the entire cap. This insertion
-        // pass certifies the same strict lexicographic order the hull requires;
-        // coincident exact points still reject the candidate. Every comparison
-        // checkpoints the caller's unchanged work allowance and deadline.
-        for i in 1..order.len() {
-            let mut j = i;
-            while j > 0 {
-                self.dec.check_deadline()?;
-                let mut comparison = self.coordinate_order(order[j - 1], order[j], 0)?;
-                if comparison == Sign::Zero {
-                    comparison = self.coordinate_order(order[j - 1], order[j], 1)?;
-                }
-                match comparison {
-                    Sign::Negative => break,
-                    Sign::Zero => return Ok(None),
-                    Sign::Positive => order.swap(j - 1, j),
-                }
-                j -= 1;
-            }
-        }
-        let mut hull = Vec::with_capacity(order.len() * 2);
-        for &index in &order {
-            while hull.len() >= 2
-                && self.turn(hull[hull.len() - 2], hull[hull.len() - 1], index)? == Sign::Negative
-            {
-                hull.pop();
-            }
-            hull.push(index);
-        }
-        let lower = hull.len();
-        for &index in order.iter().rev().skip(1) {
-            while hull.len() > lower
-                && self.turn(hull[hull.len() - 2], hull[hull.len() - 1], index)? == Sign::Negative
-            {
-                hull.pop();
-            }
-            hull.push(index);
-        }
-        hull.pop();
-        let edges: BTreeSet<_> = (0..hull.len())
-            .map(|i| {
-                let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
-                (a.min(b), a.max(b))
-            })
-            .collect();
-        Ok((hull.len() >= 3 && edges.len() == hull.len()).then_some(edges))
-    }
-
+    /// Triangulates by connectivity that rounded coordinates propose, and proves
+    /// it exactly.
+    ///
+    /// Counterclockwise triangles whose edges cancel but for the trims cover
+    /// each point as often as the trims wind round it. That is a fact about
+    /// chains in the plane: two with the same boundary are the same. The trims of
+    /// a face do not cross, so they wind once round a point of the face and not
+    /// at all round any other. The triangles therefore cover the face once and
+    /// nothing else. What the proposal does with the plane outside the face does
+    /// not enter, so points in line there, as the tips of a rack's teeth are,
+    /// need no order and no proof.
     fn candidate(
         &mut self,
         loops: &[Vec<usize>],
@@ -531,7 +438,9 @@ impl Polygon<'_> {
             let p = positions[index];
             let previous_count = cdt.num_vertices();
             let Ok(handle) = cdt.insert(CandidateVertex {
-                position: spade::Point2::new(p[axes[0]], p[axes[1]]),
+                // A coordinate that is zero but for rounding is too small a
+                // number for the proposal.
+                position: spade::mitigate_underflow(spade::Point2::new(p[axes[0]], p[axes[1]])),
                 index,
             }) else {
                 return Ok(None);
@@ -555,9 +464,6 @@ impl Polygon<'_> {
                 cdt.add_constraint(handles[&a], handles[&b]);
             }
         }
-        let Some(expected_hull) = self.hull(positions, axes)? else {
-            return Ok(None);
-        };
         let mut labels = vec![None; cdt.num_all_faces()];
         let mut queue = VecDeque::new();
         let mut group = Vec::new();
@@ -599,20 +505,13 @@ impl Polygon<'_> {
         }
         let mut triangles = Vec::new();
         let mut incidence = BTreeMap::<(usize, usize), (usize, isize)>::new();
-        let mut actual_hull = BTreeSet::new();
         for triangle in cdt.inner_faces() {
+            if labels[triangle.index()] != Some(true) {
+                continue;
+            }
             let vertices = triangle.vertices().map(|vertex| vertex.data().index);
             if self.turn(vertices[0], vertices[1], vertices[2])? != Sign::Positive {
                 return Ok(None);
-            }
-            for edge in triangle.adjacent_edges() {
-                if edge.rev().face().as_inner().is_none() {
-                    let (a, b) = (edge.from().data().index, edge.to().data().index);
-                    actual_hull.insert((a.min(b), a.max(b)));
-                }
-            }
-            if labels[triangle.index()] != Some(true) {
-                continue;
             }
             for i in 0..3 {
                 let (a, b) = (vertices[i], vertices[(i + 1) % 3]);
@@ -622,14 +521,6 @@ impl Polygon<'_> {
             }
             triangles.push(Triangle { vertices, face });
         }
-        // Certify the entire disk embedding, including triangles outside the
-        // trims: a convex exact hull and positive triangles rule out overlaps.
-        if actual_hull != expected_hull {
-            return Ok(None);
-        }
-        // Positive exact triangles with precisely the oriented input boundary
-        // have the same winding function as the trims. Float CDT coordinates
-        // propose connectivity only; neither orientation nor incidence is trusted.
         for (&(a, b), &(count, winding)) in &incidence {
             let expected = if boundary.contains(&(a, b)) {
                 (1, 1)
@@ -1078,7 +969,7 @@ pub(crate) fn build(
     }
     let mut polygon = Polygon {
         points: projected,
-        straight: Straight::of_face(model, face, axes, |id| {
+        lines: straight_lines(model, face, |id| {
             &draft.mesh.edges[draft.edges[&id]].vertices
         }),
         dec,
@@ -1210,62 +1101,6 @@ mod tests {
     use catallax_numbers::with_operation_budget;
 
     #[test]
-    fn hull_repairs_rounded_coordinate_order_without_merging_exact_points() {
-        // These distinct x values round to 1, so float sorting orders by y and
-        // reverses their exact x order. The four points still form a strict hull.
-        let epsilon = Rational::one().mul_pow2(-54);
-        let exact = [
-            [&Rational::one() - &epsilon, Rational::one()],
-            [&Rational::one() + &epsilon, Rational::zero()],
-            [Rational::from_i64(2), Rational::zero()],
-            [Rational::from_i64(2), Rational::one()],
-        ];
-        let positions: Vec<_> = exact
-            .iter()
-            .map(|p| [p[0].to_f64_nearest(), p[1].to_f64_nearest(), 0.0])
-            .collect();
-        assert_eq!(positions[0][0].to_bits(), positions[1][0].to_bits());
-        let points = exact
-            .into_iter()
-            .enumerate()
-            .map(|(index, p)| {
-                let bounds = p.each_ref().map(|q| {
-                    let rounded = q.to_f64_nearest();
-                    [rounded.next_down(), rounded.next_up()]
-                });
-                (
-                    index,
-                    Point {
-                        position: Position::Exact([
-                            p[0].clone().into(),
-                            p[1].clone().into(),
-                            Real::zero(),
-                        ]),
-                        axes: [0, 1],
-                        bounds,
-                    },
-                )
-            })
-            .collect();
-        let mut dec = Decider::default();
-        let mut polygon = Polygon {
-            points,
-            straight: Straight {
-                lines: Vec::new(),
-                levels: [Vec::new(), Vec::new()],
-            },
-            dec: &mut dec,
-        };
-        assert_eq!(
-            polygon.hull(&positions, [0, 1]).unwrap().unwrap(),
-            BTreeSet::from([(0, 1), (1, 2), (2, 3), (0, 3)])
-        );
-        // Exact coincidence is not repaired by deleting or merging a point.
-        polygon.points.insert(1, polygon.points[&0].clone());
-        assert!(polygon.hull(&positions, [0, 1]).unwrap().is_none());
-    }
-
-    #[test]
     fn filtered_orientations_exhaust_the_operation_allowance() {
         let points = [(0, 0), (2, 0), (0, 2)]
             .into_iter()
@@ -1284,10 +1119,7 @@ mod tests {
         let mut dec = Decider::default();
         let mut polygon = Polygon {
             points,
-            straight: Straight {
-                lines: Vec::new(),
-                levels: [Vec::new(), Vec::new()],
-            },
+            lines: Vec::new(),
             dec: &mut dec,
         };
         let (result, work) = with_operation_budget(2, || {
@@ -1338,10 +1170,7 @@ mod tests {
         );
         let mut polygon = Polygon {
             points,
-            straight: Straight {
-                lines: Vec::new(),
-                levels: [Vec::new(), Vec::new()],
-            },
+            lines: Vec::new(),
             dec: &mut dec,
         };
         // Two exact zeros sharing the parted points 0 and 1 prove 0..=3 collinear.
@@ -1362,10 +1191,7 @@ mod tests {
         assert_eq!(turn.unwrap(), Sign::Zero);
         assert!(work.used > 1);
         assert_ne!(polygon.turn(0, 1, 6).unwrap(), Sign::Zero);
-        assert_eq!(
-            polygon.straight.lines,
-            vec![BTreeSet::from([0, 1, 2, 3, 4])]
-        );
+        assert_eq!(polygon.lines, vec![BTreeSet::from([0, 1, 2, 3, 4])]);
     }
 }
 

@@ -1340,3 +1340,41 @@ fn branch_bounds_keep_curved_extrema_and_refuse_exhausted_work() {
         "measure.budget-exhausted"
     );
 }
+
+/// A block carried to a place in space, and the same block built there. The copy
+/// is measured where it was made, and the other from its own long numbers.
+#[test]
+fn a_turned_copy_measures_as_the_same_block_built_in_its_place() {
+    let mut dec = Decider::default();
+    let size = [r(2), r(3), Rational::parse("5/7").unwrap()];
+    let place = Pose::new(
+        Rotation::from_quaternion(r(2), r(-3), r(5), r(7)).unwrap(),
+        vector(11, -4, 9).into(),
+        &mut dec,
+    )
+    .unwrap();
+    let home = Pose::new(Rotation::identity(), vector(0, 0, 0).into(), &mut dec).unwrap();
+    let mut model = Model::new();
+    let block = catallax_topology::block(&mut model, size.clone(), &home).unwrap();
+    let map = catallax_shapes::Isometry::from(&place);
+    let copy = catallax_topology::transformed_body(&mut model, block, &map, Clone::clone);
+    let built = catallax_topology::block(&mut model, size, &place).unwrap();
+    let accuracy = Accuracy::default();
+    let [moved, built] = [copy, built].map(|body| {
+        mass_properties(&model, body, &accuracy, &mut dec)
+            .unwrap()
+            .value
+    });
+    let all = |found: &MassProperties| -> Vec<Enclosure> {
+        [&found.volume, &found.area]
+            .into_iter()
+            .chain(found.centroid.iter().flatten())
+            .chain(found.inertia.iter().flatten().flatten())
+            .cloned()
+            .collect()
+    };
+    for (a, b) in all(&moved).iter().zip(all(&built)) {
+        assert!(a.lo <= b.hi && b.lo <= a.hi, "{a:?} against {b:?}");
+        assert!(meets_width(a, &accuracy), "{a:?}");
+    }
+}

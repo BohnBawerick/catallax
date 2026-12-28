@@ -102,12 +102,15 @@ pub(crate) fn cosine_enclosure(angle: &Rational, dec: &Decider) -> Result<Interv
     Ok(Interval::from_rational(&cosine.lo()).hull(&Interval::from_rational(&cosine.hi())))
 }
 
-fn filtered_quality(
-    chart: &Chart,
-    uvs: &[Uv; 3],
-    positions: [[f64; 3]; 3],
-    angular_limit: Option<&Rational>,
-) -> Option<(Rational, bool)> {
+/// A facet's edge product, its length, and the longest edge's square.
+struct Facet {
+    cross: [Interval; 3],
+    norm: Interval,
+    longest_squared: f64,
+}
+
+/// A facet in hardware numbers, or nothing for one that rounding flattened.
+fn filtered_facet(positions: [[f64; 3]; 3]) -> Option<Facet> {
     let [a, b, c] = positions.map(|p| p.map(|x| Interval::point(x).unwrap()));
     let ab: [Interval; 3] = std::array::from_fn(|i| b[i] - a[i]);
     let ac: [Interval; 3] = std::array::from_fn(|i| c[i] - a[i]);
@@ -134,11 +137,78 @@ fn filtered_quality(
                 .hi()
         })
         .fold(0.0_f64, f64::max);
-    let ratio = Interval::point(longest).unwrap() / norm;
-    if !ratio.is_finite() {
-        return None;
+    Some(Facet {
+        cross,
+        norm,
+        longest_squared: longest,
+    })
+}
+
+impl Facet {
+    /// An upper bound on the longest edge over the shortest altitude.
+    fn aspect(&self) -> Option<Rational> {
+        let ratio = Interval::point(self.longest_squared).unwrap() / self.norm;
+        ratio.is_finite().then(|| chart::q(ratio.hi()))
     }
-    let aspect = chart::q(ratio.hi());
+}
+
+/// Whether every corner of a facet can move by `shift` and leave it facing the
+/// same way.
+pub(crate) fn outlasts(positions: [[f64; 3]; 3], shift: f64) -> bool {
+    filtered_facet(positions).is_some_and(|facet| {
+        let altitude = Interval::point(facet.longest_squared)
+            .and_then(|square| square.sqrt())
+            .map(|longest| facet.norm / longest);
+        altitude.is_some_and(|altitude| altitude.lo() > 8.0 * shift)
+    })
+}
+
+/// A bound on a triangle's longest edge over its shortest altitude, or nothing
+/// for one that rounding flattened.
+pub(crate) fn aspect(positions: [[f64; 3]; 3]) -> Result<Option<Rational>, Refusal> {
+    if let Some(aspect) = filtered_facet(positions).and_then(|facet| facet.aspect()) {
+        return Ok(Some(aspect));
+    }
+    Ok(exact_facet(positions)?.map(|(_, _, aspect)| aspect))
+}
+
+/// A facet's edge product, its length and its aspect, in exact numbers.
+fn exact_facet(
+    positions: [[f64; 3]; 3],
+) -> Result<Option<([Rational; 3], Ball, Rational)>, Refusal> {
+    let [a, b, c] = positions.map(|p| p.map(chart::q));
+    let ab: [Rational; 3] = std::array::from_fn(|i| &b[i] - &a[i]);
+    let ac: [Rational; 3] = std::array::from_fn(|i| &c[i] - &a[i]);
+    let cross = [
+        &ab[1] * &ac[2] - &ab[2] * &ac[1],
+        &ab[2] * &ac[0] - &ab[0] * &ac[2],
+        &ab[0] * &ac[1] - &ab[1] * &ac[0],
+    ];
+    let norm2 = cross.iter().fold(Rational::zero(), |s, x| s + x * x);
+    if norm2.is_zero() {
+        return Ok(None);
+    }
+    let norm = Ball::from_rational(&norm2, BITS).sqrt().unwrap();
+    if norm.lo() <= Rational::zero() {
+        return Err(failure("triangle normal exceeds certificate precision"));
+    }
+    let longest = (0..3)
+        .map(|i| length_squared(positions[i], positions[(i + 1) % 3]))
+        .max()
+        .unwrap();
+    let aspect = &longest / &norm.lo();
+    Ok(Some((cross, norm, aspect)))
+}
+
+fn filtered_quality(
+    chart: &Chart,
+    uvs: &[Uv; 3],
+    positions: [[f64; 3]; 3],
+    angular_limit: Option<&Rational>,
+) -> Option<(Rational, bool)> {
+    let facet = filtered_facet(positions)?;
+    let aspect = facet.aspect()?;
+    let Facet { cross, norm, .. } = facet;
     let Some(limit) = angular_limit else {
         return Some((aspect, true));
     };
@@ -215,27 +285,9 @@ pub(crate) fn quality(
     {
         return Ok((Some(aspect), angular_reached));
     }
-    let [a, b, c] = positions.map(|p| p.map(chart::q));
-    let ab: [Rational; 3] = std::array::from_fn(|i| &b[i] - &a[i]);
-    let ac: [Rational; 3] = std::array::from_fn(|i| &c[i] - &a[i]);
-    let cross = [
-        &ab[1] * &ac[2] - &ab[2] * &ac[1],
-        &ab[2] * &ac[0] - &ab[0] * &ac[2],
-        &ab[0] * &ac[1] - &ab[1] * &ac[0],
-    ];
-    let norm2 = cross.iter().fold(Rational::zero(), |s, x| s + x * x);
-    if norm2.is_zero() {
+    let Some((cross, norm, aspect)) = exact_facet(positions)? else {
         return Ok((None, angular_limit.is_none()));
-    }
-    let norm = Ball::from_rational(&norm2, BITS).sqrt().unwrap();
-    if norm.lo() <= Rational::zero() {
-        return Err(failure("triangle normal exceeds certificate precision"));
-    }
-    let longest = (0..3)
-        .map(|i| length_squared(positions[i], positions[(i + 1) % 3]))
-        .max()
-        .unwrap();
-    let aspect = &longest / &norm.lo();
+    };
     let angular_reached = if let Some(limit) = angular_limit {
         let center = std::array::from_fn(|i| {
             let lo = uvs.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);

@@ -243,7 +243,7 @@ class SelectorTests(unittest.TestCase):
                 if paths == ['.claude/skills/verify-catallax/scripts/control-catallax.py']:
                     self.assertIn('build', selected['jobs'])
                 self.assertEqual('test-build' in selected['jobs'], 'tests' in selected['jobs'])
-                for name in checks.STEP_JOBS:
+                for name in checks.VERIFIER_JOBS:
                     self.assertEqual(name in selected['jobs'], 'build' in selected['jobs'])
 
     def test_s2_base_and_candidate_union(self):

@@ -200,13 +200,16 @@ pub(crate) const CROSSED: &str = "boundary polylines cross at this display accur
 /// How often the boundary is read four times finer where its chords cross.
 const FINER: usize = 4;
 
-fn preview_checked(
+pub(crate) fn preview_checked(
     model: &Model,
     body: BodyId,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
     validate(options)?;
+    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
+        return Ok(preview);
+    }
     let draw = |options: &PreviewOptions, dec: &mut Decider| {
         refund_on_refusal(|| {
             if let Some(preview) =

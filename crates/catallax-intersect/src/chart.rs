@@ -101,6 +101,10 @@ impl Sub for E {
 
 // The same formal-series recurrence is used for exact derivatives and interval jets.
 trait Scalar: Clone {
+    /// Before each operation on coefficients.
+    fn step(dec: Option<&Decider>) -> Result<(), JetError> {
+        check_deadline(dec)
+    }
     fn integer(x: i64, p: u32) -> Self;
     fn plus(&self, b: &Self) -> Self;
     fn minus(&self, b: &Self) -> Self;
@@ -214,6 +218,10 @@ impl Scalar for Ball {
     }
 }
 impl Scalar for Interval {
+    /// [`interval_jets`] charges a whole program before it runs.
+    fn step(_: Option<&Decider>) -> Result<(), JetError> {
+        Ok(())
+    }
     fn integer(x: i64, _: u32) -> Self {
         if (-(1_i64 << 53)..=(1_i64 << 53)).contains(&x) {
             Interval::point(x as f64).unwrap()
@@ -288,6 +296,10 @@ impl From<Refusal> for JetError {
         Self::Deadline(refusal)
     }
 }
+/// How many nodes of a program one unit of work stands for in hardware intervals.
+/// A node is a few binary64 operations there, and a unit is one exact operation.
+const HARDWARE_STEPS: usize = 32;
+
 fn check_deadline(dec: Option<&Decider>) -> Result<(), JetError> {
     if let Some(dec) = dec {
         dec.check_deadline()?;
@@ -361,7 +373,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
         p: u32,
         dec: Option<&Decider>,
     ) -> Result<usize, JetError> {
-        check_deadline(dec)?;
+        S::step(dec)?;
         if let Some(start) = self.starts[index] {
             return Ok(start);
         }
@@ -383,7 +395,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
                 let a = self.jets(left, t, n, p, dec)?;
                 let b = self.jets(right, t, n, p, dec)?;
                 for k in 0..=n {
-                    check_deadline(dec)?;
+                    S::step(dec)?;
                     self.coefficients[start + k] =
                         self.coefficients[a + k].plus(&self.coefficients[b + k]);
                 }
@@ -391,7 +403,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
             Node::Neg(_) => {
                 let a = self.jets(left, t, n, p, dec)?;
                 for k in 0..=n {
-                    check_deadline(dec)?;
+                    S::step(dec)?;
                     self.coefficients[start + k] =
                         S::integer(0, p).minus(&self.coefficients[a + k]);
                 }
@@ -414,7 +426,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
                 }
                 for k in 0..=a_order.saturating_add(b_order).min(n) {
                     for i in k.saturating_sub(b_order)..=k.min(a_order) {
-                        check_deadline(dec)?;
+                        S::step(dec)?;
                         if square {
                             let index = i.min(k - i);
                             if i == index {
@@ -452,7 +464,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
                 for k in 0..=n {
                     let mut v = self.coefficients[a + k].clone();
                     for i in 1..=k.min(order) {
-                        check_deadline(dec)?;
+                        S::step(dec)?;
                         if !self.coefficients[b + i].is_zero()
                             && !self.coefficients[start + k - i].is_zero()
                         {
@@ -480,7 +492,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
                     let mut v = self.coefficients[a + k].clone();
                     self.products.clear();
                     for i in 1..k {
-                        check_deadline(dec)?;
+                        S::step(dec)?;
                         if i <= k / 2 {
                             self.products.push(
                                 (!self.coefficients[start + i].is_zero()
@@ -723,6 +735,13 @@ pub(super) fn interval_jets(
     n: usize,
     dec: &Decider,
 ) -> Result<Option<Vec<[Interval; 3]>>, Refusal> {
+    for _ in 0..program.nodes.len().div_ceil(HARDWARE_STEPS) {
+        match dec.check_deadline() {
+            Err(refusal) if refusal.code == "numbers.deadline" => return Err(refusal),
+            Err(_) => return Ok(None),
+            Ok(()) => {}
+        }
+    }
     let mut cache = JetValues::new(program, n);
     let result = program
         .roots

@@ -277,6 +277,7 @@ fn build(solid: &Solid, faces: &[usize], shells: &[Vec<usize>], samples: u32, de
                     }
                 }
                 ts.push(e.range[1]);
+                ts.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * (e.range[1] - e.range[0]));
                 let mut uvs: Vec<Option<[f64; 2]>> = vec![None; ts.len()];
                 let middle = ts.len() / 2;
                 let order: Vec<usize> = (middle..ts.len()).chain((0..middle).rev()).collect();
@@ -437,6 +438,38 @@ impl EditSolid {
                 Err(e) => vec![format!("REFUSED {} {}", e.code, e.detail)],
             };
             let ms = started.elapsed().as_millis();
+            // Is a reported contact there? Dense places along the edge, their
+            // feet on the face, and the reader's own test of what is in it.
+            let used: std::collections::BTreeSet<usize> = faces.iter().flat_map(|f| solid.faces[*f].loops.iter().flatten().map(|u| u.edge)).collect();
+            let used: Vec<usize> = used.into_iter().collect();
+            if let Ok(read) = super::solid::Read::new(&solid, &mut Decider::default()) {
+                let number = |text: &str, word: &str| -> Option<usize> {
+                    let at = text.find(&format!("{word} #"))? + word.len() + 2;
+                    text[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+                };
+                for fault in faults.iter().filter(|f| f.starts_with("topology.zones-touch")).take(8) {
+                    let head = fault.split(" share no").next().unwrap_or("");
+                    let (Some(f), Some(e)) = (number(head, "face"), number(head, "edge")) else { continue };
+                    let face = &solid.faces[faces[f]];
+                    let edge = &solid.edges[used[e]];
+                    let mut inside = (f64::INFINITY, 0.0);
+                    let mut anywhere = f64::INFINITY;
+                    for k in 0..=4000 {
+                        let t = edge.range[0] + (edge.range[1] - edge.range[0]) * f64::from(k) / 4000.0;
+                        let p = edge.curve.point(t);
+                        let foot = face.surface.foot(p, None);
+                        anywhere = anywhere.min(foot.signed.abs());
+                        let on: V = std::array::from_fn(|i| p[i] - foot.normal[i] * foot.signed);
+                        if foot.signed.abs() < inside.0 && read.place(faces[f], on, 0.0) != super::solid::Place::Out {
+                            inside = (foot.signed.abs(), f64::from(k) / 4000.0);
+                        }
+                    }
+                    out.push(format!(
+                        "{{\"body\":{index},\"stage\":\"contact\",\"face\":{f},\"edge\":{e},\"surface\":\"{}\",\"loops\":{},\"nearest_in_face_mm\":\"{:e}\",\"at\":{},\"nearest_to_surface_mm\":\"{:e}\"}}",
+                        kind(&face.surface), face.loops.len(), inside.0, inside.1, anywhere
+                    ));
+                }
+            }
             let passed = !b.model.passed_checks(b.body).is_empty();
             let measures: Vec<String> = measures.iter().map(|m| m.map_or("null".to_string(), |[v, a]| format!("[{v},{a}]"))).collect();
             out.push(format!(

@@ -829,7 +829,6 @@ pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), 
             own
         })
         .collect();
-    let holds = |a: &Bounds, b: &Bounds| b.corners().into_iter().all(|p| a.holds(p));
     let unread = |refusal: &Refusal| refusal.code == "tolerant.void";
     'shells: for (i, faces) in shells.iter().enumerate() {
         let inward = match through(&read, faces, faces, true, dec) {
@@ -839,7 +838,8 @@ pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), 
         };
         let mut round = 0;
         for (j, other) in shells.iter().enumerate() {
-            if j == i || !holds(&boxes[j], &boxes[i]) {
+            // A box is wider than what is in it, so only boxes apart tell anything.
+            if j == i || !boxes[j].meets(&boxes[i]) {
                 continue;
             }
             match through(&read, faces, other, false, dec) {

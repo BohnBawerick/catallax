@@ -51,7 +51,7 @@ The check compares a triangle with the surface and not with its neighbour. Body 
 Two sets of solids that OpenCASCADE 8 cut, 28 December 2026, each drawn at 0.64, 0.1 and 0.01 mm. A drawing is right when it leaves nothing out, closes, and has the volume asked for.
 
 - **634 parts**: a ball, a cone, a round and a pointed turned body, and the same four as splines, cut by a flat that leans 10, 30, 45, 60 or 90 degrees and passes 0, 1e-7, 1e-4 or 1e-2 mm from the pole or point, on either side. About a third are drawn again turned, moved and scaled by 0.13 or 7.
-- **921 parts from an independent review**: flats that lean 1 to 90.01 degrees at 0 to 0.05 mm, toward the seam and away from it; ellipsoids and pinched rings; round tools through the pole; two and three cuts through one pole; slices and quarters; and flat tops written as a line turned about an axis inside or beside them. 246 more were made and not counted, because OpenCASCADE's own cut had another volume than the formula.
+- **921 parts from an independent review**: flats that lean 1 to 90.01 degrees at 0 to 0.05 mm, toward the seam and away from it; ellipsoids and pinched rings; round tools through the pole; two and three cuts through one pole; slices and quarters; and flat tops written as a line turned about an axis inside or beside them. 246 more were made and not counted: in 178 OpenCASCADE's own cut had another volume than the formula, and 68 are rings thicker than their hole, which overlap themselves.
 
 | | Before | Now |
 | --- | ---: | ---: |

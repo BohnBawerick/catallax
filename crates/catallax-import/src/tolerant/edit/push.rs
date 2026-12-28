@@ -2809,7 +2809,31 @@ fn arrived(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<bool, Ref
     if level {
         return Ok(passed(0.5)? != Some(false));
     }
-    Ok(passed(0.999)? != Some(false))
+    // A face that is gone has come through to the other side or into other
+    // material. So nearly every point of it has passed all that was in its way,
+    // and not only those where the body is thin.
+    let before = own.read;
+    let [mut through, mut held] = [0u32; 2];
+    for p in points.iter().take(32) {
+        let mut all = true;
+        for k in 1..16 {
+            let q = along(*p, own.n, f64::from(k) / 16.0 * own.by);
+            let [was, is] = [before, &read].map(|read| read.contains(q, dec));
+            let (was, is) = match (was, is) {
+                (Ok(was), Ok(is)) => (was, is),
+                (Err(refusal), _) | (_, Err(refusal)) if refusal.code != "tolerant.side" => {
+                    return Err(refusal);
+                }
+                _ => continue,
+            };
+            if was == (own.by > 0.0) {
+                break;
+            }
+            all &= was != is;
+        }
+        *(if all { &mut through } else { &mut held }) += 1;
+    }
+    Ok(through >= 4 * held)
 }
 
 fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal> {

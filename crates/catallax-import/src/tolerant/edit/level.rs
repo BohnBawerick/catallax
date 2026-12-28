@@ -52,7 +52,7 @@ use super::apart::{itself, open};
 use super::boolean::{Arranged, Known, Line, Stay, Whole, arrange};
 use super::geom::{
     Bounds, Curve, Frame, Map, Node, Patch, Spline, Surface, V, add, along, cross, dist, dot, mul,
-    norm, sub, unit,
+    norm, sub, turned_from, unit,
 };
 use super::parts::{Division, apart_from_itself, between, divided};
 use super::section::{Section, told};
@@ -171,12 +171,29 @@ impl Kept<'_> {
                     .map(|(_, uv)| f.surface.foot(p, Some(*uv)).uv),
             );
         }
-        for uv in feet {
-            let q = f.surface.point(uv);
-            let gap = dist(q, p);
-            if gap < best && read.place(face, q, 1e-7) != Place::Out {
-                best = gap;
+        let nearest = |feet: &[[f64; 2]], mut best: f64| {
+            for uv in feet {
+                let q = f.surface.point(*uv);
+                let gap = dist(q, p);
+                if gap < best && read.place(face, q, 1e-7) != Place::Out {
+                    best = gap;
+                }
             }
+            best
+        };
+        best = nearest(&feet, best);
+        if best.is_infinite()
+            && let Surface::Revolution { curve, f, range } = &*f.surface
+        {
+            // The nearest of the whole surface is past the face's border. The
+            // face may have a foot of its own farther along the profile.
+            let l = f.local(p);
+            let found = curve.feet(f, *range, [l[0].hypot(l[1]), l[2]]);
+            let turns = found.into_iter().map(|v| {
+                let m = f.local(curve.point(v));
+                [libm::atan2(l[1], l[0]) - libm::atan2(m[1], m[0]), v]
+            });
+            best = nearest(&turns.collect::<Vec<_>>(), best);
         }
         for u in f.loops.iter().flatten() {
             if !read.is_seam(face, u.edge) {
@@ -431,6 +448,12 @@ enum Fate {
     Skin,
 }
 
+/// What the end of a turned face on its axis is moved to.
+enum Tip {
+    Point(usize),
+    Ring(Use),
+}
+
 /// Which edge of the sheets an edge of the body becomes: one for both its
 /// faces where they stay together, and one for each where not.
 type Key = (usize, usize);
@@ -470,7 +493,7 @@ struct Build<'a> {
     kept: &'a [bool],
     /// Where pipes end.
     arcs: Vec<End>,
-    /// The rings about the tips of cones that the moved cone parts at.
+    /// The rings about the tips of turned faces that the moved face parts at.
     tips: Vec<(usize, Vec<usize>)>,
     /// The edges of other sheets that lie on a ball.
     laid: Vec<(usize, usize)>,
@@ -1483,17 +1506,61 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// Where the smooth end of a turned face on its axis is moved to: along it.
-    fn moved_pole(&mut self, face: usize, v: usize, axis: V) -> Result<usize, Refusal> {
-        let p = self.read.solid.vertices[v].p;
-        let n = outward(&self.read.solid.faces[face], p);
-        if norm(cross(n, axis)) > 1e-4 {
-            return Err(refuse(
-                "tolerant.geometry",
-                format!("a turned face comes to a point at {}", at(p)),
-            ));
-        }
-        Ok(self.pole(along(p, n, self.by)))
+    /// What the end of a turned face on its axis is moved to. A smooth end goes
+    /// along the axis. A tip parts into a ring about it when the face is moved
+    /// away from the axis, and a ball about the tip closes that.
+    fn moved_tip(&mut self, i: usize, v: usize) -> Result<Tip, Refusal> {
+        let solid = self.read.solid;
+        let face = &solid.faces[i];
+        let tip = solid.vertices[v].p;
+        // The normal at the tip on one side of the axis, and a point of the face
+        // on that side.
+        let (f, n, q) = match &*face.surface {
+            Surface::Cone { f, .. } => {
+                let q = self.read.points_in(i).first().copied();
+                let q = q.ok_or_else(|| refuse("tolerant.geometry", "a cone has no point"))?;
+                (f, outward(face, q), q)
+            }
+            Surface::Revolution { curve, f, range } => {
+                let k = usize::from(
+                    dist(curve.point(range[1]), tip) < dist(curve.point(range[0]), tip),
+                );
+                let n = face.surface.normal_at([0.0, range[k]]).ok_or_else(|| {
+                    let what = format!("a turned face has no direction at {}", at(tip));
+                    refuse("tolerant.geometry", what)
+                })?;
+                let n = if face.same { n } else { mul(n, -1.0) };
+                if norm(cross(n, f.z)) <= turned::SMOOTH {
+                    return Ok(Tip::Point(self.pole(along(tip, n, self.by))));
+                }
+                let beside = range[k] + 1e-3 * (range[1 - k] - range[k]);
+                (f, n, face.surface.point([0.0, beside]))
+            }
+            _ => {
+                return Err(refuse(
+                    "tolerant.geometry",
+                    "a corner inside a face is no tip",
+                ));
+            }
+        };
+        let start = along(tip, n, self.by);
+        let h = f.local(start);
+        let ring = Frame::new(
+            along(f.o, f.z, h[2]),
+            f.z,
+            Some(sub(start, along(f.o, f.z, h[2]))),
+        )
+        .ok_or_else(|| refuse("tolerant.geometry", "a tip has no ring"))?;
+        self.out.vertices.push(Vertex {
+            p: start,
+            tol: 1e-9,
+        });
+        let ends = [self.out.vertices.len() - 1; 2];
+        let edge = self.push_edge(Curve::circle(ring, h[0].hypot(h[1])), [0.0, TAU], ends);
+        // The face is on the left of its boundary.
+        let forward = dot(cross(n, ring.y), sub(q, tip)) > 0.0;
+        self.tips.push((v, vec![edge]));
+        Ok(Tip::Ring(Use { edge, forward }))
     }
 
     /// Moves a face that is no spline and stays whole.
@@ -1509,50 +1576,14 @@ impl Build<'_> {
         let rows = face.loops.iter();
         let mut loops: Vec<Vec<Use>> = rows.map(|row| self.row(row, i, lives)).collect();
         let mut points = Vec::new();
-        let mut rings = Vec::new();
         for v in &face.points {
-            let f = match &**surface {
-                Surface::Revolution { f, .. } => {
-                    points.push(self.moved_pole(i, *v, f.z)?);
-                    continue;
-                }
-                Surface::Cone { f, .. } => f,
-                _ => {
-                    return Err(refuse(
-                        "tolerant.geometry",
-                        "a corner inside a face is no tip",
-                    ));
-                }
-            };
-            // Away from its axis a moved cone parts at the tip, and a ball about
-            // the tip closes it.
-            let tip = solid.vertices[*v].p;
-            // A point of the face beside its tip.
-            let q = self.read.points_in(i).first().copied();
-            let q = q.ok_or_else(|| refuse("tolerant.geometry", "a cone has no point"))?;
-            let n = outward(face, q);
-            let start = along(tip, n, self.by);
-            let h = f.local(start);
-            let ring = Frame::new(
-                along(f.o, f.z, h[2]),
-                f.z,
-                Some(sub(start, along(f.o, f.z, h[2]))),
-            )
-            .ok_or_else(|| refuse("tolerant.geometry", "a cone's tip has no ring"))?;
-            self.out.vertices.push(Vertex {
-                p: start,
-                tol: 1e-9,
-            });
-            let ends = [self.out.vertices.len() - 1; 2];
-            let edge = self.push_edge(Curve::circle(ring, h[0].hypot(h[1])), [0.0, TAU], ends);
-            // The face is on the left of its boundary.
-            let forward = dot(cross(n, ring.y), sub(q, tip)) > 0.0;
-            loops.push(vec![Use { edge, forward }]);
-            rings.push((*v, vec![edge]));
+            match self.moved_tip(i, *v)? {
+                Tip::Point(p) => points.push(p),
+                Tip::Ring(ring) => loops.push(vec![ring]),
+            }
         }
         let names = self.names_of(i);
         let own = self.push_face(Arc::clone(surface), face.same, loops, points, names, i);
-        self.tips.extend(rings);
         self.about[own] = self.around(i);
         Ok(())
     }
@@ -1647,8 +1678,9 @@ impl Build<'_> {
                 }
             }
             for v in &part.points {
-                if let Surface::Revolution { f, .. } = &**surface {
-                    points.push(self.moved_pole(i, *v, f.z)?);
+                match self.moved_tip(i, *v)? {
+                    Tip::Point(p) => points.push(p),
+                    Tip::Ring(ring) => loops.push(vec![ring]),
                 }
             }
             let names = self.names_of(i);
@@ -1931,24 +1963,29 @@ impl Build<'_> {
             _ => None,
         };
         // How the points go on along the edge: not at all where the edge bends
-        // as tightly as the pipe is wide.
-        let h = 1e-4 * (high - low);
-        let mut worst: Option<(f64, V)> = None;
-        for t in &some {
-            let t = t.min(high - h);
-            for share in [0.0, 0.5, 1.0] {
-                let (p, d) = e.curve.at(t);
-                let step = sub(
-                    point(t + h, share).ok_or_else(lost)?,
-                    point(t, share).ok_or_else(lost)?,
-                );
-                let runs = dot(step, d) / (h * dot(d, d));
-                if worst.is_none_or(|w| runs < w.0) {
-                    worst = Some((runs, p));
-                }
-            }
-        }
-        let (runs, tightest) = worst.ok_or_else(lost)?;
+        // as tightly as the pipe is wide. Of an arc the point that is most on the
+        // inner side of the bend goes on least, and that is one of its ends or
+        // where it comes to the way of the bend.
+        let runs = |t: f64| -> Option<f64> {
+            let step = 1e-4 * (high - low);
+            let ends = [(t - step).max(low), (t + step).min(high)];
+            let [before, after] = ends.map(|t| e.curve.tangent(t));
+            let speed = norm(e.curve.at(t).1);
+            let bend = mul(sub(after?, before?), 1.0 / ((ends[1] - ends[0]) * speed));
+            let (_, from, back, round) = section(t)?;
+            let (x, y) = (dot(bend, from), dot(bend, back));
+            let along = |angle: f64| x * libm::cos(angle) + y * libm::sin(angle);
+            let peak = libm::atan2(y, x);
+            let inside = [peak - TAU, peak, peak + TAU]
+                .iter()
+                .any(|angle| *angle > round.min(0.0) && *angle < round.max(0.0));
+            let most = if inside {
+                x.hypot(y)
+            } else {
+                along(0.0).max(along(round))
+            };
+            Some(1.0 - r * most)
+        };
         // The parts of the pipe that are sheets, each with the share of the way
         // round that it has.
         let mut row: Vec<(Surface, [f64; 2], [f64; 2])> = Vec::new();
@@ -1990,6 +2027,52 @@ impl Build<'_> {
                 row.push((surface, share, e.range));
             }
         } else {
+            // The least over the edge, by some places in each of its spans and
+            // from there on down.
+            let spans = match &*e.curve {
+                Curve::Spline(s) => s.breaks(e.range),
+                _ => vec![low, high],
+            };
+            let each = (32 / (spans.len() - 1)).max(8);
+            let mut places: Vec<f64> = spans
+                .windows(2)
+                .flat_map(|w| {
+                    let step = (w[1] - w[0]) / each as f64;
+                    (0..each).map(move |k| w[0] + step * k as f64)
+                })
+                .collect();
+            places.push(high);
+            dec.charge_work(places.len() as u64)?;
+            let told = places.iter().map(|t| runs(*t));
+            let told: Vec<f64> = told.collect::<Option<_>>().ok_or_else(lost)?;
+            let mut worst = (f64::INFINITY, low);
+            for i in 0..places.len() {
+                let [before, after] = [i.saturating_sub(1), (i + 1).min(places.len() - 1)];
+                if told[i] > told[before] || told[i] > told[after] {
+                    continue;
+                }
+                let (mut a, mut b) = (places[before], places[after]);
+                if told[i] < worst.0 {
+                    worst = (told[i], places[i]);
+                }
+                // One that is nowhere near folded is not looked at closer.
+                if told[i] > 0.7 {
+                    continue;
+                }
+                for _ in 0..40 {
+                    let (c, d) = (b - 0.618_034 * (b - a), a + 0.618_034 * (b - a));
+                    let [x, y] = [c, d].map(|t| runs(t).unwrap_or(f64::INFINITY));
+                    if x.min(y) < worst.0 {
+                        worst = if x < y { (x, c) } else { (y, d) };
+                    }
+                    if x < y {
+                        b = d;
+                    } else {
+                        a = c;
+                    }
+                }
+            }
+            let (runs, tightest) = (worst.0, e.curve.point(worst.1));
             if runs <= 1e-3 {
                 self.limits
                     .push((tight(tightest), Some(0.995 * r / (1.0 - runs))));
@@ -2727,6 +2810,12 @@ fn as_plain(face: &mut Face, edges: &[Edge], flat: bool) -> bool {
     if !flat && matches!(surface, Surface::Plane(_)) {
         return false;
     }
+    restate(face, edges, surface);
+    true
+}
+
+/// Gives a face the same surface in another form.
+fn restate(face: &mut Face, edges: &[Edge], surface: Surface) {
     let p = match face.loops.iter().flatten().next() {
         Some(u) => {
             let e = &edges[u.edge];
@@ -2737,15 +2826,20 @@ fn as_plain(face: &mut Face, edges: &[Edge], flat: bool) -> bool {
     let normals = [&*face.surface, &surface].map(|s| s.foot(p, None).normal);
     face.same = face.same == (dot(normals[0], normals[1]) > 0.0);
     face.surface = Arc::new(surface);
-    true
 }
 
-/// The body with no seam on the faces that go round their surface. A seam bounds
+/// The body with every turned face stated as one, and with no seam on the faces
+/// that go round their surface. A seam bounds
 /// nothing. Moved, it would lie on two borders of one surface that are the same
 /// but for their last digits. One that ends at the tip of a cone leaves the tip.
 pub(super) fn unseamed(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for face in &mut out.faces {
+        if let Surface::Patch(patch) = &*face.surface
+            && let Some(surface) = turned_from(patch)
+        {
+            restate(face, &solid.edges, surface);
+        }
         let turned = as_plain(face, &solid.edges, true);
         let goes_round = match &*face.surface {
             Surface::Plane(_) => turned,

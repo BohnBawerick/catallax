@@ -19,7 +19,7 @@ use super::geom::{
     Bounds, Curve, Frame, Part, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub,
     unit,
 };
-use super::solid::{Chords, Place, Read, patch_range};
+use super::solid::{Chords, Place, Read, patch_range, refuse};
 use catallax_numbers::{Decider, Refusal};
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -281,6 +281,12 @@ pub(super) fn itself(
     dec: &mut Decider,
 ) -> Result<Vec<[Part; 2]>, Refusal> {
     const PAIRS: usize = 200_000;
+    let untold = || {
+        refuse(
+            "tolerant.section",
+            "whether a moved face runs into itself could not be told in the steps allowed",
+        )
+    };
     let surface = &Surface::Patch(patch.clone());
     let mut bounds = Bounds::EMPTY;
     for p in patch.controls.iter().flatten() {
@@ -344,6 +350,8 @@ pub(super) fn itself(
         let near = near.filter(|(_, b)| dist(a.middle, b.middle) <= a.reach + b.reach);
         stack.extend(near.map(|(j, _)| [i, j]));
     }
+    // A large face starts with many pairs, and each may be halved a few times.
+    let most = PAIRS.max(32 * stack.len());
     let (size, mut out, mut count) = (bounds.size(), Vec::new(), 0);
     while let Some([i, j]) = stack.pop() {
         count += 1;
@@ -364,7 +372,11 @@ pub(super) fn itself(
         // are told apart as they shrink.
         let wide = a.reach.max(b.reach);
         let sheets = !beside && way(&a.part, &b.part) > 6.0 * (a.reach + b.reach);
-        if sheets && wide <= 0.03 * size || wide <= 1e-5 * size || count > PAIRS {
+        // A pair that is left over is not proved to keep apart.
+        if count > most {
+            return Err(untold());
+        }
+        if sheets && wide <= 0.03 * size || wide <= 1e-5 * size {
             if sheets {
                 out.push([a.part, b.part]);
             }
@@ -1040,6 +1052,33 @@ mod tests {
             body: 0,
         });
         solid
+    }
+
+    /// A band of many small spans in a loop that runs through itself. That it does
+    /// is said however many pairs its spans make.
+    #[test]
+    fn a_face_of_many_spans_is_found_to_run_into_itself() {
+        let count = 130;
+        let knots = |count: usize| -> Vec<f64> {
+            let inner = (0..count - 1).map(|k| k as f64);
+            let last = (count - 2) as f64;
+            [0.0; 2].into_iter().chain(inner).chain([last; 2]).collect()
+        };
+        let row = |i: usize| -> Vec<V> {
+            // Most of an eight, twice through its middle.
+            let (s, c) = libm::sincos(-1.9 + 4.9 * i as f64 / (count - 1) as f64);
+            let own = |j: usize| [10.0 * c, 10.0 * s * c, 10.0 * j as f64 / (count - 1) as f64];
+            (0..count).map(own).collect()
+        };
+        let patch = Patch {
+            degree: [2, 2],
+            knots: [knots(count), knots(count)],
+            controls: (0..count).map(row).collect(),
+            weights: None,
+            samples: Samples::default(),
+        };
+        let found = itself(&patch, [false; 2], &mut Decider::default());
+        assert!(!found.unwrap().is_empty());
     }
 
     fn line(p: V, q: V) -> (Curve, [f64; 2]) {

@@ -242,6 +242,14 @@ impl Profile {
         Some(best.1)
     }
 
+    /// The parameters of every point that is nearer to a point of the half plane
+    /// than the profile is on either side of it.
+    pub fn feet(&self, f: &Frame, range: [f64; 2], q: [f64; 2]) -> Vec<f64> {
+        let cells = self.cells(f, range);
+        let own = cells.iter().flat_map(|cells| cells.iter());
+        own.map(|cell| self.within(f, cell, q).1).collect()
+    }
+
     /// The nearest point of a cell: its distance and parameter.
     fn within(&self, f: &Frame, cell: &Cell, q: [f64; 2]) -> (f64, f64) {
         let middle = 0.5 * (cell.span[0] + cell.span[1]);

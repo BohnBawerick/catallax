@@ -49,6 +49,10 @@ fn at_ring((at, pole): (f64, Option<V>)) -> (Line, Option<V>) {
     (Line { way: 0, at }, pole)
 }
 
+/// The most that a profile leans from square to the axis at a pole, as a sine, for
+/// the surface to be smooth there.
+pub(super) const SMOOTH: f64 = 1e-4;
+
 /// The least that is left of a length along a profile before it counts as
 /// turned back.
 const LEFT: f64 = 1e-3;
@@ -81,34 +85,9 @@ pub(super) fn moved(
         Surface::Sphere { f, r } if r + s > FIT => Moved::To(Surface::Sphere { f: *f, r: r + s }),
         Surface::Torus { f, major, minor } if minor + s > FIT => ring(f, *major, minor + s),
         Surface::Cylinder { .. } | Surface::Sphere { .. } | Surface::Torus { .. } => Moved::Gone,
-        Surface::Cone { f, r, slope } => {
-            let long = slope.hypot(1.0);
-            // The face is on one side of the tip.
-            let reach = |p: &V| r + slope * f.local(*p)[2];
-            let side = rows.iter().flatten().map(reach).sum::<f64>().signum();
-            let r = r + side * s * long;
-            let to = Surface::Cone {
-                f: *f,
-                r,
-                slope: *slope,
-            };
-            // Moved to the axis, it comes to its tip before it reaches some of
-            // its boundary.
-            if s >= 0.0 {
-                return Ok(Some(Moved::To(to)));
-            }
-            let tip = -r / slope;
-            let range = if side * slope > 0.0 {
-                [tip, f64::INFINITY]
-            } else {
-                [f64::NEG_INFINITY, tip]
-            };
-            Moved::Parts(Strips {
-                lines: vec![at_ring((tip, Some(along(f.o, f.z, tip))))],
-                strips: vec![all_round(range, to)],
-            })
+        Surface::Cone { .. } | Surface::Revolution { .. } => {
+            return profile(face, rows, s, beyond);
         }
-        Surface::Revolution { .. } => return profile(face, rows, s, beyond),
         Surface::Patch(_) => return Ok(None),
     }))
 }
@@ -209,23 +188,72 @@ fn changes(of: &dyn Fn(f64) -> f64, at: &[f64]) -> Vec<f64> {
     out
 }
 
-/// A face turned about an axis from any other profile. `beyond` is how far past
-/// the face the moved one goes on.
+/// The line a cone is turned from, by the height, over what a face needs of it.
+fn generator(
+    face: &super::solid::Face,
+    rows: &[Vec<V>],
+    (f, r, slope): (&Frame, f64, f64),
+) -> (Profile, [f64; 2]) {
+    let line = Curve::Line {
+        o: f.point([r, 0.0, 0.0]),
+        d: f.vector([slope, 0.0, 1.0]),
+    };
+    // A face with the tip has it for the corner inside.
+    let tip = (!face.points.is_empty()).then_some(-r / slope);
+    let heights = rows.iter().flatten().map(|p| f.local(*p)[2]).chain(tip);
+    let range = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], h| {
+        [a.min(h), b.max(h)]
+    });
+    (Profile::from(line), range)
+}
+
+/// A curve turned about an axis, at the curve's own parameters: a cone where it
+/// is a line that a cone was turned from ([`generator`]).
+fn turned(curve: Curve, f: &Frame, out: V, range: [f64; 2]) -> Surface {
+    if let Curve::Line { o, d } = &curve {
+        let off = sub(*o, f.o);
+        return Surface::Cone {
+            f: Frame {
+                o: along(f.o, f.z, dot(off, f.z)),
+                x: out,
+                y: cross(f.z, out),
+                z: f.z,
+            },
+            r: dot(off, out),
+            slope: dot(*d, out) / dot(*d, f.z),
+        };
+    }
+    Surface::Revolution {
+        curve: Profile::from(curve),
+        f: *f,
+        range,
+    }
+}
+
+/// A face turned about an axis, a cone or from any other profile. `beyond` is
+/// how far past the face the moved one goes on. What it is moved to has the
+/// parameters of the face, so a place on the one names a place on the other.
 fn profile(
     face: &super::solid::Face,
     rows: &[Vec<V>],
     s: f64,
     beyond: f64,
 ) -> Result<Option<Moved>, Refusal> {
-    let Surface::Revolution { curve, f, range } = &*face.surface else {
-        return Ok(None);
+    let line;
+    let (curve, f, range) = match &*face.surface {
+        Surface::Revolution { curve, f, range } => (curve, f, *range),
+        Surface::Cone { f, r, slope } => {
+            line = generator(face, rows, (f, *r, *slope));
+            (&line.0, f, line.1)
+        }
+        _ => return Ok(None),
     };
     let local = |t: f64| f.local(curve.point(t));
     let steps =
         |[low, high]: [f64; 2]| (0..=64).map(move |k| low + (high - low) * f64::from(k) / 64.0);
     // The plane of the profile, by its point farthest from the axis.
     let wide = |l: V| l[0].hypot(l[1]);
-    let far = steps(*range).map(local);
+    let far = steps(range).map(local);
     let far = far.max_by(|a, b| wide(*a).total_cmp(&wide(*b)));
     let far = far.expect("a point of the profile");
     let Some(x) = unit([far[0], far[1], 0.0]) else {
@@ -233,7 +261,7 @@ fn profile(
     };
     let flat =
         |l: V| (l[1] * x[0] - l[0] * x[1]).abs() <= 1e-7 && l[0] * x[0] + l[1] * x[1] >= -1e-7;
-    if !steps(*range).all(|t| flat(local(t))) {
+    if !steps(range).all(|t| flat(local(t))) {
         return Ok(None);
     }
     // The part of the profile that the face is on.
@@ -256,7 +284,7 @@ fn profile(
         }
     }
     if whole {
-        own = *range;
+        own = range;
     }
     let out = f.vector([x[0], x[1], 0.0]);
     // Square to the profile in its plane, on the side of the surface's own
@@ -271,14 +299,16 @@ fn profile(
         let d = curve.at(t).1;
         dot(sub(to(t + h), to(t - h)), d) / (2.0 * h * dot(d, d)) - LEFT
     };
+    // It is told by the share that is left of a length round the axis. At a pole
+    // that is what it is beside it: a smooth one stays as far as the profile does
+    // not turn back, and a sharp one is past the axis at once or never.
     let clear = |t: f64| {
-        if wide(local(t)) > 1e-3 {
-            dot(sub(to(t), f.o), out)
+        let t = if wide(local(t)) > 1e-6 {
+            t
         } else {
-            // About a pole a length round the axis shrinks as one along the
-            // profile does.
-            left(t)
-        }
+            t.clamp(own[0] + h, own[1] - h)
+        };
+        dot(sub(to(t), f.o), out) / wide(local(t)).max(1e-12)
     };
     let mut at = match &**curve {
         Curve::Spline(s) => s.breaks(own),
@@ -321,6 +351,9 @@ fn profile(
         .filter(|(t, _)| (0..2).any(|k| good.iter().any(|own| own[k].total_cmp(t).is_eq())))
         .collect();
     let mut strips = Vec::new();
+    // Whether the profile is not square to the axis where it ends on it. Moved
+    // away from it, such an end is a ring.
+    let sharp = |t: f64| unit(curve.at(t).1).is_none_or(|way| dot(way, f.z).abs() > SMOOTH);
     let one = good.len() == 1 && good[0].iter().zip(own).all(|(a, b)| (a - b).abs() <= least);
     for own_part in good {
         let edge = Edge {
@@ -339,7 +372,9 @@ fn profile(
         };
         // On past the face, as far as it keeps off the axis and off itself.
         let free: [bool; 2] = std::array::from_fn(|k| {
-            !whole && (own_part[k] - own[k]).abs() <= least && wide(local(own[k])) > 1e-6
+            !whole
+                && (own_part[k] - own[k]).abs() <= least
+                && (wide(local(own[k])) > 1e-6 || sharp(own[k]))
         });
         let mut carried = (moved.clone(), own_part);
         let mut meets = Vec::new();
@@ -397,11 +432,7 @@ fn profile(
                 Curve::Spline(s) if stops.len() > 2 => Curve::Spline(s.stretch(range)),
                 other => other.clone(),
             };
-            let surface = Surface::Revolution {
-                curve: Profile::from(own),
-                f: *f,
-                range,
-            };
+            let surface = turned(own, f, out, range);
             strips.push(all_round([pair[0], pair[1]], surface));
         }
     }
@@ -549,4 +580,79 @@ fn meets_itself(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::Spline;
+    use super::super::solid::Face;
+    use super::*;
+
+    /// A cone is the surface its line is turned to. Stated so, and with the line
+    /// as a spline, it is parted at the same heights and moved to the same place.
+    #[test]
+    fn a_cone_is_moved_as_the_line_it_is_turned_from() {
+        let f = Frame::new([3.0, -1.0, 2.0], [1.0, 2.0, -2.0], None).unwrap();
+        let (r, slope) = (1.05, 1.0);
+        let heights = [0.0, 0.3];
+        let at = |h: f64| f.point([r + slope * h, 0.0, h]);
+        let line = Spline {
+            degree: 1,
+            knots: vec![0.0, 0.0, 0.3, 0.3],
+            controls: heights.map(at).to_vec(),
+            weights: None,
+        };
+        let stated = [
+            Surface::Cone { f, r, slope },
+            Surface::Revolution {
+                curve: Profile::from(Curve::Spline(line)),
+                f,
+                range: heights,
+            },
+        ];
+        let ring = |h: f64| {
+            let turn = (0..12).map(|k| f64::from(k) * TAU / 12.0);
+            let all = turn.map(|u| {
+                let (s, c) = libm::sincos(u);
+                f.point([(r + slope * h) * c, (r + slope * h) * s, h])
+            });
+            all.collect::<Vec<V>>()
+        };
+        let rows = heights.map(ring);
+        for s in [0.4, -0.4, -1.0, -1.6, -2.5] {
+            let told = stated.clone().map(|surface| {
+                let face = Face {
+                    surface: Arc::new(surface),
+                    same: true,
+                    loops: Vec::new(),
+                    points: Vec::new(),
+                    origins: Vec::new(),
+                    tol: 0.0,
+                    body: 0,
+                };
+                let strip = |surface: &Surface, t: f64| surface.point([0.7, t]);
+                match moved(&face, &rows, s, 1.0).unwrap().unwrap() {
+                    Moved::To(surface) => vec![strip(&surface, 0.1), strip(&surface, 0.3)],
+                    Moved::Gone => Vec::new(),
+                    Moved::Parts(Strips { lines, strips }) => {
+                        assert_eq!((lines.len(), strips.len()), (1, 1));
+                        let (line, pole) = lines[0];
+                        let pole = pole.expect("a point of the axis");
+                        let end = strips[0].surface.point([0.7, line.at]);
+                        assert!(norm(sub(end, pole)) < 1e-6, "{end:?} for {pole:?}");
+                        vec![
+                            pole,
+                            f.point([0.0, 0.0, line.at]),
+                            strip(&strips[0].surface, 0.3),
+                        ]
+                    }
+                }
+            });
+            let [cone, spline] = &told;
+            assert_eq!(cone.len(), spline.len(), "moved by {s}");
+            for (p, q) in cone.iter().zip(spline) {
+                assert!(norm(sub(*p, *q)) < 1e-6, "moved by {s}: {p:?} for {q:?}");
+            }
+        }
+    }
 }

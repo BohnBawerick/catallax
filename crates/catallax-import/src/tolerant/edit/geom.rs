@@ -921,6 +921,25 @@ impl Patch {
         ];
         ((p, du, dv), bends)
     }
+    /// [`Surface::pole_normal`] of a border along either parameter.
+    fn pole_normal(&self, uv: Uv) -> Option<V> {
+        let ((_, du, dv), [_, mixed, _]) = self.bends(uv);
+        let domain = self.domain();
+        let inward = |k: usize| {
+            let [low, high] = domain[k];
+            let side = if uv[k] - low <= high - uv[k] {
+                1.0
+            } else {
+                -1.0
+            };
+            mul(mixed, side)
+        };
+        if norm(du) <= norm(dv) {
+            normal_of(inward(1), dv)
+        } else {
+            normal_of(du, inward(0))
+        }
+    }
     /// Sums of the controls in homogeneous coordinates, by factors from the
     /// basis functions of both directions.
     fn sums<const N: usize>(
@@ -1687,9 +1706,10 @@ pub(crate) struct Foot {
 }
 
 /// The foot of a point at a place of a surface, from what the surface is there.
-fn foot_at(p: V, uv: Uv, (q, du, dv): (V, V, V), border: bool) -> Foot {
-    let normal = normal_of(du, dv).unwrap_or([0.0, 0.0, 1.0]);
+/// `normal` is the surface's own there, where it has one.
+fn foot_at(p: V, uv: Uv, q: V, normal: Option<V>, border: bool) -> Foot {
     let off = sub(p, q);
+    let normal = normal.or_else(|| unit(off)).unwrap_or([0.0, 0.0, 1.0]);
     let height = dot(off, normal);
     let gap = norm(off);
     // At a border or a crease the foot is not under the point, so the
@@ -2066,11 +2086,48 @@ impl Surface {
     }
     /// The surface's own unit normal, the direction of `Su x Sv`.
     pub fn normal_at(&self, uv: Uv) -> Option<V> {
-        let (_, du, dv) = self.at(uv);
-        normal_of(du, dv)
+        self.normal_from(uv, self.at(uv))
+    }
+    /// [`Self::normal_at`] from the derivatives there. About a pole a full turn
+    /// is no longer than rounding, and what is left of it has no direction.
+    fn normal_from(&self, uv: Uv, (_, du, dv): (V, V, V)) -> Option<V> {
+        let pole = || self.pole_normal(uv);
+        let long = match self {
+            Self::Revolution { range, .. } => [TAU, range[1] - range[0]],
+            Self::Patch(patch) => patch.domain().map(|[low, high]| high - low),
+            _ => return normal_of(du, dv),
+        };
+        let (a, b) = (long[0] * norm(du), long[1] * norm(dv));
+        if a.min(b) <= 1e-9 * a.max(b) {
+            pole().or_else(|| normal_of(du, dv))
+        } else {
+            normal_of(du, dv).or_else(pole)
+        }
+    }
+    /// The normal at a point that a border of the surface is drawn together to:
+    /// what the normals inside go to on the way there. The derivative along the
+    /// border is nothing at it and grows inward by the mixed second one.
+    fn pole_normal(&self, uv: Uv) -> Option<V> {
+        let inward = |t: f64, [low, high]: [f64; 2]| if t - low <= high - t { 1.0 } else { -1.0 };
+        match self {
+            Self::Revolution { curve, f, range } => {
+                let l = f.vector_local(curve.at(uv[1]).1);
+                let (s, c) = libm::sincos(uv[0]);
+                let q = [l[0] * c - l[1] * s, l[0] * s + l[1] * c, l[2]];
+                let round = f.vector([-q[1], q[0], 0.0]);
+                normal_of(mul(round, inward(uv[1], *range)), f.vector(q))
+            }
+            Self::Patch(patch) => patch.pole_normal(uv),
+            _ => None,
+        }
     }
     fn foot_of(&self, p: V, uv: Uv, border: bool) -> Foot {
-        foot_at(p, uv, self.at(uv), border)
+        let at = self.at(uv);
+        foot_at(p, uv, at.0, self.normal_from(uv, at), border)
+    }
+    fn foot_of_spot(&self, p: V, patch: &Patch, spot: Spot) -> Foot {
+        let normal = self.normal_from(spot.uv, spot.at);
+        foot_at(p, spot.uv, spot.at.0, normal, patch.at_border(spot.uv))
     }
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
@@ -2179,7 +2236,7 @@ impl Surface {
                     Some(start) => patch.descend(p, start),
                     None => patch.nearest(p),
                 };
-                let foot = foot_at(p, best.uv, best.at, patch.at_border(best.uv));
+                let foot = self.foot_of_spot(p, patch, best);
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.
                     let whole = self.foot(p, None);
@@ -2225,7 +2282,7 @@ impl Surface {
             return self.foot(p, Some(start));
         };
         let spot = patch.descend(p, start);
-        foot_at(p, spot.uv, spot.at, patch.at_border(spot.uv))
+        self.foot_of_spot(p, patch, spot)
     }
     /// The foot of a point that is known to be on the surface, but for a
     /// tolerance. A search from the last foot may stay on another turn of a
@@ -3224,6 +3281,74 @@ impl Surface {
     }
 }
 
+/// A net of controls as the curve and axis it is turned from, where it is.
+///
+/// About its axis every point of one parameter line is equally far out and
+/// equally high. Over a span of degrees p and q that is a polynomial of degrees
+/// 2p and 2q, and one that is nothing at one place more than its degree in each
+/// is nothing everywhere. So the readings here are a proof but for rounding.
+pub(super) fn turned_from(patch: &Patch) -> Option<Surface> {
+    // A circle needs weights.
+    patch.weights.as_ref()?;
+    let domain = patch.domain();
+    let whole = Surface::Patch(patch.clone());
+    let places = |i: usize| -> Vec<f64> {
+        let mut knots = patch.knots[i].clone();
+        knots.retain(|k| (domain[i][0]..=domain[i][1]).contains(k));
+        knots.dedup();
+        let count = 2 * patch.degree[i];
+        knots
+            .windows(2)
+            .flat_map(|w| (0..=count).map(|k| w[0] + (w[1] - w[0]) * k as f64 / count as f64))
+            .collect()
+    };
+    (0..2).find_map(|round| {
+        if patch.degree[round] < 2 {
+            return None;
+        }
+        let [low, high] = domain[round];
+        let at = |u: f64, v: f64| patch.at(if round == 0 { [u, v] } else { [v, u] }).0;
+        let along_it = places(1 - round);
+        // The widest of some circles gives the axis.
+        let circle = |v: f64| {
+            let [a, b, c] = [0.0, 0.3, 0.65].map(|s| at(low + s * (high - low), v));
+            let (d, e) = (sub(b, a), sub(c, a));
+            let n = cross(d, e);
+            let size = dot(n, n);
+            let off = add(mul(cross(n, d), dot(e, e)), mul(cross(e, n), dot(d, d)));
+            let off = mul(off, 0.5 / size);
+            (size > 0.0).then_some((norm(off), add(a, off), n))
+        };
+        let step = (along_it.len() / 8).max(1);
+        let wide = along_it.iter().step_by(step).filter_map(|v| circle(*v));
+        let (r, o, z) = wide.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let f = Frame::new(o, z, None)?;
+        let off = 1e-9 * (1.0 + r);
+        let read = |p: V| {
+            let l = f.local(p);
+            [l[0].hypot(l[1]), l[2]]
+        };
+        let around = places(round);
+        along_it
+            .iter()
+            .all(|v| {
+                let own = read(at(low, *v));
+                let same = |u: &f64| {
+                    let other = read(at(*u, *v));
+                    (0..2).all(|k| (own[k] - other[k]).abs() <= off)
+                };
+                around.iter().all(same)
+            })
+            .then(|| {
+                Some(Surface::Revolution {
+                    curve: Profile::from(whole.iso(1 - round, low)?),
+                    f,
+                    range: domain[1 - round],
+                })
+            })?
+    })
+}
+
 impl Frame {
     /// A vector's coordinates.
     pub fn vector_local(&self, v: V) -> V {
@@ -3352,6 +3477,73 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At its pole a dome has the normal that it has beside it, whichever way it
+    /// stands, whether it is a turned curve or a net of controls, and from either
+    /// end of its parameter. A tip has one for every way that leads to it.
+    #[test]
+    fn a_pole_has_the_normal_beside_it() {
+        for (z, lean) in [
+            ([0.0, 0.0, 1.0], 0.0),
+            ([0.0, 0.0, -1.0], 0.0),
+            ([0.0, 1.0, 0.0], 0.0),
+            ([1.0, -2.0, 0.5], 0.7),
+        ] {
+            let f = Frame::new([4.0, 1.0, -3.0], z, None).unwrap();
+            let own = [[8.0, 0.0], [8.0, 4.4], [4.4, 8.0 - lean], [0.0, 8.0]];
+            for back in [false, true] {
+                let mut row = own;
+                if back {
+                    row.reverse();
+                }
+                let curve = Spline {
+                    degree: 3,
+                    knots: [[0.0; 4], [1.0; 4]].concat(),
+                    controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
+                    weights: None,
+                };
+                let curve = Curve::Spline(curve);
+                let net = turned_patch(&curve, &f, [[0.0, 1.5], [0.0, 1.0]]).unwrap();
+                let turned = Surface::Revolution {
+                    curve: Profile::from(curve),
+                    f,
+                    range: [0.0, 1.0],
+                };
+                let (pole, beside) = if back { (0.0, 1e-7) } else { (1.0, 1.0 - 1e-7) };
+                for surface in [turned, Surface::Patch(net)] {
+                    let [at, near] = [pole, beside].map(|v| surface.normal_at([0.4, v]).unwrap());
+                    assert!(dist(at, near) < 1e-5, "{z:?} {lean}: {at:?} for {near:?}");
+                    let p = along(surface.point([0.4, pole]), at, 0.5);
+                    if lean == 0.0 {
+                        let foot = surface.foot(p, None);
+                        assert!((foot.signed - 0.5).abs() < 1e-6, "{z:?}: {foot:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A turned curve that a file states as a net is found to be one, and a net a
+    /// thousandth off it is not.
+    #[test]
+    fn a_turned_net_is_told_from_one_that_is_bent() {
+        let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
+        let row = [[8.0, 0.0], [8.0, 4.4], [4.4, 7.0], [5.0, 8.0], [3.0, 9.0]];
+        let curve = Curve::Spline(Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
+            weights: None,
+        });
+        let mut net = turned_patch(&curve, &f, [[0.2, 1.7], [0.0, 2.0]]).unwrap();
+        let Some(Surface::Revolution { f: own, .. }) = turned_from(&net) else {
+            panic!("no axis");
+        };
+        assert!(norm(cross(own.z, f.z)) < 1e-9);
+        assert!(norm(cross(sub(own.o, f.o), f.z)) < 1e-9);
+        net.controls[1][2][0] += 1e-3;
+        assert!(turned_from(&net).is_none());
+    }
 
     /// A shaft of radius 20 with one narrow rib or groove, as a turned
     /// polyline.

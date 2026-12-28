@@ -4293,7 +4293,9 @@ fn a_distance_that_a_refusal_offers_works() {
             let Some((solid, told)) = random_part(random) else {
                 continue;
             };
-            let names: Vec<Origin> = solid.origins().map(|all| all[0].clone()).collect();
+            // A strip between two faces of one name has none.
+            let named = solid.origins().filter_map(|all| all.first().cloned());
+            let names: Vec<Origin> = named.collect();
             for _ in 0..6 {
                 let face = &names[random.whole(0, names.len() as i32 - 1) as usize];
                 let size = [0.1, 0.5, 1.0, 2.5, 5.0, 11.0][random.whole(0, 5) as usize];

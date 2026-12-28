@@ -6,10 +6,6 @@
 
 #![allow(clippy::float_cmp)] // Identities of stored values, as Brent's method states them.
 
-/// Source: IEEE 754 binary64 unit roundoff, 2^-53 (Higham, "Accuracy and
-/// Stability of Numerical Algorithms", 2nd ed., section 2.1).
-pub(super) const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
-
 /// Source: fdlibm `e_rem_pio2.c`, `pio2_1` (1.57079632673412561417, bits
 /// 0x3FF921FB 0x54400000): the first 33 bits of pi / 2, so
 /// its product with a quadrant count below 2^20 is exact (Cody and Waite,
@@ -22,10 +18,6 @@ const HALF_PI_TAIL: f64 = f64::from_bits(0x3DD0_B461_1A62_6331);
 /// this many terms it is below (pi/4)^19 / 19! = 8e-20, under the unit
 /// roundoff.
 const TAYLOR_TERMS: u32 = 9;
-/// Source: an operation count of [`sin_cos`]. The reduction rounds twice and
-/// each Taylor sum accumulates under two units, so four units bound a value.
-pub(super) const TRIG_ROUNDINGS: f64 = 4.0;
-
 /// Source: a turn has four quadrants of pi / 2.
 pub(super) const QUADRANTS: f64 = 4.0;
 
@@ -50,124 +42,6 @@ pub(super) fn sin_cos(x: f64) -> (f64, f64) {
         2 => (-sine, -cosine),
         _ => (-cosine, sine),
     }
-}
-
-/// The knot span holding `t`: the last `i` in `degree..count` with
-/// `knots[i] <= t`. A parameter outside the domain gets the end span, whose
-/// polynomial then continues past the border.
-/// Source: Piegl and Tiller, "The NURBS Book", 2nd ed., algorithm A2.1.
-pub(super) fn find_span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
-    let (mut lo, mut hi) = (degree, count);
-    while hi - lo > 1 {
-        let middle = lo + (hi - lo) / 2;
-        if knots[middle] <= t {
-            lo = middle;
-        } else {
-            hi = middle;
-        }
-    }
-    // A clamped end repeats its knot; step back to the last nonempty span.
-    while lo > degree && knots[lo] >= knots[count] {
-        lo -= 1;
-    }
-    lo
-}
-
-/// The `degree + 1` basis functions that are nonzero on a span.
-/// Source: Piegl and Tiller, algorithm A2.2 (Cox-de Boor recurrence).
-///
-/// Each knot is a binary64 value in `knots` plus its remainder in `low`, the
-/// exact knot minus that value. A difference `t - knot` is taken as
-/// `(t - value) - remainder`. The first step is exact for a knot within a
-/// factor of two of `t` (Sterbenz' lemma; Higham, theorem 2.5), so a
-/// difference keeps its relative accuracy however narrow the span is. With
-/// rounded knots alone, a span 5e-7 wide at parameter 2 is known to one part
-/// in 1e9 only.
-pub(super) fn basis_functions(
-    knots: &[f64],
-    low: &[f64],
-    degree: usize,
-    span: usize,
-    t: f64,
-    values: &mut Vec<f64>,
-    scratch: &mut Vec<f64>,
-) {
-    values.clear();
-    values.resize(degree + 1, 0.0);
-    scratch.clear();
-    scratch.resize(2 * (degree + 1), 0.0);
-    let (left, right) = scratch.split_at_mut(degree + 1);
-    values[0] = 1.0;
-    for j in 1..=degree {
-        left[j] = (t - knots[span + 1 - j]) - low[span + 1 - j];
-        right[j] = (knots[span + j] - t) + low[span + j];
-        let mut saved = 0.0;
-        for r in 0..j {
-            let share = values[r] / (right[r + 1] + left[j - r]);
-            values[r] = saved + right[r + 1] * share;
-            saved = left[j - r] * share;
-        }
-        values[j] = saved;
-    }
-}
-
-/// Rounding errors that one basis-weighted sum of the given degree can
-/// accumulate, in units of the roundoff times the sum of magnitudes.
-/// Source: an operation count of [`basis_functions`] and the sum over its
-/// values. Each of `degree` levels rounds a difference, a quotient and a
-/// product-sum (three), the weighted sum adds one product and one addition
-/// per term (two), and the stored control and the final division each round
-/// once. Sums of nonnegative terms bound the result as in Higham, lemma 3.1,
-/// and corner-cutting evaluation has this form of bound (Mainar and Pena,
-/// "Error analysis of corner cutting algorithms", Numerical Algorithms 22,
-/// 1999).
-pub(super) fn roundings(degree: usize) -> f64 {
-    (3 * degree + 2 * (degree + 1) + 2) as f64
-}
-
-/// The blossom of one polynomial span at the given arguments: de Boor's
-/// algorithm with a different argument at each level.
-/// Source: Ramshaw, "Blossoming: a connect-the-dots approach to splines",
-/// DEC SRC report 19, 1987.
-pub(super) fn blossom<const D: usize>(
-    knots: &[f64],
-    degree: usize,
-    controls: &[[f64; D]],
-    span: usize,
-    arguments: &[f64],
-) -> [f64; D] {
-    let mut d: Vec<[f64; D]> = controls[span - degree..=span].to_vec();
-    for (level, t) in arguments.iter().enumerate() {
-        let r = level + 1;
-        for j in (r..=degree).rev() {
-            let i = span - degree + j;
-            let share = (t - knots[i]) / (knots[i + degree - r + 1] - knots[i]);
-            for axis in 0..D {
-                d[j][axis] = (1.0 - share) * d[j - 1][axis] + share * d[j][axis];
-            }
-        }
-    }
-    d[degree]
-}
-
-/// Bezier coefficients of one span restricted to `[from, to]`: the blossom at
-/// `degree - i` copies of `from` and `i` copies of `to`.
-pub(super) fn bezier_piece<const D: usize>(
-    knots: &[f64],
-    degree: usize,
-    controls: &[[f64; D]],
-    span: usize,
-    from: f64,
-    to: f64,
-) -> Vec<[f64; D]> {
-    (0..=degree)
-        .map(|i| {
-            let arguments: Vec<f64> = (0..degree)
-                .map(|k| if k < degree - i { from } else { to })
-                .collect();
-            blossom(knots, degree, controls, span, &arguments)
-        })
-        .collect()
 }
 
 /// Bernstein coefficients on `[0, 1]` of a polynomial given by its power
@@ -485,61 +359,8 @@ mod tests {
         for i in -4000..=4000 {
             let x = f64::from(i) * 0.013_7;
             let (sine, cosine) = sin_cos(x);
-            assert!(
-                (sine - x.sin()).abs() <= TRIG_ROUNDINGS * UNIT_ROUNDOFF,
-                "sin {x}"
-            );
-            assert!(
-                (cosine - x.cos()).abs() <= TRIG_ROUNDINGS * UNIT_ROUNDOFF,
-                "cos {x}"
-            );
-        }
-    }
-
-    #[test]
-    fn basis_functions_sum_to_one_and_continue_past_the_border() {
-        let knots = [0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0];
-        let (mut values, mut scratch) = (Vec::new(), Vec::new());
-        for t in [0.0, 0.1, 0.3, 0.5, 0.7, 0.99, 1.0, 1.2, -0.2] {
-            let span = find_span(&knots, 3, 6, t);
-            basis_functions(&knots, &[0.0; 10], 3, span, t, &mut values, &mut scratch);
-            assert!((values.iter().sum::<f64>() - 1.0).abs() < 1e-14, "{t}");
-        }
-        assert_eq!(find_span(&knots, 3, 6, 1.0), 5);
-        assert_eq!(find_span(&knots, 3, 6, 1.2), 5);
-        assert_eq!(find_span(&knots, 3, 6, -0.2), 3);
-    }
-
-    #[test]
-    fn knot_remainders_keep_narrow_spans_accurate() {
-        // A hat 2^-40 wide whose three knots are not binary64 numbers. With
-        // the remainders the hat's value at a parameter is right to rounding;
-        // without them the knots are known to a few percent of the span.
-        let centre = 2.2;
-        let step = 2.0_f64.powi(-41);
-        let third = 2.0_f64.powi(-43) / 3.0;
-        let knots = [0.0, 0.0, centre - step, centre, centre + step, 4.0, 4.0];
-        let low = [0.0, 0.0, third, -third, third, 0.0, 0.0];
-        let (mut values, mut scratch) = (Vec::new(), Vec::new());
-        let t = centre - step / 4.0;
-        // Span 2 is [centre - step, centre]; the hat is its second function.
-        basis_functions(&knots, &low, 1, 2, t, &mut values, &mut scratch);
-        let expected = (step * 0.75 - third) / (step - 2.0 * third);
-        assert!((values[1] - expected).abs() <= 4.0 * f64::EPSILON);
-        basis_functions(&knots, &[0.0; 7], 1, 2, t, &mut values, &mut scratch);
-        assert!((values[1] - expected).abs() > 1e-3);
-    }
-
-    #[test]
-    fn a_bezier_piece_reproduces_its_span() {
-        let knots = [0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0];
-        let controls = [[1.0], [-2.0], [0.5], [4.0], [-1.0], [3.0]];
-        let piece = bezier_piece(&knots, 3, &controls, 4, 0.4, 0.6);
-        let (mut values, mut scratch) = (Vec::new(), Vec::new());
-        for (t, expected) in [(0.4, piece[0][0]), (0.6, piece[3][0])] {
-            basis_functions(&knots, &[0.0; 10], 3, 4, t, &mut values, &mut scratch);
-            let value: f64 = (0..4).map(|i| values[i] * controls[1 + i][0]).sum();
-            assert!((value - expected).abs() < 1e-14);
+            assert!((sine - x.sin()).abs() <= 2.0 * f64::EPSILON, "sin {x}");
+            assert!((cosine - x.cos()).abs() <= 2.0 * f64::EPSILON, "cos {x}");
         }
     }
 

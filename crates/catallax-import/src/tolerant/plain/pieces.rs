@@ -423,7 +423,7 @@ fn knot_domain(
 }
 
 impl PlainCurve {
-    pub(super) fn composite(parts: Vec<(PlainCurve, Piece)>, angle: f64) -> Self {
+    pub(super) fn composite(parts: Vec<(PlainCurve, Piece)>) -> Self {
         let parts: Vec<_> = parts
             .into_iter()
             .map(|(curve, piece)| (curve, piece.numbers()))
@@ -432,19 +432,16 @@ impl PlainCurve {
             .iter()
             .map(|(curve, _)| curve.size)
             .fold(0.0, f64::max);
-        Self::new(CurveForm::Pieces(parts), angle, size)
+        Self::new(CurveForm::Pieces(parts), 1.0, size)
     }
     /// How many knot spans lie before a stretch of the curve, and in it.
     pub(super) fn spans_within(&self, [low, high]: [f64; 2]) -> [usize; 2] {
         match &self.form {
-            CurveForm::Spline(knots, _) => {
-                let ends = |index: &&usize| knots.knots[**index + 1] <= low;
-                let before = knots.spans.iter().take_while(ends).count();
-                let until = knots
-                    .spans
-                    .iter()
-                    .take_while(|&&s| knots.knots[s] < high)
-                    .count();
+            CurveForm::Spline(strand) => {
+                let axis = strand.net().axis(0);
+                let knots = axis.knots();
+                let before = axis.spans().take_while(|s| knots[s + 1] <= low).count();
+                let until = axis.spans().take_while(|s| knots[*s] < high).count();
                 [before, until.saturating_sub(before)]
             }
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => {
@@ -537,14 +534,10 @@ pub(super) fn patch_chart(patches: &[Patch], uv: [f64; 2]) -> usize {
     let before: usize = patches[..index].iter().map(|p| p.surface.charts()).sum();
     before + patches[index].surface.chart(patches[index].own(uv))
 }
-pub(super) fn patch_point(patches: &[Patch], uv: [f64; 2]) -> [V3; 3] {
+pub(super) fn patch_point(patches: &[Patch], uv: [f64; 2]) -> Jet {
     let patch = &patches[patch(patches, uv)];
-    let [point, along, over] = patch.surface.value(patch.own(uv));
-    [
-        point,
-        scale(along, patch.on[0].slope()),
-        scale(over, patch.on[1].slope()),
-    ]
+    let jet = patch.surface.jet(patch.own(uv));
+    scaled_jet(jet, patch.on.map(|on| on.slope()))
 }
 /// A start for the search on the whole: the nearest of what each patch finds.
 pub(super) fn nearest_patch(patches: &[Patch], target: V3, meter: &mut Meter) -> [f64; 2] {

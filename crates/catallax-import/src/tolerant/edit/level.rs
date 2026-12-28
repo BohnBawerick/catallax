@@ -557,6 +557,7 @@ fn skin_surface(surface: &Surface) -> Option<skin::SkinSurface> {
                 knots: vec![range[0], range[0], range[1], range[1]],
                 controls: range.map(|t| curve.point(t)).to_vec(),
                 weights: None,
+                kept: Default::default(),
             });
             let mut knots = vec![0.0; 3];
             for k in 1..=4 {
@@ -609,16 +610,17 @@ fn along_chain(chain: &[usize], forward: bool) -> Vec<Use> {
 /// Brings the two borders of a moved surface together where the surface it was
 /// moved from closes on itself. They were moved each from its own side.
 fn close(patch: &mut Patch, closed: [bool; 2]) {
-    let [m, n] = [patch.controls.len(), patch.controls[0].len()];
+    let controls = patch.change();
+    let [m, n] = [controls.len(), controls[0].len()];
     if closed[0] {
         for j in 0..n {
-            let mean = mul(add(patch.controls[0][j], patch.controls[m - 1][j]), 0.5);
-            patch.controls[0][j] = mean;
-            patch.controls[m - 1][j] = mean;
+            let mean = mul(add(controls[0][j], controls[m - 1][j]), 0.5);
+            controls[0][j] = mean;
+            controls[m - 1][j] = mean;
         }
     }
     if closed[1] {
-        for row in &mut patch.controls {
+        for row in controls {
             let mean = mul(add(row[0], row[n - 1]), 0.5);
             row[0] = mean;
             row[n - 1] = mean;
@@ -1434,6 +1436,7 @@ impl Build<'_> {
                 knots: e.curve.knots.clone(),
                 controls: e.curve.controls.clone(),
                 weights: e.curve.weights.clone(),
+                kept: Default::default(),
             });
             let edge = self.push_edge(curve, e.range, e.ends.map(|v| back[&v]));
             self.edges.insert(*key, vec![edge]);

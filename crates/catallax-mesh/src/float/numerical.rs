@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, collections::BTreeMap, f64::consts::TAU};
 
 use catallax_numbers::{Rational, Refusal};
-use catallax_shapes::{Curve, Surface};
+use catallax_shapes::{Curve, Surface, binary64::Conic};
 use catallax_topology::{
     Sense,
     numerical::{NumericalBody, NumericalEdge, NumericalFace},
@@ -263,17 +263,15 @@ fn sample(
             else {
                 return None;
             };
+            let conic = Conic::Ellipse([major, minor]);
             let span = end - start;
             let step = libm::sqrt(8.0 * tolerance / major).min(TAU / 8.0);
             let count =
                 (libm::ceil(span.abs() / step) as usize).max(if force_split { 4 } else { 1 });
             for i in 1..count {
                 let t = start + span * i as f64 / count as f64;
-                let (s, c) = libm::sincos(t);
-                out(
-                    t,
-                    add(f.origin, add(scale(f.x, major * c), scale(f.y, minor * s))),
-                )?;
+                let [[x, y], ..] = conic.jet(t);
+                out(t, add(f.origin, add(scale(f.x, x), scale(f.y, y))))?;
             }
             out(end, ends[1])
         }

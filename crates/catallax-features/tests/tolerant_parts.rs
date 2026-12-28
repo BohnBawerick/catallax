@@ -4496,3 +4496,141 @@ fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
     }
     Some((solid, told))
 }
+
+/// A rod along z, up from a place.
+fn zrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
+    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+fn slab(id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
+    json!({"id": id, "op": "block", "size": place(size),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+/// A number of a recipe, as short as it is.
+fn num(x: f64) -> String {
+    let text = format!("{x:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
+}
+
+fn place(at: [f64; 3]) -> [String; 3] {
+    at.map(num)
+}
+
+/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
+/// for splines: one face, closed round its seam, with a side collapsed to a
+/// point at each pole.
+const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
+
+/// A hollow that a spline ball leaves in a block is a body like any other:
+/// it is written, read again and is the block without the ball, alone and
+/// with something joined inside it or far from it. Its one face has an edge
+/// along its seam from pole to pole, and that edge follows the face.
+#[test]
+fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
+    let ball = part(SPLINE_BALL);
+    let step = StepId::new("part").unwrap();
+    let centre = [30.0, 30.0, 20.0];
+    let from_centre = move |p: [f64; 3]| {
+        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
+        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+        (
+            "a ball inside",
+            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
+            Box::new(move |p| 2.0 - from_centre(p)),
+        ),
+        (
+            "a rod inside",
+            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
+            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+        ),
+        (
+            "a ring inside",
+            Some(
+                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
+                "pose": at(["30", "30", "20"])}),
+            ),
+            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+        ),
+        (
+            "a boss far from it",
+            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
+            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, island, inside) in &joined {
+        let mut steps = vec![
+            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
+            boolean("hollow", "subtract", "b", "part"),
+        ];
+        if let Some(island) = island {
+            steps.push(island.clone());
+            steps.push(boolean("made", "union", "hollow", "i"));
+        }
+        let result = match ball.build(&steps).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
+            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
+            block.min(from_centre(p) - 7.0).max(inside(p))
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The proofs that follow a file's solid may take all they are given, and the
+/// solid can still be read, whatever the allowance was.
+#[test]
+fn a_file_is_read_after_its_proofs_ran_out() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    let mut short = 0;
+    for (name, bytes) in [
+        ("a bored block", NUMERICAL),
+        ("a bored block with a split rim", SAMPLED),
+        ("a spline ball", SPLINE_BALL),
+    ] {
+        let sha256 = catallax_import::sha256_hex(bytes);
+        let open = |limit: u64| {
+            with_operation_budget(limit, || {
+                let dec = &mut Decider::default();
+                let opened = open_step(bytes, &sha256, &step, Default::default(), dec).unwrap();
+                let spent = catallax_numbers::current_operation_work().used;
+                let read = EditSolid::of_opened(&opened, &step, None, dec).map(|_| ());
+                (opened, spent, read)
+            })
+        };
+        let ((whole, ..), _) = open(20_000_000);
+        let solid = whole.native_admission_work_used();
+        let least = whole.read_work_used() + 2 * solid + 100;
+        for extra in [0, solid / 2, 2 * solid, 5 * solid, 20 * solid] {
+            let limit = least + extra;
+            let ((_, spent, read), work) = open(limit);
+            if read.is_err() || work.exhausted {
+                wrong.push(format!("{name}: {spent} of {limit} spent, then {read:?}"));
+            }
+            short += usize::from(limit < whole.checked_upgrade_work_used() + least);
+        }
+    }
+    assert!(short > 3, "the proofs ran out only {short} times");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

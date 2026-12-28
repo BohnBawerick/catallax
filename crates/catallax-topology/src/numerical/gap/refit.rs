@@ -286,7 +286,6 @@ fn fit(
         return Ok((None, 0));
     }
     let lifted = lift::lift_whole(copies, dec)?;
-    let mut scratch = lift::Scratch::default();
     let mut drawn = Drawn::new(nodes_from, counted);
     let [lo, hi] = lifted.range();
     let mut breaks = vec![lo];
@@ -323,9 +322,8 @@ fn fit(
                 continue;
             }
             last = Some(k);
-            let landed = drawn.draw(dec, |left| {
-                geometric::foot(&lifted, &mut scratch, Way::Backward, k, left)
-            })?;
+            let landed =
+                drawn.draw(dec, |left| geometric::foot(&lifted, Way::Backward, k, left))?;
             if !breaks.iter().any(|b| same_node(*b, landed.foot, hi - lo)) {
                 breaks.push(landed.foot);
             }
@@ -355,31 +353,27 @@ fn fit(
             // The u/v of the new copy at `t`, and the old copy's parameter
             // it was read at.
             let mut read = |t: f64, dec: &mut Decider| -> Result<([f64; 2], f64), Refusal> {
-                let old = |s: f64, scratch: &mut lift::Scratch| {
-                    lifted.face_at(s, scratch).map_or([0.0, 0.0], |uv| uv.value)
-                };
+                let old = |s: f64| lifted.face_at(s).map_or([0.0, 0.0], |uv| uv.value);
                 match nodes_from {
                     Nodes::SurfaceFoot(_) => {
-                        let seed = old(t, &mut scratch);
-                        let uv = drawn
-                            .draw(dec, |left| lifted.foot_within(t, seed, &mut scratch, left))?;
+                        let seed = old(t);
+                        let uv = drawn.draw(dec, |left| lifted.foot_within(t, seed, left))?;
                         Ok((uv, t))
                     }
                     // The two ends of the old copy stay the ends of the new:
                     // one reading of the old copy.
                     Nodes::OldCopy(_) if t <= lo || t >= hi => {
                         drawn.draw(dec, lift::spend)?;
-                        Ok((old(t, &mut scratch), t))
+                        Ok((old(t), t))
                     }
                     // The foot, then one reading of the old copy there.
                     Nodes::OldCopy(_) => {
                         let found = drawn.draw(dec, |left| {
-                            let found =
-                                geometric::foot(&lifted, &mut scratch, Way::Forward, t, left)?;
+                            let found = geometric::foot(&lifted, Way::Forward, t, left)?;
                             lift::spend(left)?;
                             Some(found)
                         })?;
-                        Ok((old(found.foot, &mut scratch), found.foot))
+                        Ok((old(found.foot), found.foot))
                     }
                 }
             };

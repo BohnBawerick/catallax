@@ -269,7 +269,7 @@ impl Path {
         let curve = SplineEdge::step(&spline.geometry)?;
         let breaks = curve.breaks();
         let turn = breaks[breaks.len() - 1] - breaks[0];
-        let [first, mut last] = ends.map(|end| curve.nearest(end));
+        let [first, mut last] = [curve.nearest(ends[0])?, curve.nearest(ends[1])?];
         // One that runs over the start of a closed curve comes out backwards.
         if closed {
             last = if same { first + turn } else { first - turn };

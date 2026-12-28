@@ -7,7 +7,7 @@ Building, drawing, measuring, writing and placing gears, belts, pulleys, knurled
 - **Every wall was compared with every other.** The segments of an outline, the edges, loops and points of a cut, the tools of a drilling step, and the faces a test ray may cross.
 - **A cap was built again for every wall beside it.** The mesher stopped at the first wall that needed finer edges, split that edge and started again.
 - **A cap's fast triangulation gave up on one point.** A coordinate of 4e-58 where 0 was meant, or two samples that round to one place, sent the whole cap to a method that grows with the square of its corners. Half rounds make such points, because their ends are rounded and they turn a hair more or less than half way.
-- **The same sums were done again.** Pi was summed for every angle. Each arc's equations were set up for each of eleven properties. Fractions with large powers of two went through a general divisor search.
+- **The same sums were done again.** Pi was summed for every angle. Each arc's equations were set up for each of eleven properties. Fractions with large powers of two went through a general divisor search. The nodes of an integration rule were found and proved again for each face whose area was asked on its own.
 - **A moved copy was worked out from its own numbers.** A turn fills every coordinate with long fractions, and a turn by an angle with roots.
 - **A step of hardware arithmetic was charged like an exact one.** The rims of 400 holes took 36 of the 46 million units that a plate's display cost.
 - **A saved part held what follows from it.** Saving proves nothing again. It wrote six tables for each spline wall, all made from its controls, and the same numbers and names again for each like wall. A gear of 200 teeth took 56 MB. Each byte was also charged about seven times, at the price of a step of exact arithmetic.
@@ -123,9 +123,9 @@ Drawing or weighing a part that was read back costs what it does for a part just
 
 ## Limits
 
-- An application that places a part should call `moved` on the mesh and the mass it has. Asking again costs a mesh of the source.
+- An application that makes a moved copy of a body should call `moved` on the mesh and the mass it has. Asking again costs a mesh of the source.
 - Writing the STEP file of a gear is hardly faster, 1.5 seconds for 100 teeth. Most of it is fitting a curve for each edge on each wall.
 - A saved part still holds what each step built, not only the result. Saving grows evenly with the walls: a gear reaches the allowance at about 260 teeth of 14 walls each.
 - The display of 400 holes takes four to six seconds and has 206,000 triangles.
-- The times are those of the kernel on a GitHub runner. The application was not measured.
+- The times in the tables are those of the kernel on a GitHub runner. In the application, placing the first belt of 130 teeth in an assembly went from 17 to 10 seconds, and placing it again or moving it takes no kernel time. What is left there is mostly the application asking twice.
 - From 150,000 edge samples on, each one is charged for the memory it takes, so that a circle of kilometres still stops in time.

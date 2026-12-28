@@ -260,11 +260,9 @@ impl Net {
         let [us, vs]: [[Row; O]; 2] = std::array::from_fn(|i| axes[i].rows(spans[i], uv[i]));
         let used = O * (O + 1) / 2;
         let mut sums = [[0.0; 4]; 6];
-        let mut sizes = [0.0_f64; 4];
         for i in 0..=self.degree[0] {
             let row = (spans[0] - self.degree[0] + i) * self.count[1] + spans[1] - self.degree[1];
             let mut inner = [[0.0; 4]; O];
-            let mut far = [0.0; 4];
             for j in 0..=self.degree[1] {
                 let control = &self.controls[row + j];
                 for (sum, share) in inner.iter_mut().zip(&vs) {
@@ -272,17 +270,11 @@ impl Net {
                         sum[x] += share[j] * control[x];
                     }
                 }
-                for x in 0..4 {
-                    far[x] += vs[0][j].abs() * control[x].abs();
-                }
             }
             for (sum, [a, b]) in sums.iter_mut().zip(ORDERS).take(used) {
                 for x in 0..4 {
                     sum[x] += us[a][i] * inner[b][x];
                 }
-            }
-            for x in 0..4 {
-                sizes[x] += us[0][i].abs() * far[x];
             }
         }
         let w = sums[0][3];
@@ -303,12 +295,30 @@ impl Net {
             };
             out.dd = [second(3, [0, 0]), second(4, [0, 1]), second(5, [1, 1])];
         }
-        let most = (0..3)
-            .map(|x| sizes[x] + p[x].abs() * sizes[3])
-            .fold(0.0, f64::max);
-        out.lost = UNIT_ROUNDOFF * (roundings(self.degree[0]) + roundings(self.degree[1])) * most
-            / w.abs();
         out
+    }
+    /// An estimate of the rounding error of each coordinate of the point at a
+    /// place in the domain.
+    pub fn lost(&self, uv: Uv) -> f64 {
+        let axes = [self.axis(0), self.axis(1)];
+        let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(uv[i], Knot::Starts));
+        let [[us], [vs]]: [[Row; 1]; 2] = std::array::from_fn(|i| axes[i].rows(spans[i], uv[i]));
+        let (mut sum, mut sizes) = ([0.0; 4], [0.0_f64; 4]);
+        for i in 0..=self.degree[0] {
+            let row = (spans[0] - self.degree[0] + i) * self.count[1] + spans[1] - self.degree[1];
+            for j in 0..=self.degree[1] {
+                for x in 0..4 {
+                    let part = us[i] * vs[j] * self.controls[row + j][x];
+                    sum[x] += part;
+                    sizes[x] += part.abs();
+                }
+            }
+        }
+        let most = (0..3)
+            .map(|x| sizes[x] + (sum[x] / sum[3]).abs() * sizes[3])
+            .fold(0.0, f64::max);
+        UNIT_ROUNDOFF * (roundings(self.degree[0]) + roundings(self.degree[1])) * most
+            / sum[3].abs()
     }
     /// The controls of the part between parameters of one span each way: the
     /// blossom at the part's ends (Ramshaw, "Blossoms are polar forms", 1989).
@@ -626,6 +636,10 @@ impl Strand {
     /// The point alone.
     pub fn point(&self, t: f64) -> V {
         self.0.point([t, 0.0])
+    }
+    /// An estimate of the rounding error of each coordinate of the point.
+    pub fn lost(&self, t: f64) -> f64 {
+        self.0.lost([t, 0.0])
     }
     /// The point alone. Past an end the last span's polynomial goes on.
     pub fn carried(&self, t: f64) -> Jet {

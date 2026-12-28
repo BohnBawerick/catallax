@@ -188,7 +188,6 @@ impl Round {
             p: f.point(p),
             d: [f.vector(du), f.vector(dv)],
             dd: [f.vector(uu), f.vector(uv), f.vector(vv)],
-            lost: Self::lost(f, p),
         }
     }
     /// The place of the nearest point to one with these coordinates in the

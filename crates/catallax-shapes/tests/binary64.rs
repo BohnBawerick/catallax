@@ -206,13 +206,13 @@ fn every_kind_of_surface_is_where_exact_arithmetic_puts_it() {
                     dice.between(-TAU, TAU),
                     dice.between(heights[0], heights[1]),
                 ];
-                let jet = round.jet(&f, uv);
+                let (jet, (_, lost)) = (round.jet(&f, uv), round.point(&f, uv));
                 let [u, v] = uv.map(ball);
                 let gap = off(jet.p, &exact.evaluate(&u, &v, dec).unwrap());
                 assert!(
-                    gap <= 2.0 * jet.lost,
+                    gap <= 2.0 * lost,
                     "{name} at {uv:?}: {gap:e} over {:e}",
-                    jet.lost
+                    lost
                 );
                 let slopes = exact.derivatives(&u, &v, dec).unwrap();
                 for i in 0..2 {
@@ -254,14 +254,10 @@ fn every_spline_is_where_exact_arithmetic_puts_it() {
             let net = Net::of(&exact, &origin(), dec).unwrap();
             for _ in 0..40 {
                 let uv = [0; 2].map(|_| dice.between(0.001, 0.999));
-                let jet = net.jet(uv, Knot::Starts);
+                let (jet, lost) = (net.jet(uv, Knot::Starts), net.lost(uv));
                 let [u, v] = uv.map(ball);
                 let gap = off(jet.p, &exact.evaluate(&u, &v, dec).unwrap());
-                assert!(
-                    gap <= jet.lost,
-                    "{degree:?} at {uv:?}: {gap:e} over {:e}",
-                    jet.lost
-                );
+                assert!(gap <= lost, "{degree:?} at {uv:?}: {gap:e} over {:e}", lost);
                 let slopes = exact.derivatives(&u, &v, dec).unwrap();
                 for i in 0..2 {
                     let gap = length(sub(jet.d[i], read(&slopes[i])));
@@ -314,7 +310,7 @@ fn every_kind_of_curve_is_where_exact_arithmetic_puts_it() {
             for _ in 0..40 {
                 let t = dice.between(0.0, 1.0);
                 let jet = strand.jet(t, Knot::Starts);
-                assert!(off(jet.p, &exact.evaluate(&ball(t), dec).unwrap()) <= jet.lost);
+                assert!(off(jet.p, &exact.evaluate(&ball(t), dec).unwrap()) <= strand.lost(t));
             }
         }
     }

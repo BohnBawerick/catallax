@@ -925,7 +925,18 @@ pub(super) enum Part<'a> {
     /// One too small to keep, or cut by the border of the region.
     Loose(Piece),
 }
+/// How often a span is halved before the bound of the square is asked.
+const LATE: u8 = 2;
+
 impl Part<'_> {
+    /// How often its span was halved for it.
+    fn depth(&self) -> u8 {
+        match self {
+            Self::Group(_) => 0,
+            Self::Kept(kept) => kept.depth,
+            Self::Loose(_) => KEPT,
+        }
+    }
     fn piece(&self) -> Option<&Piece> {
         match self {
             Self::Group(_) => None,
@@ -1154,12 +1165,21 @@ pub(super) fn search(
                     continue;
                 }
             }
-            floor = floor.max(bound(law.floor(piece, &tree.shares), far));
-            if enough(&best, floor) {
-                continue;
+            // The bound of the square is the dearest. It is for a part whose halves
+            // stay as near as the part itself, such as one round the target.
+            if part.depth() >= LATE {
+                floor = floor.max(bound(law.floor(piece, &tree.shares), far));
+                if enough(&best, floor) {
+                    continue;
+                }
             }
             let mut tried = answers;
-            if let Some(found) = reach(piece.middle(), best.map(|(at, _)| at.gap))?
+            // A point is only worked out where the part may well have a nearer one.
+            let thin = piece.hold.half[2];
+            let may =
+                best.is_none_or(|(at, _)| set_off || law.gap(piece.hold.middle) - thin < at.gap);
+            if may
+                && let Some(found) = reach(piece.middle(), best.map(|(at, _)| at.gap))?
                 && best.is_none_or(|(at, _)| found.0.gap < at.gap)
             {
                 best = Some(found);

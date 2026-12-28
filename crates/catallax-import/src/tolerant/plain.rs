@@ -167,7 +167,6 @@ impl Motion {
             p: self.point(jet.p),
             d: jet.d.map(|d| self.direction(d)),
             dd: jet.dd.map(|d| self.direction(d)),
-            lost: jet.lost * self.size.abs(),
         }
     }
     /// What a distance off a surface becomes before the motion, with its side:
@@ -419,7 +418,6 @@ impl PlainCurve {
             p,
             d: [first, [0.0; 3]],
             dd: [second, [0.0; 3], [0.0; 3]],
-            lost: 0.0,
         };
         match &self.form {
             CurveForm::Line(origin, way) => along(add(*origin, scale(*way, t)), *way, [0.0; 3]),
@@ -1014,7 +1012,6 @@ impl PlainSurface {
                     p: f.point(arm),
                     d: [ahead(arm), rise].map(|w| f.vector(w)),
                     dd: [ahead(ahead(arm)), ahead(rise), bend].map(|w| f.vector(w)),
-                    lost: 0.0,
                 }
             }
             SurfaceForm::Offset(surface, distance) => {

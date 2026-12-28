@@ -515,7 +515,6 @@ pub(in crate::numerical) fn nearest_on_curves(
                 p: sub(p, q),
                 d: [dp, scaled(dq, -1.0)],
                 dd: [ddp, [0.0; 3], scaled(ddq, -1.0)],
-                lost: 0.0,
             })
         },
         [0.0; 3],

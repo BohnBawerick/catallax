@@ -40,7 +40,7 @@ pub type Uv = [f64; 2];
 /// The unit roundoff of binary64, 2^-53.
 pub const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
 
-/// A point with its derivatives, and what binary64 may have lost in it.
+/// A point with its derivatives.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Jet {
     /// The point.
@@ -49,6 +49,4 @@ pub struct Jet {
     pub d: [V; 2],
     /// Twice by the first, once by each, twice by the second.
     pub dd: [V; 3],
-    /// An estimate of the rounding error of each coordinate of the point.
-    pub lost: f64,
 }

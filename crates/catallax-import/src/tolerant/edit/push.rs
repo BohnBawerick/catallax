@@ -364,7 +364,16 @@ impl<'a> Move<'a> {
 
     /// What two faces do at an edge. `None` where that changes along it.
     fn contact(&self, edge: usize, forward: bool, a: usize, b: usize) -> Option<Contact> {
+        let flat = |f: usize| self.read.solid.faces[f].surface.plane_frame().is_some();
+        // Two flats meet at the angle they have. A file's round faces are
+        // tangent to what its writer took for that, up to a degree or so.
+        let least = if flat(a) && flat(b) {
+            SMOOTH
+        } else {
+            5.0 * SMOOTH
+        };
         let mut seen = [0usize; 3];
+        let mut most = 0.0f64;
         for t in self.samples(edge) {
             let p = self.read.solid.edges[edge].curve.point(t);
             let Some(way) = self.way(edge, forward, t) else {
@@ -372,7 +381,8 @@ impl<'a> Move<'a> {
             };
             let (m, k) = (self.read.normal(a, p), self.read.normal(b, p));
             let rise = dot(cross(way, k), m);
-            if rise.abs() >= SMOOTH {
+            most = most.max(rise.abs());
+            if rise.abs() >= least {
                 seen[if rise > 0.0 { 1 } else { 2 }] += 1;
             } else if dot(m, k) > 0.0 {
                 seen[0] += 1;
@@ -385,6 +395,8 @@ impl<'a> Move<'a> {
             [_, 0, 0] => Some(Contact::Smooth),
             [some, more, 0] if more > some => Some(Contact::Hollow),
             [some, 0, more] if more > some => Some(Contact::Sharp),
+            // To one side and the other of tangent, and never far.
+            _ if most < 25.0 * SMOOTH && !(flat(a) && flat(b)) => Some(Contact::Smooth),
             _ => None,
         }
     }
@@ -713,18 +725,69 @@ impl<'a> Move<'a> {
         Ok(out)
     }
 
-    /// The edge two faces have from a corner up to a point, and the place of the
-    /// point on it.
-    fn edge_to(&self, v: usize, faces: [usize; 2], q: V) -> Option<(usize, f64)> {
+    /// The border of a face that stays, from a corner of the moved face up to
+    /// the new plane. The face is there already on its side of that border, so
+    /// what is to be carried on ends at it, however many edges it has and
+    /// whatever stands along them. `None` where the border goes the other way,
+    /// or never comes to the plane.
+    fn chain(
+        &self,
+        v: usize,
+        rim: &Rim,
+        last: bool,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Step>>, Refusal> {
         let solid = self.read.solid;
-        (0..solid.edges.len()).find_map(|edge| {
-            let e = &solid.edges[edge];
-            if !e.ends.contains(&v) || self.across(edge, faces[0]) != Some(faces[1]) {
-                return None;
+        if rim.beside != Beside::Carried {
+            return Ok(None);
+        }
+        let mut rows = solid.faces[rim.other].loops.iter();
+        let found = rows.find_map(|row| {
+            let at = row
+                .iter()
+                .position(|u| u.edge == rim.edge && u.forward != rim.forward)?;
+            Some((row, at))
+        });
+        let Some((row, at)) = found else {
+            return Ok(None);
+        };
+        let start = solid.vertices[v].p;
+        let up = |p: V| dot(sub(p, start), self.n) / self.by;
+        let plane = &self.moved[&self.face].0;
+        let mut out = Vec::new();
+        for k in 1..row.len().min(64) {
+            // The other face goes along the rim against the moved one.
+            let u = if last {
+                back(row[(at + row.len() - k) % row.len()])
+            } else {
+                row[(at + k) % row.len()]
+            };
+            let e = &solid.edges[u.edge];
+            let run = Run::of(e, u.forward);
+            let loose = 1e-7 + e.tol;
+            let found = crossings(&e.curve, e.range, plane, loose, dec)?;
+            let first = found
+                .iter()
+                .map(|hit| hit.t)
+                .min_by(|a, b| (a - run.from).abs().total_cmp(&(b - run.from).abs()));
+            let to = first.unwrap_or(run.to);
+            let middle = up(e.curve.point(0.5 * (run.from + to)));
+            if middle * self.by.abs() < -10.0 * loose
+                || k == 1 && middle * self.by.abs() <= 10.0 * loose
+            {
+                return Ok(None);
             }
-            let near = self.read.nearest_on(edge, q);
-            (near.gap <= 1e-6 + 2.0 * e.tol).then_some((edge, near.t))
-        })
+            out.push(Step {
+                edge: u.edge,
+                from: run.from,
+                to,
+                end: first.is_none().then(|| solid.run(u)[1]),
+            });
+            if first.is_some() {
+                return Ok(Some(out));
+            }
+        }
+        Ok(None)
     }
 
     /// How loose an imported edge or corner may be and still be followed.
@@ -820,33 +883,16 @@ impl<'a> Move<'a> {
             let t = slide(&curve, t, far, &|q| hold.off(q)).ok_or_else(lost)?;
             return Ok(vec![(0.0, start), (1.0, curve.point(t))]);
         }
-        // Where the body has an edge from the corner to the new plane already,
-        // the corner goes along it.
-        if (rims[0].beside == Beside::Cut) != (rims[1].beside == Beside::Cut) {
-            let plane = &self.moved[&self.face].0;
-            for edge in 0..solid.edges.len() {
-                let e = &solid.edges[edge];
-                if !e.ends.contains(&v)
-                    || rims.iter().any(|rim| rim.edge == edge)
-                    || self.across(edge, rims[0].other) != Some(rims[1].other)
-                {
-                    continue;
-                }
-                let k = usize::from(e.ends[0] != v);
-                let found = crossings(&e.curve, e.range, plane, 1e-7 + e.tol, dec)?;
-                let best = found
-                    .iter()
-                    .map(|hit| hit.t)
-                    .min_by(|a, b| (a - e.range[k]).abs().total_cmp(&(b - e.range[k]).abs()));
-                if let Some(t) = best {
-                    let from = e.range[k];
-                    return Ok((0..=STEPS)
-                        .map(|i| {
-                            let p = e.curve.point(from + (t - from) * share(i));
-                            (dot(sub(p, start), self.n) / self.by, p)
-                        })
-                        .collect());
-                }
+        // Beside a face that cuts, a face that is carried on may already go up
+        // to the new plane, and the corner is where its border comes there.
+        for k in 0..2 {
+            if carries(rims[k])
+                && rims[1 - k].beside == Beside::Cut
+                && let Some(steps) = self.chain(v, rims[k], k == 0, dec)?
+                && let Some(step) = steps.last()
+            {
+                let end = solid.edges[step.edge].curve.point(step.to);
+                return Ok(vec![(0.0, start), (1.0, end)]);
             }
         }
         self.climb(start, 0.0, Some(v), rims)
@@ -890,6 +936,15 @@ impl<'a> Move<'a> {
         }
         Ok(out)
     }
+}
+
+/// A part of an edge of the body, gone along one way.
+struct Step {
+    edge: usize,
+    from: f64,
+    to: f64,
+    /// The corner it ends at, where it is not the new plane that ends it.
+    end: Option<usize>,
 }
 
 /// In how many steps a corner is followed.
@@ -1035,6 +1090,8 @@ struct Build<'a, 'b> {
     /// Edges that carry a moved rounding's border on past a face that cuts it,
     /// each with the old edge it goes on from.
     tails: Vec<(usize, Use)>,
+    /// Borders that hang over past what cuts the sheet.
+    loose: BTreeSet<usize>,
     on: BTreeSet<usize>,
     settled: Vec<[Arc<Surface>; 2]>,
     /// Strips of faces that stay.
@@ -1068,6 +1125,7 @@ impl Move<'_> {
             laid: Vec::new(),
             laid_for: Vec::new(),
             tails: Vec::new(),
+            loose: BTreeSet::new(),
             on: BTreeSet::new(),
             settled: Vec::new(),
             strips: Vec::new(),
@@ -1134,6 +1192,7 @@ impl Move<'_> {
             gone: Vec::new(),
             faces: own.moves.keys().copied().collect(),
             laid: build.laid,
+            loose: build.loose,
         };
         Ok((sheet, build.strips))
     }
@@ -1928,21 +1987,25 @@ impl Build<'_, '_> {
             let [m, n] = [surface, &self.of.next_to(&other)].map(|s| s.foot(q, None).normal);
             let level = norm(cross(m, n)) < 20.0 * SMOOTH;
             let cut = other.beside == Beside::Cut;
-            // Where the neighbour already runs up beside the face that cuts, the
-            // two have an edge there, and the strip ends on it.
-            let there = rail
-                .from
-                .filter(|_| cut && own.beside == Beside::Carried)
-                .and_then(|v| Some((v, self.of.edge_to(v, [own.other, other.other], q)?)));
-            if let Some((v, (edge, t))) = there {
-                let e = &solid.edges[edge];
-                let run = Run {
-                    curve: Arc::clone(&e.curve),
-                    from: e.range[usize::from(e.ends[0] != v)],
-                    to: t,
-                };
-                let ends = rail.ends;
-                out.push(self.edge(&run, ends, e.tol));
+            // Where the face that is carried on already goes up beside the face
+            // that cuts, the strip ends on its border.
+            let steps = match rail.from {
+                Some(v) if cut && !rail.met => self.of.chain(v, &own, last, dec)?,
+                _ => None,
+            };
+            if let Some(steps) = steps {
+                let [mut from, top] = rail.ends;
+                for step in steps {
+                    let e = &solid.edges[step.edge];
+                    let run = Run {
+                        curve: Arc::clone(&e.curve),
+                        from: step.from,
+                        to: step.to,
+                    };
+                    let to = step.end.map_or(top, |v| self.old_corner(v));
+                    out.push(self.edge(&run, [from, to], e.tol));
+                    from = to;
+                }
                 continue;
             }
             if !cut || level || rail.met {
@@ -1978,6 +2041,7 @@ impl Build<'_, '_> {
             let (low, a) = self.beyond(&old, last, by[0], ends[0]);
             let (high, b) = self.beyond(&new, last, by[1], ends[1]);
             let side = self.side(surface, [a, b]);
+            self.loose.extend([low.edge, side.edge, high.edge]);
             out.extend(if last {
                 [low, side, back(high)]
             } else {
@@ -2063,6 +2127,7 @@ impl Build<'_, '_> {
             let mut row: Vec<Use> = (0..4)
                 .map(|k| self.side(&surface, [corners[k], corners[(k + 1) % 4]]))
                 .collect();
+            self.loose.extend(row.iter().map(|u| u.edge));
             if f.same != kept {
                 row.reverse();
                 for u in &mut row {
@@ -2137,16 +2202,22 @@ impl Build<'_, '_> {
                 // The face that cuts it there.
                 let next = row[if end { at + 1 } else { at + count - 1 } % count];
                 let p = self.out.vertices[corner].p;
-                let n = self
+                // It may still be some way to that face: one that leans is
+                // farther out at the new height.
+                let (n, gap) = self
                     .of
                     .across(next.edge, face)
-                    .map_or([0.0; 3], |g| self.of.stays(g).foot(p, None).normal);
+                    .map_or(([0.0; 3], 0.0), |g| {
+                        let foot = self.of.stays(g).foot(p, None);
+                        (foot.normal, foot.signed.abs())
+                    });
                 let run = &ends[usize::from(end)];
                 let t = if end { run.to } else { run.from };
                 let way = run.curve.tangent(t).unwrap_or([0.0; 3]);
-                let by = self.over(way, n);
+                let by = self.over(way, n) + 2.0 * gap / dot(way, n).abs().max(0.1);
                 let tail = self.beyond(run, end, by, corner);
                 self.tails.push((row[at % count].edge, tail.0));
+                self.loose.insert(tail.0.edge);
                 parts.push(tail);
             }
             let [(before, from), (after, to)] = [parts[0], parts[1]];
@@ -2159,7 +2230,9 @@ impl Build<'_, '_> {
             all.extend(own);
             all.push(*after);
             let next = out[(k + 1) % out.len()].0;
-            all.push(self.side(surface, [*far, next]));
+            let side = self.side(surface, [*far, next]);
+            self.loose.insert(side.edge);
+            all.push(side);
         }
         Ok(all)
     }
@@ -2172,7 +2245,8 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
     let mut own = Move::new(&read, face, by)?;
     let size = read.bounds.size();
     let gone = |p: V| stop(format!("the body beside the face ends near {}", at(p)));
-    let mut wide = 0.02 * size + 2.0 * by.abs();
+    // A face that goes on level beside the border is cut this much farther out.
+    let mut wide = 0.02 * size + 2.0 * by.abs() + (2.0 * size * by.abs()).sqrt();
     let (mut solid, made, strips, near) = loop {
         let (sheet, strips) = own.sheet(wide, dec)?;
         if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
@@ -2192,6 +2266,7 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
             Glued::Done(solid, made, _, near) => break (solid, made, strips, near),
             Glued::Short(p) if wide > size => return Err(gone(p)),
             Glued::Short(_) => wide *= 6.0,
+            Glued::Lost if wide <= size => wide *= 6.0,
             Glued::Crossed(p) => {
                 return Err(stop(format!(
                     "the moved face runs into a face next to it near {}",

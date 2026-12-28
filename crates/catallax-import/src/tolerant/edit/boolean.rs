@@ -563,6 +563,29 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// Cuts an edge that a sheet has from the body in the same places on both.
+    /// Each was read against the faces of the other side only, and a face of the
+    /// sheet may go through the edge that the sheet itself starts from.
+    fn share_edges(&mut self) {
+        let mut own: BTreeMap<*const Curve, Vec<usize>> = BTreeMap::new();
+        for (i, e) in self.reads[0].solid.edges.iter().enumerate() {
+            own.entry(Arc::as_ptr(&e.curve)).or_default().push(i);
+        }
+        for b in 0..self.reads[1].solid.edges.len() {
+            let e = &self.reads[1].solid.edges[b];
+            for &a in own.get(&Arc::as_ptr(&e.curve)).into_iter().flatten() {
+                for [from, to] in [[(0, a), (1, b)], [(1, b), (0, a)]] {
+                    let [low, high] = self.reads[to.0].solid.edges[to.1].range;
+                    for (t, v) in self.paves[from.0][from.1].clone() {
+                        if t > low && t < high {
+                            self.pave(to.0, to.1, t, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Cuts an edge at its paves: its pieces in the order of its parameter.
     fn cut(&mut self, side: usize, edge: usize) -> Vec<usize> {
         let mut paves: Vec<(f64, usize)> = self.paves[side][edge]
@@ -1514,6 +1537,9 @@ fn cuts<'a>(
     work.touch_vertices(dec)?;
     work.cross_edges(dec)?;
     work.cross_faces(sheet, dec)?;
+    if sheet.is_some() {
+        work.share_edges();
+    }
     // The vertices on each face: on its boundary and inside it.
     let mut on: [Vec<BTreeSet<usize>>; 2] = std::array::from_fn(|side| {
         (0..work.reads[side].solid.faces.len())
@@ -1931,6 +1957,9 @@ pub(super) struct Sheet {
     pub faces: Vec<usize>,
     /// Edges of the sheet that end a face of it which goes on past them.
     pub laid: Vec<Laid>,
+    /// Borders of the sheet that hang over: a part that reaches one is no part
+    /// of the result.
+    pub loose: BTreeSet<usize>,
 }
 
 /// An edge of a sheet that lies across a face of it. The face is wanted on the
@@ -2063,10 +2092,25 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         let mut darts = region.loops.iter().flatten();
         !darts.any(|d| wrong.contains(&(region.face, *d)))
     });
+    let over: BTreeSet<usize> = sheet
+        .loose
+        .iter()
+        .flat_map(|edge| cuts.parts[1][*edge].iter().map(|p| cuts.stands[*p].0))
+        .collect();
+    let hangs: Vec<bool> = new
+        .iter()
+        .map(|region| {
+            let mut darts = region.loops.iter().flatten();
+            darts.any(|d| over.contains(&d.piece))
+        })
+        .collect();
     // The parts of the sheet in the material, or out of it where the sheet
     // adds some. The rest hangs over.
     let mut used = vec![false; new.len()];
     for (i, region) in new.iter().enumerate() {
+        if hangs[i] {
+            continue;
+        }
         let [there, own] = &cuts.work.reads;
         let points = points_in(own, region);
         let on = cuts.partners.get(&(1, region.face)).is_some_and(|others| {
@@ -2102,6 +2146,24 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             ))
         })?;
         used[i] = inside != sheet.adds;
+    }
+    if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
+        for (i, r) in new.iter().enumerate() {
+            let p = points_in(&cuts.work.reads[1], r).first().copied();
+            let row: Vec<_> = r
+                .loops
+                .iter()
+                .flatten()
+                .map(|d| {
+                    let m = cuts.work.pieces[d.piece].middle();
+                    (d.piece, d.forward, m.map(|x| (x * 1e3).round() / 1e3))
+                })
+                .collect();
+            eprintln!(
+                "part {i} of {} used {} hangs {} at {p:?} {row:?}",
+                r.face, used[i], hangs[i]
+            );
+        }
     }
     let borders = |all: &[Region]| {
         let mut at: BTreeMap<Dart, usize> = BTreeMap::new();
@@ -2197,7 +2259,11 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             // The sheet takes over the dropped part's side of the curve.
             let next = of_new.get(d).filter(|r| used[**r]);
             let Some(&next) = next else {
-                return Err(clash(cuts.work.pieces[d.piece].middle()));
+                let p = cuts.work.pieces[d.piece].middle();
+                if of_new.get(d).is_some_and(|r| hangs[*r]) {
+                    return Ok(Glued::Short(p));
+                }
+                return Err(clash(p));
             };
             let mut sheets = vec![next];
             while let Some(r) = sheets.pop() {

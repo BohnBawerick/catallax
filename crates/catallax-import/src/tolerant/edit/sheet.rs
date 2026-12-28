@@ -194,7 +194,12 @@ fn corner(surfaces: [&Surface; 3], start: V, far: f64) -> Option<V> {
 
 /// Goes along a curve to where a distance along it is zero. Where the curve
 /// runs nearly along the zero, the place next to the start is as good.
-pub(super) fn slide(curve: &Curve, start: f64, far: f64, off: &dyn Fn(V) -> (f64, V)) -> Option<f64> {
+pub(super) fn slide(
+    curve: &Curve,
+    start: f64,
+    far: f64,
+    off: &dyn Fn(V) -> (f64, V),
+) -> Option<f64> {
     let mut t = start;
     for _ in 0..80 {
         let (p, d) = spine(curve, t);
@@ -1095,6 +1100,7 @@ impl Ball {
             gone,
             faces: Vec::new(),
             laid: Vec::new(),
+            loose: BTreeSet::new(),
         })
     }
 }
@@ -1170,6 +1176,7 @@ pub(super) fn sheet<'a>(
                 gone,
                 faces: Vec::new(),
                 laid: Vec::new(),
+                loose: BTreeSet::new(),
             },
             walls: make.walls,
         });

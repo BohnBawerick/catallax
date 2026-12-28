@@ -3692,3 +3692,160 @@ fn a_round_changes_nothing_outside_its_wedge() {
         }
     }
 }
+
+/// Moves a flat face, found by its name, along its outward normal.
+fn moved(solid: &EditSolid, face: &Origin, by: f64) -> Result<EditSolid, String> {
+    solid
+        .move_flat_face(&|own| own == face, by, &mut Decider::default())
+        .map(|made| made.0)
+        .map_err(|refusal| refusal.detail)
+}
+
+/// How far a move can go, as its refusal says.
+fn limit(refusal: &str) -> f64 {
+    let (_, most) = refusal.rsplit_once("by ").expect("a limit");
+    most.trim_end_matches(" mm").parse().unwrap()
+}
+
+/// The roundings round a face go along with it and keep their radius, and those
+/// on the walls grow and shrink with them.
+#[test]
+fn roundings_go_along_with_a_moved_face() {
+    let size = [10.0, 8.0, 6.0];
+    let solid = read(&blocks(&[[[0.0; 3], size]]));
+    let top = solid.origins().nth(5).unwrap()[0].clone();
+    let all: EdgeSelection = serde_json::from_value(json!("all")).unwrap();
+    let step = StepId::new("strip").unwrap();
+    let dec = &mut Decider::default();
+    let round = solid
+        .blend(&all, Blend::Round(1.0), false, &step, dec)
+        .unwrap();
+    // A box between two heights with every edge rounded.
+    let boxed = |p: [f64; 3], [low, high]: [f64; 2]| {
+        let off: [f64; 3] = std::array::from_fn(|k| {
+            let [a, b] = if k == 2 { [low, high] } else { [0.0, size[k]] };
+            (p[k] - 0.5 * (a + b)).abs() - (0.5 * (b - a) - 1.0)
+        });
+        let out = off.iter().map(|x| x.max(0.0).powi(2)).sum::<f64>().sqrt();
+        1.0 - out - off.iter().copied().fold(f64::MIN, f64::max).min(0.0)
+    };
+    for (by, faces) in [(0.1, 26), (3.0, 26), (-0.1, 26), (-2.5, 26), (-5.5, 18)] {
+        let made = moved(&round, &top, by).unwrap();
+        // What is in the box of the new height, less what a low top takes of the
+        // roundings below.
+        let inside = |p: [f64; 3]| {
+            let high = 6.0 + by;
+            boxed(p, [0.0, high.max(6.0)]).min(boxed(p, [-9.0, high]))
+        };
+        let wrong = wrong_place(&made, [[-0.5; 3], [10.5, 8.5, 9.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+        assert_eq!(made.origins().count(), faces, "{by}");
+    }
+    let refusal = moved(&round, &top, -7.0).err().unwrap();
+    assert!((5.8..=6.0).contains(&limit(&refusal)), "{refusal}");
+}
+
+/// A boss and a hole that end before the move does go whole, and one that does
+/// not is longer or shorter by the move.
+#[test]
+fn a_moved_face_takes_in_what_ends_on_the_way() {
+    let block = read(&blocks(&[[[0.0; 3], [20.0, 16.0, 6.0]]]));
+    let top = block.origins().nth(5).unwrap()[0].clone();
+    let dec = &mut Decider::default();
+    let boss = tool_solid(&rod(["5", "5", "5"], "2", "3"));
+    let hole = tool_solid(&rod(["14", "10", "4"], "3/2", "5"));
+    let part = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+    let part = part.boolean(&hole, BooleanKind::Subtract, dec).unwrap();
+    for (by, faces) in [(1.0, 10), (3.0, 8), (-1.0, 10), (-3.0, 8)] {
+        let made = moved(&part, &top, by).unwrap();
+        let high = 6.0 + by;
+        let inside = |p: [f64; 3]| {
+            let plate = within(p, [0.0; 3], [20.0, 16.0, high]);
+            let boss = post(p, [5.0, 5.0], 2.0, [high - 0.5, 8.0]);
+            let hole = post(p, [14.0, 10.0], 1.5, [4.0, 20.0]);
+            let boss = if high < 8.0 { boss } else { f64::MIN };
+            plate.max(boss).min(-hole)
+        };
+        let wrong = wrong_place(&made, [[-0.5; 3], [20.5, 16.5, 9.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+        assert_eq!(made.origins().count(), faces, "{by}");
+    }
+}
+
+/// The top of a boss may come down to the ground the boss stands on and no
+/// farther: the ground would go with it. The refusal gives the height.
+#[test]
+fn a_boss_does_not_take_its_ground_with_it() {
+    let block = read(&blocks(&[[[0.0; 3], [20.0, 16.0, 6.0]]]));
+    let boss = tool_solid(&cube(["5", "5", "5"], ["4", "4", "3"]));
+    let dec = &mut Decider::default();
+    let part = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+    // The one face that is 8 high and goes to 8.5.
+    let tried: Vec<(Origin, Result<f64, String>)> = part
+        .origins()
+        .map(|all| {
+            let high = |made: EditSolid| made.bounds(&mut Decider::default()).unwrap()[1][2];
+            (all[0].clone(), moved(&part, &all[0], 0.5).map(high))
+        })
+        .collect();
+    let top = tried
+        .iter()
+        .find(|(_, high)| high.as_ref().is_ok_and(|high| (high - 8.5).abs() < 0.02));
+    let top = top.unwrap_or_else(|| panic!("{tried:?}")).0.clone();
+    let made = moved(&part, &top, -1.0).unwrap();
+    let inside = |p: [f64; 3]| {
+        within(p, [0.0; 3], [20.0, 16.0, 6.0]).max(within(p, [5.0, 5.0, 5.0], [9.0, 9.0, 7.0]))
+    };
+    let wrong = wrong_place(&made, [[-0.5; 3], [20.5, 16.5, 8.5]], inside);
+    assert!(wrong.is_none(), "{wrong:?}");
+    let refusal = moved(&part, &top, -3.0).err().unwrap();
+    assert!((1.9..=2.0).contains(&limit(&refusal)), "{refusal}");
+}
+
+/// A round end goes on from a flat side without an edge to speak of and never
+/// comes to a plane farther out, so the side takes square walls with it.
+/// Farther in the plane cuts the round ends.
+#[test]
+fn a_side_between_round_ends_moves_both_ways() {
+    let part = read(&stadium());
+    let side = part.origins().nth(3).unwrap()[0].clone();
+    let round = |[x, y, z]: [f64; 3]| {
+        let out = ((x.abs() - 6.0).max(0.0)).hypot(y);
+        (4.0 - out).min(z).min(10.0 - z)
+    };
+    for by in [0.1, 1.0, -0.1, -1.0] {
+        let made = moved(&part, &side, by).unwrap();
+        let inside = |p: [f64; 3]| {
+            if by > 0.0 {
+                round(p).max(within(p, [-6.0, 0.0, 0.0], [6.0, 4.0 + by, 10.0]))
+            } else {
+                round(p).min(4.0 + by - p[1])
+            }
+        };
+        let wrong = wrong_place(&made, [[-10.5, -4.5, -0.5], [10.5, 5.5, 10.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+    }
+}
+
+/// Sides that lean are carried on as they lean, and where they meet the face is
+/// gone: the refusal says how far that is.
+#[test]
+fn leaning_sides_close_over_a_moved_face() {
+    let part = read(&prism(
+        &[[0.0, 0.0], [20.0, 0.0], [15.0, 10.0], [5.0, 10.0]],
+        [0.0, 7.0],
+    ));
+    let top = part.origins().nth(2).unwrap()[0].clone();
+    for by in [0.1, 4.0, -4.0] {
+        let made = moved(&part, &top, by).unwrap();
+        let inside = |[x, y, z]: [f64; 3]| {
+            let lean = (x - 0.5 * y).min(20.0 - x - 0.5 * y) / 1.25f64.sqrt();
+            lean.min(y).min(10.0 + by - y).min(z).min(7.0 - z)
+        };
+        let wrong = wrong_place(&made, [[-0.5; 3], [20.5, 14.5, 7.5]], inside);
+        assert!(wrong.is_none(), "{by}: {wrong:?}");
+        assert_eq!(made.origins().count(), 6, "{by}");
+    }
+    let refusal = moved(&part, &top, 12.0).err().unwrap();
+    assert!((9.7..=10.0).contains(&limit(&refusal)), "{refusal}");
+}

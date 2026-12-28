@@ -31,6 +31,7 @@ pub mod fitted_motion;
 mod geometry;
 mod grade;
 mod gyroid;
+mod hole_start;
 mod import_clipped;
 mod import_revolution;
 mod import_spline;
@@ -1268,7 +1269,11 @@ impl Plan {
                                 &angles,
                                 dec,
                             )?;
-                            for band in &tool.bands {
+                            let start = plan.hole_start(target, &tool, bound.to_f64_nearest())?;
+                            for (index, band) in tool.bands.iter().enumerate() {
+                                if index == 0 && matches!(start, hole_start::Start::Level) {
+                                    continue;
+                                }
                                 let side = tool.surface(band);
                                 let lower = tool.cap(&band.depth[0], false);
                                 let upper = tool.cap(&band.depth[1], true);
@@ -1296,6 +1301,30 @@ impl Plan {
                                         dec,
                                     )?);
                                 }
+                                let named = |surface: Surface, dec: &mut Decider| {
+                                    geometry::face(
+                                        surface,
+                                        Origin {
+                                            step: step.id.clone(),
+                                            role: catallax_recipe::Role::Hole {
+                                                at: placement.id.clone(),
+                                                part: catallax_recipe::HolePart::Start,
+                                            },
+                                        },
+                                        dec,
+                                    )
+                                };
+                                let mut surfaces = vec![lower.clone(), upper, side];
+                                match &start {
+                                    hole_start::Start::Behind(plane) if index == 0 => {
+                                        let plane = Surface::Plane(plane.clone());
+                                        faces.push(named(plane.clone(), dec)?);
+                                        surfaces.push(plane);
+                                    }
+                                    hole_start::Start::Beyond => {}
+                                    _ if index == 1 => faces.push(named(lower, dec)?),
+                                    _ => {}
+                                }
                                 let mut radius = placement
                                     .point
                                     .0
@@ -1313,7 +1342,7 @@ impl Plan {
                                 radius = radius + axial + radial;
                                 let node = plan.leaf(
                                     geometry::Leaf::Cell(geometry::Cell::new(
-                                        vec![lower, upper, side],
+                                        surfaces,
                                         Some(radius),
                                     )?),
                                     faces,

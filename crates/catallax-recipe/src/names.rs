@@ -220,7 +220,11 @@ impl Role {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HolePart {
-    /// The cylinder above the placement point, where material lies above it.
+    /// The flat the hole starts with, where part of the body stands beside its
+    /// mouth on the start face.
+    Start,
+    /// The cylinder above the placement point, where the start face rises
+    /// above it.
     Entry,
     /// The wall of a counterbore.
     CounterboreWall,
@@ -240,6 +244,7 @@ impl HolePart {
     /// The part's name, as written in a recipe.
     pub fn name(self) -> &'static str {
         match self {
+            HolePart::Start => "start",
             HolePart::Entry => "entry",
             HolePart::CounterboreWall => "counterbore_wall",
             HolePart::CounterboreFloor => "counterbore_floor",

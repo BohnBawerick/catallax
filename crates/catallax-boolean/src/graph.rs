@@ -1237,8 +1237,13 @@ fn spans_curve(model: &Model, edge: EdgeId) -> bool {
 }
 
 /// A box around an edge's own stretch of its curve.
-fn edge_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
+pub(crate) fn edge_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
     conic_arc_box(model, edge).or_else(|| crate::carrier_bounds::edge_enclosure(model, edge))
+}
+
+/// A box around a face, where one is known.
+pub(crate) fn face_bounds(model: &Model, face: FaceId) -> Option<HardwareBox> {
+    FaceFilters(BTreeMap::from([(face, std::sync::OnceLock::new())])).bounds(model, face)
 }
 
 impl FaceFilters {

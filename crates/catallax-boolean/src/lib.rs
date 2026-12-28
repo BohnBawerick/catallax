@@ -49,6 +49,7 @@ mod spline_fillet;
 mod split;
 mod stages;
 mod subgap;
+mod support;
 mod torus_region;
 mod trim_bounds;
 mod validation;
@@ -76,6 +77,7 @@ pub use patch_chart::{EdgeOnPatch, PatchRegion, edge_on_patch, has_cut_patch};
 pub use sheet::{SheetPiece, SheetSide, SheetSplit, split_by_sheet};
 pub use split::{SplitAnswer, half_space, imprint_body, imprint_faces, split_body, split_by_plane};
 pub use subgap::SUB_TOLERANCE_MERGE;
+pub use support::face_reach;
 pub use validation::check_body;
 
 /// A boolean operation.

@@ -48,6 +48,7 @@ mod section;
 mod series;
 mod sheet;
 mod solid;
+mod start;
 mod strip;
 mod wedge;
 mod write;
@@ -55,6 +56,7 @@ mod write;
 pub use blend::Blend;
 pub use boolean::Kind as BooleanKind;
 pub use drill::DrillBand;
+pub use start::HoleStart;
 
 use solid::{Solid, refuse};
 
@@ -164,8 +166,16 @@ impl EditSolid {
 
     /// A drill's shape from a point along a direction. `None` where the
     /// bands have no length.
-    pub fn drill(point: [f64; 3], direction: [f64; 3], bands: &[DrillBand]) -> Option<Self> {
-        drill::solid(point, direction, bands).map(|solid| Self {
+    /// The flat it starts with carries `start`.
+    pub fn drill(
+        point: [f64; 3],
+        direction: [f64; 3],
+        bands: &[DrillBand],
+        start: &[Origin],
+    ) -> Option<Self> {
+        let mut solid = drill::solid(point, direction, bands)?;
+        solid.faces[0].origins = start.to_vec();
+        Some(Self {
             solid,
             kept: None,
             copies: None,

@@ -121,9 +121,14 @@ impl Shape {
     }
 
     pub fn pole_at(&self, p: V) -> Option<(usize, f64)> {
+        self.pole_within(p, 1e-6)
+    }
+    /// The pole that a point is nearer to than a reach, as [`Self::pole_at`]
+    /// gives it.
+    pub fn pole_within(&self, p: V, reach: f64) -> Option<(usize, f64)> {
         self.poles
             .iter()
-            .find(|(q, ..)| dist(*q, p) < 1e-6)
+            .find(|(q, ..)| dist(*q, p) < reach)
             .map(|(_, j, value)| (*j, *value))
     }
 }
@@ -207,10 +212,16 @@ pub(super) fn flat(
         gap: [0.0; 2],
         area: 0.0,
     };
-    let Some(start) = places
-        .iter()
-        .position(|place| shape.pole_at(place.3).is_none())
-    else {
+    // A reading is at a pole while it is within a hundred-thousandth of a
+    // millimetre of it. A search for its foot from the last one ends at the
+    // pole itself there, with the angle it came by ("Surface::foot_on" takes
+    // a foot that far off), so the reading has no angle of its own. Taken
+    // for a reading with one, it used up the rule for the way along the
+    // shrunk side, and the path then went round the pole the short way: a
+    // ball cut through its pole had a boundary that gained a whole turn, and
+    // its cut was refused.
+    let at_pole = |p: V| shape.pole_within(p, 1e-5);
+    let Some(start) = places.iter().position(|place| at_pole(place.3).is_none()) else {
         return empty;
     };
     places.rotate_left(start);
@@ -225,8 +236,8 @@ pub(super) fn flat(
     let first = places[0];
     for &(at, edge, t, p, leads) in places.iter().chain(std::iter::once(&first)) {
         let tol = solid.edges[edge].tol;
-        steps.push([leads, shape.pole_at(p).is_some()]);
-        if let Some((j, value)) = shape.pole_at(p) {
+        steps.push([leads, at_pole(p).is_some()]);
+        if let Some((j, value)) = at_pole(p) {
             let Some((before, came)) = last else {
                 return empty;
             };

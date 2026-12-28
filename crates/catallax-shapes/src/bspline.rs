@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use catallax_numbers::transfer::{self, Codec, Reader, Registry, Writer};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 
 use crate::{Isometry, Point3, Pose, math};
@@ -448,7 +449,7 @@ fn de_boor<P: DeBoorParameter>(
     Ok(values.pop().expect("nonempty de Boor control row"))
 }
 
-#[derive(Debug, catallax_numbers::Transfer)]
+#[derive(Debug)]
 struct Data {
     degrees: [usize; 2],
     knots: [Arc<[Rational]>; 2],
@@ -461,7 +462,6 @@ struct Data {
     jets: Jets,
     /// The parameters already found for points of each boundary row, which the
     /// boundary views of this surface share.
-    #[transfer(skip)]
     placed: [crate::rational_patch::Placed<(usize, Real)>; 4],
 }
 
@@ -469,8 +469,8 @@ struct Data {
 /// nets. The derivative nets are made on first use, so a chart that is only
 /// ever placed or evaluated for position does not hold them: the exact atlas
 /// of a degree-five face keeps one carrier per cell, often hundreds of them.
-/// Each net is exact, so when it is made changes no value, and they are
-/// written and read as all six.
+/// Each net is exact, so when it is made changes no value, and a surface read
+/// back makes them again when it needs them.
 #[derive(Debug)]
 struct Jets {
     value: Net,
@@ -513,23 +513,101 @@ impl Jets {
     }
 }
 
-impl catallax_numbers::transfer::Codec for Jets {
-    fn write(&self, writer: &mut catallax_numbers::transfer::Writer) -> Result<(), Refusal> {
-        self.all().map(|net| net.cloned()).write(writer)
+/// The homogeneous controls that a spline's controls and weights make.
+fn weighted(controls: &[Point3], weights: &[Real]) -> Vec<[Real; 4]> {
+    controls
+        .iter()
+        .zip(weights)
+        .map(|(p, w)| [&p.x * w, &p.y * w, &p.z * w, w.clone()])
+        .collect()
+}
+
+/// Writes the homogeneous controls of a spline: only that they are the
+/// products of its controls and weights, where they are.
+fn write_homogeneous(
+    homogeneous: &Vec<[Real; 4]>,
+    controls: &[Point3],
+    weights: &[Real],
+    writer: &mut Writer<'_>,
+) -> Result<(), Refusal> {
+    let follows = homogeneous.len() == controls.len()
+        && homogeneous.iter().zip(controls.iter().zip(weights)).all(
+            |([x, y, z, w], (p, weight))| {
+                w.same_node(weight)
+                    && x.is_product_of(&p.x, weight)
+                    && y.is_product_of(&p.y, weight)
+                    && z.is_product_of(&p.z, weight)
+            },
+        );
+    follows.write(writer)?;
+    if !follows {
+        homogeneous.write(writer)?;
+    }
+    Ok(())
+}
+
+fn read_homogeneous(
+    controls: &[Point3],
+    weights: &[Real],
+    reader: &mut Reader<'_>,
+) -> Result<Vec<[Real; 4]>, Refusal> {
+    let homogeneous = if bool::read(reader)? {
+        catallax_numbers::uncounted_memo(|| weighted(controls, weights))
+    } else {
+        Vec::read(reader)?
+    };
+    if homogeneous.len() != controls.len() || controls.len() != weights.len() {
+        return Err(transfer::invalid("spline controls and weights differ"));
+    }
+    Ok(homogeneous)
+}
+
+// The derivative nets, and the value net where it is the controls times the
+// weights, follow from what is written.
+impl Codec for Data {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.degrees.write(writer)?;
+        self.knots.write(writer)?;
+        self.count.write(writer)?;
+        self.controls.write(writer)?;
+        self.weights.write(writer)?;
+        self.weight_lower.write(writer)?;
+        self.constant_weight.write(writer)?;
+        let homogeneous = &self.jets.value.controls;
+        write_homogeneous(homogeneous, &self.controls, &self.weights, writer)
     }
 
-    fn read(reader: &mut catallax_numbers::transfer::Reader<'_>) -> Result<Self, Refusal> {
-        let [value, u, v, uu, uv, vv] = <[Option<Net>; 6]>::read(reader)?;
-        let value =
-            value.ok_or_else(|| catallax_numbers::transfer::invalid("spline value net missing"))?;
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let degrees = Codec::read(reader)?;
+        let knots: [Arc<[Rational]>; 2] = Codec::read(reader)?;
+        let count = Codec::read(reader)?;
+        let controls: Vec<Point3> = Codec::read(reader)?;
+        let weights: Arc<[Real]> = Codec::read(reader)?;
+        let weight_lower = Codec::read(reader)?;
+        let constant_weight = Codec::read(reader)?;
+        let jets = Jets::new(Net {
+            degrees,
+            knots: knots.clone(),
+            count,
+            controls: read_homogeneous(&controls, &weights, reader)?,
+        });
         Ok(Self {
-            value,
-            derivatives: OnceLock::from([u, v, uu, uv, vv]),
+            degrees,
+            knots,
+            count,
+            controls,
+            weights,
+            weight_lower,
+            constant_weight,
+            jets,
+            placed: Default::default(),
         })
     }
 
-    fn register(registry: &mut catallax_numbers::transfer::Registry) {
-        <[Option<Net>; 6]>::register(registry);
+    fn register(registry: &mut Registry) {
+        registry.add::<Net>();
+        registry.add::<Vec<Point3>>();
+        registry.add::<Arc<[Real]>>();
     }
 }
 
@@ -650,11 +728,7 @@ impl BSplineSurface {
             degrees,
             knots,
             count,
-            controls: controls
-                .iter()
-                .zip(weights.iter())
-                .map(|(p, w)| [&p.x * w, &p.y * w, &p.z * w, w.clone()])
-                .collect(),
+            controls: weighted(&controls, &weights),
         };
         Self::from_net(net, controls, weights, weight_lower, constant_weight)
     }
@@ -1069,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spline_writes_all_six_nets_whether_or_not_it_has_made_them() {
+    fn a_spline_writes_no_derivative_net_whether_or_not_it_has_made_them() {
         // The bytes carry each shared value's memos, and zero, one and minus
         // one are shared by the whole process. Filling theirs first keeps a
         // test running beside this one from changing the bytes between the
@@ -1087,10 +1161,15 @@ mod tests {
             unmade
         );
         let read: BSplineSurface = catallax_numbers::transfer::decode(&unmade, &mut dec).unwrap();
-        assert!(read.data.jets.derivatives.get().is_some());
+        assert!(read.data.jets.derivatives.get().is_none());
         assert_eq!(
             catallax_numbers::transfer::encode(&read, &mut dec).unwrap(),
             unmade
         );
+        // The nets it makes when it needs them are the ones it had.
+        let half = Ball::from_rational(&Rational::from_ratio(1, 2).unwrap(), 64);
+        let [read, made] =
+            [&read, &made].map(|surface| surface.derivatives(&half, &half, &dec).unwrap());
+        assert_eq!(format!("{read:?}"), format!("{made:?}"));
     }
 }

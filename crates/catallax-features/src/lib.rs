@@ -88,6 +88,7 @@ mod loft;
 pub mod loft_proposal;
 mod mesh_import;
 mod mesh_ops;
+mod near_pairs;
 /// Separate checked numerical edit definitions and replay.
 pub mod numerical;
 /// Approximate embedding of retained topology and carriers for numerical admission.

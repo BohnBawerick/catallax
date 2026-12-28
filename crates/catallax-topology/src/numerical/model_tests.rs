@@ -156,13 +156,46 @@ fn an_edge_whose_curve_lies_on_both_its_surfaces_is_exact_with_its_facts() {
     assert_eq!(uses, 2 * body.definition.edges.len());
 }
 
+/// The geometry of an admitted definition, with no topology and no facts.
+fn geometry_of(definition: &NumericalDefinition) -> ModelGeometry {
+    let mut model = Model::new();
+    let points = definition
+        .vertices
+        .iter()
+        .map(|v| {
+            let [x, y, z] = v.position.clone();
+            model.geom_mut().add_point(PointDef::Explicit(Point3::new(
+                x.into(),
+                y.into(),
+                z.into(),
+            )))
+        })
+        .collect();
+    let curves = definition
+        .edges
+        .iter()
+        .map(|edge| model.geom_mut().add_curve(edge.curve.clone()))
+        .collect();
+    let surfaces = definition
+        .faces
+        .iter()
+        .map(|face| model.geom_mut().add_surface(face.surface.clone()))
+        .collect();
+    ModelGeometry {
+        model,
+        points,
+        curves,
+        surfaces,
+    }
+}
+
 #[test]
 fn a_body_whose_tolerances_are_missing_is_not_sound() {
     // The same topology with no tolerance stored claims to be exact, and no
     // fact was ever recorded for it: the checker says so for every vertex on
     // an edge and every edge on a face.
     let body = admitted();
-    let (unmeasured, id) = ModelGeometry::of(&body.definition).topology(
+    let (unmeasured, id) = geometry_of(&body.definition).topology(
         &body.definition,
         body.kind(),
         &shells::of_kind(&body.definition, body.kind()),
@@ -181,89 +214,6 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
         faults
             .iter()
             .all(|fault| fault.code == "topology.missing-incidence")
-    );
-}
-
-#[test]
-fn a_record_without_tolerances_gets_them_back_from_its_report() {
-    // A handover written before format version 3 stored the model with no
-    // tolerance on any entity.
-    let source = admitted();
-    let mut read = source.clone();
-    let (model, id) = ModelGeometry::of(&read.definition).topology(
-        &read.definition,
-        read.kind(),
-        &shells::of_kind(&read.definition, read.kind()),
-        None,
-    );
-    (read.model, read.body) = (model, id);
-    assert!(!read.topology_faults().is_empty());
-    read.restore_model_tolerances().unwrap();
-    assert_eq!(stored(&read), stored(&source));
-    assert_eq!(read.topology_faults(), Vec::new());
-    assert_eq!(read.counts(), source.counts());
-    // Entity for entity, it is the model admission built.
-    for vertex in source.model.vertex_handles() {
-        assert_eq!(read.model.vertex(vertex), source.model.vertex(vertex));
-    }
-    for edge in source.model.edge_handles() {
-        assert_eq!(read.model.edge(edge), source.model.edge(edge));
-    }
-    let faces = source.model.faces_of_body(source.body);
-    assert_eq!(read.model.faces_of_body(read.body), faces);
-    for face in faces {
-        assert_eq!(read.model.face(face), source.model.face(face));
-    }
-}
-
-#[test]
-fn a_record_older_than_the_report_takes_its_largest_recorded_tolerance() {
-    let source = build(
-        gapped("1.004"),
-        NumericalOptions::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let mut read = source.clone();
-    read.tolerances = ToleranceReport::default();
-    read.restore_model_tolerances().unwrap();
-    let largest = tolerance::largest_recorded(&source.evidence);
-    assert!(largest > q("0.004"));
-    assert_eq!(largest, source.tolerances.largest_mm());
-    let (vertices, edges, faces) = stored(&read);
-    assert!(
-        vertices
-            .iter()
-            .all(|value| value.as_ref() == Some(&largest))
-    );
-    // An edge between two planes is exact again. The others take the value.
-    assert!(edges.iter().flatten().all(|value| *value == largest));
-    let kept = edges.iter().flatten().count();
-    assert!(0 < kept && kept < edges.len(), "{edges:?}");
-    assert_eq!(faces, 0);
-    assert_eq!(read.topology_faults(), Vec::new());
-
-    // Where every recorded distance is zero, rule T1's fixed 1e-7 mm.
-    let mut clean = admitted();
-    assert!(tolerance::largest_recorded(&clean.evidence) < tolerance::floor_minimum_mm());
-    clean.tolerances = ToleranceReport::default();
-    clean.restore_model_tolerances().unwrap();
-    let (vertices, edges, _) = stored(&clean);
-    assert!(
-        vertices
-            .iter()
-            .all(|value| value.as_ref() == Some(&tolerance::floor_minimum_mm()))
-    );
-    assert!(edges.iter().all(Option::is_none));
-}
-
-#[test]
-fn a_definition_with_a_missing_edge_is_refused_not_indexed() {
-    let mut read = admitted();
-    read.definition.faces[0].loops[0][0].edge = read.definition.edges.len();
-    assert_eq!(
-        read.restore_model_tolerances().unwrap_err().code,
-        "handover.invalid-data"
     );
 }
 

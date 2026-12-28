@@ -9,7 +9,7 @@ use catallax_intersect::{
     CurveForm, Cyclic, TracePiece, curve_form, cyclic_order, order_on_curve, trace,
 };
 use catallax_numbers::{
-    Answer, Answered, BudgetPolicy, Decider, MarkLog, Outcome, Rational, Real, Refusal,
+    Answer, Answered, BudgetPolicy, Decider, Interval, MarkLog, Outcome, Rational, Real, Refusal,
 };
 use catallax_shapes::{Point3, PointDef, SplineSupport, Surface, Torus, TorusSheet, Vector3};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
@@ -87,10 +87,13 @@ struct Budget {
     bits: u32,
     remaining: u64,
 }
+/// The precision of a coordinate, where nothing says that less will do.
+const BITS: u32 = 256;
+
 impl Budget {
-    fn new(dec: &Decider) -> Result<Self, Refusal> {
+    fn new(bits: u32, dec: &Decider) -> Result<Self, Refusal> {
         let policy = *dec.policy();
-        let bits = policy.max_precision_bits.min(256);
+        let bits = policy.max_precision_bits.min(bits);
         if bits == 0 || policy.max_work == 0 {
             return Err(budget());
         }
@@ -133,23 +136,158 @@ struct Query<'a> {
     edges: BTreeMap<EdgeId, Extrema>,
     spline_faces: BTreeMap<FaceId, Extrema>,
     spline_rims: Option<BTreeSet<EdgeId>>,
+    twin: finite_spline::Twin,
+    held: Option<Reach>,
 }
+
+/// How far a body's vertices reach.
+///
+/// A piece of the body that is nowhere past these vertices moves no end of the box,
+/// and stands for the stretch between them. That stretch is rounded inward, so it
+/// is no bound of its own: whenever a piece is taken this way, the vertices
+/// themselves have to go into the box ([`Query::ends`]).
+struct Reach {
+    /// On each axis, between the outermost vertices, rounded inward.
+    between: Extrema,
+    /// Those vertices, where the body was made.
+    ends: [[Point3; 2]; 3],
+    /// Whether a piece was taken for the stretch between them.
+    used: std::cell::Cell<bool>,
+}
+
+impl Reach {
+    fn of(model: &Model, body: BodyId, twin: &finite_spline::Twin) -> Option<Self> {
+        let mut found: Option<[[(f64, Point3); 2]; 3]> = None;
+        for vertex in model.vertices_of_body(twin.own(body)) {
+            let p = model.geom().position(model.vertex(vertex).point);
+            let at = twin.placed([&p.x, &p.y, &p.z].map(Real::approx));
+            if let Some(found) = &mut found {
+                for (ends, x) in found.iter_mut().zip(at) {
+                    if x.hi() < ends[0].0 {
+                        ends[0] = (x.hi(), p.clone());
+                    }
+                    if x.lo() > ends[1].0 {
+                        ends[1] = (x.lo(), p.clone());
+                    }
+                }
+            } else {
+                found = Some(at.map(|x| [(x.hi(), p.clone()), (x.lo(), p.clone())]));
+            }
+        }
+        let found = found?;
+        let mut between = Vec::with_capacity(3);
+        for ends in &found {
+            let [lo, hi] = ends.each_ref().map(|(x, _)| Rational::from_f64_exact(*x));
+            between.push(Enclosure { lo: lo?, hi: hi? });
+        }
+        let between: [Enclosure; 3] = between.try_into().ok()?;
+        if between.iter().any(|x| x.lo > x.hi) {
+            return None;
+        }
+        Some(Self {
+            between: Extrema {
+                min: between.clone(),
+                max: between,
+            },
+            ends: found.map(|ends| ends.map(|(_, p)| p)),
+            used: std::cell::Cell::new(false),
+        })
+    }
+
+    /// The stretch between the vertices, for a piece that is nowhere past them.
+    fn stretch(&self) -> Extrema {
+        self.used.set(true);
+        self.between.clone()
+    }
+
+    /// Whether a point is on no side of the body past its outermost vertices.
+    /// Only its differences to them are looked at, so that a point level with one
+    /// counts whatever the turn is.
+    fn holds(&self, twin: &finite_spline::Twin, point: &Point3) -> bool {
+        self.ends.iter().enumerate().all(|(axis, ends)| {
+            [1.0, -1.0].into_iter().zip(ends).all(|(side, end)| {
+                let apart = [(&point.x, &end.x), (&point.y, &end.y), (&point.z, &end.z)]
+                    .map(|(x, y)| (!x.same_definition(y)).then(|| x.approx() - y.approx()));
+                twin.beyond(axis, apart, side)
+            })
+        })
+    }
+
+    /// As [`Self::holds`], for all points of a box.
+    fn holds_box(&self, twin: &finite_spline::Twin, bounds: &[Interval; 3]) -> bool {
+        self.ends.iter().enumerate().all(|(axis, ends)| {
+            [1.0, -1.0].into_iter().zip(ends).all(|(side, end)| {
+                let end = [&end.x, &end.y, &end.z].map(Real::approx);
+                let apart = std::array::from_fn(|k| {
+                    let (x, y) = (bounds[k], end[k]);
+                    let level = x == y && x.lo().total_cmp(&x.hi()).is_eq();
+                    (!level).then(|| x - y)
+                });
+                twin.beyond(axis, apart, side)
+            })
+        })
+    }
+}
+
 impl<'a> Query<'a> {
+    /// An enclosure for a piece of the body whose controls, as the body has them that
+    /// this one was made from, lie within the reach of the body's own vertices. The
+    /// piece lies in the hull of its controls, so no end of the body's box is on it,
+    /// and where between them its own extrema are makes no difference. Nothing for
+    /// any other piece.
+    fn inside<'b>(&self, controls: impl IntoIterator<Item = &'b Point3>) -> Option<Extrema> {
+        let held = self.held.as_ref()?;
+        controls
+            .into_iter()
+            .all(|point| held.holds(&self.twin, point))
+            .then(|| held.stretch())
+    }
+
+    /// The outermost vertices as the body has them, where a piece was taken for the
+    /// stretch between them. Every such piece was proved to be on no side past
+    /// them, so with these the box holds it, however the stretch was rounded and
+    /// however sharply the turn was read.
+    fn ends(&mut self, dec: &Decider) -> Result<Option<Extrema>, Refusal> {
+        let Some(held) = self.held.as_ref().filter(|held| held.used.get()) else {
+            return Ok(None);
+        };
+        let mut total = None;
+        for (at, end) in held.ends.iter().flatten().enumerate() {
+            // One corner is often the end on several axes.
+            let same = |other: &Point3| {
+                other.x.same_node(&end.x) && other.y.same_node(&end.y) && other.z.same_node(&end.z)
+            };
+            if held.ends.iter().flatten().take(at).any(same) {
+                continue;
+            }
+            merge(&mut total, self.budget.point(&self.twin.point(end), dec)?);
+        }
+        Ok(total)
+    }
+
     fn new(
         model: &'a Model,
         body: Option<BodyId>,
         accuracy: &'a Accuracy,
+        bits: u32,
         dec: &Decider,
     ) -> Result<Self, Refusal> {
+        let budget = Budget::new(bits, dec)?;
+        let twin = match body {
+            Some(body) => finite_spline::Twin::of(model, body, bits, dec)?,
+            None => finite_spline::Twin::default(),
+        };
         Ok(Self {
             model,
             body,
             accuracy,
             scratch: None,
-            budget: Budget::new(dec)?,
+            budget,
             edges: BTreeMap::new(),
             spline_faces: BTreeMap::new(),
             spline_rims: None,
+            held: body.and_then(|body| Reach::of(model, body, &twin)),
+            twin,
         })
     }
     fn face(&mut self, id: FaceId, dec: &mut Decider) -> Result<Extrema, Refusal> {
@@ -235,7 +373,23 @@ impl<'a> Query<'a> {
             self.spline_faces.insert(id, extrema.clone());
             return Ok(extrema);
         }
-        if let Some(extrema) = finite_spline::band(self.model, id, accuracy, &mut self.budget, dec)?
+        if let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) = self
+            .model
+            .geom()
+            .surface(self.model.face(self.twin.face(id)).surface)
+        {
+            let far: Vec<Point3> = wall
+                .controls()
+                .iter()
+                .map(|p| p.plus(wall.direction()))
+                .collect();
+            if let Some(extrema) = self.inside(wall.controls().iter().chain(&far)) {
+                self.spline_faces.insert(id, extrema.clone());
+                return Ok(extrema);
+            }
+        }
+        if let Some(extrema) =
+            finite_spline::band(self.model, id, &self.twin, accuracy, &mut self.budget, dec)?
         {
             self.spline_faces.insert(id, extrema.clone());
             return Ok(extrema);
@@ -247,7 +401,9 @@ impl<'a> Query<'a> {
                 Surface::Plane(_)
             ) {
             if self.spline_rims.is_none() {
-                self.spline_rims = Some(finite_spline::rims(self.model, self.body, id, dec)?);
+                self.spline_rims = Some(finite_spline::rims(
+                    self.model, self.body, id, &self.twin, dec,
+                )?);
             }
             finite_spline::cap(
                 self.model,
@@ -424,7 +580,14 @@ impl<'a> Query<'a> {
                         catallax_shapes::Curve::BSpline(_)
                     );
                     let found = if spline {
-                        finite_spline::edge(self.model, edge, accuracy, &mut self.budget, dec)?
+                        finite_spline::edge(
+                            self.model,
+                            edge,
+                            &self.twin,
+                            accuracy,
+                            &mut self.budget,
+                            dec,
+                        )?
                     } else {
                         self.edge(edge, accuracy, dec)?
                     };
@@ -451,7 +614,22 @@ impl<'a> Query<'a> {
             .as_ref()
             .is_some_and(|rims| rims.contains(&id))
         {
-            return finite_spline::edge(self.model, id, accuracy, &mut self.budget, dec);
+            if let catallax_shapes::Curve::BSpline(curve) = self
+                .model
+                .geom()
+                .curve(self.model.edge(self.twin.edge(id)).curve)
+                && let Some(extrema) = self.inside(curve.controls())
+            {
+                return Ok(extrema);
+            }
+            return finite_spline::edge(
+                self.model,
+                id,
+                &self.twin,
+                accuracy,
+                &mut self.budget,
+                dec,
+            );
         }
         let edge = self.model.edge(id);
         let (mut from, mut to) = (
@@ -460,6 +638,12 @@ impl<'a> Query<'a> {
         );
         if edge.sense == Sense::Reversed {
             std::mem::swap(&mut from, &mut to);
+        }
+        if let Some(held) = &self.held
+            && let Some(bounds) = catallax_boolean::edge_bounds(self.model, self.twin.edge(id))
+            && held.holds_box(&self.twin, &bounds)
+        {
+            return Ok(held.stretch());
         }
         let form = curve_form(self.model.geom(), edge.curve, dec)?;
         if matches!(
@@ -882,13 +1066,50 @@ pub(crate) fn body(
     if faces.is_empty() {
         return Ok(Answer::exact(None));
     }
-    let mut query = Query::new(model, Some(body), accuracy, dec)?;
+    // A turn by an angle puts the same few roots into every coordinate.
+    catallax_numbers::reuse_operation_enclosures();
+    // What such a root costs grows fast with its precision. A copy is read as
+    // sharply as the accuracy needs and no sharper. The box holds the body at any
+    // precision, only its width depends on it.
+    let mut bits = if finite_spline::turned_by_root(model, body) {
+        FIRST_BITS
+    } else {
+        BITS
+    };
+    loop {
+        let answer = body_at(model, body, &faces, accuracy, bits, dec);
+        let sharp_enough = match &answer {
+            Ok(answer) => answer.marks.is_empty(),
+            Err(refusal) => refusal.code != "measure.budget-exhausted",
+        };
+        if sharp_enough || bits >= BITS.min(dec.policy().max_precision_bits) {
+            let answer = answer?;
+            return Ok(Answer::with_marks(Some(answer.value), answer.marks));
+        }
+        bits *= 2;
+    }
+}
+
+/// The precision that a copy turned by a root is read at first.
+const FIRST_BITS: u32 = 64;
+
+fn body_at(
+    model: &Model,
+    body: BodyId,
+    faces: &[FaceId],
+    accuracy: &Accuracy,
+    bits: u32,
+    dec: &mut Decider,
+) -> Answered<BoundingBox> {
+    let mut query = Query::new(model, Some(body), accuracy, bits, dec)?;
     let mut total = None;
-    for face in faces {
+    for &face in faces {
         merge(&mut total, query.face(face, dec)?);
     }
-    let answer = total.unwrap().finish(accuracy);
-    Ok(Answer::with_marks(Some(answer.value), answer.marks))
+    if let Some(ends) = query.ends(dec)? {
+        merge(&mut total, ends);
+    }
+    Ok(total.expect("a body with faces").finish(accuracy))
 }
 pub(crate) fn face(
     model: &Model,
@@ -897,7 +1118,7 @@ pub(crate) fn face(
     dec: &mut Decider,
 ) -> Answered<BoundingBox> {
     accuracy.validate();
-    let mut query = Query::new(model, None, accuracy, dec)?;
+    let mut query = Query::new(model, None, accuracy, BITS, dec)?;
     let single = [face];
     let faces = model.face_chart_cover(face).unwrap_or(&single);
     let mut total = None;
@@ -936,5 +1157,78 @@ mod undecided_evidence {
         let refusal = nonzero(&value, &mut starved()).unwrap_err();
         assert_eq!(refusal.code, "measure.bounds-not-separated");
         assert_eq!(refusal.undecided(), Some(&decision));
+    }
+}
+
+/// A box is a bound whatever its numbers were read to.
+#[cfg(test)]
+mod precision {
+    use super::*;
+    use catallax_numbers::StrictSign;
+    use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
+
+    fn whole(x: i64, y: i64, z: i64) -> RVector3 {
+        RVector3::new(x.into(), y.into(), z.into())
+    }
+
+    #[test]
+    fn a_box_holds_a_turned_copy_at_any_precision() {
+        let dec = &mut Decider::default();
+        let accuracy = Accuracy::default();
+        let home = Pose::from_rational(
+            Rotation::identity(),
+            RVector3::new(Rational::from_ratio(1, 3).unwrap(), (-7).into(), 0.into()),
+        );
+        let mut model = Model::new();
+        let size = [
+            2.into(),
+            Rational::from_ratio(1, 7).unwrap(),
+            Rational::from_ratio(10, 3).unwrap(),
+        ];
+        let block = catallax_topology::block(&mut model, size, &home).unwrap();
+        let origin = RPoint3::new(0.into(), 0.into(), 0.into());
+        let mirror = Isometry::reflection(&origin, &whole(1, 2, 3)).unwrap();
+        let mut copies = Vec::new();
+        for (axis, angle) in [
+            (whole(0, 0, 1), 17),
+            (whole(1, 1, 0), 23),
+            (whole(3, -2, 5), 90),
+            (whole(1, 0, 0), 180),
+        ] {
+            let turn = Isometry::around_axis(&origin, &axis, &angle.into(), dec).unwrap();
+            for map in [turn.clone(), turn.then(&mirror)] {
+                copies.push(catallax_topology::transformed_body(
+                    &mut model,
+                    block,
+                    &map,
+                    Clone::clone,
+                ));
+            }
+        }
+        for body in copies {
+            let faces = model.faces_of_body(body);
+            for bits in [1, 2, 5, 11, 24, 53, 64, 128, 256] {
+                let found = body_at(&model, body, &faces, &accuracy, bits, dec)
+                    .unwrap()
+                    .value;
+                for vertex in model.vertices_of_body(body) {
+                    let p = model.geom().position(model.vertex(vertex).point);
+                    for (i, x) in [&p.x, &p.y, &p.z].into_iter().enumerate() {
+                        let low = x - &Real::from(found.min[i].clone());
+                        let high = &Real::from(found.max[i].clone()) - x;
+                        for room in [low, high] {
+                            assert!(
+                                matches!(
+                                    dec.sign(&room),
+                                    Outcome::Proven(StrictSign::Positive)
+                                        | Outcome::ProvenCoincident(_)
+                                ),
+                                "{body:?} at {bits} bits, axis {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

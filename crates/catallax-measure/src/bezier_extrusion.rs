@@ -3,8 +3,8 @@
 //! Green's theorem turns an integral over the wall's chart into one along its
 //! rails, each of the integral from the profile's own plane up to that rail.
 
-use crate::integrate::{Builder, Expr, Program};
-use crate::planar::{real_components as components, real_direction as direction};
+use crate::integrate::{Builder, Expr, Polynomial, Program};
+use crate::planar::{self, real_components as components, real_direction as direction};
 use crate::surface::Property;
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Curve, Point3, RPoint3, Vector3};
@@ -20,6 +20,15 @@ fn evaluate<'a>(mut controls: Vec<Vector<'a>>, u: Expr<'a>, one: Expr<'a>) -> Ve
         }
     }
     controls[0]
+}
+
+/// A wall cut into the strips under its rails. Every property of a body asks
+/// for the same strips, so a request reads them once.
+pub(crate) struct Wall {
+    strips: Vec<Strip>,
+    sense: Sense,
+    /// The wall seen from the last anchor asked about.
+    seen: Option<(RPoint3, Vec<Option<Fields>>)>,
 }
 
 /// The wall under one rail, from the profile's plane, and how it counts.
@@ -71,6 +80,131 @@ impl Strip {
                 })
         });
         to - from
+    }
+}
+
+/// A strip with rational controls: the curve from the anchor, the displacement
+/// over the strip's height, their outward product, and the product of that with
+/// the point itself, along the span.
+///
+/// The outward product is square to the displacement. So its product with a
+/// point is the same at every height, and the integral across the strip of any
+/// power of a coordinate times it is known before the span is run through.
+struct Fields {
+    curve: [Polynomial; 3],
+    displacement: [Rational; 3],
+    normal: [Polynomial; 3],
+    flux: Polynomial,
+}
+
+impl Fields {
+    fn new(strip: &Strip, anchor: &RPoint3, sense: Sense) -> Option<Self> {
+        let height = strip.height.rational_ref()?;
+        let displacement = strip.direction.as_rational()?;
+        let displacement = planar::direction(&displacement).map(|x| x * height);
+        let controls: Vec<RPoint3> = strip
+            .controls
+            .iter()
+            .map(Point3::as_rational)
+            .collect::<Option<_>>()?;
+        let anchor = planar::components(anchor);
+        let curve: [Polynomial; 3] = std::array::from_fn(|i| {
+            Polynomial::bernstein(
+                controls
+                    .iter()
+                    .map(|p| planar::components(p)[i] - anchor[i])
+                    .collect(),
+            )
+        });
+        let tangent = curve.each_ref().map(Polynomial::derivative);
+        let outward = Rational::from_i64(if sense == Sense::Same {
+            strip.sign
+        } else {
+            -strip.sign
+        });
+        let normal = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            tangent[j]
+                .scale(&(&displacement[k] * &outward))
+                .add(&tangent[k].scale(&-(&displacement[j] * &outward)))
+        });
+        let flux = curve
+            .iter()
+            .zip(&normal)
+            .fold(Polynomial::default(), |sum, (p, n)| sum.add(&p.mul(n)));
+        Some(Self {
+            curve,
+            displacement,
+            normal,
+            flux,
+        })
+    }
+
+    /// The mean over the strip's height of the product of two coordinates.
+    fn mean_product(&self, i: usize, j: usize) -> Polynomial {
+        let half = Rational::from_ratio(1, 2).unwrap();
+        let third = Rational::from_ratio(1, 3).unwrap();
+        let [p, q] = [i, j].map(|axis| (&self.curve[axis], &self.displacement[axis]));
+        p.0.mul(q.0)
+            .add(&p.0.scale(&(q.1 * &half)))
+            .add(&q.0.scale(&(p.1 * &half)))
+            .add(&Polynomial::constant(&(p.1 * q.1) * &third))
+    }
+
+    fn integrands(&self, property: Property) -> Vec<Polynomial> {
+        let part = |over: i64| Rational::from_ratio(1, over).unwrap();
+        match property {
+            Property::Volume => vec![self.flux.scale(&part(3))],
+            Property::Centroid => std::iter::once(self.flux.scale(&part(3)))
+                .chain((0..3).map(|i| self.mean_product(i, i).mul(&self.normal[i]).scale(&part(2))))
+                .collect(),
+            Property::SecondMoment(i, j) => {
+                vec![self.mean_product(i, j).mul(&self.flux).scale(&part(5))]
+            }
+            Property::Area | Property::FaceCentroid => {
+                unreachable!("the length of a normal is no polynomial")
+            }
+        }
+    }
+}
+
+impl Wall {
+    pub(crate) fn new(model: &Model, face: FaceId, dec: &mut Decider) -> Result<Self, Refusal> {
+        Ok(Self {
+            strips: strips(model, face, dec)?,
+            sense: model.face(face).sense,
+            seen: None,
+        })
+    }
+
+    /// Volumes and moments are polynomials along a span with rational controls,
+    /// so each strip counts its antiderivative's change between its ends.
+    fn exact(&mut self, anchor: &RPoint3, property: Property) -> Option<Vec<Real>> {
+        if !matches!(&self.seen, Some((at, _)) if at == anchor) {
+            let fields = self
+                .strips
+                .iter()
+                .map(|strip| Fields::new(strip, anchor, self.sense))
+                .collect();
+            self.seen = Some((anchor.clone(), fields));
+        }
+        let (_, fields) = self.seen.as_ref().expect("just seen");
+        let count = if property == Property::Centroid { 4 } else { 1 };
+        let mut totals = vec![Real::zero(); count];
+        for (strip, fields) in self.strips.iter().zip(fields) {
+            for (total, integrand) in totals.iter_mut().zip(fields.as_ref()?.integrands(property)) {
+                let change = if strip.is_whole() {
+                    let (numerator, denominator) = integrand.unit_integral();
+                    Rational::new(numerator, denominator)
+                        .expect("a positive denominator")
+                        .into()
+                } else {
+                    strip.change(&integrand.into_row())
+                };
+                *total = &*total + &change;
+            }
+        }
+        Some(totals)
     }
 }
 
@@ -154,41 +288,22 @@ pub(crate) enum Integral {
     Band(crate::pipe::Band),
 }
 
-pub(crate) fn prepare(
-    model: &Model,
-    face: FaceId,
-    anchor: &RPoint3,
-    property: Property,
-    dec: &mut Decider,
-) -> Result<Integral, Refusal> {
-    let strips = strips(model, face, dec)?;
+pub(crate) fn prepare(wall: &mut Wall, anchor: &RPoint3, property: Property) -> Integral {
     if property == Property::Area {
-        return Ok(Integral::Band(area(&strips)));
+        return Integral::Band(area(&wall.strips));
     }
-    let sense = model.face(face).sense;
-    // Volumes and moments are polynomials along a span with rational controls,
-    // so each strip counts its antiderivative's change between its ends.
-    let mut totals: Option<Vec<Real>> = None;
-    for strip in &strips {
-        let Some(rows) = forms(&[strip.whole()], anchor, property, sense).unit_polynomials() else {
-            let program = forms(&strips, anchor, property, sense);
-            return Ok(Integral::Band(crate::pipe::Band::parameter(program)));
-        };
-        let changes = rows.iter().map(|row| strip.change(row));
-        totals = Some(match totals {
-            None => changes.collect(),
-            Some(sums) => sums.iter().zip(changes).map(|(a, b)| a + &b).collect(),
-        });
+    if property != Property::FaceCentroid
+        && let Some(totals) = wall.exact(anchor, property)
+    {
+        if let Some(values) = totals.iter().map(Real::as_rational).collect() {
+            return Integral::Exact(values);
+        }
+        let k = Builder::default();
+        let outputs: Vec<_> = totals.iter().map(|value| k.exact(value)).collect();
+        return Integral::Band(crate::pipe::Band::parameter(k.finish(&outputs)));
     }
-    let totals = totals.unwrap_or_default();
-    if let Some(values) = totals.iter().map(Real::as_rational).collect() {
-        return Ok(Integral::Exact(values));
-    }
-    let k = Builder::default();
-    let outputs: Vec<_> = totals.iter().map(|value| k.exact(value)).collect();
-    Ok(Integral::Band(crate::pipe::Band::parameter(
-        k.finish(&outputs),
-    )))
+    let program = forms(&wall.strips, anchor, property, wall.sense);
+    Integral::Band(crate::pipe::Band::parameter(program))
 }
 
 /// The square of the surface element's length. Its root is the area density,

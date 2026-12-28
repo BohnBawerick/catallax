@@ -435,8 +435,21 @@ struct IncidentChart<'a> {
     trim: Option<Trim>,
 }
 
+/// An allowance bounds what a display keeps as well as its time. Samples from
+/// hardware intervals cost little time, so from this many on each of them is
+/// charged for the room it takes, near what its exact evaluation would cost.
+const ROOMY: usize = 150_000;
+const ROOM_PRICE: u64 = 128;
+
+fn charge_room(samples: usize, price: u64, dec: &mut Decider) -> Result<(), Refusal> {
+    if samples > ROOMY {
+        dec.charge_traversal(price)?;
+    }
+    Ok(())
+}
+
 impl Sampler<'_, '_> {
-    fn acceleration(&self, lo: &Rational, hi: &Rational) -> Result<Rational, Refusal> {
+    fn acceleration(&mut self, lo: &Rational, hi: &Rational) -> Result<Rational, Refusal> {
         if let Some(cap) = &self.cap {
             return Ok(cap.coefficient.clone());
         }
@@ -452,6 +465,7 @@ impl Sampler<'_, '_> {
         let trace = self.piece.trace().expect("generic edge trace");
         let interval = Ball::from_rational(lo, BITS).hull(&Ball::from_rational(hi, BITS));
         if let Some(jets) = trace.taylor_interval(interval.to_interval(), 2, self.dec)? {
+            charge_room(self.positions.len(), ROOM_PRICE, self.dec)?;
             let sum = jets[2]
                 .iter()
                 .fold(Interval::point(0.0).unwrap(), |sum, x| {
@@ -526,9 +540,9 @@ impl Sampler<'_, '_> {
         } else if let Some(spline) = &self.spline {
             Some(spline.evaluate_box([parameter, Interval::point(0.0).unwrap()], self.dec)?)
         } else {
-            trace
-                .taylor_interval(parameter, 0, self.dec)?
-                .map(|jets| jets[0])
+            let jets = trace.taylor_interval(parameter, 0, self.dec)?;
+            charge_room(self.positions.len(), ROOM_PRICE / 2, self.dec)?;
+            jets.map(|jets| jets[0])
         };
         if let Some(values) = filtered {
             let width = values.iter().fold(Interval::point(0.0).unwrap(), |sum, x| {
@@ -1224,8 +1238,11 @@ fn sample_edges(
             )?;
         }
         // Chart seams can add a trace sample closer to an endpoint than the
-        // periodic display grid can distinguish. Remove only interior mesh
-        // samples, retaining the exact edge and both topological endpoints.
+        // periodic display grid can distinguish, or than the coordinates
+        // themselves can: an arc a hair longer than a quarter turn has a piece
+        // that short. The chord between two such samples has no direction. Remove
+        // only interior mesh samples, retaining the exact edge and both
+        // topological endpoints.
         let mut i = 1;
         while i < indices.len() {
             let (a, b) = (indices[i - 1], indices[i]);
@@ -1235,6 +1252,8 @@ fn sample_edges(
                     && chart::key(chart.canonical(chart.project(result.mesh.positions[a])))
                         == chart::key(chart.canonical(chart.project(result.mesh.positions[b])))
             });
+            let collapses =
+                collapses || indistinct(&result.mesh.positions[a], &result.mesh.positions[b]);
             if collapses && !(a == first && b == end) {
                 let displacement = (0..3).fold(Rational::zero(), |sum, k| {
                     sum + (chart::q(result.mesh.positions[a][k])
@@ -1244,11 +1263,30 @@ fn sample_edges(
                 let bound = &error + &displacement;
                 if bound <= options.chord_tolerance.mul_pow2(-3) {
                     error = bound;
-                    if b == end {
-                        indices.remove(i - 1);
-                        i = i.saturating_sub(1).max(1);
+                    let removed = if b == end { i - 1 } else { i };
+                    // The chord on the removed sample's other side now ends at
+                    // the sample that stays, and can still be split there.
+                    let (gone, stays, beyond) = if b == end {
+                        (a, b, removed.checked_sub(1))
                     } else {
-                        indices.remove(i);
+                        (b, a, Some(removed + 1))
+                    };
+                    if let (Some(leaves), Some(&beyond)) =
+                        (&mut leaves, beyond.and_then(|at| indices.get(at)))
+                    {
+                        let pair = |x: usize, y: usize| [x.min(y), x.max(y)];
+                        leaves.remove(&pair(a, b));
+                        if let Some(mut leaf) = leaves.remove(&pair(gone, beyond))
+                            && beyond != stays
+                        {
+                            leaf.indices = leaf.indices.map(|x| if x == gone { stays } else { x });
+                            leaf.bound = &leaf.bound + &displacement;
+                            leaves.insert(pair(stays, beyond), leaf);
+                        }
+                    }
+                    indices.remove(removed);
+                    if b == end {
+                        i = i.saturating_sub(1).max(1);
                     }
                     continue;
                 }
@@ -1268,6 +1306,17 @@ fn sample_edges(
     result.leaves = leaves_of;
     result.own_chords();
     Ok(result)
+}
+
+/// Whether two samples are as near to each other as their coordinates' rounding
+/// lets one tell, with room for what a chart's projection adds to it.
+fn indistinct(a: &[f64; 3], b: &[f64; 3]) -> bool {
+    let size = a.iter().chain(b).fold(0.0_f64, |size, x| size.max(x.abs()));
+    let apart = a
+        .iter()
+        .zip(b)
+        .fold(0.0_f64, |far, (x, y)| far.max((x - y).abs()));
+    apart <= size * 64.0 * f64::EPSILON
 }
 
 /// The charts of the chosen faces, by the edges that bound them.

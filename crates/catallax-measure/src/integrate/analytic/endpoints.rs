@@ -77,7 +77,7 @@ impl Placed {
                 }
                 for (origin, delta) in components(&origin).into_iter().zip(direction(&delta)) {
                     let mut polynomial = Polynomial::constant(origin.clone());
-                    polynomial.add_term((0, 1), delta.clone());
+                    polynomial.add_term((0, 1), delta);
                     inputs.push(polynomial);
                 }
                 inputs.extend(direction(&delta).map(|d| Polynomial::constant(d.clone())));
@@ -207,9 +207,9 @@ impl Program {
             .map(|row| {
                 let mut swept = Rational::zero();
                 let mut endpoint = Real::zero();
-                for ((c, s), coefficient) in &row.0 {
+                for ((c, s), coefficient) in row.terms() {
                     let (a, e) = if arc.angle.is_some() {
-                        monomial(start, end, *c, *s)
+                        monomial(start, end, c, s)
                     } else {
                         let power = s + 1;
                         (
@@ -218,10 +218,10 @@ impl Program {
                                 / Real::from_i64(i64::from(power)),
                         )
                     };
-                    swept = swept + coefficient * &a;
-                    endpoint = endpoint + Real::from(coefficient.clone()) * e;
+                    swept = swept + &coefficient * &a;
+                    endpoint = endpoint + Real::from(coefficient) * e;
                 }
-                (swept, Value::Algebraic(endpoint))
+                (Value::Rational(swept), Value::Algebraic(endpoint))
             })
             .collect();
         Some(Analytic {

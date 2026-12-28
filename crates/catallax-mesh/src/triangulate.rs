@@ -3655,6 +3655,15 @@ struct ScheduleOutput<'a, 'b> {
     profile: Option<&'b mut Vec<crate::FacePreflight>>,
 }
 
+/// Whether a face has one of these edges.
+fn borders(model: &Model, face: FaceId, edges: &BTreeSet<EdgeId>) -> bool {
+    !edges.is_empty()
+        && model.face(face).loops.iter().any(|&boundary| {
+            matches!(model.loop_(boundary), Loop::Coedges(uses)
+                if uses.iter().any(|&id| edges.contains(&model.coedge(id).edge)))
+        })
+}
+
 fn prepare_junction(
     model: &Model,
     body: BodyId,
@@ -3675,12 +3684,21 @@ fn prepare_junction(
     // at those edges. The rest keep their triangles.
     let mut kept = BTreeMap::<FaceId, FaceResult>::new();
     let mut reused = BTreeMap::new();
+    // By shared sample, and a sample stays where it is when others are added.
+    let mut enclosures = BTreeMap::new();
     let assembly = loop {
         let mut assembly = Assembly::new(&boundaries);
-        let mut enclosures = BTreeMap::new();
         let mut removed = 0;
-        let mut coarse = None;
+        // Every face says which chords it needs split before any is split, so
+        // that a face with many neighbours, such as the cap of a gear, is built
+        // again once and not once for each of them. A face on an edge that is to
+        // be sampled again waits for the new samples.
+        let mut coarse = BTreeSet::new();
+        let mut waiting = BTreeSet::new();
         for &face in &faces {
+            if borders(model, face, &waiting) {
+                continue;
+            }
             if let Some(mut result) = kept.remove(&face) {
                 assembly.renumber(&mut result);
                 let unused = result.uncompacted - result.positions.len();
@@ -3736,8 +3754,9 @@ fn prepare_junction(
             };
             let untrusted = trims::untrusted_chords(model, face, &boundaries, dec)?;
             if !untrusted.is_empty() {
-                coarse = Some(untrusted);
-                break;
+                waiting.extend(untrusted.iter().map(|&(edge, _)| edge));
+                coarse.extend(untrusted);
+                continue;
             }
             let edge_samples = boundaries.face_edge_samples(model, face);
             let mut draft = FaceDraft::new(&boundaries, assembly.base(), &mut enclosures);
@@ -3752,8 +3771,9 @@ fn prepare_junction(
                 if chords.is_empty() {
                     return Err(refusal);
                 }
-                coarse = Some(chords);
-                break;
+                waiting.extend(chords.iter().map(|&(edge, _)| edge));
+                coarse.extend(chords);
+                continue;
             }
             let result = draft.finish(face, edge_samples, assembly.prior())?;
             if !assembly.push(result)? {
@@ -3771,10 +3791,10 @@ fn prepare_junction(
                 });
             }
         }
-        let Some(chords) = coarse else {
+        if coarse.is_empty() {
             break assembly;
-        };
-        let split = boundaries.split(model, body, &charts, &chords, options, dec)?;
+        }
+        let split = boundaries.split(model, body, &charts, &coarse, options, dec)?;
         kept.extend(
             assembly
                 .into_faces()
@@ -3782,11 +3802,7 @@ fn prepare_junction(
                 .map(|face| (face.face, face)),
         );
         for &face in &faces {
-            let touched = model.face(face).loops.iter().any(|&boundary| {
-                matches!(model.loop_(boundary), Loop::Coedges(uses)
-                    if uses.iter().any(|&id| split.contains(&model.coedge(id).edge)))
-            });
-            if touched {
+            if borders(model, face, &split) {
                 kept.remove(&face);
                 if let Some(chart) = charts.get_mut(&face) {
                     chart.release();

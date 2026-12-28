@@ -196,13 +196,16 @@ pub fn preview_mesh_body(
     result
 }
 
-fn preview_checked(
+pub(crate) fn preview_checked(
     model: &Model,
     body: BodyId,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
     validate(options)?;
+    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
+        return Ok(preview);
+    }
     let direct = refund_on_refusal(|| {
         if let Some(preview) = crate::triangulate::shared_spline_preview(model, body, options, dec)
         {

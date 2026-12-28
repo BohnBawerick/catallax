@@ -51,7 +51,7 @@ use crate::geometry_source::{
 use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
 use crate::tolerant::opened::{BodyView, OpenedStep};
-use crate::tolerant::plain::{Meter, PlainReader};
+use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -407,6 +407,24 @@ impl Flat {
         }
     }
 
+    /// The least and the greatest value that one of the surface's parameters
+    /// can have on a stretch of it: of a line at its two ends, and of a spline
+    /// among its controls, which it lies between.
+    fn span(&self, axis: usize, [low, high]: [f64; 2]) -> [f64; 2] {
+        match self {
+            Self::Line { .. } => {
+                let (a, b) = (self.at(low)[axis], self.at(high)[axis]);
+                [a.min(b), a.max(b)]
+            }
+            Self::Spline(spline) => spline
+                .controls
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[least, most], c| {
+                    [least.min(c[axis]), most.max(c[axis])]
+                }),
+        }
+    }
+
     /// Half the integral of `u dv - v du` along a stretch of it: the area
     /// that the line from the parameters' origin to its point sweeps. Summed
     /// round a closed outline this is the area inside, however the outline
@@ -654,6 +672,22 @@ fn copies(
     Ok(())
 }
 
+/// A whole turn of each parameter of a surface that comes back to where it
+/// started: the period of one that counts an angle, and the width of one that
+/// a spline surface closes in. A reader that works in the parameters takes a
+/// face on such a surface for the part its curves there go round, and may
+/// take another part than the edges bound.
+fn whole_turns(surface: &PlainSurface, meter: &mut Meter) -> [Option<f64>; 2] {
+    let (periods, closes, limits) = (surface.periods(), surface.closes(meter), surface.limits());
+    std::array::from_fn(|axis| {
+        periods[axis].or_else(|| {
+            limits[axis]
+                .filter(|_| closes[axis])
+                .map(|[low, high]| high - low)
+        })
+    })
+}
+
 /// A point of a face's surface beside one of the face's boundaries as the
 /// file writes them in the surface's parameters, and whether it is inside the
 /// face by them.
@@ -702,6 +736,14 @@ pub(super) fn takes_first(p: [f64; 2], way: [f64; 2], q: [f64; 2]) -> Option<boo
         None
     }
 }
+
+/// How far from a limit of its surface's parameters a seam's curve there may
+/// be written. OpenCASCADE 8.0 read a face on a closed spline surface as the
+/// rest of that surface where a seam's curve was 1.2e-9 from the limit at one
+/// end, and right at 8e-10 (its "Precision::PConfusion" is 1e-9; "ShapeFix_Wire
+/// ::FixShifted" moves a curve a turn by where it ends). A seam written as the
+/// limit itself is off by the last digits of a number.
+const SEAM_ON: f64 = 1e-10;
 
 /// How many readings are taken of each curve of an outline, both ends
 /// counted.
@@ -772,14 +814,16 @@ fn outlines(
             continue;
         };
         // A surface that goes round: a cylinder, a cone, a ball, a ring, a
-        // turned or a drawn one. These are the faces a reader may take for
-        // another part of their surface. A face on a spline surface, also
-        // one that closes, is not read here yet: where its curves in the
-        // parameters start on the closed curve of a border is not told as
-        // such a reader tells it.
-        if surface.periods().iter().all(Option::is_none) {
+        // turned or a drawn one, and a spline surface that ends where it
+        // starts. These are the faces a reader may take for another part of
+        // their surface.
+        let rounds = whole_turns(&surface, &mut meter);
+        if rounds.iter().all(Option::is_none) {
             continue;
         }
+        // The parameters that count an angle go on past a turn. One that a
+        // spline surface closes in has limits, and nothing past them.
+        let (counted, limits) = (surface.periods(), surface.limits());
         // The curves of each boundary in the order it is travelled, each
         // with the stretch of it that is the edge and whether the boundary
         // goes along it. A face with an edge that has no curve in the
@@ -963,6 +1007,25 @@ fn outlines(
                 meter.charge(dec).map_err(super::from_import)?;
                 let [low, high] = flat.range().unwrap_or(between);
                 let along = usage.forward == e.curve_same_sense;
+                // A seam of a surface that closes between limits is one of
+                // those limits, all along it. A reader that works in the
+                // parameters knows a seam by that and by nothing else.
+                if let Some(across) = seam
+                    && counted[across].is_none()
+                    && let Some(ends) = limits[across]
+                {
+                    let [least, most] = flat.span(across, [low.min(high), low.max(high)]);
+                    let off = ends
+                        .into_iter()
+                        .map(|end| (least - end).abs().max((most - end).abs()))
+                        .fold(f64::INFINITY, f64::min);
+                    if off > SEAM_ON {
+                        return Err(failed(format!(
+                            "a seam of a face is written {off:.1e} off the limit of its surface's parameters near {}, where a reader may take the face for another part of the surface",
+                            place(surface.point(flat.at(low), &mut meter))
+                        )));
+                    }
+                }
                 row.push((flat, [low.min(high), low.max(high)], along));
                 seam_row.push(seam);
             }
@@ -980,7 +1043,18 @@ fn outlines(
             flat.at(low + (high - low) * if *along { s } else { 1.0 - s })
         };
         let last = (READINGS - 1) as f64;
-        let at = |uv: [f64; 2], meter: &mut Meter| surface.point(uv, meter);
+        // A spline surface that closes has no parameters past its limits, and
+        // a place a whole turn on is the place inside them.
+        let at = |uv: [f64; 2], meter: &mut Meter| {
+            let held =
+                std::array::from_fn(|axis| match (rounds[axis], counted[axis], limits[axis]) {
+                    (Some(turn), None, Some([low, high])) if uv[axis] < low || uv[axis] > high => {
+                        low + (uv[axis] - low).rem_euclid(turn)
+                    }
+                    _ => uv[axis],
+                });
+            surface.point(held, meter)
+        };
         // That reader's repair by whole turns. It puts each curve of a
         // boundary after the one before it, a whole turn on or back where
         // the file has it elsewhere ("ShapeFix_Wire::FixShifted"), and a
@@ -990,7 +1064,7 @@ fn outlines(
         // is after it. A seam's two curves stay where the file has them, and
         // at a pole nothing is moved: the place a boundary leaves a pole at
         // is the file's.
-        let turns = surface.periods();
+        let turns = rounds;
         let pole = |uv: [f64; 2], meter: &mut Meter| {
             (0..2).any(|axis| {
                 turns[axis].is_some_and(|turn| {
@@ -1092,7 +1166,7 @@ fn outlines(
         // All of a face with a seam within one turn: between the seam's two
         // copies, which are a turn apart. The seam of an opened part may
         // lean, and then no one value bounds the turn.
-        for (axis, period) in surface.periods().into_iter().enumerate() {
+        for (axis, period) in rounds.into_iter().enumerate() {
             let Some(period) = period else { continue };
             // The readings of the seams that close this parameter.
             let mut seam = [f64::INFINITY, f64::NEG_INFINITY];
@@ -1318,7 +1392,7 @@ fn outlines(
         // the way out along one parameter.
         // A point beside a seam is on the far side of the window, a turn
         // away, so every turn of the point is asked.
-        let periods = surface.periods();
+        let periods = rounds;
         let turns = |axis: usize| -> Vec<f64> {
             match periods[axis] {
                 Some(turn) => vec![0.0, turn, -turn],
@@ -3252,6 +3326,145 @@ mod tests {
             }
         }
         assert!(turned >= 2, "{turned} seams");
+    }
+
+    /// A spline surface that closes, as an ellipsoid written by its controls,
+    /// is read a second time like any surface that goes round. A disc's flat
+    /// end cuts the far end off a spline ellipsoid, and what is left of the
+    /// ellipsoid's face holds both its poles and is written with a seam. The
+    /// file as written passes. Each fault that made OpenCASCADE take the far
+    /// end for that face is refused: either of the seam's curves in the
+    /// parameters two thousand-millionths off the limit of the surface, and
+    /// the seam's boundary left out of the face.
+    #[test]
+    fn a_face_on_a_closed_spline_is_held_to_its_seam() {
+        const PART: &[u8] =
+            include_bytes!("../../../tests/fixtures/spline-ellipsoid-scaled-occt.step");
+        let dec = &mut Decider::default();
+        let id = catallax_recipe::StepId::new("part").expect("a name");
+        let opened = crate::tolerant::opened::open_step(
+            PART,
+            &crate::sha256_hex(PART),
+            &id,
+            Default::default(),
+            dec,
+        )
+        .expect("the part");
+        let part = crate::tolerant::edit::EditSolid::of_opened(&opened, &id, None, dec)
+            .expect("a solid")
+            .solid;
+        // The flat end is at x = 21.3, and the part reaches from 15 to 25.
+        let disc = rod([-10.0, 20.0, 20.0], [1.0, 0.0, 0.0], 30.0, 31.3, 0.0);
+        let cut = boolean(&disc, &part, Kind::Subtract, dec).expect("a hollow");
+        let written = super::super::write::step(&cut, dec).expect("a file");
+        let text = String::from_utf8(written.bytes.clone()).expect("text");
+        // Both readings of the file, and that they agree.
+        let read = |text: &str, dec: &mut Decider| -> Result<(), Refusal> {
+            let (back, names, probes, kept) =
+                read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec)?;
+            let stated = crate::recorded::recorded_tolerance(&kept.bytes)
+                .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+            agree(&Read::new(&back, dec)?, &names, &probes, stated, dec)
+        };
+        read(&text, dec).expect("the file as written");
+        let name = |line: &str| line.split('=').next().expect("an entity").to_owned();
+        let entity = |id: &str| {
+            text.lines()
+                .find(|line| line.starts_with(&format!("{id}=")))
+                .expect("an entity of the file")
+        };
+        // The entities a line names, in order.
+        let named = |line: &str| -> Vec<String> {
+            let body = &line[line.find('=').expect("an entity") + 1..];
+            body.split(|c: char| !(c == '#' || c.is_ascii_digit()))
+                .filter(|part| part.starts_with('#') && part.len() > 1)
+                .map(str::to_owned)
+                .collect()
+        };
+        // The seam on the spline surface: its entity, and the first point of
+        // each of its two curves in the parameters.
+        let mut seams = Vec::new();
+        for seam in text.lines().filter(|line| line.contains("=SEAM_CURVE(")) {
+            let copies = named(seam)[1..].to_vec();
+            let on_spline = copies
+                .iter()
+                .all(|copy| entity(&named(entity(copy))[0]).contains("B_SPLINE_SURFACE"));
+            if on_spline {
+                let starts: Vec<String> = copies
+                    .iter()
+                    .map(|copy| {
+                        let shape = entity(&named(entity(copy))[1]);
+                        let curve = entity(&named(shape)[0]);
+                        named(curve)[0].clone()
+                    })
+                    .collect();
+                seams.push((name(seam), starts));
+            }
+        }
+        let [(seam, starts)] = &seams[..] else {
+            panic!("{} seams on the spline surface", seams.len());
+        };
+        // The two numbers of a point of the parameters, as they are written.
+        let written_at = |point: &str| -> Vec<String> {
+            let line = entity(point);
+            let inside =
+                &line[line.rfind('(').expect("a list") + 1..line.find(')').expect("a list")];
+            inside.split(',').map(str::to_owned).collect()
+        };
+        let number = |text: &String| -> f64 { text.parse().expect("a number") };
+        let [first, second] = [written_at(&starts[0]), written_at(&starts[1])];
+        let apart = |i: usize| (number(&first[i]) - number(&second[i])).abs();
+        let across = usize::from(apart(1) > apart(0));
+        for (point, mut at) in starts.iter().zip([first, second]) {
+            at[across] = format!("{:?}", number(&at[across]) + 2e-9);
+            let off = format!("{point}=CARTESIAN_POINT('',({}));", at.join(","));
+            let refusal =
+                read(&text.replace(entity(point), &off), dec).expect_err("a seam off its limit");
+            assert!(
+                refusal
+                    .detail
+                    .contains("off the limit of its surface's parameters"),
+                "{refusal:?}"
+            );
+        }
+        // The seam's boundary left out: the face keeps the boundary round its
+        // hole alone.
+        let edge = text
+            .lines()
+            .find(|line| line.contains("=EDGE_CURVE(") && line.contains(&format!(",{seam},.")))
+            .map(name)
+            .expect("the seam's edge");
+        let uses: Vec<String> = text
+            .lines()
+            .filter(|line| line.contains("=ORIENTED_EDGE(") && line.contains(&format!(",{edge},.")))
+            .map(name)
+            .collect();
+        let row = text
+            .lines()
+            .find(|line| {
+                line.contains("=EDGE_LOOP(") && named(line).iter().any(|used| uses.contains(used))
+            })
+            .map(name)
+            .expect("the seam's boundary");
+        let bound = text
+            .lines()
+            .find(|line| line.contains("_BOUND(") && named(line).first() == Some(&row))
+            .map(name)
+            .expect("the boundary's place in its face");
+        let face = text
+            .lines()
+            .find(|line| line.contains("=ADVANCED_FACE(") && named(line).contains(&bound))
+            .expect("the face");
+        let inside = &face[face.rfind('(').expect("a list") + 1..face.find(')').expect("a list")];
+        let kept: Vec<&str> = inside.split(',').filter(|own| *own != bound).collect();
+        assert_eq!(kept.len(), 1, "{face}");
+        let without = face.replace(&format!("({inside})"), &format!("({})", kept.join(",")));
+        let refusal =
+            read(&text.replace(face, &without), dec).expect_err("a face without its seam");
+        assert!(
+            refusal.detail.contains("on the right of its boundaries"),
+            "{refusal:?}"
+        );
     }
 
     /// A row of bodies joined one after another is judged once, against all

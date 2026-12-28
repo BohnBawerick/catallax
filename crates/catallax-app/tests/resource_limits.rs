@@ -82,7 +82,7 @@ fn resource_child() {
         input["steps"][step]["plane"]["origin"][0] = number.parse::<f64>().unwrap().into();
     } else if case == "huge" {
         input = json!({"format":"soliddraft-recipe/1","name":"large-circle","steps":[
-            {"id":"circle","op":"profile","plane":"XY","circle":{"center":[0,0],"radius":500000}},
+            {"id":"circle","op":"profile","plane":"XY","circle":{"center":[0,0],"radius":4000000}},
             {"id":"body","op":"extrude","profile":"circle","distance":10}
         ],"result":"body"});
     }

@@ -578,13 +578,19 @@ fn stale_handover_native_trim_addresses_are_refused() {
     }
 }
 
+/// A count in a handover: one byte each for the small ones here.
+fn handover_count(value: usize) -> [u8; 1] {
+    assert!(value < 0x80);
+    [value as u8]
+}
+
 fn handover_trim_address(face: &str, boundary: usize, slot: usize, edge: &str) -> Vec<u8> {
     [
-        &(face.len() as u64).to_le_bytes()[..],
+        &handover_count(face.len())[..],
         face.as_bytes(),
-        &(boundary as u64).to_le_bytes(),
-        &(slot as u64).to_le_bytes(),
-        &(edge.len() as u64).to_le_bytes(),
+        &handover_count(boundary),
+        &handover_count(slot),
+        &handover_count(edge.len()),
         edge.as_bytes(),
     ]
     .concat()
@@ -649,8 +655,13 @@ fn stale_handover_rim_cannot_extend_its_curve_to_the_finite_edge() {
     let mut encoded = transfer::encode(&body, &mut dec).unwrap();
     let knot_record = |knots: &Vec<Rational>, dec: &mut Decider| {
         let archive = transfer::encode(knots, dec).unwrap();
-        let root_size = 12 + 8 + std::any::type_name::<Vec<Rational>>().len() + 2 * 8;
-        archive[root_size..archive.len() - 32].to_vec()
+        // The version, the type's name after its length, and no shared record.
+        let name = std::any::type_name::<Vec<Rational>>().len();
+        let root = 12 + handover_count(name).len() + name + 2;
+        // Its length is replaced with it.
+        let record = archive[root..archive.len() - 32].to_vec();
+        assert_eq!(record[0..1], handover_count(record.len() - 1));
+        record
     };
     let original = knot_record(&full, &mut dec);
     let replacement = knot_record(&short, &mut dec);

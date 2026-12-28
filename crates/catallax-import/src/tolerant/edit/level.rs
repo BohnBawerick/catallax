@@ -104,6 +104,31 @@ fn outward(face: &Face, p: V) -> V {
     if face.same { n } else { mul(n, -1.0) }
 }
 
+/// The normal of a face at a point of one of its edges. At a pole every angle
+/// about it is the same point, and the normals differ by the angle: there it is
+/// the one that those along the edge go to.
+fn outward_along(face: &Face, shape: &super::outline::Shape, e: &Edge, t: f64) -> V {
+    /// How far along the edge the angle is read, in shares of its length.
+    const BESIDE: f64 = 1e-4;
+    let p = e.curve.point(t);
+    let Some((fixed, value)) = shape.pole_at(p) else {
+        return outward(face, p);
+    };
+    let [low, high] = e.range;
+    let way = if t - low <= high - t { 1.0 } else { -1.0 } * BESIDE * (high - low);
+    let beside = |k: f64| face.surface.foot(e.curve.point(t + k * way), None);
+    let (near, next) = (beside(1.0), beside(2.0));
+    let free = 1 - fixed;
+    let mut on = next.uv[free];
+    if let Some(turn) = shape.periods[free] {
+        on += ((near.uv[free] - on) / turn).round() * turn;
+    }
+    let mut uv = [value; 2];
+    uv[free] = 2.0 * near.uv[free] - on;
+    let n = face.surface.normal_at(uv).unwrap_or(near.normal);
+    if face.same { n } else { mul(n, -1.0) }
+}
+
 /// A place in a surface's parameters, and the point there.
 type Seed = ([f64; 2], V);
 
@@ -1725,7 +1750,8 @@ impl Build<'_> {
     fn moved_edge(&self, edge: usize, face: usize) -> Result<Curve, Refusal> {
         let e = &self.read.solid.edges[edge];
         let f = &self.read.solid.faces[face];
-        shifted(e, &[f], &|t| mul(outward(f, e.curve.point(t)), self.by))
+        let shape = super::outline::Shape::of(&f.surface);
+        shifted(e, &[f], &|t| mul(outward_along(f, &shape, e, t), self.by))
     }
 
     /// A ball about a vertex, with the edges that lie on it. Which part of it

@@ -113,10 +113,8 @@ pub(super) fn agree(
             };
             let [from, to] = if forward { range } else { [range[1], range[0]] };
             let mut at = from;
-            if read
-                .step(curve.point(from, &mut read.meter).0, true)
-                .is_none()
-            {
+            let p = curve.point(from, &mut read.meter).0;
+            if read.step(p, true).is_none() {
                 return Ok(None);
             }
             start = start.or(read.last);

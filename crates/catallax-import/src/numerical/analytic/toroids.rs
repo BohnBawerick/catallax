@@ -171,7 +171,7 @@ pub(super) fn join_rims(
             continue;
         };
         let at = super::parameters(&p.each_ref().map(Ball::mid), face, dec)?[other].clone();
-        if (near(at, &middle, dec)? - &middle).abs() > half {
+        if (&near(at, &middle, dec)? - &middle).abs() > half {
             return Err(Refusal::new(
                 "import.torus-rim-unverified",
                 "the seam of a torus face lies in the part of the ring that its bounds leave out",

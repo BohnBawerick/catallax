@@ -19,6 +19,7 @@ mod meeting;
 pub(super) use meeting::derive as place;
 
 use super::{point, vector};
+use crate::exact as rational;
 use crate::{Curve, Face as StepFace, Vec3};
 
 /// Bits of the distance enclosures.
@@ -108,7 +109,7 @@ pub(crate) fn for_faces(faces: &[StepFace]) -> Option<Rc<Derived>> {
     })
 }
 
-/// A written line or circle as built geometry.
+/// A written line, circle or ellipse as built geometry.
 fn written_geometry(curve: &Curve) -> Option<GeomCurve> {
     Some(match curve {
         Curve::Line(origin, direction) => GeomCurve::Line(Line {
@@ -120,6 +121,20 @@ fn written_geometry(curve: &Curve) -> Option<GeomCurve> {
             normal: vector(&p.axis),
             radius_sq: (r * r).into(),
             ref_dir: vector(&p.ref_dir),
+        }),
+        Curve::Ellipse(p, a, b) if a >= b => GeomCurve::Ellipse(Ellipse {
+            center: point(&p.origin),
+            normal: vector(&p.axis),
+            major_dir: vector(&p.ref_dir),
+            major_sq: (a * a).into(),
+            minor_sq: (b * b).into(),
+        }),
+        Curve::Ellipse(p, a, b) => GeomCurve::Ellipse(Ellipse {
+            center: point(&p.origin),
+            normal: vector(&p.axis),
+            major_dir: vector(&rational::cross(&p.axis, &p.ref_dir)),
+            major_sq: (b * b).into(),
+            minor_sq: (a * a).into(),
         }),
         _ => return None,
     })

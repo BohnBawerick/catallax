@@ -162,12 +162,18 @@ pub(in crate::build) fn derive(
         let edge = joint.edge;
         if joint.ring() {
             marks.insert(&edge.start.point);
-            if joint.built.is_none() && !on_written(edge) {
-                let geometry = written_geometry(&edge.curve).expect("a line or circle");
+            // It has to be near the ring all the same, whether the ring stays as
+            // written or is built where its faces meet.
+            if !on_written(edge) {
+                let Some(geometry) = written_geometry(&edge.curve) else {
+                    return Ok(None);
+                };
                 if near_curve(&geometry, &edge.start.point, dec)? != Near::Within {
                     return Ok(None);
                 }
-                joint.built = Some(Built::Closed(geometry));
+                if joint.built.is_none() {
+                    joint.built = Some(Built::Closed(geometry));
+                }
             }
             continue;
         }

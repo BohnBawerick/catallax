@@ -322,12 +322,14 @@ fn own_fault(refusal: &Refusal) -> bool {
 ///
 /// An attempt that ran out of work or time decided nothing, and is reported
 /// as it is: the exact refusal before it would say the step cannot be built.
+/// So is a request that contradicts itself.
 /// A strip too large for the part is the request's own limit, found at a
 /// place, so its code and place stand, with the exact refusal before them.
 /// For any other the exact code stands, as it does without an opened file,
 /// and the detail says what the second construction found.
 fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
-    if within.undecided().is_some() {
+    // What a step asks that contradicts itself is so whoever finds it.
+    if within.undecided().is_some() || own_fault(&within) {
         return within;
     }
     if matches!(
@@ -2349,7 +2351,10 @@ mod tests {
         let both = neither(exact(), other);
         assert_eq!(both.code, "fillet.unsupported-topology");
         assert!(both.detail.contains("tolerant.gate: a face crosses itself"));
-        // A request that contradicts itself is not built another way.
+        // A request that contradicts itself is told so, whichever finds it.
+        let torn = Refusal::new("chamfer.conflicting-distances", "two references");
+        assert_eq!(neither(exact(), torn.clone()), torn);
+        // And it is not built another way.
         assert!(own_fault(&Refusal::new(
             "chamfer.conflicting-distances",
             ""

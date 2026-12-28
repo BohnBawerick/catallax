@@ -7,11 +7,12 @@ How `preview_tolerant_body`, `preview_numerical_body` and `preview_step` open a 
 A chart of a cylinder, ball or ring repeats every turn, and draws a pole as a line. A face is drawn from one closed outline in that chart, so its boundary has to be opened first. The steps are the same for a body opened from a file, a file read directly and a fitted body.
 
 - **Which part of the surface a face covers** is one rule (`turning.rs`): the part its boundary keeps on its left, seen against the normal its sense flag gives. Each boundary is unrolled and its whole turns along each axis counted. One with none is an outline or a hole, by the way it runs. One with some is a rim, and which way it runs says whether the face lies above or below it. The other end is the next rim or the next pole that way, on any turn of a ring. If the surface has no such part in one finite piece, the flag is wrong and the face is the other part.
-- **Beside a pole** (`round_poles` and `beside_pole` in `turning.rs`) the two parameters are polar, and four things follow.
-  - Neighbouring samples are joined the short way round. That is the edge's way only while the piece between them is shorter than its distance from the pole. An edge that passes closer gets its point nearest the pole, then others as far apart as the pole is away. Each step nearly doubles the distance, so a rim 1e-7 mm from the pole of a 20 mm ball takes about forty.
-  - A sample is a pole only if its own digits, or its corner's tolerance, cannot tell the two apart. The rule used to be a hundred-thousandth of the surface's width, 0.0002 mm on that ball, which put a rim beside the pole on it.
-  - The way round is looked for all round, at the point's distance from the pole. A search by steps stops within 1e-7 mm, which that near is any side at all.
-  - A face goes round a pole once at most. Where the edge that only cuts it open ends at the same corner as its rim, that cut is left out.
+- **Beside a pole, the edge says where its points lie** (`turning.rs`). There the two parameters are polar, and one point of the surface has many places in the chart or next to it. A search for the nearest place finds one of them, on its own, and the boundary then jumps. So every place is tied to the boundary it belongs to:
+  - *Which way round.* Neighbouring samples are joined the short way round. That is the edge's way only while the piece between them is shorter than its distance from the pole. An edge that passes closer gets its point nearest the pole, then others as far apart as the pole is away. Each step nearly doubles the distance, so a rim 1e-7 mm from the pole of a 20 mm ball takes about forty. A corner that is about as near the pole as the nearest point stands for it: a second one beside it would be the same place twice.
+  - *On the pole or beside it.* A sample is a pole only if its own digits, or its corner's tolerance, cannot tell the two apart, and it then gets the pole's place exactly. A search by steps stops within 1e-7 mm, which that near is any side at all, so the way round is looked for all round at the point's distance.
+  - *Which side.* A line turned about an axis that it crosses goes over the same ground twice, and each point has a place on either side of the pole. A boundary keeps to the side it came along.
+  - *Which points are poles.* Any side of a patch that is one point counts, also where the patch does not turn, as in a quarter of a spline cone. A search for them starts only when a boundary gives cause: it turns far between two samples, comes back to its start at another place, or has a corner where the circle is under 0.01 mm wide.
+  - *What a boundary may do.* It goes round a pole once at most, and the edge that only cuts the face open is left out of that turn. It comes back to its start, some whole turns on. It does not cross its own next turn: in the chart nothing shows that, and the part it seems to bound lies over itself. A boundary that breaks one of the last two is not read, and its face is left out and named.
 - **Every side between two triangles** (`sides.rs`). Two faces that meet at a shallow angle can each join the same two points of their shared edge, which leaves four triangles at one side. The first face keeps the side, and the next goes round it by a point of its own surface.
 - **What closes a surface** is read from the surface: its periods, ends that meet, and places where the turning circle shrinks to nothing against the widest one. The chord target has no part in it. A boundary that passes a pole runs along the pole's line, the way that keeps the face on its left.
 - **One check of each closed shell** (`shell.rs`) follows. On a surface that closes on itself a boundary leaves a finite part on either side, and the flag alone says which is meant. Just outside every face a shell must go round nothing. Rays from sixteen places on each such face count that (the winding number; Jacobson, Kavan and Sorkine-Hornung 2013). Where the count is wrong, the faces that can be read the other way are, in the order that helps most (Kernighan and Lin 1970). Which faces have a choice follows from their surfaces, so no route has to say so.
@@ -47,17 +48,21 @@ The check compares a triangle with the surface and not with its neighbour. Body 
 
 ## Rims beside a pole or a point
 
-634 solids that OpenCASCADE 8 cut with a flat, 28 December 2026: a ball, a cone, a round and a pointed turned body, and the same four as splines. The flat leans 10, 30, 45, 60 or 90 degrees and passes 0, 1e-7, 1e-4 or 1e-2 mm from the pole or point, on either side. About a third are drawn again turned, moved and scaled by 0.13 or 7. Each is drawn at 0.64, 0.1 and 0.01 mm and held to be right when it leaves nothing out, closes, and has the volume asked for.
+Two sets of solids that OpenCASCADE 8 cut, 28 December 2026, each drawn at 0.64, 0.1 and 0.01 mm. A drawing is right when it leaves nothing out, closes, and has the volume asked for.
+
+- **634 parts**: a ball, a cone, a round and a pointed turned body, and the same four as splines, cut by a flat that leans 10, 30, 45, 60 or 90 degrees and passes 0, 1e-7, 1e-4 or 1e-2 mm from the pole or point, on either side. About a third are drawn again turned, moved and scaled by 0.13 or 7.
+- **921 parts from an independent review**: flats that lean 1 to 90.01 degrees at 0 to 0.05 mm, toward the seam and away from it; ellipsoids and pinched rings; round tools through the pole; two and three cuts through one pole; slices and quarters; and flat tops written as a line turned about an axis inside or beside them. 246 more were made and not counted, because OpenCASCADE's own cut had another volume than the formula.
 
 | | Before | Now |
 | --- | ---: | ---: |
-| Drawings that are wrong, of 1,902 | 233 | 6 |
-| with a face left out or the solid refused | 83 | 6 |
-| not closed | 150 | 0 |
+| 634 parts: wrong, of 1,902 drawings | 233 | 6 |
+| 921 parts: wrong, of 2,763 drawings | 364 | 10 |
+| right before and wrong now | | 0 |
+| wrong, but closed with nothing left out | 2 | 0 |
 
-The six are five files whose edge curves run out and back on themselves beside the point, by less than 0.02 mm. Each names the face it leaves out.
+The sixteen each name the face they leave out. Most are files whose edge curves run out and back on themselves beside the point, by less than 0.1 mm.
 
-On the 422 public files nothing is lost in 2,570 drawings, and four bodies that did not close at 0.64 mm now do. 2,544 drawings are the same to the last digit.
+On the 422 public files nothing is lost in 3,855 drawings, and four bodies that did not close at 0.64 mm now do. 3,756 drawings are the same to the last digit. The charged work is 0.4 % more in all.
 
 An exact solid is drawn by `triangulate.rs`. It had the same faults and three of its own: a cone's face stopped short of a point it did not name, so the tip was cut off without a word; a corner on the point had a chance longitude; and a triangle with no area was dropped from between its neighbours.
 
@@ -68,6 +73,6 @@ An exact solid is drawn by `triangulate.rs`. It had the same faults and three of
 | A wrong flag that describes another solid | The file means what it says. |
 | A shell that is open, or has a face left out | Its flags are right: the check needs a closed shell. |
 | A face with no boundary at all (`domain_loop`) | Four straight sides, joined where their points agree. |
-| An edge whose curve doubles back on itself | Its chords cross where they are finer than the fold. The face is left out and named. |
+| An edge whose curve doubles back on itself | Its chords cross where they are finer than the fold, or it crosses its own next turn. The face is left out and named. |
 
 The display samples a file's surface through a formula made from its definition. The reader of `tolerant::plain` has its own binary64 surfaces, with the textbook forms. One of the two is enough, and the edge-gap checker uses the first, so that is a change to both.

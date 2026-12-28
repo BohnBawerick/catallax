@@ -956,7 +956,7 @@ impl PlainSurface {
             SurfaceForm::Moved(..) | SurfaceForm::Offset(..) | SurfaceForm::Patches(_) => 64,
             SurfaceForm::Spline(net) => {
                 let [m, n] = [0, 1].map(|i| net.axis(i).degree() + 1);
-                4 * (m * m + n * n) + 36 * m * n + 64
+                3 * (m * m + n * n) + 24 * m * n + 56
             }
             _ => 128,
         }

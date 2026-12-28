@@ -88,6 +88,9 @@ pub(super) fn bends<C: SurfaceSamples>(
 /// A face's outline in the chart, opened along its poles and seams, with its
 /// holes on the turn where they lie inside it; the sense its triangles have in
 /// the chart; and whether the surface has another part for the face.
+type Outline = (Vec<Vec<Node>>, bool, bool);
+
+/// Reads a face's outline, or finds the chords where its boundary crosses itself.
 fn outline<C: SurfaceSamples>(
     region: &Region<'_>,
     surface: &Turning<'_, C>,
@@ -95,7 +98,7 @@ fn outline<C: SurfaceSamples>(
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(Vec<Vec<Node>>, bool, bool), Refusal> {
+) -> Result<Result<Outline, Vec<[Node; 2]>>, Refusal> {
     let vertex = region
         .vertex
         .map(|(at, tolerance)| (mesh.positions[at], tolerance));
@@ -141,6 +144,10 @@ fn outline<C: SurfaceSamples>(
         }
     };
     let mut boundaries = reading.boundaries;
+    let over = overruns(&boundaries, region.closure.periods, dec)?;
+    if !over.is_empty() {
+        return Ok(Err(over));
+    }
     let mut rims = Vec::new();
     let frame = match reading.part {
         Part::Inside => {
@@ -148,7 +155,7 @@ fn outline<C: SurfaceSamples>(
                 ring.pop();
             }
             gather(&mut boundaries, region.closure.periods, dec)?;
-            return Ok((boundaries, sense, choice));
+            return Ok(Ok((boundaries, sense, choice)));
         }
         Part::Band { frame, low, high } => {
             for (rim, other) in [(low, high), (high, low)] {
@@ -235,7 +242,7 @@ fn outline<C: SurfaceSamples>(
         loops.push(hole);
     }
     gather(&mut loops, region.closure.periods, dec)?;
-    Ok((loops, sense, choice))
+    Ok(Ok((loops, sense, choice)))
 }
 
 /// Draws a face: as the part its sense flag gives where its surface has two, or
@@ -269,7 +276,17 @@ pub(super) fn draw(
             let ring = domain_loop(carrier, bounds, mesh, options, dec)?;
             (vec![ring], told, surface.closed(dec)?)
         }
-        None => outline(region, surface, told, mesh, options, dec)?,
+        None => match outline(region, surface, told, mesh, options, dec)? {
+            Ok(outline) => outline,
+            Err(chords) => {
+                let chords: Vec<Vec<Node>> = chords.into_iter().map(Vec::from).collect();
+                return if split(&chords, dec)? {
+                    Ok(None)
+                } else {
+                    Err(failure("the face's boundary crosses itself"))
+                };
+            }
+        },
     };
     weld(&mut loops);
     let first = loops
@@ -359,13 +376,18 @@ pub(super) fn draw(
     }))
 }
 
+/// How much of a chart two places of one mesh point can be apart and still be one. A
+/// search that stops a ten-thousandth of a millimetre short leaves that much on
+/// a face ten millimetres wide.
+pub(super) const WELD: f64 = 1e-5;
+
 /// Gives a corner one place in the chart wherever the boundaries come to it.
 ///
 /// Two boundaries that touch share a corner, and one that touches itself
 /// comes back to its own. Each edge found the corner's parameters for itself,
 /// and they differ in their last digits: chords from two places that close
-/// together cross. Places of one mesh point are one where they are a millionth
-/// of the chart apart or less, which the two sides of a seam never are. A
+/// together cross. Places of one mesh point are one where they are a [`WELD`]
+/// part of the chart apart or less, which the two sides of a seam never are. A
 /// boundary then has no chord from a place to itself.
 fn weld(loops: &mut [Vec<Node>]) {
     let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
@@ -374,7 +396,7 @@ fn weld(loops: &mut [Vec<Node>]) {
             (*low, *high) = (low.min(node.uv[axis]), high.max(node.uv[axis]));
         }
     }
-    let near = span.map(|[low, high]| 1e-6 * (high - low));
+    let near = span.map(|[low, high]| WELD * (high - low));
     let mut seen: std::collections::BTreeMap<usize, Vec<Uv>> = std::collections::BTreeMap::new();
     for node in loops.iter_mut().flatten() {
         let known = seen.entry(node.mesh).or_default();
@@ -553,8 +575,9 @@ fn pole_line(
 ) -> Result<Vec<Node>, Refusal> {
     let halfway = (at + end) * 0.5;
     let ends = [0.0, 1.0].map(|turn| frame.back([turn, halfway]));
+    let between = seam_places(carrier, ends, options, dec)?;
     let mut places = vec![ends[0]];
-    places.extend(seam_places(carrier, ends, options, dec)?);
+    places.extend(at_least(POLE_CHORDS, between, |t| frame.back([t, halfway])));
     places.push(ends[1]);
     Ok(places
         .into_iter()
@@ -566,10 +589,10 @@ fn pole_line(
 }
 
 /// Where to split a pole's line between two turns of its own longitude, with
-/// the ends. See [`pole_line`].
+/// the ends, in no fewer chords than asked. See [`pole_line`].
 pub(super) fn pole_stations(
     pole: Uv,
-    end: f64,
+    (end, fewest): (f64, u32),
     (axis, turn): (usize, [f64; 2]),
     carrier: &impl SurfaceSamples,
     options: &PreviewOptions,
@@ -582,11 +605,30 @@ pub(super) fn pole_stations(
         uv
     });
     let places = seam_places(carrier, halfway, options, dec)?;
-    let between = places.into_iter().map(|place| place[axis]);
-    Ok(std::iter::once(halfway[0][axis])
-        .chain(between)
-        .chain([halfway[1][axis]])
+    let between: Vec<f64> = places.into_iter().map(|place| place[axis]).collect();
+    let ends = halfway.map(|uv| uv[axis]);
+    Ok(std::iter::once(ends[0])
+        .chain(at_least(fewest, between, |t| {
+            ends[0] + (ends[1] - ends[0]) * t
+        }))
+        .chain([ends[1]])
         .collect())
+}
+
+/// Chords of a pole's line in a whole turn, at the least. No side of a triangle spans
+/// much more than that, however small the face is against the chord target: see
+/// [`SurfaceSamples::reach`].
+pub(super) const POLE_CHORDS: u32 = 4;
+
+/// The places between a line's ends, or even ones where those make fewer chords than
+/// it needs.
+fn at_least<T>(fewest: u32, places: Vec<T>, even: impl Fn(f64) -> T) -> Vec<T> {
+    if places.len() + 1 >= fewest as usize {
+        return places;
+    }
+    (1..fewest)
+        .map(|i| even(f64::from(i) / f64::from(fewest)))
+        .collect()
 }
 
 /// Whether a refusal is the caller's limit or cancellation rather than this
@@ -648,6 +690,97 @@ fn meets(trim: &[Node], periods: [Option<f64>; 2], [from, to]: [Uv; 2]) -> bool 
                 && orient(a, b, from) * orient(a, b, to) <= 0.0
         })
     })
+}
+
+/// Those of some chords that cross or touch another with which they have no end in
+/// common. An end is one where its two places are no more than a `near` part of the
+/// chart apart: each use of an edge found its own, to a search's digits.
+pub(super) fn crossing(
+    chords: impl Iterator<Item = [Node; 2]>,
+    near: f64,
+    dec: &mut Decider,
+) -> Result<Vec<[Node; 2]>, Refusal> {
+    let mut chords: Vec<[Node; 2]> = chords.collect();
+    let near: Uv = std::array::from_fn(|i| {
+        let places = chords.iter().flatten().map(|node| node.uv[i]);
+        let low = places.clone().fold(f64::INFINITY, f64::min);
+        near * (places.fold(f64::NEG_INFINITY, f64::max) - low)
+    });
+    let one = |a: &Node, b: &Node| {
+        a.mesh == b.mesh && (0..2).all(|i| (a.uv[i] - b.uv[i]).abs() <= near[i])
+    };
+    chords.retain(|[a, b]| !one(a, b));
+    let span = |c: &[Node; 2]| [c[0].uv[0].min(c[1].uv[0]), c[0].uv[0].max(c[1].uv[0])];
+    chords.sort_by(|a, b| span(a)[0].total_cmp(&span(b)[0]));
+    let orient =
+        |a: Uv, b: Uv, c: Uv| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let within = |a: Uv, b: Uv, c: Uv| {
+        (a[0].min(b[0])..=a[0].max(b[0])).contains(&c[0])
+            && (a[1].min(b[1])..=a[1].max(b[1])).contains(&c[1])
+    };
+    let mut found = vec![false; chords.len()];
+    let mut tests = 0u64;
+    for (i, p) in chords.iter().enumerate() {
+        let reach = span(p)[1];
+        let ahead = chords.iter().enumerate().skip(i + 1);
+        for (j, q) in ahead.take_while(|(_, q)| span(q)[0] <= reach) {
+            tests += 1;
+            if p.iter().any(|n| q.iter().any(|m| one(n, m))) {
+                continue;
+            }
+            let [p0, p1, q0, q1] = [p[0].uv, p[1].uv, q[0].uv, q[1].uv];
+            let d = [
+                orient(q0, q1, p0),
+                orient(q0, q1, p1),
+                orient(p0, p1, q0),
+                orient(p0, p1, q1),
+            ];
+            let proper = d[0] * d[1] < 0.0 && d[2] * d[3] < 0.0;
+            let touching = (d[0] == 0.0 && within(q0, q1, p0))
+                || (d[1] == 0.0 && within(q0, q1, p1))
+                || (d[2] == 0.0 && within(p0, p1, q0))
+                || (d[3] == 0.0 && within(p0, p1, q1));
+            if proper || touching {
+                (found[i], found[j]) = (true, true);
+            }
+        }
+    }
+    dec.charge_traversal(tests + chords.len() as u64)?;
+    let mut found = found.into_iter();
+    chords.retain(|_| found.next().unwrap_or(false));
+    Ok(chords)
+}
+
+/// The chords of a face's boundaries that cross the same boundaries a turn on.
+///
+/// In space the two are one curve, which there crosses itself. It then has no left
+/// side all along, and the part of the chart that it seems to bound lies over
+/// itself. Only a boundary that reaches past one turn can do so.
+fn overruns(
+    boundaries: &[Vec<Node>],
+    periods: [Option<f64>; 2],
+    dec: &mut Decider,
+) -> Result<Vec<[Node; 2]>, Refusal> {
+    let mut found = Vec::new();
+    for ring in boundaries {
+        for (axis, period) in periods.iter().enumerate() {
+            let Some(period) = *period else { continue };
+            let places = || ring.iter().map(|node| node.uv[axis]);
+            let low = places().fold(f64::INFINITY, f64::min);
+            let high = places().fold(f64::NEG_INFINITY, f64::max);
+            if high - low <= period * (1.0 + 1e-6) {
+                continue;
+            }
+            let mut by = [0.0; 2];
+            by[axis] = period;
+            let next: Vec<Node> = moved(ring, by).collect();
+            // The line a chart draws for a pole has no length to cross.
+            let both = ring.windows(2).chain(next.windows(2));
+            let both = both.filter(|pair| pair[0].mesh != pair[1].mesh);
+            found.extend(crossing(both.map(|pair| [pair[0], pair[1]]), 0.01, dec)?);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether two places of a chart are one, but for the rounding of whole turns.
@@ -1198,6 +1331,69 @@ mod tests {
                     (area - expected).abs() < expected * 0.01,
                     "ring {ring}, {rows} rows of {around}: {area} of {expected}"
                 );
+            }
+        }
+    }
+
+    /// A rim that runs on past its start and comes back under it crosses itself in
+    /// space, but in the chart only its own next turn. It bounds nothing.
+    #[test]
+    fn a_rim_that_crosses_its_own_next_turn_is_not_drawn() {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        let options = PreviewOptions::default();
+        let dec = &mut Decider::default();
+        for crossed in [false, true] {
+            let mut mesh = PreviewMesh::default();
+            let mut rim = |places: Vec<Uv>, dec: &mut Decider| {
+                let mut nodes: Vec<Node> = Vec::new();
+                for &uv in &places[..places.len() - 1] {
+                    let point = carrier.position(uv, dec).unwrap();
+                    let mesh = push(&mut mesh, point, &options).unwrap();
+                    nodes.push(Node { uv, mesh });
+                }
+                let uv = places[places.len() - 1];
+                nodes.push(Node { uv, ..nodes[0] });
+                nodes
+            };
+            let round = |height: f64| (0..=64).map(move |i| [TAU * f64::from(i) / 64.0, height]);
+            let low = rim(round(0.0).collect(), dec);
+            let mut high: Vec<Uv> = round(5.0).collect();
+            if crossed {
+                let end = high.pop().unwrap();
+                high.extend([[TAU + 0.3, 5.5], [TAU + 0.3, 4.5], end]);
+            }
+            high.reverse();
+            let high = rim(high, dec);
+            let region = Region {
+                name: "tube",
+                same_sense: true,
+                boundaries: vec![low, high],
+                vertex: None,
+                natural: None,
+                closure: Closure::of(([Some(TAU), None], [None; 2]), 0.0, [0.0; 2]),
+                corners: &Corners::new(),
+            };
+            let mut shared = Shared::of(&mesh);
+            let whole_pass = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+            let drawn = draw(
+                &region,
+                &carrier,
+                (false, &mut shared),
+                whole_pass,
+                &mut mesh,
+                &options,
+                dec,
+            );
+            match drawn {
+                Ok(Some(_)) => assert!(!crossed),
+                Ok(None) => panic!("no finer pass was asked for"),
+                Err(refusal) => {
+                    let expected = crossed && refusal.detail.contains("crosses itself");
+                    assert!(expected, "{crossed}: {refusal:?}");
+                }
             }
         }
     }

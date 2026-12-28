@@ -2681,7 +2681,8 @@ fn chart_bounds(chart: &Chart, segments: &[Segment], projected: &[Uv]) -> [[f64;
         if chart.periodic[i] {
             return [0.0, 1.0];
         }
-        if i == 1 && matches!(chart.surface, Surface::Sphere(_)) {
+        // A chart cut down to a patch that does not turn has no pole inside it.
+        if i == 1 && chart.periodic[0] && matches!(chart.surface, Surface::Sphere(_)) {
             return [-0.25, 0.25];
         }
         let values = || projected.iter().map(|uv| uv[i]);

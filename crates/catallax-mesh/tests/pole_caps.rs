@@ -303,6 +303,231 @@ fn seamed_cap(off: f64, side: f64, spline: bool) -> (Vec<u8>, f64) {
     )
 }
 
+/// The cap whose flat leans by `lean` and passes a pole of the ball `off` inside it,
+/// as other programs write it: the ball's part is two faces, which meet along the
+/// meridian that the flat leans to. Upright, the rim ends that meridian at one pole
+/// and passes close by the other.
+fn halved_cap(lean: f64, off: f64) -> (Vec<u8>, f64) {
+    let mut f = File::default();
+    let up = [lean.sin(), 0., lean.cos()];
+    let height = RADIUS * lean.cos() - off;
+    let from_pole = lean + (height / RADIUS).acos();
+    let start = [RADIUS * from_pole.sin(), 0., RADIUS * from_pole.cos()];
+    let centre = up.map(|c| c * height);
+    let rim = (RADIUS * RADIUS - height * height).sqrt();
+    let toward: P = std::array::from_fn(|k| (start[k] - centre[k]) / rim);
+    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.");
+    let flat = f.on("PLANE", [centre, up.map(|c| -c), toward], "");
+    let [low, pole] = [start, [0., 0., RADIUS]].map(|p| f.vertex(p));
+    let circle = f.on("CIRCLE", [centre, up, toward], &format!("{rim:?}"));
+    let (there, back) = (f.edge(low, pole, circle), f.edge(pole, low, circle));
+    let circle = f.on("CIRCLE", [[0.; 3], [0., -1., 0.], X], "10.");
+    let seam = f.edge(low, pole, circle);
+    let faces = [
+        f.face(ball, &[vec![(there, true), (seam, false)]], true),
+        f.face(ball, &[vec![(seam, true), (back, true)]], true),
+        f.face(flat, &[vec![(back, false), (there, false)]], true),
+    ];
+    let depth = RADIUS - height;
+    (
+        f.solid(&faces),
+        PI * depth * depth * (3. * RADIUS - depth) / 3.,
+    )
+}
+
+/// A round bar's part beyond a flat `off` from its axis, its top written as a line
+/// turned about that axis. The line crosses the axis, so every place of the top has
+/// a turn on either side of it.
+fn turned_top(off: f64) -> (Vec<u8>, f64) {
+    const TALL: f64 = 4.;
+    let mut f = File::default();
+    let reach = (RADIUS * RADIUS - off * off).sqrt();
+    let corner = |f: &mut File, y: f64, z: f64| (f.vertex([off, y, z]), [off, y, z]);
+    let [low, high] = [0., TALL].map(|z| [-reach, reach].map(|y| corner(&mut f, y, z)));
+    let mut arc = |ends: [(usize, P); 2]| {
+        let circle = f.on("CIRCLE", [[0., 0., ends[0].1[2]], Z, X], "10.");
+        f.edge(ends[0].0, ends[1].0, circle)
+    };
+    let arcs = [arc(low), arc(high)];
+    let chords = [low, high].map(|[from, to]| f.segment(to, from));
+    let posts = [0, 1].map(|i| f.segment(low[i], high[i]));
+    let (at, up) = (f.point([0., 0., TALL]), f.direction(Z));
+    let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+    let along = f.direction(X);
+    let along = f.add(format!("VECTOR('',#{along},1.)"));
+    let line = f.add(format!("LINE('',#{at},#{along})"));
+    let top = f.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"));
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let side = f.on("PLANE", [[off, 0., 0.], [-1., 0., 0.], Z], "");
+    let round = f.on("CYLINDRICAL_SURFACE", [[0.; 3], Z, X], "10.");
+    let faces = [
+        f.face(bottom, &[vec![(chords[0], false), (arcs[0], false)]], true),
+        // Turned about the axis, a line that runs out from it faces down.
+        f.face(top, &[vec![(arcs[1], true), (chords[1], true)]], false),
+        f.face(
+            round,
+            &[vec![
+                (arcs[0], true),
+                (posts[1], true),
+                (arcs[1], false),
+                (posts[0], false),
+            ]],
+            true,
+        ),
+        f.face(
+            side,
+            &[vec![
+                (chords[0], true),
+                (posts[0], true),
+                (chords[1], false),
+                (posts[1], false),
+            ]],
+            true,
+        ),
+    ];
+    let area = RADIUS * RADIUS * (off / RADIUS).acos() - off * reach;
+    (f.solid(&faces), area * TALL)
+}
+
+/// A quarter of the ball, from a latitude up to the pole, its round face a spline
+/// that covers no more than that face: a patch that does not turn, whose upper side
+/// is one point, and its lower one too where it starts at the other pole.
+fn spline_quarter(low: f64) -> (Vec<u8>, f64) {
+    let mut f = File::default();
+    let half = (PI / 2. - low) / 4.;
+    let quarter = PI / 4.;
+    // The rows of a circle's arc: its ends, and the corner between them.
+    let arc = |from: f64, half: f64| {
+        [-1., 0., 1.].map(|k: f64| {
+            let (out, weight) = if k == 0. {
+                (1. / half.cos(), half.cos())
+            } else {
+                (1., 1.)
+            };
+            let (sin, cos) = (from + half * (k + 1.)).sin_cos();
+            (out * cos, out * sin, weight)
+        })
+    };
+    // Half a circle takes two arcs.
+    let [from, over, middle] = arc(low, half);
+    let [_, above, to] = arc(low + 2. * half, half);
+    let rise = [from, over, middle, above, to];
+    let (mut rows, mut weights) = (Vec::new(), Vec::new());
+    for (a, b, across) in arc(0., quarter) {
+        let (mut row, mut row_weights) = (Vec::new(), Vec::new());
+        for (out, height, along) in rise {
+            let at = [a * out, b * out, height].map(|c| RADIUS * c);
+            row.push(format!("#{}", f.point(at)));
+            row_weights.push(format!("{:?}", across * along));
+        }
+        rows.push(format!("({})", row.join(",")));
+        weights.push(format!("({})", row_weights.join(",")));
+    }
+    let ball = f.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+         B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,2,3),(0.,1.),(0.,0.5,1.),.UNSPECIFIED.)\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(","),
+        weights.join(",")
+    ));
+    let (sin, cos) = low.sin_cos();
+    let (height, rim) = (RADIUS * sin, RADIUS * cos);
+    let whole = low < -1.5;
+    let north = (f.vertex([0., 0., RADIUS]), [0., 0., RADIUS]);
+    let foot = (f.vertex([0., 0., height]), [0., 0., height]);
+    let feet = if whole {
+        [foot, foot]
+    } else {
+        [[rim, 0., height], [0., rim, height]].map(|p| (f.vertex(p), p))
+    };
+    let mut meridian = |x: P, foot: usize| {
+        let circle = f.on("CIRCLE", [[0.; 3], cross(x, Z), x], "10.");
+        f.edge(foot, north.0, circle)
+    };
+    let (near, far) = (meridian(X, feet[0].0), meridian(step_file::Y, feet[1].0));
+    let axis = f.segment(foot, north);
+    let sides = [[0., -1., 0.], [-1., 0., 0.]].map(|out| f.on("PLANE", [[0.; 3], out, Z], ""));
+    let mut faces = Vec::new();
+    if whole {
+        faces.push(f.face(ball, &[vec![(far, true), (near, false)]], true));
+        faces.push(f.face(sides[0], &[vec![(near, true), (axis, false)]], true));
+        faces.push(f.face(sides[1], &[vec![(far, false), (axis, true)]], true));
+    } else {
+        let circle = f.on("CIRCLE", [[0., 0., height], Z, X], &format!("{rim:?}"));
+        let low = f.edge(feet[0].0, feet[1].0, circle);
+        let [out, back] = [(foot, feet[0]), (feet[1], foot)].map(|(a, b)| f.segment(a, b));
+        let bottom = f.on("PLANE", [[0., 0., height], DOWN, X], "");
+        faces.push(f.face(ball, &[vec![(low, true), (far, true), (near, false)]], true));
+        faces.push(f.face(
+            sides[0],
+            &[vec![(out, true), (near, true), (axis, false)]],
+            true,
+        ));
+        faces.push(f.face(
+            sides[1],
+            &[vec![(back, true), (axis, true), (far, false)]],
+            true,
+        ));
+        faces.push(f.face(
+            bottom,
+            &[vec![(back, false), (low, false), (out, false)]],
+            true,
+        ));
+    }
+    // The cap above the latitude, a quarter of it.
+    let depth = RADIUS - height;
+    let truth = PI * depth * depth * (3. * RADIUS - depth) / 12.;
+    (f.solid(&faces), truth)
+}
+
+/// The part of a cone between two flats along its axis, `angle` apart: its boundary
+/// runs through the cone's point.
+fn cone_wedge(angle: f64) -> (Vec<u8>, f64) {
+    const TALL: f64 = 12.;
+    let mut f = File::default();
+    let (sin, cos) = angle.sin_cos();
+    let places = [
+        [0.; 3],
+        [HEIGHT, 0., 0.],
+        [HEIGHT * cos, HEIGHT * sin, 0.],
+        [0., 0., TALL],
+    ];
+    let [centre, near, far, tip] = places.map(|p| (f.vertex(p), p));
+    let circle = f.on("CIRCLE", [[0.; 3], Z, X], "8.");
+    let arc = f.edge(near.0, far.0, circle);
+    let [out, back] = [(centre, near), (far, centre)].map(|(a, b)| f.segment(a, b));
+    let [rise, fall] = [(far, tip), (tip, near)].map(|(a, b)| f.segment(a, b));
+    let axis = f.segment(centre, tip);
+    let slope = (HEIGHT / TALL).atan();
+    let cone = f.on(
+        "CONICAL_SURFACE",
+        [[0.; 3], DOWN, X],
+        &format!("8.,{slope:?}"),
+    );
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let flats = [[0., -1., 0.], [-sin, cos, 0.]].map(|out| f.on("PLANE", [[0.; 3], out, Z], ""));
+    let faces = [
+        f.face(cone, &[vec![(arc, true), (rise, true), (fall, true)]], true),
+        f.face(
+            bottom,
+            &[vec![(back, false), (arc, false), (out, false)]],
+            true,
+        ),
+        f.face(
+            flats[0],
+            &[vec![(out, true), (fall, false), (axis, false)]],
+            true,
+        ),
+        f.face(
+            flats[1],
+            &[vec![(back, true), (axis, true), (rise, false)]],
+            true,
+        ),
+    ];
+    (f.solid(&faces), angle * HEIGHT * HEIGHT * TALL / 6.)
+}
+
 /// The part of a cone in front of a flat along its axis, `off` behind its point, in
 /// the twelve digits other programs write: the cone's own point is then a little off
 /// the corner there, and the circle's start off the corner on it.
@@ -373,6 +598,23 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
     for off in [1e-4, 1e-2] {
         parts.push((format!("cone {off}"), split_cone(off)));
     }
+    // Upright flats, whose rims pass by both poles.
+    for lean in [89.9, 89.99, 89.999, 90.] {
+        for off in [0., 1e-9, 1e-8, -1e-9] {
+            let name = format!("upright {lean} {off}");
+            parts.push((name, halved_cap(f64::to_radians(lean), off)));
+        }
+    }
+    for off in [0., 1e-7, 1e-4, 0.01, -0.01, 0.1, 0.5] {
+        parts.push((format!("turned top {off}"), turned_top(off)));
+    }
+    for angle in [PI / 2., 0.01, 3.] {
+        parts.push((format!("cone wedge {angle}"), cone_wedge(angle)));
+    }
+    // Patches that do not turn, each with a side that is one point or two.
+    for low in [-PI / 2., -0.4] {
+        parts.push((format!("quarter {low}"), spline_quarter(low)));
+    }
     let mut wrong = Vec::new();
     for (name, (source, truth)) in parts {
         let dec = &mut Decider::default();
@@ -404,14 +646,22 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
             };
             // No triangle is further than the target from faces this size.
             let room = options.chord_tolerance.to_f64_nearest() * 300. + truth * 0.002;
-            match found {
+            let room = room.min(truth * 0.25);
+            let mut check = |way: &str, found: Result<PreviewMesh<String, String>, _>| match found {
                 Ok(mesh) if whole(&mesh) && (volume(&mesh) - truth).abs() < room => {}
                 Ok(mesh) => wrong.push(format!(
-                    "{name} at {chord}: {} of {truth}, left out {:?}",
+                    "{name} {way} at {chord}: {} of {truth}, left out {:?}",
                     volume(&mesh),
                     mesh.omitted
                 )),
-                Err(refusal) => wrong.push(format!("{name} at {chord}: {refusal:?}")),
+                Err(refusal) => wrong.push(format!("{name} {way} at {chord}: {refusal:?}")),
+            };
+            check("opened", found);
+            // The file's own way does not read a turned line, a hyperbola's trim
+            // or a spline that closes on itself unsaid.
+            if name.starts_with("upright") || name.starts_with("cone wedge") {
+                let drawn = preview_step(&source, &options, dec).map(|step| step.mesh);
+                check("from the file", drawn);
             }
         }
     }

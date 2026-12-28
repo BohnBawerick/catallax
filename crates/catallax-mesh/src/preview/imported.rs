@@ -10,7 +10,9 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
-    region::{Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, turns_far},
+    region::{
+        Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional, turns_far,
+    },
     shell::settle,
     sides::Shared,
     tolerant::NativeChart,
@@ -659,7 +661,7 @@ pub(super) fn insert(
         _ => {}
     }
     cdt.insert(node)
-        .map_err(|e| failure(format!("source chart triangulation: {e}")))
+        .map_err(|e| failure(format!("source chart triangulation at {:?}: {e}", node.uv)))
 }
 
 fn seed(
@@ -681,7 +683,7 @@ fn seed(
     let index = push(mesh, position, options)?;
     cdt.insert(Node { uv, mesh: index })
         .map(|_| ())
-        .map_err(|e| failure(format!("source chart triangulation: {e}")))
+        .map_err(|e| failure(format!("source chart triangulation at {uv:?}: {e}")))
 }
 
 pub(super) trait SurfaceSamples {
@@ -912,74 +914,111 @@ fn placed<'a>(
         carrier: &chart,
         closure: &closure,
     };
-    for lp in face.loops.iter().filter(|lp| lp.vertex.is_none()) {
-        let mut nodes = Vec::new();
-        for index in 0..lp.edges.len() {
-            let edge = &lp.edges[if lp.orientation {
-                index
-            } else {
-                lp.edges.len() - 1 - index
-            }];
-            let along = &shared[edge.edge.as_str()].nodes;
-            let forward = edge.forward == lp.orientation;
-            let place = |offset: usize| {
-                if forward {
-                    offset
+    // Read once without the poles, which most faces have none of nearby. Where that
+    // gives cause to look for them, it is read again beside those there are.
+    let mut by_poles = false;
+    loop {
+        let mut missed = false;
+        for lp in face.loops.iter().filter(|lp| lp.vertex.is_none()) {
+            let mut nodes: Vec<Node> = Vec::new();
+            for index in 0..lp.edges.len() {
+                let edge = &lp.edges[if lp.orientation {
+                    index
                 } else {
-                    along.len() - 1 - offset
-                }
-            };
-            let first = along[place(0)].1;
-            if let Some(previous) = nodes.last() {
-                let previous: &Node = previous;
-                if previous.mesh != first {
-                    return Err(failure("source trim edges do not form a connected loop"));
-                }
-                nodes.pop();
-            }
-            for offset in 0..along.len() {
-                let index = along[place(offset)].1;
-                let previous = nodes.last().map(|n: &Node| n.uv);
-                let point = mesh.positions[index];
-                let beside = surface.beside_pole(point, previous.unwrap_or(near), dec)?;
-                let mut uv = match beside.filter(|(_, off)| *off <= projection_target) {
-                    Some((uv, _)) => uv,
-                    None => chart.project(point, previous, projection_target, dec)?,
+                    lp.edges.len() - 1 - index
+                }];
+                let along = &shared[edge.edge.as_str()].nodes;
+                let forward = edge.forward == lp.orientation;
+                let place = |offset: usize| {
+                    if forward {
+                        offset
+                    } else {
+                        along.len() - 1 - offset
+                    }
                 };
-                if let Some(before) = previous {
-                    for (axis, period) in periods.iter().enumerate() {
-                        if let Some(period) = *period {
-                            uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                let first = along[place(0)].1;
+                if let Some(previous) = nodes.last() {
+                    if previous.mesh != first {
+                        return Err(failure("source trim edges do not form a connected loop"));
+                    }
+                    nodes.pop();
+                }
+                for offset in 0..along.len() {
+                    let index = along[place(offset)].1;
+                    let previous = nodes.last().map(|n: &Node| n.uv);
+                    let point = mesh.positions[index];
+                    let found = if by_poles {
+                        surface.beside_pole(point, (&nodes, near), dec)?
+                    } else {
+                        None
+                    };
+                    let mut uv = match found.filter(|(_, off)| *off <= projection_target) {
+                        Some((uv, _)) => uv,
+                        None => {
+                            let found = chart.project(point, previous, projection_target, dec);
+                            if by_poles {
+                                found?
+                            } else {
+                                // The poles may still lead to it.
+                                let found = optional(found)?;
+                                missed |= found.is_none();
+                                found.or(previous).unwrap_or(near)
+                            }
+                        }
+                    };
+                    uv = surface.same_side(uv, &nodes, dec)?;
+                    if let Some(before) = previous {
+                        for (axis, period) in periods.iter().enumerate() {
+                            if let Some(period) = *period {
+                                uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                            }
                         }
                     }
+                    if let Some(before) = previous.filter(|_| offset > 0) {
+                        let ends = [along[place(offset - 1)], along[place(offset)]];
+                        chords.push((
+                            edge.edge.as_str(),
+                            Chord {
+                                uv: [before, uv],
+                                points: ends.map(|(_, index)| mesh.positions[index]),
+                                slack: ends
+                                    .map(|(_, index)| corners.get(&index).copied().unwrap_or(0.0)),
+                                range: ends.map(|(at, _)| at),
+                            },
+                        ));
+                    }
+                    nodes.push(Node { uv, mesh: index });
                 }
-                if let Some(before) = previous.filter(|_| offset > 0) {
-                    let ends = [along[place(offset - 1)], along[place(offset)]];
-                    chords.push((
-                        edge.edge.as_str(),
-                        Chord {
-                            uv: [before, uv],
-                            points: ends.map(|(_, index)| mesh.positions[index]),
-                            slack: ends
-                                .map(|(_, index)| corners.get(&index).copied().unwrap_or(0.0)),
-                            range: ends.map(|(at, _)| at),
-                        },
-                    ));
-                }
-                nodes.push(Node { uv, mesh: index });
+            }
+            if nodes.len() < 4 || nodes.first().map(|n| n.mesh) != nodes.last().map(|n| n.mesh) {
+                return Err(failure("source trim loop is not closed"));
+            }
+            boundaries.push(nodes);
+        }
+        if by_poles {
+            break;
+        }
+        for nodes in &boundaries {
+            surface.look_past(nodes.iter().map(|node| node.uv), dec)?;
+            for node in nodes.iter().filter(|node| corners.contains_key(&node.mesh)) {
+                missed |= surface.narrow(node.uv, dec)?;
             }
         }
-        if nodes.len() < 4 || nodes.first().map(|n| n.mesh) != nodes.last().map(|n| n.mesh) {
-            return Err(failure("source trim loop is not closed"));
+        if missed {
+            surface.look(dec)?;
         }
-        boundaries.push(nodes);
+        if !surface.look_back(&boundaries, dec)? && !missed && !surface.known_pole() {
+            break;
+        }
+        by_poles = true;
+        boundaries.clear();
+        chords.clear();
     }
     let mut wanted = Vec::new();
     for (edge, chord) in chords {
+        // A straight edge too can bend on a chart, as one across a line turned
+        // about its end does.
         let curve = &shared[edge].curve;
-        if matches!(curve, EdgeCurve::Line(..)) {
-            continue;
-        }
         let mut places = surface.round_poles(&chord, &mut |at, dec| curve.value(at, dec), dec)?;
         let length = norm(sub(chord.points[1], chord.points[0]));
         if places.is_empty()

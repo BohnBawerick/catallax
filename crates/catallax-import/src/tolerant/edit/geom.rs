@@ -106,6 +106,12 @@ impl Bounds {
             })
         })
     }
+    /// How far a point is from the box: nothing inside it.
+    pub fn away(&self, p: V) -> f64 {
+        norm(std::array::from_fn(|i| {
+            (self.low[i] - p[i]).max(p[i] - self.high[i]).max(0.0)
+        }))
+    }
     pub fn holds(&self, p: V) -> bool {
         (0..3).all(|i| p[i] >= self.low[i] && p[i] <= self.high[i])
     }

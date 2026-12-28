@@ -14,10 +14,10 @@ use super::solid::Face;
 /// A piece of boundary travelled one way, with the face on its left.
 pub(crate) type Side = (usize, bool);
 
-/// How many chords of faces' boundaries were read. The questions asked of a
-/// face have no budget at hand, and a face with many holes is read over all
-/// its chords for each of them. So the count is kept here, and the step that
-/// asked pays it where it has a budget ([`super::solid::Read::charge`]).
+/// How many chords of faces' boundaries, and boxes of chords, were read. The
+/// questions asked of a face have no budget at hand, and a face with many
+/// holes is read for each of them. So the count is kept here, and the step
+/// that asked pays it where it has a budget ([`super::solid::Read::charge`]).
 pub(crate) type Visits = Arc<std::sync::atomic::AtomicU64>;
 
 /// A face's boundary in the parameters of its surface, as chords.
@@ -33,8 +33,7 @@ pub(crate) struct Chart {
     sides: BTreeSet<Side>,
     /// What the rows were read from.
     pieces: BTreeMap<usize, Arc<Curve>>,
-    /// How many chords the rows have in all, and where reading them counts.
-    chords: u64,
+    /// Where reading the rows counts.
     visits: Visits,
 }
 
@@ -45,6 +44,44 @@ struct Row {
     at: Vec<Uv>,
     /// How far the chords leave the piece, in millimetres.
     off: f64,
+    /// The parameters that all its points lie within, and those of each
+    /// stretch of [`STRETCH`] chords: a path or a point that is clear of a
+    /// box is clear of every chord in it, and none of them is read.
+    span: [Uv; 2],
+    stretches: Vec<[Uv; 2]>,
+}
+
+/// How many chords of a row have one box.
+const STRETCH: usize = 8;
+
+/// How many times farther to one side of a path's line than a row's chords
+/// may be off, beyond which the row is not read. What lies there cannot
+/// cross the path, and could only add that the path is told eight times
+/// over, where every reader of a path takes four times for as good as any.
+const CLEAR: f64 = 8.0;
+
+/// The parameters that points lie within.
+fn boxed(points: &[Uv]) -> [Uv; 2] {
+    let mut held = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    for p in points {
+        for i in 0..2 {
+            held[0][i] = held[0][i].min(p[i]);
+            held[1][i] = held[1][i].max(p[i]);
+        }
+    }
+    held
+}
+
+impl Row {
+    /// Boxes its points, once they are where they stay.
+    fn boxes(&mut self) {
+        self.span = boxed(&self.at);
+        let last = self.at.len() - 1;
+        self.stretches = (0..last.max(1))
+            .step_by(STRETCH)
+            .map(|k| boxed(&self.at[k..=(k + STRETCH).min(last)]))
+            .collect();
+    }
 }
 
 /// Where a path crosses a piece: how far along the path, and the sides it
@@ -142,7 +179,6 @@ impl Chart {
             rows: BTreeMap::new(),
             sides,
             pieces: BTreeMap::new(),
-            chords: 0,
             visits: Arc::clone(visits),
         };
         for (id, curve, range) in &pieces {
@@ -181,22 +217,32 @@ impl Chart {
                     dist(surface.point(middle), surface.point(at[k - 1])) / 4.0
                 })
                 .fold(0.0, f64::max);
-            out.rows.insert(id, Row { t, at, off });
+            let (span, stretches) = ([[0.0; 2]; 2], Vec::new());
+            let row = Row {
+                t,
+                at,
+                off,
+                span,
+                stretches,
+            };
+            out.rows.insert(id, row);
         }
         out.scale = out.scale.map(|s| if s > 0.0 { s } else { 1.0 });
         out.pieces = pieces
             .into_iter()
             .map(|(id, curve, _)| (id, curve))
             .collect();
-        out.chords = out.rows.values().map(|row| row.at.len() as u64).sum();
         out.close(corners);
+        for row in out.rows.values_mut() {
+            row.boxes();
+        }
         out
     }
 
-    /// Counts one reading of every chord.
-    fn visit(&self) {
+    /// Counts chords and boxes read.
+    fn visit(&self, read: u64) {
         self.visits
-            .fetch_add(self.chords, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(read, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Brings the ends of pieces that share a corner together. They may miss
@@ -293,9 +339,15 @@ impl Chart {
     /// it crosses a piece. With `exact`, the piece's own curve then says just
     /// where.
     fn crossings(&self, from: Uv, to: Uv, exact: bool) -> Path {
+        self.crossings_within(from, to, exact, CLEAR)
+    }
+
+    /// The crossings of a path, read from the chords within `clear` times
+    /// what they may be off of the path's line.
+    fn crossings_within(&self, from: Uv, to: Uv, exact: bool, clear: f64) -> Path {
         // What is left of a curve's distance from itself, in millimetres.
         const LAST: f64 = 1e-9;
-        self.visit();
+        let mut read = 0u64;
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let (a, b) = (flat(from), flat(to));
         let way = less(b, a);
@@ -308,14 +360,11 @@ impl Chart {
             };
         }
         // The turns of a row that the path can meet.
-        let shifts = |i: usize, row: &[Uv]| -> Vec<f64> {
+        let shifts = |i: usize, span: &[Uv; 2]| -> Vec<f64> {
             let Some(period) = self.periods[i] else {
                 return vec![0.0];
             };
-            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            for p in row {
-                (low, high) = (low.min(p[i]), high.max(p[i]));
-            }
+            let (low, high) = (span[0][i], span[1][i]);
             let first = ((from[i].min(to[i]) - high) / period).ceil() as i64;
             let last = ((from[i].max(to[i]) - low) / period).floor() as i64;
             (first..=last).map(|k| k as f64 * period).collect()
@@ -328,20 +377,73 @@ impl Chart {
                 turn(way, off) / whole,
             ]
         };
+        // How far a box of a row lies to one side of the path's line, with
+        // the row a whole turn on: nothing where the line goes through the
+        // box. The height over the line is a sum of what each parameter
+        // gives, so its least and its most over a box are sums of theirs.
+        let aside = |[low, high]: &[Uv; 2], [su, sv]: Uv| -> f64 {
+            let u = [low[0] + su, high[0] + su].map(|u| -way[1] * (u * self.scale[0] - a[0]));
+            let v = [low[1] + sv, high[1] + sv].map(|v| way[0] * (v * self.scale[1] - a[1]));
+            let least = (u[0].min(u[1]) + v[0].min(v[1])) / whole;
+            let most = (u[0].max(u[1]) + v[0].max(v[1])) / whole;
+            least.max(-most).max(0.0)
+        };
         // Places where the path is told by too little: where, how far to
         // either side, and how clearly.
         let mut doubts: Vec<[f64; 3]> = Vec::new();
         let mut found: Vec<(Crossing, f64)> = Vec::new();
-        for (&piece, Row { t, at: row, off }) in &self.rows {
+        for (&piece, own) in &self.rows {
+            let Row {
+                t,
+                at: row,
+                off,
+                span,
+                stretches,
+            } = own;
             let reach = 4.0 * off + LAST;
-            for (su, sv) in shifts(0, row)
+            let last = row.len() - 1;
+            for (su, sv) in shifts(0, span)
                 .into_iter()
-                .flat_map(|su| shifts(1, row).into_iter().map(move |sv| (su, sv)))
+                .flat_map(|su| shifts(1, span).into_iter().map(move |sv| (su, sv)))
             {
-                let points: Vec<[f64; 2]> = row
+                read += 1;
+                if aside(span, [su, sv]) > clear * reach {
+                    continue;
+                }
+                // The stretches that the path's line comes near, as runs of
+                // chords from one point of the row to another.
+                let mut runs: Vec<[usize; 2]> = Vec::new();
+                for (n, held) in stretches.iter().enumerate() {
+                    read += 1;
+                    if aside(held, [su, sv]) > clear * reach {
+                        continue;
+                    }
+                    let (from, to) = (n * STRETCH, ((n + 1) * STRETCH).min(last));
+                    match runs.last_mut() {
+                        Some(run) if run[1] == from => run[1] = to,
+                        _ => runs.push([from, to]),
+                    }
+                }
+                // Their points along the path and across it, with the point
+                // before each run and the one after it: whether a piece
+                // turns back at a point is read from the points beside it.
+                let mapped: Vec<(usize, Vec<[f64; 2]>)> = runs
                     .iter()
-                    .map(|p| split(flat([p[0] + su, p[1] + sv])))
+                    .map(|[from, to]| {
+                        let (low, high) = (from.saturating_sub(1), (to + 1).min(last));
+                        let points = row[low..=high]
+                            .iter()
+                            .map(|p| split(flat([p[0] + su, p[1] + sv])))
+                            .collect();
+                        (low, points)
+                    })
                     .collect();
+                read += mapped.iter().map(|run| run.1.len() as u64).sum::<u64>();
+                let point = |k: usize| -> [f64; 2] {
+                    let run = mapped.iter().rev().find(|run| run.0 <= k);
+                    let (low, points) = run.expect("a point of a run");
+                    points[k - low]
+                };
                 // A point of the piece itself, near one of its chords' ends.
                 let on = |t: f64, near: usize| {
                     let p = self.uv(self.pieces[&piece].point(t), Some(row[near]));
@@ -349,22 +451,23 @@ impl Chart {
                 };
                 // Two parameters between which the piece crosses the path.
                 let mut spans: Vec<([f64; 2], [[f64; 2]; 2], usize)> = Vec::new();
-                for (k, [x, h]) in points.iter().enumerate() {
+                for k in runs.iter().flat_map(|[from, to]| *from..=*to) {
+                    let [x, h] = point(k);
                     // A path near an end, or near where a piece turns back,
                     // is told by too little.
-                    let ends = k == 0 || k + 1 == points.len();
-                    let turns = !ends && (points[k - 1][1] - h) * (points[k + 1][1] - h) > 0.0;
-                    if !(ends || turns) || !(-reach..=whole + reach).contains(x) {
+                    let ends = k == 0 || k == last;
+                    let turns = !ends && (point(k - 1)[1] - h) * (point(k + 1)[1] - h) > 0.0;
+                    if !(ends || turns) || !(-reach..=whole + reach).contains(&x) {
                         continue;
                     }
                     if !exact || ends || h.abs() > reach {
                         let reach = if exact { LAST } else { reach };
-                        doubts.push([*x, reach, h.abs() / reach]);
+                        doubts.push([x, reach, h.abs() / reach]);
                         continue;
                     }
                     // Where the piece itself turns back, and the two crossings
                     // that no chord has if it goes over the path there.
-                    let up = if points[k - 1][1] < *h { 1.0 } else { -1.0 };
+                    let up = if point(k - 1)[1] < h { 1.0 } else { -1.0 };
                     const SHARE: f64 = 0.618_034;
                     let (mut low, mut high) = (t[k - 1], t[k + 1]);
                     let (mut c, mut d) = (high - SHARE * (high - low), low + SHARE * (high - low));
@@ -388,12 +491,13 @@ impl Chart {
                         (d, at_d)
                     };
                     doubts.push([there[0], LAST, there[1].abs() / LAST]);
-                    if (there[1] > 0.0) != (*h > 0.0) && (points[k - 1][1] > 0.0) == (*h > 0.0) {
-                        spans.push(([t[k - 1], top], [points[k - 1], there], k));
-                        spans.push(([top, t[k + 1]], [there, points[k + 1]], k));
+                    if (there[1] > 0.0) != (h > 0.0) && (point(k - 1)[1] > 0.0) == (h > 0.0) {
+                        spans.push(([t[k - 1], top], [point(k - 1), there], k));
+                        spans.push(([top, t[k + 1]], [there, point(k + 1)], k));
                     }
                 }
-                for (k, pair) in points.windows(2).enumerate() {
+                for k in runs.iter().flat_map(|[from, to]| *from..*to) {
+                    let pair = [point(k), point(k + 1)];
                     // A chord that keeps to the path says nothing of it over
                     // all its length.
                     let far = pair[0][1].abs().max(pair[1][1].abs());
@@ -467,6 +571,7 @@ impl Chart {
                 }
             }
         }
+        self.visit(read);
         found.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
         let (clear, sure) = (0..=found.len())
             .map(|i| {
@@ -692,23 +797,59 @@ impl Chart {
 
     /// How far a point is from the chords of the boundary, in millimetres.
     fn room(&self, uv: Uv) -> f64 {
-        self.visit();
+        self.room_past(uv, 1.0 + 1e-9)
+    }
+
+    /// How far a point is from the chords, read from the boxes that are no
+    /// more than `past` times farther off than the nearest chord so far.
+    fn room_past(&self, uv: Uv, past: f64) -> f64 {
         let flat = |p: Uv| [p[0] * self.scale[0], p[1] * self.scale[1]];
         let q = flat(uv);
-        let mut least = f64::INFINITY;
-        for pair in self.rows.values().flat_map(|row| row.at.windows(2)) {
-            let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + pair[1][i]));
-            let shift = less(self.onto(middle, uv), middle);
-            let [a, b] = [pair[0], pair[1]].map(|p| flat([p[0] + shift[0], p[1] + shift[1]]));
-            let (way, off) = (less(b, a), less(q, a));
-            let long = way[0] * way[0] + way[1] * way[1];
-            let s = if long > 0.0 {
-                ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            least = least.min((off[0] - s * way[0]).hypot(off[1] - s * way[1]));
+        // No chord in a box is nearer the point than this, on whatever turn
+        // each of them is taken.
+        let clear = |[low, high]: &[Uv; 2]| -> f64 {
+            let gap: Uv = std::array::from_fn(|i| {
+                let apart = |by: f64| (low[i] + by - uv[i]).max(uv[i] - high[i] - by).max(0.0);
+                match self.periods[i] {
+                    Some(turn) if high[i] - low[i] >= turn => 0.0,
+                    Some(turn) => {
+                        let by = ((uv[i] - 0.5 * (low[i] + high[i])) / turn).round() * turn;
+                        apart(by - turn).min(apart(by)).min(apart(by + turn))
+                    }
+                    None => apart(0.0),
+                }
+            });
+            (gap[0] * self.scale[0]).hypot(gap[1] * self.scale[1])
+        };
+        let (mut least, mut read) = (f64::INFINITY, 0u64);
+        for row in self.rows.values() {
+            let last = row.at.len() - 1;
+            for (n, held) in row.stretches.iter().enumerate() {
+                read += 1;
+                // A box that is farther off than the nearest chord so far
+                // holds none nearer.
+                if clear(held) > least * past {
+                    continue;
+                }
+                let chords = &row.at[n * STRETCH..=((n + 1) * STRETCH).min(last)];
+                read += chords.len() as u64;
+                for pair in chords.windows(2) {
+                    let middle = std::array::from_fn(|i| 0.5 * (pair[0][i] + pair[1][i]));
+                    let shift = less(self.onto(middle, uv), middle);
+                    let [a, b] =
+                        [pair[0], pair[1]].map(|p| flat([p[0] + shift[0], p[1] + shift[1]]));
+                    let (way, off) = (less(b, a), less(q, a));
+                    let long = way[0] * way[0] + way[1] * way[1];
+                    let s = if long > 0.0 {
+                        ((off[0] * way[0] + off[1] * way[1]) / long).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    least = least.min((off[0] - s * way[0]).hypot(off[1] - s * way[1]));
+                }
+            }
         }
+        self.visit(read);
         least
     }
 
@@ -810,5 +951,167 @@ impl Chart {
             .chain(ready)
             .map(|(_, uv)| self.surface.point(held(uv)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use catallax_numbers::Decider;
+
+    use super::*;
+    use crate::tolerant::edit::boolean::{Kind, boolean};
+    use crate::tolerant::edit::drill::{DrillBand, solid};
+    use crate::tolerant::edit::solid::Solid;
+
+    /// A rod about an axis.
+    fn rod(o: V, z: V, radius: f64, long: f64) -> Solid {
+        let band = DrillBand {
+            depth: [0.0, long],
+            radius: [radius; 2],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        solid(o, z, &[band]).expect("a rod")
+    }
+
+    /// A disc with nine bores and a slanted blind bore into its wall: flat
+    /// faces with many holes, and a round one with a hole in it.
+    fn drilled() -> Solid {
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let mut disc = rod([0.0; 3], up, 30.0, 10.0);
+        for k in 0..9 {
+            let (sine, cosine) = (0.7 * f64::from(k)).sin_cos();
+            let far = 6.0 + 2.2 * f64::from(k);
+            let bore = rod(
+                [far * cosine, far * sine, -5.0],
+                up,
+                1.0 + 0.1 * f64::from(k),
+                20.0,
+            );
+            disc = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
+        }
+        let side = rod([40.0, -2.0, 4.0], [-1.0, 0.2, 0.1], 2.0, 12.0);
+        boolean(&disc, &side, Kind::Subtract, dec).expect("a bore into the wall")
+    }
+
+    fn chart_of(solid: &Solid, face: usize, visits: &Visits) -> Chart {
+        let uses = || solid.faces[face].loops.iter().flatten();
+        let pieces = uses().map(|u| {
+            let e = &solid.edges[u.edge];
+            (u.edge, Arc::clone(&e.curve), e.range)
+        });
+        let sides = uses().map(|u| (u.edge, u.forward)).collect();
+        let corners = |edge: usize| solid.edges[edge].ends.map(|v| (v, solid.vertices[v].tol));
+        Chart::new(&solid.faces[face], pieces, sides, &corners, visits)
+    }
+
+    /// A path reads the chords its line comes near and tells what it tells
+    /// when it reads every chord of the face, and the room of a point is
+    /// the same read either way. Read near, a face with many holes costs a
+    /// path a fraction of its chords.
+    #[test]
+    fn a_path_reads_the_chords_near_it_and_tells_the_same() {
+        let body = drilled();
+        let (near, all) = (Visits::default(), Visits::default());
+        let order = std::sync::atomic::Ordering::Relaxed;
+        let mut paths = 0;
+        for face in 0..body.faces.len() {
+            if body.faces[face].loops.is_empty() {
+                continue;
+            }
+            let charts = [chart_of(&body, face, &near), chart_of(&body, face, &all)];
+            let pieces: Vec<usize> = charts[0].rows.keys().copied().collect();
+            for k in 0..200 {
+                // From a spot on one piece to past a spot on another, and
+                // from beside the first across the face.
+                let a = charts[0].spot(pieces[k % pieces.len()], k);
+                let b =
+                    charts[0].onto(charts[0].spot(pieces[(7 * k + 3) % pieces.len()], 5 * k), a);
+                let s = 0.3 + 0.1 * (k % 5) as f64;
+                let from: Uv = std::array::from_fn(|i| a[i] + s * (b[i] - a[i]));
+                let to: Uv = std::array::from_fn(|i| b[i] + 0.05 * (b[i] - a[i]));
+                for exact in [false, true] {
+                    let one = charts[0].crossings_within(from, to, exact, CLEAR);
+                    let two = charts[1].crossings_within(from, to, exact, f64::INFINITY);
+                    let told = |path: &Path| -> Vec<(u64, Side, Side)> {
+                        let all = path.crossings.iter();
+                        all.map(|c| (c.at.to_bits(), c.from, c.to)).collect()
+                    };
+                    assert_eq!(told(&one), told(&two), "face {face}, path {k}");
+                    let capped = |clear: &[f64]| -> Vec<u64> {
+                        clear.iter().map(|x| x.min(4.0).to_bits()).collect()
+                    };
+                    assert_eq!(
+                        capped(&one.clear),
+                        capped(&two.clear),
+                        "face {face}, path {k}"
+                    );
+                    assert_eq!(
+                        capped(&one.sure),
+                        capped(&two.sure),
+                        "face {face}, path {k}"
+                    );
+                    paths += 1;
+                }
+                let room = [
+                    charts[0].room_past(from, 1.0 + 1e-9),
+                    charts[1].room_past(from, f64::INFINITY),
+                ];
+                assert_eq!(
+                    room[0].to_bits(),
+                    room[1].to_bits(),
+                    "face {face}, point {k}"
+                );
+            }
+        }
+        assert!(paths > 1000, "{paths}");
+        let (near, all) = (near.load(order), all.load(order));
+        assert!(2 * near < all, "{near} of {all} chords read");
+    }
+
+    /// The nearest chord of an edge is the same read from the nearest box
+    /// on as read chord by chord, to the last digit and at the same place.
+    #[test]
+    fn the_nearest_chord_is_found_without_reading_every_one() {
+        use crate::tolerant::edit::geom::{add, along, dist, dot, sub};
+        use crate::tolerant::edit::solid::Chords;
+        let body = drilled();
+        let mut asked = 0;
+        for (k, edge) in body.edges.iter().enumerate() {
+            let chords = Chords::of(edge, 1e-3);
+            for n in 0..40 {
+                // Points on the edge, beside it and far from it.
+                let s = (0.381_966 + 0.618_034 * f64::from(n)).fract();
+                let on = edge
+                    .curve
+                    .point(edge.range[0] + s * (edge.range[1] - edge.range[0]));
+                let off = [0.0, 0.3, 7.0, 90.0][(n % 4) as usize];
+                let q = add(on, [off, -0.5 * off, 0.25 * off]);
+                let mut best = (f64::INFINITY, chords.t[0]);
+                for i in 0..chords.p.len() - 1 {
+                    let (a, b) = (chords.p[i], chords.p[i + 1]);
+                    let d = sub(b, a);
+                    let l = dot(d, d);
+                    let s = if l > 0.0 {
+                        (dot(sub(q, a), d) / l).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let gap = dist(q, along(a, d, s));
+                    if gap < best.0 {
+                        best = (gap, chords.t[i] + (chords.t[i + 1] - chords.t[i]) * s);
+                    }
+                }
+                let found = chords.nearest(q);
+                assert_eq!(
+                    (found.0.to_bits(), found.1.to_bits()),
+                    (best.0.to_bits(), best.1.to_bits()),
+                    "edge {k}, point {n}"
+                );
+                asked += 1;
+            }
+        }
+        assert!(asked > 400, "{asked}");
     }
 }

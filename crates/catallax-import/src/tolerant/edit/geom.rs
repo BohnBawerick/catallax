@@ -3330,7 +3330,7 @@ mod tests {
                     z: cross(x, y),
                 };
                 let ring = Surface::Revolution {
-                    curve: Box::new(Curve::circle(circle, 6.0)),
+                    curve: Profile::from(Curve::circle(circle, 6.0)),
                     f,
                     range,
                 };

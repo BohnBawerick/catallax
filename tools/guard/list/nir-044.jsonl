@@ -4,7 +4,7 @@
 
 {"part":"nir-044","step":"hole","do":[{"at":[{"direction":["-0","1","-0"],"id":"a","point":["-7.933333","28.664371","48"]}],"depth":"through","diameter":"3.5","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6325.815329585947,"within":14.956883752569453,"file":6325.68695},"truth":6325.686951,"truth_by":"occt"}
 
-{"part":"nir-044","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#543"}},"step":"part"}}],"thickness":"0.84"}],"answer":{"code":"tolerant.gate","is":"refused"}}
+{"part":"nir-044","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#543"}},"step":"part"}}],"thickness":"0.84"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2213.3353849699743,"within":22.338654453977824,"file":2213.52889}}
 
 {"part":"nir-044","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6541.608162068009,"within":14.196983549534673,"file":6541.505906},"truth":6541.505906,"truth_by":"occt"}
 

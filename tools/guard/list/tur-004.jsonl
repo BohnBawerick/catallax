@@ -2,12 +2,12 @@
 
 {"part":"tur-004","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["10.388854","-12.34821","2.329504"]},"size":["17","21","9.7"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":12171.642153611088,"within":32.71913104896236,"file":12173.04448}}
 
-{"part":"tur-004","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["-6.651558","-17.193967","-10.581308"]}],"depth":"through","diameter":"0.29","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":12401.754487818469,"within":33.57735262294603,"file":12403.43174},"truth":12403.36151,"truth_by":"occt"}
+{"part":"tur-004","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["-6.651558","-17.193967","-10.581308"]}],"depth":"through","diameter":"0.29","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":12401.754487818389,"within":33.57735262293434,"file":12403.43174},"truth":12403.36151,"truth_by":"occt"}
 
 {"part":"tur-004","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#9934"}},"step":"part"}}],"thickness":"1.1"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
 
-{"part":"tur-004","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":12402.97073882128,"within":33.48029688867707,"file":12404.77073},"truth":12404.61057,"truth_by":"occt"}
+{"part":"tur-004","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":12402.970738821632,"within":33.48029688867153,"file":12404.77073},"truth":12404.61057,"truth_by":"occt"}
 
 {"part":"tur-004","step":"move","do":{"body":0,"by":"1.1","face":"#9934"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
 
-{"part":"tur-004","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#9908"}},"step":"part"},{"role":{"imported":{"key":"#9926"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.95"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":12401.76066918188,"within":33.47577690186983,"file":12413.8144}}
+{"part":"tur-004","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#9908"}},"step":"part"},{"role":{"imported":{"key":"#9926"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.95"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":12401.7606691818,"within":33.47577690185559,"file":12413.8144}}

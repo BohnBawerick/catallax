@@ -1,4 +1,4 @@
-{"part":"d-plate-2","step":"open","file":"tools/guard/parts/d-plate-2.step","chord":"0.005","seconds":9,"answer":{"closed":"closed","is":"approx","read":false,"reopen":"refused:numbers.work-limit","solids":1,"volume":5999.9999999999845,"within":15.507585205401544,"file":6000},"fault":"a dented spline plate: opening it uses up the work since batch 64","truth":6000,"truth_by":"occt"}
+{"part":"d-plate-2","step":"open","file":"tools/guard/parts/d-plate-2.step","chord":"0.005","seconds":9,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":5999.999999999981,"within":15.507585205127592,"file":6000},"truth":6000,"truth_by":"occt"}
 
 {"part":"d-plate-2","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["34.8","23.6","12.847425"]},"size":["20","15","2.8"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5627.001752278052,"within":15.50758483745698,"file":5627.001804},"truth":5627.001818,"truth_by":"occt"}
 

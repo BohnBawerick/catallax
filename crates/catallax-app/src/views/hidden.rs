@@ -231,6 +231,7 @@ fn spline_carrier(
     }
     let geo = Geo::Spline {
         spans: geo::decompose(spline.degree(), &knots, &ctrl),
+        whole: Default::default(),
     };
     let closed = curve_is_closed(scratch.geom(), curve, dec)?;
     Ok(Carrier {

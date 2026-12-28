@@ -4,7 +4,7 @@
 
 {"part":"umb-004","step":"hole","do":[{"at":[{"direction":["-0","1","-0"],"id":"a","point":["-0.066207","-19.133953","-6.206231"]}],"depth":"through","diameter":"4.7","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":13311.002373021614,"within":44.80064005335001,"file":13310.66863},"truth":13310.66863,"truth_by":"occt"}
 
-{"part":"umb-004","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1506"}},"step":"part"}}],"thickness":"1.1"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:numbers.work-limit","solids":1,"volume":6530.339162847385,"within":66.79210121909769,"file":6530.711423}}
+{"part":"umb-004","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1506"}},"step":"part"}}],"thickness":"1.1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6530.339162841121,"within":66.79210122490807,"file":6530.711344}}
 
 {"part":"umb-004","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":13489.732091943384,"within":44.32082565975416,"file":13489.42742},"truth":13489.42742,"truth_by":"occt"}
 

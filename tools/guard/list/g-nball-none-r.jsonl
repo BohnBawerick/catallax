@@ -1,6 +1,6 @@
 {"part":"g-nball-none-r","step":"open","file":"tools/guard/parts/g-nball-none-r.step","work":100000000,"chord":"0.0024","seconds":49,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1435.9852794936803,"within":1.4774871679853103,"file":1436.759278},"truth":1436.759278,"truth_by":"occt"}
 
-{"part":"g-nball-none-r","step":"cut","do":[{"id":"base","op":"block","size":["60","60","40"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},{"id":"cut0","op":"boolean","kind":"subtract","target":"base","tool":"part"}],"answer":{"code":"tolerant.trace","is":"refused"},"fault":"a ball written as a spline: this built at batch 65 and is refused since batch 66","truth":142563.2407,"truth_by":"occt"}
+{"part":"g-nball-none-r","step":"cut","do":[{"id":"base","op":"block","size":["60","60","40"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},{"id":"cut0","op":"boolean","kind":"subtract","target":"base","tool":"part"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":142564.01472052143,"within":41.79930833221354,"file":142563.2407},"truth":142563.2407,"truth_by":"occt"}
 
 {"part":"g-nball-none-r","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["30","30","27.484974"]}],"depth":"through","diameter":"2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1392.2453468515905,"within":1.6712710573757708,"file":1393.002056},"truth":1393.002106,"truth_by":"occt"}
 

@@ -136,7 +136,7 @@ fn off_seam_start(
             continue;
         };
         // Binary64 inverses only choose the start.
-        let source = numerical_embedding::nurbs::Surface64::new(atlas.source(), dec)?;
+        let source = catallax_shapes::binary64::Net::read(atlas.source(), dec)?;
         let domain = atlas.source().domain();
         let region: [[f64; 2]; 2] =
             std::array::from_fn(|a| [domain[a][0].to_f64_nearest(), domain[a][1].to_f64_nearest()]);
@@ -152,7 +152,7 @@ fn off_seam_start(
                 .evaluate_box([&t, &t], 128, dec)?
                 .map(|v| v.mid());
             let target = point.each_ref().map(Rational::to_f64_nearest);
-            let p = source.invert(target, region, None, dec)?[axis];
+            let p = numerical_embedding::nurbs::invert(&source, target, region, None, dec)?[axis];
             let clearance = (p - lo).min(hi - p);
             if best.as_ref().is_none_or(|(most, _)| clearance > *most) {
                 best = Some((clearance, point));

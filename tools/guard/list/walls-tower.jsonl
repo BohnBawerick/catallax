@@ -4,7 +4,7 @@
 
 {"part":"walls-tower","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["20","13.333333","-1.56205"]}],"depth":"through","diameter":"6.5","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":35303.155479525616,"within":3.530315547952562e-05,"file":35303.15548},"truth":35303.15548,"truth_by":"occt"}
 
-{"part":"walls-tower","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#425"}},"step":"part"}}],"thickness":"1.6"}],"answer":{"closed":"closed","is":"exact","reopen":"refused:numbers.work-limit","solids":1,"volume":9142.694877197131,"within":9.142694877197132e-06,"file":9142.694877},"truth":9142.694877,"truth_by":"occt"}
+{"part":"walls-tower","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#425"}},"step":"part"}}],"thickness":"1.6"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":9142.694877197131,"within":9.142694877197132e-06,"file":9142.694877},"truth":9142.694877,"truth_by":"occt"}
 
 {"part":"walls-tower","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":36000,"within":3.6e-05,"file":36000},"truth":36000,"truth_by":"occt"}
 

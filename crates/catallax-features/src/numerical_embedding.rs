@@ -36,7 +36,8 @@ pub(crate) mod nurbs;
 mod planar;
 mod rings;
 mod seams;
-use nurbs::{Curve64, Surface64, concatenate, distance, dot, interpolate, lerp, sub};
+use catallax_shapes::binary64::{Conic, Knot, Net, Strand};
+use nurbs::{concatenate, distance, dot, interpolate, lerp, sub};
 
 const BITS: u32 = 128;
 const SAMPLE_BITS: u32 = 64;
@@ -157,7 +158,7 @@ fn embeds_with(model: &Model, body: BodyId, whole: &BTreeSet<FaceId>) -> bool {
 }
 
 struct SplineFace {
-    surface: Surface64,
+    surface: Net,
     // Binary64 copy of `bounds`, where inversion searches and snaps.
     region: [[f64; 2]; 2],
     // Exact parameter box that admitted trims stay inside: the patch domain,
@@ -170,7 +171,7 @@ struct SplineFace {
 }
 
 impl SplineFace {
-    fn new(surface: Surface64, bounds: [[Rational; 2]; 2]) -> Self {
+    fn new(surface: Net, bounds: [[Rational; 2]; 2]) -> Self {
         Self {
             surface,
             region: bounds
@@ -194,9 +195,7 @@ impl SplineFace {
         let Some(axis) = self.periodic else {
             return Ok([start.clone(), start.clone()]);
         };
-        let toward = self
-            .surface
-            .invert(next, self.region, Some(start.approx), dec)?;
+        let toward = nurbs::invert(&self.surface, next, self.region, Some(start.approx), dec)?;
         if distance(self.surface.point(toward), next) > tolerances.sample {
             return Err(fit_failure("a ring's next point has no band parameter"));
         }
@@ -282,26 +281,23 @@ fn carrier<'a>(surface: &'a Surface, dec: &mut Decider) -> Result<Carrier<'a>, R
     };
     Ok(match surface {
         Surface::Plane(plane) => Carrier::Plane(plane),
-        Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
-            Carrier::Spline(Box::new(SplineFace::new(
-                Surface64::new(patch.carrier(), dec)?,
-                patch.domain().clone(),
-            )))
-        }
+        Surface::BSpline(SplineSupport::RationalPatch(patch)) => Carrier::Spline(Box::new(
+            SplineFace::new(Net::read(patch.carrier(), dec)?, patch.domain().clone()),
+        )),
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
             dec.charge_work(atlas.charts().len() as u64)?;
             // A logical face covers only its own charts of the source; the
             // other rows of a closed source are a different face, and
             // admission keeps every trim on these charts.
             let bounds = bounds(&mut atlas.charts().iter().map(|chart| chart.patch().domain()));
-            let mut face = SplineFace::new(Surface64::new(atlas.source(), dec)?, bounds);
+            let mut face = SplineFace::new(Net::read(atlas.source(), dec)?, bounds);
             face.periodic = closed_axis(atlas, &face.bounds);
             Carrier::Spline(Box::new(face))
         }
         Surface::BSpline(source) => {
             let source = source.carrier();
             Carrier::Spline(Box::new(SplineFace::new(
-                Surface64::new(source, dec)?,
+                Net::read(source, dec)?,
                 source.domain().map(|range| range.map(Clone::clone)),
             )))
         }
@@ -352,7 +348,7 @@ impl<'a> ParametricFace<'a> {
         dec: &mut Decider,
     ) -> Result<[f64; 2], Refusal> {
         match self {
-            Self::Spline(face) => face.surface.invert(point, face.region, previous, dec),
+            Self::Spline(face) => nurbs::invert(&face.surface, point, face.region, previous, dec),
             Self::Native(surface) => {
                 let mut p = [exact(point[0])?, exact(point[1])?, exact(point[2])?]
                     .each_ref()
@@ -464,8 +460,8 @@ impl Circle64 {
     }
 
     pub(crate) fn point(&self, t: f64) -> [f64; 3] {
-        let (sin, cos) = libm::sincos(t);
-        std::array::from_fn(|i| self.center[i] + self.radius * (self.x[i] * cos + self.y[i] * sin))
+        let [[x, y], ..] = Conic::Ellipse([self.radius; 2]).jet(t);
+        std::array::from_fn(|i| self.center[i] + x * self.x[i] + y * self.y[i])
     }
 
     pub(crate) fn phase(&self, point: [f64; 3]) -> f64 {
@@ -477,7 +473,7 @@ impl Circle64 {
 enum Native {
     Line { origin: [f64; 3], dir: [f64; 3] },
     Circle(Circle64),
-    Spline(Curve64),
+    Spline(Strand),
 }
 
 impl Native {
@@ -492,7 +488,7 @@ impl Native {
                 ],
             },
             Curve::Circle(circle) => Self::Circle(Circle64::new(circle, dec)?),
-            Curve::BSpline(spline) => Self::Spline(Curve64::new(spline, dec)?),
+            Curve::BSpline(spline) => Self::Spline(Strand::read(spline, dec)?),
             _ => unreachable!("retained primitive curve"),
         })
     }
@@ -700,25 +696,14 @@ fn native_uv(
     ];
     let endpoint_errors =
         std::array::from_fn::<_, 2, _>(|i| distance(source_ends[i], surface_ends[i]));
-    let chart_knots = face.spline().map(|face| {
-        [0, 1].map(|axis| {
-            let knots = face.surface.internal_knots(axis);
-            (
-                knots.len(),
-                knots
-                    .iter()
-                    .enumerate()
-                    // Repeated knots are stored as identical values.
-                    .filter(|(i, knot)| *i == 0 || knot.to_bits() != knots[*i - 1].to_bits())
-                    .count(),
-            )
-        })
-    });
+    let chart_knots = face
+        .spline()
+        .map(|face| [0, 1].map(|axis| face.surface.breaks(axis).len()));
     let chart_jets = face
         .spline()
-        .map(|face| ends.map(|uv| face.surface.jet(uv.approx)));
+        .map(|face| ends.map(|uv| face.surface.jet(uv.approx, Knot::Starts)));
     Err(fit_failure(format!(
-        "native UV {stage} residual {error:e} mm exceeds {limit:e} mm at parameter {parameter:e} with density {density}; endpoint residuals {endpoint_errors:?}, curve ends {source_ends:?}, surface ends {surface_ends:?}, chart knot counts (total, unique) {chart_knots:?}, endpoint jets {chart_jets:?}"
+        "native UV {stage} residual {error:e} mm exceeds {limit:e} mm at parameter {parameter:e} with density {density}; endpoint residuals {endpoint_errors:?}, curve ends {source_ends:?}, surface ends {surface_ends:?}, inner chart knots {chart_knots:?}, endpoint jets {chart_jets:?}"
     )))
 }
 
@@ -1408,13 +1393,15 @@ fn embed(
                                 .position
                                 .each_ref()
                                 .map(Rational::to_f64_nearest);
-                            let seed = spline.surface.corner_at(
+                            let seed = nurbs::corner_at(
+                                &spline.surface,
                                 target,
                                 spline.region,
                                 tolerances.sample,
                                 dec,
                             )?;
-                            let at = spline.surface.invert(target, spline.region, seed, dec)?;
+                            let at =
+                                nurbs::invert(&spline.surface, target, spline.region, seed, dec)?;
                             if distance(spline.surface.point(at), target) > tolerances.sample {
                                 return Err(fit_failure("a vertex has no spline face parameter"));
                             }
@@ -1600,7 +1587,7 @@ fn embed(
                         // a periodic parameter away; it is then moved by
                         // those turns. What is compared is the turn, and
                         // admission measures the gap.
-                        let reading = Curve64::new(curve, dec)?;
+                        let reading = Strand::read(curve, dec)?;
                         let [lo, hi] = curve.domain();
                         let periodic = match parametric {
                             ParametricFace::Native(surface) => surface
@@ -2551,7 +2538,7 @@ mod tests {
         )
         .unwrap();
         let face = SplineFace::new(
-            Surface64::new(&source, &mut dec).unwrap(),
+            Net::read(&source, &mut dec).unwrap(),
             std::array::from_fn(|_| [Rational::zero(), Rational::one()]),
         );
         let ends = [0, 1].map(|u| Uv {
@@ -2632,7 +2619,7 @@ mod tests {
         )
         .unwrap();
         SplineFace::new(
-            Surface64::new(&source, &mut dec).unwrap(),
+            Net::read(&source, &mut dec).unwrap(),
             [[Rational::zero(), third], [tenth, two_thirds]],
         )
     }

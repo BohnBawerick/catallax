@@ -14,7 +14,7 @@ use catallax_shapes::SplineBoundary;
 
 /// A spline face that is a whole closed band of its source.
 pub(super) struct Band<'a> {
-    pub(super) surface: &'a Surface64,
+    pub(super) surface: &'a Net,
     pub(super) region: [[f64; 2]; 2],
     pub(super) axis: usize,
 }
@@ -33,7 +33,7 @@ impl Band<'_> {
         sample: f64,
         dec: &mut Decider,
     ) -> Result<[f64; 2], Refusal> {
-        let uv = self.surface.invert(point, self.region, seed, dec)?;
+        let uv = nurbs::invert(self.surface, point, self.region, seed, dec)?;
         if distance(self.surface.point(uv), point) > sample {
             return Err(fit_failure("a ring point has no band parameter"));
         }
@@ -43,7 +43,7 @@ impl Band<'_> {
 
 /// A band's binary64 carrier, its parameter region and the axis along which
 /// it closes.
-pub(super) type BandCarrier = (Surface64, [[f64; 2]; 2], usize);
+pub(super) type BandCarrier = (Net, [[f64; 2]; 2], usize);
 
 /// The band beside a face, from its carrier, if it is one.
 pub(super) fn band_carrier(
@@ -73,7 +73,7 @@ pub(super) fn band_carrier(
         return Ok(None);
     };
     let region = bounds.map(|side| side.map(|value| value.to_f64_nearest()));
-    Ok(Some((Surface64::new(atlas.source(), dec)?, region, axis)))
+    Ok(Some((Net::read(atlas.source(), dec)?, region, axis)))
 }
 
 /// Where a ring crosses its band's seam: the trace piece, in the curve's own

@@ -1,13 +1,13 @@
 {"part":"pole-ndome_t10_b1e-07_rest","step":"open","file":"tools/guard/parts/pole-ndome_t10_b1e-07_rest.step","chord":"0.0026","seconds":7,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1186.9906314200787,"within":1.7938319262480185,"file":1187.54143},"truth":1187.54143,"truth_by":"occt"}
 
-{"part":"pole-ndome_t10_b1e-07_rest","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["2.16","2.159999","4.34"]},"size":["9","9","3.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"code":"tolerant.trace","is":"refused"}}
+{"part":"pole-ndome_t10_b1e-07_rest","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["2.16","2.159999","4.34"]},"size":["9","9","3.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1173.293151766016,"within":1.8192313242456986,"file":1173.823157}}
 
-{"part":"pole-ndome_t10_b1e-07_rest","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["2.988205","5.202786","-0.528015"]}],"depth":"through","diameter":"0.13","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"code":"tolerant.trace","is":"refused"}}
+{"part":"pole-ndome_t10_b1e-07_rest","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["2.988205","5.202786","-0.528015"]}],"depth":"through","diameter":"0.13","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1186.9216672606938,"within":1.799366116709945,"file":1187.472063}}
 
 {"part":"pole-ndome_t10_b1e-07_rest","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#544"}},"step":"part"}}],"thickness":"0.53"}],"answer":{"code":"tolerant.geometry","is":"refused"}}
 
-{"part":"pole-ndome_t10_b1e-07_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"tolerant.trace","is":"refused"},"truth":1187.54143,"truth_by":"occt"}
+{"part":"pole-ndome_t10_b1e-07_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1186.9905729730299,"within":1.7939079458491212,"file":1187.541301},"truth":1187.54143,"truth_by":"occt"}
 
 {"part":"pole-ndome_t10_b1e-07_rest","step":"move","do":{"body":0,"by":"0.53","face":"#544"},"answer":{"code":"direct.support-family","is":"refused"}}
 
-{"part":"pole-ndome_t10_b1e-07_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#544"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.44"}],"answer":{"code":"tolerant.trace","is":"refused"},"truth":1184.893418,"truth_by":"occt"}
+{"part":"pole-ndome_t10_b1e-07_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#544"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.44"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1184.3424294708507,"within":1.7652531341848665,"file":1184.893339},"truth":1184.893418,"truth_by":"occt"}

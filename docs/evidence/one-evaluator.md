@@ -75,6 +75,10 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | A hollowed bottle was refused | The proof that two sheets keep apart measured from the chords of their shared edge, which leave it by more than the parts it judges | Sheets that share a bent edge | It measures from the edge |
 | An edit of a turned part took up to seven times as long as with main | Only one dear bound could close the part of a profile round the foot, so it was halved many times for every question | Every turned face | A profile that is flat with its axis is laid into its half plane once and searched as the plain curve it is |
 | A file could be opened and then not be read, also on main | The search for an exact solid could spend all of the allowance | Every file whose search runs out: 115 of 628 measured, public ones among them | The search leaves what building the solid had cost. Reading took at most 0.84 of that |
+| A cut beside a pole was refused | A search from the pole had the angle it came with. With the point on another side nothing pulled on, and it ended at the pole, 1.5e-6 mm short. The outline was then unrolled the long way round | Every search that comes to a pole | It looks along eight angles for the one that leads nearer and goes on |
+| Hollows with an edge into a pole were refused | At a pole the foot of a point has any angle, and so the normal had | Every edge that ends at a pole: moved, joined or with a pipe round it | The normal is the one that those along the edge go to |
+| A gentle edge counted as folded | The turn of its direction was divided by the speed at one place, and the curve comes to a stand at its end | Edges whose curve slows to a stand | It is divided by the way the edge goes |
+| The join of two faces was read three quarters of a turn off | At such an end what is left of the derivative is rounding, and was taken for the direction. Main read the edge 1e-10 earlier and passed | Every spline that slows to a stand | There the direction is that of the short way the curve goes |
 
 [`binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) holds the nearest points against a search by force: points on both axes of a conic and from 1e-300 to 0.3 beside them, axes up to ten kilometres away, rings of every kind, groups of spans, steps along a seam into a pole, and closed faces up to 100,000 times as long as wide. Faults put back on purpose make a test fail. The fold is tested on a ring, a dome and a turned spline in `strip.rs`.
 
@@ -108,7 +112,7 @@ These three sets were run before the last two changes, the search of flat profil
 
 - Joins and cuts of an ellipsoid with the corner of a block hold the right solid, and OpenCASCADE's mesh of the file fills the wrong side: four of the 117 steps, and two of the guard's parts. Two paths of the hole miss each other by a last digit at a corner. The lane that owns the writer has the cause and a fix.
 - One hollow of a ball with its pole beside the opening is wrong: the file holds 233,211 mm3, the drawing is open, and about 233,934 would be right. Main refuses it.
-- Three steps that main builds are refused, each with an edge or a border through a pole: a hollow of a cone, a hollow of a dome and a cut of a ball.
+- One fillet is refused, of `nir-186`. Two edges leave a corner at a small angle and meet again 0.000101 mm out, and the corner is 0.000093 mm large. A corner should be as large as to hold the place where its edges meet last. That belongs to the writer and its check.
 - The 9 and 20 refusals above are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
 
 A public part, census 00004544, is mirrored again. It was refused since batch 66, because the search went down once from each long box of a swept ellipse and ended on its far side.
@@ -134,5 +138,7 @@ Of the 60 steps that build now and did not, 48 have the volume worked out for th
 | `catallax-topology/src/numerical/surface/skin/carrier.rs` | Its foot is part of a bound with stated widths, from four starts on a Bernstein form. |
 | `catallax-field/src/patch_distance.rs` | A distance bound with intervals. |
 | Bernstein forms that bound or solve an equation | They place no point. |
+| The middle of a rolling ball beside a rim, a saddle or a seam, and of one on an offset | It is on no curve or surface that has an evaluator. The first three share one search. |
+| Where two edges or three surfaces meet | Steps from a known start on points of the one evaluator. No nearest point is looked for. |
 
 The check lists each one with its reason.

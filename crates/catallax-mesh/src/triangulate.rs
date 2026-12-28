@@ -34,6 +34,8 @@ use band_index::{Index, Points, Segment as PlacedSegment};
 const CENTROID_ROUNDS: usize = 48;
 /// Further rounds that split a failing facet's longest free edge instead.
 const SPLIT_ROUNDS: usize = 48;
+/// Longitudes this close, in turns, are one column that rounding has parted.
+const SAME_COLUMN: f64 = 16.0 / 281_474_976_710_656.0;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -510,7 +512,7 @@ impl FaceBuilder<'_, '_> {
             }
         }
         if crossed {
-            return Err(failure("boundary polylines cross at this display accuracy"));
+            return Err(failure(crate::preview::CROSSED));
         }
         // The chart ends at a pole though the face goes on round it. Its row is
         // one point of the surface, and joined up it closes the face there.
@@ -1052,6 +1054,11 @@ impl FaceBuilder<'_, '_> {
     /// The floating test selects seeds and proves nothing: `finish` still
     /// certifies every facet. The row of a pole stays whole, since it is one
     /// point of the surface and closes the face there.
+    ///
+    /// A chord along a ruling of a cylinder lies on the surface, and a facet
+    /// between it and another ruling is flat however thin. Such a chord can be as
+    /// long as the part, and its disk would take every column of the wall. It
+    /// keeps only its own column clear.
     fn encroached_lattice(
         &self,
         columns: &[f64],
@@ -1066,8 +1073,10 @@ impl FaceBuilder<'_, '_> {
             let radius = libm::hypot(a.x - b.x, a.y - b.y) * 0.5;
             let [x, y] = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
             let (reach, clear) = (radius * 1.5, radius * radius * 0.25);
-            let first = columns.partition_point(|u| *u < x - reach);
-            for &u in columns[first..].iter().take_while(|u| **u <= x + reach) {
+            let ruling = self.ruled && (a.x - b.x).abs() <= SAME_COLUMN;
+            let across = if ruling { SAME_COLUMN } else { reach };
+            let first = columns.partition_point(|u| *u < x - across);
+            for &u in columns[first..].iter().take_while(|u| **u <= x + across) {
                 let low = rows.partition_point(|v| *v * self.stretch < y - reach);
                 for &v in rows[low..]
                     .iter()
@@ -1378,7 +1387,7 @@ impl FaceBuilder<'_, '_> {
         rail_u.sort_unstable_by(f64::total_cmp);
         // Keep distinct shared samples, but not nearly coincident interior
         // columns caused by rounding one longitude to adjacent chart quanta.
-        rail_u.dedup_by(|a, b| (*a - *b).abs() <= 16.0 / 281_474_976_710_656.0);
+        rail_u.dedup_by(|a, b| (*a - *b).abs() <= SAME_COLUMN);
         // A partial face's rows must not count the empty arc beyond its trim.
         let widest_gap = widest_segment
             .filter(|_| edge_rows)

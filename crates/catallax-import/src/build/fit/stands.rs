@@ -6,6 +6,8 @@
 //! surfaces that should touch, or be one, can fail to: any others meet wherever
 //! they are.
 
+use catallax_numbers::Rational;
+
 use super::relations::Body;
 use crate::build::check_on_surface;
 use crate::exact::{cross, dot, is_zero, sub};
@@ -39,6 +41,33 @@ pub(crate) fn stands(faces: &[Face]) -> bool {
                         .all(|face| check_on_surface(face, joint.edge).is_ok())
             }
         }
+    })
+}
+
+/// Whether every surface is stated in plain numbers, as someone chooses them and
+/// rounding does not leave them: a radius of 10, a flat 7 from the axis. The
+/// numbers are those that say where the surface is. Where on a flat its origin
+/// lies says nothing, nor does the direction a round is measured from.
+pub(crate) fn plain(faces: &[Face]) -> bool {
+    let step = Rational::from_i64(1_000_000_000);
+    let short = |number: &Rational| (number * &step).is_integer();
+    faces.iter().all(|face| match &face.surface {
+        Surface::Plane(at) => at.axis.iter().all(short) && short(&dot(&at.origin, &at.axis)),
+        Surface::Cylinder(at, radius) => {
+            let line = cross(&at.origin, &at.axis);
+            at.axis.iter().chain(&line).chain([radius]).all(short)
+        }
+        Surface::Cone45(at, radius) => at.axis.iter().chain(&at.origin).chain([radius]).all(short),
+        Surface::Cone(at, radius, angle) => {
+            let numbers = [radius, &angle.value];
+            at.axis.iter().chain(&at.origin).chain(numbers).all(short)
+        }
+        Surface::Sphere(at, radius) => at.origin.iter().chain([radius]).all(short),
+        Surface::Torus(at, major, minor) | Surface::TorusSheet(at, major, minor) => {
+            let numbers = [major, minor];
+            at.axis.iter().chain(&at.origin).chain(numbers).all(short)
+        }
+        Surface::Retained(_) | Surface::BSpline(_) => false,
     })
 }
 

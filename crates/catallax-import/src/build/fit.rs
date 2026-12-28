@@ -7,8 +7,8 @@
 //! makes every relation hold.
 //!
 //! Surfaces that already stand to each other as they should, as [`stands`] finds,
-//! are fitted too, which gives them plain numbers. They can do without where the
-//! fit has no answer.
+//! stay where they are if their numbers are [`plain`]. Others are fitted too,
+//! which gives them such numbers, and stay only where the fit has no answer.
 //!
 //! 1. [`relations`] reads what each edge and corner nearly states.
 //! 2. [`directions`] makes every direction an exact one of length 1. What is
@@ -28,7 +28,7 @@ mod stands;
 mod write;
 
 pub(crate) use directions::turn;
-pub(super) use stands::stands;
+pub(super) use stands::{plain, stands};
 
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 

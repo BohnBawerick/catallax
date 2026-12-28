@@ -375,20 +375,23 @@ fn build_solid_fitted(
     }
     let read = read_for_build(solid);
     let solid = read.as_ref().unwrap_or(solid);
-    // The fit comes first also where the surfaces stand as written. It gives them
-    // plain numbers: a flat that rounding leaves 1e-16 off upright is upright, and
-    // corners are fractions. Placing alone keeps the trace, and an upright cut
-    // then meets the flat in an ellipse longer than any number can say.
-    build_fitted(model, &original, solid, true, step, deadline, marks)
-        .or_else(|| {
-            fit::stands(&solid.faces)
-                .then(|| build_fitted(model, &original, solid, false, step, deadline, marks))
-                .flatten()
-        })
-        .ok_or_else(|| {
-            crate::intersect::refuse(written, &refusal);
-            refusal
-        })
+    // Surfaces that stand as written in plain numbers are what someone drew, and
+    // none of them moves. Rounded ones are fitted first even where they stand: a
+    // flat that is 1e-16 off upright becomes upright. Placing alone would keep the
+    // trace, and an upright cut would then meet the flat in an ellipse longer than
+    // any number can say.
+    let stands = fit::stands(&solid.faces);
+    let fit_first = !stands || !fit::plain(&solid.faces);
+    for fitted in [fit_first, !fit_first] {
+        if (fitted || stands)
+            && let Some(built) =
+                build_fitted(model, &original, solid, fitted, step, deadline, marks)
+        {
+            return Ok(built);
+        }
+    }
+    crate::intersect::refuse(written, &refusal);
+    Err(refusal)
 }
 
 /// The solid with its edges and corners placed where its faces meet, once its

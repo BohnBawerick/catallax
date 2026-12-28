@@ -1,6 +1,6 @@
 # One way to work out a point of a curve or surface
 
-Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 public files were compared with main at batch 66 (`fdc0f768d`). What was fixed after that is measured in the sections on turned and closed faces.
+Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 public files were compared with main at batch 67 (`15d7d8530`).
 
 - **Root cause.** A point of a spline was worked out in ten places, each with its own search for the knot span, its own basis functions and its own way to look for a nearest point. Most of those searches began from a grid of starts, so a narrow part between two starts stayed unseen. Two places could also give one point different last digits.
 - **Class.** Every curve and surface that ordinary binary64 numbers are asked about: opening, edits, drawing, hidden lines, the skin the feature finder reads, fits and measured gaps. Exact and interval evaluation, which proofs use, is unchanged.
@@ -26,23 +26,25 @@ Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 
 
 Every file was opened, drawn, saved, opened again and edited in up to a dozen ways by both builds. OpenCASCADE 8.0 measured each written body.
 
-| | Before | Now |
+| | Main | Now |
 | --- | ---: | ---: |
 | Files that open | 422 | 422 |
-| Time to open them all | 915 s | 902 s |
-| Work to open them all | 3.622 billion | 3.618 billion |
+| Time to open them all | 1,033 s | 1,022 s |
+| Work to open them all | 3.622 billion | 3.620 billion |
 | Files that do not save, or do not open again | the same | the same |
-| Time to draw them all | 281 s | 33 s |
+| Time to draw them all | 324 s | 37 s |
 | Work to draw them all | 1.40 billion | 0.59 billion |
-| Edits built | 4,484 | 4,501 |
-| Edits refused with a reason | 88 | 87 |
+| Edits built | 4,382 | 4,501 |
+| Edits refused with a reason | 190 | 87 |
 | Edits that run out of allowance | 54 | 38 |
-| Time for the 4,483 edits both build | 5,042 s | 3,864 s |
-| Work for them | 8.59 billion | 6.63 billion |
+| Time for the 4,381 edits both build | 5,112 s | 4,046 s |
+| Work for them | 8.10 billion | 6.26 billion |
 
-Of the edits both build, 294 are exact and 4,052 have the volume worked out for them beforehand with OpenCASCADE. For 135 that number does not decide, with either build: some are parts where OpenCASCADE reads its own result otherwise, the rest are assemblies, whose list has each part once. Two are drawn with an open edge by both.
+Main refuses 102 edits here that it built at batch 66, all with "an edge of the written file leaves its faces". They are built again, with volumes within 1e-7 of those at batch 66. Of the 4,189 volumes measured both here and with main at batch 66, 9 differ by more than 1e-6. The largest difference is 1.7e-4, a chamfer of `nir-143`.
 
-Drawing is nine times faster and edits a quarter. Some short edits are slower, by half at the most: a fillet of `fen-013` takes 0.31 s where it took 0.20 s, and a slot in `nir-232` 0.66 s where it took 0.44 s. The search does more there: it also shows that nothing is nearer.
+Drawing takes about a ninth of the time, and the edits together a fifth less.
+
+**Some edits are slower than with main at batch 67.** Of the 4,381, 62 take more than half as long again, 40 more than twice and 18 more than three times as long. They are on eight parts: `fin-014`, `fin-020`, `nir-020`, `nir-039`, `nir-077`, `nir-084`, `nir-085` and `pri-017`. The worst is a slot in `fin-014`, 25 s where main takes 3.3 s. The largest loss in seconds is a slot in `fin-020`, 83 s where main takes 20 s. Their recorded work is lower than main's, so the work count does not show this. For 60 of the 62, main at batch 66 was slow as well, measured on another day's runners. Batch 67 made them faster, and that gain is lost here. The likely cause is that its own search for turned profiles is replaced by the shared one, but no profile of these edits has been taken. This is left to do.
 
 Freeform solids are cut, drilled, rounded and joined in [`form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) and built in [`forms.rs`](../../crates/catallax-features/tests/forms.rs). Their volumes are worked out another way in the tests, and all agree.
 
@@ -53,7 +55,9 @@ The display check compares 338 meshes of the project's own parts with main's. 33
 | Answer | Files | Cause | Judged |
 | --- | --- | --- | --- |
 | 16 edits that ran out of allowance are built | `aut-001`, `fen-004`, `fen-016` (5), `gas-002`, `gas-003`, `nir-008`, `nir-150`, `nir-151`, `nir-156`, `nir-157`, `pri-001`, `tur-009` | The nearest point costs less work | Better. Six are within 1e-7 of OpenCASCADE's volume. Nine are on assemblies, where that number does not decide. `tur-009` reads 3e-4 off, inside OpenCASCADE's own scatter for this turned part |
-| Two fillets are built that were refused, and one is refused that was built | `nir-029`, `nir-176` built, `nir-186` refused | All three turn on last digits at a corner. `nir-176` and `nir-186` are the same fillet on mirrored parts, and each build refuses one of them: "two boundaries of a face touch where they share no corner" | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged. `nir-186` is a loss |
+| 102 edits that main refuses since batch 67 are built | `az9-001`, `fen-004`, `fin-020`, `lou-001`, `nir-023`, `nir-024`, `pri-001`, `pri-002` and 15 more | Main writes an edge that leaves its face. It fits the seam fault shown below on closed faces, but was not traced on these parts | Better. Same volumes as at batch 66 |
+| Two fillets are built that were refused | `nir-029`, `nir-176` | Both turn on last digits at a corner | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged |
+| One fillet is refused that was built | `nir-186` | It turns on last digits at a corner: "two boundaries of a face touch where they share no corner". `nir-176`, the same fillet on the mirrored part, is refused by main at batch 66 and built here | A loss |
 | One more body is drawn | `az9-001` | Drawing it ran out of allowance before | Better |
 | Two parts are drawn 1.5 % larger, two 0.04 % larger | `nir-215`, `nir-216`, `tur-004`, `tur-009` | The old drawing used nearly all its allowance and has fewer triangles | Better, nearer to the solid |
 | One part is drawn 0.006 % smaller | `nir-030` | Other points of the same surface, inside the drawing tolerance | Neither better nor worse |

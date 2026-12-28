@@ -37,6 +37,23 @@ delete the old pack. Then run
 that the new source still has every line `tools/checks/edit_speed.py` rewrites
 before a build.
 
+## When an interface changes
+
+The released application does not know a new enum value or field that it has to
+match. A change that breaks its build brings a patch for it, in the same branch:
+
+- `patches/YYYY-MM-DD-short-slug.patch`, with the name of its fragment in
+  `docs/interface-changes/`. The fragment links to the patch.
+- Make it from an unpacked application: edit the files, then
+  `git -C "$scratch/app" diff > ci/edit-app/patches/NAME.patch`. Handle the new
+  value there as the application should, by its own name.
+
+Each side of the pair is built with the patches of its own kernel revision. So
+main builds the application as released until the change lands, and with the patch
+from then on. The patches change this measurement alone: SolidDraft makes the
+same change when it moves to the new kernel. When `COMMIT` moves to an
+application that has it, delete the patch and the link.
+
 ## Licence
 
 SolidDraft is MIT licensed, copyright 2026 Zigrawbohnbawerick Pty Ltd. Its

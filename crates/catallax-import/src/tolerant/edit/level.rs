@@ -2009,8 +2009,14 @@ impl Build<'_> {
             let step = 1e-4 * (high - low);
             let ends = [(t - step).max(low), (t + step).min(high)];
             let [before, after] = ends.map(|t| e.curve.tangent(t));
-            let speed = norm(e.curve.at(t).1);
-            let bend = mul(sub(after?, before?), 1.0 / ((ends[1] - ends[0]) * speed));
+            // Over the way between the two, and not the speed at one place: a curve
+            // may slow to a stand at its end, as one does that runs into a pole.
+            let [from, to] = ends.map(|t| e.curve.point(t));
+            let gone = dist(from, to);
+            if gone <= 0.0 {
+                return Some(1.0);
+            }
+            let bend = mul(sub(after?, before?), 1.0 / gone);
             let (_, from, back, round) = section(t)?;
             let (x, y) = (dot(bend, from), dot(bend, back));
             let along = |angle: f64| x * libm::cos(angle) + y * libm::sin(angle);

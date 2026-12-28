@@ -787,6 +787,33 @@ impl RegionCache {
     ) -> Result<Vec<i64>, Refusal> {
         dec.check_deadline()?;
         let surface = &*crate::geometry::chart(surface);
+        if let Surface::Plane(plane) = surface {
+            // Control hulls settle every group but those that pass too near the
+            // point, and only these are walked exactly.
+            let position = model.geom().position(point);
+            let mut signature =
+                crate::carrier_bounds::planar_windings(model, plane, loop_groups, &position);
+            let open: Vec<Vec<LoopId>> = loop_groups
+                .iter()
+                .zip(&signature)
+                .filter(|(_, winding)| winding.is_none())
+                .map(|(loops, _)| loops.clone())
+                .collect();
+            if open.len() < loop_groups.len() {
+                if !open.is_empty() {
+                    let found = self
+                        .signatures_with::<CACHE>(model, surface, &open, point, dec, surface_id)?;
+                    for (place, winding) in signature
+                        .iter_mut()
+                        .filter(|winding| winding.is_none())
+                        .zip(found)
+                    {
+                        *place = Some(winding);
+                    }
+                }
+                return Ok(signature.into_iter().flatten().collect());
+            }
+        }
         if let Surface::Torus(torus) = surface
             && let Some(signature) =
                 crate::torus_region::signature(model, torus, loop_groups, point, dec)?
@@ -985,9 +1012,8 @@ impl RegionCache {
         if let Some(location) = crate::patch_chart::locate(model, face, point, dec)? {
             return Ok(location);
         }
-        // A planar face with spline edges places the point from control hulls
-        // of its boundary, with no decision. Native line and circle loops
-        // keep their closed forms below.
+        // A planar face places the point from control hulls of its boundary,
+        // with no decision. The closed forms below are for a point too near it.
         if let Some(location) =
             crate::carrier_bounds::planar_location(model, face, &model.geom().position(point))
         {

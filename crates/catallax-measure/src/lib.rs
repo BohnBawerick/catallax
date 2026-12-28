@@ -41,8 +41,8 @@
 use catallax_numbers::{
     Answer, Answered, Ball, BoundKind, Decider, Mark, MarkLog, Rational, Real, Refusal, Sign,
 };
-use catallax_shapes::{Point3, Vector3};
-use catallax_topology::{BodyId, BodyKind, FaceId, Model};
+use catallax_shapes::{Isometry, Point3, Vector3};
+use catallax_topology::{BodyId, BodyKind, FaceId, Model, made_from};
 
 mod bezier_extrusion;
 mod bounds;
@@ -179,6 +179,296 @@ pub struct MassProperties {
     pub inertia: Option<InertiaTensor>,
 }
 
+impl MassProperties {
+    /// The same body after a rigid motion: the volume and area stay, the centre
+    /// moves with it and the inertia tensor turns. No face is read again.
+    pub fn moved(&self, map: &Isometry, dec: &Decider) -> Result<Self, Refusal> {
+        Ok(Self {
+            volume: self.volume.clone(),
+            area: self.area.clone(),
+            centroid: self
+                .centroid
+                .as_ref()
+                .map(|centre| {
+                    moved_centre(centre, map, &(widest(centre) * Rational::from_i64(4)), dec)
+                })
+                .transpose()?,
+            inertia: self
+                .inertia
+                .as_ref()
+                .map(|tensor| {
+                    let limit = widest(tensor.iter().flatten()) * Rational::from_i64(TURNED_SHARE);
+                    moved_tensor(tensor, map, &limit, dec)
+                })
+                .transpose()?,
+        })
+    }
+}
+
+/// The most bits that a root in a turn is read to.
+const TURN_BITS: u32 = 256;
+
+/// What a turn makes of measured values that are none larger than `largest`, with
+/// its roots read only as sharply as a width of `limit` needs. What such a root
+/// costs grows fast with its precision. Any precision encloses the right values, a
+/// low one only wider.
+fn turned<T>(
+    map: &Isometry,
+    largest: &Rational,
+    limit: &Rational,
+    dec: &Decider,
+    turn: impl Fn(&[[Enclosure; 3]; 3], &[Enclosure; 3]) -> T,
+    widest: impl Fn(&T) -> Rational,
+) -> Result<T, Refusal> {
+    // A sum of nine products, each with two rounded factors.
+    const GUARD: u64 = 8;
+    let most = TURN_BITS.min(dec.policy().max_precision_bits);
+    let mut bits = if limit.is_zero() {
+        most
+    } else {
+        let ratio = largest / limit;
+        let above = ratio.numerator().bit_length() + GUARD;
+        let bits = above.saturating_sub(ratio.denominator().bit_length());
+        u32::try_from(bits).unwrap_or(most).max(64).min(most)
+    };
+    let [a, b, c] = map.matrix();
+    let t = &map.translation;
+    loop {
+        let read = |[x, y, z]: [&Real; 3]| -> Result<[Enclosure; 3], Refusal> {
+            let one = |value: &Real| -> Result<Enclosure, Refusal> {
+                Ok(match value.rational_ref() {
+                    Some(value) => Enclosure::exact(value.clone()),
+                    None => Enclosure::from_ball(&dec.enclose_at(value, bits)?),
+                })
+            };
+            Ok([one(x)?, one(y)?, one(z)?])
+        };
+        let rows = [
+            read(a.each_ref())?,
+            read(b.each_ref())?,
+            read(c.each_ref())?,
+        ];
+        let found = turn(&rows, &read([&t.x, &t.y, &t.z])?);
+        if bits == most || widest(&found) <= *limit {
+            return Ok(found);
+        }
+        bits = bits.saturating_mul(2).min(most);
+    }
+}
+
+/// The largest size among values.
+fn largest<'a>(values: impl IntoIterator<Item = &'a Enclosure>) -> Rational {
+    values
+        .into_iter()
+        .map(|value| value.lo.abs().max(value.hi.abs()))
+        .max()
+        .unwrap_or_else(Rational::zero)
+}
+
+fn widest<'a>(values: impl IntoIterator<Item = &'a Enclosure>) -> Rational {
+    values
+        .into_iter()
+        .map(Enclosure::width)
+        .max()
+        .unwrap_or_else(Rational::zero)
+}
+
+fn moved_centre(
+    centre: &[Enclosure; 3],
+    map: &Isometry,
+    limit: &Rational,
+    dec: &Decider,
+) -> Result<[Enclosure; 3], Refusal> {
+    turned(
+        map,
+        &largest(centre),
+        limit,
+        dec,
+        |rows, shift| {
+            std::array::from_fn(|i| {
+                rows[i]
+                    .iter()
+                    .zip(centre)
+                    .fold(shift[i].clone(), |total, (a, x)| {
+                        sum(&total, &product(a, x))
+                    })
+            })
+        },
+        |moved: &[Enclosure; 3]| widest(moved),
+    )
+}
+
+/// A turn leaves every multiple of the unit tensor as it is. So the middle one of
+/// the three moments is taken off first and put back after, exactly. What is
+/// turned then is only how the moments differ, and a body that is round about an
+/// axis stays so.
+fn moved_tensor(
+    tensor: &InertiaTensor,
+    map: &Isometry,
+    limit: &Rational,
+    dec: &Decider,
+) -> Result<InertiaTensor, Refusal> {
+    let mut middle = [0, 1, 2].map(|i| (&tensor[i][i].lo + &tensor[i][i].hi).mul_pow2(-1));
+    middle.sort();
+    let shared = Enclosure::exact(middle[1].clone());
+    let apart: InertiaTensor = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            if i == j {
+                difference(&tensor[i][j], &shared)
+            } else {
+                tensor[i][j].clone()
+            }
+        })
+    });
+    turned(
+        map,
+        &largest(apart.iter().flatten()),
+        limit,
+        dec,
+        |rows, _| {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    // The tensor is symmetric, and so is what is stated.
+                    let (i, j) = (i.min(j), i.max(j));
+                    let start = if i == j {
+                        shared.clone()
+                    } else {
+                        Enclosure::exact(Rational::zero())
+                    };
+                    (0..9).fold(start, |total, at| {
+                        let (k, l) = (at / 3, at % 3);
+                        let turned = product(&rows[i][k], &rows[j][l]);
+                        sum(&total, &product(&turned, &apart[k][l]))
+                    })
+                })
+            })
+        },
+        |moved: &InertiaTensor| widest(moved.iter().flatten()),
+    )
+}
+
+/// The body that a turned copy was made from, and the motion. Every measure of a
+/// whole body asks here: a motion changes no volume and no area, and takes the
+/// centre and the tensor with it. The copy's own numbers are long fractions or
+/// roots and say nothing more. Nothing for any other body, and for a fitted blend,
+/// whose measures belong to its definition.
+fn source_of(model: &Model, body: BodyId) -> Result<Option<(BodyId, Isometry)>, Refusal> {
+    let (source, map) = made_from(model, body);
+    if source == body || junction::of(model, source)?.is_some() {
+        return Ok(None);
+    }
+    // A turn by an angle puts the same few roots into every coordinate.
+    catallax_numbers::reuse_operation_enclosures();
+    Ok(Some((source, map)))
+}
+
+/// How much finer a source is measured than its turned copy was asked for. An
+/// entry of a turned tensor sums nine products, each as wide as an entry.
+const TURNED_SHARE: i64 = 16;
+
+/// A measure that a turn mixes, for a copy: measured on its source and moved. A
+/// coordinate or an entry that comes out near zero is held to the absolute
+/// accuracy, and so all that went into it has to be. Then the source is measured
+/// once more, to that. What is not reached is marked, as for any body.
+///
+/// Also gives what was measured on the source, at the finer accuracy.
+fn moved_measure<T>(
+    accuracy: &Accuracy,
+    property: &str,
+    dec: &mut Decider,
+    mut measure: impl FnMut(&Accuracy, &mut Decider) -> Result<T, Refusal>,
+    mut turn: impl FnMut(&T, &Rational, &Decider) -> Result<T, Refusal>,
+    values: impl Fn(&T) -> Vec<&Enclosure>,
+) -> Result<(Answer<T>, T), Refusal> {
+    let share = Rational::from_i64(TURNED_SHARE);
+    let finer = Accuracy {
+        relative: &accuracy.relative / &share,
+        absolute: &accuracy.absolute / &share,
+    };
+    let own = measure(&finer, dec)?;
+    let limit = (&accuracy.relative * &largest(values(&own))).max(accuracy.absolute.clone());
+    let mut moved = turn(&own, &limit, dec)?;
+    let reached = |moved: &T| values(moved).iter().all(|value| accuracy.reached(value));
+    if !reached(&moved) && !accuracy.absolute.is_zero() {
+        let absolute = Accuracy {
+            relative: Rational::zero(),
+            absolute: finer.absolute,
+        };
+        moved = turn(&measure(&absolute, dec)?, &accuracy.absolute, dec)?;
+    }
+    let mut marks = MarkLog::default();
+    let stated = values(&moved);
+    if !stated.is_empty() {
+        accuracy.mark(&mut marks, &stated, property);
+    }
+    drop(stated);
+    Ok((Answer::with_marks(moved, marks), own))
+}
+
+/// The centre of a turned copy, and its source's.
+fn moved_centroid(
+    model: &Model,
+    (source, map): &(BodyId, Isometry),
+    accuracy: &Accuracy,
+    traces: &mut engine::TraceCache,
+    dec: &mut Decider,
+) -> Result<(Answer<[Enclosure; 3]>, [Enclosure; 3]), Refusal> {
+    let faces = solid_faces(model, *source)?;
+    let anchor = engine::anchor(model, &faces);
+    moved_measure(
+        accuracy,
+        "centroid",
+        dec,
+        |accuracy, dec| {
+            let answer = engine::measure(
+                model,
+                &faces,
+                &anchor,
+                accuracy,
+                surface::Property::Centroid,
+                traces,
+                dec,
+            )?;
+            Ok(answer.value.try_into().expect("three coordinates"))
+        },
+        |centre, limit, dec| moved_centre(centre, map, limit, dec),
+        |centre| centre.iter().collect(),
+    )
+}
+
+/// The tensor of a turned copy, from its source's volume and centre.
+fn moved_inertia(
+    model: &Model,
+    (source, map): &(BodyId, Isometry),
+    accuracy: &Accuracy,
+    volume: &Enclosure,
+    centre: &[Enclosure; 3],
+    traces: &mut engine::TraceCache,
+    dec: &mut Decider,
+) -> Answered<InertiaTensor> {
+    moved_measure(
+        accuracy,
+        "inertia",
+        dec,
+        |accuracy, dec| {
+            let answer = inertia_from_centroid(
+                model,
+                *source,
+                accuracy,
+                volume,
+                Some(centre),
+                None,
+                traces,
+                dec,
+            )?;
+            Ok(answer.value.expect("a body with a centre has a tensor"))
+        },
+        |tensor, limit, dec| moved_tensor(tensor, map, limit, dec),
+        |tensor| tensor.iter().flatten().collect(),
+    )
+    .map(|(answer, _)| answer)
+}
+
 /// The three original properties, without requesting second-moment integration.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct VolumeAreaCentroid {
@@ -198,8 +488,35 @@ pub fn mass_properties(
     dec: &mut Decider,
 ) -> Answered<MassProperties> {
     require_solid(model, body)?;
-    let junction = junction::of(model, body)?;
+    // A turn by an angle puts the same few roots into every coordinate.
+    catallax_numbers::reuse_operation_enclosures();
     let mut traces = engine::TraceCache::grouped();
+    if let Some(source) = source_of(model, body)? {
+        let (base, centre) = moved_base(model, &source, accuracy, &mut traces, dec)?;
+        let mut marks = base.marks;
+        let mut inertia = None;
+        if let Some(centre) = &centre {
+            let volume = &base.value.volume;
+            let tensor = moved_inertia(model, &source, accuracy, volume, centre, &mut traces, dec)?;
+            marks.extend(&tensor.marks);
+            inertia = Some(tensor.value);
+        }
+        let VolumeAreaCentroid {
+            volume,
+            area,
+            centroid,
+        } = base.value;
+        return Ok(Answer::with_marks(
+            MassProperties {
+                volume,
+                area,
+                centroid,
+                inertia,
+            },
+            marks,
+        ));
+    }
+    let junction = junction::of(model, body)?;
     let (base, ring) = if let Some(junction) = &junction {
         junction.refuse_second_moments()?;
         accuracy.validate();
@@ -280,6 +597,9 @@ fn base_properties(
 ) -> Answered<VolumeAreaCentroid> {
     require_solid(model, body)?;
     accuracy.validate();
+    if let Some(source) = source_of(model, body)? {
+        return moved_base(model, &source, accuracy, traces, dec).map(|(answer, _)| answer);
+    }
     if let Some(junction) = junction::of(model, body)? {
         return junction.properties(model, accuracy, junction::Scope::Represented, traces, dec);
     }
@@ -308,6 +628,54 @@ fn base_properties(
     ))
 }
 
+/// Volume, area and centre of a turned copy, and its source's centre.
+#[allow(clippy::type_complexity)]
+fn moved_base(
+    model: &Model,
+    source: &(BodyId, Isometry),
+    accuracy: &Accuracy,
+    traces: &mut engine::TraceCache,
+    dec: &mut Decider,
+) -> Result<(Answer<VolumeAreaCentroid>, Option<[Enclosure; 3]>), Refusal> {
+    accuracy.validate();
+    let body = source.0;
+    let mut own = |property, traces: &mut engine::TraceCache| {
+        scalar(model, body, accuracy, property, traces, dec)
+    };
+    let volume = own(surface::Property::Volume, traces)?;
+    let area = own(surface::Property::Area, traces)?;
+    let mut marks = volume.marks;
+    marks.extend(&area.marks);
+    let mut centroid = None;
+    let mut centre = None;
+    if has_centre(model, body, &volume.value)? {
+        let (moved, own) = moved_centroid(model, source, accuracy, traces, dec)?;
+        marks.extend(&moved.marks);
+        (centroid, centre) = (Some(moved.value), Some(own));
+    }
+    let value = VolumeAreaCentroid {
+        volume: volume.value,
+        area: area.value,
+        centroid,
+    };
+    Ok((Answer::with_marks(value, marks), centre))
+}
+
+/// Whether a body of this volume has a centre. One whose volume is not known to
+/// differ from zero has none that can be stated.
+fn has_centre(model: &Model, body: BodyId, volume: &Enclosure) -> Result<bool, Refusal> {
+    if model.body(body).kind == BodyKind::Empty {
+        return Ok(false);
+    }
+    if volume.contains(&Rational::zero()) {
+        return Err(Refusal::new(
+            "measure.centroid-not-separated",
+            "public volume enclosure includes zero after exhausting its budget",
+        ));
+    }
+    Ok(true)
+}
+
 fn base_centroid(
     model: &Model,
     body: BodyId,
@@ -316,14 +684,8 @@ fn base_centroid(
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Result<Option<[Enclosure; 3]>, Refusal> {
-    if model.body(body).kind == BodyKind::Empty {
+    if !has_centre(model, body, volume)? {
         return Ok(None);
-    }
-    if volume.contains(&Rational::zero()) {
-        return Err(Refusal::new(
-            "measure.centroid-not-separated",
-            "public volume enclosure includes zero after exhausting its budget",
-        ));
     }
     let faces = solid_faces(model, body)?;
     let anchor = engine::anchor(model, &faces);
@@ -389,6 +751,11 @@ pub fn centroid(
     if model.body(body).kind == BodyKind::Empty {
         return Ok(Answer::exact(None));
     }
+    if let Some(source) = source_of(model, body)? {
+        let traces = &mut engine::TraceCache::new();
+        return moved_centroid(model, &source, accuracy, traces, dec)
+            .map(|(answer, _)| answer.map(Some));
+    }
     let anchor = engine::anchor(model, &faces);
     let answer = engine::measure(
         model,
@@ -432,6 +799,23 @@ pub fn inertia(
             &mut traces,
             dec,
         );
+    }
+    if let Some(source) = source_of(model, body)? {
+        let volume = volume(model, source.0, accuracy, dec)?;
+        let Some(centre) = centroid(model, source.0, accuracy, dec)?.value else {
+            return Ok(Answer::exact(None));
+        };
+        let traces = &mut engine::TraceCache::new();
+        return moved_inertia(
+            model,
+            &source,
+            accuracy,
+            &volume.value,
+            &centre,
+            traces,
+            dec,
+        )
+        .map(|answer| answer.map(Some));
     }
     let volume = volume(model, body, accuracy, dec)?;
     let center = centroid(model, body, accuracy, dec)?;
@@ -612,6 +996,13 @@ fn product(a: &Enclosure, b: &Enclosure) -> Enclosure {
     }
 }
 
+fn sum(a: &Enclosure, b: &Enclosure) -> Enclosure {
+    Enclosure {
+        lo: &a.lo + &b.lo,
+        hi: &a.hi + &b.hi,
+    }
+}
+
 fn difference(a: &Enclosure, b: &Enclosure) -> Enclosure {
     Enclosure {
         lo: &a.lo - &b.hi,
@@ -627,6 +1018,7 @@ pub fn volume(
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
     require_solid(model, body)?;
+    let body = source_of(model, body)?.map_or(body, |(source, _)| source);
     if let Some(cell) = catallax_topology::DraftedCylinder::of_body(model, body, dec)? {
         accuracy.validate();
         let factor = cell.volume_over_pi();
@@ -667,6 +1059,7 @@ pub fn area(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
+    let body = source_of(model, body)?.map_or(body, |(source, _)| source);
     scalar(
         model,
         body,

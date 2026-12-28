@@ -119,6 +119,20 @@ impl Integer {
     pub fn gcd(&self, other: &Self) -> Self {
         Self(crate::gcd::gcd(&self.0, &other.0))
     }
+    /// The least positive multipliers `m` and `n` with `self * m == other * n`,
+    /// for two positive integers.
+    pub fn cofactors(&self, other: &Self) -> (Self, Self) {
+        if self == other {
+            return (Self::one(), Self::one());
+        }
+        let shared = self.gcd(other);
+        (Self(&other.0 / &shared.0), Self(&self.0 / &shared.0))
+    }
+    /// The quotient of a division that leaves nothing over.
+    pub fn divided_by_factor(&self, factor: &Self) -> Self {
+        debug_assert!((&self.0 % &factor.0).is_zero());
+        Self(&self.0 / &factor.0)
+    }
     /// Floor quotient and remainder; the remainder has the divisor's sign.
     /// Returns `None` when the divisor is zero.
     pub fn div_rem_floor(&self, d: &Self) -> Option<(Self, Self)> {

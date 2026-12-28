@@ -245,7 +245,7 @@ fn large_display_above_target_completes_and_reports_stage_work() {
     };
     use catallax_numbers::OperationWork;
 
-    let recipe = cylinder(500_000);
+    let recipe = cylinder(1_000_000);
     let options = MeshOptions::default();
     let eager = build_incremental(&recipe, None, &options, &mut Decider::default()).unwrap();
     let deferred =

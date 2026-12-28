@@ -805,8 +805,8 @@ fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
     // target, the stepped rim starts at its upper end (z=15), clear of
     // the axial edge below it. The upper ring is at z=30.
     for (a, b, expected_work, builds) in [
-        (["10", "0"], ["-10", "0"], 7_456_343, true),
-        (["0", "-10"], ["0", "10"], 12_893_289, false),
+        (["10", "0"], ["-10", "0"], 7_456_002, true),
+        (["0", "-10"], ["0", "10"], 12_892_860, false),
     ] {
         let doc = stepped_band(a, b);
         let (outcome, work) = build(&parse(&doc).unwrap());
@@ -1575,7 +1575,7 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
     assert!(!work.exhausted, "{work:?}");
     assert_eq!(
         (work.used, work.refunded, work.uncharged),
-        (4_222, 57, 15_757)
+        (4_222, 57, 9_567)
     );
 }
 

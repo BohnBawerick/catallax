@@ -48,9 +48,7 @@ struct Data {
     charts: Vec<AtlasChart>,
     periodic: [bool; 2],
     bounds: Bounds,
-    /// Whether the charts cover the source's whole domain. An older record
-    /// does not say, and a reader then looks.
-    #[transfer(since = 6)]
+    /// Whether the charts cover the source's whole domain.
     whole: bool,
     /// The source's revolution chart, when it has one.
     #[transfer(skip)]

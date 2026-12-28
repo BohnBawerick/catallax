@@ -27,7 +27,6 @@ pub use edge_gap::{DerivedCopyAudit, audit_derived_copies};
 pub mod edge_proof;
 /// The edge-gap checker: the largest distance between an edge's two copies.
 pub mod gap;
-mod handover;
 mod import_gap;
 pub use import_gap::{
     ImportGapOutcome, ImportGapRow, ImportUseReading, read_import_use, read_import_use_counted,
@@ -248,8 +247,7 @@ pub struct NumericalOptions {
     /// The largest distance from an edge end to its vertex, where the class
     /// gives vertices their own cap: rule T3's 0.02 mm for imported vertices
     /// ([`tolerance::import_options`]). `None`: vertices share
-    /// `tolerance_mm`. A stored body keeps it in its tolerance report.
-    #[transfer(skip)]
+    /// `tolerance_mm`.
     pub vertex_tolerance_mm: Option<Rational>,
 }
 
@@ -343,7 +341,7 @@ impl NumericalOptions {
 /// use catallax_topology::numerical::NumericalBody;
 /// fn promote(body: NumericalBody) -> Answer<NumericalBody> { body.into() }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct NumericalBody {
     source: NumericalDefinition,
     source_native_trims: Vec<NumericalNativeTrim>,
@@ -357,11 +355,13 @@ pub struct NumericalBody {
     body: BodyId,
     evidence: NumericalEvidence,
     tolerances: ToleranceReport,
+    /// The rows of the gap rule for imports describe one admission.
+    #[transfer(skip)]
     import_gaps: Vec<ImportGapRow>,
 }
 
 /// A previous checked state. Its checks apply to this definition and tolerance only.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct NumericalHistory {
     /// The generating definition at this stage.
     pub definition: NumericalDefinition,
@@ -832,52 +832,6 @@ impl NumericalBody {
     /// them.
     pub fn topology_faults(&self) -> Vec<crate::TopologyFault> {
         self.model.check(self.body)
-    }
-
-    /// Builds this body's model again with a tolerance on every vertex and
-    /// edge, for a body read from a record whose model had none (a handover
-    /// written before format version 3).
-    ///
-    /// The values are those of the body's tolerance report. A record older
-    /// than the report has none; every vertex and edge of such a body takes
-    /// the largest tolerance its evidence records
-    /// ([`tolerance::largest_recorded`]), or rule T1's fixed 1e-7 mm where
-    /// that is larger. That is an upper value for each entity, and a rebuild
-    /// measures each one again.
-    pub(super) fn restore_model_tolerances(&mut self) -> Result<(), Refusal> {
-        let definition = &self.definition;
-        let indices_hold = definition
-            .edges
-            .iter()
-            .all(|edge| edge.vertices.iter().all(|v| *v < definition.vertices.len()))
-            && definition
-                .faces
-                .iter()
-                .flat_map(|face| face.loops.iter().flatten())
-                .all(|trim| trim.edge < definition.edges.len());
-        if !indices_hold {
-            return Err(catallax_numbers::transfer::invalid(
-                "a numerical definition names a vertex or an edge it does not have",
-            ));
-        }
-        let stored = if self.tolerances.entities.is_empty() {
-            let largest =
-                tolerance::largest_recorded(&self.evidence).max(tolerance::floor_minimum_mm());
-            StoredTolerances::uniform(definition, Tolerance::new(largest)?)
-        } else {
-            StoredTolerances::of(definition, &self.tolerances, &self.evidence)?
-        };
-        // A record from before the model kept its shells has one of them.
-        let faces = (0..definition.faces.len()).collect();
-        let (model, body) = ModelGeometry::of(definition).topology(
-            definition,
-            self.kind(),
-            &[vec![faces]],
-            Some(&stored),
-        );
-        self.model = model;
-        self.body = body;
-        Ok(())
     }
 
     /// The tolerance of the vertex or the edge with this key, read from the
@@ -2289,52 +2243,9 @@ impl<'a> StoredTolerances<'a> {
             certified: certified_edge_keys(evidence).collect(),
         })
     }
-
-    /// One tolerance for every vertex and edge of `definition`.
-    fn uniform(definition: &NumericalDefinition, tolerance: Tolerance) -> Self {
-        Self {
-            vertices: vec![tolerance.clone(); definition.vertices.len()],
-            edges: vec![tolerance; definition.edges.len()],
-            certified: BTreeSet::new(),
-        }
-    }
 }
 
 impl ModelGeometry {
-    /// The geometry of a definition that admission has accepted before, with
-    /// nothing validated again.
-    fn of(definition: &NumericalDefinition) -> Self {
-        let mut model = Model::new();
-        let points = definition
-            .vertices
-            .iter()
-            .map(|v| {
-                let [x, y, z] = v.position.clone();
-                model.geom_mut().add_point(PointDef::Explicit(Point3::new(
-                    x.into(),
-                    y.into(),
-                    z.into(),
-                )))
-            })
-            .collect();
-        let curves = definition
-            .edges
-            .iter()
-            .map(|edge| model.geom_mut().add_curve(edge.curve.clone()))
-            .collect();
-        let surfaces = definition
-            .faces
-            .iter()
-            .map(|face| model.geom_mut().add_surface(face.surface.clone()))
-            .collect();
-        Self {
-            model,
-            points,
-            curves,
-            surfaces,
-        }
-    }
-
     /// One body of `kind` over a copy of this geometry: a vertex, an edge and
     /// a face per entry of the definition's tables, one coedge per edge use,
     /// and the shells and lumps given.

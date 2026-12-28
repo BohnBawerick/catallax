@@ -2,7 +2,7 @@
 
 Pieces: 8, SolidDraft
 
-Change: every entry that opens a file builds a solid the same way: as written, or with all its surfaces [fitted to each other](../pieces/08-step-import-repair.md#how-a-solid-becomes-exact), or with only its edges and corners placed where its own surfaces meet. Nothing moves more than 1 nm, and the exact build proves the result from nothing. The planar repair, the binary-noise cleanup, the refit through written vertices, the cylinder radius repair and the rebuilt retry of the opener are gone. `open_step` tries each body on its own before any admission of the whole file.
+Change: every entry that opens a file builds a solid the same way: as written, or with its surfaces kept and only edges and corners placed where they meet, or with all its surfaces [fitted to each other](../pieces/08-step-import-repair.md#how-a-solid-becomes-exact). Surfaces in plain numbers that touch as written are kept, and rounded ones are fitted first. Nothing moves more than 1 nm, and the exact build proves the result from nothing. The planar repair, the binary-noise cleanup, the refit through written vertices, the cylinder radius repair and the rebuilt retry of the opener are gone. `open_step` tries each body on its own before any admission of the whole file.
 
 Removed from the public interface: `PlanarIncidence`, `PlanarRepairMethod`, `PlanarRepairDiagnostic`, `SourceIncidence`, `CylinderRadiusRepair`, the refusal `planar_repair_not_verified`, the proposal kind `planar_incidence`, the fields `source_incidence` and `cylinder_radius` of a repair record, the record formats `catallax-import-repair/3` and `/4`, and the proposal format `/2`.
 

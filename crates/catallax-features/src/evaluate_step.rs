@@ -497,9 +497,9 @@ fn build(
         numerical,
     } = modes;
     if let Some(context) = numerical.as_deref_mut() {
-        // An imported part that is not exact, what is built on one, and a
-        // hole in any body with tolerant entities.
-        if context.tolerant_step(step, bodies, model, angles, dec)? {
+        // An imported part that is not exact, what is built on one, and
+        // steps on any body with tolerant entities.
+        if context.tolerant_step(recipe, step, bodies, model, angles, dec)? {
             return Ok(Value::Numerical);
         }
         // A subtraction or a union of an exact tool with one: a
@@ -563,10 +563,6 @@ fn build(
             let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
             let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
             context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
-            return Ok(Value::Numerical);
-        }
-        // Any other body within a tolerance goes on as a solid with one.
-        if context.general_step(step, bodies, model, angles, recipe, dec)? {
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

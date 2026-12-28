@@ -205,6 +205,7 @@ impl numerical_fillet::Context {
     /// reads no such part, or has no construction here.
     pub(super) fn tolerant_step(
         &mut self,
+        recipe: &Recipe,
         step: &Step,
         bodies: &OrdMap<StepId, BodyValue>,
         model: &Model,
@@ -230,16 +231,29 @@ impl numerical_fillet::Context {
             .inputs()
             .iter()
             .any(|(id, _)| self.edits.contains_key(*id));
-        // The tools of a hole, and any tool against a fitted corner, are cut
-        // by the one Boolean that knows contact and every surface kind.
-        let cut_here = match &step.op {
-            Operation::Hole { target, .. } => self.has(target),
-            Operation::Boolean { kind, target, .. } => {
-                *kind != BooleanKind::Intersect && self.has_fitted_corner(target)
+        // A body with tolerances from the numerical checks is such a solid
+        // too, whatever step made it: a form, a bend, a fitted corner. Only
+        // what follows a numerical fillet has older constructions of its own, and
+        // none of them is a wall or an offset.
+        let reads_held = step.op.inputs().iter().any(|(id, _)| self.has(id));
+        let older = match &step.op {
+            Operation::Boolean { kind, target, tool } => {
+                // It unites one lump at a time.
+                let row = bodies
+                    .get(tool)
+                    .is_some_and(|tool| model.body(tool.body).lumps.len() > 1);
+                *kind != BooleanKind::Intersect
+                    && !(row && *kind == BooleanKind::Union)
+                    && !self.has(tool)
+                    && !self.has_fitted_corner(target)
+                    && self.continues_fillet(target, recipe)
+            }
+            Operation::Fillet { body, .. } | Operation::Chamfer { body, .. } => {
+                self.continues_fillet(body, recipe)
             }
             _ => false,
         };
-        if !reads_edited && !cut_here {
+        if !reads_edited && (!reads_held || older) {
             return Ok(false);
         }
         self.edited_step(step, bodies, model, angles, dec)
@@ -323,33 +337,6 @@ impl numerical_fillet::Context {
             wanted.extend(earlier.op.inputs().iter().map(|(id, _)| *id));
         }
         false
-    }
-
-    /// Builds a step on a body with tolerant entities, whatever made it, that
-    /// no construction of its own kind goes on from. A rolling-ball fillet has
-    /// such constructions and keeps them, but none for a wall or an offset.
-    /// False hands the step on.
-    pub(super) fn general_step(
-        &mut self,
-        step: &Step,
-        bodies: &OrdMap<StepId, BodyValue>,
-        model: &Model,
-        angles: &crate::AnglePlan,
-        recipe: &Recipe,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let inputs = step.op.inputs();
-        let level = matches!(step.op, Operation::Shell { .. } | Operation::Offset { .. });
-        if !inputs.iter().any(|(id, _)| self.has(id))
-            || !level
-                && inputs
-                    .iter()
-                    .any(|(id, _)| self.continues_fillet(id, recipe))
-        {
-            return Ok(false);
-        }
-        self.edited_step(step, bodies, model, angles, dec)
-            .map_err(|refusal| from_edit(refusal, step))
     }
 
     pub(super) fn edited_step(

@@ -153,13 +153,7 @@ Each part takes the steps in turn, at the default allowance. OpenCASCADE 8.0.1 f
 
 A bent plate, a twisted bar and a bar joined to a plate, none of them forms, take a cut or a join too, with the volumes worked out by hand.
 
-These rounds are refused so far:
-
-- the pod's foot rounded 2 and 5, `fillet.tolerant-end`;
-- the mouse shell's bottom edge rounded 3, `tolerant.gate`;
-- the bottle's bottom edge rounded 4, `tolerant.section`.
-
-A round along a whole form is also slow: 6 s for 1 mm on the palm stone, 97 s for 2 mm and 79 s for 3 mm.
+The rounds of these parts, those along a whole form included, are measured on [their own page](rounds-over-many-faces.md).
 
 ## Limits
 

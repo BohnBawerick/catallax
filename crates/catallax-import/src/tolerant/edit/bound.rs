@@ -14,8 +14,8 @@
 
 use super::boolean::CONTACT;
 use super::geom::{
-    Curve, Frame, Near, Part, Patch, Readings, Surface, Uv, V, dot, norm, normal_cone,
-    piece_halves, piece_hold, sub, turned_patch,
+    Curve, Frame, Near, Part, Patch, Surface, Uv, V, dot, norm, normal_cone, piece_halves,
+    piece_hold, sub, turned_patch,
 };
 use super::series::{self, Net, Series, Vector};
 
@@ -67,7 +67,6 @@ pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
 /// foot of its middle with how far the piece reaches.
 fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
     const MOST: usize = 1024;
-    let mut held = Readings::default();
     let mut stack = vec![piece];
     let (mut most, mut read) = (0.0f64, 0.0f64);
     for _ in 0..MOST {
@@ -80,7 +79,15 @@ fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
         // No more than a tenth above what was read of the piece so far.
         let close = |far: &f64| *far <= 1.1 * read + 1e-9;
         let far = Some(foot.signed.abs() + reach).filter(close).or_else(|| {
-            let near = surface.turns_near(o, reach, foot.signed, foot.normal, &mut held);
+            // Any parameters give a bound, and those the feet are in a good one.
+            let all = match surface {
+                Surface::Patch(patch) => patch.beside(foot.uv, foot.signed.abs() + 2.0 * reach),
+                _ => None,
+            }
+            .or_else(|| {
+                let near = surface.turns_near(o, reach, foot.signed, foot.normal);
+                near.over
+            })?;
             let row = piece
                 .iter()
                 .map(|c| std::array::from_fn(|i| if i < 3 { c[i] - o[i] * c[3] } else { c[3] }));
@@ -91,7 +98,7 @@ fn fitted_gap(piece: Vec<Point>, surface: &Surface) -> Option<f64> {
                 along,
                 order: series::ORDER,
             };
-            beside_feet(&sheet, o, surface, foot.uv, near.over?).filter(close)
+            beside_feet(&sheet, o, surface, foot.uv, all).filter(close)
         });
         match far {
             Some(far) => most = most.max(far),
@@ -907,6 +914,7 @@ struct Reading {
 /// Guesses the feet of a part on a piece, from the foot of its middle, and
 /// reads the piece there.
 fn read_piece(sheet: &Sheet, net: &Net, start: Uv) -> Option<Reading> {
+    catallax_numbers::count_uncharged_work(24);
     let mut feet = start.map(Series::constant);
     for order in FEET.map(|order| order.min(sheet.order)) {
         let guess = feet.map(|x| x.settled().cut(order));
@@ -1227,8 +1235,7 @@ mod tests {
                     });
                     let (o, reach, _) = base.hold(part);
                     let foot = other.foot(o, None);
-                    let held = &mut Readings::default();
-                    let near = other.turns_near(o, reach, foot.signed, foot.normal, held);
+                    let near = other.turns_near(o, reach, foot.signed, foot.normal);
                     let found = gap(base, part, o, &other, foot.uv, &near, series::ORDER);
                     let name = format!("kind {k}, off {off}, part {part:?}");
                     let Some(found) = found else {

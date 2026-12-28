@@ -1404,6 +1404,31 @@ impl NativeSurface {
         let charts = source
             .surface_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
+        Self::of_charts(source, entity, length_mm, angles, charts, dec)
+    }
+    /// [`Self::from_source`] for a file its own writer has just written. What
+    /// is asked of its surfaces is mostly their limits, so a spline works out
+    /// each span only when a point of it is asked for.
+    pub(super) fn from_written(
+        source: &ParsedStep,
+        entity: EntityId,
+        length_mm: &Rational,
+        angles: AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let charts = source
+            .surface_charts_later(entity, length_mm, angles.clone(), dec)
+            .map_err(mapped)?;
+        Self::of_charts(source, entity, length_mm, angles, charts, dec)
+    }
+    fn of_charts(
+        source: &ParsedStep,
+        entity: EntityId,
+        length_mm: &Rational,
+        angles: AngleUnit,
+        charts: Vec<ParameterChart>,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
         let mut carrier = Carrier::new(entity, charts, 2, CoordinateSpace::Millimetres, &angles)?;
         let (periodic, back) = surface_periodic_axes(source, entity, dec)?;
         // An arc's sweep turns no further than the arc.
@@ -1809,9 +1834,31 @@ impl NativeCurve {
         let charts = source
             .curve_charts(entity, length_mm, angles.clone(), dec)
             .map_err(mapped)?;
+        Self::of_charts(source, entity, &angles, charts, dec)
+    }
+    /// [`Self::from_source`], as [`NativeSurface::from_written`] reads surfaces.
+    pub(super) fn from_written(
+        source: &ParsedStep,
+        entity: EntityId,
+        length_mm: &Rational,
+        angles: AngleUnit,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let charts = source
+            .curve_charts_later(entity, length_mm, angles.clone(), dec)
+            .map_err(mapped)?;
+        Self::of_charts(source, entity, &angles, charts, dec)
+    }
+    fn of_charts(
+        source: &ParsedStep,
+        entity: EntityId,
+        angles: &AngleUnit,
+        charts: Vec<ParameterChart>,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
         let (angular, back) = angular_curve(source, entity, dec)?;
         Ok(Self(
-            Carrier::new(entity, charts, 1, CoordinateSpace::Millimetres, &angles)?,
+            Carrier::new(entity, charts, 1, CoordinateSpace::Millimetres, angles)?,
             angular,
             back,
         ))

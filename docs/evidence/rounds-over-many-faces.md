@@ -72,7 +72,7 @@ The two rims of the grip and of the joint were timed one by one. The bottle is c
 
 The pod at 30 is refused as it should be: the plate is 90 mm wide and the ball leaves it. The refusal says "too large" and gives the place on the plate's edge.
 
-**The drawing.** The five forms that are cut level, at 22 sizes in all, were built with six tools of other widths and depths, since the last digits decide which strips come out thin. That is 132 bodies. 123 build, and all of them draw closed, with a volume within 0.08 percent of the solid's at a chord of 0.01 mm. The other nine are cut with a tool that leaves a slab about 1 mm high, too low for the ball. Of 60 such bodies of the mouse and the joint, the version before drew five open.
+**The drawing.** The five forms that are cut level, at 22 sizes in all, were built with six tools of other widths and depths, since the last digits decide which strips come out thin. That is 132 bodies. 123 build, and all of them draw closed, with a volume within 0.08 percent of the solid's at a chord of 0.01 mm. The other nine are cut with a tool that leaves a slab about 1 mm high, too low for the ball. The pod at nine sizes from 0.5 to 16 mm draws closed too. Of 60 such bodies of the mouse and the joint, the version before drew five open.
 
 **The ball itself is the judge.** From a point of a strip, the ball's centre is one radius away along the normal, and has to be one radius from the body before the round. For the palm stone at 5, the mouse at 3 and the pod at 5 the worst point is 0.0000011, 0.000001 and 0.0000004 mm off. OpenCASCADE's own rounds of the same edges are 0.00035, 0.0066 and 0.0175 mm off. So where the two volumes differ, by 0.27 mm3 on the pod at 5 and 0.09 on the mouse, the ball is with these.
 

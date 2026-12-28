@@ -24,7 +24,7 @@
 //! For a smaller part its own controls say it more closely
 //! ([`Piece::grows_from`]).
 
-use super::{Frame, Jet, Knot, Net, Uv, basis::bernstein, vector::*};
+use super::{Frame, Jet, Knot, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
 
 /// Room for some numbers on the stack, or on the heap where there are many.
@@ -263,48 +263,55 @@ impl Law {
     fn floor(&self, piece: &Piece, shares: &[Vec<f64>; 2]) -> f64 {
         let own = |c: &[f64; 4], target: V| sub([c[0], c[1], c[2]], scaled(target, c[3]));
         match self {
-            Self::Own(target) => piece.least(
-                |c| {
-                    let [x, y, z] = own(c, *target);
-                    [x, y, z, 0.0]
-                },
-                [1.0; 4],
-                shares,
-            ),
+            Self::Own(target) => piece.least(|c| own(c, *target), [1.0; 3], shares),
             Self::Swept(target, way) => piece.least(
                 |c| {
                     let d = own(c, *target);
-                    let [x, y, z] = along(d, *way, -dot(d, *way));
-                    [x, y, z, 0.0]
+                    along(d, *way, -dot(d, *way))
                 },
-                [1.0; 4],
+                [1.0; 3],
                 shares,
             ),
             Self::Turned(f, [out, up]) => {
-                // The distance r from the axis is a root, so it is taken from
-                // above by (r^2 / m + m) / 2, which is r at m.
+                // How far a control is out along one direction and across it, and
+                // how high.
+                let ahead = {
+                    let [x, y, _] = f.local(piece.ball.0);
+                    unit([x, y, 0.0]).unwrap_or([1.0, 0.0, 0.0])
+                };
                 let local = |c: &[f64; 4]| {
                     let d = own(c, f.o);
-                    [dot(d, f.x), dot(d, f.y), dot(d, f.z)]
+                    let [x, y] = [dot(d, f.x), dot(d, f.y)];
+                    let [e, g, _] = ahead;
+                    [x * e + y * g, y * e - x * g, dot(d, f.z)]
                 };
-                let most = piece
-                    .controls
-                    .iter()
-                    .map(|c| {
-                        let l = local(c);
-                        l[0].hypot(l[1]) / c[3]
-                    })
-                    .fold(0.0, f64::max);
+                let (mut most, mut off) = (0.0_f64, 0.0_f64);
+                for c in &piece.controls {
+                    let l = local(c);
+                    most = most.max(l[0].hypot(l[1]) / c[3]);
+                    off = off.max((l[0] / c[3] - out).abs());
+                }
                 if most <= 0.0 {
                     return 0.0;
                 }
-                let square = 1.0 - out / most;
+                // The distance r from the axis is a root, so it is taken from
+                // above by (r^2 / m + m) / 2, which is r at m and more elsewhere.
+                // With k = 1 - out / m the square of the distance is then at
+                // least k (r^2 - out m) + (height - up)^2. Both numbers in the
+                // first bracket are large where the axis is far, so it is
+                // written about the target: with r^2 = (out + a)^2 + b^2 it is
+                // a^2 + b^2 + 2 out a - out (m - out). The product of a and the
+                // weight is a difference of two squares.
+                let k = (most - out) / most;
+                let size = if off > 0.0 { off } else { 1.0 };
+                let twice = 0.5 * k * out / size;
                 piece.least(
                     |c| {
-                        let l = local(c);
-                        [l[0], l[1], l[2] - up * c[3], c[3]]
+                        let [a, b, h] = local(c);
+                        let a = a - out * c[3];
+                        [a, b, h - up * c[3], c[3], a + size * c[3], a - size * c[3]]
                     },
-                    [square, square, 1.0, out * (out - most)],
+                    [k, k, 1.0, -k * out * (most - out), twice, -twice],
                     shares,
                 )
             }
@@ -337,6 +344,10 @@ pub(super) struct Slopes {
     /// The least and the greatest weight.
     weight: [f64; 2],
 }
+
+/// The least share of a product of two squares that a difference from it has to
+/// be: far above what rounding leaves of one that is none.
+const SURE: f64 = 1e-12;
 
 /// The middle of the box of some vectors, how far the farthest is from it, and
 /// the most that their fourth numbers are.
@@ -502,7 +513,7 @@ impl Slopes {
                 let whole = x * y - mixed * mixed;
                 let drop =
                     pull[0] * pull[0] * y + 2.0 * pull[0] * pull[1] * mixed + pull[1] * pull[1] * x;
-                x > 0.0 && y > 0.0 && whole > 0.0 && drop <= allowed * whole
+                x > 0.0 && y > 0.0 && whole > SURE * x * y && drop <= allowed * whole
             }
         }
     }
@@ -578,18 +589,25 @@ impl Piece {
         }
     }
     /// The root of the least ratio of the Bernstein coefficients of a square
-    /// form in the controls to those of the squared weight.
-    fn least(
+    /// form in the controls to those of the squared weight, less what its terms
+    /// may have lost: where the piece is large against its distance they cancel.
+    fn least<const N: usize>(
         &self,
-        map: impl Fn(&[f64; 4]) -> [f64; 4],
-        form: [f64; 4],
+        map: impl Fn(&[f64; 4]) -> [f64; N],
+        form: [f64; N],
         [us, vs]: &[Vec<f64>; 2],
     ) -> f64 {
         let [m, n] = self.degree;
-        room!(mapped, [0.0; 4], 36, self.controls.len());
+        room!(mapped, [0.0; N], 36, self.controls.len());
+        let (mut terms, mut light) = (0.0_f64, f64::INFINITY);
         for (own, c) in mapped.iter_mut().zip(&self.controls) {
             *own = map(c);
+            terms = terms.max((0..N).map(|x| form[x].abs() * own[x] * own[x]).sum());
+            light = light.min(c[3]);
         }
+        // Each coefficient is a mean of products of two controls, and none is
+        // more than the greatest square.
+        let lost = UNIT_ROUNDOFF * (2 * (m + n + N) + 8) as f64 * terms / (light * light);
         let wide = 2 * n + 1;
         room!(sums, 0.0_f64, 121, (2 * m + 1) * wide);
         // Where every weight is one number, so is the square of their sum.
@@ -608,13 +626,13 @@ impl Piece {
                 let across = us[i * (m + 1) + k] * if k > i { 2.0 } else { 1.0 };
                 for j in 0..=n {
                     let a = i * (n + 1) + j;
-                    let p: [f64; 4] = std::array::from_fn(|x| form[x] * mapped[a][x]);
+                    let p: [f64; N] = std::array::from_fn(|x| form[x] * mapped[a][x]);
                     let own = (i + k) * wide + j;
                     let row = k * (n + 1);
                     let shares = &vs[j * (n + 1)..][..=n];
                     let others = &mapped[row..][..=n];
                     for ((sum, share), q) in sums[own..][..=n].iter_mut().zip(shares).zip(others) {
-                        let square = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3];
+                        let square: f64 = (0..N).map(|x| p[x] * q[x]).sum();
                         *sum += across * share * square;
                     }
                     if !even {
@@ -629,12 +647,12 @@ impl Piece {
                 }
             }
         }
-        sums.iter()
+        let least = sums
+            .iter()
             .zip(weights.iter())
             .map(|(square, weight)| square / weight)
-            .fold(f64::INFINITY, f64::min)
-            .max(0.0)
-            .sqrt()
+            .fold(f64::INFINITY, f64::min);
+        (least - lost).max(0.0).sqrt()
     }
     /// How far the piece is at least from `target` along the unit vector `n`.
     fn ahead(&self, target: V, n: V) -> f64 {
@@ -752,7 +770,7 @@ impl Piece {
         match self.degree {
             [_, 0] => first >= 0.0,
             [0, _] => second >= 0.0,
-            _ => first > 0.0 && second > 0.0 && first * second >= mixed * mixed,
+            _ => first > 0.0 && second > 0.0 && (1.0 - SURE) * first * second >= mixed * mixed,
         }
     }
     /// What the slopes of the piece are, by its own parameters.

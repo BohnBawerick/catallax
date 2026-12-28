@@ -696,7 +696,9 @@ fn face_box(solid: &Solid, chords: &[Chords], face: &Face) -> Bounds {
             b
         }
         Surface::Patch(p) => p.bounds_over(patch_range(solid, chords, face, p)),
-        Surface::Revolution { curve, f, range } => {
+        Surface::Revolution {
+            curve, f, range, ..
+        } => {
             // The curve leaves its chords by no more than their sagitta.
             let sag = 1e-3 * curve.length(*range);
             let mut b = Bounds::EMPTY;

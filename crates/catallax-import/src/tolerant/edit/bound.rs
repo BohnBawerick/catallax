@@ -115,7 +115,9 @@ fn beside_feet(sheet: &Sheet, o: V, surface: &Surface, uv: Uv, all: Part) -> Opt
     let turned;
     let (patch, domain) = match surface {
         Surface::Patch(patch) => (patch, patch.domain()),
-        Surface::Revolution { curve, f, range } => {
+        Surface::Revolution {
+            curve, f, range, ..
+        } => {
             turned = turned_patch(curve, f, all)?;
             (&turned, [[f64::NEG_INFINITY, f64::INFINITY], *range])
         }
@@ -1091,6 +1093,7 @@ mod tests {
                     .map(|(i, t)| [20.0 * t, if i == 2 { 0.2 } else { 0.0 }, 5.0])
                     .collect(),
                 weights: None,
+                kept: Default::default(),
             });
             let wall = Frame::new([3.0, 0.0, 1.0], [0.0, 1.0, 0.0], None).unwrap();
             let gap = whole_gap(&line, [0.0, 1.0], &Surface::Plane(wall)).unwrap();
@@ -1184,12 +1187,14 @@ mod tests {
                 [5.0, 0.0, 6.0],
             ],
             weights: None,
+            kept: Default::default(),
         });
         let across = Frame::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).unwrap();
         let turned = |curve: Curve, range| Surface::Revolution {
             curve: Box::new(curve),
             f,
             range,
+            strands: Default::default(),
         };
         let wave = |i: usize, j: usize| 0.5 * libm::sin((3 * i + 2 * j) as f64);
         let kinds = [

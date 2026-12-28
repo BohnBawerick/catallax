@@ -190,9 +190,12 @@ fn quadrant([a, b]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
     if x <= 0.0 {
         return [0.0, 1.0];
     }
+    // The unknown is Eberly's plus one. Near the long axis it is as small as the
+    // point is close to it, and the difference from one would have no digits.
     let (ratio, [p, q]) = ((a / b) * (a / b), [x / a, y / b]);
-    let sides = |s: f64| [ratio * p / (s + ratio), q / (s + 1.0)];
-    let (mut low, mut high) = (q - 1.0, (ratio * p).hypot(q) - 1.0);
+    let spread = ((a - b) / b) * ((a + b) / b);
+    let sides = |w: f64| [ratio * p / (w + spread), q / w];
+    let (mut low, mut high) = (q, (ratio * p).hypot(q));
     for _ in 0..HALVINGS {
         let middle = low + 0.5 * (high - low);
         if middle <= low || middle >= high {

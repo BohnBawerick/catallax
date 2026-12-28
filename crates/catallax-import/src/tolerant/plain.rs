@@ -672,7 +672,11 @@ impl PlainSurface {
             SurfaceForm::Round(f, Round::Sphere(r)) => {
                 SurfaceForm::Round(f, Round::Sphere(r + distance))
             }
-            SurfaceForm::Round(f, Round::Torus { major, minor, tube }) if minor < major => {
+            // A ring stays one while its tube does not reach the axis, on either
+            // side of its middle.
+            SurfaceForm::Round(f, Round::Torus { major, minor, tube })
+                if minor < major && (minor + distance).abs() < major =>
+            {
                 let minor = minor + distance;
                 SurfaceForm::Round(f, Round::Torus { major, minor, tube })
             }

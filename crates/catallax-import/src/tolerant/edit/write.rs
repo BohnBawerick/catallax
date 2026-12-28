@@ -190,7 +190,9 @@ impl Text {
                 ))
             }
             Surface::Patch(p) => self.patch(p),
-            Surface::Revolution { curve, f, range } => {
+            Surface::Revolution {
+                curve, f, range, ..
+            } => {
                 let c = self.curve(curve);
                 let range = arc_turn(curve, *range);
                 let c = if curve.period().is_some() || matches!(**curve, Curve::Line { .. }) {
@@ -364,6 +366,7 @@ fn as_written(s: &Surface) -> Surface {
                 )),
                 f: *f,
                 range: [0.0, 2.0 * half],
+                strands: Default::default(),
             }
         }
         _ => s.clone(),

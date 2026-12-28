@@ -1,7 +1,7 @@
 //! Planes, round surfaces and elliptic cylinders by their charts.
 
 use super::{Conic, Jet, UNIT_ROUNDOFF, Uv, vector::*};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 /// A right-handed frame of unit vectors.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,9 +98,9 @@ impl Round {
                 let side = (r + v * slope).signum() / slope.hypot(1.0);
                 around(side, -slope * side)
             }
-            Self::Sphere(_) | Self::Torus { .. } => {
+            Self::Sphere(r) | Self::Torus { minor: r, .. } => {
                 let (s, c) = libm::sincos(v);
-                around(c, s)
+                around(r.signum() * c, r.signum() * s)
             }
         }
     }
@@ -223,17 +223,27 @@ impl Round {
             }
             Self::Sphere(r) => [across(r), libm::atan2(z * r.signum(), out)],
             Self::Torus { major, minor, tube } => {
-                let gap = |out: f64| ((out - major).hypot(z) - minor).abs();
-                let inner = match tube {
-                    Tube::Whole => gap(-out) < gap(out),
-                    Tube::Outer => false,
-                    Tube::Inner => true,
+                // A tube with a sign is the same tube with its angle half a turn
+                // on. The nearest place of its circle in the half plane of the
+                // point, and that of the circle across the axis.
+                let (size, turn) = (minor.abs(), if minor < 0.0 { PI } else { 0.0 });
+                let gap = |out: f64| ((out - major).hypot(z) - size).abs();
+                let (here, there) = (libm::atan2(z, out - major), libm::atan2(z, -out - major));
+                // Where a tube wider than the circle meets the axis. A part ends
+                // there, and the way to its circle only grows from the foot on.
+                let end = libm::acos((-major / size).clamp(-1.0, 1.0));
+                let crosses = size > major;
+                let (side, v) = match tube {
+                    _ if !crosses => (0.0, here),
+                    Tube::Whole if gap(-out) < gap(out) => (PI, there),
+                    Tube::Whole => (0.0, here),
+                    Tube::Outer => (0.0, here.clamp(-end, end)),
+                    Tube::Inner => {
+                        let from_seam = if there < 0.0 { there + TAU } else { there };
+                        (PI, from_seam.clamp(end, TAU - end))
+                    }
                 };
-                if minor > major && inner {
-                    [angle + PI, libm::atan2(z, -out - major)]
-                } else {
-                    [angle, libm::atan2(z, out - major)]
-                }
+                [angle + side, v + turn]
             }
         }
     }

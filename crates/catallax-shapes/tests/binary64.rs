@@ -615,3 +615,356 @@ fn every_part_of_a_conic_is_a_spline_with_its_ends() {
         }
     }
 }
+
+/// The least value over a range by force: many places, and every low one of
+/// them closed in on.
+fn forced([low, high]: [f64; 2], count: usize, gap: impl Fn(f64) -> f64) -> f64 {
+    let at = |k: usize| low + (high - low) * k as f64 / count as f64;
+    let row: Vec<f64> = (0..=count).map(|k| gap(at(k))).collect();
+    let mut least = f64::INFINITY;
+    for k in 0..=count {
+        let beside = [k.saturating_sub(1), (k + 1).min(count)];
+        if beside.iter().any(|i| row[*i] < row[k]) {
+            continue;
+        }
+        let [mut from, mut to] = beside.map(at);
+        for _ in 0..90 {
+            let [a, b] = [(2.0 * from + to) / 3.0, (from + 2.0 * to) / 3.0];
+            if gap(a) <= gap(b) {
+                to = b;
+            } else {
+                from = a;
+            }
+        }
+        least = least.min(row[k]).min(gap(0.5 * (from + to)));
+    }
+    least
+}
+
+/// Offsets from an axis, down to what no sum keeps.
+const BESIDE: [f64; 12] = [
+    0.0, 1e-300, 1e-19, 1e-17, 1e-16, 1e-15, 1e-13, 1e-12, 1e-9, 1e-6, 1e-3, 0.3,
+];
+
+/// Thin, nearly round and round ellipses, tiny and huge, for points on both
+/// axes and beside them. Next to the long axis the nearest place jumps from one
+/// side of the ellipse's tip to the other, and what says where is as small as
+/// the offset.
+#[test]
+fn the_nearest_place_of_a_conic_is_found_beside_its_axes() {
+    let along = [
+        0.0,
+        1e-9,
+        0.2,
+        0.45,
+        0.75,
+        0.9,
+        1.0 - 1e-12,
+        1.0,
+        1.0 + 1e-9,
+        1.4,
+        30.0,
+    ];
+    for size in [1e-4, 1.0, 20.0, 1e5] {
+        for ratio in [
+            1.0,
+            1.0 + 1e-15,
+            1.0 + 1e-9,
+            1.001,
+            1.3,
+            2.0,
+            40.0,
+            1e3,
+            1e6,
+        ] {
+            for [a, b] in [
+                [size, size / ratio],
+                [size / ratio, size],
+                [-size, size / ratio],
+            ] {
+                let conic = Conic::Ellipse([a, b]);
+                // The middles of the bends at the tips, where the feet part.
+                let focus = (a * a - b * b).abs() / size;
+                for step in along {
+                    for reach in [size, focus] {
+                        for beside in BESIDE {
+                            let (x, y) = (step * reach, beside * size);
+                            for p in [[x, y], [y, x], [-x, y], [x, -y]] {
+                                let gap = |t: f64| {
+                                    let [[c, s], ..] = conic.jet(t);
+                                    (c - p[0]).hypot(s - p[1])
+                                };
+                                let (found, truth) =
+                                    (gap(conic.foot(p)), forced([-PI, PI], 720, gap));
+                                let allowed = 1e-13 * (size + p[0].abs() + p[1].abs());
+                                assert!(
+                                    found <= truth + allowed,
+                                    "{conic:?} from {p:?}: {found} where there is {truth}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for size in [1e-3, 1.0, 1e4] {
+        for conic in [
+            Conic::Hyperbola([size, 0.5 * size]),
+            Conic::Hyperbola([size, 1e3 * size]),
+            Conic::Hyperbola([-1e3 * size, size]),
+            Conic::Parabola(size),
+            Conic::Parabola(-size),
+        ] {
+            for step in along {
+                for beside in BESIDE {
+                    let (x, y) = (3.0 * step * size, beside * size);
+                    for p in [[x, y], [y, x], [-x, y], [x, -y]] {
+                        let gap = |t: f64| {
+                            let [[c, s], ..] = conic.jet(t);
+                            (c - p[0]).hypot(s - p[1])
+                        };
+                        let t = conic.foot(p);
+                        let (found, truth) = (gap(t), forced([-12.0, 12.0], 4800, gap));
+                        let [[c, s], ..] = conic.jet(t);
+                        let allowed = 1e-13 * (size + c.abs() + s.abs() + p[0].abs() + p[1].abs());
+                        assert!(
+                            found <= truth + allowed,
+                            "{conic:?} from {p:?}: {found} where there is {truth}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same through a tilted frame far from the origin, where a point on the
+/// axis comes out a rounding beside it.
+#[test]
+fn a_tilted_ellipse_far_away_has_its_nearest_place() {
+    for (.., f) in frames() {
+        for far in [0.0, 1e3, 1e6] {
+            let f = Frame {
+                o: add(f.o, [far, -far, 0.5 * far]),
+                ..f
+            };
+            for x in [-9.0, -3.0, 0.0, 1e-3, 9.0, 14.99, 15.0, 15.01, 19.0, 25.0] {
+                let p = f.point([x, 0.0, 0.0]);
+                let gap =
+                    |uv: Uv| length(sub(Round::EllipticCylinder([20.0, 10.0]).jet(&f, uv).p, p));
+                let found = gap(Round::EllipticCylinder([20.0, 10.0]).foot(f.local(p), 1e-9, 0.0));
+                let truth = forced([-PI, PI], 720, |t| gap([t, 0.0]));
+                assert!(
+                    found <= truth + 1e-9 + 1e-15 * far,
+                    "{x} at {far}: {found} where there is {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// A ring of every kind: thin, as wide as its circle, wider, and with a tube
+/// that was set off past its middle. A part of one keeps to itself.
+#[test]
+fn the_nearest_place_of_a_ring_is_on_the_part_there_is() {
+    let mut dice = Dice(11);
+    for minor in [1.0, -0.5, -1.0, 2.999, -2.999, 3.0, 3.001, 5.0, -5.0, 40.0] {
+        let end = libm::acos(-(3.0 / f64::abs(minor)).min(1.0));
+        let parts: &[(Tube, [f64; 2])] = if f64::abs(minor) > 3.0 && minor > 0.0 {
+            &[
+                (Tube::Whole, [-PI, PI]),
+                (Tube::Outer, [-end, end]),
+                (Tube::Inner, [end, TAU - end]),
+            ]
+        } else {
+            &[(Tube::Whole, [-PI, PI])]
+        };
+        for &(tube, range) in parts {
+            let ring = Round::Torus {
+                major: 3.0,
+                minor,
+                tube,
+            };
+            for turn in 0..300 {
+                let [x, y, z] = dice.vector(8.0);
+                let on = ring.place([dice.between(-PI, PI), dice.between(range[0], range[1])]);
+                let p = match turn % 5 {
+                    0 => [x, y, 0.0],
+                    1 => [0.0, 0.0, z],
+                    2 => on,
+                    _ => [x, y, z],
+                };
+                let gap = |uv: Uv| length(sub(ring.place(uv), p));
+                let [u, v] = ring.foot(p, 1e-12, 0.0);
+                assert!(
+                    tube == Tube::Whole || (range[0] - 1e-9..=range[1] + 1e-9).contains(&v),
+                    "{ring:?}: {v} is not in {range:?}"
+                );
+                let side = libm::atan2(p[1], p[0]);
+                let truth = [side, side + PI]
+                    .map(|u| forced(range, 360, |v| gap([u, v])))
+                    .into_iter()
+                    .fold(f64::INFINITY, f64::min);
+                let found = gap([u, v]);
+                assert!(
+                    found <= truth + 1e-9,
+                    "{ring:?} from {p:?}: {found} where there is {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// A profile turned about an axis near it and as far away as ten kilometres.
+/// Far off, the square of the distance is a small difference of large numbers.
+#[test]
+fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
+    let mut dice = Dice(12);
+    let base = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    for far in [0.0, 5.0, 1e2, 1e4, 1e6, 1e7] {
+        for rough in [1e-4, 1e-2, 1.0] {
+            for turn in 0..60 {
+                let count = 5 + turn % 9;
+                let side = [libm::cos(0.7), libm::sin(0.7)];
+                let mut knots = vec![0.0; 4];
+                knots.extend((1..count - 3).map(|k| k as f64));
+                knots.extend(vec![(count - 3) as f64; 4]);
+                let controls: Vec<[f64; 4]> = (0..count)
+                    .map(|k| {
+                        let w = if turn % 3 == 0 {
+                            dice.between(0.2, 5.0)
+                        } else {
+                            1.0
+                        };
+                        let out = far + 1.0 + dice.between(0.0, rough);
+                        let lean = dice.between(-rough, rough);
+                        [
+                            w * (out * side[0] - lean * side[1]),
+                            w * (out * side[1] + lean * side[0]),
+                            w * k as f64,
+                            w,
+                        ]
+                    })
+                    .collect();
+                let strand = Strand::new(3, knots, controls).unwrap();
+                let on = strand.point(dice.between(0.0, (count - 3) as f64));
+                let shift = dice.vector([1e-3 * rough, rough, 3.0][turn % 3]);
+                let target = add(on, shift);
+                let law = |p: V| {
+                    let (a, b) = (base.local(p), base.local(target));
+                    (a[0].hypot(a[1]) - b[0].hypot(b[1])).hypot(a[2] - b[2])
+                };
+                let found = strand
+                    .nearest_turned(strand.domain(), target, &base, false, || true)
+                    .unwrap();
+                let truth = forced(strand.domain(), 900, |t| law(strand.point(t)));
+                let own = law(strand.point(found.at.uv[0]));
+                assert!(found.short <= 0.0);
+                assert!(
+                    own <= truth + 1e-9 + 32.0 * f64::EPSILON * far,
+                    "axis {far}, rough {rough}: {own:e} where there is {truth:e}"
+                );
+            }
+        }
+    }
+}
+
+/// Smooth nets of many spans, whose slopes are bounded for whole groups of
+/// them: near the surface, at its bends' middles and far off, with and without
+/// weights, a crease and a side that is one point.
+#[test]
+fn a_group_of_spans_is_closed_only_where_nothing_in_it_is_nearer() {
+    let mut dice = Dice(13);
+    for kind in 0..5 {
+        for turn in 0..12 {
+            let (m, n) = (4 + turn % 9, 4 + (turn * 5) % 7);
+            let line = |count: usize| {
+                let mut knots = vec![0.0; 4];
+                knots.extend((1..count - 3).map(|k| k as f64));
+                knots.extend(vec![(count - 3) as f64; 4]);
+                knots
+            };
+            let bend = dice.between(0.3, 5.5);
+            let mut knots = [line(m), line(n)];
+            if kind == 3 && m >= 7 {
+                // Three equal knots inside.
+                knots[0][5] = knots[0][4];
+                knots[0][6] = knots[0][4];
+            }
+            let controls = (0..m * n)
+                .map(|k| {
+                    let (i, j) = ((k / n) as f64 / (m - 1) as f64, (k % n) as f64);
+                    let w = if kind == 1 {
+                        dice.between(0.3, 3.0)
+                    } else {
+                        1.0
+                    };
+                    let r = if kind == 4 { j } else { 10.0 };
+                    let wave = if kind == 2 {
+                        dice.between(-0.4, 0.4)
+                    } else {
+                        0.0
+                    };
+                    let (s, c) = libm::sincos(bend * i);
+                    [w * (r + wave) * c, w * (r + wave) * s, w * 2.0 * j, w]
+                })
+                .collect();
+            let net = Net::new([3, 3], knots, controls).unwrap();
+            let domain = net.domain();
+            for k in 0..14 {
+                let place = [0, 1].map(|i| dice.between(domain[i][0], domain[i][1]));
+                let far = [1e-7, 1e-3, 0.1, 2.0, 9.0, 11.0, 60.0][k % 7];
+                let target = add(net.point(place), dice.vector(far));
+                let mut truth = f64::INFINITY;
+                // A grid, and steps of a grid ever finer round its lowest places.
+                let count = 60;
+                let gap = |uv: Uv| length(sub(net.point(uv), target));
+                let wide = [0, 1].map(|i| (domain[i][1] - domain[i][0]) / count as f64);
+                let at = |i: usize, j: usize| [i, j].map(|x| x as f64);
+                let place = |[i, j]: Uv| [domain[0][0] + wide[0] * i, domain[1][0] + wide[1] * j];
+                let mut row: Vec<(f64, Uv)> = (0..=count)
+                    .flat_map(|i| (0..=count).map(move |j| at(i, j)))
+                    .map(|uv| (gap(place(uv)), uv))
+                    .collect();
+                row.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (_, start) in row.iter().take(8) {
+                    let (mut best, mut step) = (*start, 1.0);
+                    let hold = |x: f64| x.clamp(0.0, count as f64);
+                    while step > 1e-10 {
+                        let around = (-2..=2).flat_map(|i| (-2..=2).map(move |j| (i, j)));
+                        let next = around
+                            .map(|(i, j)| {
+                                [
+                                    hold(best[0] + 0.5 * step * f64::from(i)),
+                                    hold(best[1] + 0.5 * step * f64::from(j)),
+                                ]
+                            })
+                            .min_by(|a, b| gap(place(*a)).total_cmp(&gap(place(*b))))
+                            .unwrap();
+                        if gap(place(next)) < gap(place(best)) {
+                            best = next;
+                        } else {
+                            step *= 0.5;
+                        }
+                    }
+                    truth = truth.min(gap(place(best)));
+                }
+                for seed in [None, Some([domain[0][1], domain[1][0]])] {
+                    let found = net.nearest(target, seed, [false; 2], || true).unwrap();
+                    assert!(found.short <= 0.0);
+                    assert!(
+                        found.at.gap <= truth + 2e-9,
+                        "kind {kind}, {far} off: {} where there is {truth}",
+                        found.at.gap
+                    );
+                }
+            }
+        }
+    }
+}

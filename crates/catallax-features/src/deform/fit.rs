@@ -27,7 +27,7 @@ use super::space::WarpBounds;
 use super::{V, Warp, distance, refusal};
 use crate::numerical_embedding::nurbs;
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_shapes::binary64::{Axis, Knot};
+use catallax_shapes::binary64::{Axis, Knot, Net, Strand};
 
 /// The spans of each fit of a source without knots, doubled from the first
 /// until the fit meets its goal. These are the numerical embedding's sample
@@ -627,12 +627,14 @@ pub(super) fn fit_curve(
     loop {
         let data = curve_data(source, warp, bounds, &layout, dec)?;
         let controls = layout.solve(&data, dec)?;
+        let weighted = controls.iter().map(|[x, y, z]| [*x, *y, *z, 1.0]);
+        let fitted = Strand::new(layout.degree, layout.knots64.clone(), weighted.collect())
+            .ok_or_else(|| fit_failure("a warped edge is not finite"))?;
         let locations = layout.checks();
         dec.charge_work(locations.len() as u64)?;
         let mut error = 0.0_f64;
         for (t, _) in locations {
-            let fitted = nurbs::evaluate(&layout.knots64, &controls, t);
-            error = error.max(distance(fitted, warp.map(source.point(t))));
+            error = error.max(distance(fitted.point(t), warp.map(source.point(t))));
         }
         if !error.is_finite() {
             return Err(fit_failure("a warped edge is not finite"));
@@ -653,24 +655,6 @@ pub(super) fn fit_curve(
             return Err(too_many());
         }
         layout.refine(over, dec)?;
-    }
-}
-
-/// A tensor-product cubic B-spline in binary64, u-major controls.
-struct Tensor<'a> {
-    knots: [&'a [f64]; 2],
-    controls: &'a [Vec<V>],
-}
-
-impl Tensor<'_> {
-    /// The point at `uv`: the rows of the u span, each evaluated along v.
-    fn point(&self, uv: [f64; 2]) -> V {
-        let rows: Vec<V> = self
-            .controls
-            .iter()
-            .map(|row| nurbs::evaluate(self.knots[1], row, uv[1]))
-            .collect();
-        nurbs::evaluate(self.knots[0], &rows, uv[0])
     }
 }
 
@@ -905,10 +889,13 @@ pub(super) fn fit_surface(
         for row in &rows {
             controls.push(lv.solve(row, dec)?);
         }
-        let tensor = Tensor {
-            knots: [&lu.knots64, &lv.knots64],
-            controls: &controls,
-        };
+        let weighted = controls.iter().flatten().map(|[x, y, z]| [*x, *y, *z, 1.0]);
+        let fitted = Net::new(
+            [lu.degree, lv.degree],
+            [lu.knots64.clone(), lv.knots64.clone()],
+            weighted.collect(),
+        )
+        .ok_or_else(|| fit_failure("a warped face is not finite"))?;
         let cu = lu.checks();
         let cv = lv.checks();
         dec.charge_work((cu.len() * cv.len()) as u64)?;
@@ -917,7 +904,7 @@ pub(super) fn fit_surface(
         for (uu, u_node) in &cu {
             for (vv, v_node) in &cv {
                 let uv = [*uu, *vv];
-                let error = distance(tensor.point(uv), warp.map(source.point(uv)));
+                let error = distance(fitted.point(uv), warp.map(source.point(uv)));
                 whole = whole.max(error);
                 if *v_node {
                     along[0] = along[0].max(error);

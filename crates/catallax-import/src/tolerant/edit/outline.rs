@@ -97,7 +97,9 @@ impl Shape {
                 periods: [Some(turn); 2],
                 poles: Vec::new(),
             },
-            Surface::Revolution { curve, f, range } => Self {
+            Surface::Revolution {
+                curve, f, range, ..
+            } => Self {
                 periods: surface.periods(),
                 poles: range
                     .iter()
@@ -718,7 +720,9 @@ fn turned_by(surface: &Surface, by: f64) -> Surface {
         },
         // The angle of a turned curve is counted from the curve, so the
         // curve is turned.
-        Surface::Revolution { curve, f, range } => {
+        Surface::Revolution {
+            curve, f, range, ..
+        } => {
             let about = |v: V| {
                 let along = super::geom::dot(f.z, v);
                 super::geom::add(
@@ -736,6 +740,7 @@ fn turned_by(surface: &Surface, by: f64) -> Surface {
                 curve: Box::new(map.curve(curve)),
                 f: turn(f),
                 range: *range,
+                strands: Default::default(),
             }
         }
         _ => surface.clone(),

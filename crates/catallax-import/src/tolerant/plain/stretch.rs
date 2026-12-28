@@ -339,7 +339,23 @@ impl PlainSurface {
             SurfaceForm::Round(..) => {
                 let foot = base.project(target, seed, meter).uv;
                 let across = 0.5 * base.periods()[0].unwrap_or(0.0);
-                for start in [foot, [foot[0] + across, foot[1]]] {
+                let mut starts = vec![foot, [foot[0] + across, foot[1]]];
+                // A ring set off is a ring with another tube, by the same angles.
+                if let (
+                    SurfaceForm::Round(f, round @ Round::Torus { major, minor, .. }),
+                    SurfaceForm::Offset(_, distance),
+                ) = (&base.form, &self.form)
+                {
+                    let ring = Round::Torus {
+                        major: *major,
+                        minor: minor + distance,
+                        tube: Tube::Whole,
+                    };
+                    let (units, near) = (base.units(round), seed.map_or(0.0, |seed| seed[0]));
+                    let own = ring.foot(f.local(target), AXIS_MM, near * units[0]);
+                    starts.push([own[0] / units[0], own[1] / units[1]]);
+                }
+                for start in starts {
                     let found = self.climb(target, start, meter)?;
                     if best.is_none_or(|best| found.gap < best.gap - slack) {
                         best = Some(found);

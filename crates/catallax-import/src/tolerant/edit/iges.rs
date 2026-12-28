@@ -23,9 +23,9 @@ pub(crate) fn body(
     for i in 0..solid.faces.len() {
         let written = surface_written(&solid, i);
         solid.faces[i].surface = Arc::new(match written {
-            Surface::Revolution { curve, f, range } => {
-                Surface::Patch(turned(&curve.spline(range), &f))
-            }
+            Surface::Revolution {
+                curve, f, range, ..
+            } => Surface::Patch(turned(&curve.spline(range), &f)),
             other => other,
         });
     }
@@ -181,6 +181,7 @@ impl Curve {
                     knots: vec![a, a, b, b],
                     controls: vec![self.point(a), self.point(b)],
                     weights: None,
+                    kept: Default::default(),
                 };
             }
             Self::Ellipse { .. } => (b - a) / std::f64::consts::FRAC_PI_2 - 1e-9,
@@ -219,6 +220,7 @@ impl Curve {
             knots,
             controls,
             weights: Some(weights),
+            kept: Default::default(),
         }
     }
 }

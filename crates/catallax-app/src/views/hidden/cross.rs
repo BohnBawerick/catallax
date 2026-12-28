@@ -929,6 +929,7 @@ mod tests {
                 hi: 1.0,
                 ctrl,
             }],
+            whole: Default::default(),
         };
         let mut work = 0;
         let found = crossings(
@@ -957,6 +958,7 @@ mod tests {
                     [3.0, 0.0, 0.0, 1.0],
                 ],
             }],
+            whole: Default::default(),
         };
         let found = crossings(
             &sheet(),
@@ -987,6 +989,7 @@ mod tests {
                 hi: 1.0,
                 ctrl,
             }],
+            whole: Default::default(),
         };
         let mut work = 0;
         let slow = slow_points(&sheet(), &geo, [0.0, 1.0], false, &mut work);

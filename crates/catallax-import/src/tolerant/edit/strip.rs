@@ -1391,6 +1391,7 @@ fn fitted(
                         .map(|c| [c[at], c[at + 1], c[at + 2]])
                         .collect(),
                     weights: None,
+                    kept: Default::default(),
                 }))
             };
             let controls = fit

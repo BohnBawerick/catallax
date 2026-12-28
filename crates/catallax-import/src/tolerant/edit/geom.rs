@@ -195,6 +195,30 @@ pub(crate) struct Node<const D: usize> {
     pub d: [[f64; D]; 2],
 }
 
+/// A curve as a search for its nearest points goes through it, made once. It
+/// follows from the curve, so it tells no two curves apart. A copy starts
+/// without it, since a copy is what is changed.
+#[derive(Debug, Default)]
+pub(crate) struct Kept(std::sync::OnceLock<Option<Arc<Strand>>>);
+impl Kept {
+    fn strand<T: Into<Arc<Strand>>>(
+        &self,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<Arc<Strand>> {
+        self.0.get_or_init(|| make().map(Into::into)).clone()
+    }
+}
+impl Clone for Kept {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for Kept {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A spline curve with controls of `D` coordinates and a full knot vector.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spline<const D: usize> {
@@ -202,6 +226,7 @@ pub(crate) struct Spline<const D: usize> {
     pub knots: Vec<f64>,
     pub controls: Vec<[f64; D]>,
     pub weights: Option<Vec<f64>>,
+    pub kept: Kept,
 }
 impl<const D: usize> Spline<D> {
     pub fn domain(&self) -> [f64; 2] {
@@ -270,6 +295,7 @@ impl<const D: usize> Spline<D> {
             knots,
             controls,
             weights: None,
+            kept: Default::default(),
         }
     }
     /// The part between two parameters of one span, as Bezier controls in
@@ -327,6 +353,7 @@ impl<const D: usize> Spline<D> {
             knots,
             controls: patch.controls.iter().map(|row| row[0].into()).collect(),
             weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+            kept: Default::default(),
         }
     }
     /// The curve carried on straight past its ends to cover a range.
@@ -477,8 +504,18 @@ impl Curve {
             }
         }
     }
-    /// The part between two parameters as a spline through the same points.
-    fn strand(&self, range: [f64; 2]) -> Option<Strand> {
+    /// The part between two parameters as a spline through the same points. A
+    /// spline keeps its own.
+    fn strand(&self, range: [f64; 2]) -> Option<Arc<Strand>> {
+        if let Self::Spline(s) = self {
+            return s.kept.strand(|| {
+                let controls = (0..s.controls.len()).map(|at| s.weighted(at));
+                Strand::new(s.degree, s.knots.clone(), controls.collect())
+            });
+        }
+        self.part(range).map(Arc::new)
+    }
+    fn part(&self, range: [f64; 2]) -> Option<Strand> {
         match self {
             Self::Line { .. } => {
                 let ends = range.map(|t| {
@@ -488,11 +525,6 @@ impl Curve {
                 let [low, high] = range;
                 Strand::new(1, vec![low, low, high, high], ends.to_vec())
             }
-            Self::Spline(s) => Strand::new(
-                s.degree,
-                s.knots.clone(),
-                (0..s.controls.len()).map(|at| s.weighted(at)).collect(),
-            ),
             _ => {
                 let (f, conic) = self.conic()?;
                 conic.strand(&f.own(), range)
@@ -610,6 +642,7 @@ impl Curve {
                 knots: vec![low; 3],
                 controls: vec![self.point(low)],
                 weights: None,
+                kept: Default::default(),
             };
             let mut weights = vec![1.0];
             for k in 0..n {
@@ -1263,6 +1296,7 @@ pub(crate) enum Surface {
         curve: Box<Curve>,
         f: Frame,
         range: [f64; 2],
+        strands: [Kept; 2],
     },
 }
 
@@ -1314,10 +1348,13 @@ impl Surface {
                 samples: Samples::default(),
                 ..p.clone()
             }),
-            Self::Revolution { curve, f, range } => Self::Revolution {
+            Self::Revolution {
+                curve, f, range, ..
+            } => Self::Revolution {
                 curve: Box::new(curve.scaled(s)),
                 f: at(f),
                 range: *range,
+                strands: Default::default(),
             },
         }
     }
@@ -1361,7 +1398,9 @@ impl Surface {
                     dv,
                 ))
             }
-            Self::Revolution { curve, f, range } => {
+            Self::Revolution {
+                curve, f, range, ..
+            } => {
                 let (_, _, dv) = self.at(uv);
                 let own = match &**curve {
                     Curve::Spline(s) => spans(&s.knots, *range, uv[1], dv),
@@ -1651,8 +1690,13 @@ impl Surface {
             };
         }
         match self {
-            Self::Revolution { curve, f, range } => {
-                let own = self.turned_foot(curve, f, *range, p, seed);
+            Self::Revolution {
+                curve,
+                f,
+                range,
+                strands,
+            } => {
+                let own = self.turned_foot(curve, f, *range, p, seed, &strands[0]);
                 if !own.border || curve.period().is_none() {
                     return own;
                 }
@@ -1660,7 +1704,7 @@ impl Surface {
                 // distance on both sides of its rims.
                 let more = |v: f64, by: f64| if on_axis(curve, f, v) { v } else { v + by };
                 let wide = [more(range[0], -0.2), more(range[1], 0.2)];
-                self.turned_foot(curve, f, wide, p, seed)
+                self.turned_foot(curve, f, wide, p, seed, &strands[1])
             }
             Self::Patch(patch) => {
                 let uv = match seed {
@@ -1726,7 +1770,8 @@ impl Surface {
         }
         foot
     }
-    /// The foot on a turned curve, between two of the curve's parameters.
+    /// The foot on a turned curve, between two of the curve's parameters, whose
+    /// part of the curve is kept.
     fn turned_foot(
         &self,
         curve: &Curve,
@@ -1734,6 +1779,7 @@ impl Surface {
         range: [f64; 2],
         p: V,
         seed: Option<Uv>,
+        kept: &Kept,
     ) -> Foot {
         let own = match curve {
             Curve::Spline(s) => {
@@ -1743,7 +1789,8 @@ impl Surface {
             _ => range,
         };
         // A range of no length is one point.
-        let v = curve.strand(own).map_or(range[0], |strand| {
+        let strand = kept.strand(|| curve.strand(own));
+        let v = strand.map_or(range[0], |strand| {
             let found = strand
                 .nearest_turned(own, p, &f.own(), false, || true)
                 .expect("a search that is paid for finds a place");
@@ -2142,6 +2189,7 @@ impl Patch {
             knots: self.knots[along].clone(),
             controls,
             weights: self.weights.is_some().then_some(weights),
+            kept: Default::default(),
         }
     }
 }
@@ -2539,7 +2587,9 @@ impl Surface {
                 Near::of(round.and_then(|round| swing(ring, reach + major.abs() * round)))
             }
             Self::Patch(patch) => patch.leans_near(p, far, normal),
-            Self::Revolution { curve, f, range } => {
+            Self::Revolution {
+                curve, f, range, ..
+            } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
                 let (Some(round), Some(pieces)) = (swing(q, far), turned_pieces(curve, *range))
@@ -2818,11 +2868,14 @@ impl Map {
                 }),
                 !mirrors,
             ),
-            Surface::Revolution { curve, f, range } => (
+            Surface::Revolution {
+                curve, f, range, ..
+            } => (
                 Surface::Revolution {
                     curve: Box::new(self.curve(curve)),
                     f: round(f),
                     range: *range,
+                    strands: Default::default(),
                 },
                 true,
             ),
@@ -2850,9 +2903,11 @@ mod tests {
                 knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
                 controls,
                 weights: None,
+                kept: Default::default(),
             })),
             f: Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).expect("a frame"),
             range: [0.0, 4.0],
+            strands: Default::default(),
         }
     }
 
@@ -2912,6 +2967,7 @@ mod tests {
             curve: Box::new(Curve::circle(across, 1.3)),
             f,
             range: [0.0, TAU],
+            strands: Default::default(),
         };
         for k in 0..2000 {
             let (a, b) = (0.7 * f64::from(k), 0.331 * f64::from(k));
@@ -2954,6 +3010,7 @@ mod tests {
                     curve: Box::new(Curve::circle(circle, 6.0)),
                     f,
                     range,
+                    strands: Default::default(),
                 };
                 for i in 0..=60 {
                     for j in 0..40 {

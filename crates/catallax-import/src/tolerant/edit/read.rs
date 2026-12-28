@@ -543,6 +543,7 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
                 knots: s.knots().iter().map(number).collect(),
                 controls,
                 weights: Some(weights),
+                kept: Default::default(),
             };
             if !spline.is_sound() {
                 return Err(unread("a spline edge has knots too close to tell apart"));

@@ -35,6 +35,7 @@ fn spline(strand: &Strand) -> g::Spline<3> {
             .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
             .collect(),
         weights: Some(controls.iter().map(|c| c[3]).collect()),
+        kept: Default::default(),
     }
 }
 impl Motion {
@@ -298,6 +299,11 @@ impl PlainSurface {
                     Tube::Outer => RingPart::Outer,
                     Tube::Inner => RingPart::Inner,
                 };
+                // A tube set off past its middle goes on as one on the other side.
+                let minor = &minor.abs();
+                if *minor < 1e-9 {
+                    return None;
+                }
                 match rules::ring_tube([*major, *minor], part) {
                     None => g::Surface::Torus {
                         f,
@@ -312,6 +318,7 @@ impl PlainSurface {
                         )),
                         f,
                         range,
+                        strands: Default::default(),
                     },
                 }
             }
@@ -331,12 +338,14 @@ impl PlainSurface {
                             range: curve.reach(&profile, place),
                             curve: Box::new(profile),
                             f,
+                            strands: Default::default(),
                         },
                     },
                     _ => g::Surface::Revolution {
                         range: curve.reach(&profile, place),
                         curve: Box::new(profile),
                         f,
+                        strands: Default::default(),
                     },
                 }
             }
@@ -599,6 +608,7 @@ fn swept(profile: &g::Curve, d: V3, run: [f64; 2], place: &Bounds) -> Option<g::
         knots,
         controls,
         weights,
+        ..
     } = profile.as_spline(run)?;
     // From the profile to the ends of the place, whichever way they are.
     let heights = place.corners().into_iter().flat_map(|corner| {

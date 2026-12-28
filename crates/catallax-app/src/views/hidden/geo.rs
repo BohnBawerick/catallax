@@ -158,7 +158,11 @@ pub(in crate::views) enum Geo {
     /// `c + cos t u + sin t w`, with `u` perpendicular to `w`.
     Conic { c: V3, u: V3, w: V3 },
     /// Bezier spans in knot order.
-    Spline { spans: Vec<Span> },
+    Spline {
+        spans: Vec<Span>,
+        /// They as one spline, once a nearest point is asked for.
+        whole: std::sync::OnceLock<Option<Strand>>,
+    },
 }
 
 impl Geo {
@@ -177,7 +181,7 @@ impl Geo {
                 let [p, d, _] = Conic::Ellipse([1.0; 2]).jet(t);
                 (add(*c, on(p)), on(d))
             }
-            Geo::Spline { spans } => {
+            Geo::Spline { spans, .. } => {
                 let (span, s) = Self::span(spans, t);
                 let [h, dh] = bezier(&span.ctrl, s);
                 let point = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
@@ -207,13 +211,15 @@ impl Geo {
                     Conic::Ellipse([a, b]).foot([x, y])
                 }
             }
-            Geo::Spline { spans } => {
+            Geo::Spline { spans, whole } => {
                 let lo = spans[0].lo;
                 // A closed curve has its joint at both ends. The search starts at
                 // the first, and the other is no nearer.
                 let hi = spans[spans.len() - 1].hi;
                 let joint = (distance(self.point(lo), self.point(hi)) < 1e-9).then_some(lo);
-                Self::strand(spans)
+                whole
+                    .get_or_init(|| Self::strand(spans))
+                    .as_ref()
                     .and_then(|strand| strand.nearest(p, joint, false, || true))
                     .map_or(lo, |found| found.at.uv[0])
             }
@@ -248,7 +254,7 @@ impl Geo {
                 u: turn(*u),
                 w: turn(*w),
             },
-            Geo::Spline { spans } => Geo::Spline {
+            Geo::Spline { spans, .. } => Geo::Spline {
                 spans: spans
                     .iter()
                     .map(|span| Span {
@@ -264,6 +270,7 @@ impl Geo {
                             .collect(),
                     })
                     .collect(),
+                whole: Default::default(),
             },
         }
     }
@@ -271,7 +278,7 @@ impl Geo {
     /// The parameter domain of a closed carrier's whole loop.
     pub fn whole(&self) -> [f64; 2] {
         match self {
-            Geo::Spline { spans } => [spans[0].lo, spans[spans.len() - 1].hi],
+            Geo::Spline { spans, .. } => [spans[0].lo, spans[spans.len() - 1].hi],
             _ => [0.0, TAU],
         }
     }
@@ -302,7 +309,7 @@ impl Geo {
                 }
                 (lo, hi)
             }
-            Geo::Spline { spans } => {
+            Geo::Spline { spans, .. } => {
                 let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
                 for span in spans.iter().filter(|s| s.hi >= t0 && s.lo <= t1) {
                     for h in &span.ctrl {
@@ -348,7 +355,7 @@ impl Geo {
                     })
                     .collect()
             }
-            Geo::Spline { spans } => spans
+            Geo::Spline { spans, .. } => spans
                 .iter()
                 .filter(|s| s.hi > t0 && s.lo < t1)
                 .map(|span| {

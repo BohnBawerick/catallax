@@ -588,7 +588,9 @@ fn touches(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Vec<V> {
 fn apexes(s: &Surface) -> Vec<V> {
     match s {
         Surface::Cone { f, r, slope } => vec![along(f.o, f.z, -r / slope)],
-        Surface::Revolution { curve, f, range } => range
+        Surface::Revolution {
+            curve, f, range, ..
+        } => range
             .iter()
             .filter(|v| super::geom::on_axis(curve, f, **v))
             .filter(|v| {

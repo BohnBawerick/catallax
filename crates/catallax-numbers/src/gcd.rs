@@ -12,13 +12,17 @@
 //! limbs, each a shift and a subtraction, against the n passes of a schoolbook
 //! product. It does that even when one operand is 1.
 //!
-//! Three cases here:
+//! Four cases here:
 //!
 //! 1. An operand that is 0 or 1 needs no arithmetic.
 //! 2. Two operands of at most 128 bits use the binary algorithm on machine
 //!    words (Stein 1967; Knuth, The Art of Computer Programming, volume 2,
 //!    section 4.5.2, Algorithm B).
-//! 3. Longer operands use Lehmer's algorithm (Lehmer 1938; Knuth, the same
+//! 3. Factors of two are read off the trailing zeros and taken out first. A
+//!    coordinate given as a binary64 number is a fraction over a power of two,
+//!    and so is every sum and product of such numbers. A power of two shares
+//!    nothing else with any number, and needs no division at all.
+//! 4. Longer operands use Lehmer's algorithm (Lehmer 1938; Knuth, the same
 //!    section, Algorithm L). The leading bits of both operands, held in
 //!    machine words, give the quotients of several steps of Euclid's algorithm
 //!    at once, and one pass over the operands applies them.
@@ -47,7 +51,22 @@ fn of_magnitudes(a: &BigUint, b: &BigUint) -> BigUint {
     if let (Some(a), Some(b)) = (a.to_u128(), b.to_u128()) {
         return BigUint::from(binary(a, b));
     }
-    lehmer(a, b)
+    let twos = |v: &BigUint| v.trailing_zeros().expect("not zero");
+    let (in_a, in_b) = (twos(a), twos(b));
+    let shared = in_a.min(in_b);
+    if a.bits() == in_a + 1 || b.bits() == in_b + 1 {
+        return BigUint::one() << shared;
+    }
+    if in_a.max(in_b) < 64 {
+        return lehmer(a, b);
+    }
+    // The rest is odd on one side at least, so no other two is shared.
+    let (a, b) = (a >> in_a, b >> in_b);
+    let odd = match (a.to_u128(), b.to_u128()) {
+        (Some(a), Some(b)) => BigUint::from(binary(a, b)),
+        _ => lehmer(&a, &b),
+    };
+    odd << shared
 }
 
 // Algorithm B on machine words. `of(0, b)` is `b`.
@@ -203,6 +222,20 @@ mod tests {
             let a = sequence.integer(bits[0]) * &shared;
             let b = sequence.integer(bits[1]) * &shared;
             agrees(&a, &b);
+        }
+    }
+
+    #[test]
+    fn the_divisor_of_operands_with_many_twos_is_stein_s() {
+        let mut sequence = Sequence(0xA076_1D64_78BD_642F);
+        for _ in 0..2000 {
+            let bits = [sequence.below(400), sequence.below(400)];
+            let twos = [sequence.below(300), sequence.below(300)];
+            let length = sequence.below(90);
+            let shared = sequence.integer(length) + 1u32;
+            let [a, b] = [0, 1].map(|i| ((sequence.integer(bits[i]) + 1u32) * &shared) << twos[i]);
+            agrees(&a, &b);
+            agrees(&a, &(BigUint::one() << twos[1]));
         }
     }
 

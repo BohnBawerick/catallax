@@ -39,6 +39,7 @@ mod edges;
 mod evaluate;
 pub mod float;
 mod junction;
+mod moved;
 mod periodic;
 mod planar;
 /// Unproved preview sampling, separate from certified display and export meshes.
@@ -472,6 +473,9 @@ fn mesh_body_checked(
     spans: Spans,
     dec: &mut Decider,
 ) -> Answered<Mesh> {
+    if let Some(answer) = moved::mesh(model, body, options, spans, dec)? {
+        return Ok(answer);
+    }
     if let Some(expansion) = model
         .chart_expansion(body)
         .filter(|cover| cover.needs_cells())

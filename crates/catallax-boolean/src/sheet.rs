@@ -199,7 +199,7 @@ pub fn split_by_sheet(
         Stage::Imprint,
         crate::stages::imprint_for_boolean(model, &graph, dec, &mut None, None)
     );
-    let target_faces = model.faces_of_body(target);
+    let other = crate::containment::Target::new(model, target);
     let inside: Vec<FaceId> = run!(Stage::Classify, {
         let mut inside = Vec::new();
         let mut result = Ok(());
@@ -207,7 +207,7 @@ pub fn split_by_sheet(
             if imprinted.outside.contains(&piece) {
                 continue;
             }
-            let class = crate::stages::classify_piece(model, piece, target, &target_faces, dec);
+            let class = crate::stages::classify_piece(model, piece, &other, dec);
             match class {
                 Ok((FaceClass::Inside, _)) => inside.push(piece),
                 Ok(_) => {}

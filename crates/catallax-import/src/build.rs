@@ -356,7 +356,11 @@ fn build_solid_fitted(
     deadline: Option<Instant>,
     marks: &MarkLog,
 ) -> Result<BuiltBody, BuildRefusal> {
+    if let Some(refusal) = crate::intersect::refused(solid) {
+        return Err(refusal);
+    }
     let original = model.clone();
+    let written = solid;
     // An edge off its face refuses the solid whatever its face pairs do, and
     // costs little to find. The proofs of near-tangent pairs can cost it all.
     let refusal = match check_incidence(solid)
@@ -376,7 +380,10 @@ fn build_solid_fitted(
     {
         return Ok(built);
     }
-    build_fitted(model, &original, solid, true, step, deadline, marks).ok_or(refusal)
+    build_fitted(model, &original, solid, true, step, deadline, marks).ok_or_else(|| {
+        crate::intersect::refuse(written, &refusal);
+        refusal
+    })
 }
 
 /// The solid with its edges and corners placed where its faces meet, once its

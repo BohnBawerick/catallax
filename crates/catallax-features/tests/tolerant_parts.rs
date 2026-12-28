@@ -1990,7 +1990,8 @@ fn an_exact_part_stays_exact() {
         panic!("an exact part gives an exact result");
     };
     // What the opening proved of the part is not proved again.
-    assert!(work.used < plain.used, "{work:?} {plain:?}");
+    let all = |work: OperationWork| work.used + work.uncharged;
+    assert!(all(work) < all(plain), "{work:?} {plain:?}");
     assert_eq!(
         with.built().model.counts(with.built().result),
         without.built().model.counts(without.built().result)

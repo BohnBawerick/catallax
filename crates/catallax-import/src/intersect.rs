@@ -405,7 +405,9 @@ pub(crate) fn check_pair_by_surfaces(solid: &Solid) -> Result<(), ImportRefusal>
     check_pairs(&solid.name, &solid.faces, None, None, None).map_err(|failure| *failure.error)
 }
 
-pub(crate) use verdicts::{Proved, Scope as Verdicts, passed, scope as verdict_scope, trust};
+pub(crate) use verdicts::{
+    Proved, Scope as Verdicts, passed, refuse, refused, scope as verdict_scope, trust,
+};
 
 /// Whole solids' exact verdicts kept for the length of one opening.
 mod verdicts {
@@ -415,11 +417,13 @@ mod verdicts {
 
     use crate::build::BuildRefusal;
     use crate::build::derived::{self, Derived};
-    use crate::{Face, ImportRefusal};
+    use crate::{Face, ImportRefusal, Solid};
 
     /// A kept verdict: the refusal and its face, or none for a solid that
     /// passed.
-    type Verdict = Option<(ImportRefusal, Option<Box<str>>)>;
+    type Verdict = Option<Refused>;
+    /// A refusal and the face it is about.
+    type Refused = (ImportRefusal, Option<Box<str>>);
     /// Solid name, whether the caller built the faces, and the face names.
     type Key = (String, bool, Vec<String>);
 
@@ -486,6 +490,28 @@ mod verdicts {
         })
     }
 
+    /// Why this opening could not make a solid exact, if it has tried. It has no
+    /// more to spend on a second try than it had on the first.
+    pub(crate) fn refused(solid: &Solid) -> Option<BuildRefusal> {
+        REFUSED.with(|refused| {
+            let refused = refused.borrow();
+            let (_, (error, face)) = refused.iter().find(|(known, _)| known == solid)?;
+            Some(BuildRefusal {
+                error: Box::new(error.clone()),
+                face: face.clone(),
+                sheet_boundary: None,
+            })
+        })
+    }
+
+    /// Keeps why a solid could not be made exact, until the scope ends.
+    pub(crate) fn refuse(solid: &Solid, refusal: &BuildRefusal) {
+        if refusal.sheet_boundary.is_none() && KEPT.with(|kept| kept.borrow().is_some()) {
+            let why = ((*refusal.error).clone(), refusal.face.clone());
+            REFUSED.with(|refused| refused.borrow_mut().push((solid.clone(), why)));
+        }
+    }
+
     /// Takes over what an earlier opening proved, for the scope that is open.
     pub(crate) fn trust(proved: &[Proved]) {
         KEPT.with(|kept| {
@@ -505,6 +531,8 @@ mod verdicts {
 
     thread_local! {
         static KEPT: RefCell<Option<HashMap<Key, Vec<Kept>>>> = const { RefCell::new(None) };
+        /// Solids that no way of building made exact, each with why.
+        static REFUSED: RefCell<Vec<(Solid, Refused)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Keeps verdicts until the outermost scope ends.
@@ -515,6 +543,7 @@ mod verdicts {
         fn drop(&mut self) {
             if self.0 {
                 let _ = KEPT.try_with(|kept| kept.borrow_mut().take());
+                let _ = REFUSED.try_with(|refused| refused.borrow_mut().clear());
             }
         }
     }

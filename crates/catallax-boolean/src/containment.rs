@@ -470,11 +470,16 @@ fn ray_crossings(
     };
     let answer = match answer {
         Ok(answer) => answer,
-        // A ray tangent to a patch settles no crossing count; another
-        // direction may.
+        // A ray tangent to a patch, or along one of its straight lines, settles
+        // no crossing count; another direction may.
         Err(error)
             if error.code == "shapes.rational-patch-unproven"
-                && error.detail == "the line is tangent to the finite rational patch"
+                && matches!(
+                    error.detail.as_str(),
+                    "the line is tangent to the finite rational patch"
+                        | "the finite root query contains a whole parameter row"
+                        | "the finite root query has a nonisolated parameter family"
+                )
                 || error.code == "intersect.parametric-surface"
                     && error.detail == "the line is tangent to the finite Bezier patch" =>
         {

@@ -4,7 +4,9 @@
 use crate::geometry::{product, refusal, sign};
 use catallax_intersect::tangent_at;
 use catallax_numbers::{Decider, Real, RealPoly, Refusal, Sign};
-use catallax_shapes::{Curve, CurveId, Point3, PointId, Surface, SurfaceId, Vector3};
+use catallax_shapes::{
+    BezierExtrusion, Curve, CurveId, Point3, PointId, SplineSupport, Surface, SurfaceId, Vector3,
+};
 use catallax_topology::{BodyId, EdgeId, Model, Sense};
 use std::cmp::Ordering;
 
@@ -566,10 +568,15 @@ pub(crate) fn surface_germ(
 ) -> Result<Germ, Refusal> {
     let s = model.geom().surface(surface);
     let p = model.geom().position(point);
-    if let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(
-        wall,
-    )) = s
-    {
+    // A wall that a round has cut is a patch and bends as the wall does.
+    let wall = match s {
+        Surface::BSpline(SplineSupport::BezierExtrusion(wall)) => Some(wall.clone()),
+        Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
+            BezierExtrusion::of_patch(patch, dec)?
+        }
+        _ => None,
+    };
+    if let Some(wall) = wall {
         let curvature = wall.normal_acceleration_on(&p, &tangent, dec)?;
         return Ok(Germ {
             key,

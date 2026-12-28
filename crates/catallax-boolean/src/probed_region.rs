@@ -218,16 +218,16 @@ fn first_hit(
                 continue;
             }
             met = true;
-            if coincident(
-                model.geom().same_point(point, hit, dec),
-                "boolean.classify-ambiguous",
-            )? {
+            if crate::geometry::same_point(model, point, hit, dec, "boolean.classify-ambiguous")? {
                 return Ok(Probe::Located(Location::Boundary));
             }
             let mut vertex = false;
             for endpoint in [from, to].into_iter().flatten() {
-                if coincident(
-                    model.geom().same_point(endpoint, hit, dec),
+                if crate::geometry::same_point(
+                    model,
+                    endpoint,
+                    hit,
+                    dec,
                     "boolean.classify-ambiguous",
                 )? {
                     vertex = true;
@@ -269,8 +269,11 @@ fn first_hit(
                 (_, crossing) => crossing,
             };
             let earlier = if let Some((previous, _)) = first {
-                if coincident(
-                    model.geom().same_point(previous, hit, dec),
+                if crate::geometry::same_point(
+                    model,
+                    previous,
+                    hit,
+                    dec,
                     "boolean.classify-ambiguous",
                 )? {
                     return Ok(Probe::Unsettled);

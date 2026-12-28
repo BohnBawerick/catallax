@@ -280,6 +280,11 @@ fn build_part(
     build_part_styled(model, bodies, options, pmi, &BTreeMap::new(), dec)
 }
 
+// A failed check inside the writer refuses the file. Nothing is written yet.
+fn guarded<T>(run: impl FnOnce() -> Answered<T>) -> Answered<T> {
+    catallax_numbers::guard(run).and_then(|answer| answer)
+}
+
 fn build_part_styled(
     model: &Model,
     bodies: &[BodyId],
@@ -288,35 +293,37 @@ fn build_part_styled(
     styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
     dec: &mut Decider,
 ) -> Answered<document::PartDocument> {
-    // Every face, edge and vertex reads the same frames, centres and radii.
-    // One export pays for each enclosure once, whether or not the caller's
-    // allowance also built the body.
-    catallax_numbers::reuse_operation_enclosures();
-    let pmi = if let Some(pmi) = pmi {
-        pmi.validate()?;
-        (!pmi.is_empty()).then_some(pmi)
-    } else {
-        None
-    };
-    let mut answer = if let Some(pmi) = pmi {
-        let [body] = bodies else {
-            unreachable!("PMI is written for one body");
+    guarded(|| {
+        // Every face, edge and vertex reads the same frames, centres and radii.
+        // One export pays for each enclosure once, whether or not the caller's
+        // allowance also built the body.
+        catallax_numbers::reuse_operation_enclosures();
+        let pmi = if let Some(pmi) = pmi {
+            pmi.validate()?;
+            (!pmi.is_empty()).then_some(pmi)
+        } else {
+            None
         };
-        let charts = model
-            .chart_expansion(*body)
-            .is_some_and(catallax_topology::ChartExpansion::needs_cells);
-        if charts || catallax_topology::DraftedCylinder::of_body(model, *body, dec)?.is_some() {
-            return Err(catallax_numbers::Refusal::new(
-                "step.pmi-unsupported-body",
-                "manufacturing information is not written for a body with expanded charts or a drafted cylinder",
-            ));
-        }
-        build_prepared(model, bodies, options, dec, true, Some(pmi), styles)?
-    } else {
-        build_geometry(model, bodies, options, styles, dec)?
-    };
-    definition_deviation(model, bodies, &mut answer);
-    Ok(answer)
+        let mut answer = if let Some(pmi) = pmi {
+            let [body] = bodies else {
+                unreachable!("PMI is written for one body");
+            };
+            let charts = model
+                .chart_expansion(*body)
+                .is_some_and(catallax_topology::ChartExpansion::needs_cells);
+            if charts || catallax_topology::DraftedCylinder::of_body(model, *body, dec)?.is_some() {
+                return Err(catallax_numbers::Refusal::new(
+                    "step.pmi-unsupported-body",
+                    "manufacturing information is not written for a body with expanded charts or a drafted cylinder",
+                ));
+            }
+            build_prepared(model, bodies, options, dec, true, Some(pmi), styles)?
+        } else {
+            build_geometry(model, bodies, options, styles, dec)?
+        };
+        definition_deviation(model, bodies, &mut answer);
+        Ok(answer)
+    })
 }
 
 fn build_geometry(
@@ -459,7 +466,8 @@ pub fn write_stand_in_step<W: Write>(
     out: &mut W,
 ) -> Answered<StepReport> {
     catallax_numbers::reuse_operation_enclosures();
-    let answer = export::Exporter::new(model, options, dec).build_stand_in(envelope, bodies)?;
+    let answer =
+        guarded(|| export::Exporter::new(model, options, dec).build_stand_in(envelope, bodies))?;
     let report = answer
         .value
         .write(&options.product_name, options.seams, dec, out)?;

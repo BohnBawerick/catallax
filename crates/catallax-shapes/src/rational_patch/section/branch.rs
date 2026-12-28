@@ -5,6 +5,8 @@ use super::*;
 mod hits;
 pub use hits::SectionHits;
 mod germ;
+mod row;
+pub use row::RowCrossing;
 mod tube;
 pub use tube::{SectionBranchApproximation, SectionCandidate};
 mod trace;
@@ -43,6 +45,11 @@ pub struct PatchSectionBranch {
     surface: SectionSurface,
     cells: Arc<[ArcCell]>,
     closed: bool,
+    /// The charts and the cutting surface before a motion with coordinates that
+    /// are not rational. The cut has one equation in the parameters before and
+    /// after it, and its coefficients are plain numbers only there.
+    #[transfer(skip)]
+    unmoved: Option<Arc<(Arc<[RationalPatch]>, SectionSurface)>>,
     /// Where the branch has already placed a point, shared by its clones.
     #[transfer(skip)]
     placed: Arc<crate::rational_patch::Placed<Place>>,
@@ -57,7 +64,27 @@ pub(crate) type CellNet = ([usize; 2], Vec<[Real; 4]>);
 
 impl PatchSectionBranch {
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cells, &other.cells)
+        Arc::ptr_eq(&self.cells, &other.cells) && Arc::ptr_eq(&self.charts, &other.charts)
+    }
+    /// The image under a rigid motion. The branch is a zero set in the chart
+    /// parameters, and the motion moves the chart and the cutting surface
+    /// together, so the certified cells and their ends hold unchanged.
+    pub(crate) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        Self {
+            charts: self.charts.iter().map(|chart| mover.patch(chart)).collect(),
+            surface: self.surface.mapped(mover.map()),
+            cells: self.cells.clone(),
+            closed: self.closed,
+            unmoved: if mover.map().rational_matrix().is_some() {
+                self.unmoved.clone()
+            } else {
+                self.unmoved
+                    .clone()
+                    .or_else(|| Some(Arc::new((self.charts.clone(), self.surface.clone()))))
+            },
+            // Places are found from points in space, which moved.
+            placed: Arc::default(),
+        }
     }
     /// Each cell's homogeneous Bezier net, its chart restricted to the cell,
     /// with the net's degrees. The branch lies in the union of these patches.
@@ -121,6 +148,18 @@ impl PatchSectionBranch {
     fn span(&self, cell: &ArcCell) -> &Span {
         &self.charts[cell.chart].spans()[cell.span]
     }
+    /// The cut's equation in the parameters of a chart of one span.
+    pub(crate) fn chart_equation(&self, chart: usize) -> Option<RealPoly> {
+        (self.charts[chart].spans().len() == 1).then(|| self.cut_on(chart, 0))
+    }
+    /// The cut's equation in the parameters of a span.
+    fn cut_on(&self, chart: usize, span: usize) -> RealPoly {
+        let (charts, surface) = match self.unmoved.as_deref() {
+            Some((charts, surface)) => (charts, surface),
+            None => (&self.charts, &self.surface),
+        };
+        surface.equation(&charts[chart].spans()[span])
+    }
     /// Exact cutting surface.
     pub fn surface(&self) -> &SectionSurface {
         &self.surface
@@ -173,7 +212,7 @@ impl PatchSectionBranch {
     /// patch-normal. The cutting surface's normal is its equation gradient.
     pub fn follows_surface_first(&self, dec: &mut Decider) -> Result<bool, Refusal> {
         let cell = &self.cells[0];
-        let equation = self.surface.equation(self.span(cell));
+        let equation = self.cut_on(cell.chart, cell.span);
         let derivative = equation.partial(cell.solved).eval_real(&cell.ends[0]);
         let delta = &cell.ends[1][1 - cell.solved] - &cell.ends[0][1 - cell.solved];
         let sense = exact_sign(&(&derivative * &delta), dec)?;
@@ -196,13 +235,49 @@ impl PatchSectionBranch {
         }
         Ok(place)
     }
+    /// Whether `point` is `end`. Two points that enclosures tell apart need no
+    /// decision.
+    fn is_end(end: &Point3, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+        let gap = end.minus(point);
+        if [&gap.x, &gap.y, &gap.z]
+            .into_iter()
+            .any(|value| value.approx().sign().is_some())
+        {
+            return Ok(false);
+        }
+        Ok(exact_sign(&gap.norm_squared(), dec)? == Sign::Zero)
+    }
+    /// The points in traversal order, each with what came with it. A closed
+    /// component starts at its seam.
+    pub fn in_order<T>(
+        &self,
+        points: Vec<(Point3, T)>,
+        dec: &mut Decider,
+    ) -> Result<Vec<(Point3, T)>, Refusal> {
+        let mut found: Vec<(usize, Real, (Point3, T))> = Vec::with_capacity(points.len());
+        for (point, with) in points {
+            let (cell, fraction, _) = self
+                .locate(&point, dec)?
+                .ok_or_else(|| failure("order point is outside the patch branch"))?;
+            let mut at = found.len();
+            while at > 0 {
+                let (before, reached, _) = &found[at - 1];
+                if *before < cell
+                    || *before == cell && exact_sign(&(&fraction - reached), dec)? != Sign::Negative
+                {
+                    break;
+                }
+                at -= 1;
+            }
+            found.insert(at, (cell, fraction, (point, with)));
+        }
+        Ok(found.into_iter().map(|(_, _, point)| point).collect())
+    }
     fn locate_anew(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
         for (i, cell) in self.cells.iter().enumerate() {
             let span = self.span(cell);
             for (end, parameters) in cell.ends.iter().enumerate() {
-                if exact_sign(&span.point(parameters).minus(point).norm_squared(), dec)?
-                    == Sign::Zero
-                {
+                if Self::is_end(&span.point(parameters), point, dec)? {
                     return Ok(Some((i, Real::from_i64(end as i64), None)));
                 }
             }
@@ -300,7 +375,7 @@ impl PatchSectionBranch {
         let cell = &self.cells[index];
         let axis = 1 - cell.solved;
         let span = self.span(cell);
-        let restricted = self.surface.equation(span).substitute(
+        let restricted = self.cut_on(cell.chart, cell.span).substitute(
             axis,
             &RealPoly::constant(2, Real::from_rational(value.clone())),
         );
@@ -335,17 +410,12 @@ impl PatchSectionBranch {
     /// Whether two branches have the same point set. Components of one
     /// complete section are maximal and pairwise disjoint, and the search is
     /// exact and deterministic, so with equal carrier definitions one shared
-    /// cell end decides. On the same charts with
-    /// different cutting surfaces, a cell end where the other cut polynomial
-    /// is nonzero proves the sets differ. `None` when neither proof applies.
+    /// cell end decides. Cutting surfaces written in different ways count as
+    /// one where their equations on the charts are multiples of each other. A
+    /// cell end where the other cut polynomial is nonzero proves the sets
+    /// differ. `None` when no proof applies.
     pub fn same_component(&self, other: &Self, dec: &mut Decider) -> Result<Option<bool>, Refusal> {
-        let same_charts = self.charts.len() == other.charts.len()
-            && self
-                .charts
-                .iter()
-                .zip(other.charts.iter())
-                .all(|(a, b)| a.carrier().same_definition(b.carrier()));
-        if !same_charts {
+        if !self.on_charts_of(other) {
             return Ok(None);
         }
         if self
@@ -365,6 +435,20 @@ impl PatchSectionBranch {
             }
             return Ok(Some(false));
         }
+        // One surface can be written in many ways: a round moved along its own
+        // axis is the same round. Its equation on the patch then differs by a
+        // constant factor at most, and with one zero set a point of this
+        // component lies on the other or the two have none in common.
+        if self.same_zeros(other, dec)? {
+            let (chart, start) = (self.cells[0].chart, &self.cells[0].ends[0]);
+            for cell in other.cells.iter().filter(|cell| cell.chart == chart) {
+                if contains(&cell.domain, start, dec)? {
+                    return Ok(Some(true));
+                }
+            }
+            // A point on a seam has other parameters in the next chart.
+            return Ok((self.charts.len() == 1).then_some(false));
+        }
         for (a, b) in [(self, other), (other, self)] {
             for cell in a.cells.iter() {
                 let equation = b.surface.equation(a.span(cell));
@@ -377,11 +461,100 @@ impl PatchSectionBranch {
         }
         Ok(None)
     }
+    /// Whether both branches are known by places on the same charts.
+    pub fn on_charts_of(&self, other: &Self) -> bool {
+        self.charts.len() == other.charts.len()
+            && self
+                .charts
+                .iter()
+                .zip(other.charts.iter())
+                .all(|(a, b)| a.carrier().same_definition(b.carrier()))
+    }
+    /// Whether two branches on the same charts belong to one section, so that
+    /// they are one component of it or have no point in common.
+    pub fn same_section(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(self.on_charts_of(other)
+            && (self
+                .surface
+                .surface()
+                .same_definition(&other.surface.surface())
+                || self.same_zeros(other, dec)?))
+    }
+    /// Whether both cuts have one zero set on every span that either branch
+    /// visits, because their equations there are multiples of each other.
+    fn same_zeros(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        let mut seen: Vec<(usize, usize)> = Vec::new();
+        for cell in self.cells.iter().chain(other.cells.iter()) {
+            if seen.contains(&(cell.chart, cell.span)) {
+                continue;
+            }
+            seen.push((cell.chart, cell.span));
+            let ours = self.cut_on(cell.chart, cell.span);
+            if !ours.has_multiple(&other.cut_on(cell.chart, cell.span), dec)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// The same branch on `chart`, a patch of one span whose parameters are
+    /// `rate * parameter + start` of this branch's own, for each axis. The caller
+    /// proves that both patches have the same points there. `None` where the
+    /// branch is not on one patch of one span.
+    pub fn rebased(&self, chart: &RationalPatch, change: [&[Rational; 2]; 2]) -> Option<Self> {
+        let [own] = &*self.charts else {
+            return None;
+        };
+        if own.spans().len() != 1 || chart.spans().len() != 1 {
+            return None;
+        }
+        let cells = self
+            .cells
+            .iter()
+            .map(|cell| ArcCell {
+                chart: 0,
+                span: 0,
+                domain: std::array::from_fn(|axis| {
+                    let [rate, start] = change[axis];
+                    let [a, b] = cell.domain[axis].each_ref().map(|at| &(at * rate) + start);
+                    if a <= b { [a, b] } else { [b, a] }
+                }),
+                solved: cell.solved,
+                ends: cell.ends.each_ref().map(|end| {
+                    std::array::from_fn(|axis| {
+                        let [rate, start] = change[axis].each_ref().map(|v| Real::from(v.clone()));
+                        &(&end[axis] * &rate) + &start
+                    })
+                }),
+            })
+            .collect::<Vec<_>>();
+        Some(Self {
+            charts: vec![chart.clone()].into(),
+            surface: self.surface.clone(),
+            cells: cells.into(),
+            closed: self.closed,
+            unmoved: None,
+            placed: Arc::default(),
+        })
+    }
+    /// Two points of an open component in its traversal order, and whether they
+    /// came in it. `None` where they are one point.
+    pub fn ordered(
+        &self,
+        [a, b]: [Point3; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<([Point3; 2], bool)>, Refusal> {
+        Ok(match self.compare(&a, &b, dec)? {
+            Sign::Positive => Some(([a, b], true)),
+            Sign::Negative => Some(([b, a], false)),
+            Sign::Zero => None,
+        })
+    }
     /// Exact membership through the finite patch parameters and component cells.
     pub fn contains(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
         self.locate(point, dec).map(|v| v.is_some())
     }
-    /// Traversal order on an open component. Equal points compare equal.
+    /// Traversal order on an open component: positive where `a` comes first.
+    /// Equal points compare equal.
     pub fn compare(&self, a: &Point3, b: &Point3, dec: &mut Decider) -> Result<Sign, Refusal> {
         if self.closed {
             return Err(failure("linear order requires an open patch branch"));
@@ -426,11 +599,7 @@ impl PatchSectionBranch {
         for cell in self.cells.iter() {
             let span = self.span(cell);
             for end in 0..2 {
-                if exact_sign(
-                    &span.point(&cell.ends[end]).minus(point).norm_squared(),
-                    dec,
-                )? == Sign::Zero
-                {
+                if Self::is_end(&span.point(&cell.ends[end]), point, dec)? {
                     let tangent = self.cell_tangent(cell, &cell.ends[end]);
                     if end == 0 {
                         leaving = Some(tangent);
@@ -447,7 +616,7 @@ impl PatchSectionBranch {
                 let (i, _, at) = self
                     .locate(point, dec)?
                     .ok_or_else(|| failure("tangent point is outside the patch branch"))?;
-                let at = at.expect("cell ends were matched above");
+                let at = at.ok_or_else(|| failure("a cell end was not matched as one"))?;
                 let tangent = self.cell_tangent(&self.cells[i], &at);
                 Ok([tangent.clone(), tangent])
             }
@@ -455,7 +624,7 @@ impl PatchSectionBranch {
     }
     fn cell_tangent(&self, cell: &ArcCell, at: &[Real; 2]) -> Vector3 {
         let span = self.span(cell);
-        let equation = self.surface.equation(span);
+        let equation = self.cut_on(cell.chart, cell.span);
         let fu = equation.partial(0).eval_real(at);
         let fv = equation.partial(1).eval_real(at);
         let free = 1 - cell.solved;
@@ -964,6 +1133,7 @@ pub(crate) fn search_cover(
             surface: surface.clone(),
             cells: ordered.into(),
             closed: here == start,
+            unmoved: None,
             placed: Arc::default(),
         });
     }
@@ -1091,6 +1261,76 @@ mod tests {
         assert!(dec.sign(&point.x).is_coincident());
         assert!(dec.sign(&point.y).is_coincident());
         assert!(dec.sign(&point.z).is_coincident());
+    }
+
+    #[test]
+    fn one_round_written_twice_cuts_one_section() {
+        let mut dec = Decider::default();
+        let q = |n, d| Real::from(Rational::from_ratio(n, d).unwrap());
+        let knots = |degree: usize| {
+            std::iter::repeat_n(Rational::zero(), degree + 1)
+                .chain(std::iter::repeat_n(Rational::one(), degree + 1))
+                .collect::<Vec<_>>()
+        };
+        // The wall z = 2x - x^2/2 from y = `low` to `low + long`.
+        let wall = |low: i64, long: i64, dec: &mut Decider| {
+            let points = [[0, 0], [2, 4], [4, 0]]
+                .into_iter()
+                .flat_map(|[x, z]| {
+                    [low, low + long].map(|y| Point3::new(x.into(), y.into(), z.into()))
+                })
+                .collect();
+            let carrier = BSplineSurface::new(
+                [2, 1],
+                [knots(2), knots(1)],
+                [3, 2],
+                points,
+                vec![Real::one(); 6],
+                dec,
+            )?;
+            RationalPatch::new(carrier, dec)
+        };
+        let round = |height: i64, radius: (i64, i64)| {
+            SectionSurface::Cylinder(Cylinder {
+                origin: Point3::new(q(21, 10), q(19, 10), height.into()),
+                axis: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+                radius_sq: q(radius.0, radius.1),
+                ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+            })
+        };
+        let patch = wall(0, 4, &mut dec).unwrap();
+        let ring = |patch: &RationalPatch, cut: &SectionSurface, dec: &mut Decider| {
+            let section = search(patch, cut, dec).unwrap();
+            let [branch] = section.branches() else {
+                panic!("one ring");
+            };
+            branch.clone()
+        };
+        let first = ring(&patch, &round(6, (1, 4)), &mut dec);
+        let shifted = ring(&patch, &round(8, (1, 4)), &mut dec);
+        assert_eq!(
+            first.same_component(&shifted, &mut dec).unwrap(),
+            Some(true)
+        );
+        assert!(first.same_section(&shifted, &mut dec).unwrap());
+        let narrower = ring(&patch, &round(8, (1, 5)), &mut dec);
+        assert_eq!(
+            first.same_component(&narrower, &mut dec).unwrap(),
+            Some(false)
+        );
+        // The same ring known by its places on a longer wall of the curve.
+        let long = wall(-4, 8, &mut dec).unwrap();
+        let there = ring(&long, &round(6, (1, 4)), &mut dec);
+        assert_eq!(first.same_component(&there, &mut dec).unwrap(), None);
+        let same = [Rational::one(), Rational::zero()];
+        let half = Rational::from_ratio(1, 2).unwrap();
+        let moved = first
+            .rebased(&long, [&same, &[half.clone(), half]])
+            .unwrap();
+        assert_eq!(moved.same_component(&there, &mut dec).unwrap(), Some(true));
+        for (a, b) in first.witnesses().zip(moved.witnesses()) {
+            assert!(dec.sign(&a.minus(&b).norm_squared()).is_coincident());
+        }
     }
 
     #[test]

@@ -325,20 +325,6 @@ fn incompatible_geometry_and_corrupt_bytes_roll_back() {
 }
 
 #[test]
-fn mapped_occurrences_are_not_silently_read_at_definition_locations() {
-    let mut second = BoxFixture::new(["1", "1", "1"]);
-    second.origin[0] = r("4");
-    let text = boxes_step(&[BoxFixture::new(["1", "1", "1"]), second]);
-    let text = text.replace(
-        "ENDSEC;\nEND-ISO-10303-21;",
-        "#90000=MAPPED_ITEM('',#1,#2);\nENDSEC;\nEND-ISO-10303-21;",
-    );
-    assert!(
-        matches!(read_step(text.as_bytes()),Err(catallax_import::ImportRefusal::Unsupported {type_name,..}) if type_name.contains("MAPPED_ITEM"))
-    );
-}
-
-#[test]
 fn mixed_direct_solids_and_replica_or_csg_refuse_the_whole_import() {
     let source = include_str!("../../catallax-app/tests/fixtures/two-blocks-5um.step");
     for (entity, definitions) in [

@@ -296,10 +296,6 @@ pub fn import_step(
         let document = written
             .as_ref()
             .map(|_| crate::part21::parse_document(bytes));
-        let recorded = written.as_ref().and_then(|written| {
-            let document = document.as_ref()?.as_ref().ok()?;
-            crate::recorded::in_graph(written, &document.graph)
-        });
         let actual = crate::sha256_hex(bytes);
         if actual != expected_sha256 {
             return Err(ImportRefusal::HashMismatch {
@@ -309,7 +305,9 @@ pub fn import_step(
             .into());
         }
         let document = document.unwrap_or_else(|| crate::part21::parse_document(bytes))?;
-        let parsed = ParsedStep::from_document(document, actual, bytes.len() as u64, written);
+        let size = bytes.len() as u64;
+        let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
+        let recorded = parsed.recorded_tolerance_for_recognition();
         import_document(&mut cap, &parsed, step, options, recorded.as_ref(), dec)
     };
     if operation_budget_active() {

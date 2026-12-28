@@ -370,16 +370,17 @@ fn refusal(value: &Value) -> catallax_numbers::Refusal {
 }
 
 #[test]
-fn a_bezier_trim_edge_at_zero_depth_requires_a_coverage_proof() {
+fn a_spline_cap_can_meet_the_start_along_two_profile_edges() {
+    // The roof 2x - x^2/2 is at the sketch's height on the edges x = 1 and
+    // x = 3 and above it between them, so those two sides have no wall. The
+    // depth's integral over x is 2/3, and the profile is 2 wide.
     let mut value = spline_roof();
     value["steps"][2]["plane"] = pose(["0", "0", "3/2"]);
     value["steps"][3]["direction"] = json!(["0", "0", "1"]);
-    let refusal = refusal(&value);
-    assert_eq!(
-        refusal.code, "features.unsupported-curved-limit",
-        "{refusal}"
-    );
-    assert!(refusal.detail.contains("zero depth"), "{refusal}");
+    let built = run(&value);
+    volume(&built, 4.0 / 3.0);
+    assert_eq!(built.model.faces_of_body(built.result).len(), 4);
+    assert!(built.model.check(built.result).is_empty());
 }
 
 #[test]

@@ -29,6 +29,21 @@ fn failure(detail: &'static str) -> Refusal {
 }
 
 impl OriginalAtlas {
+    pub(super) fn moved(&self, mover: &mut crate::Mover<'_>) -> Self {
+        Self {
+            atlas: mover.atlas(&self.atlas),
+            units: self
+                .units
+                .iter()
+                .map(|unit| OriginalUnit {
+                    span: unit.span.mapped(mover.map()),
+                    physical: unit.physical,
+                    charts: unit.charts.clone(),
+                })
+                .collect(),
+        }
+    }
+
     fn new(atlas: &RationalAtlas, dec: &mut Decider) -> Result<Arc<Self>, Refusal> {
         let source = atlas.source();
         let knots = source.knots();

@@ -12,15 +12,20 @@ fn ends(
     c: CurveId,
     from: Option<PointId>,
     to: Option<PointId>,
-) -> (Point3, Point3) {
-    match (from, to) {
+) -> Result<(Point3, Point3), Refusal> {
+    Ok(match (from, to) {
         (Some(a), Some(b)) => (geom.position(a), geom.position(b)),
         (None, None) => {
             let p = geom.curve(c).parameter_origin(geom);
             (p.clone(), p)
         }
-        _ => panic!("arc endpoints must both be present or both absent"),
-    }
+        _ => {
+            return Err(Refusal::new(
+                "intersect.arc-ends",
+                "an arc needs both of its ends, or neither for a whole curve",
+            ));
+        }
+    })
 }
 fn segments(
     charts: &[Chart],
@@ -278,7 +283,7 @@ fn point_by(
         ));
     }
     let charts = query::charts(geom, c, dec).map_err(Refusal::from)?;
-    let (a, b) = ends(geom, c, from, to);
+    let (a, b) = ends(geom, c, from, to)?;
     let pieces = segments(&charts, &a, &b, from == to, dec).map_err(Refusal::from)?;
     let (i, a, b) = pieces.into_iter().next().expect("nonempty arc");
     Ok(Answer::exact(charts[i].position(&choose(&a, &b))))
@@ -339,7 +344,7 @@ pub(super) fn trace(
         }));
     }
     let charts = query::charts(geom, c, dec).map_err(Refusal::from)?;
-    let (a, b) = ends(geom, c, from, to);
+    let (a, b) = ends(geom, c, from, to)?;
     let segments = segments(&charts, &a, &b, from == to, dec).map_err(Refusal::from)?;
     let mut pieces = vec![];
     for (i, a, b) in segments {

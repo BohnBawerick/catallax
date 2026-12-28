@@ -158,141 +158,144 @@ pub fn edge_curve(
     edge: EdgeId,
     decider: &mut Decider,
 ) -> Result<EdgeCurve, Refusal> {
-    decider.check_deadline()?;
-    let incidence = model.incidence(body);
-    let Some(faces) = incidence.faces_at_edge(edge) else {
-        return Err(Refusal::new(
-            "app.curve-edge",
-            "edge is not in the queried body",
-        ));
-    };
-    let source = model.edge(edge);
-    let endpoint = |vertex| {
-        let point = model.vertex(vertex).point;
-        CurveEndpoint {
-            vertex,
-            point,
-            definition: model.geom().point(point).clone(),
-            position: model.geom().position(point),
-        }
-    };
-    let trim = match (source.start, source.end) {
-        (None, None) => CurveTrim::Closed,
-        (Some(start), Some(end)) => CurveTrim::Finite {
-            start: Box::new(endpoint(start)),
-            end: Box::new(endpoint(end)),
-        },
-        _ => return Err(bad_trim()),
-    };
-    let form = curve_form(model.geom(), source.curve, decider)?;
-    let span = match (&form, &trim) {
-        (CurveForm::Line { .. }, CurveTrim::Finite { .. }) => CurveSpan::Line,
-        (CurveForm::Line { .. }, CurveTrim::Closed) => return Err(bad_trim()),
-        (CurveForm::Circle { .. }, CurveTrim::Closed) => CurveSpan::FullCircle,
-        (CurveForm::Ellipse { .. }, CurveTrim::Closed) => CurveSpan::FullEllipse,
-        (
-            CurveForm::Circle {
-                center,
-                radius_sq,
-                ref_dir,
-                ..
-            },
-            CurveTrim::Finite { start, end },
-        ) => {
-            let seam = center.plus(&ref_dir.scaled(&(radius_sq / &ref_dir.norm_squared()).sqrt()));
-            match finite_arc(model, source, start, end, seam, decider)? {
-                None => CurveSpan::FullCircle,
-                Some((interior, crosses_seam)) => CurveSpan::CircularArc {
-                    interior,
-                    crosses_seam,
-                },
-            }
-        }
-        (
-            CurveForm::Ellipse {
-                center,
-                major_dir,
-                major_sq,
-                ..
-            },
-            CurveTrim::Finite { start, end },
-        ) => {
-            let seam =
-                center.plus(&major_dir.scaled(&(major_sq / &major_dir.norm_squared()).sqrt()));
-            match finite_arc(model, source, start, end, seam, decider)? {
-                None => CurveSpan::FullEllipse,
-                Some((interior, crosses_seam)) => CurveSpan::EllipticArc {
-                    interior,
-                    crosses_seam,
-                },
-            }
-        }
-        (CurveForm::Parabola { .. }, CurveTrim::Closed)
-        | (CurveForm::Hyperbola { .. }, CurveTrim::Closed) => return Err(bad_trim()),
-        (
-            CurveForm::Parabola {
-                vertex: origin,
-                normal,
-                axis_dir,
-                ..
-            }
-            | CurveForm::Hyperbola {
-                center: origin,
-                normal,
-                axis_dir,
-                ..
-            },
-            CurveTrim::Finite { start, end },
-        ) => {
-            if exact(model.geom().same_point(start.point, end.point, decider))?.is_none() {
-                return Err(bad_trim());
-            }
-            let (from, to) = match source.sense {
-                Sense::Same => (start.point, end.point),
-                Sense::Reversed => (end.point, start.point),
-            };
-            // The existing open-curve order decides the carrier direction; a
-            // reversed pair is a malformed edge, not a span to flip silently.
-            match order_on_curve(model.geom(), source.curve, from, to, decider) {
-                Outcome::Proven(StrictOrder::Less) => {}
-                Outcome::Proven(_) | Outcome::ProvenCoincident(_) => return Err(bad_trim()),
-                Outcome::NotExact(n) => return Err(Refusal::from(n)),
-                Outcome::Refused(r) => return Err(r),
-            }
-            let interior =
-                arc_point(model.geom(), source.curve, Some(from), Some(to), decider)?.value;
-            let v = normal.cross(axis_dir);
-            let v = v.scaled(&(Real::one() / v.norm_squared().sqrt()));
-            let coordinate = |point| model.geom().position(point).minus(origin).dot(&v);
-            CurveSpan::OpenConicArc {
-                interior,
-                first: coordinate(from),
-                last: coordinate(to),
-            }
-        }
-        _ => CurveSpan::Unsupported,
-    };
-    let mut origins = Vec::new();
-    for &face in faces {
+    crate::measured(|| {
         decider.check_deadline()?;
-        origins.extend_from_slice(model.face_origins(face));
-    }
-    origins.sort();
-    origins.dedup();
-    let result = EdgeCurve {
-        edge,
-        curve: source.curve,
-        definition: model.geom().curve(source.curve).clone(),
-        form,
-        sense: source.sense,
-        trim,
-        span,
-        name: model.edge_name(body, edge),
-        origins,
-        constructions: model.edge_constructions(edge).to_vec(),
-    };
-    decider.check_deadline()?;
-    Ok(result)
+        let incidence = model.incidence(body);
+        let Some(faces) = incidence.faces_at_edge(edge) else {
+            return Err(Refusal::new(
+                "app.curve-edge",
+                "edge is not in the queried body",
+            ));
+        };
+        let source = model.edge(edge);
+        let endpoint = |vertex| {
+            let point = model.vertex(vertex).point;
+            CurveEndpoint {
+                vertex,
+                point,
+                definition: model.geom().point(point).clone(),
+                position: model.geom().position(point),
+            }
+        };
+        let trim = match (source.start, source.end) {
+            (None, None) => CurveTrim::Closed,
+            (Some(start), Some(end)) => CurveTrim::Finite {
+                start: Box::new(endpoint(start)),
+                end: Box::new(endpoint(end)),
+            },
+            _ => return Err(bad_trim()),
+        };
+        let form = curve_form(model.geom(), source.curve, decider)?;
+        let span = match (&form, &trim) {
+            (CurveForm::Line { .. }, CurveTrim::Finite { .. }) => CurveSpan::Line,
+            (CurveForm::Line { .. }, CurveTrim::Closed) => return Err(bad_trim()),
+            (CurveForm::Circle { .. }, CurveTrim::Closed) => CurveSpan::FullCircle,
+            (CurveForm::Ellipse { .. }, CurveTrim::Closed) => CurveSpan::FullEllipse,
+            (
+                CurveForm::Circle {
+                    center,
+                    radius_sq,
+                    ref_dir,
+                    ..
+                },
+                CurveTrim::Finite { start, end },
+            ) => {
+                let seam =
+                    center.plus(&ref_dir.scaled(&(radius_sq / &ref_dir.norm_squared()).sqrt()));
+                match finite_arc(model, source, start, end, seam, decider)? {
+                    None => CurveSpan::FullCircle,
+                    Some((interior, crosses_seam)) => CurveSpan::CircularArc {
+                        interior,
+                        crosses_seam,
+                    },
+                }
+            }
+            (
+                CurveForm::Ellipse {
+                    center,
+                    major_dir,
+                    major_sq,
+                    ..
+                },
+                CurveTrim::Finite { start, end },
+            ) => {
+                let seam =
+                    center.plus(&major_dir.scaled(&(major_sq / &major_dir.norm_squared()).sqrt()));
+                match finite_arc(model, source, start, end, seam, decider)? {
+                    None => CurveSpan::FullEllipse,
+                    Some((interior, crosses_seam)) => CurveSpan::EllipticArc {
+                        interior,
+                        crosses_seam,
+                    },
+                }
+            }
+            (CurveForm::Parabola { .. }, CurveTrim::Closed)
+            | (CurveForm::Hyperbola { .. }, CurveTrim::Closed) => return Err(bad_trim()),
+            (
+                CurveForm::Parabola {
+                    vertex: origin,
+                    normal,
+                    axis_dir,
+                    ..
+                }
+                | CurveForm::Hyperbola {
+                    center: origin,
+                    normal,
+                    axis_dir,
+                    ..
+                },
+                CurveTrim::Finite { start, end },
+            ) => {
+                if exact(model.geom().same_point(start.point, end.point, decider))?.is_none() {
+                    return Err(bad_trim());
+                }
+                let (from, to) = match source.sense {
+                    Sense::Same => (start.point, end.point),
+                    Sense::Reversed => (end.point, start.point),
+                };
+                // The existing open-curve order decides the carrier direction; a
+                // reversed pair is a malformed edge, not a span to flip silently.
+                match order_on_curve(model.geom(), source.curve, from, to, decider) {
+                    Outcome::Proven(StrictOrder::Less) => {}
+                    Outcome::Proven(_) | Outcome::ProvenCoincident(_) => return Err(bad_trim()),
+                    Outcome::NotExact(n) => return Err(Refusal::from(n)),
+                    Outcome::Refused(r) => return Err(r),
+                }
+                let interior =
+                    arc_point(model.geom(), source.curve, Some(from), Some(to), decider)?.value;
+                let v = normal.cross(axis_dir);
+                let v = v.scaled(&(Real::one() / v.norm_squared().sqrt()));
+                let coordinate = |point| model.geom().position(point).minus(origin).dot(&v);
+                CurveSpan::OpenConicArc {
+                    interior,
+                    first: coordinate(from),
+                    last: coordinate(to),
+                }
+            }
+            _ => CurveSpan::Unsupported,
+        };
+        let mut origins = Vec::new();
+        for &face in faces {
+            decider.check_deadline()?;
+            origins.extend_from_slice(model.face_origins(face));
+        }
+        origins.sort();
+        origins.dedup();
+        let result = EdgeCurve {
+            edge,
+            curve: source.curve,
+            definition: model.geom().curve(source.curve).clone(),
+            form,
+            sense: source.sense,
+            trim,
+            span,
+            name: model.edge_name(body, edge),
+            origins,
+            constructions: model.edge_constructions(edge).to_vec(),
+        };
+        decider.check_deadline()?;
+        Ok(result)
+    })
 }
 
 /// The proper arc between two distinct endpoints of a circle or ellipse, as its

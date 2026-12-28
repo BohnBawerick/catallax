@@ -914,6 +914,24 @@ impl RealPoly {
         (self - other).is_zero(dec)
     }
 
+    /// Certifies whether `other` is a constant multiple of this nonzero
+    /// polynomial.
+    pub fn has_multiple(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        assert_eq!(self.nvars(), other.nvars());
+        let theirs = other.terms();
+        for (monomial, ours) in self.terms() {
+            if !nonzero(&ours, dec)? {
+                continue;
+            }
+            let theirs = theirs
+                .iter()
+                .find(|(place, _)| *place == monomial)
+                .map_or_else(Real::zero, |(_, value)| value.clone());
+            return (&other.scale(&ours) - &self.scale(&theirs)).is_zero(dec);
+        }
+        Ok(false)
+    }
+
     /// Sylvester resultant after certifying all coefficient zeros and degrees.
     /// Rational inputs retain the existing fraction-free determinant algorithm.
     pub fn resultant(&self, other: &Self, var: usize, dec: &mut Decider) -> Result<Self, Refusal> {

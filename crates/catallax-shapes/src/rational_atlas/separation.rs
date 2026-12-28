@@ -12,11 +12,17 @@
 //! decision and charges one deadline check per pair it visits.
 
 use super::RationalAtlas;
-use crate::{BSplineCurve, PatchSectionBranch, RationalPatch};
-use catallax_numbers::{Decider, Interval, Real, Refusal};
+use crate::{BSplineCurve, PatchSectionBranch, Point3, RationalPatch, Vector3};
+use catallax_numbers::{Decider, Interval, Rational, Real, RealPoly, Refusal};
 
 const MAX_PAIRS: usize = 1 << 16;
 const MAX_DEPTH: usize = 20;
+/// How often a branch's cells are halved to follow it closely.
+const CLOSE_DEPTH: usize = 8;
+/// How often they are halved near a line through a point, and how many parts
+/// are looked at.
+const SIDE_DEPTH: usize = 80;
+const MAX_SIDE_PARTS: usize = 4096;
 
 /// One rational Bezier patch's homogeneous controls in intervals, axis 1
 /// fastest.
@@ -67,15 +73,71 @@ impl Net {
         Some(Self { degree, points })
     }
 
+    /// A polynomial over a rectangle as a net of its values, in the first
+    /// coordinate.
+    fn graph(poly: &RealPoly, domain: &[[Rational; 2]; 2]) -> Self {
+        let mut unit = poly.clone();
+        for (axis, [lo, hi]) in domain.iter().enumerate() {
+            if !(lo.is_zero() && *hi == Rational::one()) {
+                let share = RealPoly::var(2, axis).scale(&Real::from_rational(hi - lo));
+                let start = RealPoly::constant(2, Real::from_rational(lo.clone()));
+                unit = unit.substitute(axis, &(start + share));
+            }
+        }
+        let terms = unit.terms();
+        let degree: [usize; 2] = std::array::from_fn(|axis| {
+            terms
+                .iter()
+                .map(|(power, _)| power.exponents()[axis] as usize)
+                .max()
+                .unwrap_or(0)
+        });
+        let choose = |n: usize, k: usize| {
+            (0..k).fold(Rational::one(), |value, i| {
+                value * Rational::from_ratio((n - i) as i64, i as i64 + 1).expect("nonzero")
+            })
+        };
+        let mut points = Vec::with_capacity((degree[0] + 1) * (degree[1] + 1));
+        for i in 0..=degree[0] {
+            for j in 0..=degree[1] {
+                let mut value = Real::zero();
+                for (power, coefficient) in &terms {
+                    let [k, l] = [0, 1].map(|axis| power.exponents()[axis] as usize);
+                    if k <= i && l <= j {
+                        let share = (choose(i, k) * choose(j, l))
+                            / (choose(degree[0], k) * choose(degree[1], l));
+                        value = &value + &(coefficient * &Real::from_rational(share));
+                    }
+                }
+                let zero = Interval::point(0.0).expect("finite");
+                points.push([value.approx(), zero, zero, zero]);
+            }
+        }
+        Self { degree, points }
+    }
+
     fn index(&self, i: usize, j: usize) -> usize {
         i * (self.degree[1] + 1) + j
     }
 
     fn halves(&self, axis: usize) -> [Self; 2] {
+        let half = Interval::point(0.5).expect("finite");
+        self.split(axis, half, half)
+    }
+
+    /// The parts before and after a share of the net's parameter range.
+    fn cut(&self, axis: usize, share: &Rational) -> [Self; 2] {
+        self.split(
+            axis,
+            Real::from_rational(&Rational::one() - share).approx(),
+            Real::from_rational(share.clone()).approx(),
+        )
+    }
+
+    fn split(&self, axis: usize, before: Interval, after: Interval) -> [Self; 2] {
         let n = self.degree[axis];
         let mut low = self.points.clone();
         let mut high = self.points.clone();
-        let half = Interval::point(0.5).expect("finite");
         for line in 0..=self.degree[1 - axis] {
             let index = |k: usize| {
                 if axis == 0 {
@@ -89,7 +151,7 @@ impl Net {
             high[index(n)] = work[n];
             for round in 1..=n {
                 for k in 0..=n - round {
-                    work[k] = std::array::from_fn(|c| (work[k][c] + work[k + 1][c]) * half);
+                    work[k] = std::array::from_fn(|c| work[k][c] * before + work[k + 1][c] * after);
                 }
                 low[index(round)] = work[0];
                 high[index(n - round)] = work[n - round];
@@ -147,6 +209,44 @@ impl Net {
             .iter()
             .map(|[lo, hi]| hi - lo)
             .fold(0.0, f64::max)
+    }
+}
+
+/// A part of a patch, with the equation that cuts it as a net over the same
+/// rectangle.
+#[derive(Clone)]
+struct Part {
+    net: Net,
+    cut: Net,
+}
+
+impl Part {
+    fn each(&self, change: impl Fn(&Net) -> Net) -> Self {
+        Self {
+            net: change(&self.net),
+            cut: change(&self.cut),
+        }
+    }
+
+    fn halves(&self, axis: usize) -> [Self; 2] {
+        let [low, high] = self.net.halves(axis);
+        let [below, above] = self.cut.halves(axis);
+        [
+            Self {
+                net: low,
+                cut: below,
+            },
+            Self {
+                net: high,
+                cut: above,
+            },
+        ]
+    }
+
+    /// Whether the cut may enter the part: its net does not keep one sign.
+    fn is_met(&self) -> bool {
+        !(self.cut.points.iter().all(|value| value[0].lo() > 0.0)
+            || self.cut.points.iter().all(|value| value[0].hi() < 0.0))
     }
 }
 
@@ -228,6 +328,18 @@ pub(crate) fn nets_apart(
     Ok(true)
 }
 
+impl RationalPatch {
+    /// Whether no point of this patch is a point of `other`, proved from the
+    /// convex hulls of their control nets, halved where they stay close.
+    /// `false` means only that no separation was proved.
+    pub fn proves_apart_from(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        let (Some(first), Some(second)) = (Net::chart(self), Net::chart(other)) else {
+            return Ok(false);
+        };
+        nets_apart(&[first], &[second], dec)
+    }
+}
+
 impl RationalAtlas {
     fn nets(&self) -> Option<Vec<Net>> {
         self.charts()
@@ -267,6 +379,213 @@ impl RationalAtlas {
 }
 
 impl PatchSectionBranch {
+    /// The branch's cells as patches with their cuts. `None` for a chart of
+    /// several spans.
+    fn parts(&self) -> Option<Vec<Part>> {
+        let mut whole: Vec<Option<Part>> = vec![None; self.charts().len()];
+        let mut parts = Vec::new();
+        for (chart, _, domain, _) in self.display_cells() {
+            let patch = &self.charts()[chart];
+            if whole[chart].is_none() {
+                whole[chart] = Some(Part {
+                    net: Net::chart(patch)?,
+                    cut: Net::graph(&self.chart_equation(chart)?, patch.domain()),
+                });
+            }
+            let mut part = whole[chart].clone()?;
+            for axis in 0..2 {
+                let [lo, hi] = &patch.domain()[axis];
+                let width = hi - lo;
+                // The upper cut first, then the lower one's share of the rest.
+                let upper = &domain[axis][1] - lo;
+                if upper < width {
+                    let share = &upper / &width;
+                    part = part.each(|net| net.cut(axis, &share)[0].clone());
+                }
+                let lower = &domain[axis][0] - lo;
+                if lower > Rational::zero() {
+                    let share = &lower / &upper;
+                    part = part.each(|net| net.cut(axis, &share)[1].clone());
+                }
+            }
+            parts.push(part);
+        }
+        Some(parts)
+    }
+
+    /// The cells halved `depth` times, less the parts that the cut misses.
+    fn close_parts(&self, depth: usize) -> Option<Vec<Part>> {
+        let mut parts = self.parts()?;
+        for halved in 0..depth {
+            parts = parts
+                .iter()
+                .flat_map(|part| part.halves(halved % 2))
+                .filter(Part::is_met)
+                .collect();
+        }
+        Some(parts)
+    }
+
+    /// A box round the branch, with no decision: the control nets of the parts
+    /// of its cells that its cut may enter. `None` for a chart of several spans.
+    pub fn enclosing_box(&self) -> Option<[Interval; 3]> {
+        let mut bounds: Option<[[f64; 2]; 3]> = None;
+        for part in self.close_parts(CLOSE_DEPTH)? {
+            let next = part.net.hull()?.bounds;
+            bounds = Some(match bounds {
+                None => next,
+                Some(old) => std::array::from_fn(|axis| {
+                    [
+                        old[axis][0].min(next[axis][0]),
+                        old[axis][1].max(next[axis][1]),
+                    ]
+                }),
+            });
+        }
+        let [x, y, z] = bounds?.map(|[lo, hi]| Interval::new(lo, hi));
+        Some([x?, y?, z?])
+    }
+
+    /// Which way along `axis` the line through `point` leaves for the branch:
+    /// `true` where every meeting of the two lies ahead of the point, `false`
+    /// where every one lies behind it. `None` where neither is proved, or no
+    /// part of the branch is near the line. Read in hardware intervals.
+    pub fn side_along(&self, point: &Point3, axis: &Vector3) -> Option<bool> {
+        let from = [point.x.approx(), point.y.approx(), point.z.approx()];
+        let along = [axis.x.approx(), axis.y.approx(), axis.z.approx()];
+        let zero = Interval::point(0.0)?;
+        let mut pending: Vec<(Part, usize)> =
+            self.parts()?.into_iter().map(|part| (part, 0)).collect();
+        let mut side = None;
+        let mut seen = 0;
+        while let Some((part, halved)) = pending.pop() {
+            seen += 1;
+            if seen > MAX_SIDE_PARTS {
+                return None;
+            }
+            if !part.is_met() {
+                continue;
+            }
+            // How far along the line the part's box can be reached.
+            let bounds = part.net.hull()?.bounds;
+            let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+            for axis in 0..3 {
+                let gap = Interval::new(bounds[axis][0], bounds[axis][1])? - from[axis];
+                if along[axis] == zero {
+                    if gap.lo() > 0.0 || gap.hi() < 0.0 {
+                        near = f64::INFINITY;
+                    }
+                } else if along[axis].sign().is_some() {
+                    let reach = gap / along[axis];
+                    near = near.max(reach.lo());
+                    far = far.min(reach.hi());
+                }
+            }
+            if near > far {
+                continue;
+            }
+            if near > 0.0 || far < 0.0 {
+                let ahead = near > 0.0;
+                if side.is_some_and(|known| known != ahead) {
+                    return None;
+                }
+                side = Some(ahead);
+                continue;
+            }
+            if halved == SIDE_DEPTH {
+                return None;
+            }
+            for half in part.halves(halved % 2) {
+                pending.push((half, halved + 1));
+            }
+        }
+        side
+    }
+
+    /// Whether a closed branch goes once round a line that it does not meet.
+    /// `false` is no answer. Read in hardware intervals.
+    pub fn goes_round(&self, origin: &Point3, axis: &Vector3) -> bool {
+        self.turns(origin, axis) == Some(1)
+    }
+
+    fn turns(&self, origin: &Point3, axis: &Vector3) -> Option<i64> {
+        if !self.is_closed() {
+            return None;
+        }
+        let approx = |v: [&Real; 3]| v.map(Real::approx);
+        let axis = approx([&axis.x, &axis.y, &axis.z]);
+        let origin = approx([&origin.x, &origin.y, &origin.z]);
+        // Two directions square to the axis and to each other.
+        let least = (0..3).min_by(|a, b| {
+            let size = |i: usize| axis[i].mid().abs();
+            size(*a).total_cmp(&size(*b))
+        })?;
+        let cross = |a: [Interval; 3], b: [Interval; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let mut unit = [Interval::point(0.0)?; 3];
+        unit[least] = Interval::point(1.0)?;
+        let first = cross(axis, unit);
+        let second = cross(axis, first);
+        let seen = |p: [Interval; 3]| {
+            [first, second].map(|direction| {
+                (p[0] - origin[0]) * direction[0]
+                    + (p[1] - origin[1]) * direction[1]
+                    + (p[2] - origin[2]) * direction[2]
+            })
+        };
+        // The second direction is longer by the axis's length.
+        let length = (0..3)
+            .map(|i| axis[i].mid() * axis[i].mid())
+            .sum::<f64>()
+            .sqrt();
+        let cells = self.parts()?;
+        let mut total = 0.0;
+        for (part, (chart, _, _, ends)) in cells.into_iter().zip(self.display_cells()) {
+            let patch = &self.charts()[chart];
+            let [from, to] = ends;
+            let end = |at: &[Real; 2]| -> Option<[f64; 2]> {
+                let p = patch.single_span_point(at)?;
+                let [x, y] = seen(approx([&p.x, &p.y, &p.z]));
+                Some([x.mid(), y.mid() / length])
+            };
+            let (a, b) = (end(from)?, end(to)?);
+            let size = |v: [f64; 2]| v[0].hypot(v[1]);
+            // Every part of the cell lies on one side of a line through the
+            // axis, so the cell turns by less than half a turn, and its ends
+            // give the turn.
+            let middle = [
+                a[0] / size(a) + b[0] / size(b),
+                (a[1] / size(a) + b[1] / size(b)) / length,
+            ];
+            let middle = [Interval::point(middle[0])?, Interval::point(middle[1])?];
+            let mut parts = vec![part];
+            for halved in 0..CLOSE_DEPTH {
+                parts = parts
+                    .iter()
+                    .flat_map(|part| part.halves(halved % 2))
+                    .filter(Part::is_met)
+                    .collect();
+            }
+            for part in parts {
+                for point in part.net.hull()?.points {
+                    let [x, y] = seen(point);
+                    if (x * middle[0] + y * middle[1]).lo() <= 0.0 {
+                        return None;
+                    }
+                }
+            }
+            total += (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+        }
+        let turns = total / std::f64::consts::TAU;
+        let whole = turns.round();
+        ((turns - whole).abs() < 1e-3).then_some(whole.abs() as i64)
+    }
+
     /// Whether no point of this branch lies on `atlas`, proved from the
     /// hulls of the branch's cells, each its chart restricted to the cell,
     /// against the atlas's chart nets. `false` means only that no separation
@@ -276,14 +595,39 @@ impl PatchSectionBranch {
         atlas: &RationalAtlas,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let Some(second) = atlas.nets() else {
+        self.apart_from(atlas.nets(), dec)
+    }
+
+    /// [`Self::proves_apart_from_atlas`] for a single patch.
+    pub fn proves_apart_from_patch(
+        &self,
+        patch: &RationalPatch,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        self.apart_from(Net::chart(patch).map(|net| vec![net]), dec)
+    }
+
+    fn apart_from(&self, second: Option<Vec<Net>>, dec: &mut Decider) -> Result<bool, Refusal> {
+        let Some(second) = second else {
             return Ok(false);
         };
-        let first: Vec<Net> = self
-            .cell_nets(dec)?
-            .into_iter()
-            .map(|(degree, controls)| Net::enclose(degree, &controls))
-            .collect();
-        nets_apart(&first, &second, dec)
+        let enclose = |nets: Vec<([usize; 2], Vec<[Real; 4]>)>| -> Vec<Net> {
+            nets.into_iter()
+                .map(|(degree, controls)| Net::enclose(degree, &controls))
+                .collect()
+        };
+        let cells = enclose(self.cell_nets(dec)?);
+        if nets_apart(&cells, &second, dec)? {
+            return Ok(true);
+        }
+        // A cell is a whole box round its piece of the branch, and can reach
+        // the other surface where the branch does not.
+        match self.close_parts(CLOSE_DEPTH) {
+            Some(parts) => {
+                let close: Vec<Net> = parts.into_iter().map(|part| part.net).collect();
+                nets_apart(&close, &second, dec)
+            }
+            None => Ok(false),
+        }
     }
 }

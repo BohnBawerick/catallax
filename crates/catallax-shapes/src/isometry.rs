@@ -283,36 +283,11 @@ impl Isometry {
         let p = |p: &Point3| self.apply_point(p);
         let v = |v: &Vector3| self.apply_vector(v);
         match surface {
-            Surface::Plane(s) => Surface::Plane(Plane {
-                origin: p(&s.origin),
-                normal: v(&s.normal),
-                ref_dir: v(&s.ref_dir),
-            }),
-            Surface::Cylinder(s) => Surface::Cylinder(Cylinder {
-                origin: p(&s.origin),
-                axis: v(&s.axis),
-                radius_sq: s.radius_sq.clone(),
-                ref_dir: v(&s.ref_dir),
-            }),
-            Surface::Cone(s) => Surface::Cone(Cone {
-                apex: p(&s.apex),
-                axis: v(&s.axis),
-                slope: s.slope.clone(),
-                ref_dir: v(&s.ref_dir),
-            }),
-            Surface::Sphere(s) => Surface::Sphere(Sphere {
-                center: p(&s.center),
-                axis: v(&s.axis),
-                radius: s.radius.clone(),
-                ref_dir: v(&s.ref_dir),
-            }),
-            Surface::Torus(s) => Surface::Torus(Torus {
-                center: p(&s.center),
-                axis: v(&s.axis),
-                major: s.major.clone(),
-                minor: s.minor.clone(),
-                ref_dir: v(&s.ref_dir),
-            }),
+            Surface::Plane(s) => Surface::Plane(self.plane(s)),
+            Surface::Cylinder(s) => Surface::Cylinder(self.cylinder(s)),
+            Surface::Cone(s) => Surface::Cone(self.cone(s)),
+            Surface::Sphere(s) => Surface::Sphere(self.sphere(s)),
+            Surface::Torus(s) => Surface::Torus(self.torus(s)),
             Surface::TorusSheet(s) => Surface::TorusSheet(TorusSheet {
                 center: p(&s.center),
                 axis: v(&s.axis),
@@ -320,54 +295,107 @@ impl Isometry {
                 minor: s.minor.clone(),
                 ref_dir: v(&s.ref_dir),
             }),
-            Surface::EllipticCylinder(s) => Surface::EllipticCylinder(EllipticCylinder {
-                origin: p(&s.origin),
-                axis: v(&s.axis),
-                major_dir: v(&s.major_dir),
-                major_sq: s.major_sq.clone(),
-                minor_sq: s.minor_sq.clone(),
-            }),
+            Surface::EllipticCylinder(s) => Surface::EllipticCylinder(self.elliptic_cylinder(s)),
             Surface::BSpline(s) => Surface::BSpline(s.mapped(self)),
         }
     }
 
-    /// Maps an explicit analytic or spline curve, preserving parameter direction.
-    /// Intersection curves must instead remap their defining objects in the store.
+    /// Maps a curve that holds its own definition, preserving parameter
+    /// direction. An intersection curve must instead remap its defining
+    /// objects in the store. Curves and faces that share spline charts move
+    /// together through one [`crate::Mover`].
     pub fn curve(&self, curve: &Curve) -> Option<Curve> {
-        let p = |p: &Point3| self.apply_point(p);
-        let v = |v: &Vector3| self.apply_vector(v);
-        let axial = |n: &Vector3| {
-            let n = v(n);
-            if self.reversing {
-                n.scaled(&Real::from_i64(-1))
-            } else {
-                n
-            }
-        };
-        Some(match curve {
-            Curve::Line(c) => Curve::Line(Line {
-                origin: p(&c.origin),
-                dir: v(&c.dir),
-            }),
-            Curve::Ray(crate::Ray(c)) => Curve::Ray(crate::Ray(Line {
-                origin: p(&c.origin),
-                dir: v(&c.dir),
-            })),
-            Curve::Circle(c) => Curve::Circle(Circle {
-                center: p(&c.center),
-                normal: axial(&c.normal),
-                radius_sq: c.radius_sq.clone(),
-                ref_dir: v(&c.ref_dir),
-            }),
-            Curve::Ellipse(c) => Curve::Ellipse(Ellipse {
-                center: p(&c.center),
-                normal: axial(&c.normal),
-                major_dir: v(&c.major_dir),
-                major_sq: c.major_sq.clone(),
-                minor_sq: c.minor_sq.clone(),
-            }),
-            Curve::BSpline(c) => Curve::BSpline(c.mapped(self)),
-            Curve::Intersection(_) | Curve::PatchSection(_) | Curve::PatchPair(_) => return None,
-        })
+        crate::Mover::new(self).curve(curve).ok()
+    }
+
+    /// The normal of a turning direction. A reflection reverses the turn.
+    fn axial(&self, n: &Vector3) -> Vector3 {
+        let n = self.apply_vector(n);
+        if self.reversing {
+            n.scaled(&Real::from_i64(-1))
+        } else {
+            n
+        }
+    }
+
+    pub(crate) fn line(&self, c: &Line) -> Line {
+        Line {
+            origin: self.apply_point(&c.origin),
+            dir: self.apply_vector(&c.dir),
+        }
+    }
+
+    pub(crate) fn circle(&self, c: &Circle) -> Circle {
+        Circle {
+            center: self.apply_point(&c.center),
+            normal: self.axial(&c.normal),
+            radius_sq: c.radius_sq.clone(),
+            ref_dir: self.apply_vector(&c.ref_dir),
+        }
+    }
+
+    pub(crate) fn ellipse(&self, c: &Ellipse) -> Ellipse {
+        Ellipse {
+            center: self.apply_point(&c.center),
+            normal: self.axial(&c.normal),
+            major_dir: self.apply_vector(&c.major_dir),
+            major_sq: c.major_sq.clone(),
+            minor_sq: c.minor_sq.clone(),
+        }
+    }
+
+    pub(crate) fn plane(&self, s: &Plane) -> Plane {
+        Plane {
+            origin: self.apply_point(&s.origin),
+            normal: self.apply_vector(&s.normal),
+            ref_dir: self.apply_vector(&s.ref_dir),
+        }
+    }
+
+    pub(crate) fn cylinder(&self, s: &Cylinder) -> Cylinder {
+        Cylinder {
+            origin: self.apply_point(&s.origin),
+            axis: self.apply_vector(&s.axis),
+            radius_sq: s.radius_sq.clone(),
+            ref_dir: self.apply_vector(&s.ref_dir),
+        }
+    }
+
+    pub(crate) fn cone(&self, s: &Cone) -> Cone {
+        Cone {
+            apex: self.apply_point(&s.apex),
+            axis: self.apply_vector(&s.axis),
+            slope: s.slope.clone(),
+            ref_dir: self.apply_vector(&s.ref_dir),
+        }
+    }
+
+    pub(crate) fn sphere(&self, s: &Sphere) -> Sphere {
+        Sphere {
+            center: self.apply_point(&s.center),
+            axis: self.apply_vector(&s.axis),
+            radius: s.radius.clone(),
+            ref_dir: self.apply_vector(&s.ref_dir),
+        }
+    }
+
+    pub(crate) fn elliptic_cylinder(&self, s: &EllipticCylinder) -> EllipticCylinder {
+        EllipticCylinder {
+            origin: self.apply_point(&s.origin),
+            axis: self.apply_vector(&s.axis),
+            major_dir: self.apply_vector(&s.major_dir),
+            major_sq: s.major_sq.clone(),
+            minor_sq: s.minor_sq.clone(),
+        }
+    }
+
+    pub(crate) fn torus(&self, s: &Torus) -> Torus {
+        Torus {
+            center: self.apply_point(&s.center),
+            axis: self.apply_vector(&s.axis),
+            major: s.major.clone(),
+            minor: s.minor.clone(),
+            ref_dir: self.apply_vector(&s.ref_dir),
+        }
     }
 }

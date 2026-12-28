@@ -174,6 +174,9 @@ pub(crate) fn enclosure(geom: &GeomStore, curve: CurveId) -> Option<Box3> {
         }
         Curve::BSpline(curve) => hull(curve.controls()),
         Curve::PatchSection(branch) => {
+            if let Some(bounds) = branch.enclosing_box() {
+                return Some(bounds);
+            }
             // The branch lies on its charts and in its cutting surface.
             let mut charts: Option<Box3> = None;
             for chart in branch.charts() {

@@ -5,8 +5,8 @@ use catallax_numbers::{
     Answer, Answered, Ball, Decider, FactKind, Outcome, Rational, Real, Refusal,
 };
 use catallax_shapes::{
-    Circle, Curve, Ellipse, GeomKey, Line, Point3, RPoint3, RVector3, SplineSupport, Surface,
-    Vector3,
+    Circle, Curve, Ellipse, GeomKey, Line, Point3, RPoint3, RVector3, RationalPatch, SplineSupport,
+    Surface, Vector3,
 };
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
@@ -389,7 +389,34 @@ pub(crate) fn measure_with_work(
             continue;
         }
         if matches!(surface, Surface::BSpline(SplineSupport::BezierExtrusion(_))) {
-            match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)? {
+            let integral = match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)
+            {
+                // A wall with a side that is neither a rail nor a generator is
+                // measured on its patch.
+                Err(refusal)
+                    if refusal.code == "measure.unsupported-surface"
+                        && let Surface::BSpline(SplineSupport::BezierExtrusion(wall)) = surface =>
+                {
+                    let patch = RationalPatch::new(wall.carrier().clone(), dec)?;
+                    let Some(face) = crate::trimmed_patch::prepare_on(
+                        model,
+                        id,
+                        &patch,
+                        anchor,
+                        property,
+                        false,
+                        &mut traces.curves,
+                        dec,
+                    )?
+                    else {
+                        return Err(refusal);
+                    };
+                    prepared.push(Prepared::TrimmedPatch(face));
+                    continue;
+                }
+                answer => answer?,
+            };
+            match integral {
                 crate::bezier_extrusion::Integral::Exact(values) => {
                     for (index, value) in indices.iter().zip(values) {
                         exact[*index] = &exact[*index] + &value;

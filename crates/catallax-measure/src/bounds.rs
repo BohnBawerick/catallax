@@ -15,6 +15,7 @@ use catallax_shapes::{Point3, PointDef, SplineSupport, Surface, Torus, TorusShee
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cut_patch;
 mod finite_spline;
 mod height;
 mod spline;
@@ -160,13 +161,20 @@ impl<'a> Query<'a> {
             self.model.geom().surface(self.model.face(id).surface),
             Surface::BSpline(SplineSupport::RationalPatch(_))
         ) {
-            let checked = catallax_topology::RationalPatchFace::of_face(self.model, id, dec)?
-                .ok_or_else(|| {
-                    Refusal::new(
-                        "measure.rational-patch-domain",
-                        "rational extrema require a checked complete face",
-                    )
-                })?;
+            let whole = match catallax_topology::RationalPatchFace::of_face(self.model, id, dec) {
+                Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
+                    let extrema = self.cut_patch(id, refusal, dec)?;
+                    self.spline_faces.insert(id, extrema.clone());
+                    return Ok(extrema);
+                }
+                answer => answer?,
+            };
+            let checked = whole.ok_or_else(|| {
+                Refusal::new(
+                    "measure.rational-patch-domain",
+                    "rational extrema require a checked complete face",
+                )
+            })?;
             let scale = accuracy.relative.clone().max(accuracy.absolute.clone());
             let mut width = if scale.is_zero() {
                 Rational::one().mul_pow2(-i64::from(dec.policy().max_precision_bits))
@@ -392,6 +400,46 @@ impl<'a> Query<'a> {
             )
         })
     }
+    /// The extrema of a patch face that its patch's four rows do not bound.
+    fn cut_patch(
+        &mut self,
+        id: FaceId,
+        refusal: Refusal,
+        dec: &mut Decider,
+    ) -> Result<Extrema, Refusal> {
+        let Some(region) = catallax_boolean::PatchRegion::of_face(self.model, id, dec)? else {
+            return Err(refusal);
+        };
+        let accuracy = self.accuracy;
+        let mut total = None;
+        for lp in &self.model.face(id).loops {
+            let Loop::Coedges(coedges) = self.model.loop_(*lp) else {
+                return Err(refusal);
+            };
+            for coedge in coedges {
+                let edge = self.model.coedge(*coedge).edge;
+                if !self.edges.contains_key(&edge) {
+                    let spline = matches!(
+                        self.model.geom().curve(self.model.edge(edge).curve),
+                        catallax_shapes::Curve::BSpline(_)
+                    );
+                    let found = if spline {
+                        finite_spline::edge(self.model, edge, accuracy, &mut self.budget, dec)?
+                    } else {
+                        self.edge(edge, accuracy, dec)?
+                    };
+                    self.edges.insert(edge, found);
+                }
+                merge(&mut total, self.edges[&edge].clone());
+            }
+        }
+        let Some(boundary) = total else {
+            return Err(refusal);
+        };
+        let bits = self.budget.bits;
+        let scratch = self.scratch.get_or_insert_with(|| self.model.clone());
+        cut_patch::extrema(scratch, &region, boundary, accuracy, bits, dec)
+    }
     fn edge(
         &mut self,
         id: EdgeId,
@@ -414,7 +462,10 @@ impl<'a> Query<'a> {
             std::mem::swap(&mut from, &mut to);
         }
         let form = curve_form(self.model.geom(), edge.curve, dec)?;
-        if matches!(form, CurveForm::Branch) {
+        if matches!(
+            form,
+            CurveForm::Branch | CurveForm::PatchSection(_) | CurveForm::PatchPair(_)
+        ) {
             let traced = trace(self.model.geom(), edge.curve, from, to, dec)?;
             return traced_extrema(traced.value.pieces(), accuracy, &mut self.budget, dec);
         }
@@ -738,6 +789,38 @@ fn panel(
         extrema: Extrema { min, max },
     })
 }
+/// How often a section's range is halved for its jets, at most.
+const SHORTEST_JETS: i64 = 20;
+
+/// The panel of a range, or those of its parts where a section's jets need a
+/// shorter one.
+fn push_panels(
+    panels: &mut Vec<Panel>,
+    pieces: &[TracePiece],
+    piece: usize,
+    lo: Rational,
+    hi: Rational,
+    budget: &mut Budget,
+    dec: &Decider,
+) -> Result<(), Refusal> {
+    let shortest = (&hi - &lo).mul_pow2(-SHORTEST_JETS);
+    let mut pending = vec![(lo, hi)];
+    while let Some((lo, hi)) = pending.pop() {
+        match panel(pieces, piece, lo.clone(), hi.clone(), budget, dec) {
+            Err(refusal)
+                if catallax_shapes::SectionTracePiece::can_subdivide_jet_refusal(&refusal)
+                    && &hi - &lo > shortest =>
+            {
+                let mid = (&lo + &hi).mul_pow2(-1);
+                pending.push((mid.clone(), hi));
+                pending.push((lo, mid));
+            }
+            found => panels.push(found?),
+        }
+    }
+    Ok(())
+}
+
 fn traced_extrema(
     pieces: &[TracePiece],
     accuracy: &Accuracy,
@@ -747,7 +830,7 @@ fn traced_extrema(
     let mut panels = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         let (lo, hi) = piece.range();
-        panels.push(panel(pieces, i, lo, hi, budget, dec)?);
+        push_panels(&mut panels, pieces, i, lo, hi, budget, dec)?;
     }
     loop {
         dec.check_deadline()?;
@@ -766,8 +849,16 @@ fn traced_extrema(
             });
             if relevant {
                 let mid = (&p.lo + &p.hi).mul_pow2(-1);
-                refined.push(panel(pieces, p.piece, p.lo, mid.clone(), budget, dec)?);
-                refined.push(panel(pieces, p.piece, mid, p.hi, budget, dec)?);
+                push_panels(
+                    &mut refined,
+                    pieces,
+                    p.piece,
+                    p.lo,
+                    mid.clone(),
+                    budget,
+                    dec,
+                )?;
+                push_panels(&mut refined, pieces, p.piece, mid, p.hi, budget, dec)?;
             } else {
                 refined.push(p);
             }

@@ -11,12 +11,15 @@
 
 use catallax_intersect::{CurveTrace, TracePiece};
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
+use catallax_shapes::SectionTracePiece;
 
 use crate::StepOptions;
 use crate::number::{self, Point};
 use std::collections::BTreeMap;
 
 pub(crate) const DEGREE: usize = 7;
+/// How often a section's range is halved for its jets, at most.
+const SHORTEST_JETS: i64 = 20;
 
 pub(crate) struct Fit {
     pub(crate) points: Vec<Point>,
@@ -154,19 +157,42 @@ fn fit_spans(
                 "trace range cannot be enclosed at working precision",
             ));
         }
-        let initial = span(
+        // A section's jets can need a shorter range than the whole piece. Such a
+        // range has no fit yet, and is halved until its halves have one.
+        let shortest = (&hi - &lo).mul_pow2(-SHORTEST_JETS);
+        let mut attempt = |lo: &Rational, hi: &Rational| match span(
             piece,
-            &lo,
-            &hi,
+            lo,
+            hi,
             (p, digits, order),
             &whole,
             dec,
             &mut endpoints,
-        )?;
+        ) {
+            Err(refusal)
+                if SectionTracePiece::can_subdivide_jet_refusal(&refusal) && hi - lo > shortest =>
+            {
+                Ok(None)
+            }
+            found => found.map(Some),
+        };
+        let initial = attempt(&lo, &hi)?;
         // Its work was reserved above.
         let mut pending = vec![(lo, hi, initial)];
         while let Some((lo, hi, current)) = pending.pop() {
             dec.check_deadline()?;
+            let Some(current) = current else {
+                if remaining < cost.saturating_mul(2) {
+                    return Err(number::budget("too many spline spans along a section"));
+                }
+                remaining -= cost * 2;
+                let mid = (&lo + &hi).mul_pow2(-1);
+                let left = attempt(&lo, &mid)?;
+                let right = attempt(&mid, &hi)?;
+                pending.push((mid.clone(), hi, right));
+                pending.push((lo, mid, left));
+                continue;
+            };
             let error = current.error();
             // Once decimal/enclosure error dominates, subdivision cannot help.
             let useful = (&current.remainder * &Rational::from_i64(4))
@@ -174,25 +200,12 @@ fn fit_spans(
             if &error > tolerance && useful && remaining >= cost.saturating_mul(2) {
                 remaining -= cost * 2;
                 let mid = (&lo + &hi).mul_pow2(-1);
-                let left = span(
-                    piece,
-                    &lo,
-                    &mid,
-                    (p, digits, order),
-                    &whole,
-                    dec,
-                    &mut endpoints,
-                )?;
-                let right = span(
-                    piece,
-                    &mid,
-                    &hi,
-                    (p, digits, order),
-                    &whole,
-                    dec,
-                    &mut endpoints,
-                )?;
-                if left.error().max(right.error()) < error {
+                let left = attempt(&lo, &mid)?;
+                let right = attempt(&mid, &hi)?;
+                let smaller = [&left, &right]
+                    .into_iter()
+                    .all(|half| half.as_ref().is_none_or(|half| half.error() < error));
+                if smaller {
                     pending.push((mid.clone(), hi, right));
                     pending.push((lo, mid, left));
                 } else {

@@ -145,7 +145,7 @@ pub(super) fn checked<T>(
     run: impl FnOnce() -> Answered<T>,
 ) -> Result<Answer<T>, QueryRefusal> {
     let answer = if instances.iter().all(|i| i.definition < definitions.len()) {
-        run()
+        crate::measured(run)
     } else {
         Err(Refusal::new(
             "app.view-instance",

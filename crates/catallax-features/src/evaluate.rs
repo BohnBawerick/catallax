@@ -983,15 +983,26 @@ fn evaluate_impl(
             value,
             changes,
             effects,
-        } = step::run(
-            recipe,
-            files,
-            &mut modes,
-            step,
-            &inputs,
-            &mut values.model,
-            dec,
-        )
+        } = catallax_numbers::guard(|| {
+            step::run(
+                recipe,
+                files,
+                &mut modes,
+                step,
+                &inputs,
+                &mut values.model,
+                dec,
+            )
+            .and_then(|outcome| {
+                if let step::Value::Body(value) = &outcome.value
+                    && inputs.bodies.values().all(|known| known.body != value.body)
+                {
+                    crate::sized::check(&values.model, value.body, dec)?;
+                }
+                Ok(outcome)
+            })
+        })
+        .and_then(|outcome| outcome)
         .map_err(|refusal| BuildError::Geometry {
             step: step.id.clone(),
             refusal,

@@ -197,6 +197,20 @@ fn shift(asked: &[(V, f64)], give: f64) -> Option<V> {
     Some(sum)
 }
 
+/// The centre of the ball that touches a round surface at a point from inside.
+fn centre(surface: &Surface, p: V) -> Option<V> {
+    match surface {
+        Surface::Sphere { f, .. } => Some(f.o),
+        Surface::Cylinder { f, .. } => Some(along(f.o, f.z, dot(sub(p, f.o), f.z))),
+        Surface::Torus { f, major, .. } => {
+            let l = f.local(p);
+            let far = l[0].hypot(l[1]);
+            (far > 1e-9).then(|| f.point([l[0] * major / far, l[1] * major / far, 0.0]))
+        }
+        _ => None,
+    }
+}
+
 /// The axis of a surface that goes round one.
 fn axis(surface: &Surface) -> Option<Frame> {
     match surface {
@@ -514,19 +528,18 @@ impl<'a> Move<'a> {
             let mut moves: BTreeMap<usize, V> = self.flats.iter().map(|f| (*f, all)).collect();
             let mut lost = None;
             for (&face, smooth) in &beside {
-                let mut asked = vec![(self.n, self.by)];
-                let mut rests = false;
+                // The places where it rests on a face that stays.
+                let mut rest: Vec<(usize, V)> = Vec::new();
                 for (edge, other) in smooth {
                     if self.flats.contains(other) || beside.contains_key(other) {
                         continue;
                     }
-                    rests = true;
                     let e = &self.read.solid.edges[*edge];
-                    for t in self.samples(*edge) {
-                        asked.push((self.read.normal(*other, e.curve.point(t)), 0.0));
-                    }
+                    let at = self.samples(*edge).into_iter();
+                    rest.extend(at.map(|t| (*other, e.curve.point(t))));
                 }
-                let own = shift(&asked, 1e-3 * self.by.abs());
+                let rests = !rest.is_empty();
+                let own = self.rolled(face, &rest);
                 match own.filter(|own| rests && norm(*own) < 50.0 * self.by.abs()) {
                     Some(own) => {
                         moves.insert(face, own);
@@ -548,6 +561,67 @@ impl<'a> Move<'a> {
                 }
             }
         }
+    }
+
+    /// The shift of a rounding that keeps it on the moved plane and on what it
+    /// rests on, as a ball that rolls does: its centre stays as far from every
+    /// such face as it was (Rossignac and Requicha, "Constant-radius blending in
+    /// solid modeling", 1984). `None` where no shift does.
+    fn rolled(&self, face: usize, rest: &[(usize, V)]) -> Option<V> {
+        let solid = self.read.solid;
+        let give = 1e-3 * self.by.abs();
+        let surface = &solid.faces[face].surface;
+        let mut own = [0.0; 3];
+        for _ in 0..20 {
+            let mut asked = vec![(self.n, self.by)];
+            for (other, p) in rest {
+                let on = &solid.faces[*other].surface;
+                let Some(c) = centre(surface, *p) else {
+                    asked.push((self.read.normal(*other, *p), 0.0));
+                    continue;
+                };
+                let foot = on.foot(add(c, own), None);
+                let gap = on.foot(c, None).signed - foot.signed;
+                asked.push((foot.normal, dot(foot.normal, own) + gap));
+            }
+            let next = shift(&asked, give)?;
+            let still = dist(next, own);
+            own = next;
+            if still <= 1e-12 * (1.0 + norm(own)) {
+                break;
+            }
+            if norm(own) > 100.0 * self.by.abs() {
+                return None;
+            }
+        }
+        // It has to rest on all of them, and not only nearly.
+        let rests = rest.iter().all(|(other, p)| {
+            centre(surface, *p).is_none_or(|c| {
+                let on = &solid.faces[*other].surface;
+                let gap = on.foot(add(c, own), None).signed - on.foot(c, None).signed;
+                gap.abs() <= 1e-7 + 1e-9 * self.read.bounds.size()
+            })
+        });
+        rests.then_some(own)
+    }
+
+    /// How far the line goes along which a moved rounding rests on a face that
+    /// stays: to the foot of its new centre. On a flat that is as far as the
+    /// rounding itself.
+    fn slid(&self, own: usize, edge: usize, other: usize) -> V {
+        let solid = self.read.solid;
+        let by = self.moves[&own];
+        let e = &solid.edges[edge];
+        let p = e.curve.point(e.middle());
+        let Some(c) = centre(&solid.faces[own].surface, p) else {
+            return by;
+        };
+        let on = &solid.faces[other].surface;
+        if on.plane_frame().is_some() {
+            return by;
+        }
+        let place = |c: V| on.point(on.foot(c, None).uv);
+        sub(place(add(c, by)), place(c))
     }
 
     /// A bevel under a rounded corner turns the corner as a cone on the
@@ -581,8 +655,11 @@ impl<'a> Move<'a> {
                     let Some(frame) = solid.faces[flat].surface.plane_frame() else {
                         continue;
                     };
-                    if dot(frame.z, by).abs() > 1e-6 * norm(by) {
-                        self.moves.entry(flat).or_insert(by);
+                    // Along itself it goes nowhere: each end of it does as the
+                    // cone there does.
+                    let across = dot(frame.z, by);
+                    if across.abs() > 1e-6 * norm(by) {
+                        self.moves.entry(flat).or_insert(mul(frame.z, across));
                     }
                 }
             }
@@ -996,7 +1073,8 @@ impl<'a> Move<'a> {
         if let Some(k) = rims.iter().position(round) {
             let (rim, other) = (rims[k], rims[1 - k]);
             let old = Run::of(&solid.edges[rim.edge], rim.forward);
-            let curve = moved_curve(&old.curve, self.moves[&rim.own]);
+            let by = self.slid(rim.own, rim.edge, rim.other);
+            let curve = moved_curve(&old.curve, by);
             let t = if k == 0 { old.to } else { old.from };
             let p = curve.point(t);
             let hold = Hold::new(&self.next_to(other), [0.0; 3]);
@@ -1241,6 +1319,9 @@ impl Move<'_> {
     /// The sheet that takes the place of what moves. `wide` is how far the new
     /// plane goes on past the face where the body cuts it.
     fn sheet(&mut self, wide: f64, dec: &mut Decider) -> Result<(Sheet, Vec<usize>), Refusal> {
+        if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
+            eprintln!("moves {:?} flats {:?}", self.moves, self.flats);
+        }
         let borders = self.borders()?;
         let whole = borders
             .iter()
@@ -1991,6 +2072,64 @@ impl Build<'_, '_> {
         self.edge(&run, ends, 0.0)
     }
 
+    /// The border of a moved face outside some edges that cut it, between the
+    /// places past their ends. On a round surface it goes round as they do.
+    fn outside(&mut self, face: usize, surface: &Surface, gap: &[Use], ends: [usize; 2]) -> Use {
+        if matches!(surface, Surface::Plane(_) | Surface::Patch(_)) {
+            return self.side(surface, ends);
+        }
+        let solid = self.of.read.solid;
+        let shift = self.of.moves[&face];
+        let turn = std::f64::consts::TAU;
+        let near = |to: [f64; 2], from: [f64; 2]| -> [f64; 2] {
+            let round = [true, matches!(surface, Surface::Torus { .. })];
+            std::array::from_fn(|i| {
+                let turns = if round[i] {
+                    ((to[i] - from[i]) / turn).round()
+                } else {
+                    0.0
+                };
+                to[i] - turns * turn
+            })
+        };
+        let place = |p: V| surface.foot(p, None).uv;
+        let mut all: Vec<[f64; 2]> = Vec::new();
+        for u in gap {
+            let run = Run::of(&solid.edges[u.edge], u.forward);
+            for k in 0..=16 {
+                let t = run.from + (run.to - run.from) * f64::from(k) / 16.0;
+                let uv = place(add(run.curve.point(t), shift));
+                all.push(all.last().map_or(uv, |last| near(uv, *last)));
+            }
+        }
+        let (Some(&first), Some(&last)) = (all.first(), all.last()) else {
+            return self.side(surface, ends);
+        };
+        let [a, b] = ends.map(|v| place(self.out.vertices[v].p));
+        let off = [(a, first), (b, last)].map(|(uv, from)| {
+            let uv = near(uv, from);
+            [uv[0] - from[0], uv[1] - from[1]]
+        });
+        let of = |s: f64| {
+            let x = s * (all.len() - 1) as f64;
+            let k = (x as usize).min(all.len() - 2);
+            let part = x - k as f64;
+            let uv = std::array::from_fn(|i| {
+                all[k][i]
+                    + part * (all[k + 1][i] - all[k][i])
+                    + (1.0 - s) * off[0][i]
+                    + s * off[1][i]
+            });
+            surface.point(uv)
+        };
+        let run = Run {
+            curve: Arc::new(threaded(&of, 16 * gap.len())),
+            from: 0.0,
+            to: 1.0,
+        };
+        self.edge(&run, ends, 0.0)
+    }
+
     /// An edge carried on past one of its ends, away from the corner there, and
     /// its new end.
     fn beyond(&mut self, run: &Run, end: bool, by: f64, corner: usize) -> (Use, usize) {
@@ -2207,7 +2346,7 @@ impl Build<'_, '_> {
                 forward: u.forward == same,
             })
         };
-        let flat = self.of.flats.contains(&face);
+        let flat = surface.plane_frame().is_some();
         let mut loops = Vec::new();
         let mut laid = Vec::new();
         let mut open = false;
@@ -2316,6 +2455,7 @@ impl Build<'_, '_> {
             while k < first + count && !stays(k) {
                 k += 1;
             }
+            let gap: Vec<Use> = (last + 1..k).map(|k| row[k % count]).collect();
             let ends = [start, last].map(|k| {
                 let u = row[k % count];
                 let run = &self.edges[&u.edge].1;
@@ -2365,15 +2505,15 @@ impl Build<'_, '_> {
             }
             let [(before, from), (after, to)] = [parts[0], parts[1]];
             let kept: Vec<Use> = (start..=last).map(|k| own(self, k)).collect();
-            out.push((from, before, kept, after, to));
+            out.push((from, before, kept, after, to, gap));
         }
         let mut all = Vec::new();
-        for (k, (_, before, own, after, far)) in out.iter().enumerate() {
+        for (k, (_, before, own, after, far, gap)) in out.iter().enumerate() {
             all.push(*before);
             all.extend(own);
             all.push(*after);
             let next = out[(k + 1) % out.len()].0;
-            let side = self.side(surface, [*far, next]);
+            let side = self.outside(face, surface, gap, [*far, next]);
             self.loose.insert(side.edge);
             all.push(side);
         }

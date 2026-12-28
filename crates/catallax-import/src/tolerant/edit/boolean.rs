@@ -1609,7 +1609,15 @@ fn cuts<'a>(
                 curves,
                 corners,
                 touch,
-            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
+            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)
+                .inspect_err(|why| {
+                    if std::env::var_os("CX_PUSH").is_some() {
+                        eprintln!(
+                            "pair {a} {b} {} {:?} | {:?} in {bounds:?}",
+                            why.detail, surfaces[0], surfaces[1]
+                        );
+                    }
+                })?;
             let on_both = |p: &V| {
                 work.reads[0].place(a, *p, JOIN) != Place::Out
                     && work.reads[1].place(b, *p, JOIN) != Place::Out

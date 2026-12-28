@@ -10,7 +10,7 @@ Results that change, each for the better:
 
 - Something stands in front of the start face, across open space: it is no longer drilled. Place the point on the first plate to drill several.
 - A wall stands beside the mouth, as with a counterbore wider than its pocket: the wall stays above the start face and is cut only below it.
-- A placement point in open space takes nothing behind it.
+- The start face is the nearest one the axis crosses, so a point written a little above or under a slanted or curved face starts on that face.
 
 A hole with nothing in front of its start face keeps its shape and names.
 

@@ -38,7 +38,23 @@ Each part is drilled exact and from a file with one corner 0.003 mm off its face
 | point inside the material, under a plate | material and plate | 28π, the material |
 | older bore made wider, under a plate | rim and plate | 20π, the rim |
 
-The field takes the same material at the places asked in five of these cases.
+### Points a little off their face
+
+A first form of the rule asked whether the placement point is on a face, to 0.000001 mm. An independent check found three faults in it. Each example is a test now, in all three ways.
+
+| Example | First form | Now |
+| --- | ---: | ---: |
+| slanted top, blind hole, the point 0.00007 mm above the face | 107.10, a lip was left | 113.10 |
+| the same, the point 0.0067 mm above | 107.00 | 112.91 |
+| slanted top, through hole, the point 0.0001 mm above | 276.74 | 282.74 |
+| slanted top, countersunk, the same point | 98.73 | 112.95 |
+| side of a round bar, the point 0.001 mm above | 58.11 | 61.55 |
+| plate under a ledge, with a notch far away whose side is in one plane with the point: the exact way took that side for the start | 26.12 | 25.13 |
+| channel 1,000 mm from the origin: the field stepped over its wall | both flanges | 25.13 |
+
+An older bore made wider in a slanted face and the bottom of a groove, each with a point written a little off, are tests as well.
+
+The field takes the same material at the places asked in twelve of these cases.
 
 ### Public files
 
@@ -63,4 +79,4 @@ The files that led to the change now agree with OpenCASCADE:
 
 - A hole whose start face is curved, with a wall beside it inside the mouth: `hole.start-beside-wall`.
 - An exact body that cannot be read for the search of its start face, where the start is curved or inside the material and something may stand in front. The refusal is that of the reading.
-- The field refuses a curved or buried start with something in front: `field.hole-start`.
+- The field refuses a start face that is not one plane with something in front: `field.hole-start`.

@@ -208,13 +208,19 @@ fn an_inside_out_solid_that_cannot_be_measured() {
 /// ring surface runs.
 #[test]
 fn a_round_at_the_foot_of_a_boss() {
+    for turn in [3.0 * PI / 2.0, -PI / 2.0] {
     let at_phantom = [5.0 + 2.0 * (PI / 4.0).cos(), 0.0, 2.0 + 2.0 * (PI / 4.0).sin()];
     for (what, at) in [("lump on the unused part of the ring surface", at_phantom), ("lump away from it", [6.9, 0.0, 4.6])] {
         let mut dec = Decider::default();
         let mut m = Model::new();
         let z = |h: &str, r: &str, r2: &str, m: &mut Model, dec: &mut Decider| {
             let c = circle(p("0", "0", h), v("0", "0", "1"), r2, v("1", "0", "0"), dec);
-            rim(m, c, p(r, "0", h), Some("0.000001"))
+            let at = vertex(m, p(r, "0", h), Some("0.000001"));
+            let curve = m.geom_mut().add_curve(c);
+            m.add_ranged_edge(
+                Edge { curve, sense: Sense::Same, start: Some(at), end: Some(at), tolerance: Some(Tolerance::new(q("0.000001")).unwrap()) },
+                [q("0"), f(TAU)],
+            )
         };
         let c1 = z("-2", "10", "100", &mut m, &mut dec);
         let c2 = z("0", "10", "100", &mut m, &mut dec);
@@ -241,7 +247,7 @@ fn a_round_at_the_foot_of_a_boss() {
             minor: q("2").into(),
             ref_dir: v("1", "0", "0"),
         });
-        let faces = vec![
+        let mut faces = vec![
             face(&mut m, bottom, back, &[(c1, back)]),
             face(&mut m, cyl("100"), on, &[(c1, on), (c2, back)]),
             face(&mut m, annulus, on, &[(c2, on), (c3, back)]),
@@ -284,8 +290,26 @@ fn a_round_at_the_foot_of_a_boss() {
             let surface = m.geom_mut().add_surface(surface);
             tet.push(m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None }));
         }
+        // Every rim's copy on the cylinders and on the ring, straight in them.
+        for (face_index, rows) in [(1usize, [-2.0, 0.0]), (3, [turn, PI]), (4, [2.0, 6.0])] {
+            let loops = m.face(faces[face_index]).loops.clone();
+            let surface = m.face(faces[face_index]).surface;
+            let sense = m.face(faces[face_index]).sense;
+            let traced = loops
+                .iter()
+                .zip(rows)
+                .map(|(l, at)| {
+                    let Loop::Coedges(cs) = m.loop_(*l).clone() else { panic!() };
+                    let use_ = m.coedge(cs[0]).clone();
+                    let c = m.add_traced_coedge(use_, Trace::new(TracePath::Straight([[f(0.0), f(at)], [f(TAU), f(at)]].into())));
+                    m.add_loop(Loop::Coedges(vec![c]))
+                })
+                .collect();
+            faces[face_index] = m.add_face(Face { surface, sense, loops: traced, tolerance: None });
+        }
         let body = solid(&mut m, vec![faces, tet]);
-        report(&mut m, body, what);
+        report(&mut m, body, &format!("{what}, the lower rim of the round drawn at v = {turn:.3}"));
+    }
     }
 }
 

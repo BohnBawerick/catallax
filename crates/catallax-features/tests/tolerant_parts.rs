@@ -8,6 +8,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
+use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
@@ -308,6 +309,11 @@ impl Random {
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         low + (high - low) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// A whole number from one to another, both among them.
+    fn whole(&mut self, low: i32, high: i32) -> i32 {
+        let steps = self.next(0.0, f64::from(high - low + 1)) as i32;
+        (low + steps).min(high)
     }
     /// Lines through points in and near the block, in any direction.
     fn lines(&mut self, count: usize) -> Vec<[[f64; 3]; 2]> {
@@ -3794,9 +3800,25 @@ fn a_round_changes_nothing_outside_its_wedge() {
 /// Moves a flat face, found by its name, along its outward normal.
 fn moved(solid: &EditSolid, face: &Origin, by: f64) -> Result<EditSolid, String> {
     solid
-        .move_flat_face(&|own| own == face, by, &mut Decider::default())
+        .move_flat_face(
+            &|own| own == face,
+            by,
+            &StepId::new("move").unwrap(),
+            &mut Decider::default(),
+        )
         .map(|made| made.0)
         .map_err(|refusal| refusal.detail)
+}
+
+/// The flat face that ends a body in the direction of an axis: the one that
+/// takes the end of it along.
+fn farthest(part: &EditSolid, axis: usize) -> Origin {
+    let end = |body: &EditSolid| body.bounds(&mut Decider::default()).unwrap()[1][axis];
+    let to = end(part) + 0.5;
+    let mut names = part.origins().map(|all| all[0].clone());
+    let goes =
+        |face: &Origin| moved(part, face, 0.5).is_ok_and(|made| (end(&made) - to).abs() < 0.02);
+    names.find(goes).expect("a flat end")
 }
 
 /// How far a move can go, as its refusal says.
@@ -3878,18 +3900,7 @@ fn a_boss_does_not_take_its_ground_with_it() {
     let boss = tool_solid(&cube(["5", "5", "5"], ["4", "4", "3"]));
     let dec = &mut Decider::default();
     let part = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
-    // The one face that is 8 high and goes to 8.5.
-    let tried: Vec<(Origin, Result<f64, String>)> = part
-        .origins()
-        .map(|all| {
-            let high = |made: EditSolid| made.bounds(&mut Decider::default()).unwrap()[1][2];
-            (all[0].clone(), moved(&part, &all[0], 0.5).map(high))
-        })
-        .collect();
-    let top = tried
-        .iter()
-        .find(|(_, high)| high.as_ref().is_ok_and(|high| (high - 8.5).abs() < 0.02));
-    let top = top.unwrap_or_else(|| panic!("{tried:?}")).0.clone();
+    let top = farthest(&part, 2);
     let made = moved(&part, &top, -1.0).unwrap();
     let inside = |p: [f64; 3]| {
         within(p, [0.0; 3], [20.0, 16.0, 6.0]).max(within(p, [5.0, 5.0, 5.0], [9.0, 9.0, 7.0]))
@@ -4050,4 +4061,327 @@ fn a_bevel_goes_round_corners_with_its_walls() {
         }
         assert!(tried >= 4, "{by}: only {tried} flats of the bevel moved");
     }
+}
+
+/// Whatever the ground under a boss is, the boss comes down to it and no
+/// farther. The same holds for a groove that is filled up to the land beside it.
+#[test]
+fn ground_of_any_shape_stays_under_a_boss() {
+    let dec = &mut Decider::default();
+    let boss = |at, size| tool_solid(&cube(at, size));
+    let sloped = |[x, y, z]: [f64; 3]| {
+        let slope = (5.0 + 0.1 * x - y) / 1.01f64.sqrt();
+        slope.min(x).min(20.0 - x).min(y).min(z).min(16.0 - z)
+    };
+    let shaft = |p: [f64; 3]| post(p, [0.0; 2], 10.0, [0.0, 40.0]);
+    let round = |p: [f64; 3]| 10.0 - p.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let slab = [[0.0, 0.0], [20.0, 0.0], [20.0, 7.0], [0.0, 5.0]];
+    type Case<'a> = (
+        &'a str,
+        EditSolid,
+        EditSolid,
+        &'a dyn Fn([f64; 3]) -> f64,
+        [[f64; 3]; 2],
+        usize,
+        [f64; 3],
+    );
+    // A boss on its ground, its box, the way its top looks, a move that ends
+    // over the ground, how far it is to the highest ground beside the boss, and a
+    // move past it.
+    let cases: [Case<'_>; 3] = [
+        (
+            "sloped",
+            read(&prism(&slab, [0.0, 16.0])),
+            boss(["8", "4", "6"], ["4", "5", "4"]),
+            &sloped,
+            [[8.0, 4.0, 6.0], [12.0, 9.0, 10.0]],
+            1,
+            [2.5, 2.8, 3.5],
+        ),
+        (
+            "shaft",
+            tool_solid(&rod(["0", "0", "0"], "10", "40")),
+            boss(["8", "-2", "18"], ["4", "4", "4"]),
+            &shaft,
+            [[8.0, -2.0, 18.0], [12.0, 2.0, 22.0]],
+            0,
+            [1.5, 2.0, 4.0],
+        ),
+        (
+            "ball",
+            tool_solid(&ball(["0", "0", "0"], "10")),
+            boss(["-2", "-2", "8"], ["4", "4", "4"]),
+            &round,
+            [[-2.0, -2.0, 8.0], [2.0, 2.0, 12.0]],
+            2,
+            [2.0, 12.0 - 96f64.sqrt(), 4.0],
+        ),
+    ];
+    for (name, ground, boss, below, [low, high], axis, [short, most, far]) in cases {
+        let part = ground.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+        let top = farthest(&part, axis);
+        let made = moved(&part, &top, -short).unwrap();
+        let mut high = high;
+        high[axis] -= short;
+        let wrong = wrong_place(&made, [[-11.0; 3], [21.0, 13.0, 41.0]], |p| {
+            below(p).max(within(p, low, high))
+        });
+        assert!(wrong.is_none(), "{name}: {wrong:?}");
+        let Err(refusal) = moved(&part, &top, -far) else {
+            panic!("{name}: the ground went with the boss");
+        };
+        let told = limit(&refusal);
+        assert!(
+            (most - 0.1..=most + 1e-3).contains(&told),
+            "{name}: {refusal}"
+        );
+        // All of the ground planed off is no right answer either, whoever gives
+        // it.
+        high[axis] += short - far;
+        let knife: [[f64; 3]; 2] = [
+            std::array::from_fn(|k| if k == axis { high[k] } else { -50.0 }),
+            [100.0; 3],
+        ];
+        let planed = part
+            .boolean(&read(&blocks(&[knife])), BooleanKind::Subtract, dec)
+            .unwrap();
+        let told = part.moved_within(&|own| *own == top, -far, &planed, dec);
+        assert!(told.is_err(), "{name}");
+    }
+    // A channel whose floor slopes to both sides of a groove.
+    let outline = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 10.0],
+        [18.0, 10.0],
+        [18.0, 6.0],
+        [12.0, 5.4],
+        [12.0, 3.0],
+        [8.0, 3.0],
+        [8.0, 5.0],
+        [2.0, 4.4],
+        [2.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let part = read(&prism(&outline, [0.0, 16.0]));
+    let floor = part.origins().nth(6).unwrap()[0].clone();
+    assert!(moved(&part, &floor, 1.5).is_ok());
+    let refusal = moved(&part, &floor, 3.0).err().unwrap();
+    assert!((1.9..=2.0).contains(&limit(&refusal)), "{refusal}");
+}
+
+/// The floor of a pocket goes up until the pocket is gone. Past that the
+/// refusal does not say that the block is.
+#[test]
+fn a_pocket_floor_goes_up_to_the_rim() {
+    let dec = &mut Decider::default();
+    let block = read(&blocks(&[[[0.0; 3], [20.0, 16.0, 8.0]]]));
+    let pocket = tool_solid(&cube(["8", "6", "3"], ["4", "4", "6"]));
+    let part = block.boolean(&pocket, BooleanKind::Subtract, dec).unwrap();
+    let floor: Origin = serde_json::from_value(json!({"step": "tool", "role": "start"})).unwrap();
+    let full = moved(&part, &floor, 5.0).unwrap();
+    let whole = |p: [f64; 3]| within(p, [0.0; 3], [20.0, 16.0, 8.0]);
+    let wrong = wrong_place(&full, [[-0.5; 3], [20.5, 16.5, 8.5]], whole);
+    assert!(wrong.is_none(), "{wrong:?}");
+    for by in [6.0, 8.0] {
+        let refusal = moved(&part, &floor, by).err().unwrap();
+        assert!(!refusal.contains("nothing is left"), "{refusal}");
+        assert!((limit(&refusal) - 5.0).abs() < 1e-9, "{refusal}");
+    }
+}
+
+/// Opens a file for direct edits.
+fn direct(bytes: &[u8]) -> DirectSolid {
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let hash = catallax_import::sha256_hex(bytes);
+    let opened = open_step(bytes, &hash, &step, Default::default(), dec).unwrap();
+    DirectSolid::from_opened(Arc::new(opened), 0, dec).unwrap()
+}
+
+/// Moves a face by its key, and checks that no two faces have one key after it.
+fn pushed(solid: &DirectSolid, face: &str, by: &str) -> DirectSolid {
+    let edit = Edit::OffsetFace {
+        face: face.into(),
+        distance_mm: Rational::parse(by).unwrap(),
+    };
+    let dec = &mut Decider::default();
+    let made = solid
+        .apply(edit, Default::default(), Default::default(), dec)
+        .unwrap();
+    let mut keys: Vec<&str> = made.faces().iter().map(|face| face.name.as_str()).collect();
+    keys.sort_unstable();
+    let count = keys.len();
+    keys.dedup();
+    assert_eq!(keys.len(), count, "{face} by {by}: a key twice in {keys:?}");
+    made
+}
+
+/// The keys of the flat faces whose corners all have one coordinate.
+fn walls_at(solid: &DirectSolid, axis: usize, value: f64) -> Vec<String> {
+    let is_there = |face: &&catallax_import::Face| {
+        let mut edges = face.loops.iter().flat_map(|row| &row.edges);
+        edges.all(|e| (e.start.point[axis].to_f64_nearest() - value).abs() < 1e-6)
+    };
+    let flat =
+        |face: &&catallax_import::Face| matches!(face.surface, catallax_import::Surface::Plane(_));
+    let faces = solid.faces().iter().filter(flat).filter(is_there);
+    faces.map(|face| face.name.clone()).collect()
+}
+
+/// A person who moves a face twice moves the same face twice. The walls it takes
+/// with it are new faces with keys of their own.
+#[test]
+fn a_moved_face_keeps_its_key() {
+    let part = direct(&stadium());
+    let [side] = &walls_at(&part, 1, 4.0)[..] else {
+        panic!("one side at y = 4");
+    };
+    let once = pushed(&part, side, "1");
+    assert_eq!(walls_at(&once, 1, 5.0), std::slice::from_ref(side));
+    for x in [-6.0, 6.0] {
+        let [wall] = &walls_at(&once, 0, x)[..] else {
+            panic!("one wall at x = {x}");
+        };
+        assert!(part.faces().iter().all(|face| face.name != *wall), "{wall}");
+    }
+    let twice = pushed(&once, side, "1");
+    assert_eq!(walls_at(&twice, 1, 6.0), std::slice::from_ref(side));
+    let stated = twice.stated().unwrap();
+    let step = StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let body = EditSolid::of_opened(&stated.opened, &step, None, dec).unwrap();
+    let inside = |p: [f64; 3]| {
+        let out = ((p[0].abs() - 6.0).max(0.0)).hypot(p[1]);
+        let round = (4.0 - out).min(p[2]).min(10.0 - p[2]);
+        round.max(within(p, [-6.0, 0.0, 0.0], [6.0, 6.0, 10.0]))
+    };
+    let wrong = wrong_place(&body, [[-10.5, -4.5, -0.5], [10.5, 6.5, 10.5]], inside);
+    assert!(wrong.is_none(), "{wrong:?}");
+}
+
+/// Faces that are parted by one move after another never come to share a key.
+#[test]
+fn parted_faces_have_keys_of_their_own() {
+    let dec = &mut Decider::default();
+    let mut part = read(&blocks(&[[[0.0; 3], [40.0, 20.0, 10.0]]]));
+    for x in ["20", "8"] {
+        let pocket = tool_solid(&cube([x, "5", "6"], ["3", "10", "5"]));
+        part = part.boolean(&pocket, BooleanKind::Subtract, dec).unwrap();
+    }
+    let mut part = direct(&part.publish(dec).unwrap().bytes);
+    let walls = [20.0, 23.0, 8.0, 11.0].map(|x| walls_at(&part, 0, x));
+    for wall in walls {
+        let [wall] = &wall[..] else {
+            panic!("one wall of a pocket");
+        };
+        part = pushed(&part, wall, "-6");
+    }
+}
+
+/// Every distance that a refusal offers has a result, and every refusal has the
+/// one code that a caller knows. The parts are blocks with bosses, pockets and
+/// holes at random places, some with an edge rounded or bevelled.
+#[test]
+fn a_distance_that_a_refusal_offers_works() {
+    const PARTS: usize = 12;
+    let dec = &mut Decider::default();
+    let (mut offered, mut wrong) = (0, Vec::new());
+    for seed in [5, 91] {
+        let random = &mut Random(seed);
+        for part in 0..PARTS {
+            let Some((solid, told)) = random_part(random) else {
+                continue;
+            };
+            let names: Vec<Origin> = solid.origins().map(|all| all[0].clone()).collect();
+            for _ in 0..6 {
+                let face = &names[random.whole(0, names.len() as i32 - 1) as usize];
+                let size = [0.1, 0.5, 1.0, 2.5, 5.0, 11.0][random.whole(0, 5) as usize];
+                let by = if random.whole(0, 1) == 0 { size } else { -size };
+                let step = StepId::new("move").unwrap();
+                let mut go = |by: f64| solid.move_flat_face(&|own| own == face, by, &step, dec);
+                let Err(refusal) = go(by) else { continue };
+                let what = format!("{seed}/{part} {told}{face:?} by {by}: {refusal:?}");
+                if refusal.code != "direct.move-face" {
+                    wrong.push(what);
+                } else if refusal.detail.contains("it can move") {
+                    offered += 1;
+                    if let Err(again) = go(limit(&refusal.detail) * by.signum()) {
+                        wrong.push(format!("{what}, then {again:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {offered}: {wrong:#?}", wrong.len());
+    assert!(offered >= PARTS / 2, "only {offered} distances offered");
+}
+
+/// A block with a few things on it and in it, and what they are.
+fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
+    let dec = &mut Decider::default();
+    let mut solid = tool_solid(&cube(["0", "0", "0"], ["24", "18", "8"]));
+    let mut told = String::new();
+    for _ in 0..random.whole(1, 4) {
+        let (x, y) = (random.whole(-2, 20), random.whole(-2, 14));
+        let (w, d, h) = (random.whole(2, 9), random.whole(2, 9), random.whole(2, 7));
+        let s = |v: i32| v.to_string();
+        let middle = [s(x + 3), s(y + 3)];
+        let [mx, my] = [&*middle[0], &*middle[1]];
+        let (tool, kind, text) = match random.whole(0, 4) {
+            0 => (
+                cube([&s(x), &s(y), "7"], [&s(w), &s(d), &s(h)]),
+                BooleanKind::Unite,
+                "block",
+            ),
+            1 => (
+                rod([mx, my, "7"], &s(w / 2 + 1), &s(h)),
+                BooleanKind::Unite,
+                "rod",
+            ),
+            2 => (
+                cube([&s(x), &s(y), &s(8 - h)], [&s(w), &s(d), &s(h + 3)]),
+                BooleanKind::Subtract,
+                "pocket",
+            ),
+            3 => (
+                rod([mx, my, &s(8 - h)], &s(w / 3 + 1), "20"),
+                BooleanKind::Subtract,
+                "hole",
+            ),
+            _ => (
+                cone(UP, [mx, my, "7"], [&s(w / 2 + 2), "1", &s(h)]),
+                BooleanKind::Unite,
+                "cone",
+            ),
+        };
+        solid = solid.boolean(&tool_solid(&tool), kind, dec).ok()?;
+        told += &format!("{text} at {x},{y} of {w}x{d}x{h}; ");
+    }
+    if random.whole(0, 2) > 0 {
+        let count = solid.origins().count();
+        let (a, b) = (
+            random.whole(0, count as i32 - 1) as usize,
+            random.whole(0, count as i32 - 1) as usize,
+        );
+        let blend = if random.whole(0, 1) == 0 {
+            Blend::Round(0.7)
+        } else {
+            Blend::Bevel([0.7, 0.7])
+        };
+        let step = StepId::new("strip").unwrap();
+        for k in 0..20 {
+            let (a, b) = ((a + k) % count, (b + 3 * k) % count);
+            if a == b {
+                continue;
+            }
+            let edge = edges_of(&solid, a, &[b]);
+            if let Ok(made) = solid.blend(&edge, blend, false, &step, dec) {
+                solid = made;
+                told += &format!("{blend:?} between faces {a} and {b}; ");
+                break;
+            }
+        }
+    }
+    Some((solid, told))
 }

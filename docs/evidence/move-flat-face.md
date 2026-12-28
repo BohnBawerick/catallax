@@ -28,10 +28,14 @@ The result is written, read back and compared with the body before the move.
 
 - Nothing may differ outside the space that the face and its roundings pass.
 - The material that a point of the face passes has to be there afterwards, or gone.
-- The face may not take a face beside it along that only looks the same way, such as the ground a boss stands on.
+- The face may not take the ground along that it stands on. What stands apart falls away from the moved face, over its bevels to its walls, and never turns out again. The first face that does turn out, over a hollow edge or by looking more the way of the move, is ground. It may be flat, sloped, a shaft or a ball. A hollow rounding at the foot still belongs to its wall. What is lost has to be under the moved face or under what falls away from it. As the face goes out, the same is asked of the gap over it, so a groove fills up to the land beside it and no farther.
 - The body may not fall apart, and a face that its neighbours close over is refused.
 
-A refusal says what stops the move and where. Where a shorter move works it says how far, and otherwise what to do instead.
+A refusal says what stops the move and where. Where a shorter move works it says how far, and otherwise what to do instead. The search for that distance tries the heights of the body's corners first, because most moves end at one. The distance it says is one that was made, written, read back and checked in the same way as the move that was asked for.
+
+## Names
+
+The moved face keeps its key. A new wall beside it is a new face, named by the edge it stands on, and takes a key of its own. So do the other parts of a face that is parted. No key is given twice, and none that a face of the body ever had comes back for another.
 
 ## What it replaces
 

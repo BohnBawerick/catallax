@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal, current_operation_work};
+use catallax_recipe::{EdgeName, Origin, Role, StepId};
 
 use super::blend::{join_walls, wall_of};
 use super::boolean::{Glued, Laid, Sheet, glue, touching};
@@ -38,7 +39,7 @@ use super::geom::{
 use super::roots::crossings;
 use super::section::{between, has_closed_form, sections};
 use super::sheet::{JOINT, shared, slide, unite};
-use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
+use super::solid::{Edge, Face, Pass, Place, Read, Solid, Use, Vertex, refuse};
 
 /// Refusal code of a move that has no result.
 pub(super) const CODE: &str = "direct.move-face";
@@ -302,6 +303,8 @@ enum Way {
 struct Move<'a> {
     read: &'a Read<'a>,
     face: usize,
+    /// The step that names what the move makes.
+    step: &'a StepId,
     /// How far, along the outward normal.
     by: f64,
     n: V,
@@ -322,7 +325,12 @@ struct Move<'a> {
 }
 
 impl<'a> Move<'a> {
-    fn new(read: &'a Read<'a>, face: usize, by: f64, way: Way) -> Result<Self, Refusal> {
+    fn new(
+        read: &'a Read<'a>,
+        (face, step): (usize, &'a StepId),
+        by: f64,
+        way: Way,
+    ) -> Result<Self, Refusal> {
         let Surface::Plane(frame) = &*read.solid.faces[face].surface else {
             return Err(stop("only a flat face can be moved this way"));
         };
@@ -334,6 +342,7 @@ impl<'a> Move<'a> {
         let mut own = Self {
             read,
             face,
+            step,
             by,
             n,
             flats: BTreeSet::from([face]),
@@ -712,6 +721,20 @@ impl<'a> Move<'a> {
             Some(wall) if rim.beside == Beside::Wall => Arc::clone(wall),
             _ => self.stays(rim.other),
         }
+    }
+
+    /// The name of a new wall: the wall along the edge between two faces. It is
+    /// no part of the moved face, so it does not take that face's name. It has
+    /// none where the two faces have no names to tell them apart.
+    fn wall_name(&self, rim: &Rim) -> Vec<Origin> {
+        let [a, b] = [rim.own, rim.other].map(|f| &self.read.solid.faces[f].origins);
+        let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
+        let edge = |(a, b): (&Origin, &Origin)| EdgeName::new(a.clone(), b.clone()).ok();
+        let name = |edge| Origin {
+            step: self.step.clone(),
+            role: Role::Rim { edge },
+        };
+        pairs.filter_map(edge).map(name).take(1).collect()
     }
 
     /// The surface square to the face along one of its edges.
@@ -1391,50 +1414,224 @@ impl Move<'_> {
         Ok((sheet, build.strips))
     }
 
-    /// A point of a face beside the moved one that looks the same way and that
-    /// the move has taken away: the ground a boss stands on, or the flat on the
-    /// other side of a groove. The move has come to the end of what stands apart
-    /// from it, and would take all of it down too.
+    /// The faces that the way down from the moved face leads over, and those
+    /// next to what moves.
+    ///
+    /// From the face the boundary of what stands apart falls away: over its top
+    /// edge to a bevel, from there to a wall, and it never turns out again. Where
+    /// it does, over a hollow edge or on to a face that looks more the way of the
+    /// move than what came before, the ground begins that all of it stands on. A
+    /// hollow rounding at the foot is still part of the wall it goes on from. As
+    /// the face goes out the same is asked of the gap over it, where hollow and
+    /// sharp change places.
+    fn flanks(&self) -> [BTreeSet<usize>; 2] {
+        let solid = self.read.solid;
+        let falls = if self.by < 0.0 {
+            Contact::Sharp
+        } else {
+            Contact::Hollow
+        };
+        let looks = |face: usize, p: V| dot(self.read.normal(face, p), self.n);
+        let height = |p: V| -self.by.signum() * dot(p, self.n);
+        let mut own: BTreeSet<usize> = self.moves.keys().copied().collect();
+        let mut beside = own.clone();
+        // How far each still looks the way of the move at the most.
+        let mut most: BTreeMap<usize, f64> = own.iter().map(|face| (*face, 1.0)).collect();
+        let mut next: Vec<usize> = own.iter().copied().collect();
+        while let Some(face) = next.pop() {
+            let limit = most[&face];
+            for u in solid.faces[face].loops.iter().flatten() {
+                let Some(other) = self.across(u.edge, face) else {
+                    continue;
+                };
+                if self.moves.contains_key(&other) {
+                    continue;
+                }
+                let first = self.moves.contains_key(&face);
+                let flat = solid.faces[other].surface.plane_frame();
+                if flat.is_some_and(|frame| looks(other, frame.o) > 1.0 - 1e-6) {
+                    continue;
+                }
+                if first {
+                    own.insert(other);
+                    beside.insert(other);
+                }
+                let contact = self.contact(u.edge, u.forward, face, other);
+                if contact != Some(falls) && contact != Some(Contact::Smooth) {
+                    continue;
+                }
+                let e = &solid.edges[u.edge];
+                let edge: Vec<V> = self
+                    .samples(u.edge)
+                    .into_iter()
+                    .map(|t| e.curve.point(t))
+                    .collect();
+                if edge.iter().any(|p| looks(other, *p) > limit + 1e-3) {
+                    continue;
+                }
+                let mut all = self.read.points_in(other);
+                for u in solid.faces[other].loops.iter().flatten() {
+                    let e = &solid.edges[u.edge];
+                    all.extend(self.samples(u.edge).into_iter().map(|t| e.curve.point(t)));
+                }
+                let widest = |p: &V| looks(other, *p) > limit + 1e-3;
+                if !first && all.iter().any(widest) {
+                    // The foot of a wall starts at the wall and goes down from it.
+                    let top = edge.iter().map(|p| height(*p)).fold(f64::MIN, f64::max);
+                    let give = 1e-3 * (1.0 + e.curve.length(e.range));
+                    if all.iter().any(|p| height(*p) > top + give) {
+                        continue;
+                    }
+                }
+                let least = all.iter().map(|p| looks(other, *p)).fold(limit, f64::min);
+                own.insert(other);
+                if most.get(&other).is_none_or(|known| least > known + 1e-9) {
+                    most.insert(other, least);
+                    next.push(other);
+                }
+            }
+        }
+        [own, beside]
+    }
+
+    /// A point of a face that the move has taken away though it was neither
+    /// under the moved face nor part of what falls away from it: the ground a
+    /// boss stands on, flat, sloped or round, or the land beside a groove. The
+    /// move has come to the end of what stands apart from it, and would take all
+    /// of it down too.
     fn ledge(&self, after: &Read<'_>, dec: &mut Decider) -> Result<Option<V>, Refusal> {
         let solid = self.read.solid;
         let Surface::Plane(frame) = &*solid.faces[self.face].surface else {
             return Ok(None);
         };
-        // The face without its holes.
-        let own = &solid.faces[self.face];
-        let outer = super::write::outer_loop(solid, self.face);
+        let [own, beside] = self.flanks();
+        let kept: BTreeSet<_> = (0..after.solid.faces.len())
+            .map(|f| super::wedge::mark(after.solid, f))
+            .collect();
+        let others: Vec<usize> = (0..solid.faces.len())
+            .filter(|f| !own.contains(f) && !kept.contains(&super::wedge::mark(solid, *f)))
+            .collect();
+        if others.is_empty() {
+            return Ok(None);
+        }
+        // What moves of the flat, without its holes.
         let mut whole = solid.clone();
-        whole.faces = vec![Face {
-            loops: outer.map_or_else(Vec::new, |k| vec![own.loops[k].clone()]),
-            ..own.clone()
-        }];
+        whole.faces = self
+            .flats
+            .iter()
+            .map(|f| {
+                let face = &solid.faces[*f];
+                let outer = super::write::outer_loop(solid, *f);
+                Face {
+                    loops: outer.map_or_else(Vec::new, |k| vec![face.loops[k].clone()]),
+                    ..face.clone()
+                }
+            })
+            .collect();
         let outline = Read::new(&whole, dec)?;
-        for (face, other) in solid.faces.iter().enumerate() {
-            let Surface::Plane(_) = &*other.surface else {
+        let height = |p: V| dot(sub(p, frame.o), self.n);
+        let [low, high] = self.heights();
+        // Back to where the face was.
+        let back = mul(self.n, -self.by.signum());
+        let on = |read: &Read<'_>, f: usize, p: V| {
+            read.boxes[f].grown(1e-5).holds(p)
+                && read.solid.faces[f].surface.foot(p, None).signed.abs() <= 1e-5
+                && read.beside(f, p, 1e-5) != Place::Out
+        };
+        // Whether the way back from a place comes out through a face that the
+        // move may take from, or through one that it carries on.
+        let covered = |p: V, dec: &mut Decider| -> Result<bool, Refusal> {
+            let far = if self.by < 0.0 {
+                high - height(p)
+            } else {
+                height(p) - low
+            };
+            let nudge = 1e-4 * (1.0 + 1e-2 * self.read.bounds.size());
+            for (a, b) in [(0.0, 0.0), (1.0, 0.31), (-0.47, 0.9), (-0.6, -0.8)] {
+                let q = along(along(p, frame.x, a * nudge), frame.y, b * nudge);
+                let passes = self
+                    .read
+                    .passes_of(own.iter().copied(), q, back, 1e-6, dec)?;
+                let all = 0..after.solid.faces.len();
+                let (Some(old), Some(new)) = (passes, after.passes_of(all, q, back, 1e-6, dec)?)
+                else {
+                    continue;
+                };
+                let out = -self.by.signum();
+                let through = |pass: &Pass| pass.t <= far + 1e-6 && pass.lean * out > 0.0;
+                if old.iter().any(through) {
+                    return Ok(true);
+                }
+                let carried = |pass: &Pass| {
+                    let x = along(q, back, pass.t);
+                    pass.t <= far + 1e-6
+                        && pass.lean * out < 0.0
+                        && beside.iter().any(|f| {
+                            let on = |s: &Surface| s.foot(x, None).signed.abs() <= 1e-5;
+                            match self.moved.get(f) {
+                                Some((moved, _)) => on(moved),
+                                None => on(&self.stays(*f)),
+                            }
+                        })
+                };
+                return Ok(new.iter().any(carried));
+            }
+            Ok(false)
+        };
+        let is_lost = |f: usize, p: V, dec: &mut Decider| -> Result<bool, Refusal> {
+            let h = height(p);
+            if h < low - 1e-6
+                || h > high + 1e-6
+                || (h - self.by).abs() <= 1e-6
+                || dot(self.read.normal(f, p), self.n) <= 1e-4
+            {
+                return Ok(false);
+            }
+            dec.charge_work(4)?;
+            if (0..after.solid.faces.len()).any(|g| on(after, g, p)) {
+                return Ok(false);
+            }
+            let q = along(p, self.n, -h);
+            let under = (0..whole.faces.len()).any(|k| outline.place(k, q, 1e-5) != Place::Out);
+            Ok(!under && !covered(p, dec)?)
+        };
+        // The border of the new face: beside it a face may be gone in part.
+        let mut borders: Vec<V> = Vec::new();
+        for (g, face) in after.solid.faces.iter().enumerate() {
+            let Some(new) = face.surface.plane_frame() else {
                 continue;
             };
-            if self.moves.contains_key(&face) {
+            if (height(new.o) - self.by).abs() > 1e-6
+                || dot(after.normal(g, new.o), self.n) < 1.0 - 1e-9
+            {
                 continue;
             }
-            for p in self.read.points_in(face).into_iter().take(4) {
-                let h = dot(sub(p, frame.o), self.n);
-                if h * self.by < -1e-9
-                    || (h - self.by).abs() <= 1e-6
-                    || h.abs() > self.by.abs()
-                    || dot(self.read.normal(face, p), self.n) < 1.0 - 1e-6
-                {
+            for u in face.loops.iter().flatten() {
+                let e = &after.solid.edges[u.edge];
+                let at = [0.17, 0.5, 0.83].map(|s| e.range[0] + s * (e.range[1] - e.range[0]));
+                borders.extend(at.map(|t| e.curve.point(t)));
+            }
+        }
+        for f in others {
+            let mut all = self.read.points_in(f);
+            all.truncate(32);
+            for u in solid.faces[f].loops.iter().flatten() {
+                let e = &solid.edges[u.edge];
+                all.push(e.curve.point(e.middle()));
+            }
+            let surface = &solid.faces[f].surface;
+            for x in borders.iter().filter(|x| on(self.read, f, **x)) {
+                let m = self.read.normal(f, *x);
+                // Up the face from the border, as far as the face goes.
+                let Some(up) = unit(sub(back, mul(m, dot(m, back)))) else {
                     continue;
-                }
-                let on = |g: usize| {
-                    after.boxes[g].grown(1e-5).holds(p)
-                        && after.solid.faces[g].surface.foot(p, None).signed.abs() <= 1e-5
-                        && after.beside(g, p, 1e-5) != Place::Out
                 };
-                dec.charge_work(4)?;
-                if (0..after.solid.faces.len()).any(on) {
-                    continue;
-                }
-                if outline.place(0, along(p, self.n, -h), 1e-6) == Place::Out {
+                let steps = [0.3, 0.05, 0.005].map(|s| (s * self.by.abs()).max(1e-3));
+                let places = steps.map(|s| surface.point(surface.foot(along(*x, up, s), None).uv));
+                all.extend(places.iter().find(|q| on(self.read, f, **q)));
+            }
+            for p in all {
+                if is_lost(f, p, dec)? {
                     return Ok(Some(p));
                 }
             }
@@ -1482,6 +1679,16 @@ impl Move<'_> {
             }
         }
         out
+    }
+
+    /// Whether the whole body lies in front of the new plane, so that a move
+    /// in leaves nothing of it.
+    fn takes_all(&self) -> bool {
+        let Surface::Plane(frame) = &*self.read.solid.faces[self.face].surface else {
+            return false;
+        };
+        let mut all = self.read.chords.iter().flat_map(|chords| &chords.p);
+        self.by < 0.0 && all.all(|p| dot(sub(*p, frame.o), self.n) >= self.by - 1e-6)
     }
 
     /// The heights over the old plane between which the move may change the
@@ -2230,7 +2437,7 @@ impl Build<'_, '_> {
                 let out = cross(way.unwrap_or([0.0; 3]), mul(self.of.n, self.of.by.signum()));
                 (
                     dot(surface.foot(p, None).normal, out) > 0.0,
-                    solid.faces[rim.own].origins.clone(),
+                    self.of.wall_name(&rim),
                 )
             } else {
                 let face = &solid.faces[rim.other];
@@ -2556,7 +2763,12 @@ impl Build<'_, '_> {
 
 /// Moves a flat face along its outward normal. The result has its faces in
 /// their names.
-fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
+fn once(
+    lump: &Solid,
+    face: (usize, &StepId),
+    by: f64,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let read = Read::new(lump, dec)?;
     let own = Move::new(&read, face, by, Way::Rounded)?;
     let mut ways = Vec::new();
@@ -2593,7 +2805,7 @@ fn tried(
     mut own: Move<'_>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    let (face, by) = (own.face, own.by);
+    let (face, by, named) = (own.face, own.by, (own.face, own.step));
     let size = read.bounds.size();
     let gone = |p: V| stop(format!("the body beside the face ends near {}", at(p)));
     // A face that goes on level beside the border is cut this much farther out.
@@ -2619,7 +2831,12 @@ fn tried(
                     at(p)
                 )));
             }
-            Glued::Wide | Glued::Lost => return Err(stop("nothing is left of the body")),
+            Glued::Wide | Glued::Lost if own.takes_all() => {
+                return Err(stop("nothing is left of the body"));
+            }
+            Glued::Wide | Glued::Lost => {
+                return Err(stop("the faces round it end before it comes that far"));
+            }
         }
     };
     // A face that is not there any more has gone through to the other side of
@@ -2661,9 +2878,6 @@ fn tried(
     solid.join_edges();
     solid.compact();
     let after = Read::new(&solid, dec)?;
-    if let Some(p) = own.ledge(&after, dec)? {
-        return Err(stop(format!("it would take the face at {} with it", at(p))));
-    }
     let shells = solid.shells();
     if shells.len() > 1 && super::write::lumps(&solid, &shells, dec)?.len() > 1 {
         return Err(stop("the body would come apart"));
@@ -2683,10 +2897,10 @@ fn tried(
     super::check::sound(&after, new.into_iter(), dec)?;
     // Sides that lean may leave part of what is under a face as it goes out on
     // the other side. Then the face is still there just before that.
-    if let Came::Under(deep) = judge(&own, &solid, dec)? {
-        let short = once(lump, face, 0.97 * deep * by, dec)?;
-        let near = Move::new(read, face, 0.97 * deep * by, Way::Rounded)?;
-        if !matches!(came(&near, &short, dec)?, Came::There) {
+    if let Came::Under(deep) = judge(&own, &after, dec)? {
+        let short = once(lump, named, 0.97 * deep * by, dec)?;
+        let near = Move::new(read, named, 0.97 * deep * by, Way::Rounded)?;
+        if !matches!(came(&near, &Read::new(&short, dec)?, dec)?, Came::There) {
             return Err(stop(
                 "the faces round it close over it and nothing of it is left",
             ));
@@ -2755,13 +2969,13 @@ enum Came {
 
 /// Whether the face of a changed body is where the move takes it: the material
 /// that a point of it passes on the way is there now, or gone.
-fn came(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusal> {
+fn came(own: &Move<'_>, read: &Read<'_>, dec: &mut Decider) -> Result<Came, Refusal> {
     let Surface::Plane(frame) = &*own.read.solid.faces[own.face].surface else {
         return Ok(Came::Not);
     };
-    let read = Read::new(after, dec)?;
-    let level = (0..after.faces.len()).any(|f| {
-        after.faces[f].surface.plane_frame().is_some_and(|new| {
+    let faces = &read.solid.faces;
+    let level = (0..faces.len()).any(|f| {
+        faces[f].surface.plane_frame().is_some_and(|new| {
             (dot(sub(new.o, frame.o), own.n) - own.by).abs() <= JOINT
                 && dot(read.normal(f, new.o), own.n) > 1.0 - 1e-9
         })
@@ -2776,7 +2990,7 @@ fn came(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusa
         // Sides that lean may leave little of the face at the end of the way.
         let mut told = false;
         for p in points.iter().take(32) {
-            match inside(&read, along(*p, own.n, 0.5 * own.by), dec)? {
+            match inside(read, along(*p, own.n, 0.5 * own.by), dec)? {
                 Some(is) if is == (own.by > 0.0) => return Ok(Came::There),
                 Some(_) => told = true,
                 None => {}
@@ -2789,7 +3003,7 @@ fn came(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusa
         for k in 1..=16 {
             let share = if k == 16 { 0.999 } else { f64::from(k) / 16.0 };
             let q = along(*p, own.n, share * own.by);
-            let (Some(was), Some(is)) = (inside(own.read, q, dec)?, inside(&read, q, dec)?) else {
+            let (Some(was), Some(is)) = (inside(own.read, q, dec)?, inside(read, q, dec)?) else {
                 continue;
             };
             if was == (own.by > 0.0) {
@@ -2808,7 +3022,7 @@ fn came(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusa
     })
 }
 
-fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusal> {
+fn judge(own: &Move<'_>, after: &Read<'_>, dec: &mut Decider) -> Result<Came, Refusal> {
     let start = match &*own.read.solid.faces[own.face].surface {
         Surface::Plane(frame) => frame.o,
         _ => [0.0; 3],
@@ -2818,7 +3032,10 @@ fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refus
         let h = dot(sub(x, start), own.n);
         h >= low - JOINT && h <= high + JOINT
     };
-    match super::wedge::differs(own.read.solid, after, &within, dec)? {
+    if let Some(p) = own.ledge(after, dec)? {
+        return Err(stop(format!("it would take the face at {} with it", at(p))));
+    }
+    match super::wedge::differs(own.read.solid, after.solid, &within, dec)? {
         None => match came(own, after, dec)? {
             Came::Not => Err(stop(
                 "the faces round it close over it and nothing of it is left",
@@ -2864,45 +3081,175 @@ fn lump_of(
     Ok((lump, at, rest))
 }
 
-/// Moves a flat face of a body by a distance along its outward normal, and says
-/// how far it can go where that is too far.
-pub(super) fn push(
-    source: &Solid,
-    face: usize,
-    by: f64,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    if !by.is_finite() || by == 0.0 {
-        return Err(refuse("direct.no-change", "the distance is zero"));
+/// A body whose flat face is to be moved: the lump the face is of, and the
+/// others.
+pub(super) struct Given<'a> {
+    source: &'a Solid,
+    lump: Solid,
+    face: (usize, &'a StepId),
+    rest: Vec<Solid>,
+}
+
+impl<'a> Given<'a> {
+    pub fn new(
+        source: &'a Solid,
+        face: usize,
+        step: &'a StepId,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut given = unseamed(source);
+        given.join_edges();
+        given.compact();
+        let (lump, own, rest) = lump_of(&given, face, dec)?;
+        Ok(Self {
+            source,
+            lump,
+            face: (own, step),
+            rest,
+        })
     }
-    let mut given = unseamed(source);
-    given.join_edges();
-    given.compact();
-    let (lump, own, rest) = lump_of(&given, face, dec)?;
-    let start = current_operation_work().used;
-    let mut whole = match once(&lump, own, by, dec) {
-        Ok(solid) => solid,
-        Err(why) => {
-            if current_operation_work().exhausted {
-                return Err(why);
+
+    /// The body with the face moved by a distance along its outward normal.
+    pub fn moved(&self, by: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
+        if !by.is_finite() || by == 0.0 {
+            return Err(refuse("direct.no-change", "the distance is zero"));
+        }
+        let mut whole = once(&self.lump, self.face, by, dec)?;
+        let bounds = Read::new(&whole, dec)?.bounds;
+        for other in &self.rest {
+            if bounds.grown(1e-6).meets(&Read::new(other, dec)?.bounds) {
+                // Two lumps of one body that stood apart and now meet.
+                whole = super::boolean::boolean(&whole, other, super::boolean::Kind::Unite, dec)?;
+            } else {
+                whole.append(other);
             }
-            let spent = current_operation_work().used - start;
-            return Err(limited(&lump, own, by, why, spent, dec));
         }
-    };
-    let bounds = Read::new(&whole, dec)?.bounds;
-    for other in &rest {
-        if bounds.grown(1e-6).meets(&Read::new(other, dec)?.bounds) {
-            // Two lumps of one body that stood apart and now meet.
-            whole = super::boolean::boolean(&whole, other, super::boolean::Kind::Unite, dec)?;
-        } else {
-            whole.append(other);
-        }
+        let mut near: Vec<Vec<V>> = self.source.touches.iter().map(|p| vec![*p]).collect();
+        near.extend(whole.touches.drain(..).map(|p| vec![p]));
+        touching(&mut whole, near, dec)?;
+        Ok(whole)
     }
-    let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
-    near.extend(whole.touches.drain(..).map(|p| vec![p]));
-    touching(&mut whole, near, dec)?;
-    Ok(whole)
+
+    /// The heights at which corners of the body lie on the way of the face, from
+    /// the nearest on. What a move cannot pass mostly starts or ends at one: the
+    /// ground under a boss, or the place where two sides meet.
+    fn stops(&self, by: f64) -> Vec<f64> {
+        let (face, _) = self.face;
+        let Surface::Plane(frame) = &*self.lump.faces[face].surface else {
+            return Vec::new();
+        };
+        let out = if self.lump.faces[face].same {
+            by.signum()
+        } else {
+            -by.signum()
+        };
+        let heights = self.lump.vertices.iter();
+        let mut all: Vec<f64> = heights
+            .map(|v| out * dot(sub(v.p, frame.o), frame.z))
+            .filter(|h| *h > 1e-3 * by.abs() && *h < by.abs() - 1e-6)
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+        all
+    }
+
+    /// The refusal of a move that has no result, with how far the face can go.
+    /// `spent` is the work that the move itself took. The distance is one that
+    /// `made` was asked for and gave: the whole move, with every check of what it
+    /// makes.
+    pub fn limited(
+        &self,
+        by: f64,
+        why: Refusal,
+        spent: u64,
+        made: &dyn Fn(f64, &mut Decider) -> bool,
+        dec: &mut Decider,
+    ) -> Refusal {
+        let (way, instead) = if by > 0.0 {
+            ("out", "; extrude from the face instead")
+        } else {
+            ("in", "; cut into the face instead")
+        };
+        // What a step inside says is no answer to a person.
+        let detail = if why.code == CODE {
+            why.detail
+        } else {
+            "the faces round it could not be joined up again".into()
+        };
+        let told = |more: String| {
+            refuse(
+                CODE,
+                format!(
+                    "the face cannot move {way} by {} mm: {detail}{more}",
+                    by.abs()
+                ),
+            )
+        };
+        let start = current_operation_work().used;
+        let over = |tries: usize| {
+            let work = current_operation_work();
+            // No more than the move itself took, or little.
+            work.exhausted || (tries > 0 && work.used - start > spent.max(500_000))
+        };
+        // The search asks for the shape alone, which tells most of it.
+        let (mut good, mut bad) = (0.0, by.abs());
+        let mut stops = self.stops(by);
+        // A corner that cannot be reached is mostly the end itself.
+        let mut close = false;
+        for k in 0..12 {
+            if over(k) || bad - good <= 1.2e-2 * bad {
+                break;
+            }
+            // The first step says whether it can move at all.
+            let next = if k == 0 {
+                1e-2 * bad
+            } else if close {
+                good + 0.99 * (bad - good)
+            } else if stops.is_empty() {
+                0.5 * (good + bad)
+            } else {
+                stops[stops.len() / 2]
+            };
+            let works = once(&self.lump, self.face, next * by.signum(), dec).is_ok();
+            if current_operation_work().exhausted {
+                break;
+            }
+            if works {
+                good = next;
+            } else if k == 0 {
+                return told(instead.into());
+            } else {
+                bad = next;
+            }
+            close = !works && stops.contains(&next);
+            stops.retain(|h| *h > good + 1e-6 && *h < bad - 1e-6);
+        }
+        // What is said has to be so: that very distance is asked for.
+        let mut most = good;
+        for share in [1.0, 0.98, 0.9, 0.5, 0.1] {
+            most = rounded(share * good);
+            if most <= 1e-4 || current_operation_work().exhausted {
+                break;
+            }
+            if made(most * by.signum(), dec) {
+                return told(format!("; it can move {way} by {most} mm"));
+            }
+        }
+        told(if most <= 1e-4 {
+            instead.into()
+        } else {
+            String::new()
+        })
+    }
+}
+
+/// A distance in three digits, and no larger.
+fn rounded(far: f64) -> f64 {
+    if far <= 0.0 {
+        return 0.0;
+    }
+    let scale = 10f64.powi(2 - far.log10().floor() as i32);
+    (far * scale * (1.0 + 1e-12)).floor() / scale
 }
 
 /// Refuses a body that is not another with one flat face moved, by what such a
@@ -2916,14 +3263,27 @@ pub(super) fn within(
 ) -> Result<(), Refusal> {
     let given = unseamed(source);
     let read = Read::new(&given, dec)?;
-    let mut own = Move::new(&read, face, by, Way::Rounded)?;
-    let first = match judge(&own, result, dec) {
+    let result = Read::new(result, dec)?;
+    let step = StepId::new("move").map_err(|_| stop("no name for the step"))?;
+    let own = Move::new(&read, (face, &step), by, Way::Rounded)?;
+    let mut ways = Vec::new();
+    if own.asked.get() {
+        ways.push(Way::Creased);
+    }
+    if own.strip().is_some() {
+        ways.push(Way::Strip);
+    }
+    let first = match judge(&own, &result, dec) {
         Err(first) => first,
         Ok(_) => return Ok(()),
     };
-    let strip = own.strip().ok_or_else(|| first.clone())?;
-    own.moves = strip;
-    judge(&own, result, dec).map(|_| ()).map_err(|_| first)
+    for way in ways {
+        let own = Move::new(&read, (face, &step), by, way)?;
+        if judge(&own, &result, dec).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(first)
 }
 
 /// The faces of a moved body that are not, edge for edge, those of the body it
@@ -2937,65 +3297,4 @@ pub(super) fn changed(source: &Solid, result: &Solid) -> Vec<usize> {
     (0..result.faces.len())
         .filter(|f| !old.contains(&super::wedge::mark(result, *f)))
         .collect()
-}
-
-/// The refusal of a move that has no result, with the farthest one found that
-/// has.
-fn limited(
-    lump: &Solid,
-    face: usize,
-    by: f64,
-    why: Refusal,
-    spent: u64,
-    dec: &mut Decider,
-) -> Refusal {
-    let (way, instead) = if by > 0.0 {
-        ("out", "; extrude from the face instead")
-    } else {
-        ("in", "; cut into the face instead")
-    };
-    // What a step inside says is no answer to a person.
-    let detail = if why.code == CODE {
-        why.detail
-    } else {
-        "the faces round it could not be joined up again".into()
-    };
-    let told = |more: String| {
-        refuse(
-            CODE,
-            format!(
-                "the face cannot move {way} by {} mm: {detail}{more}",
-                by.abs()
-            ),
-        )
-    };
-    // The first step says whether it can move at all.
-    let (mut good, mut bad) = (0.0, by);
-    let start = current_operation_work().used;
-    for k in 0..7 {
-        // No more than the move itself took, or little.
-        if k > 0 && current_operation_work().used - start > spent.max(500_000) {
-            break;
-        }
-        let next = if k == 0 {
-            1e-2 * by
-        } else {
-            0.5 * (good + bad)
-        };
-        let made = once(lump, face, next, dec);
-        if current_operation_work().exhausted {
-            break;
-        }
-        match made {
-            Ok(_) => good = next,
-            Err(_) if k == 0 => return told(instead.into()),
-            Err(_) => bad = next,
-        }
-    }
-    if good.abs() <= 1e-4 {
-        return told(instead.into());
-    }
-    let scale = 10f64.powi(2 - good.abs().log10().floor() as i32);
-    let most = (good.abs() * scale).floor() / scale;
-    told(format!("; it can move {way} by {most} mm"))
 }

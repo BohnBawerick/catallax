@@ -488,7 +488,7 @@ impl DirectSolid {
             _ => None,
         };
         let own = |origin: &catallax_recipe::Origin| named(origin).as_deref() == Some(face);
-        let (solid, changed) = solid.move_flat_face(&own, by, dec)?;
+        let (solid, changed) = solid.move_flat_face(&own, by, &step, dec)?;
         let made = solid.publish(dec)?;
         if made.opened.bodies().len() != 1 {
             return Err(bad(
@@ -496,22 +496,7 @@ impl DirectSolid {
                 "the face cannot move that far: the body would come apart",
             ));
         }
-        // A face that was parted keeps its key on the first part.
-        let mut keys = BTreeMap::new();
-        let mut used: BTreeMap<String, usize> = BTreeMap::new();
-        for (name, origins) in &made.origins {
-            let Some(key) = origins.iter().find_map(&named) else {
-                continue;
-            };
-            let count = used.entry(key.clone()).or_default();
-            *count += 1;
-            let key = if *count == 1 {
-                key
-            } else {
-                format!("{key}/{count}")
-            };
-            keys.insert(name.clone(), key);
-        }
+        let keys = self.keys_after(face, &made.origins, &named);
         let now = Self::from_opened(Arc::clone(&made.opened), 0, dec)?;
         let mut faces = now.faces.to_vec();
         for face in &mut faces {
@@ -555,6 +540,48 @@ impl DirectSolid {
             }))),
             history,
         })
+    }
+
+    /// A key for each face of a body that a move made, by the face's name in the
+    /// file. A face keeps its key, and one that was parted keeps it on its first
+    /// part. The other parts and the new walls beside the moved face are new
+    /// faces: each takes a key that no face of this body has or ever had, so that
+    /// a key a person holds never comes to mean another face.
+    fn keys_after(
+        &self,
+        moved: &str,
+        origins: &BTreeMap<String, Vec<catallax_recipe::Origin>>,
+        named: &dyn Fn(&catallax_recipe::Origin) -> Option<String>,
+    ) -> BTreeMap<String, String> {
+        let mut taken: BTreeSet<String> = self.faces.iter().map(|face| face.name.clone()).collect();
+        for record in &self.history {
+            taken.extend(record.modified_faces.iter().cloned());
+            taken.extend(record.deleted_faces.iter().cloned());
+        }
+        let mut kept: BTreeSet<String> = BTreeSet::new();
+        // In the order they are written in: "#90" before "#128".
+        let mut names: Vec<&String> = origins.keys().collect();
+        names.sort_by_key(|name| (name.len(), *name));
+        let mut keys = BTreeMap::new();
+        for name in names {
+            let own = origins[name].iter().find_map(named);
+            let key = match &own {
+                Some(key) if kept.insert(key.clone()) => key.clone(),
+                _ => {
+                    let from = own.as_deref().unwrap_or(moved);
+                    let mut count = 2;
+                    loop {
+                        let key = format!("{from}/{count}");
+                        if taken.insert(key.clone()) {
+                            break key;
+                        }
+                        count += 1;
+                    }
+                }
+            };
+            keys.insert(name.clone(), key);
+        }
+        keys
     }
 
     /// Reconstructs the faces an edit changes and admits the whole numerically.

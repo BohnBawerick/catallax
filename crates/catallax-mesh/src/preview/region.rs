@@ -14,6 +14,7 @@ use super::{
     },
     sides::Shared,
     turning::{Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
+    untie::untie,
 };
 use crate::{PreviewMesh, PreviewOptions};
 
@@ -300,58 +301,31 @@ pub(super) fn draw(
             bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
         }
     }
-    let even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
+    let mut even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
+    even.rule(bounds);
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
-        let [u, v] = even.stretched(node.uv);
+        let [u, v] = even.on_grid(even.stretched(node.uv));
         let safe = spade::mitigate_underflow(spade::Point2::new(u, v));
         node.uv = [safe.x, safe.y];
     }
-    let bounds = bounds.map(|uv| even.stretched(uv));
-    let mut cdt = Cdt::new();
-    let mut rings = Vec::with_capacity(loops.len());
-    for boundary in &loops {
-        dec.charge_traversal(boundary.len() as u64)?;
-        // Every other point of those left, from far apart to neighbours. One
-        // after the next round a fine circle, each new point would lie outside
-        // all the ones before it and be joined to them all over again.
-        let mut points = vec![None; boundary.len()];
-        let mut stride = boundary.len().next_power_of_two();
-        points[0] = Some(insert(&mut cdt, boundary[0])?);
-        while stride > 1 {
-            for i in (stride / 2..boundary.len()).step_by(stride) {
-                points[i] = Some(insert(&mut cdt, boundary[i])?);
-            }
-            stride /= 2;
+    let bounds = bounds.map(|uv| even.on_grid(even.stretched(uv)));
+    let (mut cdt, untied) = match join(&loops, dec)? {
+        Some(cdt) => (cdt, None),
+        None if split(&loops, dec)? => return Ok(None),
+        // No finer edge cures it.
+        None => {
+            let (cdt, untied) = untie(&loops, (&even, even.grid), mesh, options, dec)?;
+            (cdt, Some(untied))
         }
-        rings.push(points);
-    }
-    for points in rings {
-        dec.charge_traversal(points.len() as u64)?;
-        for i in 0..points.len() {
-            let ends = points[i].zip(points[(i + 1) % points.len()]);
-            let joined = ends.is_some_and(|(a, b)| {
-                a != b && cdt.can_add_constraint(a, b) && {
-                    cdt.add_constraint(a, b);
-                    // A chord through another point comes out in two pieces.
-                    cdt.get_edge_from_neighbors(a, b).is_some()
-                }
-            });
-            if !joined {
-                return if split(&loops, dec)? {
-                    Ok(None)
-                } else {
-                    Err(failure("native preview trim constraints cross or collapse"))
-                };
-            }
-        }
-    }
+    };
     seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
     finish_face(
         FaceOutput {
             name: region.name,
             same_sense: sense,
             shared,
+            untied,
         },
         &even,
         cdt,
@@ -380,6 +354,45 @@ pub(super) fn draw(
 /// search that stops a ten-thousandth of a millimetre short leaves that much on
 /// a face ten millimetres wide.
 pub(super) const WELD: f64 = 1e-5;
+
+/// Triangulates a face's boundaries, or `None` where two of their chords cross.
+fn join(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Option<Cdt>, Refusal> {
+    let mut cdt = Cdt::new();
+    let mut rings = Vec::with_capacity(loops.len());
+    for boundary in loops {
+        dec.charge_traversal(boundary.len() as u64)?;
+        // Every other point of those left, from far apart to neighbours. One
+        // after the next round a fine circle, each new point would lie outside
+        // all the ones before it and be joined to them all over again.
+        let mut points = vec![None; boundary.len()];
+        let mut stride = boundary.len().next_power_of_two();
+        points[0] = Some(insert(&mut cdt, boundary[0])?);
+        while stride > 1 {
+            for i in (stride / 2..boundary.len()).step_by(stride) {
+                points[i] = Some(insert(&mut cdt, boundary[i])?);
+            }
+            stride /= 2;
+        }
+        rings.push(points);
+    }
+    for points in rings {
+        dec.charge_traversal(points.len() as u64)?;
+        for i in 0..points.len() {
+            let ends = points[i].zip(points[(i + 1) % points.len()]);
+            let joined = ends.is_some_and(|(a, b)| {
+                a != b && cdt.can_add_constraint(a, b) && {
+                    cdt.add_constraint(a, b);
+                    // A chord through another point comes out in two pieces.
+                    cdt.get_edge_from_neighbors(a, b).is_some()
+                }
+            });
+            if !joined {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(cdt))
+}
 
 /// Gives a corner one place in the chart wherever the boundaries come to it.
 ///
@@ -442,6 +455,8 @@ struct Even<'a, C> {
     stretch: f64,
     /// A third of a turn along each axis that turns.
     third: Uv,
+    /// How far apart the lines of its grid are, across each axis.
+    grid: Uv,
 }
 
 impl<C: SurfaceSamples> Even<'_, C> {
@@ -494,7 +509,19 @@ impl<C: SurfaceSamples> Even<'_, C> {
             carrier,
             stretch,
             third: [u * stretch, v],
+            grid: [0.0; 2],
         })
+    }
+    /// Lays a grid over the part of the chart between two corners: powers of two,
+    /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
+    /// no rounding and none moves by more than its own last digits.
+    fn rule(&mut self, [low, high]: [Uv; 2]) {
+        const DIGITS: i32 = 44;
+        let [low, high] = [low, high].map(|uv| self.stretched(uv));
+        self.grid = std::array::from_fn(|axis| {
+            let (_, exponent) = libm::frexp(high[axis] - low[axis]);
+            libm::ldexp(1.0, exponent - DIGITS)
+        });
     }
     fn stretched(&self, [u, v]: Uv) -> Uv {
         [u * self.stretch, v]
@@ -507,6 +534,12 @@ impl<C: SurfaceSamples> Even<'_, C> {
 impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
     fn reach(&self) -> Uv {
         self.third
+    }
+    fn on_grid(&self, uv: Uv) -> Uv {
+        std::array::from_fn(|axis| {
+            let on = (uv[axis] / self.grid[axis]).round() * self.grid[axis];
+            if on.is_finite() { on } else { uv[axis] }
+        })
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.position(self.source(uv), dec)

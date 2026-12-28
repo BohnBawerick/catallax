@@ -17,6 +17,7 @@ use super::{
     sides::Shared,
     tolerant::NativeChart,
     turning::{Chord, Closure, Corners, Turning, closes},
+    untie::Untied,
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
@@ -692,6 +693,12 @@ pub(super) trait SurfaceSamples {
     fn reach(&self) -> Uv {
         [f64::INFINITY; 2]
     }
+    /// The place of a chart's grid next to one. A triangulation is exact, and points
+    /// meant to lie in one line that differ in their last digit would have triangles
+    /// of no height between them, which no further point cures.
+    fn on_grid(&self, uv: Uv) -> Uv {
+        uv
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -767,6 +774,7 @@ pub(super) fn seed_rectangles(
                 .into_iter()
                 .zip(corners);
             for (uv, point) in corners.chain(whole) {
+                let uv = chart.on_grid(uv);
                 let within = |axis: usize| bounds[0][axis] < uv[axis] && uv[axis] < bounds[1][axis];
                 let key = chart::key(uv);
                 if within(0) && within(1) && !seeded.contains(&key) && trims.inside(uv) {
@@ -1272,6 +1280,8 @@ pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
     pub shared: &'a mut Shared,
+    /// Where the boundary crosses itself, how it was cut.
+    pub untied: Option<Untied>,
 }
 
 /// What a triangle was found to be. It stays so for as long as it stands, and
@@ -1469,14 +1479,59 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             };
         }
         let cover = Cover::of(drawn, p, middles, chord)?;
-        let mut vertices = nodes.map(|n| n.mesh);
-        if !self.same_sense {
-            vertices.swap(1, 2);
-        }
-        let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
-        vertices.rotate_left(first);
+        let vertices = facing(nodes.map(|n| n.mesh), self.same_sense);
         Ok(Found::Drawn(vertices, cover))
     }
+
+    /// A triangle that the boundary goes round backwards, where two edges of the face
+    /// have changed sides: see [`super::untie`]. It is drawn facing back, and is to be
+    /// no wider than what the drawing can show, across the edge that it lies on.
+    fn flap(
+        &mut self,
+        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<()>, ()>,
+        mesh: &PreviewMesh<String, String>,
+        dec: &mut Decider,
+    ) -> Result<Found, Refusal> {
+        let nodes = triangle.vertices().map(|v| *v.data());
+        let drawn = nodes.map(|n| mesh.positions[n.mesh]);
+        let mut off = 0.0f64;
+        for (point, handle) in drawn.iter().zip(triangle.vertices()) {
+            off = off.max(norm(sub(*point, self.carried(handle, dec)?)));
+        }
+        let long = |i: usize| norm(sub(drawn[(i + 1) % 3], drawn[i]));
+        let on_edges = (triangle.adjacent_edges().into_iter().enumerate())
+            .filter(|(_, side)| side.is_constraint_edge())
+            .map(|(i, _)| long(i))
+            .fold(f64::INFINITY, f64::min);
+        let across = if on_edges.is_finite() {
+            on_edges
+        } else {
+            (0..3).map(long).fold(0.0, f64::max)
+        };
+        let doubled = norm(cross(sub(drawn[1], drawn[0]), sub(drawn[2], drawn[0])));
+        if doubled > (self.chord + off) * across {
+            return Err(failure("the face's boundary crosses itself"));
+        }
+        let [a, b, c] = nodes.map(|n| n.mesh);
+        if a == b || b == c || c == a {
+            return Ok(Found::Nothing);
+        }
+        Ok(Found::Drawn(
+            facing([a, b, c], !self.same_sense),
+            Cover::default(),
+        ))
+    }
+}
+
+/// A triangle of a chart by its points, facing as its face does and from its lowest
+/// point on.
+fn facing(mut vertices: [usize; 3], same_sense: bool) -> [usize; 3] {
+    if !same_sense {
+        vertices.swap(1, 2);
+    }
+    let first = (0..3).min_by_key(|&i| vertices[i]).unwrap_or(0);
+    vertices.rotate_left(first);
+    vertices
 }
 
 pub(super) fn finish_face(
@@ -1510,6 +1565,7 @@ pub(super) fn finish_face(
         // A trim that runs straight in the chart carries rounding, so hairline
         // triangles lie between it and the chart's hull, and a test of their
         // centres against the trim's own coordinates picks a side at random.
+        let turns = output.untied.as_ref().map(|untied| untied.turns(&cdt));
         let labels = crate::float::trim::label_triangles(&cdt).ok();
         dec.charge_traversal(cdt.num_inner_faces() as u64)?;
         found.resize(cdt.num_all_faces(), None);
@@ -1529,10 +1585,14 @@ pub(super) fn finish_face(
                             inside(center, loops)
                         }
                     };
-                    let new = if within {
-                        judge.find(triangle, mesh, dec)?
-                    } else {
-                        Found::Nothing
+                    let new = match turns.as_ref().map(|turns| turns[at]) {
+                        None if within => judge.find(triangle, mesh, dec)?,
+                        Some(1) => judge.find(triangle, mesh, dec)?,
+                        Some(-1) => judge.flap(triangle, mesh, dec)?,
+                        None | Some(0) => Found::Nothing,
+                        Some(_) => {
+                            return Err(failure("the face's boundary crosses itself"));
+                        }
                     };
                     found[at] = Some((nodes, new));
                     new
@@ -1545,7 +1605,7 @@ pub(super) fn finish_face(
                 }
                 Found::Drawn(vertices, share) => {
                     cover.add(share);
-                    triangles.push((vertices, triangle.fix()));
+                    triangles.push((vertices, Some(triangle.fix())));
                 }
             }
         }
@@ -1553,6 +1613,8 @@ pub(super) fn finish_face(
             if triangles.is_empty() {
                 return Err(failure("source face has no previewable interior"));
             }
+            let fill = output.untied.iter().flat_map(|untied| &untied.fill);
+            triangles.extend(fill.map(|vertices| (facing(*vertices, output.same_sense), None)));
             triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
             // One point in space is many in the chart along a pole's line, so
             // two triangles can end on the same three points, facing opposite
@@ -1572,7 +1634,9 @@ pub(super) fn finish_face(
                 triangles.retain(|triangle| twins.binary_search(triangle).is_err());
             }
             let count = cdt.num_vertices();
+            let places: Vec<_> = places.into_iter().flatten().collect();
             for uv in output.shared.doubled(&cdt, &places) {
+                let uv = chart.on_grid(uv);
                 seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
             }
             if cdt.num_vertices() > count {
@@ -1592,6 +1656,7 @@ pub(super) fn finish_face(
             return Ok(());
         }
         for uv in pending.into_values() {
+            let uv = chart.on_grid(uv);
             seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
         }
     }

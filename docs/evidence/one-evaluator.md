@@ -109,6 +109,18 @@ These three sets were run before the last two changes, the search of flat profil
 - Three steps that main builds are refused, each with an edge or a border through a pole: a hollow of a cone, a hollow of a dome and a cut of a ball.
 - The 9 and 20 refusals above are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
 
+## The list of public parts
+
+[`tools/guard/list.jsonl`](../../tools/guard/list.jsonl) has 1,467 steps on 212 parts. OpenCASCADE reads every saved file. Against main's recorded answers 201 lines are better and 6 are worse or newly wrong, each with its reason on the line. A seventh changes only because main's figure came from an open drawing.
+
+| | Main | Now |
+| --- | ---: | ---: |
+| Steps that build | 1,127 | 1,184 |
+| Steps whose saved file opens again and can be used | 1,000 | 1,183 |
+| Lines marked as a known fault | 62 | 13 |
+
+Of the 60 steps that build now and did not, 48 have the volume worked out for them from outside. The other 12 have none and are judged by whether the drawing and the saved file agree. One of those is the wrong hollow named above. The lost fillet of `nir-186` is on no line, since that part is not in the list.
+
 A public part, census 00004544, is mirrored again. It was refused since batch 66, because the search went down once from each long box of a swept ellipse and ended on its far side.
 
 ## What stays

@@ -1991,8 +1991,25 @@ impl Surface {
     /// thread or at a pole, so one that ends far off looks again everywhere.
     pub fn foot_on(&self, p: V, seed: Option<Uv>, tol: f64) -> Foot {
         let foot = self.foot(p, seed);
-        if seed.is_some() && foot.signed.abs() > 1e-5 + 2.0 * tol {
+        if seed.is_none() {
+            return foot;
+        }
+        if foot.signed.abs() > 1e-5 + 2.0 * tol {
             return self.foot(p, None);
+        }
+        // Steps from another angle lead to the pole, where no turn moves the
+        // place, and end there however near the point is.
+        if let Self::Patch(patch) = self
+            && patch.at_border(foot.uv)
+        {
+            let at = self.point(foot.uv);
+            let miss = dist(at, p);
+            if miss > 1e-9 && patch.poles().iter().any(|pole| dist(*pole, at) < 1e-9) {
+                let whole = self.foot(p, None);
+                if dist(self.point(whole.uv), p) < miss {
+                    return whole;
+                }
+            }
         }
         foot
     }

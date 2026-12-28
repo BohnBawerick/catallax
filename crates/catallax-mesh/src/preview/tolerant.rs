@@ -904,6 +904,7 @@ fn build_once(
             let (carrier, closure) = (&*carrier, &*closure);
             let surface_of_face = Turning { carrier, closure };
             let periods = closure.periods;
+            let mut closed_up = false;
             let boundaries = loop {
                 let mut boundaries = Vec::new();
                 for (boundary_index, boundary) in face.loops.iter().enumerate() {
@@ -1127,6 +1128,12 @@ fn build_once(
                             nodes.push(node);
                         }
                     }
+                    // Out along one chord and back: as drawn it encloses nothing,
+                    // and the faces beside it meet in that chord.
+                    if nodes.len() == 3 && nodes[0].mesh == nodes[2].mesh {
+                        closed_up = true;
+                        continue;
+                    }
                     if nodes.len() < 4 || nodes[0].mesh != nodes.last().unwrap().mesh {
                         return Err(failure("native trim loop is not closed"));
                     }
@@ -1160,6 +1167,9 @@ fn build_once(
                 kept.places.retain(|place, _| place.0 != face_index);
                 kept.straight.retain(|(at_use, _)| at_use.0 != face_index);
             };
+            if closed_up && boundaries.is_empty() {
+                return Ok(None);
+            }
             // Every face is built again with the splits asked for so far.
             if requests.as_ref().is_some_and(|asked| !asked.is_empty()) {
                 return Ok(None);
@@ -1304,5 +1314,40 @@ END-ISO-10303-21;";
         assert!(mesh.omitted.is_empty());
         assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
         assert_eq!(mesh.edges.len(), 1);
+    }
+
+    /// Two straight edges between the same two vertices, too far apart to be welded.
+    /// Each is one chord, so the face encloses nothing as it is drawn, and the faces
+    /// beside it meet there.
+    #[test]
+    fn a_face_between_two_equal_chords_is_passed_over() {
+        let line = |at: &str| {
+            format!("LINE('',{at},#30);\n#30=VECTOR('',#31,1.);\n#31=DIRECTION('',(0.2,0.01,0.));")
+        };
+        let first = "B_SPLINE_CURVE_WITH_KNOTS('',1,(#6,#7),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);";
+        let second = "B_SPLINE_CURVE_WITH_KNOTS('',1,(#11,#12),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);";
+        let source = WELDED_DIGON
+            .replace(first, &line("#6"))
+            .replace(second, "LINE('',#12,#30);")
+            .replace(
+                "EDGE_CURVE('',#9,#8,#13,.T.)",
+                "EDGE_CURVE('',#8,#9,#13,.T.)",
+            )
+            .replace(
+                "ORIENTED_EDGE('',*,*,#15,.T.)",
+                "ORIENTED_EDGE('',*,*,#15,.F.)",
+            );
+        let source = source.as_bytes();
+        let import = catallax_import::tolerant::admission::import_step(
+            source,
+            &catallax_import::sha256_hex(source),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let options = PreviewOptions::default();
+        let mesh = build(&import, 0, &options, &mut Decider::default()).unwrap();
+        assert!(mesh.omitted.is_empty(), "{:?}", mesh.omitted);
+        assert!(mesh.faces.is_empty() && mesh.triangles.is_empty());
     }
 }

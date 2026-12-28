@@ -772,6 +772,18 @@ pub(super) fn seed_rectangles(
             error = error.max(bow[along]);
         }
         if error <= target {
+            // The ends and the middle of a thread of whole turns are in one line.
+            for (axis, ends) in [
+                (0, [places[1][0], places[1][2]]),
+                (1, [places[0][1], places[2][1]]),
+            ] {
+                let mut at = mid;
+                at[axis] = lo[axis] + (hi[axis] - lo[axis]) * OUT_OF_STEP;
+                bow[axis] = bow[axis].max(off_chord(chart.position(at, dec)?, ends));
+                error = error.max(bow[axis]);
+            }
+        }
+        if error <= target {
             // One cell for a whole face still gets its middle: a corner drawn
             // off a flat face by the body's tolerance then tilts only the part
             // beside it.
@@ -1843,7 +1855,7 @@ pub fn preview_step(
 
 #[cfg(test)]
 mod refinement_tests {
-    use super::{needs_point, sliver};
+    use super::{P, gap_over_side, needs_point, sliver};
 
     #[test]
     fn a_sample_off_the_carrier_is_refined_however_short_the_sides() {
@@ -1880,5 +1892,16 @@ mod refinement_tests {
         // A bound that is no angle at all gives no sliver either.
         assert!(!sliver(0.5, 1.0, chord, Some(0.0)));
         assert!(!sliver(0.5, 1.0, chord, Some(f64::NAN)));
+    }
+
+    /// Uneven parameters slide a sample along the side of a triangle with no height.
+    /// That is no gap, and what is off the line of the side is.
+    #[test]
+    fn a_slide_along_a_flat_triangle_is_no_gap() {
+        let side = [[0.0; 3], [8.0, 0.0, 0.0]];
+        let gap = |offset: P| gap_over_side(offset, side, [0.0; 3], 0.0);
+        assert!(gap([0.3, 0.0, 0.0]) < 1e-15);
+        assert!((gap([0.3, 0.02, 0.0]) - 0.02).abs() < 1e-3);
+        assert!((gap([3.0, 0.0, 0.0]) - 3.0).abs() < 1e-15);
     }
 }

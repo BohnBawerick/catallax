@@ -1440,4 +1440,137 @@ mod tests {
             }
         }
     }
+
+    /// A strip whose upper edge runs under its lower one for a while, by `under`: the
+    /// area drawn, each triangle by the way it faces, or why there is none.
+    fn strip(under: f64) -> Result<f64, Refusal> {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        let options = PreviewOptions::default();
+        let dec = &mut Decider::default();
+        let mut mesh = PreviewMesh::default();
+        let along = |i: u32| f64::from(i) / 32.0;
+        let low = (0..=32).map(|i| [along(i), 0.0]);
+        // It comes down to the lower edge, crosses it twice and ends on it.
+        let high = (1..32).rev().map(|i| {
+            let height = match i {
+                26 => 0.01,
+                27..=30 => -under,
+                31 => 0.001,
+                _ => 1.0 - along(i),
+            };
+            [along(i), height]
+        });
+        let mut nodes: Vec<Node> = Vec::new();
+        for uv in low.chain(high).chain([[0.0, 1.0]]) {
+            let point = carrier.position(uv, dec)?;
+            nodes.push(Node {
+                uv,
+                mesh: push(&mut mesh, point, &options)?,
+            });
+        }
+        nodes.push(nodes[0]);
+        let region = Region {
+            name: "strip",
+            same_sense: true,
+            boundaries: vec![nodes],
+            vertex: None,
+            natural: None,
+            closure: Closure::of(([Some(TAU), None], [None; 2]), 0.0, [0.0; 2]),
+            corners: &Corners::new(),
+        };
+        let mut shared = Shared::of(&mesh);
+        let no_finer = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+        let drawn = draw(
+            &region,
+            &carrier,
+            (false, &mut shared),
+            no_finer,
+            &mut mesh,
+            &options,
+            dec,
+        )?;
+        assert!(!drawn.unwrap().against);
+        // Seen from the axis: a triangle that faces back counts against the rest.
+        let area = mesh.triangles.iter().map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|i| mesh.positions[i]);
+            let turn = |p: P| [p[1].atan2(p[0]) * 4.0, p[2]];
+            let [a, b, c] = [a, b, c].map(turn);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5
+        });
+        Ok(area.sum())
+    }
+
+    /// Edges that cross by less than the chord target are drawn as touching, and the
+    /// face still closes up to its boundary. A wide flap is no accuracy.
+    #[test]
+    fn edges_that_cross_within_the_target_are_drawn_as_touching() {
+        // By the boundary's own polygon, whose flap counts against it.
+        let truth = |under: f64| {
+            let heights = (1..=25).map(|i| 1.0 - f64::from(i) / 32.0);
+            (0.5 + heights.sum::<f64>() + 0.01 - 4.0 * under + 0.001) / 32.0 * 4.0
+        };
+        for under in [1e-7, 1e-4, 2e-3] {
+            let area = strip(under).unwrap();
+            assert!((area - truth(under)).abs() < 1e-6, "{under}: {area}");
+        }
+        let refused = strip(0.5).unwrap_err();
+        assert!(refused.detail.contains("crosses itself"), "{refused:?}");
+    }
+
+    /// The middle and the quarters of a line eight times round a tube are in one
+    /// line along its axis.
+    #[test]
+    fn a_line_many_times_round_is_cut_by_its_turns() {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        for turns in [1.0, 4.0, 8.0, 12.0, 64.0] {
+            let ends = [[0.0, 0.0], [turns * TAU, 10.0]];
+            let options = PreviewOptions::default();
+            let places = seam_places(&carrier, ends, &options, &mut Decider::default()).unwrap();
+            assert!(
+                places.len() as f64 > turns * 16.0,
+                "{turns}: {}",
+                places.len()
+            );
+        }
+    }
+
+    /// The ends and the middle of a cell of eight whole turns are in one line, and it
+    /// is no flat cell.
+    #[test]
+    fn a_cell_many_times_round_is_cut_by_its_turns() {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        for turns in [1.0, 4.0, 8.0, 12.0, 64.0] {
+            let [low, high] = [[0.0, 0.0], [turns * TAU, 10.0]];
+            let corners = [low, [high[0], low[1]], high, [low[0], high[1]], low];
+            let loops = [corners.map(|uv| Node { uv, mesh: 0 }).to_vec()];
+            let mut cdt = Cdt::new();
+            seed_rectangles(
+                &carrier,
+                [low, high],
+                &loops,
+                &mut cdt,
+                &mut PreviewMesh::default(),
+                &PreviewOptions::default(),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            // Those on the boundary are not its to seed.
+            let columns: std::collections::BTreeSet<u64> =
+                cdt.vertices().map(|v| v.data().uv[0].to_bits()).collect();
+            assert!(
+                columns.len() as f64 > turns * 8.0,
+                "{turns}: {}",
+                columns.len()
+            );
+        }
+    }
 }

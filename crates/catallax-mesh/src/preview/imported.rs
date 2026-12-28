@@ -11,7 +11,8 @@
 
 use super::{
     region::{
-        Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional,
+        turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -530,7 +531,12 @@ fn edge_segment(
         norm(sub(*p, chord)) <= target
     });
     let coarse = depth < TURN_DEPTH && turns_far([a, b], p[1], [p[0], p[2]]);
-    if small && !coarse && 1 << depth >= pieces {
+    let mut fine = small && !coarse && 1 << depth >= pieces;
+    if fine {
+        let between = curve.value(range[0] + OUT_OF_STEP * (range[1] - range[0]), dec)?;
+        fine = off_chord(between, [a, b]) <= target;
+    }
+    if fine {
         nodes.push((range[1], ends[1]));
         return Ok(());
     }
@@ -1190,23 +1196,28 @@ fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
 ///
 /// Uneven parameters slide the sample along the surface, which is no gap. Along
 /// the side it then reads the gap lower than in the middle, by the square of
-/// the way. A slide that is long against the side, or sideways against the
-/// height of the triangle, counts in full: beside a pole it could lay two
-/// triangles over each other.
+/// the way. A slide that is long against the side counts in full, and one that is
+/// sideways against the height of the triangle counts sideways: beside a pole it
+/// could lay two triangles over each other. A triangle of no height has only that:
+/// how far the sample is from the line of its side.
 fn gap_over_side(offset: P, ends: [P; 2], normal: P, height: f64) -> f64 {
     let side = sub(ends[1], ends[0]);
     let across = cross(normal, side);
     let out = cross(side, across);
     let [length, wide, high] = [side, across, out].map(norm);
-    if length == 0.0 || wide == 0.0 || high == 0.0 {
+    if length == 0.0 {
         return norm(offset);
     }
-    let along = dot(offset, side).abs() / (length * length);
-    let sideways = dot(offset, across).abs() / wide;
-    if along > 0.25 || sideways > height * 0.25 {
+    let along = dot(offset, side) / (length * length);
+    if along.abs() > 0.25 {
         return norm(offset);
     }
-    dot(offset, out).abs() / high / (1.0 - 4.0 * along * along)
+    let least = 1.0 - 4.0 * along * along;
+    if wide == 0.0 || high == 0.0 || dot(offset, across).abs() / wide > height * 0.25 {
+        let from_line: P = std::array::from_fn(|i| offset[i] - along * side[i]);
+        return norm(from_line) / least;
+    }
+    dot(offset, out).abs() / high / least
 }
 
 /// What a face's drawn triangles cover, against the carrier under them.
@@ -1502,8 +1513,8 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let on_edges = (triangle.adjacent_edges().into_iter().enumerate())
             .filter(|(_, side)| side.is_constraint_edge())
             .map(|(i, _)| long(i))
-            .fold(f64::INFINITY, f64::min);
-        let across = if on_edges.is_finite() {
+            .fold(0.0, f64::max);
+        let across = if on_edges > 0.0 {
             on_edges
         } else {
             (0..3).map(long).fold(0.0, f64::max)
@@ -1557,7 +1568,9 @@ pub(super) fn finish_face(
     };
     // What was found of each triangle, by its place, with its nodes.
     let mut found: Vec<Option<([usize; 3], Found)>> = Vec::new();
-    for _ in 0..256 {
+    // Each round adds a point or is the last. A long strip takes many, as the points
+    // that one asks for spread along it.
+    loop {
         let mut pending = BTreeMap::new();
         let mut triangles = Vec::new();
         let mut cover = Cover::default();
@@ -1655,12 +1668,15 @@ pub(super) fn finish_face(
             });
             return Ok(());
         }
+        let count = cdt.num_vertices();
         for uv in pending.into_values() {
             let uv = chart.on_grid(uv);
             seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
         }
+        if cdt.num_vertices() == count {
+            return Err(failure("source triangle preview refinement limit reached"));
+        }
     }
-    Err(failure("source triangle preview refinement limit reached"))
 }
 
 /// Reads exact STEP source data and previews every face with one shared sample

@@ -568,6 +568,11 @@ fn moved(nodes: &[Node], by: Uv) -> impl DoubleEndedIterator<Item = Node> + '_ {
     })
 }
 
+/// A place along a chord that is in step with no number of turns. The middle and the
+/// quarters of a thread of eight turns lie in one straight line, along its axis. The
+/// golden section is as far from every simple fraction as a place can be.
+pub(super) const OUT_OF_STEP: f64 = 0.381_966_011_250_105_1;
+
 /// Whether a chord cuts off more than about a quarter turn of its curve, by the
 /// way over the curve's quarter points. However small the curve is, fewer chords
 /// than that no longer show which way it goes round.
@@ -1197,7 +1202,12 @@ fn seam_places(
             carrier.position(at((a + mid) * 0.5), dec)?,
             carrier.position(at((mid + b) * 0.5), dec)?,
         ];
-        if follows([first, last], actual, quarters, target) {
+        let mut fine = follows([first, last], actual, quarters, target);
+        if fine {
+            let between = carrier.position(at(a + (b - a) * OUT_OF_STEP), dec)?;
+            fine = off_chord(between, [first, last]) <= target;
+        }
+        if fine {
             if b < 1.0 {
                 places.push(at(b));
             }

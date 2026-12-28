@@ -21,10 +21,10 @@ use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 
 use super::{
     PreviewOmission,
-    imported::{Node, SourceChart, SurfaceSamples, push},
+    imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
     region::{
-        Limits, Region, TURN_DEPTH, WELD, bends, control, crossing, distance, draw, draw_other,
-        failure, fewest_chords, follows, optional, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, bends, control, crossing, distance, draw,
+        draw_other, failure, fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -331,7 +331,12 @@ fn edge_samples(
         ];
         let ends = [first, last];
         let coarse = depth < TURN_DEPTH && turns_far(ends, actual, quarters);
-        if 1 << depth >= pieces && !coarse && follows(ends, actual, quarters, target) {
+        let mut fine = 1 << depth >= pieces && !coarse && follows(ends, actual, quarters, target);
+        if fine {
+            let between = carrier.sample(a + (b - a) * OUT_OF_STEP, dec)?;
+            fine = off_chord(between, ends) <= target;
+        }
+        if fine {
             if output.len() > options.max_vertices {
                 return Err(Refusal::new(
                     "mesh.preview-resource-limit",

@@ -202,7 +202,13 @@ fn select(
 
 /// Adds the sharp edges that go on from a chosen one without a corner of more
 /// than [`BEND`].
-fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
+///
+/// A run takes its two setbacks the same way round along all of it. Where it
+/// comes to an edge that is chosen already, `ordered` asks that the edge has
+/// them the way the run would give them: one that has them the other way
+/// round is two bevels asked of one run, and the run would otherwise be cut
+/// by whichever reference is read first.
+fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>, ordered: bool) -> Result<(), Refusal> {
     let users = users(solid);
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); solid.vertices.len()];
     for (i, e) in solid.edges.iter().enumerate() {
@@ -233,7 +239,8 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
                 continue;
             };
             for &next in &at[v] {
-                if chosen.iter().any(|(e, _)| *e == next) {
+                let has = chosen.iter().find(|(e, _)| *e == next).map(|(_, f)| *f);
+                if has.is_some() && !ordered {
                     continue;
                 }
                 let [(a, _), (b, _)] = users[next][..] else {
@@ -260,35 +267,70 @@ fn run_on(solid: &Solid, chosen: &mut Vec<Chosen>) {
                 } else {
                     b
                 };
-                chosen.push((next, same));
+                match has {
+                    Some(other) if other != same => {
+                        return Err(refuse(
+                            "chamfer.conflicting-distances",
+                            format!(
+                                "two references give one run of edges its two distances the other way round, near ({:.4}, {:.4}, {:.4})",
+                                p[0], p[1], p[2]
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => chosen.push((next, same)),
+                }
             }
         }
     }
+    Ok(())
 }
 
 /// A chosen edge as it is found again in a body that has changed: its curve, the
-/// stretch of it, and the surface of the face that takes the first setback.
+/// stretch of it, and the two faces it lies between, the one that takes the
+/// first setback first.
 ///
 /// An edge of the changed body is the chosen one where it lies on an equal
-/// curve over part of the same stretch. The body's edges are rewritten between
-/// the choice and the search: a strip cuts an edge short, and the pieces of a
-/// cut edge are joined to one that keeps the first piece's curve and spans
-/// both stretches ([`Solid::join_edges`]). Neither the curve's address nor the
-/// place of the edge's middle survives that; the points of the curve do.
+/// curve over part of the same stretch, between the same two faces. The
+/// body's edges are rewritten between the choice and the search: a strip cuts
+/// an edge short, and the pieces of a cut edge are joined to one that keeps
+/// the first piece's curve and spans both stretches ([`Solid::join_edges`]).
+/// Neither the curve's address nor the place of the edge's middle survives
+/// that; the points of the curve do.
+///
+/// The points alone are not one edge. Where a second lump stands along the
+/// chosen edge, a plug on a bore's rim or a block along a top edge, its edge
+/// has the same points. The faces tell the two apart: a face is its surface
+/// and the side of it the body is on, and no two edges of a body lie on one
+/// stretch between the same two, since the material behind them would be the
+/// same wedge twice.
 #[derive(Clone)]
 struct Want {
     curve: Arc<Curve>,
     range: [f64; 2],
-    first: Arc<Surface>,
+    faces: [Looking; 2],
 }
 
+/// A face as an edge beside it knows it: its surface, and whether it looks
+/// the surface's own way.
+type Looking = (Arc<Surface>, bool);
+
 impl Want {
-    fn of(solid: &Solid, (edge, first): Chosen) -> Self {
+    fn of(solid: &Solid, users: &[Vec<(usize, bool)>], (edge, first): Chosen) -> Self {
         let e = &solid.edges[edge];
+        let other = users[edge].iter().map(|(face, _)| *face);
+        let other = other
+            .into_iter()
+            .find(|face| *face != first)
+            .unwrap_or(first);
+        let looking = |face: usize| {
+            let f = &solid.faces[face];
+            (Arc::clone(&f.surface), f.same)
+        };
         Self {
             curve: Arc::clone(&e.curve),
             range: e.range,
-            first: Arc::clone(&solid.faces[first].surface),
+            faces: [looking(first), looking(other)],
         }
     }
     /// Whether an edge lies on part of the stretch.
@@ -318,8 +360,16 @@ impl Want {
             let [(a, _), (b, _)] = users[i][..] else {
                 continue;
             };
-            let second = Arc::ptr_eq(&solid.faces[b].surface, &self.first);
-            out.push((i, if second { b } else { a }));
+            let is = |face: usize, (surface, same): &Looking| {
+                let f = &solid.faces[face];
+                f.same == *same && (Arc::ptr_eq(&f.surface, surface) || *f.surface == **surface)
+            };
+            let [first, other] = &self.faces;
+            if is(a, first) && is(b, other) {
+                out.push((i, a));
+            } else if is(b, first) && is(a, other) {
+                out.push((i, b));
+            }
         }
         out
     }
@@ -487,8 +537,9 @@ pub(crate) fn blend(
     let shells = source.shells();
     let lumps = super::write::lumps(source, &shells, dec)?;
     let mut chosen = select(source, selection, &kind, ordered)?;
-    run_on(source, &mut chosen);
-    let wants: Vec<Want> = chosen.iter().map(|c| Want::of(source, *c)).collect();
+    run_on(source, &mut chosen, ordered)?;
+    let uses = users(source);
+    let wants: Vec<Want> = chosen.iter().map(|c| Want::of(source, &uses, *c)).collect();
     let mut found = vec![false; wants.len()];
     // Where the result may touch itself: where the body did, and where a
     // strip comes to lie against a face it does not end on.
@@ -509,9 +560,11 @@ pub(crate) fn blend(
         lump.compact();
         lump.join_edges();
         lump.compact();
-        whole.append(&replace(
-            lump, &wants, &mut found, &mut near, kind, step, dec,
-        )?);
+        let seen = Seen {
+            found: &mut found,
+            near: &mut near,
+        };
+        whole.append(&replace(lump, &wants, seen, kind, ordered, step, dec)?);
     }
     // A chosen edge that no lump has was replaced by nothing.
     if let Some(k) = found.iter().position(|found| !found) {
@@ -540,13 +593,21 @@ fn whole_edges(source: &Solid) -> Solid {
     joined
 }
 
+/// What the lumps of a body tell of it as their edges are replaced: which of
+/// the chosen edges were found, and where a strip came to lie against a face
+/// it does not end on.
+struct Seen<'a> {
+    found: &'a mut [bool],
+    near: &'a mut Vec<Vec<V>>,
+}
+
 /// Replaces the chosen edges of one lump.
 fn replace(
     mut lump: Solid,
     wants: &[Want],
-    found: &mut [bool],
-    near: &mut Vec<Vec<V>>,
+    Seen { found, near }: Seen<'_>,
     kind: Blend,
+    ordered: bool,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
@@ -585,9 +646,9 @@ fn replace(
             return Ok(lump);
         }
         if strips {
-            run_on(&lump, &mut chosen);
+            run_on(&lump, &mut chosen, ordered)?;
         }
-        wants = chosen.iter().map(|c| Want::of(&lump, *c)).collect();
+        wants = chosen.iter().map(|c| Want::of(&lump, &users, *c)).collect();
         strips = true;
         let before = lump.clone();
         let read = Read::new(&before, dec)?;
@@ -1019,11 +1080,15 @@ fn wedges_of(
     dec: &mut Decider,
 ) -> Result<Vec<Wedge>, Refusal> {
     let mut out = Vec::new();
-    for (edge, _) in chosen {
+    for (edge, first) in chosen {
         let [(a, _), (b, _)] = read.users[*edge][..] else {
             continue;
         };
-        let Some(side) = Side::new(supports, *edge, [a, b], kind) else {
+        // The face that takes the first setback first, as the strip has
+        // them ([`runs`]): a bevel of two distances is another wedge the
+        // other way round.
+        let faces = if a == *first { [a, b] } else { [b, a] };
+        let Some(side) = Side::new(supports, *edge, faces, kind) else {
             continue;
         };
         if let Some(all) = stretches(&side, dec)? {
@@ -1046,7 +1111,7 @@ pub(crate) fn within(
     let joined = whole_edges(source);
     let source = &joined;
     let mut chosen = select(source, selection, &kind, ordered)?;
-    run_on(source, &mut chosen);
+    run_on(source, &mut chosen, ordered)?;
     let read = Read::new(source, dec)?;
     let supports = Supports::new(&read, &kind);
     let wedges = wedges_of(&read, &supports, &chosen, kind, dec)?;

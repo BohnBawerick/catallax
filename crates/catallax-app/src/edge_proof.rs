@@ -34,13 +34,19 @@ pub fn prove_edge_gaps(
         // Each body as it is held. A body with stored tolerances has its
         // edges measured at samples, so none of them has a whole-edge bound.
         // An import that no step changed may hold bodies that opened exact
-        // or numerical, and those are proved as they are anywhere else.
+        // or numerical, and those are proved as they are anywhere else. A
+        // row says which body of the opened file its edge is in: each exact
+        // body has a model of its own, and the handles of two may be equal.
         EvaluatedApplicationOutcome::Tolerant(part) => {
             let mut report = EdgeProofReport {
                 edges: Vec::new(),
                 work: 0,
             };
-            for view in part.views() {
+            let opened = part.opened();
+            for index in 0..opened.bodies().len() {
+                let Some(view) = opened.body(index) else {
+                    continue;
+                };
                 let left = work_cap.saturating_sub(report.work);
                 let own = match view {
                     BodyView::Certified { model, body } => {
@@ -53,6 +59,7 @@ pub fn prove_edge_gaps(
                             .edges()
                             .iter()
                             .map(|edge| EdgeProof {
+                                body: index,
                                 edge: EdgeProofKey::Numerical(edge.name.clone()),
                                 outcome: EdgeProofOutcome::CouldNotProve(
                                     EdgeProofFailure::Unsupported,
@@ -63,7 +70,11 @@ pub fn prove_edge_gaps(
                     },
                     BodyView::Surfaces { .. } => continue,
                 };
-                report.edges.extend(own.edges);
+                report.edges.extend(
+                    own.edges
+                        .into_iter()
+                        .map(|row| EdgeProof { body: index, ..row }),
+                );
                 report.work += own.work;
             }
             report

@@ -8,7 +8,7 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, mul};
+use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep, rules};
@@ -458,14 +458,7 @@ fn settle(solid: &mut Solid) -> Result<(), Refusal> {
         // hole does, and in a thin ring the two differ by little: chords
         // would make a rim in two arcs larger than the same rim in one, and
         // by more than the ring is wide.
-        let mut area = [0.0; 3];
-        for u in face.loops.iter().flatten() {
-            let e = &solid.edges[u.edge];
-            let c = e.curve.swept(e.range, f.o);
-            let c = if u.forward { c } else { mul(c, -1.0) };
-            area = super::geom::add(area, c);
-        }
-        let own = dot(area, f.z);
+        let own: f64 = face.loops.iter().map(|row| solid.held(row, f)).sum();
         let outward = if face.same { own } else { -own };
         votes[0] += outward;
         votes[1] += own;

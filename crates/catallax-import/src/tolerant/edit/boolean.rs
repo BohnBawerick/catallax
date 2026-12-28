@@ -411,7 +411,7 @@ impl<'a> Work<'a> {
                             [face, *own]
                         };
                         sheet.is_some_and(|sheet| {
-                            sheet.settles(self.reads[0].solid, a, b)
+                            sheet.known(self.reads[0].solid, a, b)
                                 && (side == 0 || !sheet.on.contains(&edge))
                         })
                     });
@@ -1584,7 +1584,7 @@ fn cuts<'a>(
             if !work.reads[0].boxes[a]
                 .grown(JOIN)
                 .meets(&work.reads[1].boxes[b])
-                || sheet.is_some_and(|sheet| sheet.settles(target, a, b) || sheet.replaces(a))
+                || sheet.is_some_and(|sheet| sheet.known(target, a, b) || sheet.replaces(a))
             {
                 continue;
             }
@@ -1970,6 +1970,9 @@ pub(super) struct Sheet {
     /// Borders of the sheet that hang over: a part that reaches one is no part
     /// of the result.
     pub loose: BTreeSet<usize>,
+    /// Faces of the body and of the sheet that touch at the corners they share
+    /// and are proved to meet nowhere else.
+    pub touching: Vec<[Arc<Surface>; 2]>,
     /// Whether the sheet closes the body where those `faces` did, along edges
     /// it has from it. Then nothing of them is left, and where the sheet meets
     /// their old place says nothing.
@@ -1990,6 +1993,12 @@ impl Sheet {
     /// the sheet has already.
     fn settles(&self, body: &Solid, a: usize, b: usize) -> bool {
         self.pairs(&self.settled, body, a, b)
+    }
+
+    /// Whether nothing has to be looked for between a face of the body and one
+    /// of the sheet.
+    fn known(&self, body: &Solid, a: usize, b: usize) -> bool {
+        self.settles(body, a, b) || self.pairs(&self.touching, body, a, b)
     }
 
     /// Whether a face of the body goes whole, so that no face of the sheet need

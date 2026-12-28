@@ -1429,6 +1429,7 @@ impl Move<'_> {
             faces: own.moves.keys().copied().collect(),
             laid: build.laid,
             loose: build.loose,
+            touching: own.touching(),
             whole,
         };
         Ok((sheet, build.strips))
@@ -1483,6 +1484,48 @@ impl Move<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// The flats that stay and touch a moved rounding at a corner alone, such as
+    /// the top of a box beside the patch at a rounded corner. The rounding goes
+    /// along such a flat, so the two meet after the move where they met before
+    /// it. That is at the corner alone where all the controls of the patch are
+    /// on one side of the flat, because it lies in their hull.
+    fn touching(&self) -> Vec<[Arc<Surface>; 2]> {
+        let solid = self.read.solid;
+        let corners = |face: usize| -> BTreeSet<usize> {
+            let uses = solid.faces[face].loops.iter().flatten();
+            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+        };
+        let mut out = Vec::new();
+        for (face, by) in &self.moves {
+            let Surface::Patch(patch) = &*solid.faces[*face].surface else {
+                continue;
+            };
+            let own = corners(*face);
+            for (other, flat) in solid.faces.iter().enumerate() {
+                let Surface::Plane(frame) = &*flat.surface else {
+                    continue;
+                };
+                let beside = |u: &Use| self.across(u.edge, *face) == Some(other);
+                if self.moves.contains_key(&other)
+                    || dot(*by, frame.z).abs() > 1e-9 * norm(*by)
+                    || corners(other).is_disjoint(&own)
+                    || solid.faces[*face].loops.iter().flatten().any(beside)
+                {
+                    continue;
+                }
+                let mut span = [0.0f64; 2];
+                for p in patch.controls.iter().flatten() {
+                    let h = dot(sub(*p, frame.o), frame.z);
+                    span = [span[0].min(h), span[1].max(h)];
+                }
+                if span[0] >= -1e-9 || span[1] <= 1e-9 {
+                    out.push([Arc::clone(&flat.surface), Arc::clone(&self.moved[face].0)]);
+                }
+            }
+        }
+        out
     }
 
     /// The heights over the old plane between which the move may change the

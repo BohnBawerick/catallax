@@ -1259,6 +1259,7 @@ impl Ball {
             faces: Vec::new(),
             laid: Vec::new(),
             loose: BTreeSet::new(),
+            touching: Vec::new(),
             whole: false,
         })
     }
@@ -1347,6 +1348,7 @@ pub(super) fn sheet<'a>(
                 faces: Vec::new(),
                 laid: Vec::new(),
                 loose: BTreeSet::new(),
+                touching: Vec::new(),
                 whole: false,
             },
             walls: make.walls,

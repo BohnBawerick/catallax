@@ -1513,6 +1513,12 @@ fn cuts<'a>(
                 }
                 let shift = if side == 0 { 0 } else { work.starts[0] };
                 all.extend(f.points.iter().map(|p| work.stand(p + shift)));
+                // An edge laid across the face is as much on it as its own.
+                let laid = sheet.into_iter().flat_map(|sheet| &sheet.laid);
+                for laid in laid.filter(|laid| side == 1 && laid.face == face) {
+                    let paves = work.paves[1][laid.edge].iter();
+                    all.extend(paves.map(|(_, v)| work.stand(*v)));
+                }
                 all
             })
             .collect()
@@ -1712,6 +1718,11 @@ fn cuts<'a>(
             }
         }
     }
+    for laid in sheet.into_iter().flat_map(|sheet| &sheet.laid) {
+        for piece in &parts[1][laid.edge] {
+            inner[1][laid.face].insert(stands[*piece].0);
+        }
+    }
     near.extend(
         shared
             .iter()
@@ -1900,6 +1911,20 @@ pub(super) struct Sheet {
     pub on: BTreeSet<usize>,
     /// Stretches of the body's edges that the sheet takes the place of.
     pub gone: Vec<(Arc<Curve>, [f64; 2])>,
+    /// Faces of the body that the sheet takes the place of. What stands on them
+    /// is not carried on: the sheet does so itself, or the part goes.
+    pub faces: Vec<usize>,
+    /// Edges of the sheet that end a face of it which goes on past them.
+    pub laid: Vec<Laid>,
+}
+
+/// An edge of a sheet that lies across a face of it. The face is wanted on the
+/// left of the edge, travelled this way, and hangs over on its right.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Laid {
+    pub edge: usize,
+    pub face: usize,
+    pub forward: bool,
 }
 
 impl Sheet {
@@ -2005,7 +2030,24 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         }
         Ok::<_, Refusal>(all)
     };
-    let new = of(&cuts, 1, dec)?;
+    let mut new = of(&cuts, 1, dec)?;
+    // A part on the wrong side of an edge laid across its face is none.
+    let wrong: BTreeSet<(usize, Dart)> = sheet
+        .laid
+        .iter()
+        .flat_map(|laid| {
+            let pieces = cuts.parts[1][laid.edge].iter();
+            pieces.map(|piece| {
+                let (piece, same) = cuts.stands[*piece];
+                let forward = laid.forward != same;
+                (laid.face, Dart { piece, forward })
+            })
+        })
+        .collect();
+    new.retain(|region| {
+        let mut darts = region.loops.iter().flatten();
+        !darts.any(|d| wrong.contains(&(region.face, *d)))
+    });
     // The parts of the sheet in the material, or out of it where the sheet
     // adds some. The rest hangs over.
     let mut used = vec![false; new.len()];
@@ -2068,7 +2110,9 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     let mut gone = vec![false; old.len()];
     let mut kept = vec![false; old.len()];
     let mut placed = vec![false; new.len()];
-    let mut stack: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = (0..old.len())
+        .filter(|i| sheet.faces.contains(&old[*i].face))
+        .collect();
     for (d, region) in &of_old {
         let piece = &cuts.work.pieces[d.piece];
         let middle = 0.5 * (piece.range[0] + piece.range[1]);
@@ -2120,7 +2164,8 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     }
     let wedge = if sheet.adds { 1.0 } else { -1.0 };
     let stands = |i: usize, d: Dart| {
-        floor[i]
+        sheet.faces.is_empty()
+            && floor[i]
             && rise(i, d).is_some_and(|(j, rise, level)| !floor[j] && !level && rise * wedge < 0.0)
     };
     while let Some(i) = stack.pop() {
@@ -2227,8 +2272,11 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             sheet.on.iter().any(own)
         })
     });
-    if !rests {
+    if !rests && sheet.faces.is_empty() {
         return Ok(Glued::Wide);
+    }
+    if !placed.contains(&true) {
+        return Ok(Glued::Lost);
     }
     // A curve that no part of the sheet took part in cuts nothing.
     let real: BTreeSet<usize> = (0..new.len())

@@ -14,6 +14,7 @@ use catallax_topology::numerical as n;
 use crate::numerical::{ImportError, SewnSurfaceBody};
 use crate::planar_arithmetic as a;
 use crate::tolerant::ToleranceOptions;
+use crate::tolerant::edit::EditSolid;
 use crate::tolerant::opened::{BodyView, OpenedStep};
 use crate::{Curve, Face, Placement, Surface, Vec3, Vertex};
 
@@ -152,13 +153,32 @@ struct Source {
     faces: Arc<[Face]>,
 }
 
+/// What an edit made.
+#[derive(Clone, Debug)]
+enum Material {
+    /// Admitted by the numerical checks.
+    Sewn(Arc<SewnSurfaceBody>),
+    Stated(Arc<Stated>),
+}
+
+/// A body that holds within a tolerance it states, as an edit wrote it.
+#[derive(Debug)]
+pub struct Stated {
+    /// The written file, opened. The body is its only one.
+    pub opened: Arc<OpenedStep>,
+    /// The bytes of that file.
+    pub bytes: Vec<u8>,
+    /// The key of each face by the name it has in the file.
+    pub keys: BTreeMap<String, String>,
+}
+
 /// Retained admitted source and complete, separately checked edit derivatives.
 /// Clone shares immutable geometry; editing never mutates an earlier result.
 #[derive(Clone, Debug)]
 pub struct DirectSolid {
     source: Arc<Source>,
     faces: Arc<[Face]>,
-    material: Option<Arc<SewnSurfaceBody>>,
+    material: Option<Material>,
     history: Vec<EditRecord>,
 }
 
@@ -322,11 +342,17 @@ impl DirectSolid {
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
-    /// Original admitted material before editing; numerical material afterwards.
+    /// Original admitted material before editing. Afterwards numerical material,
+    /// or a body of an opened file within a tolerance it states, whichever kind
+    /// of view that file gives ([`Self::stated`]).
     /// A repaired certified input retains its original repair marks and evidence.
     pub fn body(&self) -> BodyView<'_> {
         match &self.material {
-            Some(material) => BodyView::Numerical(material.body()),
+            Some(Material::Sewn(material)) => BodyView::Numerical(material.body()),
+            Some(Material::Stated(stated)) => stated
+                .opened
+                .body(0)
+                .expect("an edited body is the one of its file"),
             None => self
                 .source
                 .opened
@@ -337,7 +363,18 @@ impl DirectSolid {
     /// Sewing, source-pair and finite reconstruction evidence for a derivative.
     /// The initial editor retains the original OpenedStep admission instead.
     pub fn admission(&self) -> Option<&SewnSurfaceBody> {
-        self.material.as_deref()
+        match &self.material {
+            Some(Material::Sewn(material)) => Some(material),
+            _ => None,
+        }
+    }
+    /// The file an edit wrote and opened, where its result holds within a
+    /// tolerance it states. Draw, measure and save such a body as that file's.
+    pub fn stated(&self) -> Option<&Arc<Stated>> {
+        match &self.material {
+            Some(Material::Stated(stated)) => Some(stated),
+            _ => None,
+        }
     }
     /// Completed edits in order; refused requests never enter this history.
     pub fn history(&self) -> &[EditRecord] {
@@ -359,6 +396,175 @@ impl DirectSolid {
             })
             .0;
         }
+        if let Some((face, by)) = self.flat_move(&edit)? {
+            // A body with a model of its own keeps one where the face, its
+            // neighbours and their corners have an exact construction.
+            let fitted = !matches!(self.body(), BodyView::Tolerant { .. });
+            if fitted {
+                let made = catallax_numbers::refund_on_refusal(|| {
+                    self.apply_fitted(edit.clone(), sewing.clone(), options.clone(), dec)
+                });
+                match made {
+                    Err(ImportError::Numerical(refusal)) if refusal.code == "direct.no-change" => {
+                        return Err(refusal.into());
+                    }
+                    Err(_) => {}
+                    made => return made,
+                }
+            }
+            return self.apply_flat(edit, &face, by, dec);
+        }
+        self.apply_fitted(edit, sewing, options, dec)
+    }
+
+    /// The key of the flat face an edit moves without turning it, and how far
+    /// along its outward normal.
+    fn flat_move(&self, edit: &Edit) -> Result<Option<(String, f64)>, ImportError> {
+        let (Edit::MoveFace {
+            face, turn: None, ..
+        }
+        | Edit::OffsetFace { face, .. }) = edit
+        else {
+            return Ok(None);
+        };
+        let own = &self.faces[index(&self.faces, face)?];
+        let Surface::Plane(plane) = &own.surface else {
+            return Ok(None);
+        };
+        let by = match edit {
+            Edit::OffsetFace { distance_mm, .. } => distance_mm.to_f64_nearest(),
+            Edit::MoveFace { translation_mm, .. } => {
+                let [axis, by] = [&plane.axis, translation_mm]
+                    .map(|v| v.each_ref().map(Rational::to_f64_nearest));
+                let long = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let along = axis.iter().zip(by).map(|(a, b)| a * b).sum::<f64>() / long;
+                if own.same_sense { along } else { -along }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((face.clone(), by)))
+    }
+
+    /// Moves a flat face of the body as it stands, within its tolerances.
+    fn apply_flat(
+        &self,
+        edit: Edit,
+        face: &str,
+        by: f64,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportError> {
+        let (opened, body, keys) = match &self.material {
+            None => (
+                Arc::clone(&self.source.opened),
+                self.source.body_index,
+                None,
+            ),
+            Some(Material::Stated(stated)) => (Arc::clone(&stated.opened), 0, Some(&stated.keys)),
+            Some(Material::Sewn(_)) => (Arc::clone(&self.source.opened), 0, None),
+        };
+        let step = catallax_recipe::StepId::new("part").expect("a step name");
+        // A face's key by its name in the file that is moved.
+        let key = |name: &str| -> String {
+            let own = keys.and_then(|keys| keys.get(name));
+            own.map_or(name, String::as_str).to_owned()
+        };
+        let solid = match &self.material {
+            Some(Material::Sewn(sewn)) => {
+                let origins = |key: &str| {
+                    vec![catallax_recipe::Origin {
+                        step: step.clone(),
+                        role: catallax_recipe::Role::Imported { key: key.into() },
+                    }]
+                };
+                EditSolid::of_numerical(sewn.body(), &origins, dec)?
+            }
+            _ => {
+                let name = opened.source().bodies()[body].name().to_owned();
+                EditSolid::of_opened(&opened, &step, Some(&name), dec)?
+            }
+        };
+        let named = |origin: &catallax_recipe::Origin| match &origin.role {
+            catallax_recipe::Role::Imported { key: name } => Some(key(name)),
+            _ => None,
+        };
+        let own = |origin: &catallax_recipe::Origin| named(origin).as_deref() == Some(face);
+        let (solid, changed) = solid.move_flat_face(&own, by, dec)?;
+        let made = solid.publish(dec)?;
+        if made.opened.bodies().len() != 1 {
+            return Err(bad(
+                "direct.move-face",
+                "the face cannot move that far: the body would come apart",
+            ));
+        }
+        // A face that was parted keeps its key on the first part.
+        let mut keys = BTreeMap::new();
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        for (name, origins) in &made.origins {
+            let Some(key) = origins.iter().find_map(&named) else {
+                continue;
+            };
+            let count = used.entry(key.clone()).or_default();
+            *count += 1;
+            let key = if *count == 1 {
+                key
+            } else {
+                format!("{key}/{count}")
+            };
+            keys.insert(name.clone(), key);
+        }
+        let now = Self::from_opened(Arc::clone(&made.opened), 0, dec)?;
+        let mut faces = now.faces.to_vec();
+        for face in &mut faces {
+            if let Some(key) = keys.get(&face.name) {
+                face.name.clone_from(key);
+            }
+        }
+        let left: BTreeSet<&str> = faces.iter().map(|face| face.name.as_str()).collect();
+        let deleted_faces = self
+            .faces
+            .iter()
+            .filter(|face| !left.contains(face.name.as_str()))
+            .map(|face| face.name.clone())
+            .collect();
+        let mut modified_faces: Vec<String> = changed
+            .iter()
+            .filter_map(|origins| origins.iter().find_map(&named))
+            .collect();
+        modified_faces.sort();
+        modified_faces.dedup();
+        let mut history = self.history.clone();
+        history.push(EditRecord {
+            edit,
+            construction: Construction::Numerical {
+                offset_error_upper_mm: Rational::zero(),
+                intersection_error_upper_mm: made.tolerance_mm.clone(),
+            },
+            modified_faces,
+            deleted_faces,
+            line_repairs: Vec::new(),
+            vertex_repairs: Vec::new(),
+        });
+        dec.check_deadline()?;
+        Ok(Self {
+            source: self.source.clone(),
+            faces: faces.into(),
+            material: Some(Material::Stated(Arc::new(Stated {
+                opened: made.opened,
+                bytes: made.bytes,
+                keys,
+            }))),
+            history,
+        })
+    }
+
+    /// Reconstructs the faces an edit changes and admits the whole numerically.
+    fn apply_fitted(
+        &self,
+        edit: Edit,
+        sewing: ToleranceOptions,
+        options: n::NumericalOptions,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportError> {
         charge_copy(&self.faces, dec)?;
         let mut faces = self.faces.to_vec();
         let construction = match &edit {
@@ -554,7 +760,7 @@ impl DirectSolid {
         Ok(Self {
             source: self.source.clone(),
             faces,
-            material: Some(Arc::new(material)),
+            material: Some(Material::Sewn(Arc::new(material))),
             history,
         })
     }

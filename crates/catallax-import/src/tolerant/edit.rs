@@ -41,6 +41,7 @@ mod gate;
 pub(super) mod geom;
 mod iges;
 mod outline;
+mod push;
 mod read;
 mod roots;
 mod section;
@@ -378,6 +379,45 @@ impl EditSolid {
         }
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
+    }
+
+    /// Moves a flat face by a distance along its outward normal, out of the
+    /// material where that is above zero. The faces beside it stay on their
+    /// surfaces, and roundings that touch it go along. `own` tells the face by
+    /// an origin. Returns the body and the origins of each of its faces that
+    /// the move changed.
+    ///
+    /// A refusal says where the move stops and, where a shorter one has a
+    /// result, how far it can go.
+    pub fn move_flat_face(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        dec: &mut Decider,
+    ) -> Result<(Self, Vec<Vec<Origin>>), Refusal> {
+        let faces = &self.solid.faces;
+        let face = faces
+            .iter()
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        let mut built = Self {
+            solid: push::push(&self.solid, face, by, dec)?,
+            kept: None,
+            copies: None,
+        };
+        let changed = push::changed(&self.solid, &built.solid)
+            .into_iter()
+            .map(|face| built.solid.faces[face].origins.clone())
+            .collect();
+        // Judged as it is written, as a round is: the faces it made, and what
+        // of the body read back from the bytes is not as it was before.
+        let (_, kept, back) =
+            gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
+        if let Some(back) = &back {
+            push::within(&self.solid, face, by, back, dec)?;
+        }
+        built.kept = kept.map(std::sync::Arc::new);
+        Ok((built, changed))
     }
 
     /// Refuses a body that is not this one with the chosen edges rounded or

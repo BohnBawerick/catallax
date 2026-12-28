@@ -1149,7 +1149,7 @@ fn balls(
 }
 
 /// The face of the same surface that a piece shares an edge with.
-fn wall_of(solid: &Solid, piece: usize) -> Option<usize> {
+pub(super) fn wall_of(solid: &Solid, piece: usize) -> Option<usize> {
     let own = &solid.faces[piece];
     let edges: BTreeSet<usize> = own.loops.iter().flatten().map(|u| u.edge).collect();
     solid.faces.iter().enumerate().position(|(i, face)| {
@@ -1162,7 +1162,7 @@ fn wall_of(solid: &Solid, piece: usize) -> Option<usize> {
 
 /// Joins the pieces of walls that were carried on past their borders to the
 /// walls, which take the longer surface.
-fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
+pub(super) fn join_walls(lump: &mut Solid, carried: &[[Arc<Surface>; 2]]) {
     let find = |lump: &Solid| {
         lump.faces.iter().enumerate().find_map(|(i, piece)| {
             let [own, long] = carried

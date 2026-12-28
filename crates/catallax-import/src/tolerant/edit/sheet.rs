@@ -194,7 +194,7 @@ fn corner(surfaces: [&Surface; 3], start: V, far: f64) -> Option<V> {
 
 /// Goes along a curve to where a distance along it is zero. Where the curve
 /// runs nearly along the zero, the place next to the start is as good.
-fn slide(curve: &Curve, start: f64, far: f64, off: &dyn Fn(V) -> (f64, V)) -> Option<f64> {
+pub(super) fn slide(curve: &Curve, start: f64, far: f64, off: &dyn Fn(V) -> (f64, V)) -> Option<f64> {
     let mut t = start;
     for _ in 0..80 {
         let (p, d) = spine(curve, t);
@@ -1093,6 +1093,8 @@ impl Ball {
             carried: Vec::new(),
             on: (0..3).collect(),
             gone,
+            faces: Vec::new(),
+            laid: Vec::new(),
         })
     }
 }
@@ -1166,6 +1168,8 @@ pub(super) fn sheet<'a>(
                 carried: supports.carried(),
                 on: make.on,
                 gone,
+                faces: Vec::new(),
+                laid: Vec::new(),
             },
             walls: make.walls,
         });
@@ -2230,7 +2234,7 @@ fn cap_on(
 
 /// The curve with a closed form that two surfaces share between two points, by
 /// way of a third, and whether it runs from the second to the first.
-fn shared(
+pub(super) fn shared(
     a: &Surface,
     b: &Surface,
     ends: [V; 2],

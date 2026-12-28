@@ -1,0 +1,2421 @@
+//! Moves a flat face of a binary64 solid along its normal.
+//!
+//! The face goes to its new plane and its neighbours stay on the surfaces they
+//! have. Where the move opens a gap beside a neighbour, the neighbour's own
+//! surface is carried on over it as a strip. Where the neighbour stands in the
+//! way, the new plane cuts it, and whatever else the new plane meets, where they
+//! really are. So a neighbour that the move uses up is no case of its own, and
+//! neither is a hole, a pocket or a boss that ends before the move does. The
+//! moved face and the strips are one open sheet, and it takes the place of the
+//! part of the boundary that holds the face ([`super::boolean::glue`]). This is
+//! the face offset of boundary models with its borders found again by
+//! intersection (Rossignac and Requicha, "Offsetting operations in solid
+//! modelling", 1986; Stroud, "Boundary Representation Modelling Techniques",
+//! 2006, on moving the faces of a body, the "tweak").
+//!
+//! A rounding beside the face touches its plane along a line, so carried on it
+//! never reaches the new plane. A rolling ball that touches the moved plane and
+//! the other side of the rounding, which stays, is the same ball moved: along
+//! the one shift that goes the way of the move and leaves every plane it touches
+//! on the other side in place. So the rounding goes along with the face by that
+//! shift, with its radius. Roundings that meet at a corner have shifts that
+//! differ only along the rounding they share. Where no shift does it, as for a
+//! rounding that ends on the opposite face, the rounding stays, and the move is
+//! refused unless the new plane cuts it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use catallax_numbers::{Decider, Refusal, current_operation_work};
+
+use super::blend::{join_walls, wall_of};
+use super::boolean::{Glued, Laid, Sheet, glue, touching};
+use super::geom::{
+    Curve, Frame, Map, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
+    norm, sub, unit,
+};
+use super::roots::crossings;
+use super::section::{between, has_closed_form, sections};
+use super::sheet::{JOINT, shared, slide, unite};
+use super::solid::{Edge, Face, Place, Read, Solid, Use, Vertex, refuse};
+
+/// Refusal code of a move that has no result.
+pub(super) const CODE: &str = "direct.move-face";
+
+/// Two faces whose normals differ by less than this at an edge go on into each
+/// other there: the sine of the angle.
+const SMOOTH: f64 = 4e-3;
+
+fn at(p: V) -> String {
+    format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])
+}
+
+fn stop(why: impl Into<String>) -> Refusal {
+    refuse(CODE, why)
+}
+
+/// What two faces do at an edge, seen from the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Contact {
+    Smooth,
+    /// The second rises on the side the first looks to.
+    Hollow,
+    /// It falls away from it.
+    Sharp,
+}
+
+/// What happens beside an edge that the moved part ends at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// The neighbour is carried on from the old edge to the new one.
+    Carried,
+    /// The same with a new wall square to the face, where the neighbour is
+    /// another piece of the same flat or goes on from it without a crease and
+    /// away from the new plane.
+    Wall,
+    /// The new face cuts the neighbour.
+    Cut,
+    /// The new edge lies on the neighbour, which touches the moved rounding.
+    On,
+}
+
+/// An edge between a face that moves and one that stays.
+#[derive(Clone, Copy, Debug)]
+struct Rim {
+    edge: usize,
+    /// The way the moving face goes along it.
+    forward: bool,
+    own: usize,
+    other: usize,
+    beside: Beside,
+    /// Whether the two faces go on into each other there.
+    smooth: bool,
+}
+
+/// A surface that a corner stays on, and how far it has been moved.
+struct Hold {
+    surface: Arc<Surface>,
+    shift: V,
+    /// Where the last foot was: the next one is beside it.
+    seed: Cell<Option<Uv>>,
+}
+
+impl Hold {
+    fn new(surface: &Arc<Surface>, shift: V) -> Self {
+        Self {
+            surface: Arc::clone(surface),
+            shift,
+            seed: Cell::new(None),
+        }
+    }
+    fn off(&self, p: V) -> (f64, V) {
+        let foot = self.surface.foot(sub(p, self.shift), self.seed.get());
+        if matches!(*self.surface, Surface::Patch(_)) {
+            self.seed.set(Some(foot.uv));
+        }
+        (foot.signed, foot.normal)
+    }
+}
+
+/// The point next to a start that is nearest to all of some surfaces, and how
+/// far it is off them. Along what they share the point stays where it is, and
+/// so it does between two that are nearly level with each other, as long as it
+/// can be on both without going far.
+fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
+    let off = |p: V| {
+        let all = holds.iter().map(|hold| hold.off(p).0.abs());
+        all.fold(0.0, f64::max)
+    };
+    let mut best = (start, off(start));
+    for still in [1e-5, 1e-7, 1e-9] {
+        if best.1 <= 1e-10 {
+            break;
+        }
+        let mut p = best.0;
+        for _ in 0..40 {
+            let mut rows = [[0.0; 3]; 3];
+            let mut rhs = [0.0; 3];
+            for hold in holds {
+                let (off, n) = hold.off(p);
+                for i in 0..3 {
+                    rhs[i] -= n[i] * off;
+                    for j in 0..3 {
+                        rows[i][j] += n[i] * n[j];
+                    }
+                }
+            }
+            for (i, row) in rows.iter_mut().enumerate() {
+                row[i] += still;
+            }
+            let columns = [
+                cross(rows[1], rows[2]),
+                cross(rows[2], rows[0]),
+                cross(rows[0], rows[1]),
+            ];
+            let det = dot(rows[0], columns[0]);
+            if det.abs() <= 0.0 {
+                break;
+            }
+            let step: V =
+                std::array::from_fn(|i| (0..3).map(|k| columns[k][i] * rhs[k]).sum::<f64>() / det);
+            let long = norm(step);
+            p = add(p, mul(step, (far / long.max(1e-300)).min(1.0)));
+            if long < 1e-12 {
+                break;
+            }
+        }
+        let gap = off(p);
+        if gap < 0.1 * best.1 && dist(p, start) <= far {
+            best = (p, gap);
+        }
+    }
+    best
+}
+
+/// The shortest shift with a given part along each of some directions. `None`
+/// where two of them ask for different things.
+fn shift(asked: &[(V, f64)], give: f64) -> Option<V> {
+    let mut base: Vec<(V, f64)> = Vec::new();
+    let told = |base: &[(V, f64)], w: V| -> f64 { base.iter().map(|(q, c)| dot(w, *q) * c).sum() };
+    for (w, by) in asked {
+        let mut rest = *w;
+        for (q, _) in &base {
+            rest = along(rest, *q, -dot(rest, *q));
+        }
+        let long = norm(rest);
+        let missing = by - told(&base, *w);
+        if long < 2e-2 {
+            if missing.abs() > give {
+                return None;
+            }
+            continue;
+        }
+        base.push((mul(rest, 1.0 / long), missing / long));
+    }
+    let sum = base.iter().fold([0.0; 3], |sum, (q, c)| along(sum, *q, *c));
+    Some(sum)
+}
+
+/// A curve moved without turning.
+fn moved_curve(curve: &Curve, by: V) -> Curve {
+    still(by).curve(curve)
+}
+
+fn still(shift: V) -> Map {
+    Map {
+        rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        shift,
+    }
+}
+
+/// A cubic through points of a function of the way from 0 to 1.
+fn threaded(of: &dyn Fn(f64) -> V, count: usize) -> Curve {
+    let step = 1.0 / count as f64;
+    let nodes: Vec<Node<3>> = (0..=count)
+        .map(|k| {
+            let t = k as f64 * step;
+            let (a, b) = ((t - 1e-3 * step).max(0.0), (t + 1e-3 * step).min(1.0));
+            let d = mul(sub(of(b), of(a)), 1.0 / (b - a));
+            Node {
+                t,
+                p: of(t),
+                d: [d, d],
+            }
+        })
+        .collect();
+    Curve::Spline(Spline::hermite(&nodes))
+}
+
+/// The body with no seam on the faces that go round their surface. A seam
+/// bounds nothing, and a strip that carries such a face on has none.
+fn unseamed(solid: &Solid) -> Solid {
+    let mut out = solid.clone();
+    for face in &mut out.faces {
+        let round = match &*face.surface {
+            Surface::Plane(_) => false,
+            Surface::Patch(p) => p.closed().contains(&true),
+            _ => true,
+        };
+        if !round {
+            continue;
+        }
+        let mut loops = Vec::new();
+        let mut points = std::mem::take(&mut face.points);
+        for row in std::mem::take(&mut face.loops) {
+            let seam = |u: &Use| row.iter().filter(|w| w.edge == u.edge).count() > 1;
+            if !row.iter().any(seam) {
+                loops.push(row);
+                continue;
+            }
+            // What is left between the seam's uses, joined at its corners.
+            let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
+            let mut used: BTreeSet<usize> = BTreeSet::new();
+            while !left.is_empty() {
+                let mut next = vec![left.remove(0)];
+                let start = solid.run(next[0])[0];
+                loop {
+                    let end = solid.run(next[next.len() - 1])[1];
+                    used.insert(end);
+                    if end == start {
+                        break;
+                    }
+                    let Some(k) = left.iter().position(|u| solid.run(*u)[0] == end) else {
+                        break;
+                    };
+                    next.push(left.remove(k));
+                }
+                loops.push(next);
+            }
+            // Where the surface comes to its axis.
+            let tip = |p: V| match &*face.surface {
+                Surface::Cone { f, r, slope } => dist(p, along(f.o, f.z, -r / slope)),
+                Surface::Revolution { f, .. } => {
+                    let l = f.local(p);
+                    l[0].hypot(l[1])
+                }
+                _ => f64::INFINITY,
+            };
+            for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
+                let own = &solid.vertices[v];
+                if !used.contains(&v) && !points.contains(&v) && tip(own.p) <= 1e-6 + own.tol {
+                    points.push(v);
+                }
+            }
+        }
+        face.loops = loops;
+        face.points = points;
+    }
+    out
+}
+
+/// A move of one flat face of a lump.
+struct Move<'a> {
+    read: &'a Read<'a>,
+    face: usize,
+    /// How far, along the outward normal.
+    by: f64,
+    n: V,
+    /// The pieces of the flat that move together: a rounding that touches two of
+    /// them cannot follow one alone.
+    flats: BTreeSet<usize>,
+    /// The faces that move, each with its shift.
+    moves: BTreeMap<usize, V>,
+    /// The faces that stay, carried on past their borders.
+    longer: RefCell<BTreeMap<usize, Arc<Surface>>>,
+    /// The faces that move, moved.
+    moved: BTreeMap<usize, (Arc<Surface>, bool)>,
+    /// The new walls beside other pieces of the same flat, by their edge.
+    walls: BTreeMap<usize, Arc<Surface>>,
+}
+
+impl<'a> Move<'a> {
+    fn new(read: &'a Read<'a>, face: usize, by: f64) -> Result<Self, Refusal> {
+        let Surface::Plane(frame) = &*read.solid.faces[face].surface else {
+            return Err(stop("only a flat face can be moved this way"));
+        };
+        let n = if read.solid.faces[face].same {
+            frame.z
+        } else {
+            mul(frame.z, -1.0)
+        };
+        let mut own = Self {
+            read,
+            face,
+            by,
+            n,
+            flats: BTreeSet::from([face]),
+            moves: BTreeMap::from([(face, mul(n, by))]),
+            longer: RefCell::default(),
+            moved: BTreeMap::new(),
+            walls: BTreeMap::new(),
+        };
+        own.roundings();
+        for (f, by) in &own.moves {
+            let surface = still(*by).surface(&read.solid.faces[*f].surface);
+            own.moved.insert(*f, (Arc::new(surface.0), surface.1));
+        }
+        Ok(own)
+    }
+
+    fn way(&self, edge: usize, forward: bool, t: f64) -> Option<V> {
+        let way = self.read.solid.edges[edge].curve.tangent(t)?;
+        Some(if forward { way } else { mul(way, -1.0) })
+    }
+
+    fn samples(&self, edge: usize) -> Vec<f64> {
+        let e = &self.read.solid.edges[edge];
+        let [low, high] = e.range;
+        let mut at: Vec<f64> = (0..8)
+            .map(|k| low + (high - low) * (f64::from(k) + 0.5) / 8.0)
+            .collect();
+        at.extend(e.curve.samples(e.range));
+        at
+    }
+
+    /// The other face at an edge and the way this one goes along it. `None` at
+    /// a seam.
+    fn across(&self, edge: usize, face: usize) -> Option<usize> {
+        match self.read.users[edge][..] {
+            [(a, _), (b, _)] if a != b => Some(if a == face { b } else { a }),
+            _ => None,
+        }
+    }
+
+    /// What two faces do at an edge. `None` where that changes along it.
+    fn contact(&self, edge: usize, forward: bool, a: usize, b: usize) -> Option<Contact> {
+        let mut seen = [0usize; 3];
+        for t in self.samples(edge) {
+            let p = self.read.solid.edges[edge].curve.point(t);
+            let Some(way) = self.way(edge, forward, t) else {
+                continue;
+            };
+            let (m, k) = (self.read.normal(a, p), self.read.normal(b, p));
+            let rise = dot(cross(way, k), m);
+            if rise.abs() >= SMOOTH {
+                seen[if rise > 0.0 { 1 } else { 2 }] += 1;
+            } else if dot(m, k) > 0.0 {
+                seen[0] += 1;
+            } else {
+                // The body has no thickness here, or the gap has none.
+                return None;
+            }
+        }
+        match seen {
+            [_, 0, 0] => Some(Contact::Smooth),
+            [some, more, 0] if more > some => Some(Contact::Hollow),
+            [some, 0, more] if more > some => Some(Contact::Sharp),
+            _ => None,
+        }
+    }
+
+    /// Whether another face touches the plane of the moved one at an edge or a
+    /// corner they share.
+    fn touches(&self, other: usize) -> bool {
+        let solid = self.read.solid;
+        let ends = |face: usize| -> BTreeSet<usize> {
+            let uses = solid.faces[face].loops.iter().flatten();
+            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+        };
+        let own: BTreeSet<usize> = self.flats.iter().flat_map(|f| ends(*f)).collect();
+        let mut both = ends(other).into_iter().filter(|v| own.contains(v));
+        both.any(|v| {
+            let m = self.read.normal(other, solid.vertices[v].p);
+            dot(m, self.n) > 0.0 && norm(cross(m, self.n)) < 1e-2
+        })
+    }
+
+    /// Every use of an edge by a face whose other face goes on from it without
+    /// a crease: the edge and that face.
+    fn smooth(&self, face: usize) -> Vec<(usize, usize)> {
+        let uses = self.read.solid.faces[face].loops.iter().flatten();
+        uses.filter_map(|u| {
+            let other = self.across(u.edge, face)?;
+            let contact = self.contact(u.edge, u.forward, face, other)?;
+            (contact == Contact::Smooth).then_some((u.edge, other))
+        })
+        .collect()
+    }
+
+    /// Whether a face lies in the plane of the moved one and looks its way.
+    fn level_with(&self, other: usize) -> bool {
+        let solid = self.read.solid;
+        let planes = [self.face, other].map(|f| solid.faces[f].surface.plane_frame());
+        let [Some(own), Some(frame)] = planes else {
+            return false;
+        };
+        dot(self.read.normal(other, frame.o), self.n) > 1.0 - 1e-9
+            && dot(sub(frame.o, own.o), self.n).abs() <= 1e-6
+    }
+
+    /// Finds the roundings beside the face that go along with it, and the other
+    /// pieces of the flat that those roundings touch.
+    fn roundings(&mut self) {
+        // One that cannot go along stays, and then those beside it have one
+        // more face to stay on.
+        let mut fixed: BTreeSet<usize> = BTreeSet::new();
+        loop {
+            self.flats = BTreeSet::from([self.face]);
+            let mut beside: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+            let mut next: Vec<usize> = self.smooth(self.face).iter().map(|s| s.1).collect();
+            while let Some(face) = next.pop() {
+                let plane = self.read.solid.faces[face].surface.plane_frame();
+                if plane.is_some()
+                    || fixed.contains(&face)
+                    || beside.contains_key(&face)
+                    || !self.touches(face)
+                {
+                    continue;
+                }
+                let smooth = self.smooth(face);
+                for (_, other) in &smooth {
+                    if self.level_with(*other) && self.flats.insert(*other) {
+                        next.extend(self.smooth(*other).iter().map(|s| s.1));
+                    }
+                }
+                next.extend(smooth.iter().map(|s| s.1));
+                beside.insert(face, smooth);
+            }
+            let all = mul(self.n, self.by);
+            let mut moves: BTreeMap<usize, V> = self.flats.iter().map(|f| (*f, all)).collect();
+            let mut lost = None;
+            for (&face, smooth) in &beside {
+                let mut asked = vec![(self.n, self.by)];
+                let mut rests = false;
+                for (edge, other) in smooth {
+                    if self.flats.contains(other) || beside.contains_key(other) {
+                        continue;
+                    }
+                    rests = true;
+                    let e = &self.read.solid.edges[*edge];
+                    for t in self.samples(*edge) {
+                        asked.push((self.read.normal(*other, e.curve.point(t)), 0.0));
+                    }
+                }
+                let own = shift(&asked, 1e-3 * self.by.abs());
+                match own.filter(|own| rests && norm(*own) < 50.0 * self.by.abs()) {
+                    Some(own) => {
+                        moves.insert(face, own);
+                    }
+                    None => {
+                        lost = Some(face);
+                        break;
+                    }
+                }
+            }
+            match lost {
+                Some(face) => {
+                    fixed.insert(face);
+                }
+                None => {
+                    self.moves = moves;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// A face that stays, carried on past its borders.
+    fn stays(&self, face: usize) -> Arc<Surface> {
+        let own = &self.read.solid.faces[face].surface;
+        let Surface::Patch(patch) = &**own else {
+            return Arc::clone(own);
+        };
+        let mut all = self.longer.borrow_mut();
+        let long = all.entry(face).or_insert_with(|| {
+            let by = (4.0 * self.by.abs()).max(0.05 * self.read.bounds.size());
+            Arc::new(Surface::Patch(patch.carried_on(by)))
+        });
+        Arc::clone(long)
+    }
+
+    fn carried(&self) -> Vec<[Arc<Surface>; 2]> {
+        let all = self.longer.borrow();
+        let pair = |(face, long): (&usize, &Arc<Surface>)| {
+            [
+                Arc::clone(&self.read.solid.faces[*face].surface),
+                Arc::clone(long),
+            ]
+        };
+        all.iter().map(pair).collect()
+    }
+
+    /// The surface beside a rim that stays.
+    fn next_to(&self, rim: &Rim) -> Arc<Surface> {
+        match self.walls.get(&rim.edge) {
+            Some(wall) if rim.beside == Beside::Wall => Arc::clone(wall),
+            _ => self.stays(rim.other),
+        }
+    }
+
+    /// The surface square to the face along one of its edges.
+    fn upright(&self, edge: usize) -> Option<Surface> {
+        let e = &self.read.solid.edges[edge];
+        let long = 2.0 * self.by.abs() + 1.0;
+        match &*e.curve {
+            Curve::Line { o, d } => Frame::new(*o, cross(*d, self.n), Some(*d)).map(Surface::Plane),
+            curve if curve.radius().is_some() => {
+                let Curve::Ellipse { f, a, .. } = curve else {
+                    return None;
+                };
+                Some(Surface::Cylinder {
+                    f: Frame::new(f.o, self.n, Some(f.x))?,
+                    r: *a,
+                })
+            }
+            curve => {
+                let s = curve.as_spline(e.range)?;
+                let row = |by: f64| -> Vec<V> {
+                    s.controls.iter().map(|p| along(*p, self.n, by)).collect()
+                };
+                let (low, high) = (row(-long), row(long));
+                let controls = low.into_iter().zip(high).map(|(a, b)| vec![a, b]);
+                Some(Surface::Patch(Patch {
+                    degree: [s.degree, 1],
+                    knots: [s.knots.clone(), vec![-long, -long, long, long]],
+                    controls: controls.collect(),
+                    weights: s
+                        .weights
+                        .as_ref()
+                        .map(|w| w.iter().map(|w| vec![*w; 2]).collect()),
+                    samples: Default::default(),
+                }))
+            }
+        }
+    }
+
+    /// What happens beside an edge of a face that moves.
+    fn rim(&mut self, own: usize, u: Use) -> Result<Rim, Refusal> {
+        let e = self.read.solid.edges[u.edge].clone();
+        let middle = e.curve.point(e.middle());
+        let other = self
+            .across(u.edge, own)
+            .ok_or_else(|| stop(format!("the face meets itself near {}", at(middle))))?;
+        let contact = self.contact(u.edge, u.forward, own, other).ok_or_else(|| {
+            stop(format!(
+                "the face runs out into the face next to it near {}",
+                at(middle)
+            ))
+        })?;
+        let shift = self.moves[&own];
+        // The way from the edge into the other face.
+        let into = |t: f64| -> Option<V> {
+            let p = e.curve.point(t);
+            unit(cross(
+                self.read.normal(other, p),
+                mul(self.way(u.edge, u.forward, t)?, -1.0),
+            ))
+        };
+        let flat = matches!(*self.read.solid.faces[other].surface, Surface::Plane(_));
+        let beside = if contact == Contact::Smooth {
+            // A step into the other face tells which side of the plane it goes
+            // on to, or which way the moved rounding goes on it.
+            let long = e.curve.length(e.range).max(1e-6);
+            let flats = self.flats.contains(&own);
+            let mut side = 0.0f64;
+            for t in self.samples(u.edge) {
+                let (p, Some(into)) = (e.curve.point(t), into(t)) else {
+                    continue;
+                };
+                side += if flats {
+                    let step = (0.05 * long).min(0.5 * self.by.abs()).max(1e-3);
+                    let surface = &self.read.solid.faces[other].surface;
+                    let q = surface.point(surface.foot(along(p, into, step), None).uv);
+                    dot(sub(q, p), self.n) * self.by
+                } else {
+                    dot(shift, into)
+                };
+            }
+            if flats && (flat || side <= 0.0) {
+                // Its surface never comes to the new plane, so the face takes a
+                // wall of its own with it.
+                let wall = self.upright(u.edge).ok_or_else(|| {
+                    stop(format!(
+                        "no wall can be put along the edge near {}",
+                        at(middle)
+                    ))
+                })?;
+                self.walls.insert(u.edge, Arc::new(wall));
+                Beside::Wall
+            } else {
+                match (flats, side > 0.0) {
+                    (true, _) => Beside::Cut,
+                    (false, true) => Beside::On,
+                    (false, false) => Beside::Carried,
+                }
+            }
+        } else {
+            // How far the moving face goes along its own normal.
+            let far = self.samples(u.edge).into_iter().map(|t| {
+                let p = e.curve.point(t);
+                dot(shift, self.read.normal(own, p))
+            });
+            let far = far.fold(0.0f64, |a, b| if b.abs() > a.abs() { b } else { a });
+            if (contact == Contact::Hollow) == (far > 0.0) {
+                Beside::Cut
+            } else if self.flats.contains(&own) && !self.reaches(&e, other) {
+                // It bends away before it comes to the new plane.
+                let wall = self.upright(u.edge).ok_or_else(|| {
+                    stop(format!(
+                        "no wall can be put along the edge near {}",
+                        at(middle)
+                    ))
+                })?;
+                self.walls.insert(u.edge, Arc::new(wall));
+                Beside::Wall
+            } else {
+                Beside::Carried
+            }
+        };
+        Ok(Rim {
+            smooth: contact == Contact::Smooth,
+            edge: u.edge,
+            forward: u.forward,
+            own,
+            other,
+            beside,
+        })
+    }
+
+    /// The borders of what moves, each a row of rims one after another.
+    fn borders(&mut self) -> Result<Vec<Vec<Rim>>, Refusal> {
+        let solid = self.read.solid;
+        // Each place in a boundary of a face that moves, by its use.
+        let mut place: BTreeMap<(usize, bool), [usize; 3]> = BTreeMap::new();
+        for face in self.moves.keys() {
+            for (i, row) in solid.faces[*face].loops.iter().enumerate() {
+                for (k, u) in row.iter().enumerate() {
+                    place.insert((u.edge, u.forward), [*face, i, k]);
+                }
+            }
+        }
+        let mut left: BTreeSet<(usize, bool)> = place
+            .keys()
+            .filter(|(edge, forward)| !place.contains_key(&(*edge, !forward)))
+            .copied()
+            .collect();
+        let mut out = Vec::new();
+        while let Some(&first) = left.iter().next() {
+            let mut row = Vec::new();
+            let mut now = first;
+            loop {
+                left.remove(&now);
+                let [face, i, k] = place[&now];
+                let u = Use {
+                    edge: now.0,
+                    forward: now.1,
+                };
+                row.push(self.rim(face, u)?);
+                // The next one in the same boundary, or past the edges that
+                // two moving faces share.
+                let step = |[face, i, k]: [usize; 3]| {
+                    let row = &solid.faces[face].loops[i];
+                    let u = row[(k + 1) % row.len()];
+                    (u.edge, u.forward)
+                };
+                let mut on = step([face, i, k]);
+                for _ in 0..64 {
+                    let Some(twin) = place.get(&(on.0, !on.1)) else {
+                        break;
+                    };
+                    on = step(*twin);
+                }
+                now = on;
+                if now == first {
+                    break;
+                }
+                if !left.contains(&now) {
+                    return Err(stop("the edges round the face do not follow each other"));
+                }
+            }
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// The edge two faces have from a corner up to a point, and the place of the
+    /// point on it.
+    fn edge_to(&self, v: usize, faces: [usize; 2], q: V) -> Option<(usize, f64)> {
+        let solid = self.read.solid;
+        (0..solid.edges.len()).find_map(|edge| {
+            let e = &solid.edges[edge];
+            if !e.ends.contains(&v) || self.across(edge, faces[0]) != Some(faces[1]) {
+                return None;
+            }
+            let near = self.read.nearest_on(edge, q);
+            (near.gap <= 1e-6 + 2.0 * e.tol).then_some((edge, near.t))
+        })
+    }
+
+    /// How loose an imported edge or corner may be and still be followed.
+    fn give(&self) -> f64 {
+        JOINT + 4.0 * self.read.solid.tolerance()
+    }
+
+    /// How far a corner may go in all.
+    fn far(&self) -> f64 {
+        (200.0 * self.by.abs()).max(self.read.bounds.size())
+    }
+
+    /// The moved plane at a share of the way, as a surface that holds a corner.
+    fn plane_at(&self, share: f64) -> Hold {
+        let surface = &self.read.solid.faces[self.face].surface;
+        Hold::new(surface, mul(self.n, share * self.by))
+    }
+
+    /// Whether a face that stays, carried on, comes to the new plane all along
+    /// an edge.
+    fn reaches(&self, e: &Edge, other: usize) -> bool {
+        let surface = self.stays(other);
+        [0.02, 0.5, 0.98].into_iter().all(|s| {
+            let mut p = e.curve.point(e.range[0] + s * (e.range[1] - e.range[0]));
+            let mut off = f64::INFINITY;
+            for k in 1..=STEPS {
+                let holds = [
+                    self.plane_at(f64::from(k) / f64::from(STEPS)),
+                    Hold::new(&surface, [0.0; 3]),
+                ];
+                (p, off) = settle(p, &holds, self.far());
+            }
+            off <= 1e-6 + e.tol && !surface.foot(p, None).border
+        })
+    }
+
+    /// The faces that move and have a corner.
+    fn members(&self, v: usize) -> Vec<usize> {
+        let solid = self.read.solid;
+        let has = |face: &usize| {
+            let mut uses = solid.faces[*face].loops.iter().flatten();
+            uses.any(|u| solid.edges[u.edge].ends.contains(&v))
+        };
+        self.moves.keys().copied().filter(has).collect()
+    }
+
+    /// The shortest shift that takes a corner with every face there that moves.
+    fn lead(&self, v: usize) -> V {
+        let p = self.read.solid.vertices[v].p;
+        let asked = |face: &usize| {
+            let n = self.read.normal(*face, p);
+            (n, dot(self.moves[face], n))
+        };
+        let asked: Vec<(V, f64)> = self.members(v).iter().map(asked).collect();
+        shift(&asked, 1e-2 * self.by.abs()).unwrap_or(mul(self.n, self.by))
+    }
+
+    /// Where a corner of the border goes, as shares of the way with the place.
+    fn track(
+        &self,
+        v: usize,
+        rims: [&Rim; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<(f64, V)>, Refusal> {
+        let solid = self.read.solid;
+        let start = solid.vertices[v].p;
+        let lost = || {
+            stop(format!(
+                "the faces round the corner {} do not meet again",
+                at(start)
+            ))
+        };
+        // The border of a rounding on the face it touches goes where the
+        // rounding does, and the corner is on it. Beside it the two faces are
+        // level with each other, and say nothing of where along them it is.
+        let round = |rim: &&Rim| rim.smooth && !self.flats.contains(&rim.own);
+        if let Some(k) = rims.iter().position(|rim| round(&rim)) {
+            let (rim, other) = (rims[k], rims[1 - k]);
+            let old = Run::of(&solid.edges[rim.edge], rim.forward);
+            let curve = moved_curve(&old.curve, self.moves[&rim.own]);
+            let t = if k == 0 { old.to } else { old.from };
+            let p = curve.point(t);
+            let hold = Hold::new(&self.next_to(other), [0.0; 3]);
+            let loose = 1e-7 + 2.0 * solid.edges[other.edge].tol;
+            if hold.off(p).0.abs() <= loose || round(&other) {
+                return Ok(vec![(0.0, start), (1.0, p)]);
+            }
+            let far = 4.0 * norm(self.moves[&rim.own]);
+            let t = slide(&curve, t, far, &|q| hold.off(q)).ok_or_else(lost)?;
+            return Ok(vec![(0.0, start), (1.0, curve.point(t))]);
+        }
+        // Where the body has an edge from the corner to the new plane already,
+        // the corner goes along it.
+        if (rims[0].beside == Beside::Cut) != (rims[1].beside == Beside::Cut) {
+            let plane = &self.moved[&self.face].0;
+            for edge in 0..solid.edges.len() {
+                let e = &solid.edges[edge];
+                if !e.ends.contains(&v)
+                    || rims.iter().any(|rim| rim.edge == edge)
+                    || self.across(edge, rims[0].other) != Some(rims[1].other)
+                {
+                    continue;
+                }
+                let k = usize::from(e.ends[0] != v);
+                let found = crossings(&e.curve, e.range, plane, 1e-7 + e.tol, dec)?;
+                let best = found
+                    .iter()
+                    .map(|hit| hit.t)
+                    .min_by(|a, b| (a - e.range[k]).abs().total_cmp(&(b - e.range[k]).abs()));
+                if let Some(t) = best {
+                    let from = e.range[k];
+                    return Ok((0..=STEPS)
+                        .map(|i| {
+                            let p = e.curve.point(from + (t - from) * share(i));
+                            (dot(sub(p, start), self.n) / self.by, p)
+                        })
+                        .collect());
+                }
+            }
+        }
+        self.climb(start, 0.0, Some(v), rims)
+    }
+
+    /// The way of a corner between two faces that stay, from a place on it at a
+    /// share of the way to the end.
+    fn climb(
+        &self,
+        start: V,
+        from: f64,
+        v: Option<usize>,
+        rims: [&Rim; 2],
+    ) -> Result<Vec<(f64, V)>, Refusal> {
+        let solid = self.read.solid;
+        let members = v.map_or_else(Vec::new, |v| self.members(v));
+        let lead = v.map_or(mul(self.n, self.by), |v| self.lead(v));
+        let sides = rims.map(|rim| self.next_to(rim));
+        let mut out = vec![(from, start)];
+        let mut p = start;
+        for k in 1..=STEPS {
+            let part = from + (1.0 - from) * share(k);
+            let round = members.iter().filter(|f| !self.flats.contains(f));
+            let mut holds: Vec<Hold> = round
+                .map(|f| Hold::new(&solid.faces[*f].surface, mul(self.moves[f], part)))
+                .collect();
+            if v.is_none() || members.iter().any(|f| self.flats.contains(f)) {
+                holds.push(self.plane_at(part));
+            }
+            holds.extend(sides.iter().map(|s| Hold::new(s, [0.0; 3])));
+            let next = add(p, mul(lead, (1.0 - from) * share(1)));
+            let (q, off) = settle(next, &holds, self.far());
+            if off > self.give() {
+                return Err(stop(format!(
+                    "the faces round the corner {} do not meet again",
+                    at(start)
+                )));
+            }
+            p = q;
+            out.push((part, p));
+        }
+        Ok(out)
+    }
+}
+
+/// In how many steps a corner is followed.
+const STEPS: i32 = 8;
+
+fn share(k: i32) -> f64 {
+    f64::from(k) / f64::from(STEPS)
+}
+
+/// An edge where it is now: its curve and the parameters at the start and the
+/// end of the way the moved face goes along it.
+#[derive(Clone)]
+struct Run {
+    curve: Arc<Curve>,
+    from: f64,
+    to: f64,
+}
+
+impl Run {
+    fn of(e: &Edge, forward: bool) -> Self {
+        let [from, to] = if forward {
+            e.range
+        } else {
+            [e.range[1], e.range[0]]
+        };
+        Self {
+            curve: Arc::clone(&e.curve),
+            from,
+            to,
+        }
+    }
+    fn turned(&self) -> Self {
+        Self {
+            curve: Arc::clone(&self.curve),
+            from: self.to,
+            to: self.from,
+        }
+    }
+    fn way(&self) -> f64 {
+        (self.to - self.from).signum()
+    }
+    /// The parameter a length past the end, or before the start.
+    fn past(&self, end: bool, by: f64) -> f64 {
+        let t = if end { self.to } else { self.from };
+        let speed = norm(self.curve.at(t).1).max(1e-12);
+        t + self.way() * by / speed * if end { 1.0 } else { -1.0 }
+    }
+}
+
+/// The face on the other side of an edge that is placed anew.
+enum Other {
+    Stays(Arc<Surface>),
+    Moves(usize),
+}
+
+/// An edge, or some one after another on one curve, that is placed anew.
+struct Old {
+    run: Run,
+    tol: f64,
+    closed: bool,
+}
+
+impl Old {
+    fn middle(&self) -> f64 {
+        0.5 * (self.run.from + self.run.to)
+    }
+    fn samples(&self) -> Vec<f64> {
+        let [from, to] = [self.run.from, self.run.to];
+        let mut at: Vec<f64> = (0..8)
+            .map(|k| from + (to - from) * (f64::from(k) + 0.5) / 8.0)
+            .collect();
+        at.extend(self.run.curve.samples([from.min(to), from.max(to)]));
+        at
+    }
+}
+
+/// Rims one after another beside one face, with one new edge.
+struct Span {
+    rims: Vec<Rim>,
+    /// The new edge, or none where it is cut by the body or has shrunk away.
+    top: Option<(Use, Run)>,
+}
+
+/// A line between two spans, from a corner of the sheet to the next one up.
+struct Rail {
+    /// The span before it and the span after it.
+    between: [usize; 2],
+    ends: [usize; 2],
+    path: Vec<(f64, V)>,
+    /// The corner of the body it starts at, if it does.
+    from: Option<usize>,
+    /// Whether an edge that shrank away ends it.
+    met: bool,
+    made: Option<Use>,
+}
+
+/// A border of what moves, as it goes from the old place to the new one.
+struct Ring {
+    spans: Vec<Span>,
+    rails: Vec<Rail>,
+    /// Whether one face is beside all of it.
+    one: bool,
+}
+
+/// Where a corner between two spans stands while the border goes up.
+struct Corner {
+    at: usize,
+    from: Option<usize>,
+    path: Vec<(f64, V)>,
+    met: bool,
+}
+
+impl Corner {
+    fn end(&self) -> V {
+        self.path[self.path.len() - 1].1
+    }
+    fn place(&self, h: f64) -> V {
+        let k = self.path.iter().position(|(own, _)| *own >= h);
+        match k {
+            Some(0) => self.path[0].1,
+            Some(k) => {
+                let ((a, p), (b, q)) = (self.path[k - 1], self.path[k]);
+                add(p, mul(sub(q, p), (h - a) / (b - a).max(1e-12)))
+            }
+            None => self.end(),
+        }
+    }
+}
+
+/// The sheet as it is made.
+struct Build<'a, 'b> {
+    of: &'a Move<'b>,
+    out: Solid,
+    /// The corners of the body that the sheet has too.
+    old: BTreeMap<usize, usize>,
+    /// Where the corners inside the moved part went.
+    inner: BTreeMap<usize, usize>,
+    /// The new edges by the old ones.
+    edges: BTreeMap<usize, (usize, Run)>,
+    laid: Vec<Laid>,
+    on: BTreeSet<usize>,
+    settled: Vec<[Arc<Surface>; 2]>,
+    /// Strips of faces that stay.
+    strips: Vec<usize>,
+}
+
+fn back(u: Use) -> Use {
+    Use {
+        edge: u.edge,
+        forward: !u.forward,
+    }
+}
+
+fn carries(rim: &Rim) -> bool {
+    matches!(rim.beside, Beside::Carried | Beside::Wall)
+}
+
+impl Move<'_> {
+    /// The sheet that takes the place of what moves. `wide` is how far the new
+    /// plane goes on past the face where the body cuts it.
+    fn sheet(&mut self, wide: f64, dec: &mut Decider) -> Result<(Sheet, Vec<usize>), Refusal> {
+        let borders = self.borders()?;
+        let solid = self.read.solid;
+        let own = &*self;
+        let mut build = Build {
+            of: own,
+            out: Solid::default(),
+            old: BTreeMap::new(),
+            inner: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            laid: Vec::new(),
+            on: BTreeSet::new(),
+            settled: Vec::new(),
+            strips: Vec::new(),
+        };
+        let mut rings = Vec::with_capacity(borders.len());
+        for rims in borders {
+            rings.push(build.ring(rims, dec)?);
+        }
+        // The edges between two faces that move.
+        for face in own.moves.keys() {
+            for u in solid.faces[*face].loops.iter().flatten() {
+                let Some(other) = own.across(u.edge, *face) else {
+                    return Err(stop("a rounded face next to it closes on itself"));
+                };
+                if !own.moves.contains_key(&other) || build.edges.contains_key(&u.edge) {
+                    continue;
+                }
+                let e = &solid.edges[u.edge];
+                let ends = e.ends.map(|v| {
+                    if let Some(at) = build.inner.get(&v) {
+                        return *at;
+                    }
+                    let at = build.vertex(add(solid.vertices[v].p, own.lead(v)), 0.0);
+                    build.inner.insert(v, at);
+                    at
+                });
+                let points = ends.map(|v| build.out.vertices[v].p);
+                let old = Old {
+                    run: Run::of(e, true),
+                    tol: e.tol,
+                    closed: e.ends[0] == e.ends[1],
+                };
+                let run = build.placed(&old, *face, Other::Moves(other), points, dec)?;
+                let new = build.edge(&run, ends, 0.0);
+                build.edges.insert(u.edge, (new.edge, run));
+            }
+        }
+        for ring in &mut rings {
+            build.strips(ring, dec)?;
+        }
+        for face in own.moves.keys() {
+            build.moved_face(*face, &rings, wide)?;
+        }
+        let sheet = Sheet {
+            solid: build.out,
+            adds: own.by > 0.0,
+            reach: own.by.abs(),
+            settled: build.settled,
+            carried: own.carried(),
+            on: build.on,
+            gone: Vec::new(),
+            faces: own.moves.keys().copied().collect(),
+            laid: build.laid,
+        };
+        Ok((sheet, build.strips))
+    }
+
+    /// A point of a face beside the moved one that looks the same way and that
+    /// the move has taken away: the ground a boss stands on, or the flat on the
+    /// other side of a groove. The move has come to the end of what stands apart
+    /// from it, and would take all of it down too.
+    fn ledge(&self, after: &Read<'_>, dec: &mut Decider) -> Result<Option<V>, Refusal> {
+        let solid = self.read.solid;
+        let Surface::Plane(frame) = &*solid.faces[self.face].surface else {
+            return Ok(None);
+        };
+        // The face without its holes.
+        let own = &solid.faces[self.face];
+        let outer = super::write::outer_loop(solid, self.face);
+        let mut whole = solid.clone();
+        whole.faces = vec![Face {
+            loops: outer.map_or_else(Vec::new, |k| vec![own.loops[k].clone()]),
+            ..own.clone()
+        }];
+        let outline = Read::new(&whole, dec)?;
+        for (face, other) in solid.faces.iter().enumerate() {
+            let Surface::Plane(_) = &*other.surface else {
+                continue;
+            };
+            if self.moves.contains_key(&face) {
+                continue;
+            }
+            for p in self.read.points_in(face).into_iter().take(4) {
+                let h = dot(sub(p, frame.o), self.n);
+                if h * self.by < -1e-9
+                    || (h - self.by).abs() <= 1e-6
+                    || h.abs() > self.by.abs()
+                    || dot(self.read.normal(face, p), self.n) < 1.0 - 1e-6
+                {
+                    continue;
+                }
+                let on = |g: usize| {
+                    after.boxes[g].grown(1e-5).holds(p)
+                        && after.solid.faces[g].surface.foot(p, None).signed.abs() <= 1e-5
+                        && after.beside(g, p, 1e-5) != Place::Out
+                };
+                dec.charge_work(4)?;
+                if (0..after.solid.faces.len()).any(on) {
+                    continue;
+                }
+                if outline.place(0, along(p, self.n, -h), 1e-6) == Place::Out {
+                    return Ok(Some(p));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The heights over the old plane between which the move may change the
+    /// body.
+    fn heights(&self) -> [f64; 2] {
+        let solid = self.read.solid;
+        let start = match &*solid.faces[self.face].surface {
+            Surface::Plane(frame) => frame.o,
+            _ => [0.0; 3],
+        };
+        let mut span = [self.by.min(0.0), self.by.max(0.0)];
+        for (face, by) in &self.moves {
+            for u in solid.faces[*face].loops.iter().flatten() {
+                let e = &solid.edges[u.edge];
+                for t in e.curve.samples(e.range) {
+                    let p = e.curve.point(t);
+                    for p in [p, add(p, *by)] {
+                        let h = dot(sub(p, start), self.n);
+                        span = [span[0].min(h), span[1].max(h)];
+                    }
+                }
+            }
+        }
+        span
+    }
+}
+
+impl Build<'_, '_> {
+    fn vertex(&mut self, p: V, tol: f64) -> usize {
+        self.out.vertices.push(Vertex { p, tol });
+        self.out.vertices.len() - 1
+    }
+
+    fn old_corner(&mut self, v: usize) -> usize {
+        if let Some(own) = self.old.get(&v) {
+            return *own;
+        }
+        let Vertex { p, tol } = self.of.read.solid.vertices[v];
+        let own = self.vertex(p, tol);
+        self.old.insert(v, own);
+        own
+    }
+
+    /// Adds an edge from one corner to another and gives its use that way.
+    fn edge(&mut self, run: &Run, ends: [usize; 2], tol: f64) -> Use {
+        for (t, v) in [(run.from, ends[0]), (run.to, ends[1])] {
+            let gap = dist(run.curve.point(t), self.out.vertices[v].p);
+            let own = &mut self.out.vertices[v].tol;
+            *own = own.max(1.1 * gap);
+        }
+        let forward = run.from <= run.to;
+        let (low, high) = (run.from.min(run.to), run.from.max(run.to));
+        let curve = match &*run.curve {
+            Curve::Spline(s) if low < s.domain()[0] || high > s.domain()[1] => {
+                Arc::new(Curve::Spline(s.carried_to([low, high])))
+            }
+            _ => Arc::clone(&run.curve),
+        };
+        self.out.edges.push(Edge {
+            curve,
+            range: [low, high],
+            ends: if forward { ends } else { [ends[1], ends[0]] },
+            tol,
+        });
+        Use {
+            edge: self.out.edges.len() - 1,
+            forward,
+        }
+    }
+
+    /// The new place of an edge of what moves, between its corners' new ones.
+    fn placed(
+        &self,
+        old: &Old,
+        own: usize,
+        other: Other,
+        ends: [V; 2],
+        dec: &mut Decider,
+    ) -> Result<Run, Refusal> {
+        let solid = self.of.read.solid;
+        let curve = &old.run.curve;
+        let [from, to] = [old.run.from, old.run.to];
+        let starts = [curve.point(from), curve.point(to)];
+        let middle = curve.point(old.middle());
+        let holds = [
+            Hold::new(&solid.faces[own].surface, self.of.moves[&own]),
+            match &other {
+                Other::Stays(surface) => Hold::new(surface, [0.0; 3]),
+                Other::Moves(face) => Hold::new(&solid.faces[*face].surface, self.of.moves[face]),
+            },
+        ];
+        let closes = || stop(format!("the edge near {} shrinks to nothing", at(middle)));
+        let missed = || {
+            stop(format!(
+                "the moved face does not meet the face next to it near {}",
+                at(middle)
+            ))
+        };
+        // The same curve moved, where it lies on both faces there.
+        let ways = [
+            holds[0].shift,
+            holds[1].shift,
+            sub(ends[0], starts[0]),
+            sub(ends[1], starts[1]),
+        ];
+        let samples = old.samples();
+        for by in ways {
+            let fits = samples.iter().all(|t| {
+                let p = add(curve.point(*t), by);
+                holds
+                    .iter()
+                    .all(|h| h.off(p).0.abs() <= 1e-7 + 1.5 * old.tol)
+            });
+            if !fits {
+                continue;
+            }
+            let next = moved_curve(curve, by);
+            let near = 2e-6 + 2.0 * old.tol;
+            let mut at = [from, to];
+            let mut good = true;
+            for k in 0..2 {
+                if dist(add(starts[k], by), ends[k]) <= near {
+                    continue;
+                }
+                let t = next.project(ends[k], at[k]);
+                let turn = next.period().unwrap_or(0.0);
+                let t = [t, t + turn, t - turn]
+                    .into_iter()
+                    .min_by(|x, y| (x - at[k]).abs().total_cmp(&(y - at[k]).abs()))
+                    .unwrap_or(t);
+                good &= dist(next.point(t), ends[k]) <= 1e-5 + near;
+                at[k] = t;
+            }
+            if !good {
+                continue;
+            }
+            if old.closed {
+                // One corner, and once round from it.
+                at[1] = at[0] + (to - from);
+            } else if (at[1] - at[0]) * (to - from) <= 0.0 {
+                return Err(closes());
+            }
+            return Ok(Run {
+                curve: Arc::new(next),
+                from: at[0],
+                to: at[1],
+            });
+        }
+        let Other::Stays(other) = other else {
+            return Err(missed());
+        };
+        let own = &self.of.moved[&own].0;
+        // A point of the new edge beside the middle of the old one.
+        let mut near = middle;
+        for k in 1..=STEPS {
+            let holds = [
+                Hold::new(&holds[0].surface, mul(holds[0].shift, share(k))),
+                Hold::new(&other, [0.0; 3]),
+            ];
+            near = settle(near, &holds, self.of.far()).0;
+        }
+        if old.closed {
+            // An edge that has gone through one point is the other way round.
+            if dot(sub(near, ends[0]), sub(middle, starts[0])) <= 0.0 {
+                return Err(closes());
+            }
+            let mut place = super::geom::Bounds::EMPTY;
+            for t in &samples {
+                place.take(curve.point(*t));
+            }
+            place.take(near);
+            place.take(ends[0]);
+            let place = place.grown(2.0 * self.of.by.abs() + 0.5 * place.size());
+            let found = sections(own, &other, &place, &[], dec)?.curves;
+            let best = found
+                .into_iter()
+                .filter(|s| s.closed)
+                .map(|s| {
+                    let t = s.curve.project(ends[0], 0.5 * (s.range[0] + s.range[1]));
+                    (dist(s.curve.point(t), ends[0]), t, s)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, t, s)) = best.filter(|best| best.0 <= self.of.give()) else {
+                return Err(missed());
+            };
+            let turn = s.range[1] - s.range[0];
+            let (next, start) = match s.curve {
+                Curve::Spline(c) => {
+                    let [low, high] = c.domain();
+                    let inside = t > low + 1e-9 * turn && t < high - 1e-9 * turn;
+                    let c = if inside { c.rolled(t) } else { c };
+                    let start = c.domain()[0];
+                    (Curve::Spline(c), start)
+                }
+                next => (next, t),
+            };
+            let same = next
+                .tangent(next.project(near, start))
+                .zip(curve.tangent(old.middle()))
+                .is_none_or(|(a, b)| dot(a, b) > 0.0);
+            let run = if same == (to > from) {
+                [start, start + turn]
+            } else {
+                [start + turn, start]
+            };
+            return Ok(Run {
+                curve: Arc::new(next),
+                from: run[0],
+                to: run[1],
+            });
+        }
+        let mut place = super::geom::Bounds::EMPTY;
+        for p in [ends[0], ends[1], near] {
+            place.take(p);
+        }
+        let place = place.grown(0.5 * place.size() + 1e-3);
+        let mut found = None;
+        if has_closed_form(own, &other, &place) {
+            found = shared(own, &other, ends, near, dec)?.map(|(curve, range, turned)| {
+                let [a, b] = if turned { [range[1], range[0]] } else { range };
+                (curve, a, b)
+            });
+        }
+        if found.is_none() {
+            found =
+                between(own, &other, ends, near, dec)?.map(|s| (s.curve, s.range[0], s.range[1]));
+        }
+        let (curve, from, to) = found.ok_or_else(missed)?;
+        Ok(Run {
+            curve: Arc::new(curve),
+            from,
+            to,
+        })
+    }
+
+    /// The edges of some rims as one, where they lie on one curve.
+    fn old_of(&self, rims: &[Rim]) -> Old {
+        let solid = self.of.read.solid;
+        let of = |rim: &Rim| &solid.edges[rim.edge];
+        let first = &rims[0];
+        let mut run = Run::of(of(first), first.forward);
+        let mut tol = of(first).tol;
+        for rim in &rims[1..] {
+            let e = of(rim);
+            let next = Run::of(e, rim.forward);
+            tol = tol.max(e.tol);
+            if *e.curve == *run.curve {
+                let turn = run.curve.period().unwrap_or(0.0);
+                let by = if turn > 0.0 {
+                    ((run.to - next.from) / turn).round() * turn
+                } else {
+                    0.0
+                };
+                run.to = next.to + by;
+            }
+        }
+        let ends = of(first).ends;
+        Old {
+            run,
+            tol,
+            closed: rims.len() == 1 && ends[0] == ends[1],
+        }
+    }
+
+    /// Follows a border from the old place to the new one.
+    ///
+    /// Each corner goes along the line its two neighbours share. An edge that
+    /// comes to nothing before the end leaves its two neighbours to meet each
+    /// other, and a new corner goes on from there. These are the edge events of
+    /// a straight skeleton (Aichholzer and Aurenhammer, "Straight skeletons for
+    /// general polygonal figures in the plane", 1996), taken on the surfaces
+    /// themselves.
+    fn ring(&mut self, rims: Vec<Rim>, dec: &mut Decider) -> Result<Ring, Refusal> {
+        let own = self.of;
+        let solid = own.read.solid;
+        let count = rims.len();
+        let joins = |a: &Rim, b: &Rim| {
+            a.beside == Beside::Carried
+                && b.beside == Beside::Carried
+                && a.own == b.own
+                && a.other == b.other
+                && a.smooth == b.smooth
+        };
+        let one = rims
+            .iter()
+            .all(|rim| carries(rim) && rim.other == rims[0].other)
+            && (count == 1 || rims.iter().all(|rim| rim.beside == Beside::Carried));
+        // Spans begin where two rims do not join.
+        let first = (0..count).find(|k| one || !joins(&rims[(k + count - 1) % count], &rims[*k]));
+        let first = first.unwrap_or(0);
+        let mut spans: Vec<Span> = Vec::new();
+        for k in 0..count {
+            let rim = rims[(first + k) % count];
+            match spans.last_mut() {
+                Some(span) if !one && joins(&span.rims[span.rims.len() - 1], &rim) => {
+                    span.rims.push(rim);
+                }
+                _ => spans.push(Span {
+                    rims: vec![rim],
+                    top: None,
+                }),
+            }
+        }
+        let n = spans.len();
+        let last = |s: &Span| s.rims[s.rims.len() - 1];
+        // The corner before each span.
+        let mut corners: BTreeMap<usize, Corner> = BTreeMap::new();
+        for k in 0..n {
+            let (a, b) = (last(&spans[(k + n - 1) % n]), spans[k].rims[0]);
+            // Nothing is made beside a corner that the body cuts off.
+            if a.beside == Beside::Cut && b.beside == Beside::Cut {
+                continue;
+            }
+            let v = solid.run(Use {
+                edge: b.edge,
+                forward: b.forward,
+            })[0];
+            dec.charge_work(64)?;
+            let path = own.track(v, [&a, &b], dec)?;
+            let at = self.old_corner(v);
+            corners.insert(
+                k,
+                Corner {
+                    at,
+                    from: Some(v),
+                    path,
+                    met: false,
+                },
+            );
+        }
+        let mut rails: Vec<Rail> = Vec::new();
+        let mut alive: Vec<usize> = (0..n).collect();
+        // A border of a flat alone, or a part of one, may lose edges.
+        let flat = |s: &Span| own.flats.contains(&s.rims[0].own);
+        while !one {
+            let m = alive.len();
+            let mut next: Option<(f64, usize, V)> = None;
+            for i in 0..m {
+                let [a, s, c] = [(i + m - 1) % m, i, (i + 1) % m].map(|i| alive[i]);
+                if !carries(&spans[s].rims[0]) || ![a, s, c].iter().all(|k| flat(&spans[*k])) {
+                    continue;
+                }
+                let (Some(low), Some(high)) = (corners.get(&s), corners.get(&c)) else {
+                    continue;
+                };
+                let old = self.old_of(&spans[s].rims);
+                let surface = own.next_to(&spans[s].rims[0]);
+                let start = old.run.curve.point(old.middle());
+                let way = old.run.curve.tangent(old.middle()).unwrap_or(own.n);
+                let way = if old.run.to >= old.run.from {
+                    way
+                } else {
+                    mul(way, -1.0)
+                };
+                let turn = dot(cross(own.n, surface.foot(start, None).normal), way).signum();
+                // Which way the edge would run at a height, against its way.
+                let mut p = start;
+                let mut gone = None;
+                let floor = low.path[0].0.max(high.path[0].0);
+                for k in 0..=STEPS {
+                    let h = floor + (1.0 - floor) * share(k);
+                    let holds = [own.plane_at(h), Hold::new(&surface, [0.0; 3])];
+                    p = settle(p, &holds, own.far()).0;
+                    let way = mul(cross(own.n, surface.foot(p, None).normal), turn);
+                    let long = dot(sub(high.place(h), low.place(h)), way);
+                    if k > 0 && long <= 2e-6 * norm(way) {
+                        gone = Some(h);
+                        break;
+                    }
+                }
+                dec.charge_work(32)?;
+                let Some(h) = gone else { continue };
+                if m <= 2 {
+                    return Err(stop("the face shrinks to nothing"));
+                }
+                let holds = [a, s, c].map(|k| {
+                    let rims = &spans[k].rims;
+                    let rim = if k == a {
+                        &rims[rims.len() - 1]
+                    } else {
+                        &rims[0]
+                    };
+                    Hold::new(&own.next_to(rim), [0.0; 3])
+                });
+                let middle = mul(add(low.place(h), high.place(h)), 0.5);
+                let (tip, off) = settle(middle, &holds, own.far());
+                let at_share = dot(sub(tip, start), own.n) / own.by;
+                if off > own.give() || !(floor - 1e-6..=1.0 + 1e-6).contains(&at_share) {
+                    return Err(stop(format!(
+                        "the edge near {} shrinks to nothing",
+                        at(start)
+                    )));
+                }
+                if next.is_none_or(|best| at_share < best.0) {
+                    next = Some((at_share, i, tip));
+                }
+            }
+            let Some((h, i, tip)) = next else { break };
+            let m = alive.len();
+            let [a, s, c] = [(i + m - 1) % m, i, (i + 1) % m].map(|i| alive[i]);
+            let made = self.vertex(tip, 0.0);
+            for (left, right) in [(a, s), (s, c)] {
+                let corner = corners
+                    .remove(&right)
+                    .ok_or_else(|| stop("a corner is lost"))?;
+                let mut path: Vec<(f64, V)> = corner.path;
+                path.retain(|(own, _)| *own < h - 1e-9);
+                path.push((h, tip));
+                rails.push(Rail {
+                    between: [left, right],
+                    ends: [corner.at, made],
+                    path,
+                    from: corner.from,
+                    met: true,
+                    made: None,
+                });
+            }
+            let path = own.climb(
+                tip,
+                h.min(1.0 - 1e-9),
+                None,
+                [&last(&spans[a]), &spans[c].rims[0]],
+            )?;
+            corners.insert(
+                c,
+                Corner {
+                    at: made,
+                    from: None,
+                    path,
+                    met: true,
+                },
+            );
+            alive.remove(i);
+        }
+        // The new corners, and the last line to each.
+        let mut tops: BTreeMap<usize, usize> = BTreeMap::new();
+        for (k, corner) in corners {
+            let q = corner.end();
+            let to = self.vertex(q, 0.0);
+            tops.insert(k, to);
+            if let Some(v) = corner.from {
+                self.inner.entry(v).or_insert(to);
+            }
+            let i = alive.iter().position(|s| *s == k).unwrap_or(0);
+            let before = alive[(i + alive.len() - 1) % alive.len()];
+            rails.push(Rail {
+                between: [before, k],
+                ends: [corner.at, to],
+                path: corner.path,
+                from: corner.from,
+                met: corner.met,
+                made: None,
+            });
+        }
+        for (i, k) in alive.iter().enumerate() {
+            let rims = spans[*k].rims.clone();
+            let rim = rims[0];
+            if rim.beside == Beside::Cut {
+                continue;
+            }
+            let next = alive[(i + 1) % alive.len()];
+            let ends = [tops[k], tops[&next]];
+            let points = ends.map(|v| self.out.vertices[v].p);
+            let old = self.old_of(&rims);
+            let run = self.placed(&old, rim.own, Other::Stays(own.next_to(&rim)), points, dec)?;
+            let u = self.edge(&run, ends, 0.0);
+            if rim.beside == Beside::On {
+                self.on.insert(u.edge);
+                self.settled.push([
+                    Arc::clone(&solid.faces[rim.other].surface),
+                    Arc::clone(&own.moved[&rim.own].0),
+                ]);
+            }
+            // As the edge itself runs, whichever way it was gone along.
+            let way = if rim.forward {
+                run.clone()
+            } else {
+                run.turned()
+            };
+            self.edges.insert(rim.edge, (u.edge, way));
+            spans[*k].top = Some((u, run));
+        }
+        Ok(Ring { spans, rails, one })
+    }
+
+    /// The line a corner of the border runs along between two faces that stay.
+    fn line(&mut self, rail: &Rail, rims: [&Rim; 2], dec: &mut Decider) -> Result<Use, Refusal> {
+        let read = self.of.read;
+        let solid = read.solid;
+        let points: Vec<V> = rail.path.iter().map(|(_, p)| *p).collect();
+        let [p, q] = [points[0], points[points.len() - 1]];
+        // The body's own edge between the two, carried on.
+        let near = rail.from.and_then(|v| {
+            (0..solid.edges.len())
+                .find(|edge| {
+                    solid.edges[*edge].ends.contains(&v)
+                        && rims
+                            .iter()
+                            .all(|rim| rim.edge != *edge && rim.beside != Beside::Wall)
+                        && self.of.across(*edge, rims[0].other) == Some(rims[1].other)
+                })
+                .map(|edge| (v, edge))
+        });
+        if let Some((v, edge)) = near {
+            let e = &solid.edges[edge];
+            let k = usize::from(e.ends[0] != v);
+            let t = e.curve.project(q, e.range[k]);
+            let t = match e.curve.period() {
+                Some(turn) => t + ((e.range[k] - t) / turn).round() * turn,
+                None => t,
+            };
+            let own =
+                !matches!(*e.curve, Curve::Spline(_)) || (e.range[0]..=e.range[1]).contains(&t);
+            if own && dist(e.curve.point(t), q) <= 1e-6 + 2.0 * e.tol {
+                let run = Run {
+                    curve: Arc::clone(&e.curve),
+                    from: e.range[k],
+                    to: t,
+                };
+                return Ok(self.edge(&run, rail.ends, e.tol));
+            }
+        }
+        let [a, b] = rims.map(|rim| self.of.next_to(rim));
+        let middle = points[points.len() / 2];
+        let mut place = super::geom::Bounds::EMPTY;
+        for p in &points {
+            place.take(*p);
+        }
+        let place = place.grown(0.5 * place.size() + 1e-3);
+        let level = norm(cross(a.foot(q, None).normal, b.foot(q, None).normal)) < SMOOTH;
+        let mut found = None;
+        if !level && dist(p, q) > 1e-5 {
+            if has_closed_form(&a, &b, &place) {
+                found = shared(&a, &b, [p, q], middle, dec)?.map(|(curve, range, turned)| {
+                    let [x, y] = if turned { [range[1], range[0]] } else { range };
+                    (curve, x, y)
+                });
+            } else {
+                found = between(&a, &b, [p, q], middle, dec)?
+                    .map(|s| (s.curve, s.range[0], s.range[1]));
+            }
+        }
+        // Two faces that touch along the line, or a loose corner that is on
+        // neither: the way the corner went.
+        let (curve, from, to) = found.unwrap_or_else(|| {
+            let line = Curve::Line {
+                o: p,
+                d: unit(sub(q, p)).unwrap_or(self.of.n),
+            };
+            let straight = points
+                .iter()
+                .all(|r| dist(line.point(line.project(*r, 0.0)), *r) <= 1e-7);
+            if straight {
+                return (line, 0.0, dist(p, q));
+            }
+            let steps = points.len() - 1;
+            let of = |s: f64| {
+                let at = (s * steps as f64).clamp(0.0, steps as f64);
+                let k = (at.floor() as usize).min(steps - 1);
+                let start = add(points[k], mul(sub(points[k + 1], points[k]), at - k as f64));
+                let holds = [Hold::new(&a, [0.0; 3]), Hold::new(&b, [0.0; 3])];
+                settle(start, &holds, self.of.far()).0
+            };
+            (threaded(&of, steps), 0.0, 1.0)
+        });
+        let run = Run {
+            curve: Arc::new(curve),
+            from,
+            to,
+        };
+        Ok(self.edge(&run, rail.ends, 0.0))
+    }
+
+    /// How far a strip goes on past a face that will cut it.
+    fn over(&self, way: V, other: V) -> f64 {
+        let lean = dot(way, other).abs().max(0.1);
+        let least = 0.01 + 0.05 * self.of.by.abs() + 20.0 * self.of.read.solid.tolerance();
+        least / lean
+    }
+
+    /// A border across a surface between two points of it.
+    fn side(&mut self, surface: &Surface, ends: [usize; 2]) -> Use {
+        let [a, b] = ends.map(|v| self.out.vertices[v].p);
+        let onto = |p: V| surface.point(surface.foot(p, None).uv);
+        let straight = (1..8).all(|k| {
+            let p = add(a, mul(sub(b, a), f64::from(k) / 8.0));
+            surface.foot(p, None).signed.abs() <= 1e-7
+        });
+        let run = if straight {
+            Run {
+                curve: Arc::new(Curve::Line {
+                    o: a,
+                    d: unit(sub(b, a)).unwrap_or(self.of.n),
+                }),
+                from: 0.0,
+                to: dist(a, b),
+            }
+        } else {
+            let of = |s: f64| onto(add(a, mul(sub(b, a), s)));
+            Run {
+                curve: Arc::new(threaded(&of, 8)),
+                from: 0.0,
+                to: 1.0,
+            }
+        };
+        self.edge(&run, ends, 0.0)
+    }
+
+    /// An edge carried on past one of its ends, away from the corner there, and
+    /// its new end.
+    fn beyond(&mut self, run: &Run, end: bool, by: f64, corner: usize) -> (Use, usize) {
+        let t = run.past(end, by);
+        let far = self.vertex(run.curve.point(t), 0.0);
+        let on = Run {
+            curve: Arc::clone(&run.curve),
+            from: if end { run.to } else { t },
+            to: if end { t } else { run.from },
+        };
+        let ends = if end { [corner, far] } else { [far, corner] };
+        (self.edge(&on, ends, 0.0), far)
+    }
+
+    /// The strips that carry the faces beside a border on to it.
+    fn strips(&mut self, ring: &mut Ring, dec: &mut Decider) -> Result<(), Refusal> {
+        let solid = self.of.read.solid;
+        let n = ring.spans.len();
+        let strip = |ring: &Ring, k: usize| carries(&ring.spans[k].rims[0]);
+        // Two spans one after another on one face are one strip.
+        let goes_on = |ring: &Ring, k: usize| {
+            let (a, b) = (&ring.spans[k].rims[0], &ring.spans[(k + 1) % n].rims[0]);
+            n > 1
+                && a.beside == Beside::Carried
+                && b.beside == Beside::Carried
+                && a.other == b.other
+        };
+        for start in 0..n {
+            let first = if ring.one {
+                start == 0
+            } else {
+                strip(ring, start) && !goes_on(ring, (start + n - 1) % n)
+            };
+            if !first {
+                continue;
+            }
+            let mut all = vec![start];
+            while all.len() < n && goes_on(ring, all[all.len() - 1]) {
+                all.push((all[all.len() - 1] + 1) % n);
+            }
+            let rim = ring.spans[start].rims[0];
+            let surface = self.of.next_to(&rim);
+            let (mut low, mut high) = (Vec::new(), Vec::new());
+            for k in &all {
+                for rim in ring.spans[*k].rims.clone() {
+                    let e = &solid.edges[rim.edge];
+                    let u = Use {
+                        edge: rim.edge,
+                        forward: rim.forward,
+                    };
+                    let ends = solid.run(u).map(|v| self.old_corner(v));
+                    low.push(self.edge(&Run::of(e, rim.forward), ends, e.tol));
+                }
+                high.extend(ring.spans[*k].top.as_ref().map(|top| top.0));
+            }
+            let turned: Vec<Use> = high.iter().rev().map(|u| back(*u)).collect();
+            let loops = if ring.one {
+                vec![low, turned]
+            } else {
+                let mut row = low;
+                row.extend(self.end(ring, all[all.len() - 1], true, &surface, dec)?);
+                row.extend(turned);
+                let up = self.end(ring, start, false, &surface, dec)?;
+                row.extend(up.iter().rev().map(|u| back(*u)));
+                vec![row]
+            };
+            let (same, origins) = if rim.beside == Beside::Wall {
+                let e = &solid.edges[rim.edge];
+                let p = e.curve.point(e.middle());
+                let way = self.of.way(rim.edge, rim.forward, e.middle());
+                let out = cross(way.unwrap_or([0.0; 3]), mul(self.of.n, self.of.by.signum()));
+                (
+                    dot(surface.foot(p, None).normal, out) > 0.0,
+                    solid.faces[rim.own].origins.clone(),
+                )
+            } else {
+                let face = &solid.faces[rim.other];
+                self.strips.push(self.out.faces.len());
+                (face.same, face.origins.clone())
+            };
+            self.out.faces.push(Face {
+                surface,
+                same,
+                loops,
+                points: Vec::new(),
+                origins,
+                tol: 0.0,
+                body: 0,
+            });
+        }
+        Ok(())
+    }
+
+    /// How a strip ends beside its last span, or its first: from the old border
+    /// up to the new one.
+    fn end(
+        &mut self,
+        ring: &mut Ring,
+        k: usize,
+        last: bool,
+        surface: &Arc<Surface>,
+        dec: &mut Decider,
+    ) -> Result<Vec<Use>, Refusal> {
+        let solid = self.of.read.solid;
+        let side = usize::from(!last);
+        let mine: Vec<usize> = (0..ring.rails.len())
+            .filter(|i| ring.rails[*i].between[side] == k)
+            .collect();
+        let own = if last {
+            ring.spans[k].rims[ring.spans[k].rims.len() - 1]
+        } else {
+            ring.spans[k].rims[0]
+        };
+        let mut out = Vec::new();
+        for i in mine {
+            if let Some(made) = ring.rails[i].made {
+                out.push(made);
+                continue;
+            }
+            let o = ring.rails[i].between[1 - side];
+            let other = if last {
+                ring.spans[o].rims[0]
+            } else {
+                ring.spans[o].rims[ring.spans[o].rims.len() - 1]
+            };
+            let rail = &ring.rails[i];
+            let q = rail.path[rail.path.len() - 1].1;
+            let [m, n] = [surface, &self.of.next_to(&other)].map(|s| s.foot(q, None).normal);
+            let level = norm(cross(m, n)) < 20.0 * SMOOTH;
+            let cut = other.beside == Beside::Cut;
+            // Where the neighbour already runs up beside the face that cuts, the
+            // two have an edge there, and the strip ends on it.
+            let there = rail
+                .from
+                .filter(|_| cut && own.beside == Beside::Carried)
+                .and_then(|v| Some((v, self.of.edge_to(v, [own.other, other.other], q)?)));
+            if let Some((v, (edge, t))) = there {
+                let e = &solid.edges[edge];
+                let run = Run {
+                    curve: Arc::clone(&e.curve),
+                    from: e.range[usize::from(e.ends[0] != v)],
+                    to: t,
+                };
+                let ends = rail.ends;
+                out.push(self.edge(&run, ends, e.tol));
+                continue;
+            }
+            if !cut || level || rail.met {
+                let rims = if last { [&own, &other] } else { [&other, &own] };
+                let u = self.line(&ring.rails[i], rims, dec)?;
+                if carries(&other) {
+                    ring.rails[i].made = Some(u);
+                } else {
+                    self.on.insert(u.edge);
+                    self.settled.push([
+                        Arc::clone(&solid.faces[other.other].surface),
+                        Arc::clone(surface),
+                    ]);
+                }
+                out.push(u);
+                continue;
+            }
+            // The body cuts the strip off there, so it goes on a little past.
+            let ends = rail.ends;
+            let old = Run::of(&solid.edges[own.edge], own.forward);
+            let Some((_, new)) = ring.spans[k].top.clone() else {
+                return Err(stop("an edge beside the face shrinks to nothing"));
+            };
+            let t = if last {
+                [old.to, new.to]
+            } else {
+                [old.from, new.from]
+            };
+            let by = [(&old, t[0]), (&new, t[1])].map(|(run, t)| {
+                let way = run.curve.tangent(t).unwrap_or([0.0; 3]);
+                self.over(way, n)
+            });
+            let (low, a) = self.beyond(&old, last, by[0], ends[0]);
+            let (high, b) = self.beyond(&new, last, by[1], ends[1]);
+            let side = self.side(surface, [a, b]);
+            out.extend(if last {
+                [low, side, back(high)]
+            } else {
+                [back(low), side, high]
+            });
+        }
+        Ok(out)
+    }
+
+    /// A face that moves, in its new place.
+    fn moved_face(&mut self, face: usize, rings: &[Ring], wide: f64) -> Result<(), Refusal> {
+        let solid = self.of.read.solid;
+        let f = &solid.faces[face];
+        let (surface, kept) = self.of.moved[&face].clone();
+        let cut: BTreeSet<usize> = rings
+            .iter()
+            .flat_map(|ring| ring.spans.iter().flat_map(|span| &span.rims))
+            .filter(|rim| rim.beside == Beside::Cut)
+            .map(|rim| rim.edge)
+            .collect();
+        let outer = super::write::outer_loop(solid, face);
+        // None for an edge that has shrunk away or is one with the edge before.
+        let new = |build: &Self, u: &Use| {
+            let (edge, run) = build.edges.get(&u.edge)?;
+            // The new edge runs the way the old one did, or was stored turned.
+            let same = run.from <= run.to;
+            Some(Use {
+                edge: *edge,
+                forward: u.forward == same,
+            })
+        };
+        let flat = self.of.flats.contains(&face);
+        let mut loops = Vec::new();
+        let mut laid = Vec::new();
+        let mut open = false;
+        for (k, row) in f.loops.iter().enumerate() {
+            let cuts = row.iter().filter(|u| cut.contains(&u.edge)).count();
+            if cuts == 0 {
+                loops.push(row.iter().filter_map(|u| new(self, u)).collect());
+                continue;
+            }
+            open |= Some(k) == outer || outer.is_none();
+            if cuts == row.len() {
+                // The body bounds the face there by itself.
+                if !flat && Some(k) == outer {
+                    return Err(stop("a rounded face next to it is cut all round"));
+                }
+                continue;
+            }
+            if flat {
+                laid.extend(
+                    row.iter()
+                        .filter(|u| !cut.contains(&u.edge))
+                        .filter_map(|u| new(self, u)),
+                );
+                continue;
+            }
+            loops.push(self.hanging(face, &surface, row, &cut)?);
+        }
+        let own = self.out.faces.len();
+        if flat && open {
+            // A rectangle in the new plane round all of the face.
+            let frame = surface
+                .plane_frame()
+                .copied()
+                .ok_or_else(|| stop("only a flat face can be moved this way"))?;
+            let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for face in self.of.moves.keys() {
+                for u in solid.faces[*face].loops.iter().flatten() {
+                    for p in &self.of.read.chords[u.edge].p {
+                        let l = frame.local(*p);
+                        for i in 0..2 {
+                            span[i] = [span[i][0].min(l[i]), span[i][1].max(l[i])];
+                        }
+                    }
+                }
+            }
+            let corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[i, j]: [usize; 2]| {
+                let x = span[0][i] + if i == 0 { -wide } else { wide };
+                let y = span[1][j] + if j == 0 { -wide } else { wide };
+                self.vertex(frame.point([x, y, 0.0]), 0.0)
+            });
+            let mut row: Vec<Use> = (0..4)
+                .map(|k| self.side(&surface, [corners[k], corners[(k + 1) % 4]]))
+                .collect();
+            if f.same != kept {
+                row.reverse();
+                for u in &mut row {
+                    *u = back(*u);
+                }
+            }
+            loops.insert(0, row);
+        }
+        self.laid.extend(laid.into_iter().map(|u| Laid {
+            edge: u.edge,
+            face: own,
+            forward: u.forward,
+        }));
+        self.out.faces.push(Face {
+            surface,
+            same: f.same == kept,
+            loops,
+            points: Vec::new(),
+            origins: f.origins.clone(),
+            tol: 0.0,
+            body: 0,
+        });
+        Ok(())
+    }
+
+    /// The boundary of a moved rounding that hangs over past the faces that will
+    /// cut it.
+    fn hanging(
+        &mut self,
+        face: usize,
+        surface: &Arc<Surface>,
+        row: &[Use],
+        cut: &BTreeSet<usize>,
+    ) -> Result<Vec<Use>, Refusal> {
+        let count = row.len();
+        let stays = |k: usize| !cut.contains(&row[k % count].edge);
+        let first = (0..count)
+            .find(|k| stays(*k) && !stays(k + count - 1))
+            .ok_or_else(|| stop("a rounded face next to it is cut all round"))?;
+        let mut out = Vec::new();
+        let mut k = first;
+        while k < first + count {
+            // A run of edges that stay, then one of edges that are cut.
+            let start = k;
+            while k < first + count && stays(k) {
+                k += 1;
+            }
+            let last = k - 1;
+            while k < first + count && !stays(k) {
+                k += 1;
+            }
+            let ends = [start, last].map(|k| {
+                let u = row[k % count];
+                let run = &self.edges[&u.edge].1;
+                if u.forward { run.clone() } else { run.turned() }
+            });
+            let own = |build: &Self, k: usize| {
+                let u = row[k % count];
+                let (edge, run) = &build.edges[&u.edge];
+                Use {
+                    edge: *edge,
+                    forward: u.forward == (run.from <= run.to),
+                }
+            };
+            let mut parts = Vec::new();
+            for (end, at) in [(false, start), (true, last)] {
+                let u = own(self, at);
+                let corner = self.out.run(u)[usize::from(end)];
+                // The face that cuts it there.
+                let next = row[if end { at + 1 } else { at + count - 1 } % count];
+                let p = self.out.vertices[corner].p;
+                let n = self
+                    .of
+                    .across(next.edge, face)
+                    .map_or([0.0; 3], |g| self.of.stays(g).foot(p, None).normal);
+                let run = &ends[usize::from(end)];
+                let t = if end { run.to } else { run.from };
+                let way = run.curve.tangent(t).unwrap_or([0.0; 3]);
+                let by = self.over(way, n);
+                parts.push(self.beyond(run, end, by, corner));
+            }
+            let [(before, from), (after, to)] = [parts[0], parts[1]];
+            let kept: Vec<Use> = (start..=last).map(|k| own(self, k)).collect();
+            out.push((from, before, kept, after, to));
+        }
+        let mut all = Vec::new();
+        for (k, (_, before, own, after, far)) in out.iter().enumerate() {
+            all.push(*before);
+            all.extend(own);
+            all.push(*after);
+            let next = out[(k + 1) % out.len()].0;
+            all.push(self.side(surface, [*far, next]));
+        }
+        Ok(all)
+    }
+}
+
+/// Moves a flat face along its outward normal. The result has its faces in
+/// their names.
+fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, Refusal> {
+    let read = Read::new(lump, dec)?;
+    let mut own = Move::new(&read, face, by)?;
+    let size = read.bounds.size();
+    let gone = |p: V| stop(format!("the body beside the face ends near {}", at(p)));
+    let mut wide = 0.02 * size + 2.0 * by.abs();
+    let (mut solid, made, strips, near) = loop {
+        let (sheet, strips) = own.sheet(wide, dec)?;
+        if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
+            for (i, f) in sheet.solid.faces.iter().enumerate() {
+                eprintln!(
+                    "face {i} {:?} same {} loops {:?}",
+                    f.surface, f.same, f.loops
+                );
+            }
+            for (i, e) in sheet.solid.edges.iter().enumerate() {
+                let p = e.range.map(|t| e.curve.point(t));
+                eprintln!("edge {i} {:?} {:?} tol {:.1e}", e.ends, p, e.tol);
+            }
+            eprintln!("laid {:?} on {:?}", sheet.laid, sheet.on);
+        }
+        match glue(lump, &sheet, dec)? {
+            Glued::Done(solid, made, _, near) => break (solid, made, strips, near),
+            Glued::Short(p) if wide > size => return Err(gone(p)),
+            Glued::Short(_) => wide *= 6.0,
+            Glued::Crossed(p) => {
+                return Err(stop(format!(
+                    "the moved face runs into a face next to it near {}",
+                    at(p)
+                )));
+            }
+            Glued::Wide | Glued::Lost => return Err(stop("nothing is left of the body")),
+        }
+    };
+    // A strip is part of the face it carries on.
+    let mut pieces: Vec<usize> = made
+        .iter()
+        .filter(|(_, face)| strips.contains(face))
+        .map(|(face, _)| *face)
+        .collect();
+    let fresh: Vec<Arc<Surface>> = made
+        .iter()
+        .map(|(face, _)| Arc::clone(&solid.faces[*face].surface))
+        .collect();
+    pieces.sort_unstable();
+    for piece in pieces.into_iter().rev() {
+        if let Some(wall) = wall_of(&solid, piece) {
+            unite(&mut solid, piece, wall);
+        }
+    }
+    join_walls(&mut solid, &own.carried());
+    flush(&mut solid, &own);
+    solid.join_edges();
+    solid.compact();
+    let after = Read::new(&solid, dec)?;
+    if let Some(p) = own.ledge(&after, dec)? {
+        return Err(stop(format!("it would take the face at {} with it", at(p))));
+    }
+    let mut new: BTreeSet<usize> = (0..solid.faces.len())
+        .filter(|f| {
+            fresh
+                .iter()
+                .any(|surface| Arc::ptr_eq(surface, &solid.faces[*f].surface))
+        })
+        .collect();
+    for f in new.clone() {
+        for u in solid.faces[f].loops.iter().flatten() {
+            new.extend(after.users[u.edge].iter().map(|(face, _)| *face));
+        }
+    }
+    super::check::sound(&after, new.into_iter(), dec)?;
+    judge(&own, &solid, dec)?;
+    drop(after);
+    touching(&mut solid, near, dec)?;
+    Ok(solid)
+}
+
+/// Makes one face of the moved face and those it has come level with.
+fn flush(solid: &mut Solid, own: &Move<'_>) {
+    let (plane, _) = &own.moved[&own.face];
+    let Some(frame) = plane.plane_frame() else {
+        return;
+    };
+    let next = |solid: &Solid| {
+        let of = |f: &Face, frame: &Frame| {
+            if f.same { frame.z } else { mul(frame.z, -1.0) }
+        };
+        let faces = || solid.faces.iter().enumerate();
+        let mut all = faces().filter(|(_, f)| Arc::ptr_eq(&f.surface, plane));
+        all.find_map(|(a, f)| {
+            let edges: BTreeSet<usize> = f.loops.iter().flatten().map(|u| u.edge).collect();
+            let n = of(f, frame);
+            faces().find_map(|(b, g)| {
+                let other = g.surface.plane_frame()?;
+                let m = of(g, other);
+                let level = dot(m, n) > 0.0
+                    && norm(cross(m, n)) < 1e-9
+                    && dot(sub(other.o, frame.o), n).abs() < 1e-6;
+                let beside = g.loops.iter().flatten().any(|u| edges.contains(&u.edge));
+                (a != b && level && beside).then_some((a, b))
+            })
+        })
+    };
+    while let Some((a, b)) = next(solid) {
+        let gone = solid.faces[b].clone();
+        if !Arc::ptr_eq(&gone.surface, plane) {
+            solid.faces[b].surface = Arc::clone(plane);
+            solid.faces[b].same = solid.faces[a].same;
+        }
+        for origin in gone.origins {
+            if !solid.faces[a].origins.contains(&origin) {
+                solid.faces[a].origins.push(origin);
+            }
+        }
+        unite(solid, b, a);
+    }
+}
+
+/// Refuses a body that differs from the one before outside the layer between
+/// the old place of what moved and the new one.
+fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal> {
+    let start = match &*own.read.solid.faces[own.face].surface {
+        Surface::Plane(frame) => frame.o,
+        _ => [0.0; 3],
+    };
+    let [low, high] = own.heights();
+    let within = |x: V| {
+        let h = dot(sub(x, start), own.n);
+        h >= low - JOINT && h <= high + JOINT
+    };
+    match super::wedge::differs(own.read.solid, after, &within, dec)? {
+        None => Ok(()),
+        Some((_, x)) => Err(stop(format!(
+            "the body would change away from the face, near {}",
+            at(x)
+        ))),
+    }
+}
+
+/// The lump of a body that a face is of, by itself, with the face's number in
+/// it, and the others.
+fn lump_of(
+    source: &Solid,
+    face: usize,
+    dec: &mut Decider,
+) -> Result<(Solid, usize, Vec<Solid>), Refusal> {
+    let shells = source.shells();
+    let lumps = super::write::lumps(source, &shells, dec)?;
+    let mut own = None;
+    let mut rest = Vec::new();
+    for (outer, voids) in lumps {
+        let faces: Vec<usize> = std::iter::once(outer)
+            .chain(voids)
+            .flat_map(|shell| shells[shell].iter().copied())
+            .collect();
+        let mut lump = Solid {
+            vertices: source.vertices.clone(),
+            edges: source.edges.clone(),
+            faces: faces.iter().map(|f| source.faces[*f].clone()).collect(),
+            ..Solid::default()
+        };
+        lump.compact();
+        match faces.iter().position(|f| *f == face) {
+            Some(at) => own = Some((lump, at)),
+            None => rest.push(lump),
+        }
+    }
+    let (lump, at) = own.ok_or_else(|| stop("the face is not of a closed body"))?;
+    Ok((lump, at, rest))
+}
+
+/// Moves a flat face of a body by a distance along its outward normal, and says
+/// how far it can go where that is too far.
+pub(super) fn push(
+    source: &Solid,
+    face: usize,
+    by: f64,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    if !by.is_finite() || by == 0.0 {
+        return Err(refuse("direct.no-change", "the distance is zero"));
+    }
+    let mut given = unseamed(source);
+    given.join_edges();
+    given.compact();
+    let (lump, own, rest) = lump_of(&given, face, dec)?;
+    let mut whole = match once(&lump, own, by, dec) {
+        Ok(solid) => solid,
+        Err(why) => {
+            if current_operation_work().exhausted {
+                return Err(why);
+            }
+            return Err(limited(&lump, own, by, why, dec));
+        }
+    };
+    let bounds = Read::new(&whole, dec)?.bounds;
+    for other in &rest {
+        if bounds.grown(1e-6).meets(&Read::new(other, dec)?.bounds) {
+            // Two lumps of one body that stood apart and now meet.
+            whole = super::boolean::boolean(&whole, other, super::boolean::Kind::Unite, dec)?;
+        } else {
+            whole.append(other);
+        }
+    }
+    let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
+    near.extend(whole.touches.drain(..).map(|p| vec![p]));
+    touching(&mut whole, near, dec)?;
+    Ok(whole)
+}
+
+/// Refuses a body that is not another with one flat face moved, by what such a
+/// move may change.
+pub(super) fn within(
+    source: &Solid,
+    face: usize,
+    by: f64,
+    result: &Solid,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let given = unseamed(source);
+    let read = Read::new(&given, dec)?;
+    judge(&Move::new(&read, face, by)?, result, dec)
+}
+
+/// The faces of a moved body that are not, edge for edge, those of the body it
+/// was made from.
+pub(super) fn changed(source: &Solid, result: &Solid) -> Vec<usize> {
+    let mut given = unseamed(source);
+    given.join_edges();
+    let old: BTreeSet<_> = (0..given.faces.len())
+        .map(|f| super::wedge::mark(&given, f))
+        .collect();
+    (0..result.faces.len())
+        .filter(|f| !old.contains(&super::wedge::mark(result, *f)))
+        .collect()
+}
+
+/// The refusal of a move that has no result, with the farthest one found that
+/// has.
+fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) -> Refusal {
+    let way = if by > 0.0 { "out" } else { "in" };
+    if std::env::var_os("CX_PUSH").is_some() {
+        eprintln!("push {by}: {}: {}", why.code, why.detail);
+    }
+    // What a step inside says is no answer to a person.
+    let detail = if why.code == CODE {
+        why.detail
+    } else {
+        "the faces round it could not be joined up again".into()
+    };
+    let told = |more: String| {
+        refuse(
+            CODE,
+            format!(
+                "the face cannot move {way} by {} mm: {detail}{more}",
+                by.abs()
+            ),
+        )
+    };
+    // The first step says whether it can move at all.
+    let (mut good, mut bad) = (0.0, by);
+    for k in 0..9 {
+        let next = if k == 0 {
+            1e-2 * by
+        } else {
+            0.5 * (good + bad)
+        };
+        let made = once(lump, face, next, dec);
+        if current_operation_work().exhausted {
+            break;
+        }
+        match made {
+            Ok(_) => good = next,
+            Err(_) if k == 0 => return told(String::new()),
+            Err(_) => bad = next,
+        }
+    }
+    if good.abs() <= 1e-4 {
+        return told(String::new());
+    }
+    let scale = 10f64.powi(2 - good.abs().log10().floor() as i32);
+    let most = (good.abs() * scale).floor() / scale;
+    told(format!("; it can move {way} by {most} mm"))
+}

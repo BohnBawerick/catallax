@@ -486,3 +486,114 @@ fn a_deadline_during_the_first_reading_of_a_large_net() {
     }
     println!("OUT a later request was refused for an earlier deadline: {told}");
 }
+
+/// A block whose top is a flat spline patch over [0, 10] mm each way, and a
+/// small separate tetrahedron 5 mm beside it, one of whose edges crosses the
+/// level of the top. Nothing is near anything.
+#[test]
+fn a_part_beside_a_spline_face() {
+    for (what, x) in [("5 mm beyond the low side of the patch", -5.0), ("5 mm beyond its high side", 15.0)] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let (on, back) = (Sense::Same, Sense::Reversed);
+        let tol = || Some(Tolerance::new(q("0.000001")).unwrap());
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let pts: Vec<[f64; 3]> = [0.0, 10.0].iter().flat_map(|z| corners.iter().map(move |c| [c[0], c[1], *z])).collect();
+        let vs: Vec<_> = pts.iter().map(|a| vertex(&mut m, pf(a[0], a[1], a[2]), Some("0.000001"))).collect();
+        let mut edges = std::collections::BTreeMap::new();
+        let loops_of = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+        for row in loops_of {
+            for k in 0..4 {
+                let (a, b) = (row[k], row[(k + 1) % 4]);
+                let key = (a.min(b), a.max(b));
+                edges.entry(key).or_insert_with(|| {
+                    let (a, b) = key;
+                    let dir = Vector3::new(f(pts[b][0] - pts[a][0]).into(), f(pts[b][1] - pts[a][1]).into(), f(pts[b][2] - pts[a][2]).into());
+                    let curve = m.geom_mut().add_curve(Curve::Line(Line { origin: pf(pts[a][0], pts[a][1], pts[a][2]), dir }));
+                    m.add_ranged_edge(Edge { curve, sense: on, start: Some(vs[a]), end: Some(vs[b]), tolerance: tol() }, [q("0"), q("1")])
+                });
+            }
+        }
+        let knots = || ["0", "0", "1", "1"].map(q).to_vec();
+        let net = BSplineSurface::new(
+            [1, 1],
+            [knots(), knots()],
+            [2, 2],
+            vec![pf(0.0, 0.0, 10.0), pf(0.0, 10.0, 10.0), pf(10.0, 0.0, 10.0), pf(10.0, 10.0, 10.0)],
+            (0..4).map(|_| q("1").into()).collect(),
+            &mut dec,
+        )
+        .unwrap();
+        let mut faces = Vec::new();
+        for (index, row) in loops_of.into_iter().enumerate() {
+            let coedges = (0..4)
+                .map(|k| {
+                    let (a, b) = (row[k], row[(k + 1) % 4]);
+                    let edge = edges[&(a.min(b), a.max(b))];
+                    let use_ = Coedge { edge, sense: if a < b { on } else { back } };
+                    if index == 1 {
+                        let uv = |i: usize| [f(pts[i][0] / 10.0), f(pts[i][1] / 10.0)];
+                        m.add_traced_coedge(use_, Trace::new(TracePath::Straight([uv(a.min(b)), uv(a.max(b))].into())))
+                    } else {
+                        m.add_coedge(use_)
+                    }
+                })
+                .collect();
+            let lp = m.add_loop(Loop::Coedges(coedges));
+            let surface = if index == 1 {
+                Surface::Charted(ChartedSurface::Spline(std::sync::Arc::new(net.clone())))
+            } else {
+                let [a, b, c] = [pts[row[0]], pts[row[1]], pts[row[2]]];
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                Surface::Plane(Plane {
+                    origin: pf(a[0], a[1], a[2]),
+                    normal: Vector3::new(f(n[0]).into(), f(n[1]).into(), f(n[2]).into()),
+                    ref_dir: Vector3::new(f(u[0]).into(), f(u[1]).into(), f(u[2]).into()),
+                })
+            };
+            let surface = m.geom_mut().add_surface(surface);
+            faces.push(m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None }));
+        }
+        let t = [[x, 5.0, 9.0], [x, 5.0, 11.0], [x + 1.0, 5.0, 10.0], [x, 6.0, 10.0]];
+        let tv: Vec<_> = t.iter().map(|a| vertex(&mut m, pf(a[0], a[1], a[2]), Some("0.001"))).collect();
+        let mut te = std::collections::BTreeMap::new();
+        for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let dir = Vector3::new(f(t[b][0] - t[a][0]).into(), f(t[b][1] - t[a][1]).into(), f(t[b][2] - t[a][2]).into());
+            let curve = m.geom_mut().add_curve(Curve::Line(Line { origin: pf(t[a][0], t[a][1], t[a][2]), dir }));
+            te.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(tv[a]), end: Some(tv[b]), tolerance: None }));
+        }
+        let det = {
+            let e: Vec<[f64; 3]> = (1..4).map(|i| [0, 1, 2].map(|k| t[i][k] - t[0][k])).collect();
+            e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0])
+        };
+        let tris = if det > 0.0 { [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] } else { [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]] };
+        let tet: Vec<FaceId> = tris
+            .into_iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|i| t[i]);
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                let surface = Surface::Plane(Plane {
+                    origin: pf(a[0], a[1], a[2]),
+                    normal: Vector3::new(f(n[0]).into(), f(n[1]).into(), f(n[2]).into()),
+                    ref_dir: Vector3::new(f(u[0]).into(), f(u[1]).into(), f(u[2]).into()),
+                });
+                let coedges = (0..3)
+                    .map(|k| {
+                        let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                        let (edge, sense) = if i < j { (te[&(i, j)], on) } else { (te[&(j, i)], back) };
+                        m.add_coedge(Coedge { edge, sense })
+                    })
+                    .collect();
+                let lp = m.add_loop(Loop::Coedges(coedges));
+                let surface = m.geom_mut().add_surface(surface);
+                m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None })
+            })
+            .collect();
+        let body = solid(&mut m, vec![faces, tet]);
+        report(&mut m, body, what);
+    }
+}

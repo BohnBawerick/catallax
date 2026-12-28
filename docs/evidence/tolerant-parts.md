@@ -364,6 +364,38 @@ Apart from these, an edge whose curve happened to run against the edge's own dir
 
 The exact import gives 137 exact bodies from the 422 public files. Before the first repair 133 were handed over and four refused (aet-002, aet-004, aet-005, aet-006). Now all 137 are handed over, and each is the body that the opened file gives along 300 lines. That the other 133 were read right before says something about these files and nothing about the old method: vertices do not protect an arc, as the first row of the table shows.
 
+## Opening a plate drawn from one spline face
+
+A tool opened from a file stopped being read: a plate that OpenCASCADE draws from one dented spline face, used to cut or to join. The opening spent the whole allowance of the operation and still handed back a body, so nothing was left to read it with. It began with the change that sent every pair of spline patches of a solid to the search for the curves the two share.
+
+**What was wrong.** Three things, each of its own.
+
+- The proof that two patches do not meet read a patch as one net of controls and gave up on a patch of more than one knot span. The plate's two faces are 21 spans by 21 each, five millimetres apart, and nothing was proved of them.
+- The search for shared curves does not certify a meeting along a patch border and refuses it. Where the border has several spans it has no end of its own before it does. A wall of the plate and the face it is drawn from share a whole border; the search ran out in a cell on that border after nine splits, at any allowance.
+- The check of a solid's faces is work an opening can do without, and may spend all the opening has left. Every other costly proof in it had a cap of its own. This one had none.
+
+**What is done.** A patch of several spans is proved apart span by span, halved between its spans first. Two patches written with one border curve are refused at once, with the search's own refusal. A pair of patches in the check of a solid's faces has the cap an edge has there, a twentieth of the operation's target, and what an undecided pair spent goes back.
+
+| Opening the plate of 24 by 24 controls | Work units | Time |
+|---|---|---|
+| Before patches were searched | 3,238,801 | 0.78 s |
+| After, at any allowance | all of it (2,000 million given) | 20 s |
+| Now | 3,238,801 | 0.72 s |
+
+The 36 cases with such a plate as tool or as part are as they were before: 27 right, 7 refused and 2 flagged, the same cases. On the code before, the 24 cases with the plate as tool stopped with no work left.
+
+**What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. Outside that check nothing bounds the search but the operation's allowance, as before.
+
+## An edge on a seam, beside a pole
+
+A hollow that a spline ball leaves in a block stopped being built: "an edge does not follow its face closely enough", at a point on the ball's seam near its equator. The ball is one spline face, closed round its seam and collapsed to a point at each pole, as OpenCASCADE writes a ball when asked for splines.
+
+**What was wrong.** Where a body is written, each edge is followed in the parameters of its faces. On a closed face a point of the seam has two names, an angle of nothing and a whole turn, and the follower keeps the name of the point before by moving a foot whole turns towards it. On a spline patch it did so only if that brought the foot within a billionth of a turn of the border, and otherwise let the foot keep its own name. A foot is not known that closely. Beside a pole the angle moves the point by nothing: at the end of the ball's seam edge it changes the place by 1e-14 mm, and the foot's angle came out 6.5e-9 past the seam, where the slack was 6.28e-9. The path then had one end named nothing and the other a whole turn, the curve between the two ran half-way round the ball, 14 mm off, and no halving cures that. The place reported, near the equator, is only where the halving stopped. Every foot of the edge was on the seam to 1e-14 mm; the path did not step onto the back of the face. The nearest-point search has returned such angles since it takes Newton steps; before, they happened to stay inside the slack.
+
+**What is done.** Two values of a parameter name one place where they move the point by less than the path is held to the face, a thousandth of a micron: on a seam, at the start of a path on one, and where a whole turn brings a foot past a border. Where turns are counted round a pole a path can be finer than that in space, and there only what the point's own digits leave of the angle is taken for nothing.
+
+**Proof.** The test builds the hollow of a spline ball in a block, alone and with a ball, a rod or a ring joined inside it or a boss far from it, and holds each against its formula along 400 lines. All five are refused on the code before, with the reported words to the digit.
+
 ## What is left
 
 - **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.

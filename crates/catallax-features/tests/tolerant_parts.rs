@@ -3211,6 +3211,80 @@ fn an_exact_body_is_read_in_any_position() {
     assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
 }
 
+/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
+/// for splines: one face, closed round its seam, with a side collapsed to a
+/// point at each pole.
+const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
+
+/// A hollow that a spline ball leaves in a block is a body like any other:
+/// it is written, read again and is the block without the ball, alone and
+/// with something joined inside it or far from it. Its one face has an edge
+/// along its seam from pole to pole, and that edge follows the face.
+#[test]
+fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
+    let ball = part(SPLINE_BALL);
+    let step = StepId::new("part").unwrap();
+    let centre = [30.0, 30.0, 20.0];
+    let from_centre = move |p: [f64; 3]| {
+        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
+        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+        (
+            "a ball inside",
+            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
+            Box::new(move |p| 2.0 - from_centre(p)),
+        ),
+        (
+            "a rod inside",
+            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
+            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+        ),
+        (
+            "a ring inside",
+            Some(
+                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
+                "pose": at(["30", "30", "20"])}),
+            ),
+            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+        ),
+        (
+            "a boss far from it",
+            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
+            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, island, inside) in &joined {
+        let mut steps = vec![
+            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
+            boolean("hollow", "subtract", "b", "part"),
+        ];
+        if let Some(island) = island {
+            steps.push(island.clone());
+            steps.push(boolean("made", "union", "hollow", "i"));
+        }
+        let result = match ball.build(&steps).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
+            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
+            block.min(from_centre(p) - 7.0).max(inside(p))
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A body cut from two rods is a tool like any other. It is joined to an
 /// opened part and taken out of it, inside the part, through its walls,
 /// through its top and through its base, and each result is the part with

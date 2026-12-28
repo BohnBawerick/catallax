@@ -2713,6 +2713,44 @@ fn flush(solid: &mut Solid, own: &Move<'_>) {
 
 /// Refuses a body that differs from the one before outside the layer between
 /// the old place of what moved and the new one.
+/// Whether the face of a changed body is where the move takes it: the material
+/// that a point of it passes on the way is there now, or gone.
+fn arrived(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<bool, Refusal> {
+    let Surface::Plane(frame) = &*own.read.solid.faces[own.face].surface else {
+        return Ok(false);
+    };
+    let read = Read::new(after, dec)?;
+    let level = (0..after.faces.len()).any(|f| {
+        after.faces[f].surface.plane_frame().is_some_and(|new| {
+            (dot(sub(new.o, frame.o), own.n) - own.by).abs() <= JOINT
+                && dot(read.normal(f, new.o), own.n) > 1.0 - 1e-9
+        })
+    });
+    let points = own.read.points_in(own.face);
+    let mut passed = |share: f64| -> Result<Option<bool>, Refusal> {
+        let mut told = None;
+        for p in points.iter().take(32) {
+            let q = along(*p, own.n, share * own.by);
+            let inside = match read.contains(q, dec) {
+                Ok(inside) => inside,
+                // Too near a wall to tell.
+                Err(refusal) if refusal.code == "tolerant.side" => continue,
+                Err(refusal) => return Err(refusal),
+            };
+            if inside == (own.by > 0.0) {
+                return Ok(Some(true));
+            }
+            told = Some(false);
+        }
+        Ok(told)
+    };
+    // Sides that lean may leave little of the face at the end of the way.
+    if level {
+        return Ok(passed(0.5)? != Some(false));
+    }
+    Ok(passed(0.999)? != Some(false))
+}
+
 fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal> {
     let start = match &*own.read.solid.faces[own.face].surface {
         Surface::Plane(frame) => frame.o,
@@ -2724,7 +2762,8 @@ fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal
         h >= low - JOINT && h <= high + JOINT
     };
     match super::wedge::differs(own.read.solid, after, &within, dec)? {
-        None => Ok(()),
+        None if arrived(own, after, dec)? => Ok(()),
+        None => Err(stop("the face would not come to its new place")),
         Some((_, x)) => Err(stop(format!(
             "the body would change away from the face, near {}",
             at(x)

@@ -3947,3 +3947,107 @@ fn leaning_sides_close_over_a_moved_face() {
     let refusal = moved(&part, &top, 12.0).err().unwrap();
     assert!((9.7..=10.0).contains(&limit(&refusal)), "{refusal}");
 }
+
+/// The check of a moved face tells a right result from one that did not move,
+/// moved half way or too far, or changed somewhere else too.
+#[test]
+fn a_planted_fault_in_a_moved_body_is_found() {
+    let block = read(&blocks(&[[[0.0; 3], [20.0, 16.0, 6.0]]]));
+    let top = block.origins().nth(5).unwrap()[0].clone();
+    let dec = &mut Decider::default();
+    let boss = tool_solid(&rod(["5", "5", "5"], "2", "3"));
+    let part = block.boolean(&boss, BooleanKind::Unite, dec).unwrap();
+    let hole = tool_solid(&rod(["15", "10", "-1"], "1", "3"));
+    for by in [0.5, -0.5] {
+        let right = moved(&part, &top, by).unwrap();
+        let half = moved(&part, &top, 0.5 * by).unwrap();
+        let far = moved(&part, &top, 2.0 * by).unwrap();
+        let holed = right.boolean(&hole, BooleanKind::Subtract, dec).unwrap();
+        for (name, body, is_right) in [
+            ("right", &right, true),
+            ("not moved", &part, false),
+            ("half way", &half, false),
+            ("too far", &far, false),
+            ("a hole below", &holed, false),
+        ] {
+            let told = part.moved_within(&|own| *own == top, by, body, dec);
+            assert_eq!(told.is_ok(), is_right, "{by} {name}: {told:?}");
+        }
+    }
+}
+
+/// A bevel round rounded corners goes along with a wall above it, and one flat
+/// of it takes the whole strip along.
+#[test]
+fn a_bevel_goes_round_corners_with_its_walls() {
+    // Outward from a rounded rectangle: from its middle, with corners of 2.
+    let beside = |p: [f64; 3], half: [f64; 2]| {
+        let [a, b] = [p[0].abs() - (half[0] - 2.0), p[1].abs() - (half[1] - 2.0)];
+        a.max(0.0).hypot(b.max(0.0)) + a.max(b).min(0.0) - 2.0
+    };
+    let block = read(&blocks(&[[[-8.0, -6.0, 0.0], [16.0, 12.0, 5.0]]]));
+    let dec = &mut Decider::default();
+    let names: Vec<Origin> = block.origins().map(|all| all[0].clone()).collect();
+    let upright: Vec<Value> = [[0, 2], [0, 3], [1, 2], [1, 3]]
+        .iter()
+        .map(|[a, b]| json!({"between": [names[*a], names[*b]]}))
+        .collect();
+    let upright: EdgeSelection = serde_json::from_value(json!(upright)).unwrap();
+    let step = StepId::new("round").unwrap();
+    let round = block
+        .blend(&upright, Blend::Round(2.0), false, &step, dec)
+        .unwrap();
+    let rim: Vec<Value> = round
+        .origins()
+        .map(|all| serde_json::to_value(&all[0]).unwrap())
+        .filter(|name| *name != serde_json::to_value(&names[5]).unwrap())
+        .filter(|name| *name != serde_json::to_value(&names[4]).unwrap())
+        .map(|name| json!({"between": [name, names[5]]}))
+        .collect();
+    let rim: EdgeSelection = serde_json::from_value(json!(rim)).unwrap();
+    let step = StepId::new("bevel").unwrap();
+    let part = round
+        .blend(&rim, Blend::Bevel([1.0, 1.0]), false, &step, dec)
+        .unwrap();
+    // The wall at x = 8, as it is, out and in.
+    for by in [0.0, 0.5, -0.5] {
+        let made = if by.abs() > 0.0 {
+            &moved(&part, &names[1], by).unwrap()
+        } else {
+            &part
+        };
+        let inside = |[x, y, z]: [f64; 3]| {
+            let out = beside([x - 0.5 * by, y, z], [8.0 + 0.5 * by, 6.0]);
+            (-out)
+                .min(z)
+                .min(5.0 - z)
+                .min((4.0 - z - out) * 0.5f64.sqrt())
+        };
+        let wrong = wrong_place(made, [[-9.0, -7.0, -0.5], [9.0, 7.0, 5.5]], inside);
+        assert!(wrong.is_none(), "wall {by}: {wrong:?}");
+    }
+    // One flat of the bevel, found by where it leaves the body.
+    let flats = part
+        .origins()
+        .filter(|all| format!("{all:?}").contains("bevel"));
+    let flats: Vec<Origin> = flats.map(|all| all[0].clone()).collect();
+    for by in [0.2, -0.2] {
+        let mut tried = 0;
+        for flat in &flats {
+            let Ok(made) = moved(&part, flat, by) else {
+                continue;
+            };
+            tried += 1;
+            let inside = |[x, y, z]: [f64; 3]| {
+                let out = beside([x, y, z], [8.0, 6.0]);
+                (-out)
+                    .min(z)
+                    .min(5.0 - z)
+                    .min((4.0 - z - out) * 0.5f64.sqrt() + by)
+            };
+            let wrong = wrong_place(&made, [[-9.0, -7.0, -0.5], [9.0, 7.0, 5.5]], inside);
+            assert!(wrong.is_none(), "bevel {by}: {wrong:?}");
+        }
+        assert!(tried >= 4, "{by}: only {tried} flats of the bevel moved");
+    }
+}

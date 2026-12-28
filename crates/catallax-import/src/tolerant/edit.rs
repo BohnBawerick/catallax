@@ -420,6 +420,25 @@ impl EditSolid {
         Ok((built, changed))
     }
 
+    /// Refuses a body that is not this one with a flat face moved, by what such
+    /// a move may change: the face has to be in its new place, and nothing may
+    /// differ outside the space that it and the roundings beside it pass.
+    /// [`Self::move_flat_face`] asks this of what it makes; a body from
+    /// elsewhere can be asked too.
+    pub fn moved_within(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        result: &Self,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let mut faces = self.solid.faces.iter();
+        let face = faces
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        push::within(&self.solid, face, by, &result.solid, dec)
+    }
+
     /// Refuses a body that is not this one with the chosen edges rounded or
     /// bevelled, by what such a step may change: only the wedge between each
     /// strip and the two faces beside its edge. [`Self::blend`] asks this of

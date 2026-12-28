@@ -1,0 +1,6 @@
+## 2026-12-28: a flat face of an opened part can be moved wherever its neighbours allow it
+
+Pieces: 7, 8 and app adapters
+Change: `DirectSolid::apply` moves a flat face (`MoveFace` without a turn, `OffsetFace`) on bodies and at corners it refused before. Such a result holds within a stated tolerance. Its `body()` is `BodyView::Tolerant`, its `admission()` is `None`, and the new `DirectSolid::stated()` gives the written file, opened, with its bytes and the key of each face. `EditSolid::move_flat_face` is the same step on any body, and `EditSolid::moved_within` checks a body from elsewhere. A refusal has the code `direct.move-face`, where some moves had `direct.topology-change`. Its text says what stops the move, where, and how far it can go.
+Why: 245 of 2,020 sampled flat faces of public files could be moved. See [the evidence](../evidence/move-flat-face.md).
+Migration: code that takes `DirectSolid::body()` for a fitted body after an edit must handle `stated()`. Draw, measure and save it as the opened file in `stated().opened`, whose only body it is. Keep its `bytes` with the document, and map picked faces through `keys`. A fallback that listens for `direct.topology-change` on a flat move needs `direct.move-face` too.

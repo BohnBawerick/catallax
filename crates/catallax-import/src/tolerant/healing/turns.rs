@@ -134,13 +134,15 @@ pub(super) fn agree(
                 let goal = from + (to - from) * f64::from(k) / f64::from(STEPS);
                 let mut halved = 0;
                 let mut next = goal;
+                let mut whole = true;
                 loop {
                     let p = curve.point(next, &mut read.meter).0;
                     match read.step(p) {
-                        Some(true) if next == goal => break,
-                        Some(true) => (at, next, halved) = (next, goal, 0),
+                        Some(true) if whole => break,
+                        Some(true) => (at, next, halved, whole) = (next, goal, 0, true),
                         Some(false) if halved < HALVED => {
                             (next, halved) = (at + 0.5 * (next - at), halved + 1);
+                            whole = false;
                         }
                         _ => return Ok(None),
                     }

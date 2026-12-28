@@ -266,6 +266,9 @@ pub(super) fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
+/// A curve, and the parameters between which it is an edge.
+pub(super) type Stretch = (Arc<PlainCurve>, [f64; 2]);
+
 /// The curve of an edge with the part of it that is the edge, from its start to its
 /// end: the part between its vertices that the passes after this one check. `closed`
 /// is whether its ends are one vertex, which on a closed curve is a whole turn.
@@ -275,7 +278,7 @@ pub(super) fn plain_curve(
     closed: bool,
     reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
-) -> Result<Option<(Arc<PlainCurve>, [f64; 2])>, Error> {
+) -> Result<Option<Stretch>, Error> {
     let curve = match (&edge.curve, reader) {
         (Curve::Retained(source), Some(reader)) => readable(reader.curve(source.entity(), dec))?,
         (Curve::Retained(source), None) => {

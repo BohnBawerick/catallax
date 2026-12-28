@@ -1044,10 +1044,10 @@ fn steps_from_a_pole_turn_to_the_point() {
         for (.., f) in frames() {
             let net = spline_ball(&f, centre, size);
             let limits = net.domain().map(Some);
-            for pole in [0.0, 1.0] {
-                for deep in [1e-7, 1e-6, 1e-4, 1e-2, 0.1, 0.3] {
+            for pole in [0.0_f64, 1.0] {
+                for deep in [1e-7_f64, 1e-6, 1e-4, 1e-2, 0.1, 0.3] {
                     for to in 0..12 {
-                        let v = (pole - deep as f64).abs();
+                        let v = (pole - deep).abs();
                         let on = net.point([f64::from(to) / 12.0, v]);
                         let out = sub(on, centre);
                         for off in [0.0, 1e-3, -0.05] {

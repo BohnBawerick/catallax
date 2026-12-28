@@ -65,7 +65,7 @@ None of the 7,847 results was found wrong. What was asked of each:
 
 11 results met one of these only in part. Each of them, or its twin in a copy of the same part, was looked at by itself.
 
-The figures are of the last version but for one check, that a face which is gone has come through. It can only change rows whose face is gone, so those 95 were run again: 12 are refused since, because the neighbours had closed over the face before it came through. One heat sink of over a thousand faces ran past the time limit of the run.
+The figures are of the last version but for one check, that a face which is gone has come through. It can only change rows whose face is gone, so those 95 were run again: 12 are refused since, because the neighbours had closed over the face before it came through. One heat sink of over a thousand faces ran past the time limit of the run and is not counted. Three of its moves were made by hand: all gave a result, in 21, 22 and 171 s on a busy machine.
 
 The median move takes 0.7 s on the 422 files and 0.05 s on the fresh ones, and 95 of 100 take less than 8.1 s and 1.6 s.
 
@@ -84,4 +84,4 @@ A refusal of the first two kinds suggests to extrude from the face, or to cut in
 - A rounding keeps its radius, so a tip between two sides that meet at a small angle can go back much farther than the move. On a spoke whose sides meet at 15 degrees, 1 mm on one side takes 3.9 mm off the tip.
 - One flat of a bevel round rounded corners moves the whole bevel.
 - A result is within a stated tolerance and no exact model, as after a round on such a part.
-- A refusal costs up to about twice what the move itself would, because the farthest move that works is searched for. On large spline bodies that can take a minute.
+- A refusal costs up to about twice what the move itself would, because the farthest move that works is searched for. On large spline bodies that can take a minute, and a body of over a thousand faces can take longer for the move itself.

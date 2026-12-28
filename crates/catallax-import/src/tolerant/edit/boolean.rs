@@ -114,6 +114,8 @@ struct Work<'a> {
     /// The faces of the other solid that go through a face along a piece of
     /// a shared curve: by the face's side, the face and the piece.
     passes: BTreeMap<[usize; 3], BTreeSet<usize>>,
+    /// The pieces along which two faces only touch.
+    touching: BTreeSet<usize>,
 }
 
 impl<'a> Work<'a> {
@@ -155,6 +157,7 @@ impl<'a> Work<'a> {
             pieces: Vec::new(),
             of_edges: 0,
             passes: BTreeMap::new(),
+            touching: BTreeSet::new(),
             reads,
             vertices,
         })
@@ -1533,7 +1536,7 @@ fn cuts<'a>(
     });
     let mut partners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     // The curves that pairs of faces share, each with the corners on both.
-    let mut found: Vec<([usize; 2], Section, Vec<usize>)> = Vec::new();
+    let mut found: Vec<([usize; 2], Section, Vec<usize>, bool)> = Vec::new();
     let mut contacts: Vec<Contact> = Vec::new();
     let [size, other] = work.reads.each_ref().map(|read| read.bounds.size());
     let widest = widest_corner(size.max(other));
@@ -1587,6 +1590,7 @@ fn cuts<'a>(
                     }
                 }
             }
+            let crossing = curves.len();
             let cut = along_contacts.iter().filter(|(faces, _)| *faces == [a, b]);
             curves.extend(cut.map(|(_, curve)| curve.clone()));
             if !touch.is_empty() {
@@ -1638,7 +1642,8 @@ fn cuts<'a>(
             found.extend(
                 curves
                     .into_iter()
-                    .map(|curve| ([a, b], curve, both.clone())),
+                    .enumerate()
+                    .map(|(k, curve)| ([a, b], curve, both.clone(), k >= crossing)),
             );
         }
     }
@@ -1747,14 +1752,18 @@ fn cuts<'a>(
             .map(|piece| vec![work.pieces[*piece].middle()]),
     );
     // Every corner is on its edges by now. The curves are cut at them.
-    for ([a, b], curve, mut both) in found {
+    for ([a, b], curve, mut both, touches) in found {
         for v in on[0][a].intersection(&on[1][b]) {
             let v = work.stand(*v);
             if !both.contains(&v) {
                 both.push(v);
             }
         }
+        let first = work.pieces.len();
         add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
+        if touches {
+            work.touching.extend(first..work.pieces.len());
+        }
     }
     for (side, faces, curve) in own_contacts {
         add_own(
@@ -1926,8 +1935,10 @@ fn add_own(
         let within = |face: usize| work.reads[side].place(face, middle, CONTACT) == Place::In;
         if piece.length() > CONTACT && faces.into_iter().all(within) {
             work.pieces.push(piece);
+            let piece = work.pieces.len() - 1;
+            work.touching.insert(piece);
             for face in faces {
-                inner[face].insert(work.pieces.len() - 1);
+                inner[face].insert(piece);
             }
         }
     }
@@ -3338,7 +3349,7 @@ fn classify(
             }
             let region = &all[i];
             for d in region.loops.iter().flatten() {
-                if d.piece < work.of_edges {
+                if d.piece < work.of_edges || work.touching.contains(&d.piece) {
                     continue;
                 }
                 let beside = all.iter().enumerate().find_map(|(j, other)| {
@@ -3372,7 +3383,8 @@ fn classify(
     let classes: Vec<Class> = classes.into_iter().map(|c| c.expect("a class")).collect();
     // Two faces go through each other along the curve they share, so of each
     // face one side of it is in the other body and one is out.
-    // A piece may part two faces of one body, where they touch along it.
+    // A piece may part two faces of one body, where they touch along it. And
+    // where a face of each only touches the other's, both sides are alike.
     let mut sides: BTreeMap<[usize; 3], Vec<Class>> = BTreeMap::new();
     for (region, class) in all.iter().zip(&classes) {
         for d in region.loops.iter().flatten() {
@@ -3385,7 +3397,12 @@ fn classify(
         }
     }
     for ([_, _, piece], found) in sides {
-        if !matches!(found[..], [Class::In, Class::Out] | [Class::Out, Class::In]) {
+        let good = if work.touching.contains(&piece) {
+            found.windows(2).all(|pair| pair[0] == pair[1])
+        } else {
+            matches!(found[..], [Class::In, Class::Out] | [Class::Out, Class::In])
+        };
+        if !good {
             let p = work.pieces[piece].middle();
             return Err(refuse(
                 "tolerant.section",

@@ -82,6 +82,8 @@ The largest such `d` is the reach to that side (Federer, "Curvature measures", 1
 
 **Answers.** `SkinRefusal::TooFar` holds a `WallLimit`: what stops the skin, the faces and points there, and `largest_mm`. That distance is not an estimate: the same proof was run at it. It is a twentieth to a fifth below the true limit. It is `None` where the work ran out before a distance was proved, or where the place lets no wall through that is worth one; the place is still named. `SkinRefusal::Crease` names an edge, or a line inside a face, where the skin is not tangent. Both turn into a `Refusal` with the codes `surface-body.skin-too-far` and `surface-body.skin-crease`.
 
+**Parts that may meet.** With `SkinOptions::may_meet` only folds are ruled out: every cell of the skin is proved to be curved less tightly to the side than the distance. Two parts of the moved skin may then run into each other, and the caller cuts them.
+
 **Moved faces and edges.** A moved face is a bicubic spline through the true moved points at Greville nodes. A normal keeps one derivative fewer than its surface, so the knot multiplicities follow the source's; `certified_offset` uses simple knots and suits a face that is smooth throughout. With `V` the way from a point to its image, `|V|^2 - d^2` and `V x n` are polynomials that bound the error over the whole face (`MovedSkin::error_mm`, at most `SkinOptions::fit_mm` but for the lines below). An edge is one curve in the source edge's parameter, fitted to the mean of its moved faces, with its largest gap to them as its tolerance.
 
 **Limits.**

@@ -455,19 +455,10 @@ fn trace(
             None => uv[i],
         })
     };
-    // Read a little inside an end at a pole, where there is no angle: a ten
-    // millionth of the edge, and on a long edge no farther than moves the
-    // point by an eighth of what the path is held to. A share of the edge
-    // alone grows with the edge, and the reading of a long one was farther
-    // from the pole than the path may be from the face.
+    // Read a little inside an end at a pole, where there is no angle.
     let short = [a, b].map(|t| {
         if pole_at(surface, e.curve.point(t)) {
-            let speed = norm(e.curve.at(t).1);
-            if speed * 1e-7 * span > CLOSE / 8.0 {
-                CLOSE / (8.0 * speed)
-            } else {
-                1e-7 * span
-            }
+            1e-7 * span
         } else {
             0.0
         }
@@ -665,6 +656,15 @@ fn trace(
             more.push(pair[0]);
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
+                // Between the reading beside a pole and the pole the path
+                // runs straight along the angle read, and the edge has no
+                // other reading there to hold it to: every one is that same
+                // place. On a long edge it is farther from the pole than the
+                // path may be from the face, and held to it the fit never
+                // closed.
+                if t < a + short[0] || t > b - short[1] {
+                    return false;
+                }
                 let uv = fit.at(t).0;
                 let foot = read(t, uv);
                 dist(surface.point(uv), surface.point(foot)) > CLOSE

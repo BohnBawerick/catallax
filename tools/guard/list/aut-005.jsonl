@@ -2,7 +2,7 @@
 
 {"part":"aut-005","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["15.12","6.44","13.732"]},"size":["63","31","4.3"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":30040.163850942165,"within":232.88444487711521,"file":30041.54175},"truth":30041.54175,"truth_by":"occt"}
 
-{"part":"aut-005","step":"hole","do":[{"at":[{"direction":["0","-0","-1"],"id":"a","point":["-42","-1","19.81382"]}],"depth":"through","diameter":"12","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":33017.50193107025,"within":253.88621947875149,"file":33019.05762},"truth":33019.05768,"truth_by":"occt"}
+{"part":"aut-005","step":"hole","do":[{"at":[{"direction":["0","-0","-1"],"id":"a","point":["-42","-1","19.81382"]}],"depth":"through","diameter":"12","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":33017.50191711351,"within":253.88621947416118,"file":33019.05762},"truth":33019.05768,"truth_by":"occt"}
 
 {"part":"aut-005","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#2628"}},"step":"part"}}],"thickness":"2.8"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
 

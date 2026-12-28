@@ -33,7 +33,7 @@ pub(crate) struct Section {
 }
 
 impl Section {
-    fn round(f: Frame, a: f64, b: f64) -> Self {
+    pub fn round(f: Frame, a: f64, b: f64) -> Self {
         Self {
             curve: Curve::Ellipse { f, a, b },
             range: [0.0, std::f64::consts::TAU],
@@ -41,11 +41,11 @@ impl Section {
         }
     }
     /// The nearest point of the curve.
-    fn near(&self, p: V) -> V {
+    pub fn near(&self, p: V) -> V {
         let t = self.curve.project(p, 0.5 * (self.range[0] + self.range[1]));
         self.curve.point(t)
     }
-    fn line(o: V, d: V, bounds: &Bounds) -> Option<Self> {
+    pub fn line(o: V, d: V, bounds: &Bounds) -> Option<Self> {
         let d = unit(d)?;
         Some(Self {
             curve: Curve::Line { o, d },

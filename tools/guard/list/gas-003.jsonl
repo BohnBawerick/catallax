@@ -10,4 +10,4 @@
 
 {"part":"gas-003","step":"move","do":{"body":0,"by":"9.5","face":"#7214"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
 
-{"part":"gas-003","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#28377"}},"step":"part"},{"role":{"imported":{"key":"#28390"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"tolerant.section","is":"refused"}}
+{"part":"gas-003","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#28377"}},"step":"part"},{"role":{"imported":{"key":"#28390"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

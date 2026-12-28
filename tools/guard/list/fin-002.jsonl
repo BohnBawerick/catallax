@@ -10,4 +10,4 @@
 
 {"part":"fin-002","step":"move","do":{"body":0,"by":"1.9","face":"#731"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
 
-{"part":"fin-002","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#925"}},"step":"part"},{"role":{"imported":{"key":"#982"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.4"}],"answer":{"code":"tolerant.section","is":"refused"}}
+{"part":"fin-002","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#925"}},"step":"part"},{"role":{"imported":{"key":"#982"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.4"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

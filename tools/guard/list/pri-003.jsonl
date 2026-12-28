@@ -10,4 +10,4 @@
 
 {"part":"pri-003","step":"move","do":{"body":0,"by":"6.8","face":"#5749"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
 
-{"part":"pri-003","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#5749"}},"step":"part"},{"role":{"imported":{"key":"#5935"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.tolerant-end","is":"refused"}}
+{"part":"pri-003","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#5749"}},"step":"part"},{"role":{"imported":{"key":"#5935"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

@@ -722,6 +722,15 @@ pub fn classify_point<P: Clone + Into<Point3>>(
     containment::classify_point(model, body, &point.clone().into(), dec)
 }
 
+/// A box round an edge's own stretch of its curve, in hardware intervals and with
+/// no decision. Nothing where the curve has no known extent.
+pub fn edge_bounds(
+    model: &Model,
+    edge: catallax_topology::EdgeId,
+) -> Option<[catallax_numbers::Interval; 3]> {
+    graph::edge_box(model, edge)
+}
+
 /// An exact point strictly inside a face, retaining its chart definition.
 pub fn face_point(model: &mut Model, face: FaceId, dec: &mut Decider) -> Answered<Point3> {
     points::face_point(model, face, dec)

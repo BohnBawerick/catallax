@@ -318,6 +318,52 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_is_made_once_and_charged_every_time() {
+        // A precision that nothing else here asks for.
+        const BITS: u32 = 103;
+        let dec = Decider::default();
+        let policy = *dec.policy();
+        let ask = |wide: bool| {
+            with_operation_budget(20_000_000, || {
+                let mut work = Work::new(&policy, BITS, policy.max_work, &dec).unwrap();
+                let rule = if wide {
+                    work.wide_gauss_rule()
+                } else {
+                    work.gauss_rule()
+                };
+                (rule.unwrap(), work.remaining())
+            })
+        };
+        for wide in [false, true] {
+            // Without an allowance first: that price is not taken for the other.
+            let mut free = Work::new(&policy, BITS, policy.max_work, &dec).unwrap();
+            let _ = if wide {
+                free.wide_gauss_rule()
+            } else {
+                free.gauss_rule()
+            };
+            let ((first, left), made) = ask(wide);
+            let ((second, again), kept) = ask(wide);
+            assert!(std::sync::Arc::ptr_eq(&first, &second));
+            assert_eq!((left, left), (again, free.remaining()));
+            assert_eq!(
+                (made.used, made.uncharged),
+                (kept.used, kept.uncharged),
+                "{wide}"
+            );
+            assert!(made.used > 100);
+            // An allowance that does not cover it ends as it would without a memo.
+            let mut short = Work::new(&policy, BITS, 100, &dec).unwrap();
+            let refused = if wide {
+                short.wide_gauss_rule()
+            } else {
+                short.gauss_rule()
+            };
+            assert!(matches!(refused, Err(Stop::Budget)));
+        }
+    }
+
+    #[test]
     fn certified_rule_integrates_monomials_and_its_first_remainder() {
         let ((), used) = with_operation_budget(1_000_000, || {
             let dec = Decider::default();

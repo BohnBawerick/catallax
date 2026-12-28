@@ -495,7 +495,9 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// the nearest place was asked first. That search charges almost nothing, so
 /// clear pairs cost a small part of what they did, and gaps that were known in
 /// a wide range are known to the accuracy asked for. The clash of the bracket
-/// and the bolt pays one unit more, for the check of the deadline after it.
+/// and the bolt pays one unit more, for the check of the deadline after it. Both
+/// clashes also read the outermost corners of what the parts share, so that its
+/// box holds them.
 /// Since parts that fit count as touching, a pair is first asked how deep and how
 /// far apart its boundaries are. That is charged as well, also where it settles
 /// nothing.
@@ -506,23 +508,23 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 8, Exact("173/2"), 72_291),
     (3_000_000, 0, 10, Exact("87"), 20_046),
     (3_000_000, 0, 12, Exact("143/20"), 17_815),
-    (3_000_000, 1, 4, Exact("27"), 76_160),
-    (3_000_000, 1, 7, Exact("78"), 86_768),
-    (3_000_000, 1, 8, Exact("179/2"), 76_160),
-    (3_000_000, 1, 9, Near("105.1829144"), 70_479),
-    (3_000_000, 1, 10, Near("90.4890238"), 27_898),
-    (3_000_000, 1, 12, Near("15.36374277"), 14_595),
+    (3_000_000, 1, 4, Exact("27"), 76_148),
+    (3_000_000, 1, 7, Exact("78"), 86_756),
+    (3_000_000, 1, 8, Exact("179/2"), 76_148),
+    (3_000_000, 1, 9, Near("105.1829144"), 70_467),
+    (3_000_000, 1, 10, Near("90.4890238"), 27_886),
+    (3_000_000, 1, 12, Near("15.36374277"), 14_583),
     (3_000_000, 4, 6, Near("40.07440918"), 77_826),
     (3_000_000, 4, 7, Exact("129"), 25_864),
     (3_000_000, 4, 8, Exact("281/2"), 67_634),
     (3_000_000, 4, 9, Near("155.7150114"), 67_336),
     (3_000_000, 4, 10, Near("141.3374531"), 21_973),
     (3_000_000, 4, 12, Near("45.72163382"), 27_941),
-    (3_000_000, 5, 6, Clash { marked: true }, 1_996_354),
+    (3_000_000, 5, 6, Clash { marked: true }, 1_008_107),
     (3_000_000, 5, 12, Near("43.85594385"), 2_136),
     (3_000_000, 6, 12, Exact("457/20"), 1_433),
     (3_000_000, 7, 8, Exact("1/2"), 41_889),
-    (3_000_000, 7, 9, Clash { marked: false }, 217_906),
+    (3_000_000, 7, 9, Clash { marked: false }, 50_649),
     (3_000_000, 7, 12, Exact("1813/20"), 308),
     (3_000_000, 8, 9, Near("17.85372088"), 54_975),
     (3_000_000, 8, 10, Exact("13/2"), 25_042),
@@ -530,19 +532,19 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 9, 10, Near("28.54834939"), 22_933),
     (3_000_000, 9, 12, Near("125.2050272"), 26_028),
     (3_000_000, 10, 12, Near("103.1248758"), 1_870),
-    (10_000_000, 0, 1, Exact("1"), 58_783),
+    (10_000_000, 0, 1, Exact("1"), 58_705),
     (10_000_000, 0, 4, Exact("24"), 71_549),
     (10_000_000, 0, 7, Exact("75"), 128_154),
     (10_000_000, 0, 8, Exact("173/2"), 72_291),
     (10_000_000, 0, 9, Near("100.5319182"), 26_799),
     (10_000_000, 0, 10, Exact("87"), 20_046),
     (10_000_000, 0, 12, Exact("143/20"), 17_815),
-    (10_000_000, 1, 4, Exact("27"), 76_160),
-    (10_000_000, 1, 7, Exact("78"), 86_768),
-    (10_000_000, 1, 8, Exact("179/2"), 76_160),
-    (10_000_000, 1, 9, Near("105.1829144"), 70_479),
-    (10_000_000, 1, 10, Near("90.4890238"), 27_898),
-    (10_000_000, 1, 12, Near("15.36374277"), 14_595),
+    (10_000_000, 1, 4, Exact("27"), 76_148),
+    (10_000_000, 1, 7, Exact("78"), 86_756),
+    (10_000_000, 1, 8, Exact("179/2"), 76_148),
+    (10_000_000, 1, 9, Near("105.1829144"), 70_467),
+    (10_000_000, 1, 10, Near("90.4890238"), 27_886),
+    (10_000_000, 1, 12, Near("15.36374277"), 14_583),
     (10_000_000, 4, 5, Near("56.52952069"), 29_154),
     (10_000_000, 4, 6, Near("40.07440918"), 77_826),
     (10_000_000, 4, 7, Exact("129"), 25_864),
@@ -550,7 +552,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 9, Near("155.7150114"), 67_336),
     (10_000_000, 4, 10, Near("141.3374531"), 21_973),
     (10_000_000, 4, 12, Near("45.72163382"), 27_941),
-    (10_000_000, 5, 6, Clash { marked: true }, 1_996_354),
+    (10_000_000, 5, 6, Clash { marked: true }, 1_008_107),
     (10_000_000, 5, 7, Exact("30"), 97_052),
     (10_000_000, 5, 8, Near("50.58326913"), 80_957),
     (10_000_000, 5, 9, Near("56.35575587"), 23_642),
@@ -560,7 +562,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 6, 9, Near("66.2313611"), 23_629),
     (10_000_000, 6, 12, Exact("457/20"), 1_433),
     (10_000_000, 7, 8, Exact("1/2"), 41_889),
-    (10_000_000, 7, 9, Clash { marked: false }, 217_906),
+    (10_000_000, 7, 9, Clash { marked: false }, 50_649),
     (10_000_000, 7, 12, Exact("1813/20"), 308),
     (10_000_000, 8, 9, Near("17.85372088"), 54_975),
     (10_000_000, 8, 10, Exact("13/2"), 25_042),
@@ -573,7 +575,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
 /// Answers main gave relating the exact parts one after another inside one
 /// allowance of 40M; the pair after these exhausted it.
 const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
-    [(0, 1, Exact("1"), 58_783), (0, 4, Exact("24"), 71_549)];
+    [(0, 1, Exact("1"), 58_705), (0, 4, Exact("24"), 71_549)];
 
 #[test]
 fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {

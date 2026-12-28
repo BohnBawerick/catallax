@@ -29,6 +29,8 @@ RAW_POLICY = 'tools/checks/known-raw-invalid.json'
 # Both OpenCASCADE STEP jobs run whenever the verifier is built. The slow one
 # holds the long required checks so the main one keeps its old run time.
 STEP_JOBS = ('step-regressions', 'step-regressions-slow')
+# Jobs run whenever the verifier is built: they answer for what it does.
+VERIFIER_JOBS = (*STEP_JOBS, 'guard')
 BINARY_JOBS = frozenset({'build', *STEP_JOBS, 'replay', 'scoreboard'})
 # Captain's 29 October 2026 option-A ruling. Data cannot grant itself authority.
 RAW_STEP_RULING_DIGESTS = {
@@ -136,7 +138,7 @@ def selection_errors(selection, metadata=None):
         errors.append('missing mandatory fmt or invalid job partitions')
     if jobs.get('tests') and not jobs.get('test-build'):
         errors.append('tests require test-build')
-    if any(name in jobs for name in ('replay', *STEP_JOBS, 'scoreboard')) and not jobs.get('build'):
+    if any(name in jobs for name in ('replay', *VERIFIER_JOBS, 'scoreboard')) and not jobs.get('build'):
         errors.append('binary consumers require build')
     if set(jobs) & {'clippy', 'tests', 'test-build'} and not selection.get('packages'):
         errors.append('selected Cargo checks require nonempty packages')
@@ -229,7 +231,7 @@ def select(paths, rules, graph, build_graph, event='pull_request', ref='', chang
             jobs['test-build'] = 1
     if build:
         jobs['build'] = 1
-        for name in STEP_JOBS:
+        for name in VERIFIER_JOBS:
             if name in rules['jobs']:
                 jobs[name] = rules['jobs'][name]
     if replay:
@@ -238,7 +240,7 @@ def select(paths, rules, graph, build_graph, event='pull_request', ref='', chang
         jobs['scoreboard'] = 1
     # A newly declared job is mandatory until its own reviewed routing exists.
     for name, partitions in rules['jobs'].items():
-        if name not in {'fmt', 'clippy', 'tests', 'test-build', 'build', *STEP_JOBS,
+        if name not in {'fmt', 'clippy', 'tests', 'test-build', 'build', *VERIFIER_JOBS,
                         'replay', 'scoreboard'}:
             jobs[name] = partitions
     return {'packages': sorted(packages), 'jobs': jobs,

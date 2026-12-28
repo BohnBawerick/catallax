@@ -972,14 +972,16 @@ fn sphere_split_along_a_long_arc(model: &mut Model) -> BodyId {
 /// Captured from main 96ef134 before the convex corner admission.
 const NEIGHBOUR_BASELINE: &[(&str, &str)] = &[
     // Captured again when every face with an angle limit, not only a convex
-    // corner, began to keep grid points away from its border chords.
+    // corner, began to keep grid points away from its border chords. And again
+    // when faces that a cut leaves whole took fewer internal numbers. The
+    // triangles and their order did not change.
     (
         "complement certified",
-        "mesh a14be670b1358e97 obj fd65ae0a5218200c",
+        "mesh 3e3371e081f5ea49 obj c3550a2580ab872e",
     ),
     (
         "concave certified",
-        "mesh 80c447949f9871c7 obj 8cac620f1586cd87",
+        "mesh 39a5d779851bccc0 obj 71b5ccb90a919f11",
     ),
     (
         "long arc certified",

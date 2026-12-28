@@ -418,45 +418,12 @@ fn an_unchanged_edge_carries_its_proved_bow() {
 }
 
 #[test]
-fn ordinary_continuation_keeps_main_format_handover() {
+fn an_edited_body_is_saved_with_its_history() {
     use super::super::{
         NumericalOptions, build_with_native_trims,
         test_fixture::{bowed_copy, quarter},
     };
-    use catallax_numbers::transfer::{Codec, Reader, Registry, Writer, decode, encode, invalid};
-
-    struct MainFormat(NumericalBody);
-
-    impl Codec for MainFormat {
-        fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-            self.0.write(writer)
-        }
-
-        fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-            if reader.take(8)? != b"CXNUMB04" {
-                return Err(invalid("expected the main numerical body layout"));
-            }
-            Ok(Self(NumericalBody {
-                source: Codec::read(reader)?,
-                source_native_trims: Codec::read(reader)?,
-                source_sampled_carriers: Codec::read(reader)?,
-                sampled_carriers: Codec::read(reader)?,
-                native_trims: Codec::read(reader)?,
-                history: Codec::read(reader)?,
-                definition: Codec::read(reader)?,
-                options: Codec::read(reader)?,
-                model: Codec::read(reader)?,
-                body: Codec::read(reader)?,
-                evidence: Codec::read(reader)?,
-                tolerances: Codec::read(reader)?,
-                import_gaps: Vec::new(),
-            }))
-        }
-
-        fn register(registry: &mut Registry) {
-            NumericalBody::register(registry);
-        }
-    }
+    use catallax_numbers::transfer::{decode, encode};
 
     let mut dec = Decider::default();
     let mut definition = quarter();
@@ -476,8 +443,8 @@ fn ordinary_continuation_keeps_main_format_handover() {
         .rebuild_with_native_trims(definition, vec![edited.clone()], options, &mut dec)
         .unwrap();
 
-    let bytes = encode(&MainFormat(next.clone()), &mut dec).unwrap();
-    let MainFormat(decoded) = decode(&bytes, &mut dec).unwrap();
+    let bytes = encode(&next, &mut dec).unwrap();
+    let decoded: NumericalBody = decode(&bytes, &mut dec).unwrap();
     assert_eq!(decoded.source_definition().name, "original quarter");
     assert_eq!(decoded.definition().name, "edited quarter");
     let [previous] = decoded.history() else {

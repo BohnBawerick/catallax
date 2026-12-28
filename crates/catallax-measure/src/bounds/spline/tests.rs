@@ -29,7 +29,7 @@ fn check(curve: &BSplineCurve, domain: [&Rational; 2], expected: [&str; 2]) {
         curve,
         domain,
         &accuracy,
-        &mut Budget::new(&dec).unwrap(),
+        &mut Budget::new(super::super::BITS, &dec).unwrap(),
         &dec,
     )
     .unwrap();
@@ -107,7 +107,7 @@ fn insufficient_measurement_work_never_publishes_an_unconverged_hull() {
         &curve,
         curve.domain(),
         &accuracy,
-        &mut Budget::new(&dec).unwrap(),
+        &mut Budget::new(super::super::BITS, &dec).unwrap(),
         &dec,
     )
     .err()

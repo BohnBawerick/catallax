@@ -2,7 +2,7 @@ use super::*;
 use crate::tolerant::{healing::HealingChange, opened};
 use catallax_recipe::StepId;
 
-use crate::incidence_features::common::{BoxFixture, box_step, r};
+use crate::fixtures::{BoxFixture, box_step, r};
 
 fn max_x(solid: &DirectSolid) -> String {
     let BodyView::Numerical(body) = solid.body() else {

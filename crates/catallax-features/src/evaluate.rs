@@ -1047,13 +1047,11 @@ fn evaluate_impl(
 pub(crate) fn import_refusal(error: catallax_import::ImportRefusal) -> Refusal {
     use catallax_import::ImportRefusal;
     let code = match &error {
-        ImportRefusal::PlanarRepairNotVerified { .. } => "import.planar-repair-not-verified",
         ImportRefusal::Malformed { .. } => "import.malformed",
         ImportRefusal::Unsupported { .. } => "import.unsupported",
         ImportRefusal::UnknownUnit { .. } => "import.unknown-unit",
         ImportRefusal::HashMismatch { .. } => "import.hash-mismatch",
         ImportRefusal::NotSolid { .. } => "import.not-solid",
-        ImportRefusal::IncidenceGap { .. } => "import.incidence-gap",
         ImportRefusal::InvalidDecision { .. } => "import.invalid-decision",
         ImportRefusal::ValidationFailed { .. } => "import.validation-failed",
         ImportRefusal::SelfIntersecting { .. } => "import.self-intersecting",

@@ -26,7 +26,7 @@
 //! # Ok::<(), catallax_numbers::Refusal>(())
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use catallax_features::{ImportFiles, evaluate_with_files};
 pub use catallax_import::brep_array::{
@@ -162,7 +162,6 @@ fn step_import(name: &str, sha256: &str, pose: Pose) -> Operation {
         },
         source_solid: None,
         pose,
-        decisions: BTreeMap::new(),
     }
 }
 

@@ -50,6 +50,7 @@ use crate::geometry_source::{
 };
 use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
+use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::{BodyView, OpenedStep};
 use crate::tolerant::plain::{Meter, PlainReader};
 
@@ -253,8 +254,8 @@ pub(super) fn read_back(
         .map(|body| body.definition().maximum_tolerance_mm().clone())
         .max()
         .unwrap_or_else(Rational::zero);
-    let opened = Arc::new(OpenedStep::of_native(native));
-    let (solid, names, probes) = catallax_numbers::Ball::with_series_reciprocals(|| {
+    let mut opened = OpenedStep::of_native(native);
+    let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
         read_bodies(&opened, stated, carried, dec)
     })?;
     for e in &solid.edges {
@@ -290,8 +291,9 @@ pub(super) fn read_back(
             }
         }
     }
+    opened.set_gaps(gaps);
     let kept = Kept {
-        opened,
+        opened: Arc::new(opened),
         bytes: bytes.to_vec(),
         tolerance_mm,
     };
@@ -1503,8 +1505,9 @@ fn read_bodies(
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
-) -> Result<(Solid, Vec<EntityId>, Vec<Probe>), Refusal> {
+) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>), Refusal> {
     let mut all = Solid::default();
+    let mut measured = Vec::new();
     let mut names = Vec::new();
     let mut probes = Vec::new();
     for index in 0..opened.source().bodies().len() {
@@ -1527,7 +1530,8 @@ fn read_bodies(
         );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
         probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
-        let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
+        let (mut solid, sources) =
+            read::source_body_named(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
         for e in &mut solid.edges {
@@ -1536,10 +1540,25 @@ fn read_bodies(
         for v in &mut solid.vertices {
             v.tol = 0.0;
         }
-        solid.measure(&|_| true, dec)?;
+        let mut gaps: Vec<EdgeGap> = (body.edges().iter())
+            .map(|edge| EdgeGap::unmeasured(&edge.name))
+            .collect();
+        let faces: Vec<&str> = (body.shells().iter())
+            .flat_map(|shell| &shell.faces)
+            .map(|face| face.name.as_str())
+            .collect();
+        let mut tell = |edge: usize, face: Option<usize>, gap| {
+            let edge = &mut gaps[sources[edge]];
+            match face {
+                Some(face) => edge.meets(faces[face], gap),
+                None => edge.ends(gap),
+            }
+        };
+        solid.measure_told(&|_| true, &mut tell, dec)?;
+        measured.push(gaps);
         all.append(&solid);
     }
-    Ok((all, names, probes))
+    Ok((all, names, probes, measured))
 }
 
 /// Writes a result, reads the bytes back and judges that body against the

@@ -970,17 +970,38 @@ impl Patch {
                 .collect()
         })
     }
+    /// The same surface with its parameter in direction `i` so much larger.
+    fn a_turn_on(&self, i: usize, turn: f64) -> Self {
+        let mut next = self.clone();
+        next.knots[i].iter_mut().for_each(|k| *k += turn);
+        next.samples = Samples::default();
+        next
+    }
     /// The same closed surface with its borders in direction `i` moved to
     /// `cut`. The old seam becomes an inner knot of full multiplicity.
+    ///
+    /// The parameter goes on from `cut` for one turn, wherever `cut` is. A
+    /// reader that finds the start of an edge by whole turns may find it a last
+    /// digit before the end, and reads the edge from there on.
     pub fn rolled(&self, i: usize, cut: f64) -> Self {
         let p = self.degree[i];
         let [from, to] = self.domain()[i];
         // The border is there already. Cut a last digit beside it, the row of
-        // knots would end in one more than any reader takes.
+        // knots would end in one more than any reader takes. At the end it is
+        // the border of the next turn.
         let near = 1e-12 * (to - from);
-        if cut <= from + near || cut >= to - near {
+        if cut <= from + near {
             return self.clone();
         }
+        if cut >= to - near {
+            return self.a_turn_on(i, to - from);
+        }
+        // So is a knot a last digit beside the cut: it is where the cut goes.
+        let cut = self.knots[i]
+            .iter()
+            .copied()
+            .find(|knot| (knot - cut).abs() <= near)
+            .unwrap_or(cut);
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
@@ -3161,6 +3182,67 @@ mod tests {
                         assert!((foot.signed - 0.5).abs() < 1e-6, "{z:?}: {foot:?}");
                     }
                 }
+            }
+        }
+    }
+
+    /// A closed curve or surface that starts elsewhere goes on from there for one
+    /// turn and is the same all the way, also from a last digit beside its border or
+    /// an inner knot. No knot is there more often than a reader takes.
+    #[test]
+    fn a_closed_spline_goes_on_from_wherever_it_is_cut() {
+        let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
+        let across = Frame::new(along(f.o, f.x, 9.0), f.y, None).unwrap();
+        let ring = Curve::circle(across, 2.5);
+        let (low, high) = (0.4, 0.4 + TAU);
+        let nodes: Vec<Node<3>> = (0..=16)
+            .map(|k| {
+                let t = low + TAU * f64::from(k) / 16.0;
+                let (p, d) = ring.at(t);
+                Node { t, p, d: [d, d] }
+            })
+            .collect();
+        let curve = Spline::hermite(&nodes);
+        let net = turned_patch(&Curve::Spline(curve.clone()), &f, [[0.0, 1.5], [low, high]]);
+        let net = net.unwrap();
+        let inner = curve.knots[curve.knots.len() / 2];
+        for cut in [
+            inner.next_down(),
+            inner,
+            inner.next_up(),
+            low,
+            low + 1e-15,
+            low + 1e-9,
+            2.0,
+            high - 1e-9,
+            high - 1e-14,
+            high - 1e-15,
+            high,
+        ] {
+            let (one, two) = (curve.rolled(cut), net.rolled(1, cut));
+            for (knots, p) in [(&one.knots, one.degree), (&two.knots[1], two.degree[1])] {
+                assert!(knots.is_sorted(), "{cut}: {knots:?}");
+                let [from, to] = [knots[0], knots[knots.len() - 1]];
+                for k in knots {
+                    let times = knots.iter().filter(|x| (*x - k).abs() < 1e-12).count();
+                    let border = [from, to].iter().any(|end| end.total_cmp(k).is_eq());
+                    let most = if border { p + 1 } else { p };
+                    assert!(times <= most, "{cut}: {k} is there {times} times");
+                }
+            }
+            for [a, b] in [one.domain(), two.domain()[1]] {
+                assert!(
+                    (a - cut).abs() < 1e-11 && (b - a - TAU).abs() < 1e-11,
+                    "{cut}: {a} {b}"
+                );
+            }
+            for k in 0..=40 {
+                let t = cut + TAU * f64::from(k) / 40.0;
+                let own = low + (t - low).rem_euclid(TAU);
+                let off = dist(one.at(t).0, curve.at(own).0);
+                assert!(off < 1e-9, "{cut} at {t}: {off}");
+                let off = dist(two.at([0.7, t]).0, net.at([0.7, own]).0);
+                assert!(off < 1e-9, "{cut} at {t}: {off} on the surface");
             }
         }
     }

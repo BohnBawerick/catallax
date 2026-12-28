@@ -28,8 +28,6 @@ pub struct StepReplacement {
     pub old_sha256: String,
     /// New immutable source. Its bytes must be present in `ImportFiles`.
     pub file: FileRef,
-    /// Newly resolved decisions. Old decisions are never copied implicitly.
-    pub decisions: BTreeMap<String, String>,
     /// A new IGES repair policy for the new bytes. An old policy is never
     /// copied implicitly, and a STEP import takes none.
     pub repair: Option<catallax_recipe::IgesRepairPolicy>,
@@ -37,52 +35,6 @@ pub struct StepReplacement {
     /// This bounded entry accepts singleton targets only. Splits and deletion
     /// need an explicit selection edit, not an arbitrary chosen target.
     pub faces: BTreeMap<String, Vec<String>>,
-}
-
-pub(crate) fn import_decisions(
-    sha256: &str,
-    choices: &BTreeMap<String, String>,
-) -> Result<Vec<catallax_import::Decision>, Refusal> {
-    let digest = sha256
-        .get(..12)
-        .ok_or_else(|| Refusal::new("import.invalid-decision", "invalid source digest"))?;
-    let prefix = format!("repair:{digest}:");
-    choices
-        .iter()
-        .map(|(question, value)| {
-            let id = question.strip_prefix(&prefix).filter(|id| {
-                id.strip_prefix('g')
-                    .or_else(|| id.strip_prefix('p'))
-                    .is_some_and(|index| {
-                        !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit())
-                    })
-            });
-            match (id, value.as_str()) {
-                (Some(id), "decline") => Ok(catallax_import::Decision::Decline {
-                    id: id.to_string(),
-                }),
-                (Some(id), value) if value.starts_with("accept:") => {
-                    let (tolerance, approver) = value["accept:".len()..]
-                        .split_once(':')
-                        .ok_or_else(|| {
-                            Refusal::new(
-                                "import.invalid-decision",
-                                format!("question {question}: acceptance needs a tolerance and approver"),
-                            )
-                        })?;
-                    Ok(catallax_import::Decision::Accept {
-                        id: id.to_string(),
-                        tolerance_mm: tolerance.to_string(),
-                        approver: approver.to_string(),
-                    })
-                }
-                _ => Err(Refusal::new(
-                    "import.invalid-decision",
-                    format!("question {question}: expected decline or accept:<tolerance-mm>:<approver> for these bytes"),
-                )),
-            }
-        })
-        .collect()
 }
 
 fn refusal(kind: &'static str, detail: impl Into<String>) -> Refusal {
@@ -193,9 +145,7 @@ pub fn replace_step(
         .find(|s| s.id == edit.step)
         .expect("checked step");
     match &mut step.op {
-        Operation::ImportStep {
-            file, decisions, ..
-        } => {
+        Operation::ImportStep { file, .. } => {
             if edit.repair.is_some() {
                 return Err(refusal(
                     "import.replace-repair",
@@ -203,16 +153,9 @@ pub fn replace_step(
                 ));
             }
             *file = edit.file.clone();
-            *decisions = edit.decisions.clone();
         }
-        Operation::ImportIges {
-            file,
-            decisions,
-            repair,
-            ..
-        } => {
+        Operation::ImportIges { file, repair, .. } => {
             *file = edit.file.clone();
-            *decisions = edit.decisions.clone();
             *repair = edit.repair.clone();
         }
         _ => unreachable!(),
@@ -413,7 +356,6 @@ mod tests {
                 name: "new.step".into(),
                 sha256: "b".repeat(64),
             },
-            decisions: BTreeMap::new(),
             faces: BTreeMap::from([
                 ("#1".into(), vec!["#10".into()]),
                 ("#2".into(), vec!["#20".into()]),

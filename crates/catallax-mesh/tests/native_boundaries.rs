@@ -153,6 +153,39 @@ fn repaired_line_previews_ignore_vector_scale_and_source_length_units() {
     }
 }
 
+/// A box without its lid is an open sheet: every face of it is drawn, and what is
+/// saved of it is the same sheet again.
+#[test]
+fn an_open_sheet_is_drawn_and_saved_as_one() {
+    use catallax_topology::BodyKind;
+    use step_fixtures::{BoxFixture, box_step};
+    let mut fixture = BoxFixture::new(["10", "6", "4"]);
+    fixture.omit = Some(5);
+    let mut bytes = box_step(fixture).into_bytes();
+    for _ in 0..2 {
+        let dec = &mut Decider::default();
+        let import =
+            tolerant::admission::import_step(&bytes, &sha256_hex(&bytes), Default::default(), dec)
+                .unwrap();
+        let [sheet] = import.bodies() else {
+            panic!("{} bodies", import.bodies().len());
+        };
+        assert_eq!(sheet.kind(), BodyKind::Surface);
+        let options = PreviewOptions {
+            chord_tolerance: Rational::parse("0.02").unwrap(),
+            angular_deviation: None,
+            max_vertices: 2_000,
+        };
+        let preview = preview_tolerant_body(&import, 0, &options, dec).unwrap();
+        assert!(preview.omitted.is_empty());
+        assert_eq!(preview.faces.len(), 5);
+        // The volume between the sheet and the origin, a corner of the box, is
+        // two thirds of the box: the lid has the last third.
+        assert!((volume(&preview) - 160.0).abs() < 1e-6);
+        bytes = import.export_body(0, dec).unwrap().into_bytes();
+    }
+}
+
 fn volume(preview: &catallax_mesh::PreviewMesh<String, String>) -> f64 {
     preview
         .triangles

@@ -1009,6 +1009,387 @@ impl Walk<'_> {
     }
 }
 
+/// What a walk comes to next: a point of the curve with how little the
+/// curve turned on the way to it, a corner, or nothing where a surface ends.
+enum Ahead {
+    Step(Step, f64),
+    Corner(V),
+    End,
+}
+
+impl Walk<'_> {
+    /// The next point of the curve from one, `way` along it, a step of `h`
+    /// on or as much less as the curve needs: `h` is left at what was taken.
+    fn ahead(&mut self, at: Step, way: f64, h: &mut f64) -> Ahead {
+        let mut next = None;
+        let mut corner = None;
+        while *h > 1e-7 {
+            let ahead = along(at.p, at.t, way * *h);
+            if let Some(step) = self.settle(ahead, Some(at.t)) {
+                let step = step.facing(at.t);
+                corner = self.corner_ahead(at, step);
+                if corner.is_some() {
+                    break;
+                }
+                // A direction that turned back with no such point between
+                // is that of the other half of a cone.
+                let turn = dot(step.t, at.t);
+                if turn > 0.995 && step.sine * at.sine > 0.0 && self.follows(at, step, way) {
+                    next = Some((step, turn));
+                    break;
+                }
+            }
+            self.seeds = [None, None];
+            *h *= 0.5;
+        }
+        // A curve that can go no farther, with both surfaces going on, has
+        // come to a corner of one of them.
+        if next.is_none() && corner.is_none() {
+            self.seeds = [None, None];
+            let ahead = self.feet(along(at.p, at.t, way * 1e-6));
+            if ahead.iter().all(|foot| !foot.border) {
+                corner = Some(at.p);
+            }
+        }
+        match (corner, next) {
+            (Some(p), _) => Ahead::Corner(p),
+            (None, Some((step, turn))) => Ahead::Step(step, turn),
+            (None, None) => Ahead::End,
+        }
+    }
+}
+
+/// How a walk along an edge ended.
+enum Stop {
+    /// At the point it was sent to.
+    There,
+    /// Back at its start, all the way round.
+    Round,
+    /// At a point where both surfaces have one normal, or one of them a tip.
+    Corner(V),
+    /// Where a surface ends.
+    End,
+    /// Nowhere: the walk went as far as it may.
+    Far,
+}
+
+/// Walks one way from a point of the curve until it comes to `to`, closes on
+/// its start, comes to a corner or can go no farther. Nothing bounds the walk
+/// but the curve: it is as long as the curve is from the one point to the
+/// other, unless the one who asks knows a length it cannot pass (`reach`).
+/// The points after the start are returned, the last of them the place the
+/// walk ended at.
+///
+/// This is the one way a curve of two surfaces is followed from a point: the
+/// edges of an exact body ([`edge`]) and the edges that a round's strip
+/// shares with its neighbours ([`between`]) are both walked here, by the
+/// steps the sections of a Boolean take ([`Walk::ahead`]).
+fn follow(
+    walk: &mut Walk<'_>,
+    start: Step,
+    way: f64,
+    to: Option<Step>,
+    largest: f64,
+    reach: f64,
+    dec: &mut Decider,
+) -> Result<(Vec<Step>, Stop), Refusal> {
+    const MOST: usize = 4000;
+    let mut path: Vec<Step> = Vec::new();
+    let mut at = start;
+    let mut h = largest / 4.0;
+    let mut length = 0.0;
+    loop {
+        dec.charge_work(8)?;
+        if path.len() > MOST || length > reach {
+            return Ok((path, Stop::Far));
+        }
+        match walk.ahead(at, way, &mut h) {
+            Ahead::End => return Ok((path, Stop::End)),
+            Ahead::Corner(p) => {
+                if dist(p, at.p) <= 10.0 * TOUCH && !path.is_empty() {
+                    path.pop();
+                    at = path.last().copied().unwrap_or(start);
+                }
+                // The tangent of the arc that leaves the last step.
+                let chord = unit(sub(p, at.p)).unwrap_or(at.t);
+                let t = sub(mul(chord, 2.0 * dot(chord, at.t)), at.t);
+                path.push(Step {
+                    p,
+                    t: unit(t).unwrap_or(at.t),
+                    sine: 0.0,
+                });
+                return Ok((path, Stop::Corner(p)));
+            }
+            Ahead::Step(step, turn) => {
+                if let Some(end) = to {
+                    let end = end.facing(at.t);
+                    if walk.goes_over(&at, &step, way, &end) {
+                        path.push(end);
+                        return Ok((path, Stop::There));
+                    }
+                }
+                if path.len() > 2 && walk.goes_over(&at, &step, way, &start) {
+                    path.push(start);
+                    return Ok((path, Stop::Round));
+                }
+                length += dist(step.p, at.p);
+                path.push(step);
+                at = step;
+                if turn > 0.9995 {
+                    h = (h * 1.6).min(largest);
+                }
+            }
+        }
+    }
+}
+
+/// The curve of an edge where two surfaces meet, as [`edge`] found it.
+pub(crate) struct EdgeCurve {
+    pub curve: Curve,
+    /// The stretch of the curve that is the edge, where the edge was walked:
+    /// all of the curve. A line or a conic is the whole of its kind, and the
+    /// edge's ends say where on it the edge is.
+    pub range: Option<[f64; 2]>,
+    /// Whether the edge runs with the curve's parameter.
+    pub along: bool,
+}
+
+/// A length of the surface's own at a point: how tightly it bends there.
+fn bend(s: &Surface, p: V) -> Option<f64> {
+    let from_axis = |f: &Frame| {
+        let l = f.local(p);
+        l[0].hypot(l[1])
+    };
+    let size = match s {
+        Surface::Plane(_) => return None,
+        Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
+        Surface::Torus { minor, .. } => *minor,
+        Surface::Cone { f, .. } | Surface::Revolution { f, .. } => from_axis(f),
+        Surface::Patch(_) => s.scale(),
+    };
+    (size > 0.0 && size.is_finite()).then_some(size)
+}
+
+/// The curve of an edge that is where two surfaces meet, from the edge's
+/// start to its end. `ends` are the edge's two vertices in the direction it
+/// is travelled, where it has them; `own` is a point of the curve the edge
+/// lies on; `with` says that the edge runs the way the cross product of the
+/// two surfaces' normals points, the first surface's first.
+///
+/// The edge is bounded by what it is. A pair of surfaces with a line or a
+/// conic between them gives the whole of it, and the ends say where on it the
+/// edge is. Any other edge is walked: from its start vertex, the way it
+/// runs, to its end vertex, or all the way round back to the start where it
+/// has one vertex or none. No box is laid round a guess of where the edge
+/// might be, so nothing of it can be cut off, and an edge that goes round
+/// its curve the long way is not taken for the short way. A vertex at which
+/// the two surfaces have one normal, where two branches of their curve
+/// cross, has no direction to leave it in, and neither has one where a
+/// surface ends: such an edge is walked from its other end, or from its own
+/// point both ways to its two ends.
+pub(crate) fn edge(
+    a: &Surface,
+    b: &Surface,
+    ends: [Option<V>; 2],
+    own: V,
+    with: bool,
+    dec: &mut Decider,
+) -> Result<EdgeCurve, Refusal> {
+    let lost = |detail: &str| refuse("tolerant.geometry", detail.to_string());
+    dec.charge_work(4)?;
+    let known: Vec<V> = ends.iter().flatten().copied().chain([own]).collect();
+    let mut place = Bounds::EMPTY;
+    for p in &known {
+        place.take(*p);
+    }
+    let span = place.size();
+    // A line or a conic. The place only says which of the pair's curves are
+    // near: the one through all the edge's points is the edge's.
+    if let Some(curves) = closed_form(a, b, &place.grown(1e-3 * (1.0 + span)), TOUCH) {
+        let through = |s: &Section| {
+            known
+                .iter()
+                .all(|p| dist(s.curve.point(s.curve.project(*p, 0.0)), *p) < 1e-5)
+        };
+        let Some(found) = curves.into_iter().find(through) else {
+            return Err(lost("a tool edge could not be followed"));
+        };
+        // The curve has a direction of its own, which may be either. The two
+        // are held against each other where the normals stand farthest
+        // apart, of the edge's ends and its own point.
+        let mut told: Option<(f64, bool)> = None;
+        for p in &known {
+            let way = cross(a.foot(*p, None).normal, b.foot(*p, None).normal);
+            let Some(d) = found.curve.tangent(found.curve.project(*p, 0.0)) else {
+                continue;
+            };
+            if told.is_none_or(|(clear, _)| norm(way) > clear) {
+                told = Some((norm(way), dot(d, way) < 0.0));
+            }
+        }
+        return match told {
+            Some((clear, against)) if clear > 1e-9 => Ok(EdgeCurve {
+                curve: found.curve,
+                range: None,
+                along: with != against,
+            }),
+            _ => Err(lost(
+                "an edge lies where its two surfaces touch, and neither tells which way it runs",
+            )),
+        };
+    }
+    // The walk's steps are in the surfaces' own measure where the edge
+    // starts, and no shorter than the edge's points are apart.
+    let from = ends[0].unwrap_or(own);
+    let size = [bend(a, from), bend(b, from)]
+        .into_iter()
+        .flatten()
+        .fold(f64::INFINITY, f64::min);
+    let size = if size.is_finite() {
+        size.max(span)
+    } else {
+        span
+    };
+    if size.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Err(lost("a tool edge could not be followed"));
+    }
+    let largest = size / 12.0;
+    let mut walk = Walk {
+        surfaces: [a, b],
+        seeds: [None, None],
+        size,
+    };
+    // A point of the edge as a place to walk from: one where the surfaces
+    // go through each other, so that their curve has one direction.
+    let mut regular = |p: V| -> Option<Step> {
+        walk.seeds = [None, None];
+        walk.settle(p, None)
+            .filter(|step| dist(step.p, p) <= 10.0 * TOUCH)
+    };
+    let own_step = regular(own);
+    let at_ends = ends.map(|end| end.and_then(&mut regular));
+    let sign = if with { 1.0 } else { -1.0 };
+    let near = |p: V, q: V| dist(p, q) <= 10.0 * TOUCH;
+    // Whether a walk that was sent to no point ended at a vertex: at a
+    // corner of the curve there, or where a surface ends there.
+    let ended_at = |stop: &Stop, path: &[Step], vertex: V| match stop {
+        Stop::Corner(p) => near(*p, vertex),
+        Stop::End => path.last().is_some_and(|last| near(last.p, vertex)),
+        Stop::There | Stop::Round | Stop::Far => false,
+    };
+    // The steps from the edge's start to its end, and whether the edge goes
+    // all the way round.
+    let (mut steps, round, along): (Vec<Step>, bool, bool) = match ends {
+        [Some(s), Some(e)] => {
+            let same = near(s, e);
+            match at_ends {
+                [Some(start), end] => {
+                    let to = end.filter(|_| !same);
+                    let (path, stop) =
+                        follow(&mut walk, start, sign, to, largest, f64::INFINITY, dec)?;
+                    let came = match stop {
+                        Stop::There => true,
+                        Stop::Round => same,
+                        Stop::Corner(_) | Stop::End => to.is_none() && ended_at(&stop, &path, e),
+                        Stop::Far => false,
+                    };
+                    if !came {
+                        return Err(lost(
+                            "an edge where two surfaces meet does not come to its end",
+                        ));
+                    }
+                    let mut steps = vec![start];
+                    steps.extend(path);
+                    (steps, same, true)
+                }
+                [None, Some(start)] => {
+                    // From its end against its direction, to the corner it
+                    // starts at.
+                    let (path, stop) =
+                        follow(&mut walk, start, -sign, None, largest, f64::INFINITY, dec)?;
+                    if !ended_at(&stop, &path, s) {
+                        return Err(lost(
+                            "an edge where two surfaces meet does not come to its start",
+                        ));
+                    }
+                    let mut steps = vec![start];
+                    steps.extend(path);
+                    steps.reverse();
+                    (steps, false, true)
+                }
+                _ => {
+                    // Both ends are corners of the curve, and the edge is
+                    // all of the curve between them: from its own point
+                    // both ways.
+                    let Some(start) = own_step else {
+                        return Err(lost("a tool edge could not be followed"));
+                    };
+                    let (on, to_end) =
+                        follow(&mut walk, start, sign, None, largest, f64::INFINITY, dec)?;
+                    let (back, to_start) =
+                        follow(&mut walk, start, -sign, None, largest, f64::INFINITY, dec)?;
+                    if !ended_at(&to_end, &on, e) || !ended_at(&to_start, &back, s) {
+                        return Err(lost(
+                            "an edge where two surfaces meet does not end at its corners",
+                        ));
+                    }
+                    let mut steps = back;
+                    steps.reverse();
+                    steps.push(start);
+                    steps.extend(on);
+                    (steps, same, true)
+                }
+            }
+        }
+        _ => {
+            // No vertex: all the way round from its own point, the way the
+            // surfaces give.
+            let Some(start) = own_step else {
+                return Err(lost("a tool edge could not be followed"));
+            };
+            let (path, stop) = follow(&mut walk, start, 1.0, None, largest, f64::INFINITY, dec)?;
+            if !matches!(stop, Stop::Round) {
+                return Err(lost(
+                    "an edge that goes all the way round does not come back to its start",
+                ));
+            }
+            let mut steps = vec![start];
+            steps.extend(path);
+            (steps, true, with)
+        }
+    };
+    // The ends are the vertices themselves, and every step looks the way the
+    // edge is travelled.
+    if let [Some(s), Some(e)] = ends {
+        let last = steps.len() - 1;
+        steps[0].p = s;
+        steps[last].p = e;
+        if !with {
+            for step in &mut steps {
+                step.t = mul(step.t, -1.0);
+                step.sine = -step.sine;
+            }
+        }
+    }
+    // The fit is as close as the edge is large: the box is the curve's own.
+    let mut extent = Bounds::EMPTY;
+    for step in &steps {
+        extent.take(step.p);
+    }
+    let bound = (1e-4 * extent.size()).clamp(5e-7, super::boolean::FIT);
+    let Some(found) = fit(&mut walk, steps, round, bound, dec)? else {
+        return Err(refuse(
+            "tolerant.section",
+            "two faces meet along a curve that could not be followed closely enough",
+        ));
+    };
+    Ok(EdgeCurve {
+        curve: found.curve,
+        range: Some(found.range),
+        along,
+    })
+}
+
 /// Walks from a point until the curve closes, comes to a corner or leaves the
 /// box. A corner that is not in `corners` yet is added.
 fn trace(
@@ -1033,36 +1414,11 @@ fn trace(
                     "a curve two faces share does not end",
                 ));
             }
-            let mut next = None;
-            let mut corner = None;
-            while h > 1e-7 {
-                let ahead = along(at.p, at.t, way * h);
-                if let Some(step) = walk.settle(ahead, Some(at.t)) {
-                    let step = step.facing(at.t);
-                    corner = walk.corner_ahead(at, step);
-                    if corner.is_some() {
-                        break;
-                    }
-                    // A direction that turned back with no such point between
-                    // is that of the other half of a cone.
-                    let turn = dot(step.t, at.t);
-                    if turn > 0.995 && step.sine * at.sine > 0.0 && walk.follows(at, step, way) {
-                        next = Some((step, turn));
-                        break;
-                    }
-                }
-                walk.seeds = [None, None];
-                h *= 0.5;
-            }
-            // A curve that can go no farther, with both surfaces going on, has
-            // come to a corner of one of them.
-            if next.is_none() && corner.is_none() {
-                walk.seeds = [None, None];
-                let ahead = walk.feet(along(at.p, at.t, way * 1e-6));
-                if ahead.iter().all(|foot| !foot.border) {
-                    corner = Some(at.p);
-                }
-            }
+            let (next, corner) = match walk.ahead(at, way, &mut h) {
+                Ahead::Step(step, turn) => (Some((step, turn)), None),
+                Ahead::Corner(p) => (None, Some(p)),
+                Ahead::End => (None, None),
+            };
             if let Some(p) = corner {
                 let p = match corners.iter().find(|q| dist(**q, p) <= 10.0 * TOUCH) {
                     Some(known) => *known,
@@ -1128,7 +1484,7 @@ fn fit(
     bound: f64,
     dec: &mut Decider,
 ) -> Result<Option<Section>, Refusal> {
-    steps.dedup_by(|b, a| dist(a.p, b.p) < 1e-9);
+    steps.dedup_by(|b, a| dist(a.p, b.p) < ONE_STEP);
     if steps.len() < 2 {
         return Ok(None);
     }
@@ -1202,6 +1558,9 @@ fn fit(
     }
     Ok(None)
 }
+
+/// Two steps of a curve nearer than this are one.
+const ONE_STEP: f64 = 1e-9;
 
 /// The sine of the least angle that surfaces go through each other at. Over a
 /// metre two that lean less from each other part by a hundredth of a touch.
@@ -1767,8 +2126,9 @@ pub(crate) fn sections_in(
             dec.charge_work(64)?;
             arms.extend(walk.arms(*corner));
         }
-        // A point at which one of the surfaces ends, and no curve.
-        if steps.len() < 2 {
+        // A point at which one of the surfaces ends, and no curve. A trace may
+        // give such a point more than once.
+        if steps.iter().all(|step| dist(step.p, steps[0].p) < ONE_STEP) {
             continue;
         }
         let Some(found) = fit(&mut walk, steps, closed, bound, dec)? else {
@@ -1884,6 +2244,12 @@ fn on_one(curves: &[Section], followed: &[Option<Followed>], p: V, most: f64) ->
 }
 
 /// The curve two surfaces share from one point to another, by way of a third.
+///
+/// The third point says which way the curve leaves the first, and how long
+/// the way may be: six times the way through the three points. From there the
+/// curve is walked as an edge of an exact body is ([`follow`]), until the
+/// walk passes the second point. `None` where it comes to a corner of the
+/// curve first, back to its start, or to where a surface ends.
 pub(crate) fn between(
     a: &Surface,
     b: &Surface,
@@ -1891,61 +2257,36 @@ pub(crate) fn between(
     near: V,
     dec: &mut Decider,
 ) -> Result<Option<Section>, Refusal> {
+    let whole = dist(p, near) + dist(near, q);
     let mut walk = Walk {
         surfaces: [a, b],
         seeds: [None, None],
-        size: dist(p, near) + dist(near, q),
+        size: whole,
     };
-    let Some(mut start) = walk.settle(p, None) else {
+    let Some(start) = walk.settle(p, None) else {
         return Ok(None);
     };
-    let whole = dist(p, near) + dist(near, q);
-    if dot(start.t, sub(near, p)) < 0.0 {
-        start.t = mul(start.t, -1.0);
+    let start = start.facing(sub(near, p));
+    walk.seeds = [None, None];
+    let Some(end) = walk.settle(q, None) else {
+        return Ok(None);
+    };
+    walk.seeds = [None, None];
+    let (path, stop) = follow(
+        &mut walk,
+        start,
+        1.0,
+        Some(end),
+        whole / 6.0,
+        6.0 * whole,
+        dec,
+    )?;
+    if !matches!(stop, Stop::There) {
+        return Ok(None);
     }
     let mut steps = vec![start];
-    let mut at = start;
-    let mut h = whole / 12.0;
-    let mut length = 0.0;
-    loop {
-        dec.charge_work(8)?;
-        if length > 6.0 * whole || steps.len() > 2000 {
-            return Ok(None);
-        }
-        // Past the end point: finish there.
-        let left = sub(q, at.p);
-        if norm(left) <= 1.2 * h && dot(left, at.t) > 0.0 {
-            let Some(mut last) = walk.settle(q, None) else {
-                return Ok(None);
-            };
-            if dot(last.t, at.t) < 0.0 {
-                last.t = mul(last.t, -1.0);
-            }
-            steps.push(last);
-            return fit(&mut walk, steps, false, 1e-6, dec);
-        }
-        let mut next = None;
-        while h > 1e-7 * (1.0 + whole) {
-            if let Some(mut step) = walk.settle(along(at.p, at.t, h), Some(at.t)) {
-                if dot(step.t, at.t) < 0.0 {
-                    step.t = mul(step.t, -1.0);
-                }
-                if dot(step.t, at.t) > 0.98 {
-                    next = Some(step);
-                    break;
-                }
-            }
-            walk.seeds = [None, None];
-            h *= 0.5;
-        }
-        let Some(step) = next else {
-            return Ok(None);
-        };
-        length += dist(step.p, at.p);
-        steps.push(step);
-        at = step;
-        h = (1.5 * h).min(whole / 6.0);
-    }
+    steps.extend(path);
+    fit(&mut walk, steps, false, 1e-6, dec)
 }
 
 /// Whether two surfaces share a curve with a closed form.

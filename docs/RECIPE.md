@@ -1404,19 +1404,18 @@ The definition reads true distances. A field kernel that holds only a bound on d
 |---|---|
 | `file` | `name` and `sha256` of the file's bytes |
 | `pose` | placement |
-| `decisions` | saved answers to import questions, by question id |
 
-**Definition.** The solid the file's B-rep bounds, after applying the saved decisions, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Per PRD section 3.6 the decisions are Jev's saved answers, such as whether a small gap is intended. Saving them in the recipe makes a rebuild give the same body offline.
+**Definition.** The solid the file's B-rep bounds, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Nothing is asked about a small gap: a file with one is no exact solid, and a caller that has opened the file builds on within its stated tolerance.
 
 **Names.** `{"imported": {"key": "#1234"}}`, the entity name of the face's `ADVANCED_FACE` in that file.
 
-**Impossible.** A file that, after the decisions, bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
+**Impossible.** A file that bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
 
 - **Names are the file's entity names.** The hash fixes the file, so its entity names are fixed too, and they are exact. The alternative is keys built from each face's geometry. Those survive a re-export from the source CAD tool, but two faces on the same surface collide. Section 7.10 covers replacing the file.
 
 #### 4.18.1 Replacing an imported file
 
-Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, resolves import decisions for those bytes, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. Decisions whose question ids depend on old bytes are not carried forward without validation. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
+Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
 
 A replacement map is an editorial relation from old face keys to sets of new keys. One-to-one matches rewrite directly. Several old faces may map to one new face; an old edge between them then vanishes and its reference must be edited or fail. A split maps one old face to several new keys. An editor may expand a list selection to those keys only after verifying the intended selection. A single reference or nested `of`/edge name that cannot express the split needs an explicit user selection or fails. Unmatched old keys never bind to a numerically identical key by accident: each match must be confirmed against the old and new file hashes.
 
@@ -1424,9 +1423,9 @@ The new import's origin is still `{step: import_id, role: {imported: {key: new_k
 
 #### 4.18.2 IGES import
 
-`import_iges` takes the same parameters as `import_step`: `file`, `pose` and `decisions`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, after applying the saved decisions, placed by `pose`, with lengths converted to millimetres exactly. Reading, repair, decisions, multiple solids and refusals are those of section 4.18; a repaired derivative is a STEP file.
+`import_iges` takes the same parameters as `import_step`: `file` and `pose`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, placed by `pose`, with lengths converted to millimetres exactly. Reading, multiple solids and refusals are those of section 4.18.
 
-An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8 instead of the repair decisions, which must then be absent (`import.iges-repair-decisions`). A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is an invalid decision. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
+An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8. A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is refused with `import.invalid-decision`. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
 
 ```json
 {
@@ -1454,13 +1453,13 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a fillet or chamfer that has no exact form.
+An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a cut, a join, a hole, a fillet, a chamfer, a shell, an offset, a mirror or a pattern that has no exact form or none within the allowance. That step and those after it then build within a tolerance. What the exact attempt spent is not charged to it. The import itself goes on the same way. Where it names one solid of the file, only that solid is read and built if the whole file has no exact form.
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `shell`, `offset`, `mirror` and `pattern`, one after another. Split, thicken and draft refuse with `features.tolerant-input`. The same steps run on every body with stored tolerances, whatever step made it: a form, a bend or twist, a fitted corner. Only a round, a bevel, and a cut or union with an exact tool after a numerical fillet have constructions of their own.
 
 Which way a file's loops run is read from the areas they go round on its flat faces, each edge by its own curve. So it does not depend on how a rim is cut into edges, and a tube with a thin wall opens the same with its rim in one circle or in several arcs. Every area that a boundary holds is summed this way, wherever one decides: on opening, in the choice of the boundary that goes round a face, and in the two readings of a written face in the parameters of its surface. In a plane the sum is exact, and it takes in the straight way across a corner where two edges end a little apart. A curve that a file writes in the parameters is summed exactly as a line, and as a spline by Gauss's rule between its knots. Where the kernel reads an edge's path in the parameters of a curved surface itself, the path has no form to sum, and its readings are summed by Romberg's rule, which leaves less than a thousand-millionth of the area round a whole circle where chords leave a two-thousandth.
 
-A step may also start from a body that is exact, such as a part the exact import took. It is handed over with every edge it has. An edge that is the meeting of two surfaces is followed again inside the box of the whole body, travelled the way its two surfaces give it whichever way the curve found for it runs, and one that goes all the way round is read whole or refused.
+A step may also start from a body that is exact, such as a part the exact import took. It is handed over with every edge it has. An edge that is the meeting of two surfaces is a line or a conic where the pair has one, and is otherwise walked on both surfaces from its start vertex, the way the two surfaces give it, to its end vertex, or all the way round where it has one vertex or none. Nothing but the edge bounds the walk, so the edge read is the arc between its vertices that it is, at any size of the part. An edge that does not come to its end is refused. The edge that a round's strip shares with a face beside it is walked the same way, from its one end to its other.
 
 **The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap between an edge or corner and its faces, with a tenth more. From a plane, a cylinder, a cone, a ball or a ring the gap is a bound over the whole edge. From a spline or a turned surface it is read at four points in every smooth piece of the edge, and is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. A face that goes round its surface is written cut open along a seam: its boundaries then close in the surface's own parameters, one of them goes round the face, and a reader that works in those parameters has nothing to add or to guess. A seam is one edge used twice with two curves in those parameters, and a file does not say which curve is for which use. OpenCASCADE's reader tells them apart by their direction and where they start, and sets them again at each use of the seam, so the last use listed decides. So a seam's lines are written exactly along one parameter, the second as the first moved by one turn, and each boundary lists the seam's uses in the order that reader needs: on a cylinder, a cone, a ball or a ring the use that goes the seam's way last, which reads valid with and without that reader's repair, and on a turned or a spline surface the other one, which is what reads valid with the repair ([what was measured](evidence/tolerant-parts.md#a-seam-as-another-reader-takes-it)).
 
@@ -1999,7 +1998,7 @@ The example uses version 4 syntax, also accepted unchanged under version 5. `cra
 
 - lists keys in the order this document's tables list them, which the version 4 data model must follow, and leaves out optional keys that are absent or empty;
 - writes every number in canonical form: a plain decimal when the value has a terminating one, `"0.0025"`, otherwise a fraction in lowest terms, `"1/3"`. `"-0"` is `"0"`;
-- writes edge and vertex names in canonical order (section 3.3), and saved decisions in key order. Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
+- writes edge and vertex names in canonical order (section 3.3). Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
 - indents by two spaces and puts each object member, and each element of an array of objects or arrays, on its own line. An array of strings or numbers stays on one line, as `["1", "0"]`. A colon and one space follow each key;
 - ends with one newline.
 
@@ -2334,7 +2333,7 @@ Settled in section 4.13.1 as saved expansion into ordinary steps, with explicit 
 
 ### 7.10 Replacing an imported file
 
-Settled in section 4.18.1 as an explicit transactional edit of file hash, decisions and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
+Settled in section 4.18.1 as an explicit transactional edit of file hash and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
 
 ### 7.11 Open scans
 

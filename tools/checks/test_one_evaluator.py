@@ -67,7 +67,7 @@ STAYS = {
     "catallax-import/src/tolerant/admission.rs": ("the ends of an edge's copy", "uv"),
     "catallax-import/src/tolerant/edit/geom.rs": (
         "boxes, and a patch carried on past its border",
-        "carried cells smooth_way",
+        "carried cells rolled smooth_way",
     ),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),

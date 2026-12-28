@@ -1,36 +1,10 @@
-# Piece 8: STEP import and bounded gap repair (contract)
+# Piece 8: STEP and IGES import (contract)
 
-Status: `catallax-import` implements the reader, body construction, repair policy and change records described below. The file-carrying feature and application build entries evaluate `Operation::ImportStep` for one solid, with saved approvals and declines, retained source-relative face tolerances and immutable source verification. SolidDraft preview, persistence and checked-export integration remain separate companion work. See the [local-tolerance contract](../archive/interface-changes/2026-11-02-planar-import-local-tolerances.md) and its [source-incidence extension](../archive/interface-changes/2026-11-12-planar-source-incidence-repair.md).
+A file is opened in one way, and an imported solid becomes exact in one way:
 
-## Application roundtrip slice
-
-`crates/catallax-app/tests/import_roundtrip.rs` exports a 2 × 3 × 5 mm block and a radius-3, height-7 mm cylinder with `catallax-step::write_step`, then calls `catallax-import::propose`, `apply` and `rebuild` and `catallax_app::build_incremental_with_files`. These entries already existed; this slice adds application-level acceptance evidence, not another importer or a new wire format.
-
-Both sources need no repairs and produce no derivative. Exact carrier, edge-curve and vertex coincidence queries compare the application body with the source primitives. The checks also require sound topology, the file's face origins, matching exact bounding boxes, overlapping volume enclosures narrower than 0.000001 mm³, and a valid checked STEP re-export. Import movement is zero for these fixtures. The source export's reported bound remains a separate quantity and is not inferred from volume agreement.
-
-Display is checked through the application entry at kernel defaults and at SolidDraft's automatic coarse, standard and fine controls, with chord height `0.002 × body diagonal × {4, 1, 0.25}` mm and a 15-degree surface-normal bound. Every face must meet both requested bounds within the existing application work guard. This tests Catallax's controls, not SolidDraft's f32 conversion, rendered viewport or complete application workflow. No outside STEP fixtures are used.
-
-Still refused or unproven by the clean roundtrip slice: splines, curved gap repair and multiple solids in one recipe import step. Spheres, tori and cones of any semi-angle now build (see the surface list below), but this slice does not exercise them. The lower-level importer can return separate bodies; the recipe application does not merge them. Seam exchange contracts and field construction from imported faces are unchanged.
-
-SolidDraft uses `propose` for the preview and `apply` for the repair record, saves unchanged source bytes and their SHA-256 plus the recipe decisions, and supplies those bytes through `ImportFiles` to `build_incremental_with_files`. It must use each proposal's exact `question` string for saved decisions, not construct its own gap-index spelling. `rebuild` checks the persisted repair record on reopen. Recipe values are `decline` or `accept:<tolerance-mm>:<approver>`. Automatic repairs save no acceptance; user acceptance applies only to asked seam proposals.
-
-## Nonzero planar repair qualification
-
-`crates/catallax-app/tests/import_step.rs` exercises nonzero repairs through proposal, application, serialized recipe and repair record, rebuild, cold application rebuild, retained-checkpoint display and checked STEP output. Cases include a 0.004 mm automatic repair, the inclusive 0.01 mm cap, a just-over-cap saved approval, a 0.02 mm saved approval, saved declines, and the inclusive tenth-of-feature limit with a just-over-limit approval refused.
-
-Seam-only repair records use `catallax-import-repair/2`. Each changed convex planar face has an enclosure of its two-sided Hausdorff distance to the complete source trimmed face. The proof checks straight-edge incidence, planarity, ordered strict convexity and complete polygon coverage. Exact vertex-to-trim distances provide lower witnesses. Distance to a convex polygon is convex, so the same witnesses bound every triangle in a complete fan in both directions. This is not a relabelled vertex displacement or carrier-plane residual. Faces with holes, nonconvex covers or unproved adjacent feature bounds refuse rather than acquire a certificate.
-
-The attained upper bound is the local tolerance. It must fit the approved file limit and a tenth of a conservative nearest-feature bound, including narrow skew faces and source/repaired neighbours. A user can approve a larger file limit, not override the feature limit. Bounds are remeasured against the original source after all repairs, never summed or clamped.
-
-`Built::import_record(step)` retains the source-bound record with its immutable import body and recipe, including checkpoint reuse. Rigid placement preserves distances. These records do not certify later modified faces, a whole solid against an intended design, display rounding or exported output. STEP's existing error report remains relative to the repaired model. To bound output against a source face, a consumer needs the applicable source-face record, output correspondence and the separate output bound.
-
-The standalone persisted-artifact smoke approved a 0.02 mm seam and reread the saved recipe, unchanged source, `/2` repair record and derivative. It produced four exact `[0.02, 0.02]` mm face enclosures, a six-face, twelve-triangle OBJ and a checked STEP re-export with zero output error against the repaired model. The separate approval regression grants 0.03 mm while requiring the attained face bounds to remain 0.02 mm. These are API and artifact checks, not SolidDraft viewport or independent OpenCASCADE validation.
-
-## Inconsistent planar source data
-
-The recorded repair entry also repairs straight planar faces whose boundary vertices do not lie exactly on their declared planes. It first tries refitting planes without moving vertices, then exact shared-vertex projection. Changed faces need complete convex covers and source/result neighbouring feature proofs. Every final bound stays within 0.01 mm and a tenth of the feature size. Curved dependencies, nonconvex or holed covers, inconsistent vertex constraints and over-cap bounds refuse with named stages and measured bounds where available.
-
-These repairs use `catallax-import-repair/3` and an explicit `projected_vertex_boundary/1` source definition. The immutable original vertices and finite line pieces are bounded separately against both that projected patch and the result. Records distinguish source-data discrepancy, two-sided geometric deviation, vertex movement and the direct bound over all source constraints. The [interface extension](../archive/interface-changes/2026-11-12-planar-source-incidence-repair.md) defines those fields and migration. Exact predicates stay unchanged. The shared builder retains the separate bounded spline-edge repair and body marks described below. Both paths reserve limb-based exact-arithmetic work; no allowance is raised.
+- [Opening](#opening-a-file) reads every body, measures how far its edges and corners are from its faces, and gives it back with those tolerances. A body that is exact at little cost comes back exact.
+- [Proving](#proving-a-body-exact) makes one body exact when a user asks for it, on an allowance of its own.
+- The [exact import](#exact-import) builds and proves a whole file for a recipe step, or refuses it.
 
 ## Supported first path
 
@@ -40,7 +14,7 @@ Surfaces: `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`
 
 Face keys are the `ADVANCED_FACE` entity names, as in `docs/RECIPE.md` section 4.18.
 
-Exact import treats rounded coordinates as derived values. A straight edge on a curved face whose written line misses its two carriers, or an elliptic arc on a curved face, is rebuilt as their exact intersection within 1 nm of both its ends, and its vertices likewise. `open_step` takes the rebuild when its strict build of a single solid refuses; see [rounded incidence on curved faces](../evidence/rounded-curved-incidence.md).
+Exact import treats rounded coordinates as derived values, whichever entry opens the file. See [how a solid becomes exact](#how-a-solid-becomes-exact).
 
 Numerical admission takes an elliptic arc on a plane or a circular cylinder, such as the mitre where two rounds meet; its use on a cylinder carries a fitted u/v curve. See [app-written rounded top](../evidence/app-written-rounded-top.md).
 
@@ -67,15 +41,36 @@ For an offset of a regular ring-torus basis, the native source equation keeps th
 
 Tolerant STEP export keeps `FILE_DESCRIPTION` short and stores the complete evidence in ordered `CATALLAX_REPORT_JSON` comments. Concatenating their payloads reconstructs the JSON report, including per-entity tolerance, repair and check records; JSON slash escaping prevents embedded names from opening or closing STEP comments.
 
+### How a solid becomes exact
+
+A file holds rounded numbers. Its surfaces then miss the edges and corners they share by the last digits, and rounded walls that should touch along a line miss each other or cross twice. `build_solid` is the one place that settles this, for every entry that opens a file. It takes the first of these that passes the full exact build:
+
+1. **As written.** A solid that is exact is never changed.
+2. **On its own surfaces.** Where every two surfaces that should touch do as written, and every surface is stated in plain numbers, no surface moves. Only edges and corners are placed. Plain numbers have no step finer than a billionth: a bar of radius 10 with a floor 7 mm from its axis stays that, though its corners are at no fraction.
+3. **Fitted.** All its surfaces move together by the least amount that makes everything the file nearly states hold: smooth joins, shared axes, walls that cross at an edge, corners of four or more faces, a surface the file writes twice. Surfaces with no edge between them that the file writes in line to within 1e-9 mm stay in line. Edges and corners that no number gives go [where the faces meet](#curves-and-surfaces-built-where-faces-meet).
+4. **On its own surfaces, rounded.** Where the fit has no answer, surfaces that touch as written are kept as in 2, whatever their numbers.
+
+Rounded surfaces are fitted before they are kept, even where they touch, because the fit gives plain numbers. A flat written 0.0000000000000002 off upright becomes upright. Left as it is, the solid is exact all the same, but an upright drill then meets the flat in an ellipse 10,000,000,000,000,000 mm long, which no file can hold, and corners that are no fractions make every later step cost ten times as much.
+
+The fit has two parts. Directions come first. A direction that a distance is measured along takes a rational length of exactly 1, by stereographic projection (Bahrdt and Seybold 2017, Theorem 3 and Algorithm 1); parallel and square directions stay so. A flat that nothing is measured from takes the simplest ratio instead, so a chamfer's is (1, 1, 0). With the directions fixed, everything else is linear: the least change comes from damped conjugate gradients (Hestenes and Stiefel 1952, Levenberg 1944), and the conditions are then solved exactly by p-adic lifting (Dixon 1982). A condition that only rounding makes independent of the others is left out.
+
+Nothing is taken on trust. The fitted numbers go through the same exact build as any file: every edge and corner is proved on its faces, and every pair of faces is proved not to cross. No surface, edge or corner moves more than 1 nm, the kernel's limit for near points, and no number is longer than 2,000 digits. A solid that would need either is refused with what is wrong with it as written. What a file states about its own accuracy sets no limit: more than half of the public files checked state 1e-17, which no writer of binary numbers keeps.
+
+Each face that moved is listed in `face_tolerances` with its bound and the 1 nm limit. There is no derivative, since the written file stays the source of truth; `rebuild_source` fits it again. The fit's angle functions come from the `libm` crate, so every system gives the same numbers and a record made on one replays on another. A record that its file does not give is refused. Source comparison goes by what the file writes.
+
+Which of these gives the solid does not depend on the allowance, so a record made under one replays under another. An allowance that ends in one of them ends the search. Where a solid can be fitted or kept, the first of the two that is tried waits once its proof has taken 10 million units, and goes on only if the other fails.
+
+A solid with a spline face or edge is not fitted. It is exact as written or not at all.
+
 ### Curves and surfaces built where faces meet
 
-A solid with an ellipse, a hyperbola or a torus is built from where its faces meet. The written curve only picks which part of the meeting curve is meant. Each edge that is not already exact on both faces takes the one intersection component that stays within 1 nm of the whole written edge. Each corner is then proved on all its edges and faces. If any edge or corner has no such answer, nothing is rebuilt and the file is judged as written. A hyperbola is only read this way, so one that is not where its cone and flat meet is refused.
+An edge or corner that no number gives, such as the ellipse where two pipes meet, is built from where its faces meet. The written curve only picks which part of the meeting curve is meant. Each edge that is not already exact on both faces takes the one intersection component that stays within 1 nm of the whole written edge. Each corner is then proved on all its edges and faces. If any edge or corner has no such answer, nothing is placed and the solid is refused as written. A hyperbola is only read this way, so one that is not where its cone and flat meet is refused.
 
 - **Rings that touch themselves.** A `DEGENERATE_TOROIDAL_SURFACE` with its outer part selected reads as the outer sheet of the ring. So does a `TOROIDAL_SURFACE` whose tube is as wide as its major radius, or wider by at most 1e-12 mm. The inner part is refused, and so is a face of the outer part that reaches the ring's axis, where it has no smooth surface: a face is taken only as the band between two rims about the axis. Such a ring is compared with flats and cylinders about its own axis; any other neighbour leaves the pair undecided.
-- **Revolved arcs.** A `SURFACE_OF_REVOLUTION` over a circular arc reads as the sphere, ring or outer sheet it is. The arc must lie exactly in a plane through the axis, with its centre on the axis or on the arc's side of it. An arc with its centre past the axis sweeps a pointed shape that the kernel has no surface for. Files of either kind open approximate.
+- **Revolved arcs.** A `SURFACE_OF_REVOLUTION` over a circular arc reads as the sphere, ring or outer sheet it is. The arc must lie in a plane through the axis to within the last digits of the coordinates it is written with, which [the fit](#how-a-solid-becomes-exact) then settles, with its centre on the axis or on the arc's side of it. An arc with its centre past the axis sweeps a pointed shape that the kernel has no surface for. Files of either kind open approximate.
 - **Hollow solids.** Each hollow of a `BREP_WITH_VOIDS` is proved inside the outer shell and outside the other hollows.
 
-Where a [refit through written vertices](#refit-through-written-vertices) cannot hold a vertex or an edge, a second attempt places it the same way on the refitted faces. See [the evidence](../evidence/step-curves.md).
+The same placing serves edges and corners that the [fit](#how-a-solid-becomes-exact) has no number for. See [the evidence](../evidence/step-curves.md).
 
 ### Multiple numerical face bounds
 
@@ -109,10 +104,9 @@ The command manifest reports `result.kind: "surface"`.
 
 The lower-level file entry keeps mixed solid and surface inputs as separate typed bodies.
 A recipe that collects both kinds returns a surface boundary collection without asserting combined material; selecting a source solid still returns that solid.
-Surface models do not enter solid seam-closing or binary-noise repair.
-The numerical fallback refuses a continuation that would omit a surface model rather than return only its sibling solids.
+Surface models are not fitted.
 
-A surface model whose strict build refuses, for example on a vertex its rounded decimals put off its face, is healed as a solid is. Where healing leaves one shell whose only open issue is its boundary, the opener admits that sheet numerically as a surface body. It does so after the exact source repairs and left-out faces have had their turn, so a body either of those took keeps it. Numerical admission checks one use on each boundary edge and two opposite uses on each interior edge, so an overused edge still refuses. It measures every vertex, edge and face copy under the import caps, or keeps the tolerance the file records where healing changed nothing. The body keeps the surface tier and its source name. A sheet with spline parts the analytic family refuses goes on to the spline family. See the [interface note](../interface-changes/2026-12-17-numerical-surface-models.md).
+A surface model that is not exact opens as a sheet with its measured tolerances, in the same reader's view as a solid that is not exact. Its tier is `surface_body`. A step that needs a solid refuses it with "the imported body is not a closed solid".
 The geometry admission and tolerance requirements for each face remain in force.
 Acceptance entries are `catallax-import --test surfaces`, `catallax-app --test surface_import`, and the surface command case in `catallax-cli --test verification`.
 
@@ -136,36 +130,7 @@ This exact carrier conversion supplies no face or solid certificate.
 Solid construction separately certifies supported finite edges, complete embedded patch boundaries, topology and self-intersection.
 General spline trims and unproved supports remain unsupported certification coverage.
 
-### Measured source incidence
-
-`measure_incidence` measures the entities named by a saved first-incidence refusal against the unchanged source.
-Endpoint checks enclose the largest endpoint distance to the retained source curve.
-Analytic support checks enclose the largest curve-to-support distance over the finite source feature when its complete parameter interval is known, or over an explicitly labelled enclosing carrier otherwise.
-These quantities do not certify distance to a trimmed face or exported output.
-Bernstein control hulls bound whole parameter cells; evaluated points supply lower witnesses.
-The result records the attained bounds, their scope and whether the measurement width converged.
-
-After an exact incidence refusal in a spline-bearing solid, `build_solid` may construct an exact planar derivative. The file entry also checks analytic sibling solids independently when the file contains splines.
-This path requires planar supports with certified straight boundaries after repair. An exact finite-segment proof checks boundary orientation, hole containment and positive feature separation. During a retry with joined bounds, the proof permits one shared endpoint on a face if every segment on that face was already straight and all its vertices stay fixed under projection. The proof checks for overlap at the contact and requires positive separation between the other nonadjacent segments.
-Shared vertices are projected to the exact common intersection of their adjacent planes.
-The repair refuses new vertex mergers or unproved identity between distinct source edges.
-Each shared spline is projected to its adjacent planes with unchanged knots and positive weights.
-A positive line-image certificate permits a zero source parameter derivative at a span endpoint without admitting a reversal or constant span.
-Exact homogeneous subdivision bounds its pointwise displacement against the complete retained source curve.
-Line-segment and vertex displacement bounds are recorded separately.
-Every attained bound must fit the existing 0.01 mm import cap and one tenth of the certified neighbouring feature size, including a conservative margin for the source-to-result displacement.
-A separate certificate must bound each original vertex-to-curve gap within the import cap when both pieces move.
-Planar projection/RREF, rational displacement-net subdivision, square-root enclosures, straight-image certificates and boundary predicates reserve the numeric layer's limb-based arithmetic cost before computation. Fraction comparisons reserve their cross products. These stages share the existing operation allowance and refuse when it is spent.
-The derivative must pass the existing exact incidence, self-intersection and solid checks before admission.
-
-Admitted bodies carry `import.incidence-repair` and `import.incidence-vertex-repair` distance marks for affected source entities.
-Their JSON definitions name the solid and entity, the canonical source-geometry hash, attained deviation enclosure, approval cap and certified feature bound.
-The source file and its recipe hash remain unchanged.
-These local edge and vertex records are distinct from `face_tolerances` and do not claim a whole-face Hausdorff certificate.
-Exact facts describe only the exact derivative.
-An unsupported repair returns `incidence_gap` with its measured source bounds, missing certificate and any later strict solid refusal.
-
-`catallax_mesh::preview_step` retains the exact source definitions and SHA-256 and returns an explicitly unproved `PreviewMesh` keyed by STEP entities, with shared edge samples and trimmed faces. It cannot supply a solid certificate, checked STEP or print mesh. Existing repair and recipe-publication gates are unchanged. See the [source and preview contract](../archive/interface-changes/2026-11-07-step-spline-source-preview.md) for supported encodings, refusal boundaries and verification.
+`catallax_mesh::preview_step` retains the exact source definitions and SHA-256 and returns an explicitly unproved `PreviewMesh` keyed by STEP entities, with shared edge samples and trimmed faces. It cannot supply a solid certificate, checked STEP or print mesh. See the [source and preview contract](../archive/interface-changes/2026-11-07-step-spline-source-preview.md) for supported encodings, refusal boundaries and verification.
 
 ### Tolerance-bearing source topology
 
@@ -190,9 +155,6 @@ Saved values use canonical integers or fractions; exponent notation is rejected 
 The replay compares current entity values and history with explicit work charges, without constructing a second full record.
 Changed or renumbered sources require separate correspondence and never inherit these bindings automatically.
 This storage API does not add geometry-reading families or assign body tiers.
-The existing certified and numerical import entry points retain their current behavior.
-
-The default open shares one immutable Part 21 document between checked and native admission. Its header, SHA-256 and entity numbers stay tied to the source graph. Each route uses its existing unit rule when converting a recorded tolerance to millimetres.
 
 ### Transactional source healing
 
@@ -207,6 +169,7 @@ Later admission and STEP consumers must preserve that mark.
 The stage order follows [OCCT ShapeFix_Shape](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Shape.cxx), [ShapeFix_Wire](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Wire.cxx) and [BRepBuilderAPI_Sewing](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKTopAlgo/BRepBuilderAPI/BRepBuilderAPI_Sewing.cxx), with explicit candidate publication and the caller's cap.
 The implemented repair family is conservative:
 
+- A corner that only flats meet in, and that the file writes off them by less than the cap, goes where they meet. The flats stay, and the change names the corner and how far it went.
 - Sewing pairs mutually unique free line edges on different faces of the same shell. Both finite endpoint correspondences must fit the cap; the final source-to-retained carrier projection checks also bound slightly skew line segments. Identical circle and ellipse carriers sew only with identical endpoints and the same finite traversal, including reversed endpoint order. Complementary arcs never match. A later vertex join that changes a sewn conic's finite domain refuses the complete candidate. Other nonlinear boundaries, ambiguous matches, different shells and different bodies remain separate.
 - Wire connection first measures every declared adjacent gap and closure before applying endpoint joins. A disconnected ordering may instead use a unique walk through shared vertices, recording changed order and reversed uses. Small finite line intervals at or below the initial tolerance may be removed only when all incident supports are planar and every bound retains an edge. The measurement uses the original finite line, even after earlier joins. A closed circle is not a small line merely because its endpoints coincide.
 - Planar line boundaries receive finite segment crossing/touch and orientation checks. Shell checks find connected components and consistent opposite edge uses, reporting open, nonmanifold or nonorientable cases. A closed planar candidate may have its whole orientation reversed from its signed polyhedral volume.
@@ -236,12 +199,29 @@ The final deadline checkpoint runs after the result fields are constructed.
 `HealedFile::tolerances` describes the derived graph's entity values and history.
 The tolerance record alone cannot reconstruct topology changes; retaining the healing report and immutable source is required.
 The report is an observation of these repairs, not an independently trusted solid certificate or a new persisted application format.
-The existing recipe repair/approval path retains its own source-bound records and policy.
 The [healer measurements](../archive/research/tolerant-import-healing/README.md) retain the actual fixtures and real-file outcomes.
 
-### Per-body opening tiers and source replay
+### Opening a file
 
-`tolerant::opened::open_step` first retains the immutable parsed graph, source units and body declarations. Each body is decoded only when its construction begins. `TolerantBody::declaration` identifies a deferred root; its decoded shell, vertex and edge tables are then empty, not a claim of empty geometry. `materialize` decodes that body under the caller's allowance without changing the retained declaration.
+`tolerant::opened::open_step` ends when every body stands. It takes one way:
+
+1. **The reader** takes each body once, in binary64, and measures how far its edges and corners are from its faces. It costs a little for each edge, whatever the shape. It sews edges the file writes apart, tells a hollow from a second solid, and leaves out a face it cannot read or that is no part of a closed shell. `BodyOutcome::changes` lists each of these, and an application must tell its user of a face that was left out. A gap is never a question: it is stated as the tolerance of the body.
+2. **The exact build** takes the body as the reader holds it and [proves it](#how-a-solid-becomes-exact), where that takes little: 100,000 units of work and 1,000 more for each edge, and 500,000 for all bodies of a file, those with the fewest edges first. That is enough for most parts.
+3. **A body that is not exact** keeps what the reader measured. It can be shown, measured, edited and written like any other. A body the reader can make neither a solid nor a sheet of stays as its readable surfaces, with the reason.
+
+Running out of work costs a body its exactness, never the body. The file is parsed once.
+
+`OpenedStep::gaps(index)` gives what was measured of a body within a tolerance: for each edge the widest gap from each of its faces, the worse of the corners at its ends, and a point of the body where each is. It is a lookup. A step's result (`TolerantEvaluation::opened`) answers the same way, with what the check of the written result measured. A gap is not the tolerance stored for the edge, which allows for the face and for what lies between the places looked at, and never one that a file states. An edge that was not measured, such as one of no length, names no faces. `OpenedStep::stated_accuracy_mm` is what the file says of its own accuracy.
+
+### Proving a body exact
+
+`BodyOutcome::proof_left` says that a body is not exact only because its proof was not carried to its end. `OpenedStep::prove(index, dec)` carries it there, on the caller's own allowance, and on success the body's view is `BodyView::Certified`. On a refusal the body stays as it was, and `checked_refusal` says why it is not exact. Where `proof_left` still holds after a refusal, a larger allowance may do it. The proof is the user's to ask for: no drawing, edit, measurement or export needs it.
+
+`OpenedStep::saved_controls` names the bodies proved this way, and `tolerant::opened::reopen` proves them again. One that the allowance of the reopening does not reach stays within its tolerance.
+
+### What a body is read from
+
+The opening retains the immutable parsed graph, source units and body declarations. Each body is decoded only when its construction begins. `TolerantBody::declaration` identifies a deferred root; its decoded shell, vertex and edge tables are then empty, not a claim of empty geometry. `materialize` decodes that body under the caller's allowance without changing the retained declaration.
 `open_step_placed` takes a pose as well. `ParsedStep::placed` turns and shifts every point and direction of the graph in exact arithmetic before a body is read, writes out the placement axes the file leaves to their defaults, and keeps parameter curves and the parents of replicas in their own frames. A pose is applied after the assembly placements below. No later stage knows of the pose. A coordinate that no decimal equals is kept as a fraction and rounded to binary64 only when a STEP file is written.
 
 ### Bodies in their assembly's place
@@ -258,21 +238,17 @@ A STEP file writes a part once and states apart from it where the part goes. Rea
 - The placing records are then taken out, because they would place the bodies twice. A file whose bodies are all in place already is read as it is.
 - A position that cannot be read, a usage whose records state two positions, and an assembly that contains itself, with or without a product above it, refuse the file and name the record.
 Each `BodyOutcome` reports `ValidSolid`, `RepairedSolid`, `TolerantSolid` or `SurfaceBody`, with an explicit approximation flag and actual refusal/check history.
-`BodyView` distinguishes a checked model, a separately checked numerical B-rep, native sampled geometry and retained source surfaces.
-Neither native sampled geometry nor retained source surfaces expose an exact `Model` or a conversion to certified solid authority.
-An already admitted surface model retains its existing checked surface B-rep and surface kind.
-The broad surface tier therefore does not itself assert finite embedding, closure or material; the view and recorded checks determine the available operations.
-
-The default opens every body as a tolerant solid first. That costs a little for each edge, whatever the shape, while a proof can cost anything. The whole-file and strict per-body checked admissions then run on what the allowance has left, and a body they admit drops its tolerant solid. Work the proofs run out of does not exhaust the request, because every body already has its answer.
+`BodyView` distinguishes an exact model, the reader's body with its measured tolerances (a solid or a sheet), and retained source surfaces. `BodyView::Numerical` is what a direct edit builds; no file opens as it.
+Neither the reader's body nor retained source surfaces expose an exact `Model`.
+The surface tier does not itself assert finite embedding, closure or material; the view and recorded checks determine the available operations.
 
 The opening's reader takes the source's own forms in binary64: every elementary curve and surface, splines in any knot encoding, polylines, composites, extrusions, revolutions, offsets, replicas, trims and bounded surfaces. It checks the same discrete topology and the same 17 stations on each edge use as a measured native pass does, and in both the widest gap between them is looked for as often as the forms of the edge and the face can differ. Every trace comes from the 3D curve: the surface's nearest point to each station, found by Newton's method, which on a spline starts in each span whose box of control points could hold a nearer point. A file's u/v curves are not read, so none is kept unmeasured. What binary64 loses is added to each distance, and those distances are the body's tolerances. They are measured and not proved, and the evidence says at how many points. No distance is too wide to state. The evidence names such a body with `binary64-pass`. The reader compiles no native carriers. `TolerantImport::compile_carriers` does, on the allowance of the display or export that needs them. See [every body opens](../evidence/open-every-body.md).
-Checked body retries decode the shared source through the existing analytic adapter before healing and numerical admission. Native fitting instead retains the original carrier graph. Deferring source decoding must not replace recognized checked-body geometry with unrecognized retained carriers.
-After strict refusal, default source-import healing uses cap-certified point/line and line/plane incidence. The exact squared-distance comparison must prove correspondence within the caller's maximum. A nonzero incidence records that cap as a conservative proven upper bound, labelled `exact-squared-cap-upper-bound`; exact zero stays zero. It is not a measured residual or tightened deviation bound. Both candidate and original-source incidence checks retain their cap proofs. Sewing, wire repair, actual source-to-candidate movement checks, shell and solid checks, publication and native fitting are unchanged. Explicit checked opening, direct healing and parts built from scratch retain tightened bounds.
+Healing of a body on its own (`tolerant::healing`) uses cap-certified point/line and line/plane incidence.
 `tolerant::admission::import_step` is the measured native admission: it encloses every sample, cuts crossings, rebuilds traces and repairs pole boundaries. It validates an authored pcurve against the sampled edge and surface before retaining it, and rebuilds the trace of one that does not match.
-Wire ordering and connection, capped sewing, shell incidence, native curve/surface fits and boundary repairs operate on private body candidates. A refusal discards that candidate and its tentative evidence, not successful siblings. Native bodies retain stable `source_index` bindings. Optional stricter proof can upgrade a completed native candidate under the remaining ordinary allowance, but cannot discard it. A topology or 3D geometry repair remains approximate after an upgrade. Refused stitches retain the original source surfaces; a checked surface proof cannot publish the refused candidate as a solid.
+Wire ordering and connection, capped sewing, shell incidence, native curve/surface fits and boundary repairs operate on private body candidates. A refusal discards that candidate and its tentative evidence, not successful siblings. Native bodies retain stable `source_index` bindings. A body whose topology the reader changed stays marked approximate when it is proved exact. Refused stitches retain the original source surfaces; a checked surface proof cannot publish the refused candidate as a solid.
 
-After successful native fallback, `BodyOutcome::refusal` is empty. `checked_refusal` retains the earlier checked-tier failure separately, and `upgrade_refusal` records a later optional proof failure.
-`NativeBodyFailure` records the native attempt's first failing stage, original typed refusal and body work. Bodies that cannot start after request exhaustion are marked `request_limit`. Native admission shares the request's allowance between the bodies of each round. Each pass tries the bodies in source order. A body may spend an even share of the work left for the pass after subtracting the work earlier bodies gave back. A body that runs out of its share gives its work back and is tried again in the next pass. After a pass that ends no body, each remaining body may spend all that is left and gives it back if it runs out. A round switches to trying its remaining bodies without shares once it has given back more than four times its starting allowance. When a later round remains and another body could still be admitted in it, a body that runs out of all that is left gives that back too, so the later round still runs. So a body that never finishes does not end later bodies with `request_limit` ([evidence](../evidence/p12-curve-fit.md#fair-sharing-of-the-native-allowance)). Resource refusals are not geometry diagnoses. `BodyOutcome::first_blocker` and the census observer's per-body `first_blocker` describe the active blocker. A successful source repair clears it and the current `refusal` and `upgrade_refusal`. The earlier checked refusal remains in `checked_refusal`, and `OpenedStep::tolerant_admission` retains the native attempt history.
+`BodyOutcome::refusal` says why the reader made neither a solid nor a sheet of a body. `checked_refusal` says why a body is not exact.
+`NativeBodyFailure` records the native attempt's first failing stage, original typed refusal and body work. Bodies that cannot start after request exhaustion are marked `request_limit`. Native admission shares the request's allowance between the bodies of each round. Each pass tries the bodies in source order. A body may spend an even share of the work left for the pass after subtracting the work earlier bodies gave back. A body that runs out of its share gives its work back and is tried again in the next pass. After a pass that ends no body, each remaining body may spend all that is left and gives it back if it runs out. A round switches to trying its remaining bodies without shares once it has given back more than four times its starting allowance. When a later round remains and another body could still be admitted in it, a body that runs out of all that is left gives that back too, so the later round still runs. So a body that never finishes does not end later bodies with `request_limit` ([evidence](../evidence/p12-curve-fit.md#fair-sharing-of-the-native-allowance)). Resource refusals are not geometry diagnoses. `BodyOutcome::first_blocker` and the census observer's per-body `first_blocker` describe the active blocker. `OpenedStep::tolerant_admission` holds the bodies that are not exact and what was measured of them.
 
 Missing or inconsistent pcurves are reconstructed from the 3D curve, with vertex incidence measured separately. Plane projections preserve B-spline knots and weights; analytic conics preserve their angular parameterization, including reflected UV frames. Other traces use sampled adaptive UV reconstruction at the initial precision and refuse unresolved reconstruction rather than claiming a complete deviation bound. Wire reconnection first tries a unique existing vertex walk. Adjacent finite-curve crossings can be cut at a uniquely measured intersection within the sewing/repair cap; ambiguous crossings refuse. This is not a general nonadjacent-wire arrangement algorithm. Missing pole edges are inserted only after measuring a collapsed surface-parameter gap, with explicit topology, pcurve and repair records.
 
@@ -282,17 +258,15 @@ Sphere charts bound latitude by a 96-bit interval enclosure of the angular quart
 
 Finite self-loop curves must have measured endpoint incidence and close within the initial entity tolerance before admission or sewing; a repeated topological vertex is not closure evidence. All assigned 3D angular contexts are resolved before interpreting source geometry. Disagreeing radians/degrees contexts refuse with `import.tolerant-ambiguous-units`; per-representation angular evaluation and export are not implemented.
 
-`TolerantSolid` means these recorded local and topology checks passed. It does not establish whole-domain embedding, global self-intersection absence, outward material orientation or a complete source-to-body deviation bound. Natural edgeless faces must close both parameter directions, including collapsed pole rims; one closed spline direction does not cap an open tube. `open_checked_step` uses certified and numerical admission with the [source repairs below](#exact-source-repairs-after-a-strict-refusal).
+`TolerantSolid` means these recorded local and topology checks passed. It does not establish whole-domain embedding, global self-intersection absence, outward material orientation or a complete source-to-body deviation bound. Natural edgeless faces must close both parameter directions, including collapsed pole rims; one closed spline direction does not cap an open tube.
 
 `TolerantImport` exposes immutable source declarations, native curve/surface evaluators, sampled UV trims, entity tolerances, repairs and checks. `catallax_mesh::preview_tolerant_body` samples those carriers into an explicitly unproved display mesh. It samples through `DisplaySurface` and `DisplayCurve`, which evaluate the carrier's charts in binary64 with a running rounding bound and enclose only a sample binary64 cannot place within 1e-8 mm; admission and fitting keep the enclosing `NativeSurface` and `NativeCurve`. Trims are read point by point along each edge, so a record with too few samples for a many-turn thread does not lose a turn; chords that bend away from their edge in a face's chart are split in both faces; and each drawn face is checked to cover its boundary once. How the display tells which part of a turning surface a face covers, opens it and checks its shell is in [the display note](../evidence/approximate-display.md). On a face with a retained native surface its chord and angle targets are measured on the carrier, so a vertex admitted off a face is drawn where it was admitted and does not drive refinement; a boundary sample farther from the carrier than the chord target plus the tolerance recorded for its edge and end vertices refuses the preview. Native STEP export rebuilds topology and preserves source carrier definitions, labels, schemas and the source occurrence graph. Whole-document export refuses incomplete native admission. Selected-body export returns a `NativeStepFile` containing body-local bytes, source-root bindings and export checks, with a fresh product frame rather than assembly placement. Shared source edges receive separate emitted topology and pcurve associations for each body; wrapped 3D bases cannot pull in sibling-only surface associations. Consistent nonlinear source pcurves are retained; reconstructed traces carry their measured correspondence and parameter conversion.
 
 Native files have a short approximate `FILE_DESCRIPTION`. Concatenate the payloads of the ordered `CATALLAX_REPORT_JSON` comments and decode JSON to recover the repair/check record; JSON slash escapes prevent source strings from terminating those ignored STEP comments. Body-local exports include only the selected body's geometry, tolerances, repairs and checks, plus source-wide authority limitations.
 
-`OpenedStep::export_step_document` writes the default selector's actual certified, numerical or native body views, without another admission. The selected body artifacts keep their own dimensional contexts and are referenced through representation maps from the source bodies, which are in their assembly's place. The source's products stay, and its usages and placement transforms are not written, since no body needs them. The result records source body identities, emitted geometry roots and per-body authority separately; it does not promote an approximate body to certified authority.
+`OpenedStep::export_step_document` writes each body as it opened: an exact one by the exact writer, and one with measured tolerances by the reader's own. The selected body artifacts keep their own dimensional contexts and are referenced through representation maps from the source bodies, which are in their assembly's place. The source's products stay, and its usages and placement transforms are not written, since no body needs them. The result records source body identities, emitted geometry roots and per-body authority separately; it does not promote an approximate body to certified authority.
 
-When extended admission upgrades a native prototype to numerical, selected export tries to keep that upgrade within the document allowance. It makes the choice per prototype in document order. STEP number reservations preserve instance numbers and confer no selection priority. See the [selection limit](../evidence/p22-numerical-spline-family.md#final-production-replay) for the effect of that order on later promotions.
-
-When a writable native alternative is available, selected export can retain it if the upgrade does not fit the document allowance, the numerical writer exhausts its private allowance during build or readback, exact atlas winding is unproved, or the numerical writer reports a decimal representation limit. Discarded alternatives give back their work. Other writer refusals propagate. The reported tier and proof describe the prototype actually written.
+An exact body whose writer refuses, or whose work runs out, is written from what the reader measures of it. The reported tier and proof describe the body actually written.
 
 Whole-source selected export requires a retained parsed graph and every source prototype reachable from a product-bound shape representation. A free representation does not establish product or occurrence coverage. Any unreachable prototype or body with only retained source declarations refuses the document atomically. Body writers, source-graph composition and serialization use the caller's existing export allowance. The public `repeated_placements` control covers one part placed three times in millimetre and metre source contexts, which opens and exports as three bodies, plus a valid but detached body that must refuse whole-document export.
 
@@ -300,34 +274,17 @@ A body's units come from the representations that directly contain it, and confl
 
 Default controls remain 0.0000001 mm initial entity tolerance and a 0.01 mm sewing displacement cap. Native measured entity tolerances may grow beyond that cap and are reported individually; this is not the fixed-cap checked policy. The library introduces no implicit native work allowance. The existing census observer still applies a shared 20M opening allowance and records exhausted work separately from geometry refusals.
 Output slots are reserved before optional admission work.
-A body-local budget/deadline refusal discards that private candidate and leaves its immutable source declaration. Completed siblings and native bodies awaiting optional proof remain usable.
-An `Ok` result can therefore contain retained surfaces. For want of work a body stays one only where the tolerant pass itself runs out. Proofs that run out do not mark the request exhausted.
+A body-local budget or deadline refusal leaves the immutable source declaration. Completed siblings remain usable.
+An `Ok` result can therefore contain retained surfaces. For want of work a body stays one only where the reader itself runs out. Proofs that run out do not mark the request exhausted.
 Callers must handle body views explicitly instead of interpreting success as solid admission.
 Source hash mismatch, unreadable document/schema data and ambiguous geometry units remain document-level typed failures. A readable body declaration can remain retained when its own topology or geometry construction refuses.
-Existing recipe construction and proposal/approval entries retain their explicit checked contracts; this default changes the opened-import consumer, not certified model construction.
 
 `OpenedStep::saved_controls` saves the original `catallax-import-tolerances/1` source record.
-`opened::reopen` verifies that record against the immutable source, rejects a purported source record containing later tolerance growth, then reruns the selector with the recorded controls and the caller's step identity.
-It introduces no healed-body codec or cached-model promotion.
+`opened::reopen` verifies that record against the immutable source, rejects a purported source record containing later tolerance growth, then opens the file with the recorded controls and the caller's step identity, and proves the bodies the record names.
 The replay and reconstruction share one active allowance.
-The normal 0.001 mm gap fixture saves/reloads its controls and reproduces an approximate six-face, twelve-edge, eight-vertex body with identical repair history.
 The bodies of an assembly are admitted one by one, never as one file: a part that is not exact does not cost the others their proof, and one that is hard to prove does not spend their work first.
 
 All entity keys remain scoped to the original source SHA-256 and body; changing or renumbering a file still requires the separate verified correspondence/replacement path.
-
-#### Spline retries in opened STEP
-
-Both `open_step` and `open_checked_step` finish the established admission passes for all bodies before retrying eligible spline offset fits. The adaptive offset pass finishes before the extended pass considers unresolved bodies with closed spline rims, B-spline edges on cylinders or axial ellipse extrusions. A declined attempt refunds its work. Work caps and geometry refusals can leave later bodies eligible for a retry. A wall-clock deadline ends the pass.
-
-The retry can fit eligible polynomial and rational spline bases, including ruled bases, with bounded local refinement. A revolution can replay a matching legacy certificate. Otherwise its nonzero offset must certify on a meridian strip. The same exact rotations act on the original and fitted meridians, preserving the proved position bound over the sweep. The bound is recorded as the face deviation in `face_tolerances`. Trim and topology admission still require their own checks.
-
-Within a body, direct bases and meridian strips with exactly matching fit inputs share a certificate. The inputs are the reconstructed basis, signed distance and target tolerance. Reusing a refunded fit restores its charge once in the admission that uses it, including for legacy certificates. The retry skips known failed global fits. An exact zero normal rules out adaptive retry for that input. When a closed rim has an interior anchor that precludes a different lift, the extended pass keeps the original fit refusal.
-
-The extended pass can derive a shared seam for two circular rims that wind in opposite directions on a rational atlas. Before accepting a fitted full turn, it proves that the active chart boundaries define the same rational curve, for authored and derived seams alike. If that proof fails or runs out of work, opening keeps its earlier result. On a cylinder the extended pass can fit a B-spline pcurve to a spline edge. The single-sheet width and paired-cell checks specific to these fits apply only to trims fitted by cylindrical projection. A fitted inner loop still needs to land on the outer loop's angular sheet.
-
-An axial `ELLIPSE` extrusion can enter numerical admission as an elliptic cylinder. Each of its two rims must be a single closed ellipse edge with an elementary trim. Both rim vertices must lie on one line parallel to the extrusion axis, and the wall must use the shared seam twice. The same rule applies to authored and derived seams. Split rims need checks over their constituent arcs and a seam that preserves their vertices. Planar cap clearance uses disks to bound complete ellipses, so overlapping enclosing disks can prevent the check from proving clearance even for disjoint holes. D-shaped cap exteriors also fall outside the check.
-
-If a body needs the extended writer for one of these additions and also contains a cone, opening keeps the earlier body tier. See the [P22 evidence](../evidence/p22-numerical-spline-family.md#batch-3-periodic-trims-and-axial-ellipse-extrusions) for measured results and open cases.
 
 The census observer separates supported source retention, admitted solid tiers and independently checked exports.
 Its source inventory coverage flag is the frozen source-inspection result at the identical source hash; incomplete representation coverage is never promoted to a complete-source solid file.
@@ -343,23 +300,9 @@ The [frozen tier census](../archive/research/step-census-opened/README.md) owns 
 
 `collect --tier-baseline PRIOR.csv` additionally pins a hash-matched prior census for per-file tier comparison. Recorded tier totals are compared separately from solid coverage, including co-occurring checked-count loss and tolerant-count gain while a file stays full. Missing tier inventories or changed body inventories produce explicit unknown comparisons. Historical aggregate totals establish neither body-identity correspondence nor a lower bound on same-body demotions.
 
-### Exact source repairs after a strict refusal
-
-Both openers give strict, healing and numerical admission priority over these repairs. Default opening also runs native admission and its checked upgrades first. With work left, either opener can retry a solid from a repaired copy of its source definition. The source bytes and retained declarations stay as written. A successful strict retry can replace a sampled native solid with a checked solid. If the retry refuses, the previous body representation remains available. `BodyOutcome::source_repairs` lists the changes used by the admitted body.
-
-- **Touching bounds.** Bounds that touch at single vertices can be joined into a loop that visits each contact twice. ISO 10303-42 allows an edge loop to visit a vertex twice and requires separate face bounds to have no shared vertex. The join preserves the direction of each edge use. The repair leaves the face as written if two bounds touch twice, the bounds form a ring, or three passes meet at one vertex. Joining bounds alone preserves geometry and yields a non-approximate `RepairedSolid`. The strict retry can also apply the [bounded incidence repair](#measured-source-incidence), which marks the result approximate.
-- **Patch short of its trims.** A spline face with one four-edge bound, whose patch corners miss the face's vertices, may have its patch continued past its knot range. The end span's polynomial is taken over a longer interval by de Casteljau subdivision at a parameter past the end, in exact weighted coordinates, so the patch is unchanged on its old range. The repair finds exact rational roots of the weighted boundary equations. Both boundaries must reach a face vertex exactly at the same parameter. A side moves at most a twentieth of its original end span. A direction the file declares closed, or a weight that would not stay positive, is not continued. The continued strip is not source geometry, so the body is an approximate `RepairedSolid`.
-- **Left-out faces.** A body that ends with only its retained source surfaces can be built as an open surface body of its other faces. The retry omits a face when its surface has no checked mapping (`import.geometry-mapping-required`), when its own reading refuses as unsupported, or when a strict refusal names the face. Each strict refusal of the smaller body that names another face leaves that face out too, for up to 8 builds. The result is a checked `BodyKind::Surface` body, and each left-out face is listed with the refusal that named it. Both openers try leave-out last, on bodies that still have only retained source surfaces.
-
-- **Two-axis extension.** If neither pair of boundary curves reaches the corners, eliminate v from the weighted corner equations. Try the rational u candidates against both v ends. Keep only a rectangle matching the four original corners, under the same original-span limits.
-- **Closed spline charts.** After ordinary spline admission fails, a clamped chart with matching end controls and weights can rotate at a full-multiplicity knot on a trim. This changes only the affected face's chart. Numerical admission checks the replacement; it does not reinterpret authored parameter curves.
-- **Manifold part and sheets.** A face with a singly used edge cannot belong to a closed subset. Remove such faces until no more are forced out. Publish a solid only if the ordinary builder accepts the remainder and every separated face builds as a named surface. The selected document maps all those bodies to their original prototype. A surface model whose declared closed shell actually has boundary edges can instead be checked as an open sheet. It never becomes material.
-
-See the [fixture results and census controls](../research/step-import-repairs/README.md) for the orientation controls and seam case.
-
 ### IGES source recognition
 
-`read_iges` and `read_iges_with_decider` read IGES 5.3 manifold solid B-rep objects into the same `StepFile`, so `build_file`, its exact incidence checks, the self-intersection check and every builder refusal are shared. `import_iges_bodies` checks the saved hash, reads the file, checks self-intersection and builds, as `import_step_bodies` does for STEP, including its separately recorded bounded spline-incidence path. The recipe step `import_iges` (RECIPE.md section 4.18.2) goes through `apply_source` with `SourceFormat::Iges`, so gap proposals (`propose_source`), saved decisions, repairs, recorded face tolerances and the STEP derivative are those of a STEP import. A persisted IGES record replays through `rebuild_source` with `SourceFormat::Iges`; `rebuild` is its STEP form, so no replay guesses the format from the bytes or their name. Face keys are directory-entry sequence numbers such as `D17`; edges and vertices are named by their list and index, such as `D3:5`.
+`read_iges` and `read_iges_with_decider` read IGES 5.3 manifold solid B-rep objects into the same `StepFile`, so `build_file`, its exact incidence checks, the self-intersection check and every builder refusal are shared. `import_iges_bodies` checks the saved hash, reads the file, checks self-intersection and builds, as `import_step_bodies` does for STEP. The recipe step `import_iges` (RECIPE.md section 4.18.2) goes through `apply_source` with `SourceFormat::Iges`, so the fit and the recorded face tolerances are those of a STEP import. A persisted IGES record replays through `rebuild_source` with `SourceFormat::Iges`; `rebuild` is its STEP form, so no replay guesses the format from the bytes or their name. Face keys are directory-entry sequence numbers such as `D17`; edges and vertices are named by their list and index, such as `D3:5`.
 
 Read: 186 with no voids, 514 form 1, 510, 508, 504 and 502 form 1; surfaces 190, 192, 194, 196 and 198 in forms 0 and 1, and 128; curves 110, 100 and 126; 116 points, 123 directions and 124 transforms, chained up to eight. Loops run with the face on their left about the surface normal, so a face against its surface (shell flag 0, or a 186 flag 0) reverses them. Parameter-space curves in loops are not read; the model-space curve decides. A vertex use among a loop's edges is a degenerate edge, such as a sphere pole between two uses of its seam, and bounds nothing. A two-point degree-one 126 with equal weights is a line. A 194 at exactly 45 degrees is the exact 45-degree cone; any other angle is a degree semi-angle, built through its rims as for STEP. Lengths convert to millimetres exactly from the unit flag or name (inch, millimetre, foot, mile, metre, kilometre, mil, micron, centimetre, microinch); a model-space scale other than 1 is `UnknownUnit`.
 
@@ -369,7 +312,7 @@ Faces sew only within their scope: the file's top level, one group (402 forms 1,
 
 `read_iges_styles` returns face colours and levels by face key: the face entity's directory colour and level, or its surface's. Standard colours 1 to 8 and 314 definitions (percent) are exact; a level is its number, the first of a 406 form 1 list. `read_step_styles` returns face colours from `STYLED_ITEM` and `OVER_RIDING_STYLED_ITEM` on faces, which must match on both sides, and layers from `PRESENTATION_LAYER_ASSIGNMENT`, keyed by face entity name.
 
-Typed refusals: `Unsupported` names the entity and IGES type for other entities and forms, a 186 with voids, an open shell inside a 186, a transform that is not exactly orthonormal, a topology entity with a transform, and a 100 arc whose radius is not rational. A 408 whose scale is not exactly 1 or whose matrix is not exactly orthonormal is `Unsupported` naming the 408, as is a 308 with a matrix, a 402 group with a matrix and a group or instance nested deeper than eight; `read_iges_assembly` also refuses a 408 that reflects. A file with no 186, 514, 143, 144 or 408 instance of them is `Malformed`. Non-ASCII text is `Malformed` before any column is read, and every count in the file is checked against the parameters its entity holds, with checked arithmetic, before anything is allocated or indexed from it. Files from other writers often carry binary trigonometric noise: an OpenCASCADE cylinder's seam vertex at `y = -7.3e-16` is `not_solid`, and a matrix entry of `2.4e-16` is `Unsupported`. Neither is moved; curved repairs with recorded local tolerances are separate work. See [the interface note](../archive/interface-changes/2026-11-11-iges-import.md).
+Typed refusals: `Unsupported` names the entity and IGES type for other entities and forms, a 186 with voids, an open shell inside a 186, a transform more than 1e-12 from orthonormal, and a topology entity with a transform. A 408 whose scale is not exactly 1 or whose matrix is not exactly orthonormal is `Unsupported` naming the 408, as is a 308 with a matrix, a 402 group with a matrix and a group or instance nested deeper than eight; `read_iges_assembly` also refuses a 408 that reflects. A file with no 186, 514, 143, 144 or 408 instance of them is `Malformed`. Non-ASCII text is `Malformed` before any column is read, and every count in the file is checked against the parameters its entity holds, with checked arithmetic, before anything is allocated or indexed from it. Files from other writers carry the last digits of binary sines and cosines. A matrix within 1e-12 of orthonormal is read as the exact turn nearest it, and an arc's radius as the simplest number within the last digit of its written ends. Whether edges then lie on their surfaces is for [the solid's own fit](#how-a-solid-becomes-exact). See [the interface note](../archive/interface-changes/2026-11-11-iges-import.md).
 
 ### IGES surfaces of revolution
 
@@ -396,22 +339,6 @@ Every movement is then held to the policy. Movements of one entity add up, so th
 Every caller reaches the route through the same policy. `apply_iges_repair` returns an `Imported` as `apply_source` does: bodies keyed by their source names, and a `RepairRecord` of format `catallax-iges-repair/1` whose `iges_repair` holds the IGES record. `rebuild_source` replays such a record from the source alone, by reopening it under the record's own policy and requiring the same record, so movements are measured afresh against the original source and never compounded. A recipe's `import_iges` step saves the policy as `repair` (RECIPE.md section 4.18.2), and the evaluator, the field compiler and the verification interface all run it through `apply_iges_repair`. A repaired body is built exactly by the strict builder; no recorded tolerance is admitted for it.
 
 A repaired body is exact but marked. The STEP writer writes it like any body; the file cannot hold the marks, so the record beside the recipe keeps them. The IGES writer refuses it with `UncertifiedModel`, as it refuses every marked body, rather than write a derived part as if it were exact source. OpenCASCADE 8.0.1.1 reads the STEP exports of both repaired P18 cases as valid closed solids, of volume 6000 and 6733.852203712 mm^3, without healing. Catallax's own STEP reader rereads the box; the dome's sphere face is split at its seam on export, and the strict reader does not yet decide that the two halves do not overlap, as for an exact hemisphere with no repair.
-
-### Binary-noise cleanup
-
-Files written from binary floating point put a seam vertex at `y = -7.3e-16` or a rotation entry at `2.4e-16` where the writer meant zero, so their exact reading refuses: a vertex off its curve (`not_solid`), a flat off its own vertices (`planar_repair_not_verified`), a rotation that is not exactly orthonormal (`Unsupported`), or a self-intersection. Where a solid has no gap to close, its edges are checked against their faces before any face pair is proved, so a rounded file reaches the cleanup before near-tangent pairs can spend the work allowance. `apply_source` (and so `apply`, `rebuild_source` and the recipe import steps) then tries a cleaned reading of the same bytes. Every decimal written with at least ten significant digits is replaced by the simplest rational within a relative `1e-12` of it when that rational's denominator is at most 10,000; shorter decimals are taken as written, and values that are not near a simple rational, such as `0.7071067811865476`, are unchanged. The cleaned file must then pass every exact check of an ordinary import: incidence, self-intersection, gap policy and the scratch rebuild.
-
-The movement is proven for the whole file. A changed length moves a face by at most its change; a changed ratio turns a direction whose squared norm is at least a quarter of the file's shortest by at most eight times the change over that quarter, across at most four times the largest magnitude read. The sum must be at most the 0.01 mm automatic cap and a tenth of the file's conservative feature size (the shortest edge chord or radius). Files with spline data are not cleaned. Every face is then listed in `face_tolerances` with that outward-rounded upper bound, a lower bound of zero and the automatic approval, and the cleaned file is the derivative, which `rebuild_source` reproduces. Otherwise the exact refusal stands. The exact reading always comes first, so a file that imports exactly is never cleaned.
-
-A cleanup that follows a refused planar repair is taken only when the cleaned file needs no planar repair of its own.
-
-### Refit through written vertices
-
-Some rounded files hold no simple number to clean back to, such as a hex standoff whose corners are irrational. When the exact reading and the cleanup both refuse, `apply_source` refits a STEP file's solids of planes, cylinders, cones, spheres and tori with straight, circular, elliptical and hyperbolic edges. A first attempt keeps every written vertex, and a second lets go of those that no refitted flat or cylinder can hold. Each flat that misses its vertices goes through them. Each cylinder that misses its vertices keeps its direction, or takes that of its own straight edges and rims, and moves its axis and squared radius until all of them lie on it. The lines and circles between them are rebuilt. A cone, sphere or torus never moves.
-
-Closeness admits nothing. Each rebuilt edge is proved on both its ends and on every face that uses it in rational arithmetic, and the solid then passes the ordinary face-pair and topology checks. The movement of each whole face is bounded from its carrier's and its boundary's movement. It must stay within the smallest length uncertainty the file states (`UNCERTAINTY_MEASURE_WITH_UNIT`), 1 nm, and a tenth of the solid's shortest edge chord or radius. A file that states no length uncertainty is not refitted. The written file is tried first, then the cleaned one, whose own movement counts towards the same limit.
-
-Each face that moved is listed in `face_tolerances` with its bound and that limit. There is no derivative unless the file was also cleaned: a refitted cylinder's radius may be the root of a rational, which a STEP decimal cannot hold, so `rebuild_source` repeats the refit from the source. Source comparison treats a refitted solid as unverified geometry. `propose` still reports the planar refusal for such a file. The [evidence](../evidence/public-part-rounding.md) lists the files this opens.
 
 ## Manufacturing information
 
@@ -531,86 +458,33 @@ Read-back must match the requested edit and preserve the other PMI on the
 edited part. The standalone reader must also return the same saved views,
 graphical callouts and diagnostics.
 
-## Immutable source
+## Exact import
 
-The file bytes are stored unchanged and addressed by `sha256`. The recipe step keeps `file` and `decisions`. A repaired derivative is a separate artifact derived from (source hash, approved change record); it is never written back over the source and can be rebuilt from the two inputs. A hash mismatch is a recipe error, not geometry.
+`apply`, `apply_source` and `apply_solid` build every solid and surface model of a file, or one solid of it, into the caller's model. They ask nothing. A body that is not exact refuses the file with the reason, and a failure changes nothing in the model. A gap is no exact solid, however small: `not_solid`. Opening the file takes it, and states the gap.
 
-## Repair policy
+The file bytes are stored unchanged and addressed by `sha256`. The recipe step keeps `file`. A hash mismatch is a recipe error, not geometry.
 
-Measurement comes first. A gap is a pair of boundary features (edge/edge or vertex/vertex) that the file declares as distinct but that are within distance `d` of each other. Distance is computed exactly or with a certified enclosure; a bound that cannot decide against a threshold counts as uncertain.
+### Change record (`catallax-import-repair/2`)
 
-| Case | Action |
-|---|---|
-| `d <= 0.01 mm`, both features on one shell, closing joins two faces of that shell, and the move is below one tenth of the nearest-feature size | Repair automatically, record it |
-| Features on different shells or bodies, any `d` | Never merge. Bodies stay separate, even at 0.005 mm |
-| The gap is an opening (a boundary loop of a face with no neighbouring face, an open shell, a hole) | Never close automatically, even at 0.005 mm. Ask |
-| `d > 0.01 mm`, or `d` or the nearest-feature size is uncertain, or identity or opening intent cannot be established | Ask. Proximity and any AI suggestion are not permission |
-| Declined | The source bytes are never modified and no derivative is made. The decision is saved as `decline` so the question is not re-asked for the same bytes. The solid that has the declined gap stays open and is not built; it is reported in `left_open`, and the application must tell the user so. This is a documented limit, not a returned original body |
-
-An approved out-of-policy proposal is still validated deterministically after the move: closed, non-self-intersecting, oriented, connected, and the measured maximum movement must not exceed the approved tolerance. Failed validation rejects the repair and leaves the original.
-
-## Change record (`catallax-import-repair/2`)
-
-The recipe `decisions` saves answers under the proposal's exact `question`, `repair:<sha256-prefix>:g<gap-index>`. The JSON change record is kept beside the recipe so reopening restores it.
+The record is kept beside the recipe, and `rebuild_source` gives the same bodies from it and the source bytes.
 
 ```
 {
   "format": "catallax-import-repair/2",
   "source": {"name": "...", "sha256": "..."},
-  "derivative": {"sha256": "..."},
-  "changes": [{
-    "id": "g0",
-    "entities": ["#12", "#40"],
-    "kind": "seam_close",
-    "bounds_before": [[x0,y0,z0],[x1,y1,z1]],
-    "bounds_after":  [[x0,y0,z0],[x1,y1,z1]],
-    "max_movement_mm": "0.004",
-    "tolerance_mm": "0.01",
-    "reason": "boundary gap below automatic cap",
-    "approval": "automatic" | "user" | "declined"
-  }],
   "face_tolerances": [{
     "solid": "#178",
     "face": "#40",
-    "deviation_lower_mm": "0.004",
-    "deviation_upper_mm": "0.004",
-    "approved_tolerance_mm": "0.01",
+    "deviation_lower_mm": "0",
+    "deviation_upper_mm": "0.000000000002",
+    "approved_tolerance_mm": "0.000001",
     "feature_size_squared_mm2": "100"
-  }]
+  }],
+  "solid": "#178"
 }
 ```
 
-Distance numbers are decimal strings; `feature_size_squared_mm2` is an exact rational string in square millimetres. `max_movement_mm` measures repaired vertex displacement, not whole-face deviation. A `user` approval records the approver identity the app supplies and the approved tolerance. `face_tolerances` lists only nonzero changed-face deviations and rim-built cones; it is empty for clean imports without such cones and for declined solids. Rebuild verifies every bound and the derivative hash. Old `/1` records are not accepted as `/2` evidence: reapply the saved source and decisions, then persist the newly verified record.
-
-## Acceptance tests (public synthetic fixtures)
-
-1. A box whose two faces miss by 0.004 mm at one seam repairs; movement at most 0.004 mm; record written.
-2. Two boxes 0.005 mm apart import as two bodies; no record of merging.
-3. A box with a 0.005 mm slot through one wall stays open; the question is asked.
-4. A 0.02 mm gap and an undecidable gap each ask; decline returns bytes-identical original geometry and no derivative.
-5. Approve an over-cap gap: record survives save and reopen, and rebuild from (source, record) reproduces the derivative hash.
-6. Unsupported entity: refusal names the entity; nothing is partially imported.
-7. Controls: 1 and 2 and 4 workers, cold and warm cache, a scaled and transformed copy, and exact ties at 0.01 mm (accepted) and just above it (asked). Existing 1 nm, 100 nm, 1 micrometre and tenth-of-nearest-feature limits stay unchanged.
-
-Tier when built: FULL SIX for interpretation and numerics; dialog-only changes SINGLEPAIR.
-
-## File ownership needed
-
-`catallax-recipe` (consumer of `ImportStep`), `catallax-topology` (shell construction), `catallax-app` adapter entry points (L03), cache mechanics (L04), and a new `catallax-step` reader module. SolidDraft: import/repair dialog, change-record viewer, decline path.
-
-## Implemented repair scope
-
-`propose` and `apply` in `catallax-import` repair straight planar incidence as described above and measure straight seams between planar faces as follows.
-
-- A gap is a set of straight boundary edges used once with no opposite use, paired within a search radius (default 1 mm) by opposite travel and endpoint distance. Pairs sharing a point form one gap. Distances are exact squared rational distances; the shown bounds enclose their square roots at 1e-12 mm.
-- A gap is an opening, always asked and never closed, when any of its boundary edges has no partner within the radius, or when a pair's faces are exactly anti-parallel (closing would fold them onto each other). A thin plate with one edge face missing is such an opening. Accepting an opening proposal is refused; only a decline is accepted.
-- Automatic closure needs a seam, a distance of at most 0.01 mm inclusive and a squared distance times 100 not above the conservative squared feature size of the faces involved. Feature size includes straight-edge lengths and nonincident vertex distances to supporting edge lines of proven convex polygons. Missing feature evidence asks. Final whole-face bounds must also meet the feature limit, even with user approval.
-- The repair moves whole vertices of one side onto their partners and refits each planar face through its moved vertices, which must stay exactly coplanar. Both sides are tried. The side that changes fewer surfaces wins, then the smaller movement. So a seam closes by extending faces along their own surfaces where possible. If neither side works, `validation_failed` and nothing is built.
-- The repaired solid is rebuilt in a scratch model, checked for closed, sound topology and positive volume before it is built for the caller. Self-intersection is tested exactly (see below) on the exact-incidence source or the certified incidence candidate and again on every repaired solid.
-- Recorded body bounds cover the solid's vertices; they ignore curved bulge. Movement is the largest vertex displacement, rounded up at 1e-12 mm. Separate source-relative whole-face distance records use the convex-cover proof above and the same outward rounding.
-- Curved gaps are out of scope for the first path. A gap that involves a curved edge or face is refused with `not_solid` or `validation_failed`, never guessed at. The message names the faces and edges involved, and the gap id once one is assigned. This is a documented limit.
-- A decline leaves that solid open and unbuilt: it is reported in `left_open` and not built, the source bytes are never modified, and the application must say plainly that the solid was left open. This is a documented limit.
-- A solid with no gap or incidence repair is built as written. Separate solids are never joined, so bodies 0.005 mm apart produce no proposal.
+Distances are decimal strings; `feature_size_squared_mm2` is an exact rational string in square millimetres. `face_tolerances` lists the faces the fit moved and the cones built through their rims, and is empty where there are none. `solid` is there only where one solid of the file was imported. An IGES repair has its own [record](#explicit-iges-repair-route) inside this one. A rebuild runs the import again and must give the record exactly; it refuses other source bytes with `hash_mismatch` and anything else that differs with `validation_failed`.
 
 ### Self-intersection
 
@@ -623,8 +497,6 @@ Planar faces with straight edges are compared exactly in rational arithmetic. Ev
 Two faces of an extruded part meet in a flat question. A wall is a plane, cylinder or extruded spline ruled along an axis, and seen along the axis it covers a piece of a flat curve over a range of heights. A cap is a planar face square to the axis. Such a pair is clear when the heights do not overlap, or when the flat curves have no common point but one where the edges standing on it belong to both faces. The curves are kept apart by exact convex hulls of pieces of lines, circles, ellipses and Bezier spans, split at rational points until a line separates each two. A corner that no rational number holds is kept in a small rational square and known by an exact comparison. The test only ever proves a pair clear. A pair that crosses, touches between corners or is not of this kind goes to the engine. The numerical admission does not use the test, since it proves as many pairs as a fixed allowance reaches and a cheaper proof would change its answers. [`prism`](../../crates/catallax-import/src/prism.rs) holds the test and its argument.
 
 Not verified, with the pair and the reason named, and never a pass: a face with no boundary on a plane, cylinder or cone; coincident carriers facing the same way where a region is bounded by curved edges; a boundary edge that lies in both carriers and meets the meeting curve without matching it; any pair the engine refuses or cannot make exact; and a solid whose faces cannot be set up for the engine. An intersection found for any pair wins over an undecided pair. A solid with an undecided pair is refused, so it cannot be imported until the pair is decidable.
-
-Not fixtured: a repair that itself creates an intersection. The repaired path shares the checker, and no fixture forces such a repair.
 
 ## Selecting one source solid
 
@@ -646,18 +518,14 @@ nor an ordinal, and is not an identity across changed source bytes.
 }
 ```
 
-The evaluator runs the existing source import and repair decisions, then selects
-that entity before collecting solids, placing the result and creating its
-checkpoint. `Built::import_solids(step)` contains only the selected entity and
-its placed lumps. Face origins keep their original source keys. Repair evidence
-still covers the original file, including decisions about its other solids.
-An unrelated declined solid does not prevent selection of a closed solid, but
-missing required repair decisions and invalid source geometry still refuse
-through the shared importer. Selecting a declined solid returns
-`import.left-open`; an unknown key returns `import.source-solid`.
+The evaluator imports the file, or this solid alone where another solid of the file
+is not exact, before it places the result and creates its checkpoint.
+`Built::import_solids(step)` contains only the selected entity and its placed lumps.
+Face origins keep their original source keys. An unknown key returns
+`import.source-solid`.
 
 Applications can build one recipe and `EvaluationCheckpoint` per listed key
-using the same original bytes, hash and reviewed decisions. Pass each checkpoint
+using the same original bytes and hash. Pass each checkpoint
 to `evaluate_incremental_with_files` when adding downstream features. Changing
 the selector invalidates prefix reuse. Omitting the selector retains the existing
 whole-file behavior and omits the field from serialized recipe bytes. Rust callers

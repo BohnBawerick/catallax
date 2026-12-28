@@ -3,9 +3,9 @@
 mod common;
 
 use catallax_import::{
-    Decision, ImportOptions, Imported, apply,
+    Imported, apply,
     correspondence::{EntityKind, UnresolvedReason, compare},
-    propose, read_step, rebuild, sha256_hex,
+    read_step, rebuild, sha256_hex,
 };
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_topology::Model;
@@ -13,14 +13,7 @@ use common::{BoxFixture, box_step, box_with_placement, boxes_step};
 
 fn imported(bytes: &[u8]) -> Imported {
     let (result, work) = with_operation_budget(20_000_000, || {
-        apply(
-            &mut Model::new(),
-            bytes,
-            "control.step",
-            &ImportOptions::default(),
-            &[],
-            None,
-        )
+        apply(&mut Model::new(), bytes, "control.step", None)
     });
     assert!(!work.exhausted);
     result.unwrap()
@@ -175,122 +168,20 @@ fn multi_solid_reordering_uses_definitions_and_retains_membership() {
 }
 
 #[test]
-fn recorded_planar_derivatives_compare_and_survive_reopen() {
-    let old = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
+fn solids_built_beside_their_numbers_compare_by_what_their_files_write_and_survive_reopen() {
+    // The top is written out of level by a picometre across it.
+    let old = box_with_placement(5, Some(["0.0000000001", "0", "1"]), Some(["1", "0", "0"]));
     let new = renumber(&old);
     let a = imported(old.as_bytes());
     let b = imported(new.as_bytes());
-    assert!(!a.record.source_incidence.is_empty());
     let report = compare(&a, &b, &mut Decider::default()).unwrap();
     assert_eq!(report.verified.len(), 18);
     assert!(report.unresolved.is_empty());
-    let reopened = rebuild(
-        &mut Model::new(),
-        old.as_bytes(),
-        &ImportOptions::default(),
-        &a.record,
-        None,
-    )
-    .unwrap();
+    let reopened = rebuild(&mut Model::new(), old.as_bytes(), &a.record, None).unwrap();
     assert_eq!(
         compare(&reopened, &b, &mut Decider::default()).unwrap(),
         report
     );
-}
-
-#[test]
-fn a_declined_solid_has_only_unresolved_entries() {
-    let source = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
-    let options = ImportOptions::default();
-    let proposals = propose(source.as_bytes(), &options).unwrap();
-    let partial = apply(
-        &mut Model::new(),
-        source.as_bytes(),
-        "control.step",
-        &options,
-        &[Decision::Decline {
-            id: proposals.proposals[0].id.clone(),
-        }],
-        None,
-    )
-    .unwrap();
-    assert_eq!(partial.left_open.len(), 1);
-    let report = compare(
-        &partial,
-        &imported(source.as_bytes()),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    assert!(report.verified.is_empty());
-    assert_eq!(report.unresolved.len(), 18);
-    assert!(
-        report
-            .unresolved
-            .iter()
-            .all(|m| m.reason == UnresolvedReason::UnverifiedGeometry)
-    );
-}
-
-#[test]
-fn unavailable_peers_prevent_uniqueness_in_either_import() {
-    let source = boxes_step(&[
-        BoxFixture::new(["10", "20", "30"]),
-        BoxFixture::new(["10", "20", "30"]),
-    ]);
-    let placement = source
-        .lines()
-        .rfind(|line| line.contains("AXIS2_PLACEMENT_3D("))
-        .unwrap();
-    let axis = placement.split(',').nth(2).unwrap();
-    let prefix = format!("{axis}=");
-    let direction = source
-        .lines()
-        .find(|line| line.starts_with(&prefix))
-        .unwrap();
-    let source = source.replace(direction, &format!("{prefix}DIRECTION('',(0.000001,0,1));"));
-    let options = ImportOptions::default();
-    let proposals = propose(source.as_bytes(), &options).unwrap();
-    assert!(!proposals.proposals.is_empty());
-    let decisions = proposals
-        .proposals
-        .iter()
-        .map(|proposal| Decision::Decline {
-            id: proposal.id.clone(),
-        })
-        .collect::<Vec<_>>();
-    let partial = apply(
-        &mut Model::new(),
-        source.as_bytes(),
-        "mixed.step",
-        &options,
-        &decisions,
-        None,
-    )
-    .unwrap();
-    assert_eq!(partial.bodies.len(), 1);
-    assert_eq!(partial.left_open.len(), 1);
-    let complete = imported(box_step(BoxFixture::new(["10", "20", "30"])).as_bytes());
-    for (old, new, unavailable) in [(&complete, &partial, 0), (&partial, &complete, 18)] {
-        let report = compare(old, new, &mut Decider::default()).unwrap();
-        assert!(report.verified.is_empty());
-        assert_eq!(report.unresolved.len(), 18 + unavailable);
-        assert_eq!(
-            report
-                .unresolved
-                .iter()
-                .filter(|entry| entry.reason == UnresolvedReason::UnverifiedGeometry)
-                .count(),
-            unavailable
-        );
-        let mut known = report
-            .unresolved
-            .iter()
-            .filter(|entry| entry.reason != UnresolvedReason::UnverifiedGeometry);
-        assert_eq!(known.clone().count(), 18);
-        assert!(known.all(|entry| {
-            entry.reason == UnresolvedReason::UnverifiedMultiplicity && entry.candidates.len() == 1
-        }));
-    }
 }
 
 #[test]

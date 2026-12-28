@@ -24,9 +24,6 @@ pub struct StepFileReplacement {
     pub old_sha256: String,
     /// New immutable file, already present in `ImportFiles`.
     pub file: FileRef,
-    /// New hash-bound import decisions, by affected step. Omitted steps use
-    /// automatic policy only; old approvals are never copied to different bytes.
-    pub decisions: BTreeMap<StepId, BTreeMap<String, String>>,
 }
 
 /// Why a current structured reference needs an explicit selection decision.
@@ -259,16 +256,6 @@ fn replace_inner(
             "no STEP import uses the expected old source",
         ));
     }
-    if edit
-        .decisions
-        .keys()
-        .any(|id| !targets.iter().any(|(_, s)| &s.id == id))
-    {
-        return Err(error(
-            "decision-step",
-            "new decisions name an unaffected import step",
-        ));
-    }
     let old_bytes = checked_bytes(&edit.old_sha256, files, dec)?;
     let new_bytes = checked_bytes(&edit.file.sha256, files, dec)?;
     let old = SourceFormat::Step
@@ -285,41 +272,18 @@ fn replace_inner(
         unresolved_references: Vec::new(),
     };
     let mut bindings = BTreeMap::new();
-    let empty = BTreeMap::new();
     for (index, step) in &targets {
         dec.charge_work(1)?;
         let Operation::ImportStep {
-            file,
-            decisions,
-            source_solid,
-            ..
+            file, source_solid, ..
         } = &step.op
         else {
             unreachable!()
         };
-        let old_choices = crate::import_edit::import_decisions(&file.sha256, decisions)?;
-        let new_choices = crate::import_edit::import_decisions(
-            &edit.file.sha256,
-            edit.decisions.get(&step.id).unwrap_or(&empty),
-        )?;
-        let a = catallax_import::apply(
-            &mut Model::new(),
-            old_bytes,
-            &file.name,
-            &Default::default(),
-            &old_choices,
-            None,
-        )
-        .map_err(|e| source_refusal(e, &format!("old source import at step {}", step.id)))?;
-        let b = catallax_import::apply(
-            &mut Model::new(),
-            new_bytes,
-            &edit.file.name,
-            &Default::default(),
-            &new_choices,
-            None,
-        )
-        .map_err(|e| source_refusal(e, &format!("new source import at step {}", step.id)))?;
+        let a = catallax_import::apply(&mut Model::new(), old_bytes, &file.name, None)
+            .map_err(|e| source_refusal(e, &format!("old source import at step {}", step.id)))?;
+        let b = catallax_import::apply(&mut Model::new(), new_bytes, &edit.file.name, None)
+            .map_err(|e| source_refusal(e, &format!("new source import at step {}", step.id)))?;
         let correspondence = catallax_import::correspondence::compare(&a, &b, dec)?;
         let member = source_solid
             .as_deref()
@@ -380,20 +344,12 @@ fn replace_inner(
             .find(|s| s.id == result.step)
             .expect("checked step");
         let Operation::ImportStep {
-            file,
-            decisions,
-            source_solid,
-            ..
+            file, source_solid, ..
         } = &mut step.op
         else {
             unreachable!()
         };
         *file = edit.file.clone();
-        *decisions = edit
-            .decisions
-            .get(&result.step)
-            .cloned()
-            .unwrap_or_default();
         *source_solid = result.new_source_solid.clone();
     }
     let built = evaluate_with_files(&candidate, files, dec).map_err(rebuild_refusal)?;

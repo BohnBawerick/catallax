@@ -334,7 +334,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             soup.cylinder(["0", "0", "0"], 2, "4", "1", common::Caps::Both);
             let noisy = shift_vertex_points(&soup.finish(), [r("0.001"), r(tangent), r("0.0005")]);
             let before = imported(&noisy);
-            assert!(matches!(before.body(), opened::BodyView::Numerical(_)));
+            assert!(matches!(before.body(), opened::BodyView::Tolerant { .. }));
             let wall = before
                 .faces()
                 .iter()

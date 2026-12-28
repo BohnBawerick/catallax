@@ -44,6 +44,9 @@ pub struct HoleTool {
     pub point: Point3,
     /// Unit drilling direction, including algebraic normalisation.
     pub axis: Vector3,
+    /// The drilling direction for a wall, which needs no unit length: as it was
+    /// asked for where the unit one is not rational.
+    along: Vector3,
     /// Deterministic perpendicular seam direction.
     pub reference: Vector3,
     /// Bands in increasing depth order, before regularised subtraction.
@@ -219,12 +222,16 @@ impl HoleTool {
             .map(Real::from)
             .unwrap_or(length);
         let axis = direction.scaled(&(&Real::one() / &length));
+        let along = match length.rational_ref() {
+            Some(_) => axis.clone(),
+            None => direction,
+        };
         let basis = if at.direction.0[0].value().is_zero() && at.direction.0[1].value().is_zero() {
             Vector3::new(Real::one(), Real::zero(), Real::zero())
         } else {
             Vector3::new(Real::zero(), Real::zero(), Real::one())
         };
-        let reference = axis.cross(&basis);
+        let reference = along.cross(&basis);
         let [x, y, z] = at.point.0.each_ref().map(|n| Real::from(n.value().clone()));
         let point = Point3::new(x, y, z);
         let extent = bound.clone()
@@ -302,6 +309,7 @@ impl HoleTool {
         Ok(Self {
             point,
             axis,
+            along,
             reference,
             bands,
         })
@@ -408,9 +416,15 @@ impl HoleTool {
         if difference.rational_ref().is_some_and(Rational::is_zero)
             || band.radius[0].same_definition(&band.radius[1])
         {
+            // The asked point and direction say where the wall is, in the numbers
+            // they were given in. A station along a unit direction that no fraction
+            // gives would make every curve on the wall as hard as that direction.
             Surface::Cylinder(Cylinder {
-                origin: self.at_depth(&band.depth[0]),
-                axis: self.axis.clone(),
+                origin: match self.axis.rational_components() {
+                    Some(_) => self.at_depth(&band.depth[0]),
+                    None => self.point.clone(),
+                },
+                axis: self.along.clone(),
                 radius_sq: band.radius[0].square(),
                 ref_dir: self.reference.clone(),
             })

@@ -148,7 +148,13 @@ struct Answer {
     volume: Option<f64>,
     within: f64,
     closed: &'static str,
+    /// The surface of the drawing.
+    area: f64,
 }
+
+/// How far a solid's surfaces may move, in millimetres, when they are read from
+/// the rounded numbers of a file as an exact solid.
+const FITTED: f64 = 1e-6;
 
 fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
     let chord_mm = chord.to_f64_nearest();
@@ -159,6 +165,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
         volume: Some(0.0),
         within: 0.0,
         closed: "closed",
+        area: 0.0,
     };
     for body in bodies {
         if !body.solid {
@@ -168,6 +175,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
         all.solids += 1;
         let mesh = draw(&body.view, chord);
         let seen = mesh.as_ref().ok().map(measured);
+        all.area += seen.map_or(0.0, |s| s.1);
         match (&mesh, seen) {
             (Err(_), _) => all.closed = "refused",
             (_, Some((_, _, false))) if all.closed == "closed" => all.closed = "open",
@@ -277,6 +285,21 @@ fn open(bytes: &[u8]) -> Result<(OpenedStep, bool), String> {
     .0
 }
 
+/// Whether every solid is exact once the proofs that opening left are asked for,
+/// each under an allowance of its own.
+fn exact_on_request(opened: &OpenedStep) -> bool {
+    let mut opened = opened.clone();
+    for i in 0..opened.bodies().len() {
+        if opened.bodies()[i].proof_left() {
+            let _ = with_operation_budget(STEP, || opened.prove(i, &mut Decider::default()));
+        }
+    }
+    bodies(&opened)
+        .iter()
+        .filter(|body| body.solid)
+        .all(|body| matches!(body.view, BodyView::Certified { .. }))
+}
+
 /// Opens what was saved and compares it with what was saved from.
 fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Rational) -> String {
     let files = match files {
@@ -301,9 +324,11 @@ fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Ration
     if after.closed != "closed" && before.closed == "closed" {
         return after.closed.to_owned();
     }
+    let within = before.within + after.within + FITTED * after.area;
     match (before.volume, after.volume) {
-        (Some(a), Some(b)) if (a - b).abs() > before.within + after.within => format!("volume:{b}"),
+        (Some(a), Some(b)) if (a - b).abs() > within => format!("volume:{b}"),
         (Some(_), None) => "refused:volume".to_owned(),
+        _ if !after.exact && opened.iter().all(exact_on_request) => "request".to_owned(),
         _ => after.kind().to_owned(),
     }
 }
@@ -522,6 +547,9 @@ fn main() {
                 let mut found = result(&found, None, &part.chord, &keep);
                 if found["is"] != "refused" {
                     found["read"] = room.into();
+                    if found["is"] == "approx" && exact_on_request(&part.opened) {
+                        found["request"] = "exact".into();
+                    }
                 }
                 found
             }),

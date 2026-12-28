@@ -20,8 +20,8 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 |---|---:|---:|
 | Files with every solid exact | 676 | 942 |
 | Exact before, not now | | 0 |
-| Work of the exact entry, million units | 1,073 | 1,012 |
-| Work of the default opening, million units | 6,264 | 4,268 |
+| Work of the exact entry, million units | 1,073 | 671 |
+| Work of the default opening, million units | 6,264 | 3,926 |
 
 - **OpenCASCADE 8.0** read the source and the exported result of 941 of them. All 2,148 solids are valid, the number of solids matches in every file, volumes agree to 3.3 parts in 10^8 and boxes to 0.0000001 mm.
 - **Movement.** The largest is 0.0000008 mm, under the 0.000001 mm limit. Half of the parts that became exact moved 0.0000000001 mm or less.
@@ -31,17 +31,21 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 
 ## Steps on parts that became exact
 
-A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were built on the 188 of these parts that hold one solid. VOLUME_LINE
+A hole, a corner cut, a cut in half, a boss, a mirror, a round, a bevel, a wall and an offset inwards were built on the 188 of these parts that hold one solid, 1,659 steps. The numbers before are those of main on 28 December, where these parts are approximate.
 
 | Step | Built before | Built now, exact | Built now, within a tolerance | Lost |
 |---|---:|---:|---:|---:|
-| Hole | 188 | 179 | 9 | 0 |
+| Hole | 184 of 188 | 180 | 8 | 0 |
 | Corner cut | 188 | 185 | 3 | 0 |
-| Cut in half | 188 | 185 | 3 | 0 |
+| Cut in half | 188 | 186 | 2 | 0 |
 | Boss | 188 | 185 | 3 | 0 |
 | Mirror | 188 | 188 | 0 | 0 |
-| Round | 155 of 177 | 72 | 83 | 0 |
-| Bevel | 155 of 177 | 21 | 134 | 0 |
+| Round | 154 of 177 | 72 | 83 | 0 |
+| Bevel | 155 of 177 | 19 | 136 | 0 |
+| Wall, one face open | 145 of 177 | 8 | 139 | 0 |
+| Offset inwards | 168 of 188 | 13 | 156 | 0 |
+
+**OpenCASCADE 8.0 measured every result** that both versions built and wrote, 1,556 of them. All are valid now, the number of solids is the same in each, and the volumes agree within 8 parts in 100,000. Two differ by more, a wall and an offset of 00000174: the two runs had asked for 0.317 and 0.318 mm, and each has all 37 faces exactly as deep as it was asked. Two results build and do not write a STEP file, where the approximate ones did: the hole in nir-226 needs more than the allowance to write its long curves, and the round in nir-001 is on a part with a cone, which the writer of fitted rounds does not have. Every part and result has a view. The checked mesh, which bounds how far each triangle is off, runs out of its allowance on 4 of the 188 parts: 00000972, 00002682, 00005949 and 00009694.
 
 An exact part takes the exact path first. Where that has no answer, or none within the allowance, the step is built within a tolerance, as it was when the part was approximate. Eight steps did not come back at first, for three reasons:
 
@@ -49,7 +53,7 @@ An exact part takes the exact path first. Where that has no answer, or none with
 - **Three ran out of work:** rounds in 00006385, 00009106 and nir-267. The exact attempt had spent most of the allowance before it refused. What it spent is now given back.
 - **One had a face in which no point was found** to check the result from, a bevel in 00006488. The face is a ring between a circle and 80 sides, and every line that was tried ran inside the 80 sides. Lines now go on past the whole boundary, in flat and round faces alike.
 
-A step takes longer on an exact part. With the import, the middle hole takes 0.3 seconds where it took 0.1, the middle round 0.6 where it took 0.2, and the slowest round 26 where it took 20, on a loaded machine. A step's own middle time is 0.04 to 0.2 seconds beside the import's. The numbers are long, up to about 1,000 digits, and that alone does not make a step slow. Two things did, and both are fixed: a search for the length of a round's end that halved for ever where the curve is read with more rounding than it asked for, and a proof of the whole opened file that every rebuild made again.
+A step's own middle time is 0.04 to 0.2 seconds beside the import's. The numbers are long, up to about 1,000 digits, and that alone does not make a step slow. Two things did, and both are fixed: a search for the length of a round's end that halved for ever where the curve is read with more rounding than it asked for, and a proof of the whole opened file that every rebuild made again.
 
 ## What is still not exact
 

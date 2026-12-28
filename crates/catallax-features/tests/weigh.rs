@@ -189,6 +189,128 @@ fn freeform_and_bent_solids_weigh_what_was_worked_by_hand() {
     }
 }
 
+/// The bodies differ in what they keep of the tool, so each is the other's proof. A rim
+/// that goes round is an edge with no vertex, and one point is all that is known of it.
+#[test]
+fn a_blind_hole_across_a_round_body_weighs_what_the_joined_tool_adds() {
+    let cylinder = |id: &str, radius: &str, height: &str, turn: [&str; 4], at: [&str; 3]| {
+        json!({"id": id, "op": "cylinder", "radius": radius, "height": height,
+            "pose": {"rotation": turn, "translation": at}})
+    };
+    let up = ["1", "0", "0", "0"];
+    let ball = || {
+        json!({"id": "a", "op": "sphere", "radius": "10",
+        "pose": {"rotation": up, "translation": ["0", "0", "0"]}})
+    };
+    let whole = 9.0 * PI * 20.0;
+    for (name, body, tool) in [
+        (
+            "ball",
+            ball(),
+            cylinder("b", "3", "20", up, ["4", "0", "2"]),
+        ),
+        (
+            "ball, middle",
+            ball(),
+            cylinder("b", "3", "20", up, ["4", "0", "0"]),
+        ),
+        (
+            "ball, near its axis",
+            ball(),
+            cylinder("b", "3", "20", up, ["1/1000", "0", "0"]),
+        ),
+        (
+            "shaft",
+            cylinder("a", "8", "30", up, ["0", "0", "0"]),
+            cylinder("b", "3", "20", ["1", "0", "1", "0"], ["2", "0", "15"]),
+        ),
+    ] {
+        let [cut, joined] = ["subtract", "union"].map(|kind| {
+            let boolean =
+                json!({"id": "u", "op": "boolean", "kind": kind, "target": "a", "tool": "b"});
+            weight(&evaluated(&part(&[body.clone(), tool.clone(), boolean]))).volume
+        });
+        let off = (joined.value - cut.value - whole).abs();
+        assert!(
+            off <= joined.error + cut.error + 1e-9 && off < 1e-6,
+            "{name}: {cut:?} {joined:?}"
+        );
+    }
+}
+
+/// Files that OpenCASCADE wrote. It gives the bound of a ring face a flag that is at odds
+/// with the faces beside it. And some writers turn every normal of a part inwards.
+#[test]
+fn rings_and_lone_shells_weigh_the_same_whichever_way_their_file_turns_them() {
+    // The square between a corner and its round, turned about the axis (Pappus): `side` is
+    // one where the round is inside the square's near edge, and minus one outside.
+    let spandrel = |middle: f64, r: f64, side: f64| {
+        2.0 * PI
+            * (r * r * (middle + side * r / 2.0)
+                - PI * r * r / 4.0 * (middle + side * 4.0 * r / (3.0 * PI)))
+    };
+    let rims = 800.0 * PI - 2.0 * spandrel(8.5, 1.5, 1.0);
+    let foot = 2000.0 * PI + 360.0 * PI + spandrel(8.0, 2.0, -1.0);
+    let ring = 2.0 * PI * PI * 15.0 * 9.0;
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../catallax-import/tests/fixtures/rings/",
+                $name,
+                ".step"
+            ))
+        };
+    }
+    for (name, text, volume) in [
+        ("rims", file!("cylinder-both-rims-rounded"), rims),
+        (
+            "rims, mirrored",
+            file!("cylinder-both-rims-rounded-mirrored"),
+            rims,
+        ),
+        ("foot", file!("boss-rounded-at-its-foot"), foot),
+        ("ring", file!("ring"), ring),
+        ("ring, mirrored", file!("ring-mirrored"), ring),
+        ("ball", file!("ball"), 4.0 / 3.0 * PI * 343.0),
+    ] {
+        // The sense is the last word of a face.
+        let text = text.replace('\n', "");
+        let inwards: String = text
+            .split_inclusive(';')
+            .map(|entity| match entity.contains("ADVANCED_FACE") {
+                true if entity.ends_with(",.T.);") => entity.replace(",.T.);", ",.F.);"),
+                true => entity.replace(",.F.);", ",.T.);"),
+                false => entity.to_owned(),
+            })
+            .collect();
+        assert_ne!(text, inwards);
+        for (way, text) in [("as written", text), ("normals turned", inwards)] {
+            let dec = &mut Decider::default();
+            let sha = catallax_import::sha256_hex(text.as_bytes());
+            let step = catallax_recipe::StepId::new("part").unwrap();
+            let opened =
+                opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+            let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec)
+                .unwrap_or_else(|error| panic!("{name} {way}: {error:?}"));
+            holds(
+                &format!("{name} {way}"),
+                found.volume,
+                volume,
+                1e-4 * volume,
+            );
+            if let Some(opened::BodyView::Numerical(body)) = opened.body(0) {
+                let found = weigh_numerical(body, WITHIN, dec).unwrap();
+                holds(
+                    &format!("{name} {way}, fitted"),
+                    found.volume,
+                    volume,
+                    1e-3 * volume,
+                );
+            }
+        }
+    }
+}
+
 /// A block with a hollow, and a block in the hollow. Files differ on how they say which way
 /// a shell looks, and where it lies tells.
 #[test]

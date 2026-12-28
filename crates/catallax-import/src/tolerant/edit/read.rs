@@ -230,7 +230,7 @@ pub(crate) fn source_body(
             loops,
             points,
             origins: origin(&face.name),
-            tol: 0.0,
+            tol: plain.strays(),
             body: 0,
         });
     }
@@ -655,6 +655,16 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
     })
 }
 
+/// How far the spline of a face may be from the surface that it was fitted to.
+fn off(surface: &shapes::Surface) -> f64 {
+    match surface {
+        shapes::Surface::BSpline(spline) => {
+            spline.fitted().map_or(0.0, |bound| number(&bound.upper))
+        }
+        _ => 0.0,
+    }
+}
+
 /// Reads a numerical definition: an opened body the numerical checks took, or
 /// a tool of the recipe. `tolerance` gives an entity's stored tolerance.
 pub(crate) fn definition(
@@ -710,7 +720,7 @@ pub(crate) fn definition(
                 .collect(),
             points: Vec::new(),
             origins: origin(&face.key),
-            tol: 0.0,
+            tol: off(&face.surface),
             body: 0,
         });
     }
@@ -928,7 +938,7 @@ pub(crate) fn model(
             loops,
             points,
             origins: origin(id),
-            tol: 0.0,
+            tol: off(geometry.surface(face.surface)),
             body: 0,
         });
     }

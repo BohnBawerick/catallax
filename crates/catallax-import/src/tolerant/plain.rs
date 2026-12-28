@@ -631,6 +631,68 @@ impl PlainSurface {
         let form = SurfaceForm::Round(frame, Round::Plane);
         Some(Self::new(form, 1.0, 1.0, norm(origin)))
     }
+    /// A surface that was recognised, and is no longer an entity of a file. Its
+    /// parameters count radians and millimetres.
+    pub(super) fn recognized(surface: &crate::Surface) -> Option<Self> {
+        let triple = |v: &crate::Vec3| v.each_ref().map(Rational::to_f64_nearest);
+        let number = Rational::to_f64_nearest;
+        let round = |placement: &crate::Placement, round: Round, size: f64| {
+            let origin = triple(&placement.origin);
+            let about = triple(&placement.ref_dir);
+            let frame = frame(origin, triple(&placement.axis), Some(about))?;
+            let form = SurfaceForm::Round(frame, round);
+            Some(Self::new(form, 1.0, 1.0, norm(origin) + size))
+        };
+        let ring = |placement, major: &Rational, minor: &Rational, tube| {
+            let (major, minor) = (number(major), number(minor));
+            round(
+                placement,
+                Round::Torus { major, minor, tube },
+                major + minor,
+            )
+        };
+        match surface {
+            crate::Surface::Plane(at) => round(at, Round::Plane, 0.0),
+            crate::Surface::Cylinder(at, r) => {
+                let r = number(r);
+                round(at, Round::Cylinder(r), r.abs())
+            }
+            crate::Surface::Cone45(at, r) => {
+                let r = number(r);
+                round(at, Round::Cone { r, slope: 1.0 }, r.abs())
+            }
+            crate::Surface::Cone(at, r, half) => {
+                let (r, half_angle) = (number(r), number(&half.value));
+                let slope = libm::tan(if half.degrees {
+                    half_angle.to_radians()
+                } else {
+                    half_angle
+                });
+                round(at, Round::Cone { r, slope }, r.abs()).filter(|_| slope.is_finite())
+            }
+            crate::Surface::Sphere(at, r) => {
+                let r = number(r);
+                round(at, Round::Sphere(r), r.abs())
+            }
+            crate::Surface::Torus(at, major, minor) => ring(at, major, minor, Tube::Whole),
+            crate::Surface::TorusSheet(at, major, minor) => ring(at, major, minor, Tube::Outer),
+            crate::Surface::BSpline(spline) => {
+                let spline = &spline.geometry;
+                let controls = std::iter::zip(spline.controls(), spline.weights())
+                    .map(|(point, weight)| {
+                        let ([x, y, z], weight) = (triple(point), number(weight));
+                        [x * weight, y * weight, z * weight, weight]
+                    })
+                    .collect();
+                let [u, v] = spline.knots();
+                let knots = [u, v].map(|knots| knots.iter().map(number).collect());
+                let net = Net::new(spline.degrees(), knots, controls)?;
+                let size = net.size();
+                Some(Self::new(SurfaceForm::Spline(net), 1.0, 1.0, size))
+            }
+            crate::Surface::Retained(_) => None,
+        }
+    }
     fn new(form: SurfaceForm, angle: f64, length: f64, size: f64) -> Self {
         let mut surface = Self {
             back: match &form {
@@ -808,6 +870,52 @@ impl PlainSurface {
                 })
             })
         })
+    }
+    /// How far each parameter goes before the surface is where it was, where it
+    /// comes back.
+    pub(super) fn wraps(&self, meter: &mut Meter) -> [Option<f64>; 2] {
+        let (periods, closes, limits) = (self.periods(), self.closes(meter), self.limits());
+        std::array::from_fn(|axis| {
+            let width = limits[axis].map(|[low, high]| high - low);
+            periods[axis].or(width.filter(|_| closes[axis]))
+        })
+    }
+    /// The same place between the limits of the parameters that come back.
+    pub(super) fn inside(&self, mut uv: [f64; 2]) -> [f64; 2] {
+        let limits = self.limits();
+        for (axis, period) in self.periods().into_iter().enumerate() {
+            if period.is_none()
+                && self.closes.get().is_some_and(|closes| closes[axis])
+                && let Some([low, high]) = limits[axis]
+            {
+                uv[axis] = low + (uv[axis] - low).rem_euclid(high - low);
+            }
+        }
+        uv
+    }
+    /// Whether the surface is closed: each parameter comes back or ends in points,
+    /// as on a ring or a ball.
+    pub(super) fn shuts(&self, meter: &mut Meter) -> bool {
+        let wraps = self.wraps(meter);
+        let limits = self.limits();
+        let mut ends_in_points = |axis: usize| {
+            let Some(ends) = limits[axis] else {
+                return false;
+            };
+            let across = limits[1 - axis]
+                .or(wraps[1 - axis].map(|turn| [0.0, turn]))
+                .unwrap_or([0.0, 1.0]);
+            ends.iter().all(|end| {
+                let [a, b, c] = [0.0, 0.3, 0.7].map(|part| {
+                    let mut uv = [across[0] + part * (across[1] - across[0]); 2];
+                    uv[axis] = *end;
+                    self.evaluate(uv, meter)[0]
+                });
+                norm(sub(a, b)).max(norm(sub(a, c))) <= NEAR_MM
+            })
+        };
+        wraps.iter().any(Option::is_some)
+            && (0..2).all(|axis| wraps[axis].is_some() || ends_in_points(axis))
     }
     /// The side of this surface that `curve` is, control for control.
     ///

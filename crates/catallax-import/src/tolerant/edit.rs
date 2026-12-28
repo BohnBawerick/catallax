@@ -62,6 +62,7 @@ pub use boolean::Kind as BooleanKind;
 pub use drill::DrillBand;
 
 use solid::{Solid, refuse};
+pub(crate) use write::definition_by_place;
 
 /// A closed solid of one or more separate lumps, in binary64, with a
 /// tolerance on every vertex and edge and the origins of every face.

@@ -258,7 +258,7 @@ pub(super) fn fix(
 
 /// What a source declaration says, or `None` where it cannot be read. Only the
 /// end of the request's allowance stops the caller.
-fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
+pub(super) fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
     match read {
         Ok(value) => Ok(Some(value)),
         Err(error) if super::super::native::control(&error) => Err(error),
@@ -266,18 +266,16 @@ fn readable<T>(read: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
-/// The square of how far an edge gets from where it starts on its curve, where
-/// that is no more than `limit`. The edge runs over the part of the curve between
-/// its vertices that the passes after this one check. `closed` is whether its ends
-/// are one vertex, which on a closed curve is a whole turn.
-fn curve_length(
+/// The curve of an edge with the part of it that is the edge, from its start to its
+/// end: the part between its vertices that the passes after this one check. `closed`
+/// is whether its ends are one vertex, which on a closed curve is a whole turn.
+pub(super) fn plain_curve(
     edge: &TolerantEdge,
     ends: [&Vec3; 2],
     closed: bool,
-    limit: &Rational,
     reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
-) -> Result<Option<Rational>, Error> {
+) -> Result<Option<(Arc<PlainCurve>, [f64; 2])>, Error> {
     let curve = match (&edge.curve, reader) {
         (Curve::Retained(source), Some(reader)) => readable(reader.curve(source.entity(), dec))?,
         (Curve::Retained(source), None) => {
@@ -302,6 +300,24 @@ fn curve_length(
             curve.finite_range(ends, edge.curve_same_sense, closed, &mut meter)
         }
     };
+    meter.charge(dec)?;
+    Ok(Some((curve, range)))
+}
+
+/// The square of how far an edge gets from where it starts on its curve, where
+/// that is no more than `limit`. The edge is the part that [`plain_curve`] gives.
+fn curve_length(
+    edge: &TolerantEdge,
+    ends: [&Vec3; 2],
+    closed: bool,
+    limit: &Rational,
+    reader: Option<&mut PlainReader<'_>>,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Error> {
+    let Some((curve, range)) = plain_curve(edge, ends, closed, reader, dec)? else {
+        return Ok(None);
+    };
+    let mut meter = Meter::default();
     let extent = curve.extent(range, limit.to_f64_nearest(), &mut meter);
     meter.charge(dec)?;
     let Some(extent) = extent.and_then(Rational::from_f64_exact) else {

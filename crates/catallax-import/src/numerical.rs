@@ -512,13 +512,17 @@ fn import_document(
 fn admit(
     kind: BodyKind,
     solid: &str,
-    definition: n::NumericalDefinition,
-    native_trims: Vec<n::NumericalNativeTrim>,
+    mut definition: n::NumericalDefinition,
+    mut native_trims: Vec<n::NumericalNativeTrim>,
     options: &n::NumericalOptions,
     recorded: Option<&Rational>,
     cap: &mut EdgeCap,
     dec: &mut Decider,
 ) -> Result<n::NumericalBody, Refusal> {
+    if kind == BodyKind::Solid {
+        // The checks take a shell that looks inwards for one that is right.
+        crate::tolerant::edit::definition_by_place(&mut definition, &mut native_trims, dec)?;
+    }
     let body = match recorded {
         Some(recorded) => n::admit_recorded(
             kind,

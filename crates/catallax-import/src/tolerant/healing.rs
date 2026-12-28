@@ -17,6 +17,7 @@ mod checks;
 pub(crate) mod constructed;
 mod native_sewing;
 mod sewing;
+mod turns;
 mod wire;
 pub(crate) use native_sewing::Source as NativeSource;
 
@@ -89,7 +90,8 @@ pub enum HealingChange {
         body: String,
         /// Source face.
         face: String,
-        /// Shell consistency or whole-solid outward orientation.
+        /// Shell consistency, loops that go round the other side of the face, or
+        /// whole-solid outward orientation.
         cause: String,
     },
     /// A source edge no longer than the initial uncertainty was removed: a
@@ -410,7 +412,7 @@ pub(crate) fn repair_native_topology(
     *stage = super::admission::NativeStage::Sewing;
     native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;
-    checks::shells(&mut candidate, &mut plan, dec)?;
+    checks::shells(&mut candidate, &mut plan, Some(reader), dec)?;
     if let Some(issue) = plan
         .issues
         .iter()
@@ -524,7 +526,7 @@ pub(super) fn attempt_with_bounds(
                     "sewing" => sewing::sew(index, body, &mut plan, dec),
                     "wire" => wire::fix(index, &source.bodies[index], body, &mut plan, None, dec),
                     "face" => checks::faces(index, body, &mut plan, bounds, dec),
-                    "shell" => checks::shells(body, &mut plan, dec),
+                    "shell" => checks::shells(body, &mut plan, None, dec),
                     "solid" => checks::solid(body, &mut plan, dec),
                     _ => unreachable!(),
                 };

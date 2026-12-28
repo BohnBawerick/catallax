@@ -38,13 +38,16 @@ pub(super) const FIRST: usize = 5;
 pub(super) const SECOND: usize = 8;
 /// The outward area as a vector.
 pub(super) const NORMAL: usize = 14;
+/// How much the area grows for each millimetre that the surface is set off: the
+/// integral of the size of the sum of its two curvatures (Steiner's formula).
+const GROWTH: usize = 17;
 /// The area in the parameters, which tells a face from what it leaves of its surface.
-const PLACE: usize = 17;
-const COUNT: usize = 18;
+const PLACE: usize = 18;
+const COUNT: usize = 19;
 type Sums = [f64; COUNT];
 
 /// How the size of each property grows with the size of the solid.
-const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2, 0];
+const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2, 1, 0];
 
 /// Stretches of one edge that are halved at most. One that would need more keeps the
 /// error it has.
@@ -223,6 +226,12 @@ impl<'a> Inner<'a> {
         out[AREA] = size;
         for i in 0..3 {
             out[AREA + 1 + i] = size * p[i];
+        }
+        if size > 0.0 {
+            // The first and second forms of the surface, the second times `size`.
+            let [e, f, g] = [(0, 0), (0, 1), (1, 1)].map(|(i, j)| dot(jet.d[i], jet.d[j]));
+            let [l, m, k] = jet.dd.map(|dd| dot(dd, n));
+            out[GROWTH] = ((e * k - 2.0 * f * m + g * l) / (size * size)).abs();
         }
         flux(p, n, &mut out);
         out
@@ -768,7 +777,8 @@ pub(super) fn share(
     }
     let plan = plan(&mut outlines, &ways, side)?;
     let allowed: Sums = std::array::from_fn(|k| match k {
-        PLACE => f64::INFINITY,
+        // It only weighs a tolerance, and has a corner where the curvatures cancel.
+        GROWTH | PLACE => f64::INFINITY,
         _ => within * reach.powi(POWERS[k]),
     });
     let mut last: Option<Part> = None;
@@ -782,13 +792,13 @@ pub(super) fn share(
         }
         // A boundary round a face that looks the other way than its surface runs the
         // other way round in the parameters. The fluxes turn twice.
-        for k in [AREA, AREA + 1, AREA + 2, AREA + 3, PLACE] {
+        for k in [AREA, AREA + 1, AREA + 2, AREA + 3, GROWTH, PLACE] {
             part.value[k] *= side;
         }
         if plan.rest && (outlines.is_empty() || part.value[PLACE] < 0.0) {
             let whole = inner.whole();
             for k in 0..PLACE {
-                part.value[k] += if k < VOLUME {
+                part.value[k] += if k < VOLUME || k == GROWTH {
                     whole[k]
                 } else {
                     side * whole[k]
@@ -805,7 +815,7 @@ pub(super) fn share(
         }
         if let Some(before) = last {
             let apart: Sums = std::array::from_fn(|k| (part.value[k] - before.value[k]).abs());
-            let settled = (0..PLACE).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));
+            let settled = (0..GROWTH).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));
             if settled || at + 1 == rules().len() {
                 let share = stated(face, edges, reach, &part, &apart);
                 if share.area() < -share.error[AREA] {
@@ -838,11 +848,14 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
         0.0
     };
     let off = own.max(gap);
-    let (volume, rim) = (part.value[AREA] * off, part.long * off);
+    // A surface set off sweeps its area, and that area changes along its rim and, where
+    // it is curved, all over.
+    let volume = part.value[AREA] * off;
+    let area = (part.long + part.value[GROWTH].abs()) * off;
     for k in 0..COUNT {
         out.error[k] += match k {
-            AREA => rim,
-            _ if k < VOLUME => rim * reach,
+            AREA => area,
+            _ if k < VOLUME => area * reach + volume,
             VOLUME => volume,
             _ if k < SECOND => volume * reach,
             _ if k < NORMAL => volume * reach * reach,

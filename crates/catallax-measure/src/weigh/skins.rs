@@ -1,6 +1,7 @@
 //! Surfaces and curves of the shared binary64 forms, as a boundary takes them.
 
 use super::{Carrier, Path, Way};
+use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, Uv, climb};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -199,43 +200,67 @@ const STATIONS: usize = 20_000;
 impl Meeting {
     /// Follows the curve from one point to another, or once round where they are one.
     /// `side` is one where it runs along the first normal cross the second, and minus
-    /// one where it runs back. `None` where it is lost.
+    /// one where it runs back. `reach` is how far the points known of the solid are
+    /// apart. `None` where the curve is lost.
     pub(super) fn new(
         skins: [Arc<dyn Carrier>; 2],
         [start, end]: [V; 2],
+        round: bool,
         side: f64,
         reach: f64,
-    ) -> Option<Self> {
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, Refusal> {
         let mut made = Self {
             skins,
             stations: Vec::new(),
         };
-        if made.follow([start, end], side, reach).is_some() {
-            return Some(made);
+        if made
+            .follow([start, end], round, side, reach, dec)?
+            .is_some()
+        {
+            return Ok(Some(made));
         }
         // Where the surfaces touch at the first end no direction leads on, so the
         // curve is followed from the other.
         made.stations.clear();
-        made.follow([end, start], -side, reach)?;
+        let back = made.follow([end, start], round, -side, reach, dec)?;
         made.stations.reverse();
-        Some(made)
+        Ok(back.map(|()| made))
     }
     pub(super) fn last(&self) -> f64 {
         (self.stations.len() - 1) as f64
     }
-    fn follow(&mut self, [start, end]: [V; 2], side: f64, reach: f64) -> Option<()> {
-        let grain = 1e-9 * reach;
-        let round = length(sub(end, start)) <= grain;
+    fn follow(
+        &mut self,
+        [start, end]: [V; 2],
+        round: bool,
+        side: f64,
+        reach: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<()>, Refusal> {
         let feet = [0, 1].map(|i| self.skins[i].foot(start, None));
         let normals = [0, 1].map(|i| normal(&*self.skins[i], feet[i]));
-        let mut heading = unit(scaled(cross(normals[0]?, normals[1]?), side))?;
+        let heading = match normals {
+            [Some(a), Some(b)] => unit(scaled(cross(a, b), side)),
+            _ => None,
+        };
+        // How the surfaces bend is the size of what they meet in, and all there is to
+        // tell it where one point is all that is known of the solid.
+        let bend = [0, 1].map(|i| bend(&self.skins[i].jet(feet[i])));
+        let radius = 1.0 / bend[0].max(bend[1]);
+        let reach = if reach > 0.0 { reach } else { radius };
+        let (Some(mut heading), true) = (heading, reach > 0.0 && reach.is_finite()) else {
+            return Ok(None);
+        };
+        let grain = 1e-9 * reach;
         self.stations.push((start, feet));
         let (mut at, mut near) = (start, feet);
-        let mut step = reach / 16.0;
+        let mut step = (reach / 16.0).min((BEND * radius).max(16.0 * grain));
         let mut away = !round;
         loop {
+            dec.charge_work(1)?;
             if self.stations.len() > STATIONS || step < grain {
-                return None;
+                return Ok(None);
             }
             let left = sub(end, at);
             let far = length(left);
@@ -251,7 +276,7 @@ impl Meeting {
                 let clear = |d: &V| dot(*d, heading) >= 1.0 - BEND * BEND;
                 if far <= grain || onward.as_ref().is_none_or(clear) {
                     self.stations.push((end, feet));
-                    return Some(());
+                    return Ok(Some(()));
                 }
             }
             let guess = along(at, heading, step);
@@ -314,6 +339,19 @@ impl Meeting {
             (q, feet, cross(normals[0], normals[1]))
         })
     }
+}
+
+/// The size of a surface's two curvatures together, the root of the sum of their
+/// squares.
+fn bend(jet: &Jet) -> f64 {
+    let n = cross(jet.d[0], jet.d[1]);
+    let whole = dot(n, n);
+    let [e, f, g] = [(0, 0), (0, 1), (1, 1)].map(|(i, j)| dot(jet.d[i], jet.d[j]));
+    let [l, m, k] = jet.dd.map(|dd| dot(dd, n));
+    let sum = (e * k - 2.0 * f * m + g * l) / (whole * whole.sqrt());
+    let product = (l * k - m * m) / (whole * whole);
+    let size = (sum * sum - 2.0 * product).max(0.0).sqrt();
+    if size.is_finite() { size } else { 0.0 }
 }
 
 fn normal(skin: &dyn Carrier, uv: Uv) -> Option<V> {

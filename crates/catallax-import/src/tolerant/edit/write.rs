@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
+use catallax_topology::{Sense, numerical as n};
 
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
@@ -853,9 +854,6 @@ fn through(
 /// the file says.
 pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
     let shells = solid.shells();
-    if shells.len() < 2 {
-        return Ok(());
-    }
     let mut wrong = Vec::new();
     let read = Read::new(solid, dec)?;
     let boxes: Vec<Bounds> = shells
@@ -893,6 +891,44 @@ pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), 
     }
     for face in wrong {
         solid.faces[face].turn_over();
+    }
+    Ok(())
+}
+
+/// [`face_by_place`] for the definition of a body that is not admitted yet, whose
+/// surfaces and edges the checks take as they are. One that cannot be read as an edit
+/// reads it keeps what its file says.
+pub(crate) fn definition_by_place(
+    definition: &mut n::NumericalDefinition,
+    native: &mut [n::NumericalNativeTrim],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let read = super::read::definition(definition, &|_, _| 0.0, &|_| Vec::new(), dec);
+    let mut solid = match read {
+        Ok(solid) => solid,
+        Err(refusal) if refusal.code.starts_with("tolerant.") => return Ok(()),
+        Err(refusal) => return Err(refusal),
+    };
+    face_by_place(&mut solid, dec)?;
+    for (face, placed) in definition.faces.iter_mut().zip(&solid.faces) {
+        if (face.sense == Sense::Same) == placed.same {
+            continue;
+        }
+        let turned = |sense: Sense| match sense {
+            Sense::Same => Sense::Reversed,
+            Sense::Reversed => Sense::Same,
+        };
+        face.sense = turned(face.sense);
+        for row in &mut face.loops {
+            row.reverse();
+            for trim in row {
+                trim.sense = turned(trim.sense);
+                trim.uv.reverse();
+            }
+        }
+        for trim in native.iter_mut().filter(|trim| trim.face == face.key) {
+            trim.use_index = face.loops[trim.boundary].len() - 1 - trim.use_index;
+        }
     }
     Ok(())
 }

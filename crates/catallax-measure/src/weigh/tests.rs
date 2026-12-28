@@ -190,6 +190,10 @@ fn an_edge_off_its_faces_is_stated_and_the_place_changes_nothing() {
     assert!(near.volume.value + near.volume.error >= wide);
     assert!(near.volume.value - near.volume.error <= narrow);
     assert!(near.volume.error < 1.1 * near.area.value * off);
+    // The area of a bent face changes all over it, and not only along its rims.
+    let side = near.faces[2].area;
+    let wider = TAU * (3.0 + off) * 4.0;
+    assert!(side.value + side.error >= wider && side.error < 3.0 * TAU * 4.0 * off);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 //! Wire, face, shell and solid checks on the unpublished repair candidate.
+use super::super::plain::PlainReader;
 use super::*;
 use std::collections::VecDeque;
 
@@ -707,9 +708,20 @@ fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Resu
     Ok(())
 }
 
+/// Turns faces and loops so that every shared edge is travelled once each way.
+///
+/// Two neighbours that travel an edge the same way tell that a loop is wrong, and
+/// not whether the normal is too. The loops of a face say that themselves where they
+/// enclose it ([`turns::agree`]), and a normal is turned only where they say so. Where
+/// they do not tell, the face keeps the side of its loops that it has, and is turned
+/// over whole.
+///
+/// Either half of a shell could be the one that is wrong. The fewest normals are
+/// turned. Which way the whole shell looks is not asked here.
 pub(super) fn shells(
     body: &mut TolerantBody,
     plan: &mut Plan,
+    mut reader: Option<&mut PlainReader<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Error> {
     separate(body, plan, dec)?;
@@ -717,6 +729,7 @@ pub(super) fn shells(
     for s in 0..body.shells.len() {
         let count = body.shells[s].faces.len();
         let mut adjacent = vec![Vec::new(); count];
+        let mut seam = vec![false; count];
         let mut closed = true;
         for edge in &uses {
             let local: Vec<_> = edge.iter().filter(|edge| edge.shell == s).collect();
@@ -731,6 +744,7 @@ pub(super) fn shells(
             let (a, direction_a) = (local[0].face, local[0].forward);
             let (b, direction_b) = (local[1].face, local[1].forward);
             if a == b {
+                seam[a] = true;
                 if direction_a == direction_b {
                     closed = false;
                     plan.unresolved(body, &body.shells[s].name, "shell.inconsistent-seam-use");
@@ -769,9 +783,42 @@ pub(super) fn shells(
                 plan.unresolved(body, &body.shells[s].name, "shell.non-orientable-edge-uses");
                 continue;
             }
-            for index in component {
-                if flipped[index] == Some(true) {
+            let turned = |face: usize| flipped[face] == Some(true);
+            let mut agrees: BTreeMap<usize, bool> = BTreeMap::new();
+            let mut all = component.iter().any(|face| turned(*face));
+            // Where no neighbours are at odds, all of the shell may still be: a closed
+            // surface shows it by its seam, and then every face is asked.
+            loop {
+                for &face in &component {
+                    if !all && !seam[face] || agrees.contains_key(&face) {
+                        continue;
+                    }
+                    let own = &body.shells[s].faces[face];
+                    let told = turns::agree(body, own, !all, reader.as_deref_mut(), dec)?;
+                    agrees.extend(told.map(|told| (face, told)));
+                }
+                if all || agrees.values().all(|agrees| *agrees) {
+                    break;
+                }
+                all = true;
+            }
+            let normal = |face: usize, other: bool| {
+                (turned(face) != other) == agrees.get(&face).copied().unwrap_or(true)
+            };
+            let cost = |other: bool| {
+                component
+                    .iter()
+                    .filter(|face| normal(**face, other))
+                    .count()
+            };
+            let other = cost(true) < cost(false);
+            for &index in &component {
+                let (loops, normal) = (turned(index) != other, normal(index, other));
+                if normal {
                     reverse_face(body, s, index, "shell-consistent-edge-uses", plan, dec)?;
+                }
+                if loops != normal {
+                    reverse_loops(body, s, index, plan, dec)?;
                 }
             }
         }
@@ -786,6 +833,26 @@ pub(super) fn shells(
         } else {
             plan.unresolved(body, &name, "shell.multiple-face-components");
         }
+    }
+    Ok(())
+}
+
+fn reverse_loops(
+    body: &mut TolerantBody,
+    s: usize,
+    f: usize,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    let face = &mut body.shells[s].faces[f];
+    dec.charge_work(1 + face.loops.len() as u64)?;
+    for (index, boundary) in face.loops.iter_mut().enumerate() {
+        boundary.orientation = !boundary.orientation;
+        plan.changes.push(HealingChange::BoundaryReversed {
+            body: body.name.clone(),
+            face: face.name.clone(),
+            boundary: index,
+        });
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
-use catallax_shapes::{Curve, Point3, SplineSupport, Surface, Vector3};
+use catallax_shapes::{Curve, Point3, Surface, Vector3};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use catallax_topology::{BodyId, Loop, Model, Sense};
 use std::collections::BTreeMap;
@@ -99,15 +99,7 @@ fn skin(surface: &Surface, dec: &mut Decider) -> Result<(Skin, f64), Refusal> {
             },
         ),
         Surface::BSpline(s) => {
-            let off = match s {
-                SplineSupport::EllipticOffset(s) => Some(s.bound()),
-                SplineSupport::RollingEnvelope(s) => Some(s.bound()),
-                SplineSupport::RollingSaddle(s) => Some(s.bound()),
-                SplineSupport::RollingSphere(s) => Some(s.bound()),
-                SplineSupport::SplineFillet(s) => Some(s.bound()),
-                _ => None,
-            };
-            let off = off.map_or(0.0, |bound| bound.upper.to_f64_nearest());
+            let off = s.fitted().map_or(0.0, |bound| bound.upper.to_f64_nearest());
             let net = Net::read(s.carrier(), dec)?;
             return Ok((Arc::new(NetSkin::new(Arc::new(net))), off));
         }
@@ -223,10 +215,12 @@ fn meeting(
     side: f64,
     reach: f64,
     known: &Known,
+    dec: &mut Decider,
 ) -> Result<Made, Refusal> {
     let ends = known.ends.unwrap_or([witness; 2]);
     let side = if known.same { side } else { -side };
-    let path = Meeting::new(skins, ends, side, reach).ok_or_else(|| {
+    let round = known.round || known.ends.is_none();
+    let path = Meeting::new(skins, ends, round, side, reach, dec)?.ok_or_else(|| {
         refuse(
             "measure.edge-lost",
             "an edge where two faces meet could not be followed",
@@ -300,8 +294,41 @@ pub(super) fn model(
         take(p);
     }
     let ids: Vec<_> = model.edges_of_body(body);
-    // A step along a curve that is followed is a part of the solid's size, as far as
-    // that is known by now.
+    let mut known = Vec::with_capacity(ids.len());
+    for id in &ids {
+        dec.charge_work(4)?;
+        let edge = model.edge(*id);
+        known.push(Known {
+            ends: match [edge.start, edge.end] {
+                [Some(a), Some(b)] => Some([vertices[&a], vertices[&b]]),
+                _ => None,
+            },
+            round: edge.start == edge.end,
+            same: edge.sense == Sense::Same,
+            tolerance: edge
+                .tolerance
+                .as_ref()
+                .map_or(0.0, |t| t.mm().to_f64_nearest()),
+        });
+    }
+    // A step along a curve that is followed is a part of the solid's size. So the edges
+    // with a form of their own are read first, and all of them count, with the points
+    // that are known of the others. An edge that goes round has no vertex to count.
+    let mut read: Vec<Option<Made>> = Vec::with_capacity(ids.len());
+    for (id, known) in ids.iter().zip(&known) {
+        let curve = model.edge(*id).curve;
+        let own = match form(model, curve, dec)? {
+            Some(own) => plain(&own, known, dec)?,
+            None => plain(geometry.curve(curve), known, dec)?,
+        };
+        if let Some((edge, _)) = &own {
+            let [from, to] = edge.range;
+            for k in 0..=8 {
+                take(edge.path.at(from + (to - from) * f64::from(k) / 8.0)[0]);
+            }
+        }
+        read.push(own);
+    }
     for id in &ids {
         match geometry.curve(model.edge(*id).curve) {
             Curve::Intersection(c) => take(point(&geometry.position(c.witness), dec)?),
@@ -321,25 +348,10 @@ pub(super) fn model(
     let size = |ends: &[V; 2]| length(sub(ends[1], ends[0]));
     let reach = size(&ends);
     let mut places = BTreeMap::new();
-    for id in &ids {
-        dec.charge_work(4)?;
-        let edge = model.edge(*id);
-        let known = Known {
-            ends: match [edge.start, edge.end] {
-                [Some(a), Some(b)] => Some([vertices[&a], vertices[&b]]),
-                _ => None,
-            },
-            round: edge.start == edge.end,
-            same: edge.sense == Sense::Same,
-            tolerance: edge
-                .tolerance
-                .as_ref()
-                .map_or(0.0, |t| t.mm().to_f64_nearest()),
-        };
-        let curve = geometry.curve(edge.curve);
-        let own = match plain(curve, &known, dec)? {
+    for ((id, known), own) in ids.iter().zip(&known).zip(read) {
+        let own = match own {
             Some(own) => own,
-            None => met(model, edge.curve, &known, &skins, reach, dec)?,
+            None => met(model, model.edge(*id).curve, known, &skins, reach, dec)?,
         };
         places.insert(*id, (out.edges.len(), own.1));
         out.edges.push(own.0);
@@ -379,7 +391,47 @@ pub(super) fn model(
     Ok(out)
 }
 
-/// An edge where two surfaces meet, which is a conic where they say so.
+/// The line or conic that two surfaces meet in, where they say so.
+fn form(
+    model: &Model,
+    curve: catallax_shapes::CurveId,
+    dec: &mut Decider,
+) -> Result<Option<Curve>, Refusal> {
+    let geometry = model.geom();
+    if !matches!(geometry.curve(curve), Curve::Intersection(_)) {
+        return Ok(None);
+    }
+    Ok(match curve_form(geometry, curve, dec)? {
+        CurveForm::Line { origin, dir } => Some(Curve::Line(catallax_shapes::Line { origin, dir })),
+        CurveForm::Circle {
+            center,
+            normal,
+            radius_sq,
+            ref_dir,
+        } => Some(Curve::Circle(catallax_shapes::Circle {
+            center,
+            normal,
+            radius_sq,
+            ref_dir,
+        })),
+        CurveForm::Ellipse {
+            center,
+            normal,
+            major_dir,
+            major_sq,
+            minor_sq,
+        } => Some(Curve::Ellipse(catallax_shapes::Ellipse {
+            center,
+            normal,
+            major_dir,
+            major_sq,
+            minor_sq,
+        })),
+        _ => None,
+    })
+}
+
+/// An edge where two surfaces meet in a curve that has no form of its own.
 fn met(
     model: &Model,
     curve: catallax_shapes::CurveId,
@@ -391,41 +443,6 @@ fn met(
     let geometry = model.geom();
     match geometry.curve(curve) {
         Curve::Intersection(c) => {
-            let form = match curve_form(geometry, curve, dec)? {
-                CurveForm::Line { origin, dir } => {
-                    Some(Curve::Line(catallax_shapes::Line { origin, dir }))
-                }
-                CurveForm::Circle {
-                    center,
-                    normal,
-                    radius_sq,
-                    ref_dir,
-                } => Some(Curve::Circle(catallax_shapes::Circle {
-                    center,
-                    normal,
-                    radius_sq,
-                    ref_dir,
-                })),
-                CurveForm::Ellipse {
-                    center,
-                    normal,
-                    major_dir,
-                    major_sq,
-                    minor_sq,
-                } => Some(Curve::Ellipse(catallax_shapes::Ellipse {
-                    center,
-                    normal,
-                    major_dir,
-                    major_sq,
-                    minor_sq,
-                })),
-                _ => None,
-            };
-            if let Some(form) = form
-                && let Some(own) = plain(&form, known, dec)?
-            {
-                return Ok(own);
-            }
             let witness = point(&geometry.position(c.witness), dec)?;
             let mut pair = Vec::with_capacity(2);
             for id in c.surfaces {
@@ -435,7 +452,7 @@ fn met(
                 });
             }
             let [a, b] = <[Skin; 2]>::try_from(pair).unwrap_or_else(|_| unreachable!());
-            meeting([a, b], witness, 1.0, reach, known)
+            meeting([a, b], witness, 1.0, reach, known, dec)
         }
         Curve::PatchSection(c) => {
             let cutting = skin(&c.surface().surface(), dec)?.0;
@@ -450,7 +467,7 @@ fn met(
                 -1.0
             };
             let witness = point(&c.endpoints()[0], dec)?;
-            meeting([cutting, patch], witness, side, reach, known)
+            meeting([cutting, patch], witness, side, reach, known, dec)
         }
         Curve::PatchPair(c) => {
             let mut pair: Vec<Skin> = Vec::with_capacity(2);
@@ -460,7 +477,7 @@ fn met(
             let [a, b] = <[Skin; 2]>::try_from(pair).unwrap_or_else(|_| unreachable!());
             let side = if c.runs_against_normals() { -1.0 } else { 1.0 };
             let witness = point(&c.endpoints()[0], dec)?;
-            meeting([a, b], witness, side, reach, known)
+            meeting([a, b], witness, side, reach, known, dec)
         }
         _ => Err(unread("an edge has a curve that is not weighed yet")),
     }

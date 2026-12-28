@@ -89,6 +89,9 @@ pub(super) fn agree(
         area: [0.0; 2],
         ends: [[f64::INFINITY, f64::NEG_INFINITY]; 2],
         last: None,
+        went: 0.0,
+        pole: None,
+        at_pole: false,
     };
     let mut wound = [0.0_f64; 2];
     let mut goes_round = [false; 2];
@@ -101,7 +104,16 @@ pub(super) fn agree(
         if !bound.orientation {
             row.reverse();
         }
-        read.last = None;
+        // It starts where both parameters have a value.
+        let Some(first) = row.iter().position(|(edge, forward)| {
+            let v = body.edges[*edge].vertices[usize::from(!forward)];
+            let p = &body.vertices[v].source.point;
+            !surface.on_axis(p.each_ref().map(Rational::to_f64_nearest))
+        }) else {
+            return Ok(None);
+        };
+        row.rotate_left(first);
+        (read.last, read.went, read.pole) = (None, 0.0, None);
         let mut start = None;
         for (edge, forward) in row {
             let edge = &body.edges[edge];
@@ -114,7 +126,7 @@ pub(super) fn agree(
             let [from, to] = if forward { range } else { [range[1], range[0]] };
             let mut at = from;
             let p = curve.point(from, &mut read.meter).0;
-            if read.step(p, true).is_none() {
+            if read.step(p) != Some(true) {
                 return Ok(None);
             }
             start = start.or(read.last);
@@ -124,20 +136,27 @@ pub(super) fn agree(
                 let mut next = goal;
                 loop {
                     let p = curve.point(next, &mut read.meter).0;
-                    match read.step(p, halved == HALVED) {
+                    match read.step(p) {
                         Some(true) if next == goal => break,
                         Some(true) => (at, next, halved) = (next, goal, 0),
-                        Some(false) => (next, halved) = (at + 0.5 * (next - at), halved + 1),
-                        None => return Ok(None),
+                        Some(false) if halved < HALVED => {
+                            (next, halved) = (at + 0.5 * (next - at), halved + 1);
+                        }
+                        _ => return Ok(None),
                     }
                 }
                 at = goal;
             }
             read.meter.charge(dec)?;
         }
-        let (Some(start), Some(end)) = (start, read.last) else {
+        let (Some(start), Some(end), false) = (start, read.last, read.at_pole) else {
             return Ok(None);
         };
+        if let Some(pole) = read.pole {
+            // Along a pole the first parameter goes by what brings the loop home.
+            read.area[0] += pole * read.went;
+            continue;
+        }
         let round: Uv = std::array::from_fn(|i| {
             turns[i].map_or(0.0, |turn| ((end[i] - start[i]) / turn).round())
         });
@@ -178,16 +197,23 @@ struct Outline<'a> {
     area: Uv,
     ends: [Uv; 2],
     last: Option<Uv>,
+    /// How far this loop went in the first parameter, but for its way along a pole.
+    went: f64,
+    /// The second parameter of the pole that this loop goes through.
+    pole: Option<f64>,
+    at_pole: bool,
 }
 
 impl Outline<'_> {
-    /// Goes on to a point, where it is near enough to the last to tell the way, or
-    /// anyhow. `None` at a pole, where one parameter has no value.
-    fn step(&mut self, p: [f64; 3], anyhow: bool) -> Option<bool> {
-        if self.surface.on_axis(p) {
-            return None;
+    /// Goes on to a point, where it is near enough to the last to tell the way. `None`
+    /// where nothing tells it, as for a loop that goes through two poles.
+    fn step(&mut self, p: [f64; 3]) -> Option<bool> {
+        let on_pole = self.surface.on_axis(p);
+        if on_pole && self.at_pole {
+            return Some(true);
         }
-        let seed = self.last.map(|last| self.surface.inside(last));
+        let seed = self.last.filter(|_| !self.at_pole);
+        let seed = seed.map(|last| self.surface.inside(last));
         let found = self.surface.project(p, seed, &mut self.meter);
         if !found.uv.iter().all(|x| x.is_finite()) {
             return None;
@@ -196,19 +222,35 @@ impl Outline<'_> {
             self.take(found.uv);
             return Some(true);
         };
+        if on_pole {
+            if self.pole.is_some() {
+                return None;
+            }
+            self.take([last[0], found.uv[1]]);
+            (self.pole, self.at_pole) = (Some(found.uv[1]), true);
+            return Some(true);
+        }
+        if self.at_pole {
+            // The loop leaves it at some other place of the first parameter.
+            self.last = Some([found.uv[0], last[1]]);
+            self.at_pole = false;
+            self.take(found.uv);
+            return Some(true);
+        }
         let uv: Uv = std::array::from_fn(|i| {
             found.uv[i]
                 + self.turns[i].map_or(0.0, |turn| ((last[i] - found.uv[i]) / turn).round() * turn)
         });
         let near =
             (0..2).all(|i| self.turns[i].is_none_or(|turn| (uv[i] - last[i]).abs() <= 0.25 * turn));
-        if near || anyhow {
+        if near {
             self.take(uv);
         }
-        Some(near || anyhow)
+        Some(near)
     }
     fn take(&mut self, uv: Uv) {
         if let Some(last) = self.last {
+            self.went += uv[0] - last[0];
             self.area[0] -= 0.5 * (last[1] + uv[1]) * (uv[0] - last[0]);
             self.area[1] += 0.5 * (last[0] + uv[0]) * (uv[1] - last[1]);
         }

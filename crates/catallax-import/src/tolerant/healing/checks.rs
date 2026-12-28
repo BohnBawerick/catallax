@@ -713,8 +713,7 @@ fn separate(body: &mut TolerantBody, plan: &mut Plan, dec: &mut Decider) -> Resu
 /// Two neighbours that travel an edge the same way tell that a loop is wrong, and
 /// not whether the normal is too. The loops of a face say that themselves where they
 /// enclose it ([`turns::agree`]), and a normal is turned only where they say so. Where
-/// they do not tell, the face keeps the side of its loops that it has, and is turned
-/// over whole.
+/// they do not tell, the face is taken for one like most others of its shell.
 ///
 /// Either half of a shell could be the one that is wrong. The fewest normals are
 /// turned. Which way the whole shell looks is not asked here.
@@ -802,8 +801,12 @@ pub(super) fn shells(
                 }
                 all = true;
             }
+            // One program wrote the file. A face that does not tell is taken for one of
+            // the most that do.
+            let odd = agrees.values().filter(|agrees| !**agrees).count();
+            let most = 2 * odd <= agrees.len();
             let normal = |face: usize, other: bool| {
-                (turned(face) != other) == agrees.get(&face).copied().unwrap_or(true)
+                (turned(face) != other) == agrees.get(&face).copied().unwrap_or(most)
             };
             let cost = |other: bool| {
                 component

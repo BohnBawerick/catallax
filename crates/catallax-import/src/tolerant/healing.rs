@@ -359,6 +359,16 @@ pub(crate) struct NativeTopologyRepair {
     pub issues: Vec<HealingIssue>,
 }
 
+/// Turns the faces and loops of a body, read as its file has it, so that they agree
+/// ([`checks::shells`]). What cannot be brought to agree stays as it is.
+pub(crate) fn agree(
+    body: &mut TolerantBody,
+    reader: &mut super::plain::PlainReader<'_>,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    checks::shells(body, &mut Plan::default(), Some(reader), dec)
+}
+
 /// Repair source walks and shell orientations without asking for a global
 /// geometry or solid certificate. The native sampled tier performs its own fits.
 pub(crate) fn repair_native_topology(

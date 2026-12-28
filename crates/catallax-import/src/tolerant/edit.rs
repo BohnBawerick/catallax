@@ -687,8 +687,11 @@ fn source_part(
         .map_err(|e| from_import(e.into()))?;
     let angles = admission::source_angles(&contexts).map_err(from_import)?;
     let source = opened.source();
-    let body = source.bodies()[index]
+    let mut body = source.bodies()[index]
         .materialize(dec)
-        .map_err(from_import)?;
+        .map_err(from_import)?
+        .into_owned();
+    let mut reader = super::plain::PlainReader::new(parsed, source.mm_per_unit(), &angles);
+    super::healing::agree(&mut body, &mut reader, dec).map_err(from_import)?;
     read::source_body(&body, parsed, source.mm_per_unit(), &angles, origin, dec)
 }

@@ -14,6 +14,7 @@ mod mapping;
 mod parametric;
 mod placed;
 pub(crate) mod rules;
+mod sided;
 mod tolerant_step;
 mod topology;
 mod units;
@@ -22,6 +23,7 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
+pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use tolerant_step::{
     StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
 };
@@ -50,6 +52,8 @@ struct SourceIdentity {
     pose: Option<catallax_recipe::Pose>,
     /// Whether the file places parts in an assembly.
     assembly: bool,
+    /// What the places of the faces say of their marks.
+    marks: sided::Marks,
 }
 
 impl ParsedStep {
@@ -75,8 +79,9 @@ impl ParsedStep {
         )
     }
 
-    /// The file with every body where its assembly puts it. All that reads a
-    /// file starts here, so nothing reads a body at its part's own origin.
+    /// The file with every body where its assembly puts it, and with every face marked
+    /// as it lies. All that reads a file starts here, so nothing reads a body at its
+    /// part's own origin or trusts a flag.
     pub(crate) fn from_document(
         document: crate::part21::Document,
         source_sha256: String,
@@ -84,8 +89,16 @@ impl ParsedStep {
         written_tolerance: Option<crate::recorded::WrittenTolerance>,
         dec: &mut Decider,
     ) -> Result<Self, ImportRefusal> {
-        Self::as_written(document, source_sha256, byte_len, written_tolerance)
-            .assembled(None, false, dec)
+        // A part that is placed many times is looked at once, before it is placed. What
+        // could not be told of it there, or not read in the units of its own file, is
+        // asked again of each body.
+        let written = Self::as_written(document, source_sha256, byte_len, written_tolerance);
+        let (written, clean) = written.sided(dec)?;
+        let placed = written.assembled(None, false, dec)?;
+        if clean || !placed.is_assembly() {
+            return Ok(placed);
+        }
+        Ok(placed.sided(dec)?.0)
     }
 
     fn as_written(
@@ -104,6 +117,7 @@ impl ParsedStep {
                 written_tolerance,
                 pose: None,
                 assembly: false,
+                marks: sided::Marks::default(),
             }),
         }
     }

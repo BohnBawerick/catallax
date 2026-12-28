@@ -50,10 +50,12 @@ mod roots;
 mod section;
 mod series;
 mod sheet;
+pub(crate) mod sides;
 mod solid;
 mod strip;
 mod turned;
 mod wedge;
+mod weigh;
 mod write;
 
 pub use blend::Blend;
@@ -501,6 +503,17 @@ impl EditSolid {
             .collect()
     }
 
+    /// What the body weighs, over its own faces, with an error that holds its
+    /// tolerances ([`catallax_measure::weigh`]). `within` is the accuracy of the
+    /// quadrature against the body's size.
+    pub fn weigh(
+        &self,
+        within: f64,
+        dec: &mut Decider,
+    ) -> Result<catallax_measure::weigh::Weight, Refusal> {
+        self.solid.weigh(within, dec)
+    }
+
     /// The largest tolerance stored on the body, in millimetres.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.tolerance()
@@ -550,8 +563,78 @@ impl EditSolid {
     }
 }
 
+/// What one body of an opened file weighs, over its own faces
+/// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
+pub fn weigh_opened(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    let names = std::cell::RefCell::new(Vec::new());
+    let named = |name: &str| {
+        names.borrow_mut().push(name.to_owned());
+        Vec::new()
+    };
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
+    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    // A body read a second way was named from the start again.
+    let mut names = names.into_inner();
+    let last = names.len() - weight.faces.len();
+    Ok((weight, names.split_off(last)))
+}
+
+/// What has to be turned on a body of a file for its marks to say where its faces lie.
+/// `None` for a body that cannot be read as a solid.
+pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec)
+        .and_then(|solid| sides::settle(&solid, dec));
+    match found.map_err(super::Error::Numerical) {
+        Ok(sides) => Ok(Some(sides)),
+        Err(error) if super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Reads one body of an opened file, whichever way it was opened.
 fn opened_body(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut solid = body_as_opened(opened, index, origin, dec)?;
+    solid.unsure = opened.unsure_side(index).map(why);
+    // What was too much to look at beside all that opening a file does is looked at here.
+    if opened.sides_unread(index) {
+        let sides = sides::settle(&solid, dec)?;
+        let wrong = sides.turns.iter().position(|turn| !turn.is_none());
+        solid.unsure = match (sides.unsure, wrong) {
+            (Some((face, why)), _) => Some(format!("face {}: {why}", face + 1)),
+            (None, Some(face)) => Some(format!(
+                "face {}: the file marks it the wrong way round, and the body takes too long to \
+                 put right while it is opened",
+                face + 1
+            )),
+            (None, None) => None,
+        };
+    }
+    Ok(solid)
+}
+
+fn why(side: &crate::geometry_source::UnsureSide) -> String {
+    format!("face {}: {}", side.face, side.reason)
+}
+
+fn body_as_opened(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,

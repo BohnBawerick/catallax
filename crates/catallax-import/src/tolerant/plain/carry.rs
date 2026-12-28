@@ -298,7 +298,7 @@ impl PlainSurface {
                     },
                     // One part of a ring that crosses its axis.
                     Some(range) => g::Surface::Revolution {
-                        curve: Box::new(g::Curve::circle(
+                        curve: g::Profile::from(g::Curve::circle(
                             across(g::along(f.o, f.x, *major), f.x, f.z)?,
                             *minor,
                         )),
@@ -319,13 +319,13 @@ impl PlainSurface {
                         Some(surface) => surface,
                         None => g::Surface::Revolution {
                             range: curve.reach(&profile, place),
-                            curve: Box::new(profile),
+                            curve: g::Profile::from(profile),
                             f,
                         },
                     },
                     _ => g::Surface::Revolution {
                         range: curve.reach(&profile, place),
-                        curve: Box::new(profile),
+                        curve: g::Profile::from(profile),
                         f,
                     },
                 }

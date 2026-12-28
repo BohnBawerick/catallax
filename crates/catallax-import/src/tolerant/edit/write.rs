@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use catallax_numbers::{Decider, Refusal};
 
 use super::geom::{
-    Bounds, Curve, Frame, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
-    norm, unit,
+    Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
+    dot, mul, norm, unit,
 };
 use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
@@ -353,7 +353,7 @@ fn as_written(s: &Surface) -> Surface {
             let x = add(mul(f.x, c), mul(f.z, -s));
             let y = add(mul(f.x, s), mul(f.z, c));
             Surface::Revolution {
-                curve: Box::new(Curve::circle(
+                curve: Profile::from(Curve::circle(
                     Frame {
                         o: along(f.o, f.x, *major),
                         x,
@@ -887,6 +887,11 @@ pub(crate) fn lumps(
             for &a in &shells[i] {
                 for &b in &shells[j] {
                     if !read.boxes[a].meets(&read.boxes[b]) {
+                        continue;
+                    }
+                    // The surfaces may touch far from both faces, and what they
+                    // share there need not be found.
+                    if super::apart::clear(&read, [a, b], dec)? {
                         continue;
                     }
                     if let Some(p) = super::boolean::through(&read, [a, b], &read.bounds, dec)? {

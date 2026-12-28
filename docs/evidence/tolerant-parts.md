@@ -364,6 +364,28 @@ Apart from these, an edge whose curve happened to run against the edge's own dir
 
 The exact import gives 137 exact bodies from the 422 public files. Before the first repair 133 were handed over and four refused (aet-002, aet-004, aet-005, aet-006). Now all 137 are handed over, and each is the body that the opened file gives along 300 lines. That the other 133 were read right before says something about these files and nothing about the old method: vertices do not protect an arc, as the first row of the table shows.
 
+## Opening a plate drawn from one spline face
+
+A tool opened from a file stopped being read: a plate that OpenCASCADE draws from one dented spline face, used to cut or to join. The opening spent the whole allowance of the operation and still handed back a body, so nothing was left to read it with. It began with the change that sent every pair of spline patches of a solid to the search for the curves the two share.
+
+**What was wrong.** Three things, each of its own.
+
+- The proof that two patches do not meet read a patch as one net of controls and gave up on a patch of more than one knot span. The plate's two faces are 21 spans by 21 each, five millimetres apart, and nothing was proved of them.
+- The search for shared curves does not certify a meeting along a patch border and refuses it. Where the border has several spans it has no end of its own before it does. A wall of the plate and the face it is drawn from share a whole border; the search ran out in a cell on that border after nine splits, at any allowance.
+- The check of a solid's faces is work an opening can do without, and may spend all the opening has left. Every other costly proof in it had a cap of its own. This one had none.
+
+**What is done.** A patch of several spans is proved apart span by span, halved between its spans first. Two patches written with one border curve are refused at once, with the search's own refusal. A pair of patches in the check of a solid's faces has the cap an edge has there, a twentieth of the operation's target, and what an undecided pair spent goes back.
+
+| Opening the plate of 24 by 24 controls | Work units | Time |
+|---|---|---|
+| Before patches were searched | 3,238,801 | 0.78 s |
+| After, at any allowance | all of it (2,000 million given) | 20 s |
+| Now | 3,238,801 | 0.72 s |
+
+The 36 cases with such a plate as tool or as part are as they were before: 27 right, 7 refused and 2 flagged, the same cases. On the code before, the 24 cases with the plate as tool stopped with no work left.
+
+**What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. In an exact Boolean of two such patches the search is the operation, and runs out as it did.
+
 ## What is left
 
 - **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.

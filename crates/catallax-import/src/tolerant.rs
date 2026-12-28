@@ -525,6 +525,11 @@ impl TolerantBody {
     }
 }
 
+/// Whether a request ran out of its work or its time.
+pub(crate) fn is_limit(error: &Error) -> bool {
+    native::control(error)
+}
+
 /// Recognized geometry with tolerance-bearing topology. It is not yet admitted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TolerantFile {

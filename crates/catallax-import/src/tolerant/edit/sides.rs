@@ -15,6 +15,11 @@
 //!   through each face says which way the face looks and which part of its surface it
 //!   is, as far as anything can.
 //!
+//! - **Smooth edges.** Where two faces have one tangent plane along the edge they share,
+//!   they run on across it. On the same side of it they would leave the solid, or the gap
+//!   between them, without a thickness there. So a round is the round, and not the rest of
+//!   its ball or ring.
+//!
 //! A ball cut by a plane has the same edge as the cap that was cut off, and both are
 //! solids. Where a choice like this is left, the marks of the file make it if with them
 //! every face looks out of the material and every loop goes round its face. If one does
@@ -25,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Refusal};
 
 use super::chart::Side;
-use super::solid::{Pass, Read, Solid, rays};
+use super::geom::{Surface, V, cross, dist, dot, norm};
+use super::solid::{Pass, Place, Read, Solid, rays};
 
 /// What has to be turned so that a face looks out of the material with its loops
 /// round it.
@@ -69,6 +75,9 @@ struct Table {
 
 /// More unknown faces than this on one line, and another line is drawn.
 const MOST: usize = 8;
+/// So many lines that leave the body once too often or too seldom, and no other, are no
+/// accident of a joint that one slips through.
+const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
@@ -151,6 +160,26 @@ impl Joined {
             other: vec![false; count],
         }
     }
+    /// The faces of a solid by the edges they share, which two faces travel opposite ways.
+    /// Gives a face that cannot be turned so.
+    fn of(solid: &Solid) -> Result<Self, usize> {
+        let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
+        for (face, own) in solid.faces.iter().enumerate() {
+            for used in own.loops.iter().flatten() {
+                users[used.edge].push((face, used.forward));
+            }
+        }
+        let mut joined = Self::new(solid.faces.len());
+        for pair in &users {
+            if let [(a, way_a), (b, way_b)] = pair[..]
+                && a != b
+                && !joined.join(a, b, way_a == way_b)
+            {
+                return Err(a);
+            }
+        }
+        Ok(joined)
+    }
     /// The first of its shell, and whether the face is turned against it.
     fn root(&self, mut face: usize) -> (usize, bool) {
         let mut other = false;
@@ -202,30 +231,34 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
         regions.push(own);
     }
     read.charge(dec)?;
+    if let Some(sides) = as_marked(&read, &regions, dec)? {
+        let folded = smooth(&read, &regions)
+            .into_iter()
+            .find(|table| !table.rows.iter().any(|row| !row.values().any(|part| *part)));
+        return Ok(match folded {
+            Some(table) => unsure(
+                table.face,
+                "as the file marks it, it folds back on the face beside it along their edge",
+            ),
+            None => sides,
+        });
+    }
     // The same solid with every loop round its face, and both parts of a face that
     // could be either.
     let mut probe = solid.clone();
     for (face, own) in regions.iter().enumerate() {
         turned(&mut probe, face, own.wrong.iter().copied());
     }
-    let mut joined = Joined::new(count);
-    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); probe.edges.len()];
-    for (face, own) in probe.faces.iter().enumerate() {
-        for used in own.loops.iter().flatten() {
-            users[used.edge].push((face, used.forward));
-        }
-    }
-    for pair in &users {
-        if let [(a, way_a), (b, way_b)] = pair[..]
-            && a != b
-            && !joined.join(a, b, way_a == way_b)
-        {
+    alone(&mut probe, &mut regions, dec)?;
+    let joined = match Joined::of(&probe) {
+        Ok(joined) => joined,
+        Err(face) => {
             return Ok(unsure(
-                a,
+                face,
                 "it and its neighbours cannot all look out of the material",
             ));
         }
-    }
+    };
     let mut owner: Vec<(usize, bool)> = (0..count).map(|face| (face, false)).collect();
     for face in (0..count).filter(|face| regions[*face].either) {
         let place = probe.faces.len();
@@ -234,7 +267,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
         owner.push((face, true));
     }
     let lines = Lines {
-        read: Read::new(&probe, dec)?,
+        read: &Read::new(&probe, dec)?,
         owner: &owner,
         regions: &regions,
         joined: &joined,
@@ -242,46 +275,37 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     // What is known: of the first face of each shell whether it is to be turned, and
     // after those of each face whether it is the other part of its surface.
     let mut known: BTreeMap<usize, bool> = BTreeMap::new();
-    let mut tables: Vec<Table> = Vec::new();
-    let mut met = vec![false; probe.faces.len()];
-    for face in 0..probe.faces.len() {
-        if met[face] {
-            continue;
+    let mut tables = match lines.all(dec)? {
+        Ok(tables) => tables,
+        Err(face) => {
+            return Ok(unsure(
+                face,
+                "lines through it do not go in and out of the body in turn",
+            ));
         }
-        match lines.through(face, dec)? {
-            Told::Line(passes, table) => {
-                for pass in passes {
-                    met[pass.face] = true;
-                }
-                tables.push(table);
-            }
-            Told::Odd => {
-                return Ok(unsure(
-                    owner[face].0,
-                    "lines through it do not go in and out of the body in turn",
-                ));
-            }
-            Told::Nothing => {}
-        }
-    }
+    };
     if let Some(face) = narrowed(&mut tables, &mut known) {
         return Ok(unsure(face, "two lines through it do not agree"));
     }
-    // Where a choice is left, the file makes it if it is right as it stands: every face
-    // looks out of the material and every loop goes round its face.
-    let left =
-        (0..count).find(|face| regions[*face].either && !known.contains_key(&(count + face)));
     let chosen = |face: usize| {
         const WHY: &str =
             "it could be either part of its surface, and the marks of the file do not agree";
         unsure(face, WHY)
     };
-    if let Some(face) = left {
-        for face in (0..count).filter(|face| regions[*face].either) {
-            known.entry(count + face).or_insert(false);
-        }
+    // Where a choice is left, the file makes it if it is right as it stands: every face
+    // looks out of the material and every loop goes round its face. With one mark wrong,
+    // nothing says that the mark on which the choice hangs is not another.
+    tables.extend(smooth(lines.read, &regions));
+    if let Some(face) = narrowed(&mut tables, &mut known) {
+        return Ok(chosen(face));
+    }
+    let open: Vec<usize> = (0..count)
+        .filter(|face| regions[*face].either && !known.contains_key(&(count + face)))
+        .collect();
+    for face in &open {
+        known.entry(count + face).or_insert(false);
         if narrowed(&mut tables, &mut known).is_some() {
-            return Ok(chosen(face));
+            return Ok(chosen(*face));
         }
     }
     let mut turns = Vec::with_capacity(count);
@@ -308,18 +332,192 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
                 .collect(),
         });
     }
-    match left {
-        Some(face) if turns.iter().any(|turn| !turn.is_none()) => Ok(chosen(face)),
-        _ => Ok(Sides {
-            turns,
-            unsure: None,
-        }),
+    if let Some(face) = open.first()
+        && turns.iter().any(|turn| !turn.is_none())
+    {
+        return Ok(chosen(*face));
+    }
+    Ok(Sides {
+        turns,
+        unsure: None,
+    })
+}
+
+/// The answer for a solid whose marks are all right, which most are: every loop goes round
+/// its face, every edge is travelled once each way, and lines enter and leave the faces
+/// as they look. `None` for any other.
+fn as_marked(
+    read: &Read<'_>,
+    regions: &[Region],
+    dec: &mut Decider,
+) -> Result<Option<Sides>, Refusal> {
+    let count = regions.len();
+    if regions.iter().any(|own| own.wrong.contains(&true)) {
+        return Ok(None);
+    }
+    let Ok(joined) = Joined::of(read.solid) else {
+        return Ok(None);
+    };
+    if (0..count).any(|face| joined.root(face).1) {
+        return Ok(None);
+    }
+    let owner: Vec<(usize, bool)> = (0..count).map(|face| (face, false)).collect();
+    let one: Vec<Region> = regions
+        .iter()
+        .map(|own| Region {
+            wrong: own.wrong.clone(),
+            either: false,
+        })
+        .collect();
+    let lines = Lines {
+        read,
+        owner: &owner,
+        regions: &one,
+        joined: &joined,
+    };
+    let Ok(mut tables) = lines.all(dec)? else {
+        return Ok(None);
+    };
+    let mut known = BTreeMap::new();
+    if narrowed(&mut tables, &mut known).is_some()
+        || (0..count).any(|face| known.get(&joined.root(face).0) != Some(&false))
+    {
+        return Ok(None);
+    }
+    Ok(Some(Sides {
+        turns: regions
+            .iter()
+            .map(|own| Turn {
+                normal: false,
+                loops: own.wrong.clone(),
+            })
+            .collect(),
+        unsure: None,
+    }))
+}
+
+/// Tells which part of its ball or ring a face is where another face is on the same one:
+/// two faces are nowhere in one place, so it is the part that the other is not in.
+fn alone(probe: &mut Solid, regions: &mut [Region], dec: &mut Decider) -> Result<(), Refusal> {
+    let mut beside: Vec<(usize, bool)> = Vec::new();
+    {
+        let read = Read::new(probe, dec)?;
+        for face in (0..regions.len()).filter(|face| regions[*face].either) {
+            let own = &probe.faces[face];
+            let others = (0..regions.len()).filter(|other| {
+                *other != face && one_surface(&own.surface, &probe.faces[*other].surface)
+            });
+            // The middles of the other's edges that are not this one's.
+            let places = others.flat_map(|other| probe.faces[other].loops.iter().flatten());
+            let told = places
+                .filter(|used| !own.loops.iter().flatten().any(|w| w.edge == used.edge))
+                .find_map(|used| {
+                    let edge = &probe.edges[used.edge];
+                    match read.beside(face, edge.curve.point(edge.middle()), 1e-6) {
+                        Place::In => Some(true),
+                        Place::Out => Some(false),
+                        Place::On(_) => None,
+                    }
+                });
+            beside.extend(told.map(|in_it| (face, in_it)));
+            read.charge(dec)?;
+        }
+    }
+    for (face, in_it) in beside {
+        regions[face].either = false;
+        if in_it {
+            turned(probe, face, std::iter::repeat(true));
+            for wrong in &mut regions[face].wrong {
+                *wrong = !*wrong;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the edges along which two faces touch smoothly say of a face that could be either
+/// part of its surface: the two run on across the edge.
+fn smooth(read: &Read<'_>, regions: &[Region]) -> Vec<Table> {
+    /// The sine of the angle under which two tangent planes are one.
+    const ONE: f64 = 1e-3;
+    let (solid, count) = (read.solid, regions.len());
+    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
+    for (face, own) in solid.faces.iter().enumerate().take(count) {
+        for used in own.loops.iter().flatten() {
+            users[used.edge].push((face, used.forward));
+        }
+    }
+    let mut out = Vec::new();
+    for (edge, pair) in solid.edges.iter().zip(&users) {
+        let [(a, way_a), (b, way_b)] = pair[..] else {
+            continue;
+        };
+        if a == b || !regions[a].either && !regions[b].either {
+            continue;
+        }
+        // Whether both faces are on one side of the edge, at some places of it.
+        let folded = |share: f64| {
+            let t = edge.range[0] + share * (edge.range[1] - edge.range[0]);
+            let (p, along) = (edge.curve.point(t), edge.curve.tangent(t)?);
+            let [m, n] = [a, b].map(|face| read.normal(face, p));
+            if norm(cross(m, n)) > ONE {
+                return None;
+            }
+            // Seen from outside a face is on the left of its loop.
+            let into = |normal: V, forward: bool| {
+                let left = cross(normal, along);
+                if forward { left } else { left.map(|x| -x) }
+            };
+            Some(dot(into(m, way_a), into(n, way_b)) > 0.0)
+        };
+        let places = [0.23, 0.5, 0.71].map(folded);
+        let (Some(folded), true) = (places[0], places.iter().all(|at| *at == places[0])) else {
+            continue;
+        };
+        let rows = match (regions[a].either, regions[b].either) {
+            (true, true) => [false, true]
+                .map(|part| BTreeMap::from([(count + a, part), (count + b, part ^ folded)]))
+                .into(),
+            (first, _) => vec![BTreeMap::from([(
+                count + if first { a } else { b },
+                folded,
+            )])],
+        };
+        out.push(Table {
+            face: if regions[a].either { a } else { b },
+            rows,
+        });
+    }
+    out
+}
+
+/// Whether two surfaces are one ball or one ring.
+fn one_surface(a: &Surface, b: &Surface) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + x.abs());
+    match (a, b) {
+        (Surface::Sphere { f, r }, Surface::Sphere { f: g, r: s }) => {
+            near(*r, *s) && dist(f.o, g.o) <= 1e-9 * (1.0 + r)
+        }
+        (
+            Surface::Torus { f, major, minor },
+            Surface::Torus {
+                f: g,
+                major: other,
+                minor: less,
+            },
+        ) => {
+            near(*major, *other)
+                && near(*minor, *less)
+                && dist(f.o, g.o) <= 1e-9 * (1.0 + major)
+                && norm(cross(f.z, g.z)) <= 1e-9
+        }
+        _ => false,
     }
 }
 
 /// Lines through a solid that has both parts of some faces.
 struct Lines<'a> {
-    read: Read<'a>,
+    read: &'a Read<'a>,
     /// Of each face its place in the body, and whether it is the second part.
     owner: &'a [(usize, bool)],
     regions: &'a [Region],
@@ -328,7 +526,8 @@ struct Lines<'a> {
 
 /// What the lines through one face say.
 enum Told {
-    Line(Vec<Pass>, Table),
+    /// The faces that it tells of, and what.
+    Line(Vec<usize>, Table),
     /// Every clean line leaves the body as often as it enters it only with a face too
     /// many or too few.
     Odd,
@@ -337,30 +536,87 @@ enum Told {
 }
 
 impl Lines<'_> {
-    fn through(&self, face: usize, dec: &mut Decider) -> Result<Told, Refusal> {
-        let mut odd = false;
-        for p in self.read.points_in(face).into_iter().take(POINTS) {
+    /// Lines through every face. Gives the face that they do not go through in turn, if
+    /// there is one.
+    ///
+    /// Every face is asked once. One that no line tells of there is told of by its
+    /// neighbours, if a line tells of any face of its shell. Only where none does, or where
+    /// it could be either part of its surface, is it asked again at other places.
+    fn all(&self, dec: &mut Decider) -> Result<Result<Vec<Table>, usize>, Refusal> {
+        let count = self.owner.len();
+        let mut tables = Vec::new();
+        let mut met = vec![false; count];
+        let mut shells = BTreeSet::new();
+        for (face, points) in [1, POINTS]
+            .into_iter()
+            .flat_map(|n| (0..count).map(move |f| (f, n)))
+        {
+            let own = self.owner[face].0;
+            let root = self.joined.root(own).0;
+            if met[face] || points > 1 && !self.regions[own].either && shells.contains(&root) {
+                continue;
+            }
+            match self.through(face, points, dec)? {
+                Told::Line(faces, table) => {
+                    for face in faces {
+                        met[face] = true;
+                        shells.insert(self.joined.root(self.owner[face].0).0);
+                    }
+                    tables.push(table);
+                }
+                Told::Odd => return Ok(Err(own)),
+                Told::Nothing => {}
+            }
+        }
+        Ok(Ok(tables))
+    }
+
+    /// Draws lines through a face until one tells of it, through so many of its points at
+    /// most.
+    fn through(&self, face: usize, points: usize, dec: &mut Decider) -> Result<Told, Refusal> {
+        let mut odd = 0;
+        for p in self.read.points_in(face).into_iter().take(points) {
             for dir in rays() {
                 let Some(passes) = self.read.passes(p, dir, f64::NEG_INFINITY, dec)? else {
                     continue;
                 };
-                // Two faces in one place have no order.
-                let room = |pass: &Pass| self.room(pass.face);
-                let close = |pair: &[Pass]| {
-                    self.owner[pair[0].face].0 != self.owner[pair[1].face].0
-                        && pair[1].t - pair[0].t <= 1e-6 + room(&pair[0]) + room(&pair[1])
+                // Two faces in one place have no order. Past them the line goes on as it
+                // does past any two.
+                let rooms: Vec<f64> = passes.iter().map(|pass| self.room(pass.face)).collect();
+                let close = |k: usize| {
+                    self.owner[passes[k].face].0 != self.owner[passes[k + 1].face].0
+                        && passes[k + 1].t - passes[k].t <= 1e-6 + rooms[k] + rooms[k + 1]
                 };
-                if !passes.iter().any(|pass| pass.face == face) || passes.windows(2).any(close) {
+                let told: Vec<bool> = (0..passes.len())
+                    .map(|k| (k == 0 || !close(k - 1)) && (k + 1 == passes.len() || !close(k)))
+                    .collect();
+                let mut own = passes
+                    .iter()
+                    .zip(&told)
+                    .filter(|(pass, _)| pass.face == face);
+                if !own.clone().any(|(_, told)| *told) {
+                    // Where another face lies on this one, no line through the place tells.
+                    if own.next().is_some() {
+                        break;
+                    }
                     continue;
                 }
-                match self.table(face, &passes) {
-                    Some(table) if table.rows.is_empty() => odd = true,
-                    Some(table) => return Ok(Told::Line(passes, table)),
+                match self.table(face, &passes, &told) {
+                    Some(table) if table.rows.is_empty() => {
+                        odd += 1;
+                        if odd == ODD {
+                            return Ok(Told::Odd);
+                        }
+                    }
+                    Some(table) => {
+                        let met = passes.iter().zip(told).filter(|(_, told)| *told);
+                        return Ok(Told::Line(met.map(|(pass, _)| pass.face).collect(), table));
+                    }
                     None => {}
                 }
             }
         }
-        Ok(if odd { Told::Odd } else { Told::Nothing })
+        Ok(if odd > 0 { Told::Odd } else { Told::Nothing })
     }
 
     /// How far a face may be from where it is drawn.
@@ -373,7 +629,7 @@ impl Lines<'_> {
     }
 
     /// What a line allows. `None` where it meets too many faces that could be either part.
-    fn table(&self, face: usize, passes: &[Pass]) -> Option<Table> {
+    fn table(&self, face: usize, passes: &[Pass], told: &[bool]) -> Option<Table> {
         let count = self.regions.len();
         let mut open: Vec<usize> = passes
             .iter()
@@ -393,7 +649,7 @@ impl Lines<'_> {
                 .map(|(k, face)| (count + face, choice >> k & 1 == 1))
                 .collect();
             let mut inside = false;
-            for pass in passes {
+            for (pass, told) in passes.iter().zip(told) {
                 let (own, second) = self.owner[pass.face];
                 let part = row.get(&(count + own)).copied().unwrap_or(false);
                 if part != second {
@@ -404,6 +660,9 @@ impl Lines<'_> {
                 // already.
                 let turn = (pass.lean > 0.0) != inside;
                 inside = !inside;
+                if !told {
+                    continue;
+                }
                 let (root, against) = self.joined.root(own);
                 let shell = turn ^ part ^ against;
                 if *row.entry(root).or_insert(shell) != shell {

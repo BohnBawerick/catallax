@@ -229,6 +229,13 @@ impl OpenedStep {
     pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
         side_of(self.source.bodies.get(index)?, self.parsed_source()?)
     }
+    /// Whether nothing has looked yet if the marks of a body say where its faces lie.
+    pub(super) fn sides_unread(&self, index: usize) -> bool {
+        let body = self.source.bodies.get(index);
+        self.parsed_source()
+            .zip(body.and_then(entity_of))
+            .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+    }
     /// The faces of a body that the file marks the wrong way round. They were turned as
     /// they lie before anything was read from them.
     pub fn turned_faces(&self, index: usize) -> &[crate::geometry_source::TurnedFace] {

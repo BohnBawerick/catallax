@@ -5,7 +5,9 @@
 //! faces lie says it here, once for all readers ([`crate::tolerant::edit::sides`]), and
 //! the graph is given the marks that say the same.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work};
 
 use super::*;
 use crate::tolerant::{self, edit};
@@ -35,7 +37,13 @@ pub struct UnsureSide {
 pub(super) struct Marks {
     turned: BTreeMap<EntityId, Vec<TurnedFace>>,
     unsure: BTreeMap<EntityId, UnsureSide>,
+    /// The solids that were too much work to look at while the file is opened.
+    unread: BTreeSet<EntityId>,
 }
+
+/// The work that looking at the solids of one file may take, a tenth of what a request
+/// has.
+const WORK: u64 = 2_000_000;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -68,6 +76,12 @@ impl ParsedStep {
         self.source.marks.unsure.get(&solid)
     }
 
+    /// Whether the marks of a solid are still those of its file, because it was too much
+    /// work to look at it while the file is opened.
+    pub(crate) fn sides_unread(&self, solid: EntityId) -> bool {
+        self.source.marks.unread.contains(&solid)
+    }
+
     /// Whether the material side is sure for every solid.
     pub(crate) fn sides_are_sure(&self) -> bool {
         self.source.marks.unsure.is_empty()
@@ -76,10 +90,6 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
-        let limited = |error: tolerant::Error| match error {
-            tolerant::Error::Source(error) => error,
-            tolerant::Error::Numerical(_) => ImportRefusal::ResourceLimit,
-        };
         let (scale, declarations, _) = match self.native_inventory(dec) {
             Ok(inventory) => inventory,
             Err(ImportRefusal::ResourceLimit) => return Err(ImportRefusal::ResourceLimit),
@@ -87,29 +97,28 @@ impl ParsedStep {
         };
         let mut marks = Marks {
             turned: self.source.marks.turned.clone(),
-            unsure: BTreeMap::new(),
+            ..Marks::default()
         };
+        let start = current_operation_work().used;
         let mut turns = BTreeMap::<EntityId, bool>::new();
         for solid in declarations {
             if solid.kind != ModelDeclarationKind::Solid {
                 continue;
             }
             let id = solid.entity;
-            let definition = match self.body_definition(id, true, &scale, true, dec) {
-                Ok(definition) => definition,
-                Err(failure) => match failure.error {
-                    ImportRefusal::ResourceLimit => return Err(ImportRefusal::ResourceLimit),
-                    _ => continue,
-                },
-            };
-            let Ok(angles) = self.retained_body(id, &scale).angles() else {
+            // One that is too much stops the looking, so that it is paid for once.
+            let spent = current_operation_work().used.saturating_sub(start);
+            let looked = marks.unread.is_empty().then(|| {
+                capped_attempt(|| {
+                    cap_attempt(WORK.saturating_sub(spent));
+                    Ok(self.sides_of(id, &scale, dec))
+                })
+            });
+            let Some(Ok(found)) = looked else {
+                marks.unread.insert(id);
                 continue;
             };
-            let body = tolerant::TolerantBody::decoded(definition, &Default::default(), dec)
-                .map_err(limited)?;
-            let Some(sides) =
-                edit::sides_of(&body, &self, &scale, &angles, dec).map_err(limited)?
-            else {
+            let Some((body, sides)) = found.map_err(|_| ImportRefusal::ResourceLimit)? else {
                 continue;
             };
             let faces = body.shells().iter().flat_map(|shell| &shell.faces);
@@ -178,6 +187,29 @@ impl ParsedStep {
         }
         Arc::make_mut(&mut source).marks = marks;
         Ok((Self { graph, source }, clean))
+    }
+
+    /// A solid as its file has it, with what its faces say of their marks. `None` where it
+    /// cannot be read so, and an error only where the work or the time is spent.
+    fn sides_of(
+        &self,
+        id: EntityId,
+        scale: &catallax_numbers::Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<(tolerant::TolerantBody, edit::sides::Sides)>, tolerant::Error> {
+        let read = (|| {
+            let definition = self
+                .body_definition(id, true, scale, true, dec)
+                .map_err(|failure| failure.error)?;
+            let angles = self.retained_body(id, scale).angles()?;
+            let body = tolerant::TolerantBody::decoded(definition, &Default::default(), dec)?;
+            let sides = edit::sides_of(&body, self, scale, &angles, dec)?;
+            Ok(sides.map(|sides| (body, sides)))
+        })();
+        match read {
+            Err(error) if !tolerant::is_limit(&error) => Ok(None),
+            read => read,
+        }
     }
 
     /// The face that carries a surface and its sense, with its bounds, below any

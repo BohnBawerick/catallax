@@ -677,6 +677,15 @@ pub(super) fn patch_range(
             }
         }
     }
+    // A face that goes all the way round one parameter may go on over a pole, where the
+    // surface comes to a point and no edge has to be.
+    if closed.contains(&true) {
+        for (_, i, value) in super::outline::collapsed(p) {
+            if closed[1 - i] && range[i][0] <= range[i][1] {
+                range[i] = [range[i][0].min(value), range[i][1].max(value)];
+            }
+        }
+    }
     for i in 0..2 {
         let slack = 0.01 * (domain[i][1] - domain[i][0]);
         range[i] = if closed[i] || range[i][0] > range[i][1] {

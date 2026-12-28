@@ -90,12 +90,11 @@ fn centre_size(centre: &[Enclosure; 3], volume: &Enclosure) -> Rational {
         .map(|c| c.lo.abs().min(c.hi.abs()))
         .max()
         .unwrap_or_else(|| r(0));
-    let power = (-200..200)
+    let power = (-400..200)
         .rev()
         .map(|power| r(1).mul_pow2(power))
-        .find(|x| &(x * x) * x <= volume.lo)
-        .unwrap();
-    far + power
+        .find(|x| &(x * x) * x <= volume.lo);
+    far + power.unwrap_or_else(|| r(0))
 }
 pub fn assert_mass(
     a: &Answer<MassProperties>,

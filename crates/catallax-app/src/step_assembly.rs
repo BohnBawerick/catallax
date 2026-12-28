@@ -39,7 +39,13 @@ pub struct OpenedStepAssembly {
 /// opened as [`opened::open_step`] opens any file, under the step id
 /// `import`, each with the default build allowance unless the caller holds one.
 pub fn open(bytes: &[u8], decider: &mut Decider) -> Result<OpenedStepAssembly, ImportRefusal> {
-    let mut assembly = catallax_import::assembly::split_step_assembly(bytes, decider)?;
+    let mut assembly =
+        catallax_numbers::guard(|| catallax_import::assembly::split_step_assembly(bytes, decider))
+            .unwrap_or_else(|fault| {
+                Err(ImportRefusal::Malformed {
+                    detail: fault.to_string(),
+                })
+            })?;
     let id = StepId::new("import").expect("a valid step id");
     let mut parts = BTreeMap::new();
     for (index, definition) in assembly.definitions.iter().enumerate() {
@@ -90,5 +96,5 @@ pub fn open(bytes: &[u8], decider: &mut Decider) -> Result<OpenedStepAssembly, I
 /// Every part supplies a single-part STEP file: the one [`open`] answered, or
 /// the application's ordinary STEP export of a part it built or edited.
 pub fn write(assembly: &StepAssembly, decider: &mut Decider) -> Result<Vec<u8>, Refusal> {
-    catallax_import::assembly::compose_step_assembly(assembly, decider)
+    crate::measured(|| catallax_import::assembly::compose_step_assembly(assembly, decider))
 }

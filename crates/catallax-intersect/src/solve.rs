@@ -298,6 +298,12 @@ fn root_list(outcome: Outcome<Vec<RealRoot>>) -> Result<Vec<RealRoot>, Refusal> 
     }
 }
 
+fn infinite_meetings() -> Refusal {
+    Refusal::new(
+        "intersect.infinite-meetings",
+        "the curve and the surface share more than separate points",
+    )
+}
 fn rational_intersections(
     equations: &[RealPoly],
     surface: &MPoly,
@@ -356,7 +362,7 @@ fn rational_intersections(
             .filter_map(P::univariate)
             .find(|p| p.degree().is_some_and(|d| d > 0))
         else {
-            panic!("non-contained supported curve has finite meetings");
+            return Err(infinite_meetings());
         };
         let square_free = poly.div_rem(&poly.gcd(&poly.derivative())).unwrap().0;
         equations.push(P::from_upoly(&square_free));
@@ -377,7 +383,7 @@ fn rational_intersections(
                 .iter()
                 .filter_map(P::univariate)
                 .find(|p| p.degree().is_some_and(|d| d > 0))
-                .expect("finite coordinate projection");
+                .ok_or_else(infinite_meetings)?;
             let p = p.div_rem(&p.gcd(&p.derivative())).unwrap().0;
             equations.push(permute(&P::from_upoly(&p)));
         }

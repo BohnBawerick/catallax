@@ -4,6 +4,9 @@
 //! orthonormal.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, Mutex};
+
+use catallax_numbers::count_uncharged_work;
 
 pub(crate) type V = [f64; 3];
 pub(crate) type Uv = [f64; 2];
@@ -103,6 +106,12 @@ impl Bounds {
             })
         })
     }
+    /// How far a point is from the box: nothing inside it.
+    pub fn away(&self, p: V) -> f64 {
+        norm(std::array::from_fn(|i| {
+            (self.low[i] - p[i]).max(p[i] - self.high[i]).max(0.0)
+        }))
+    }
     pub fn holds(&self, p: V) -> bool {
         (0..3).all(|i| p[i] >= self.low[i] && p[i] <= self.high[i])
     }
@@ -193,35 +202,67 @@ fn span(degree: usize, knots: &[f64], count: usize, t: f64) -> usize {
     low
 }
 
-/// The basis functions of one span and their first derivatives (Piegl and
-/// Tiller, "The NURBS Book", algorithm A2.3 to the first derivative).
-fn basis(degree: usize, knots: &[f64], s: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut rows = vec![vec![1.0f64]];
-    for d in 1..=degree {
-        let last = &rows[d - 1];
-        let mut row = vec![0.0; d + 1];
-        for (i, value) in last.iter().enumerate() {
-            let a = knots[s + 1 + i - d];
-            let b = knots[s + 1 + i];
-            let width = b - a;
-            if width > 0.0 {
-                row[i] += value * (b - t) / width;
-                row[i + 1] += value * (t - a) / width;
+/// The basis functions of one span, each with its first two derivatives. The
+/// degrees that most splines have need no memory of their own.
+struct Basis {
+    room: [[f64; 3]; Self::ROOM],
+    more: Vec<[f64; 3]>,
+    count: usize,
+}
+impl Basis {
+    const ROOM: usize = 8;
+
+    /// Piegl and Tiller, "The NURBS Book", algorithm A2.3 to the second
+    /// derivative. A derivative of one degree follows from the functions of the
+    /// degree below as the functions do.
+    fn of(degree: usize, knots: &[f64], s: usize, t: f64) -> Self {
+        let count = degree + 1;
+        let mut out = Self {
+            room: [[0.0; 3]; Self::ROOM],
+            more: if count > Self::ROOM {
+                vec![[0.0; 3]; count]
+            } else {
+                Vec::new()
+            },
+            count,
+        };
+        let row = if count > Self::ROOM {
+            &mut out.more[..]
+        } else {
+            &mut out.room[..count]
+        };
+        row[0][0] = 1.0;
+        for d in 1..=degree {
+            // What the function before gives this one.
+            let mut given = [0.0; 3];
+            for i in 0..d {
+                let (a, b) = (knots[s + 1 + i - d], knots[s + 1 + i]);
+                let ([value, slope, _], width) = (row[i], b - a);
+                let mut next = [0.0; 3];
+                row[i] = given;
+                if width > 0.0 {
+                    next = [
+                        value * (t - a) / width,
+                        d as f64 * value / width,
+                        d as f64 * slope / width,
+                    ];
+                    row[i][0] += value * (b - t) / width;
+                    row[i][1] -= next[1];
+                    row[i][2] -= next[2];
+                }
+                given = next;
             }
+            row[d] = given;
         }
-        rows.push(row);
+        out
     }
-    let mut slopes = vec![0.0; degree + 1];
-    if degree > 0 {
-        for (i, value) in rows[degree - 1].iter().enumerate() {
-            let width = knots[s + 1 + i] - knots[s + 1 + i - degree];
-            if width > 0.0 {
-                slopes[i] -= degree as f64 * value / width;
-                slopes[i + 1] += degree as f64 * value / width;
-            }
+    fn all(&self) -> &[[f64; 3]] {
+        if self.count > Self::ROOM {
+            &self.more
+        } else {
+            &self.room[..self.count]
         }
     }
-    (rows.pop().expect("a row"), slopes)
 }
 
 /// A point a fitted curve goes through, with its derivatives before and after.
@@ -248,18 +289,18 @@ impl<const D: usize> Spline<D> {
         let [low, high] = self.domain();
         let t = t.clamp(low, high);
         let s = span(self.degree, &self.knots, self.controls.len(), t);
-        let (n, m) = basis(self.degree, &self.knots, s, t);
+        let row = Basis::of(self.degree, &self.knots, s, t);
         let (mut p, mut d) = ([0.0; D], [0.0; D]);
         let (mut w, mut dw) = (0.0, 0.0);
-        for i in 0..=self.degree {
+        for (i, [n, m, _]) in row.all().iter().enumerate() {
             let at = s - self.degree + i;
             let weight = self.weights.as_ref().map_or(1.0, |w| w[at]);
             for k in 0..D {
-                p[k] += n[i] * weight * self.controls[at][k];
-                d[k] += m[i] * weight * self.controls[at][k];
+                p[k] += n * weight * self.controls[at][k];
+                d[k] += m * weight * self.controls[at][k];
             }
-            w += n[i] * weight;
-            dw += m[i] * weight;
+            w += n * weight;
+            dw += m * weight;
         }
         let point: [f64; D] = std::array::from_fn(|k| p[k] / w);
         (point, std::array::from_fn(|k| (d[k] - point[k] * dw) / w))
@@ -808,6 +849,7 @@ pub(crate) struct Samples {
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
+    held: Arc<Mutex<Readings>>,
 }
 
 impl PartialEq for Samples {
@@ -823,41 +865,73 @@ impl Patch {
         std::array::from_fn(|i| [self.knots[i][self.degree[i]], self.knots[i][count[i]]])
     }
     pub fn at(&self, uv: Uv) -> (V, V, V) {
+        let sums = self.sums(uv, |[n, dn, _], [m, dm, _]| [n * m, dn * m, n * dm]);
+        let (p, w) = place(sums[0]);
+        (p, slope(sums[1], p, w), slope(sums[2], p, w))
+    }
+    /// The three second derivatives beside what [`Self::at`] gives: twice along
+    /// the first parameter, once along each, and twice along the second.
+    fn bends(&self, uv: Uv) -> ((V, V, V), [V; 3]) {
+        let sums = self.sums(uv, |[n, dn, ddn], [m, dm, ddm]| {
+            [n * m, dn * m, n * dm, ddn * m, dn * dm, n * ddm]
+        });
+        let (p, w) = place(sums[0]);
+        let (du, dv) = (slope(sums[1], p, w), slope(sums[2], p, w));
+        let [wu, wv] = [sums[1][3], sums[2][3]];
+        let twice = |sum: [f64; 4], a: (V, f64), b: (V, f64)| -> V {
+            std::array::from_fn(|k| (sum[k] - p[k] * sum[3] - a.0[k] * a.1 - b.0[k] * b.1) / w)
+        };
+        let bends = [
+            twice(sums[3], (du, wu), (du, wu)),
+            twice(sums[4], (du, wv), (dv, wu)),
+            twice(sums[5], (dv, wv), (dv, wv)),
+        ];
+        ((p, du, dv), bends)
+    }
+    /// Sums of the controls in homogeneous coordinates, by factors from the
+    /// basis functions of both directions.
+    fn sums<const N: usize>(
+        &self,
+        uv: Uv,
+        factors: impl Fn([f64; 3], [f64; 3]) -> [f64; N],
+    ) -> [[f64; 4]; N] {
         let domain = self.domain();
         let count = [self.controls.len(), self.controls[0].len()];
-        let mut spans = [0; 2];
-        let mut rows = Vec::with_capacity(2);
-        for i in 0..2 {
+        let read = |i: usize| {
             let t = uv[i].clamp(domain[i][0], domain[i][1]);
-            spans[i] = span(self.degree[i], &self.knots[i], count[i], t);
-            rows.push(basis(self.degree[i], &self.knots[i], spans[i], t));
-        }
-        let mut sums = [[0.0f64; 4]; 3];
-        for i in 0..=self.degree[0] {
-            let a = spans[0] - self.degree[0] + i;
-            for j in 0..=self.degree[1] {
-                let b = spans[1] - self.degree[1] + j;
+            let s = span(self.degree[i], &self.knots[i], count[i], t);
+            (s, Basis::of(self.degree[i], &self.knots[i], s, t))
+        };
+        let [(first, along), (second, across)] = [read(0), read(1)];
+        let mut sums = [[0.0f64; 4]; N];
+        for (i, n) in along.all().iter().enumerate() {
+            let a = first - self.degree[0] + i;
+            for (j, m) in across.all().iter().enumerate() {
+                let b = second - self.degree[1] + j;
                 let w = self.weights.as_ref().map_or(1.0, |w| w[a][b]);
                 let p = self.controls[a][b];
                 let h = [p[0] * w, p[1] * w, p[2] * w, w];
-                let factors = [
-                    rows[0].0[i] * rows[1].0[j],
-                    rows[0].1[i] * rows[1].0[j],
-                    rows[0].0[i] * rows[1].1[j],
-                ];
-                for (sum, factor) in sums.iter_mut().zip(factors) {
+                for (sum, factor) in sums.iter_mut().zip(factors(*n, *m)) {
                     for k in 0..4 {
                         sum[k] += factor * h[k];
                     }
                 }
             }
         }
-        let w = sums[0][3];
-        let p: V = std::array::from_fn(|k| sums[0][k] / w);
-        let du = std::array::from_fn(|k| (sums[1][k] - p[k] * sums[1][3]) / w);
-        let dv = std::array::from_fn(|k| (sums[2][k] - p[k] * sums[2][3]) / w);
-        (p, du, dv)
+        sums
     }
+}
+
+/// A point from homogeneous coordinates, and its weight.
+fn place(sum: [f64; 4]) -> (V, f64) {
+    let w = sum[3];
+    (std::array::from_fn(|k| sum[k] / w), w)
+}
+
+/// A derivative of the point `p` of weight `w` from that of its homogeneous
+/// coordinates.
+fn slope(sum: [f64; 4], p: V, w: f64) -> V {
+    std::array::from_fn(|k| (sum[k] - p[k] * sum[3]) / w)
 }
 
 impl Patch {
@@ -1000,7 +1074,8 @@ impl Patch {
     /// 1987), in homogeneous coordinates. The part lies in their hull.
     pub fn net4(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<[f64; 4]>> {
         let [p, q] = self.degree;
-        let blossom = |i: usize, mut d: Vec<[f64; 4]>, high: usize| {
+        // One control of the part, from the controls of its span in place.
+        let blossom = |i: usize, d: &mut [[f64; 4]], high: usize| {
             let (degree, knots, s) = (self.degree[i], &self.knots[i], spans[i]);
             for r in 1..=degree {
                 let t = part[i][usize::from(r <= high)];
@@ -1023,24 +1098,26 @@ impl Patch {
             );
             [c[0] * w, c[1] * w, c[2] * w, w]
         };
-        let rows: Vec<Vec<[f64; 4]>> = (0..=p)
-            .map(|a| {
-                let row: Vec<[f64; 4]> = (0..=q)
-                    .map(|b| own(spans[0] - p + a, spans[1] - q + b))
-                    .collect();
-                (0..=q).map(|high| blossom(1, row.clone(), high)).collect()
-            })
-            .collect();
-        (0..=p)
-            .map(|high| {
-                (0..=q)
-                    .map(|b| {
-                        let column: Vec<[f64; 4]> = rows.iter().map(|row| row[b]).collect();
-                        blossom(0, column, high)
-                    })
-                    .collect()
-            })
-            .collect()
+        let mut line = vec![[0.0; 4]; p.max(q) + 1];
+        let mut rows = vec![vec![[0.0; 4]; q + 1]; p + 1];
+        for (a, row) in rows.iter_mut().enumerate() {
+            for (high, out) in row.iter_mut().enumerate() {
+                for (b, c) in line[..=q].iter_mut().enumerate() {
+                    *c = own(spans[0] - p + a, spans[1] - q + b);
+                }
+                *out = blossom(1, &mut line[..=q], high);
+            }
+        }
+        let mut out = vec![vec![[0.0; 4]; q + 1]; p + 1];
+        for (high, row) in out.iter_mut().enumerate() {
+            for (b, out) in row.iter_mut().enumerate() {
+                for (c, own) in line.iter_mut().zip(&rows) {
+                    *c = own[b];
+                }
+                *out = blossom(0, &mut line[..=p], high);
+            }
+        }
+        out
     }
     /// [`Self::net4`] as points.
     fn net(&self, spans: [usize; 2], part: [[f64; 2]; 2]) -> Vec<Vec<V>> {
@@ -1292,13 +1369,19 @@ impl Patch {
         }
         out
     }
-    /// The parameters of the nearest point, and its distance.
+    /// Whether a place is on a border that the patch does not close at.
+    fn at_border(&self, uv: Uv) -> bool {
+        let (domain, closed) = (self.domain(), self.closed());
+        (0..2).any(|i| !closed[i] && (uv[i] <= domain[i][0] || uv[i] >= domain[i][1]))
+    }
+    /// The nearest point.
     ///
     /// The search goes down from the middle of the piece whose box is
     /// nearest, then from every other piece whose box is nearer than the best
     /// point so far. A piece it leaves out has nothing nearer.
-    fn nearest(&self, p: V) -> (f64, Uv) {
+    fn nearest(&self, p: V) -> Spot {
         let cells = self.cells();
+        count_uncharged_work(cells.len() as u64 / 16);
         let away = |cell: &Cell| {
             let b = &cell.bounds;
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -1317,26 +1400,34 @@ impl Patch {
                 )
             })
             .collect();
-        let mut best = (f64::INFINITY, [0.0; 2]);
+        let mut best = Spot {
+            gap: f64::INFINITY,
+            uv: [0.0; 2],
+            at: ([0.0; 3], [0.0; 3], [0.0; 3]),
+        };
         while let Some(k) = (0..order.len()).min_by(|a, b| {
             let (a, b) = (order[*a], order[*b]);
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
         }) {
             let (gap, _, i) = order.swap_remove(k);
-            if gap >= best.0 - 1e-9 {
+            if gap >= best.gap - 1e-9 {
                 break;
             }
             let found = self.descend(p, cells[i].middle());
-            if found.0 < best.0 {
+            if found.gap < best.gap {
                 best = found;
             }
-            order.retain(|cell| cell.0 < best.0 - 1e-9);
+            order.retain(|cell| cell.0 < best.gap - 1e-9);
         }
         best
     }
-    /// The parameters of the nearest point that steps from a start lead to,
-    /// and its distance.
-    fn descend(&self, p: V, start: Uv) -> (f64, Uv) {
+    /// The nearest point that steps from a start lead to.
+    ///
+    /// They are Newton's for the square of the distance (Piegl and Tiller, "The
+    /// NURBS Book", section 6.1). The surface's own bends count: for a point as
+    /// far off a nose as the nose is round, steps by the first derivatives
+    /// alone go as far past the foot as they came from before it.
+    fn descend(&self, p: V, start: Uv) -> Spot {
         let domain = self.domain();
         let closed = self.closed();
         // A closed direction has no borders to stop at.
@@ -1349,28 +1440,46 @@ impl Patch {
             }
         };
         let mut uv: Uv = std::array::from_fn(|i| start[i].clamp(domain[i][0], domain[i][1]));
-        let mut best = (f64::INFINITY, uv);
+        // On the surface the bends change nothing, to the last digits.
+        const ON: f64 = 1e-7;
+        let read = |uv: Uv, off: bool| -> ((V, V, V), [V; 3]) {
+            count_uncharged_work(1);
+            if off {
+                self.bends(uv)
+            } else {
+                (self.at(uv), [[0.0; 3]; 3])
+            }
+        };
+        // Each place is read once: where a step ends, the next starts.
+        let (mut at, mut bends) = read(uv, true);
+        let mut best = Spot {
+            gap: f64::INFINITY,
+            uv,
+            at,
+        };
         // Near the foot of a point off the surface the distance turns so
         // slowly that its last digit hides a step of 1e-8. So a step that is
         // no farther but for that digit counts, and the last one is the best.
         let last = 4.0 * f64::EPSILON * p.iter().map(|x| x.abs()).fold(0.0, f64::max);
         for _ in 0..40 {
-            let (q, du, dv) = self.at(uv);
+            let (q, du, dv) = at;
             let off = sub(p, q);
             let gap = norm(off);
-            if gap <= best.0 + last {
-                best = (gap, uv);
+            if gap <= best.gap + last {
+                best = Spot { gap, uv, at };
             }
-            // Gauss-Newton with the borders held.
+            // The borders are held.
             let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
             let (e, g) = (dot(off, du), dot(off, dv));
             let held = [(uv[0], e, 0), (uv[1], g, 1)].map(|(t, s, i)| {
                 !closed[i] && ((t <= domain[i][0] && s <= 0.0) || (t >= domain[i][1] && s >= 0.0))
             });
-            let step = match held {
-                [true, true] => break,
-                [true, false] => [0.0, if c > 0.0 { g / c } else { 0.0 }],
-                [false, true] => [if a > 0.0 { e / a } else { 0.0 }, 0.0],
+            if held == [true; 2] {
+                break;
+            }
+            let step = |[a, b, c]: [f64; 3]| match held {
+                [true, _] => [0.0, if c > 0.0 { g / c } else { 0.0 }],
+                [_, true] => [if a > 0.0 { e / a } else { 0.0 }, 0.0],
                 _ => {
                     let det = a * c - b * b;
                     if det <= 1e-14 * a * c {
@@ -1383,32 +1492,65 @@ impl Patch {
                     }
                 }
             };
-            let mut next = uv;
-            let mut share = 1.0;
-            let mut nearer = false;
-            for _ in 0..8 {
-                next = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
-                nearer = dist(self.at(next).0, p) <= gap + last;
-                if nearer {
-                    break;
-                }
-                share *= 0.5;
-            }
-            if !nearer {
+            // Where the bends leave no least, as past the middle of a hollow,
+            // the first derivatives alone lead on. Far from the foot the bends
+            // may say little of the way to it. That shows where the distance
+            // falls by less than a quarter of what they tell, the usual measure
+            // of a trust region (Nocedal and Wright, Numerical Optimization,
+            // 4.1). Then the step that leads nearer is taken.
+            let [x, y, z] = bends.map(|bend| dot(off, bend));
+            let [x, y, z] = [a - x, b - y, c - z];
+            let least = x > 0.0 && z > 0.0 && x * z - y * y > 1e-6 * a * c;
+            let tried = |step: Uv, halvings: i32| {
+                (0..halvings).find_map(|k| {
+                    let share = 0.5f64.powi(k);
+                    let next: Uv = std::array::from_fn(|i| into(uv[i] + share * step[i], i));
+                    let there = read(next, gap > ON);
+                    let far = dist(there.0.0, p);
+                    (far <= gap + last).then_some((next, there, far))
+                })
+            };
+            let told = |next: Uv, far: f64| {
+                let [s, t] = [next[0] - uv[0], next[1] - uv[1]];
+                let fall = e * s + g * t - 0.5 * (x * s * s + 2.0 * y * s * t + z * t * t);
+                0.5 * (gap - far) * (gap + far) + gap * last >= 0.25 * fall
+            };
+            let full = if least {
+                tried(step([x, y, z]), 3)
+            } else {
+                None
+            };
+            let found = match full {
+                Some((next, _, far)) if told(next, far) => full,
+                _ => [full, tried(step([a, b, c]), 8)]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|a, b| a.2.total_cmp(&b.2)),
+            };
+            let Some((next, there, _)) = found else {
                 break;
-            }
+            };
             let moved = norm(du) * (next[0] - uv[0]).abs() + norm(dv) * (next[1] - uv[1]).abs();
-            uv = next;
+            (uv, (at, bends)) = (next, there);
             if moved < last.max(1e-13) {
                 break;
             }
         }
-        let gap = dist(self.at(uv).0, p);
-        if gap <= best.0 + last {
-            best = (gap, uv);
+        let gap = dist(at.0, p);
+        if gap <= best.gap + last {
+            best = Spot { gap, uv, at };
         }
         best
     }
+}
+
+/// A place on a patch that was found for a point: how far it is from the point,
+/// and what the patch is there.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    gap: f64,
+    uv: Uv,
+    at: (V, V, V),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1452,6 +1594,33 @@ pub(crate) struct Foot {
     pub normal: V,
     /// Whether the foot is held at a border of the surface.
     pub border: bool,
+}
+
+/// The foot of a point at a place of a surface, from what the surface is there.
+fn foot_at(p: V, uv: Uv, (q, du, dv): (V, V, V), border: bool) -> Foot {
+    let normal = normal_of(du, dv).unwrap_or([0.0, 0.0, 1.0]);
+    let off = sub(p, q);
+    let height = dot(off, normal);
+    let gap = norm(off);
+    // At a border or a crease the foot is not under the point, so the
+    // whole gap is the distance, and it grows straight away from the foot.
+    let aside = gap > 1e-9 && height.abs() < 0.999 * gap;
+    Foot {
+        uv,
+        signed: if aside { gap.copysign(height) } else { height },
+        normal: if aside && !border {
+            mul(off, 1.0_f64.copysign(height) / gap)
+        } else {
+            normal
+        },
+        border: aside && border,
+    }
+}
+
+/// The unit normal of two derivatives, where they have one.
+fn normal_of(du: V, dv: V) -> Option<V> {
+    let n = cross(du, dv);
+    (norm(n) > 1e-12 * (1e-300 + norm(du) * norm(dv))).then(|| unit(n))?
 }
 
 impl Surface {
@@ -1777,28 +1946,10 @@ impl Surface {
     /// The surface's own unit normal, the direction of `Su x Sv`.
     pub fn normal_at(&self, uv: Uv) -> Option<V> {
         let (_, du, dv) = self.at(uv);
-        let n = cross(du, dv);
-        (norm(n) > 1e-12 * (1e-300 + norm(du) * norm(dv))).then(|| unit(n))?
+        normal_of(du, dv)
     }
     fn foot_of(&self, p: V, uv: Uv, border: bool) -> Foot {
-        let q = self.point(uv);
-        let normal = self.normal_at(uv).unwrap_or([0.0, 0.0, 1.0]);
-        let off = sub(p, q);
-        let height = dot(off, normal);
-        let gap = norm(off);
-        // At a border or a crease the foot is not under the point, so the
-        // whole gap is the distance, and it grows straight away from the foot.
-        let aside = gap > 1e-9 && height.abs() < 0.999 * gap;
-        Foot {
-            uv,
-            signed: if aside { gap.copysign(height) } else { height },
-            normal: if aside && !border {
-                mul(off, 1.0_f64.copysign(height) / gap)
-            } else {
-                normal
-            },
-            border: aside && border,
-        }
+        foot_at(p, uv, self.at(uv), border)
     }
     /// The foot of a point. `seed` starts the search on a spline and picks
     /// the turn of a periodic parameter.
@@ -1903,16 +2054,11 @@ impl Surface {
                 self.turned_foot(curve, f, wide, p, seed)
             }
             Self::Patch(patch) => {
-                let domain = patch.domain();
-                let closed = patch.closed();
                 let best = match seed {
                     Some(start) => patch.descend(p, start),
                     None => patch.nearest(p),
                 };
-                let border = (0..2).any(|i| {
-                    !closed[i] && (best.1[i] <= domain[i][0] || best.1[i] >= domain[i][1])
-                });
-                let foot = self.foot_of(p, best.1, border);
+                let foot = foot_at(p, best.uv, best.at, patch.at_border(best.uv));
                 if seed.is_some() && foot.signed.abs() > 0.05 * self.scale() {
                     // The start may have led to another sheet.
                     let whole = self.foot(p, None);
@@ -1923,6 +2069,42 @@ impl Surface {
                 foot
             }
         }
+    }
+    /// The values of each parameter where a spline surface may bend otherwise
+    /// before than after: its inner knots at which its second derivatives need
+    /// not agree.
+    pub fn joints(&self) -> [Vec<f64>; 2] {
+        let inner = |degree: usize, knots: &[f64], [low, high]: [f64; 2]| -> Vec<f64> {
+            let most = degree.saturating_sub(1).max(1);
+            let runs = knots.chunk_by(|a, b| a.total_cmp(b).is_eq());
+            runs.filter(|run| run.len() >= most && run[0] > low && run[0] < high)
+                .map(|run| run[0])
+                .collect()
+        };
+        match self {
+            Self::Patch(p) => {
+                let domain = p.domain();
+                [0, 1].map(|i| inner(p.degree[i], &p.knots[i], domain[i]))
+            }
+            Self::Revolution { curve, range, .. } => match &**curve {
+                Curve::Spline(s) => [Vec::new(), inner(s.degree, &s.knots, *range)],
+                _ => Default::default(),
+            },
+            _ => Default::default(),
+        }
+    }
+    /// Whether a place is on a border of a spline surface.
+    pub fn at_border(&self, uv: Uv) -> bool {
+        matches!(self, Self::Patch(patch) if patch.at_border(uv))
+    }
+    /// The foot that steps from a place on a spline surface lead to, and no
+    /// other. For any other surface it is the nearest.
+    pub fn foot_from(&self, p: V, start: Uv) -> Foot {
+        let Self::Patch(patch) = self else {
+            return self.foot(p, Some(start));
+        };
+        let spot = patch.descend(p, start);
+        foot_at(p, spot.uv, spot.at, patch.at_border(spot.uv))
     }
     /// The foot of a point that is known to be on the surface, but for a
     /// tolerance. A search from the last foot may stay on another turn of a
@@ -2036,10 +2218,10 @@ impl Surface {
 pub(crate) type Part = [[f64; 2]; 2];
 
 /// What was read of the parts of one spline surface: where each is, a cone
-/// round its normals, and which way it is longer. One search asks about the
-/// same large parts from every place it looks at.
-#[derive(Default)]
-pub(crate) struct Readings(std::collections::HashMap<[u64; 4], Reading>);
+/// round its normals, and which way it is longer. Every search asks about the
+/// same large parts, from every place it looks at, so a surface keeps them.
+#[derive(Debug, Default)]
+struct Readings(std::collections::HashMap<[u64; 4], Reading>);
 
 type Reading = ((V, f64, Option<(V, f64)>), usize);
 
@@ -2266,10 +2448,34 @@ impl Patch {
             .collect()
     }
 
+    /// The parameters a way of the length `far` from a place of the patch
+    /// leads over, by its slopes there. `None` where it has none.
+    pub(super) fn beside(&self, uv: Uv, far: f64) -> Option<Part> {
+        let (_, du, dv) = self.at(uv);
+        let (long, area) = ([norm(du), norm(dv)], norm(cross(du, dv)));
+        let (domain, closed) = (self.domain(), self.closed());
+        let part: Part = std::array::from_fn(|i| {
+            let wide = far * long[1 - i] / area;
+            let own = [uv[i] - wide, uv[i] + wide];
+            if closed[i] {
+                own
+            } else {
+                own.map(|t| t.clamp(domain[i][0], domain[i][1]))
+            }
+        });
+        let holds = (0..2).all(|i| {
+            let wide = part[i][1] - part[i][0];
+            wide > 0.0 && wide <= domain[i][1] - domain[i][0]
+        });
+        holds.then_some(part)
+    }
+
     /// The pieces of the patch that come within `far` of a point: how far
     /// their normals may lean from `normal`, and the parameters they are in. No
     /// lean where the normals of such a piece are not held in a cone.
-    fn leans_near(&self, p: V, far: f64, normal: V, held: &mut Readings) -> Near {
+    fn leans_near(&self, p: V, far: f64, normal: V) -> Near {
+        // Nothing here can leave the readings half written.
+        let mut held = self.samples.held.lock().unwrap_or_else(|e| e.into_inner());
         let (domain, closed) = (self.domain(), self.closed());
         let away = |b: &Bounds| {
             let off: V = std::array::from_fn(|i| (b.low[i] - p[i]).max(p[i] - b.high[i]).max(0.0));
@@ -2286,13 +2492,14 @@ impl Patch {
         let mut read = 0;
         while let Some(part) = stack.pop() {
             read += 1;
+            count_uncharged_work(1);
             if read > 4096 {
                 return Near::default();
             }
             let key = [part[0][0], part[0][1], part[1][0], part[1][1]].map(f64::to_bits);
             // What is kept is for the large parts that many places ask about.
             // A long search starts again with nothing rather than keep all.
-            if held.0.len() >= 1 << 16 {
+            if held.0.len() >= 1 << 14 {
                 held.0.clear();
             }
             let ((middle, reach, cone), i) = *held.0.entry(key).or_insert_with(|| {
@@ -2349,12 +2556,12 @@ impl Patch {
         let [low, high] = self.domain()[other];
         let t = at.clamp(low, high);
         let s = span(self.degree[other], &self.knots[other], count[other], t);
-        let (basis, _) = basis(self.degree[other], &self.knots[other], s, t);
+        let basis = Basis::of(self.degree[other], &self.knots[other], s, t);
         let mut controls = Vec::with_capacity(count[along]);
         let mut weights = Vec::with_capacity(count[along]);
         for k in 0..count[along] {
             let mut sum = [0.0f64; 4];
-            for (j, share) in basis.iter().enumerate() {
+            for (j, [share, ..]) in basis.all().iter().enumerate() {
                 let l = s - self.degree[other] + j;
                 let (a, b) = if along == 0 { (k, l) } else { (l, k) };
                 let w = self.weights.as_ref().map_or(1.0, |w| w[a][b]);
@@ -2931,7 +3138,7 @@ impl Surface {
     /// `normal`, and where on the surface the feet of all those points are.
     /// Past a border the surface is taken to run on along the border's own
     /// tangents, and the distance is the one from that.
-    pub fn turns_near(&self, p: V, reach: f64, gap: f64, normal: V, held: &mut Readings) -> Near {
+    pub fn turns_near(&self, p: V, reach: f64, gap: f64, normal: V) -> Near {
         let swing = |radius: f64, reach: f64| (reach < radius).then(|| libm::asin(reach / radius));
         // Every foot of those points is this near the first.
         let far = gap.abs() + 2.0 * reach;
@@ -2959,7 +3166,7 @@ impl Surface {
                 let round = swing(q, reach);
                 Near::of(round.and_then(|round| swing(ring, reach + major.abs() * round)))
             }
-            Self::Patch(patch) => patch.leans_near(p, far, normal, held),
+            Self::Patch(patch) => patch.leans_near(p, far, normal),
             Self::Revolution { curve, f, range } => {
                 let l = f.local(p);
                 let q = l[0].hypot(l[1]);
@@ -3292,6 +3499,30 @@ mod tests {
                 (o[0] - s * d[0]).hypot(o[1] - s * d[1])
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The foot of a point as far off a round wall as the wall is round, or
+    /// nearly at its middle, is where a formula says, though steps that take the
+    /// wall for flat go as far past it as they came.
+    #[test]
+    fn a_foot_far_off_a_bent_spline_is_exact() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let row = |x: f64, y: f64| vec![[x, y, 0.0], [x, y, 5.0]];
+        let wall = Surface::Patch(Patch {
+            degree: [2, 1],
+            knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![row(2.0, 0.0), row(2.0, 2.0), row(0.0, 2.0)],
+            weights: Some(vec![vec![1.0; 2], vec![w; 2], vec![1.0; 2]]),
+            samples: Samples::default(),
+        });
+        for far in [0.05, 1.0, 1.999, 2.001, 3.0, 4.0, 9.0] {
+            for angle in [0.1, 0.7, 1.3f64] {
+                let (s, c) = angle.sin_cos();
+                let foot = wall.foot([far * c, far * s, 3.0], None);
+                let off = dist(wall.point(foot.uv), [2.0 * c, 2.0 * s, 3.0]);
+                assert!(off < 1e-9, "{far} {angle}: {off:e}");
+            }
+        }
     }
 
     /// A circle turned about an axis beside it is a ring, whose distance has a

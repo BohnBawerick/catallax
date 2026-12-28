@@ -14,8 +14,9 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
-use catallax_recipe::{Recipe, Role};
+use catallax_recipe::{Recipe, Role, StepId};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -592,25 +593,6 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
         (step.as_str(), flush.code),
         ("flush", "boolean.tolerant-contact")
     );
-    // An intersection has no construction on such a body yet.
-    let (step, common) = refusal(vec![
-        slot_tool("slot-tool"),
-        boolean("common", "intersect", "slot-tool"),
-    ]);
-    assert_eq!(
-        (step.as_str(), common.code),
-        ("common", "features.tolerant-input")
-    );
-    let (step, bosses) = refusal(vec![
-        block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
-        json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
-            "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
-        boolean("patterned-union", "union", "bosses"),
-    ]);
-    assert_eq!(
-        (step.as_str(), bosses.code),
-        ("patterned-union", "features.tolerant-input")
-    );
     let (step, sphere) = refusal(vec![
         json!({"id": "ball", "op": "sphere", "radius": "3",
             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
@@ -627,6 +609,48 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
     assert_eq!(
         (step.as_str(), separate.code),
         ("separate", "boolean.tolerant-shells")
+    );
+}
+
+/// Holds a line through a body that states a tolerance to the lengths of it
+/// that are inside.
+fn assert_spans(outcome: &EvaluationOutcome, line: [[f64; 3]; 2], expected: &[[f64; 2]]) {
+    let EvaluationOutcome::Tolerant(result) = outcome else {
+        panic!("the step states a tolerance");
+    };
+    let dec = &mut Decider::default();
+    let step = StepId::new("read").unwrap();
+    let solid = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
+    let spans = solid.spans_inside(&[line], dec).unwrap().remove(0).unwrap();
+    assert_eq!(spans.len(), expected.len(), "{spans:?}");
+    for (have, want) in spans.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((have - want).abs() < 1e-5, "{spans:?} for {expected:?}");
+    }
+}
+
+#[test]
+fn an_intersection_and_a_union_with_a_row_build_within_a_tolerance() {
+    let built = |steps| build(&rounded_pocket(steps)).0.unwrap();
+    let common = built(vec![
+        slot_tool("slot-tool"),
+        boolean("common", "intersect", "slot-tool"),
+    ]);
+    // Up through the slot's tool, from its floor to the round of radius 25, and
+    // up where the pocket is.
+    let up = [0.0, 0.0, 1.0];
+    let crest = 35.0 + (625.0f64 - 64.0).sqrt();
+    assert_spans(&common, [[23.0, -51.5, 0.0], up], &[[40.0, crest]]);
+    assert_spans(&common, [[23.0, -48.0, 0.0], up], &[]);
+    let row = built(vec![
+        block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
+        json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
+            "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
+        boolean("patterned-union", "union", "bosses"),
+    ]);
+    assert_spans(
+        &row,
+        [[0.0, -65.0, 63.0], [1.0, 0.0, 0.0]],
+        &[[-12.0, -10.0], [-9.995, -7.995], [-7.99, -5.99]],
     );
 }
 
@@ -783,6 +807,42 @@ fn a_sliver_above_the_rolled_rim_refuses_near_contact() {
     };
     assert_eq!(step.as_str(), "cut");
     assert_eq!(refusal.code, "boolean.tolerant-contact");
+}
+
+#[test]
+fn booleans_on_deformed_bodies_build_within_a_tolerance() {
+    let bend = json!({"id": "warped", "op": "bend", "body": "stock",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "toward": ["0", "1", "0"], "radius": "20"});
+    let twist = json!({"id": "warped", "op": "twist", "body": "stock",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "angle": "90", "length": "100"});
+    let built = |stock: Value, warp: Value, kind: &str, tool: Value| {
+        let mut edit = boolean("edit", kind, "tool");
+        edit["target"] = json!("warped");
+        let recipe = Recipe::parse(
+            &json!({
+                "format": "catallax-recipe/5", "name": "Boolean after deformation",
+                "result": "edit", "steps": [stock, warp, tool, edit]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        build(&recipe).0.unwrap()
+    };
+    // A window through the middle of the bent plate.
+    let plate = block("stock", ["-15", "19", "0"], ["30", "2", "20"]);
+    let window = block("tool", ["-1", "18", "5"], ["2", "4", "2"]);
+    let cut = built(plate, bend, "subtract", window);
+    let across = [0.0, 1.0, 0.0];
+    assert_spans(&cut, [[0.0, 0.0, 6.0], across], &[]);
+    assert_spans(&cut, [[0.0, 0.0, 10.0], across], &[[19.0, 21.0]]);
+    // A lug on the foot of the twisted bar, which has turned 0.9 degrees there.
+    let bar = block("stock", ["-5", "-5", "0"], ["10", "10", "100"]);
+    let lug = block("tool", ["4", "-1", "0"], ["4", "2", "2"]);
+    let joined = built(bar, twist, "union", lug);
+    let side = 5.0 / 0.9f64.to_radians().cos();
+    assert_spans(&joined, [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], &[[-side, 8.0]]);
 }
 
 /// A hole leaves a body with a stated tolerance, and OpenCASCADE reads its file

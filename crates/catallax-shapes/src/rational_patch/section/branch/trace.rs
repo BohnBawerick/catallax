@@ -112,7 +112,7 @@ impl PatchSectionBranch {
                 } else {
                     end_at.clone()
                 };
-                let equation = self.surface.equation(self.span(cell));
+                let equation = self.cut_on(cell.chart, cell.span);
                 let transverse = equation.partial(cell.solved);
                 let along = equation.partial(1 - cell.solved);
                 let middle = midpoint(&cell.domain).map(Real::from_rational);

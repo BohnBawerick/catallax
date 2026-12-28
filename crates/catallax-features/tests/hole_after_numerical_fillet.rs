@@ -195,17 +195,10 @@ fn volume(result: &TolerantEvaluation) -> f64 {
 }
 
 #[test]
-fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
-    // A pattern of the body itself is one.
-    let (outcome, _) = build(&rounded_pocket(vec![
+fn a_rounded_body_is_repeated() {
+    let result = drilled(vec![
         json!({"id": "again", "op": "pattern", "body": "round",
         "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
-    ]));
-    let Err(BuildError::Geometry { step, refusal }) = outcome else {
-        panic!("expected a refusal, got {outcome:?}");
-    };
-    assert_eq!(
-        (step.as_str(), refusal.code),
-        ("again", "features.tolerant-input")
-    );
+    ]);
+    assert_eq!(result.opened().bodies().len(), 2);
 }

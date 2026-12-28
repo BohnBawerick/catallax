@@ -337,3 +337,49 @@ pub(super) fn walls(
         plan
     })
 }
+
+/// The plan of [`walls`] with each line cut to the stretch that both walls reach,
+/// as a spline of degree one. A wall's own section is a line that the faces on it
+/// end, but a patch is finite, and so is every curve on it.
+pub(super) fn within_both(
+    mut plan: Plan,
+    a: &BezierExtrusion,
+    b: &BezierExtrusion,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let along = a.direction();
+    let square = along.norm_squared();
+    let base = &b.controls()[0].minus(&a.controls()[0]).dot(along) / &square;
+    let top = &base + &(&b.direction().dot(along) / &square);
+    let (mut low, mut high) = (Real::zero(), Real::one());
+    let (from, to) = if sign(&(&top - &base), dec)? == Sign::Positive {
+        (base, top)
+    } else {
+        (top, base)
+    };
+    if sign(&from, dec)? == Sign::Positive {
+        low = from;
+    }
+    if sign(&(&Real::one() - &to), dec)? == Sign::Positive {
+        high = to;
+    }
+    for spec in &mut plan.curves {
+        // Each line starts on the first wall's lower edge.
+        let CurveForm::Line { origin, dir } = &spec.form else {
+            continue;
+        };
+        let mut ends = [&low, &high].map(|height| origin.plus(&along.scaled(height)));
+        if sign(&dir.dot(along), dec)? == Sign::Negative {
+            ends.reverse();
+        }
+        let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        spec.form = CurveForm::BSpline(BSplineCurve::new(
+            1,
+            knots,
+            ends.to_vec(),
+            vec![Real::one(); 2],
+            dec,
+        )?);
+    }
+    Ok(plan)
+}

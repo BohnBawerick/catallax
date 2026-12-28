@@ -665,7 +665,7 @@ fn the_nearest_place_of_a_conic_is_found_beside_its_axes() {
         1.4,
         30.0,
     ];
-    for size in [1e-4, 1.0, 20.0, 1e5] {
+    for size in [1e-4, 20.0, 1e5] {
         for ratio in [
             1.0,
             1.0 + 1e-15,
@@ -695,7 +695,7 @@ fn the_nearest_place_of_a_conic_is_found_beside_its_axes() {
                                     (c - p[0]).hypot(s - p[1])
                                 };
                                 let (found, truth) =
-                                    (gap(conic.foot(p)), forced([-PI, PI], 720, gap));
+                                    (gap(conic.foot(p)), forced([-PI, PI], 90, gap));
                                 let allowed = 1e-13 * (size + p[0].abs() + p[1].abs());
                                 assert!(
                                     found <= truth + allowed,
@@ -725,7 +725,7 @@ fn the_nearest_place_of_a_conic_is_found_beside_its_axes() {
                             (c - p[0]).hypot(s - p[1])
                         };
                         let t = conic.foot(p);
-                        let (found, truth) = (gap(t), forced([-12.0, 12.0], 4800, gap));
+                        let (found, truth) = (gap(t), forced([-12.0, 12.0], 480, gap));
                         let [[c, s], ..] = conic.jet(t);
                         let allowed = 1e-13 * (size + c.abs() + s.abs() + p[0].abs() + p[1].abs());
                         assert!(

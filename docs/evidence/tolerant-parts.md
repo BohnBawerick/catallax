@@ -297,6 +297,53 @@ Measured with OpenCASCADE 8.0.1.1 on the work PC, against the state before these
 The public files hold none of the inputs that these changes are for, so they show only that nothing else moved. The inputs are in the tests: a lump along a chosen edge, a thin ring on a ball mirrored, a run between two references in both orders and both ways round, a stadium bevelled both ways round, a point at a cut of an edge. Each of these five fails on the code before.
 
 
+## Reading a face made cheaper
+
+Charging the reading of faces cost ten right steps on the public files, all within a few percent of the work limit. The charge was right and stays as it is. What it showed is that the reading itself was wasteful: a profile of those steps found 650 to 2,100 chords read for every path across a face, and up to 12,000 for the distance of one point from a boundary. One pattern alone sent 585,000 paths over 561 million chords.
+
+**Root cause.** A path in the parameters of a face was held against every chord of every edge of the face, and so was a point, although a path can only be crossed by what its line comes near and a point is only near a few edges.
+
+**Method.** The chords of an edge are kept in boxes of eight.
+
+- A path reads the stretches whose box its line comes near. A stretch farther to one side of the line than eight times what its chords may be off cannot cross the path. The only other thing a stretch gives a path is a doubt, how clearly the path is told beside it, and from that far it would say the path is told at least eight times over. Every reader of a path takes four times for as good as any, so leaving the stretch out changes no answer. This is an argument about the code, and it is tested: 200 paths on every face of a drilled disc, with and without the curves' own refinement, give the same crossings to the last digit and the same clearness below four, read near and read whole, from less than half the chords.
+- The distance of a point from the chords skips a box that is farther off than the nearest chord so far, which cannot change the least.
+- A point on a face is held against the boxes of the face's edges, and the edges are read from the nearest box on until the next box alone is farther than the edges that count. The edges kept are the ones kept before, in the order they had.
+
+**What it replaces.** Three loops over all chords. Not the charge: a chord or a box read costs what it did, 256 to a unit.
+
+**Proof beyond the ten steps.** On the 422 public files every one of the 4,114 right steps is right as before, each of the 140 steps refused before is refused (five that run out of work run out at another place), and 11 steps that ran out of work are right: the ten that the charge had cost, and aut-001 cut1, which never built. That is 4,125 right of 4,626, one more than before reading was charged. The work of the right steps is 4.1 % lower: 8.1 % on fillets, 7.4 % on chamfers, 5.5 % on slots, 2.2 % on cuts, and 1.1 to 1.7 % on mirrors, rows and bosses. Against the state before reading was charged it is 0.7 % higher, where the charge had made it 5.0 % higher.
+
+The 976 review cases and the 1,320 wall pairs are the same case by case, the review cases with 1.4 % less work, and the moved table is 35 of 35.
+
+| Step regained | Work, of 20 million |
+|---|---|
+| aut-001 cut0 | 19,510,279 |
+| aut-001 cut1 | 19,978,954 |
+| gas-003 pattern | 19,943,315 |
+| nir-008 fillet | 19,946,395 |
+| nir-008 chamfer | 19,881,580 |
+| nir-012 pattern | 18,398,307 |
+| nir-017 pattern | 19,714,479 |
+| nir-018 pattern | 19,506,731 |
+| nir-160 pattern | 19,800,430 |
+| nir-215 slot | 19,670,208 |
+| nir-216 slot | 19,774,091 |
+
+They stand where they stood before the charge, within a few percent of the limit, so they are regained and not safe: any work added to such a step can lose it again.
+
+
+## An exact body handed to a step
+
+A step within a tolerance may start from a body that is exact: a part that the exact import took, or the result of exact steps. The body is handed over edge by edge, and an edge that is no line or conic but the meeting of two surfaces is found again as a section of the two. One cut on one public part showed that this could refuse ("a tool edge runs against its surfaces"), where the same cut from the opened file worked. Two things were wrong, and the second gave a wrong body with nothing said.
+
+**The edge's direction.** Such an edge runs the way the cross product of its two surfaces' normals points. The curve found for it is a line, a conic or a traced spline with a direction of its own, which may be either. An edge whose curve ran against it was refused. It is now travelled the other way along its curve. The two directions are held against each other at the clearest of the edge's ends and its own point, where the normals stand farthest apart, and an edge where they nowhere tell is refused in words.
+
+**The box an edge is looked for in.** A section is followed inside a box, and what is found of it ends at the box. The box was the one about the vertices read so far and one point of the edge, grown by its own size and a millimetre. For the first such edge of a body with no vertex that is a box two millimetres wide, and an edge that goes all the way round was read as the piece inside it. The body still counts as closed, since that is a count of faces at edges, and its faces were then read wrong in places: a ball with a rod through it off its middle lost its ball along some lines and kept it along others. Now the edges with a curve of their own are read first, and the others inside the box of the whole body as far as it is known by then: its vertices, the edges read, a point of every edge still to read, and the balls and rings among its surfaces. An edge that goes all the way round must come back closed; where it ends at the box instead, a larger box is searched, and after three it is refused. Every edge and vertex keeps the place it had, so a body without such edges is read exactly as before.
+
+**Class.** Every exact body that reaches a step within a tolerance: a tool of a recipe, an exact import, the result of exact steps.
+
+**Proof.** The exact import gives 137 exact bodies from the 422 public files. Four were refused with those words (aet-002, aet-004, aet-005, aet-006). With the direction put right all 137 are handed over, and each is the body that the opened file gives, along 300 lines. The second fault is in none of them: every public body has vertices. It is in a test of bodies built for it, which fails on the code before: two rods across each other either way round, a rod through a ball off its middle and through its side, and a ball on a rod, joined and cut, each held against its formula along 400 lines.
+
 ## What is left
 
 - **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.
@@ -309,7 +356,7 @@ The public files hold none of the inputs that these changes are for, so they sho
 - **A boundary that passes a corner twice.** Where a ball or a ring meets a bore at its seam, or two boundaries of a face already touch and the seam cut joins them, the written face has a boundary that comes back to a corner. OpenCASCADE calls 40 such results of the review's cases broken and none right, so all are refused. Two recipe tests state the seven results this refuses.
 - **A face in two parts** is written as a face for each part, each with one boundary round it and both with the face's name. It is no longer refused.
 - **A rim circle that dips into a bore** by less than 0.000002 mm is refused. The rule above is built for straight edges and for shared curves that are lines or circles.
-- **Steps at the work limit.** Reading a face's boundary is charged now, and steps that stood within a few percent of the limit run out. A point is still held against every chord of a face: an index over the chords, as the outline's second reading has now, would take that work away and not only count it.
+- **Steps at the work limit.** The eleven steps regained stand at 92 to 99.9 % of the limit. What the large parts spend their work on, now that it is not the reading of faces, is not measured here.
 - **Fillets and chamfers.** 99 are refused on the public files ([what is left](tolerant-blends.md#what-is-left)).
 - **Work.** Rows and mirrors of the largest parts run out.
 - **Faces that keep within a touch of each other** over a strip, a band or an area are one contact at any size. What is still refused is a pair whose curves leave or cross each other at so small an angle that their corners cannot be told apart.

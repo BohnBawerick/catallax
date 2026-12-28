@@ -6,7 +6,9 @@
 //! not, so [`fit`] moves all the surfaces together by the least amount that
 //! makes every relation hold.
 //!
-//! Surfaces that already fit, as [`stands`] finds, are left as they are.
+//! Surfaces that already stand to each other as they should, as [`stands`] finds,
+//! are fitted too, which gives them plain numbers. They can do without where the
+//! fit has no answer.
 //!
 //! 1. [`relations`] reads what each edge and corner nearly states.
 //! 2. [`directions`] makes every direction an exact one of length 1. What is

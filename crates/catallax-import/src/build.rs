@@ -347,8 +347,8 @@ fn build_solid_with_repair(
     }
 }
 
-/// A solid without splines: as it is written, or fitted. A refusal is always the
-/// written solid's own.
+/// A solid without splines: as it is written, or fitted, or with only its edges
+/// and corners placed. A refusal is always the written solid's own.
 fn build_solid_fitted(
     model: &mut Model,
     solid: &Solid,
@@ -375,15 +375,20 @@ fn build_solid_fitted(
     }
     let read = read_for_build(solid);
     let solid = read.as_ref().unwrap_or(solid);
-    if fit::stands(&solid.faces)
-        && let Some(built) = build_fitted(model, &original, solid, false, step, deadline, marks)
-    {
-        return Ok(built);
-    }
-    build_fitted(model, &original, solid, true, step, deadline, marks).ok_or_else(|| {
-        crate::intersect::refuse(written, &refusal);
-        refusal
-    })
+    // The fit comes first also where the surfaces stand as written. It gives them
+    // plain numbers: a flat that rounding leaves 1e-16 off upright is upright, and
+    // corners are fractions. Placing alone keeps the trace, and an upright cut
+    // then meets the flat in an ellipse longer than any number can say.
+    build_fitted(model, &original, solid, true, step, deadline, marks)
+        .or_else(|| {
+            fit::stands(&solid.faces)
+                .then(|| build_fitted(model, &original, solid, false, step, deadline, marks))
+                .flatten()
+        })
+        .ok_or_else(|| {
+            crate::intersect::refuse(written, &refusal);
+            refusal
+        })
 }
 
 /// The solid with its edges and corners placed where its faces meet, once its

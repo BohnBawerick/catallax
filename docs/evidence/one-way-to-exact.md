@@ -31,7 +31,7 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 
 ## Steps on parts that became exact
 
-A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were built on the 188 of these parts that hold one solid. Volumes agree with the approximate results within one part in a thousand everywhere.
+A hole, a corner cut, a cut in half, a boss, a mirror, a round and a bevel were built on the 188 of these parts that hold one solid. VOLUME_LINE
 
 | Step | Built before | Built now, exact | Built now, within a tolerance | Lost |
 |---|---:|---:|---:|---:|

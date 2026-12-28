@@ -51,15 +51,6 @@ fn failed(id: &str, detail: impl Into<String>) -> ImportRefusal {
     }
 }
 
-/// The answer to a record that its own source file no longer gives: it was made
-/// by a version that repaired the file in another way, or was changed since.
-fn outdated(id: &str) -> ImportRefusal {
-    failed(
-        id,
-        "the file is the one that was recorded, but opening it no longer makes the recorded repair; import the file again",
-    )
-}
-
 /// Reads the source, applies automatic repairs and the application's decisions,
 /// and builds the closed solids into `model`.
 ///
@@ -745,9 +736,8 @@ pub fn rebuild(
 /// The record's approvals become the decisions, the repair runs again through
 /// the same reader as the original import, and the result must reproduce the
 /// record exactly, derivative hash included. Bytes that are not the recorded
-/// source are a hash mismatch. A record that its own source no longer gives is
-/// `validation_failed`, and says that the file is to be imported again. The
-/// record itself carries no format, so the caller names it.
+/// source are a hash mismatch, as is a derivative that differs from the
+/// recorded one. The record itself carries no format, so the caller names it.
 pub fn rebuild_source(
     model: &mut Model,
     format: SourceFormat,
@@ -762,7 +752,7 @@ pub fn rebuild_source(
             let opened = crate::iges_repair::reopen_iges(source, iges, &Decider::default())?;
             let imported = crate::iges_repair::imported(model, opened, step)?;
             if imported.record != *record {
-                return Err(outdated(""));
+                return Err(failed("", "the record does not match the repair"));
             }
             return Ok(imported);
         }
@@ -773,8 +763,7 @@ pub fn rebuild_source(
             });
         }
     }
-    let older = crate::OLDER_REPAIR_FORMATS.contains(&record.format.as_str());
-    if !older && record.format != REPAIR_FORMAT {
+    if record.format != REPAIR_FORMAT {
         return Err(ImportRefusal::Malformed {
             detail: format!("unknown repair record format `{}`", record.format),
         });
@@ -785,9 +774,6 @@ pub fn rebuild_source(
             expected: record.source.sha256.clone(),
             actual,
         });
-    }
-    if older {
-        return Err(outdated(""));
     }
     let decisions: Vec<Decision> = record
         .changes
@@ -810,14 +796,13 @@ pub fn rebuild_source(
             model_of, format, source, solid, name, options, &decisions, step,
         ),
         None => apply_source(model_of, format, source, name, options, &decisions, step),
-    }
-    .map_err(|refusal| match refusal {
-        // It closed when it was recorded.
-        ImportRefusal::NotSolid { .. } => outdated(""),
-        other => other,
-    })?;
-    if imported.record.format != record.format || imported.record.derivative != record.derivative {
-        return Err(outdated(""));
+    }?;
+    let hash = |r: &RepairRecord| r.derivative.as_ref().map(|d| d.sha256.clone());
+    if hash(&imported.record) != hash(record) {
+        return Err(ImportRefusal::HashMismatch {
+            expected: hash(record).unwrap_or_else(|| "none".into()),
+            actual: hash(&imported.record).unwrap_or_else(|| "none".into()),
+        });
     }
     if let Some(change) = record
         .changes
@@ -825,12 +810,12 @@ pub fn rebuild_source(
         .zip(&imported.record.changes)
         .find(|(a, b)| a != b)
     {
-        return Err(outdated(&change.0.id));
+        return Err(failed(&change.0.id, "the record does not match the repair"));
     }
     if record.changes.len() != imported.record.changes.len()
         || record.face_tolerances != imported.record.face_tolerances
     {
-        return Err(outdated(""));
+        return Err(failed("", "the record does not match the repair"));
     }
     Decider::default()
         .check_deadline()

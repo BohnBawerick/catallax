@@ -4,10 +4,6 @@ use serde::{Deserialize, Serialize};
 pub const PROPOSALS_FORMAT: &str = "catallax-import-proposals/1";
 /// Format tag of [`RepairRecord`].
 pub const REPAIR_FORMAT: &str = "catallax-import-repair/2";
-/// Formats of records that hold repairs of single flats and cylinders. The fit
-/// of the whole solid replaced those, so such a record cannot be replayed.
-pub const OLDER_REPAIR_FORMATS: [&str; 2] =
-    ["catallax-import-repair/3", "catallax-import-repair/4"];
 /// Largest gap repaired without asking, in millimetres.
 pub const AUTO_CAP_MM: &str = "0.01";
 
@@ -22,10 +18,6 @@ pub enum GapKind {
     BodyGap,
     /// A boundary loop with no neighbouring face. Never closed automatically.
     Opening,
-    /// A kind that only records of earlier versions hold. It is read so that
-    /// rebuilding one can say what to do, and is never measured or written.
-    #[serde(other)]
-    Retired,
 }
 
 /// Whether the policy table settles a proposal without the user.

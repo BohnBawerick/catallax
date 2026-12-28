@@ -259,29 +259,3 @@ fn a_wall_that_misses_the_others_by_more_than_a_nanometre_is_not_fitted() {
     assert_ne!(one, radius);
     assert!(import(one.as_bytes()).is_err());
 }
-
-/// Records that the version before the whole solid was fitted wrote of these
-/// files. They bound a repair that is made in another way now.
-#[test]
-fn a_record_of_an_earlier_repair_says_to_import_again() {
-    for (source, saved) in [
-        (
-            rounded_block(),
-            include_str!("fixtures/records/rounded-block.json"),
-        ),
-        (standoff(), include_str!("fixtures/records/standoff.json")),
-    ] {
-        let record = serde_json::from_str(saved).unwrap();
-        let again = rebuild(
-            &mut Model::new(),
-            &source,
-            &Default::default(),
-            &record,
-            None,
-        );
-        let Err(ImportRefusal::ValidationFailed { detail, .. }) = again else {
-            panic!("{again:?}")
-        };
-        assert!(detail.ends_with("import the file again"), "{detail}");
-    }
-}

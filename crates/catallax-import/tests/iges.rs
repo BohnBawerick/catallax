@@ -634,7 +634,8 @@ fn huge_entity_counts_are_malformed_before_allocation() {
 }
 
 /// A seam's end sits at the binary sine of a full turn, and a matrix turns by the
-/// binary cosine of a quarter one. Neither moves a surface.
+/// binary cosine of a quarter one. The fit gives such a solid plain numbers and moves
+/// it by less than a nanometre, as its record says.
 #[test]
 fn another_writers_rounded_trig_values_build_exactly_and_replay() {
     use catallax_import::{SourceFormat, apply_source, rebuild_source};
@@ -661,7 +662,7 @@ fn another_writers_rounded_trig_values_build_exactly_and_replay() {
         let (lo, hi) = measured(&m, imported.bodies[0].1);
         let (lo, hi) = (lo.to_f64_nearest(), hi.to_f64_nearest());
         assert!(
-            lo <= expected * (1.0 + 1e-12) && hi >= expected * (1.0 - 1e-12),
+            lo <= expected * (1.0 + 1e-9) && hi >= expected * (1.0 - 1e-9),
             "{name}: {lo} {hi}"
         );
         let record = &imported.record;

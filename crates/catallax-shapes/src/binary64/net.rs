@@ -689,7 +689,6 @@ impl Strand {
                 p: along(jet.p, way, dot(sub(target, jet.p), way)),
                 d: jet.d.map(flat),
                 dd: jet.dd.map(flat),
-                ..jet
             },
         )
     }
@@ -722,7 +721,6 @@ impl Strand {
                 p: [out, p[2], 0.0],
                 d: [[first, d[2], 0.0], [0.0; 3]],
                 dd: [[second, e[2], 0.0], [0.0; 3], [0.0; 3]],
-                ..jet
             }
         })
     }

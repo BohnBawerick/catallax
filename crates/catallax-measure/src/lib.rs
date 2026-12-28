@@ -62,8 +62,6 @@ mod pair;
 mod pipe;
 mod planar;
 mod rational_patch;
-/// Holes, hole patterns, bosses and slots read off a body's faces.
-pub mod recognition;
 mod ring;
 mod saddle;
 mod surface;
@@ -850,29 +848,24 @@ pub fn entity_pair(
 }
 
 /// Certified minimum distance between the closed boundaries of two solids in
-/// one model, for the same carriers and curves as [`entity_pair`].
+/// one model, for any faces and any position.
 ///
-/// The caller must first prove that the two solids' faces do not cross, for
-/// example by a zero overlap volume: the closed forms enumerate stationary
-/// pairs, which miss a transversal crossing. Face pairs are visited in order
-/// of their boxes' separation and skipped once the best distance found is no
-/// greater, as OpenCASCADE's `BRepExtrema_DistShapeShape` does, so a face far
-/// from the minimum needs neither a closed form nor a supported carrier.
-/// Parallel planar faces with inexact frames meet their minimum on their own
-/// edges and vertices too, which the search visits.
+/// One search serves every kind of face. It takes the pair of edge and face
+/// pieces with the least bound and halves it until the least open bound meets
+/// the distance of two places found on the parts. Everything in it runs in
+/// machine intervals, so it charges almost no work. Where the pairs that are
+/// left have closed forms, the answer is the exact number.
 ///
-/// A pair of strata without a closed form whose boxes are nearer than the
-/// minimum is settled by the certified interval search over its two faces,
-/// which proves them no nearer than the minimum or finds a nearer witness.
-/// Where that search leaves a face pair open, each of its strata pairs whose
-/// cores are lines, circles or cones is settled by its stationary pairs, each
-/// proven by a Krawczyk test and classified on both trims. An edge with no
-/// line or circle form, such as the ellipse of a fillet mitre, takes the box
-/// of a face that holds it. What stays open
-/// within one face query's default cell count widens the enclosure to the
-/// lower bound proved for it: the answer then carries the
-/// `measure.accuracy-not-reached` mark when it misses `accuracy`. With no
-/// witness pair at all the query refuses `measure.distance-uncovered`.
+/// The caller must first prove that the boundaries do not cross, for example by
+/// a zero overlap volume: a crossing by less than machine rounding would be
+/// measured as a distance. [`clear_gap`] needs no such proof. A solid wholly
+/// inside another one has a gap too.
+///
+/// An enclosure wider than `accuracy` carries the
+/// `measure.accuracy-not-reached` mark. That happens where the gap is tiny
+/// beside the parts' coordinates, and near a face whose edges cannot be placed
+/// on its surface. With no place found on both solids the query refuses
+/// `measure.distance-uncovered`.
 pub fn solid_gap(
     model: &Model,
     a: BodyId,
@@ -880,7 +873,24 @@ pub fn solid_gap(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
-    entity::solids(model, a, b, accuracy, dec)
+    let answer = entity::solids(model, [a, b], false, accuracy, dec)?;
+    let gap = answer
+        .value
+        .expect("only a question about crossing has no gap");
+    Ok(Answer::with_marks(gap, answer.marks))
+}
+
+/// As [`solid_gap`], for solids of which nothing is known. There is an answer
+/// only where the two are proven to share nothing: their boundaries are apart,
+/// and every shell of either is outside the other.
+pub fn clear_gap(
+    model: &Model,
+    a: BodyId,
+    b: BodyId,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<Option<Enclosure>> {
+    entity::solids(model, [a, b], true, accuracy, dec)
 }
 
 /// Proven enclosing box of a body. An empty body has no box.

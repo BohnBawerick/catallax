@@ -31,6 +31,7 @@ mod decider;
 mod facts;
 mod gcd;
 mod generator;
+mod guard;
 mod height;
 mod identity;
 mod integer;
@@ -92,6 +93,7 @@ pub use certificate::{
 pub use decider::test_deadline::{Deadline as TestDeadline, Point as TestDeadlinePoint};
 pub use decider::{BudgetPolicy, Decider, DecisionStats, ExactWork, ProofOwner};
 pub use facts::{Fact, FactBook, FactKind, FactOrigin, FactRead};
+pub use guard::{INTERNAL_FAULT, guard};
 pub use integer::{Integer, ParseErrorKind, ParseNumberError, Sign};
 pub use interval::Interval;
 pub use marks::{BoundKind, Mark, MarkLog};

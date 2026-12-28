@@ -400,8 +400,11 @@ fn merge_faces(
             let point = model.vertex(vertex).point;
             let mut present = false;
             for &old in &result[target].vertices {
-                if coincident(
-                    model.geom().same_point(point, model.vertex(old).point, dec),
+                if crate::geometry::same_point(
+                    model,
+                    point,
+                    model.vertex(old).point,
+                    dec,
                     "boolean.merge-ambiguous",
                 )? {
                     present = true;
@@ -454,10 +457,7 @@ fn singular(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     for &node in nodes {
-        if coincident(
-            model.geom().same_point(node, point, dec),
-            "boolean.merge-ambiguous",
-        )? {
+        if crate::geometry::same_point(model, node, point, dec, "boolean.merge-ambiguous")? {
             return Ok(true);
         }
     }
@@ -470,8 +470,11 @@ fn singular(
         for part in parts {
             if let Component::Curve { singular, .. } = part {
                 for node in singular {
-                    if coincident(
-                        model.geom().same_point(node, point, dec),
+                    if crate::geometry::same_point(
+                        model,
+                        node,
+                        point,
+                        dec,
                         "boolean.merge-ambiguous",
                     )? {
                         return Ok(true);
@@ -581,7 +584,12 @@ fn maximal_edges(
                     }
                 }
             }
-            assert_eq!(replacements, 2, "degree-two edge merge lost a face walk");
+            if replacements != 2 {
+                return Err(refusal(
+                    "boolean.edge-merge",
+                    "two edges that meet at a vertex are not used in a row by two face boundaries",
+                ));
+            }
             edges[first].active = false;
             edges[second].active = false;
             changed = true;

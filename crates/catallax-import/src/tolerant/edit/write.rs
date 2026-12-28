@@ -1393,13 +1393,7 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
         // The area each loop holds, as its curves give it: a hole nearly as
         // large as its face, and cut into more edges, must not come out the
         // larger.
-        let mut area = 0.0;
-        for u in row {
-            let e = &solid.edges[u.edge];
-            let own = dot(e.curve.swept(e.range, frame.o), frame.z);
-            area += if u.forward { own } else { -own };
-        }
-        let area = area.abs();
+        let area = solid.held(row, frame).abs();
         if best.is_none_or(|b| area > b.0) {
             best = Some((area, k));
         }

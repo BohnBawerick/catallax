@@ -53,6 +53,8 @@ pub mod pattern;
 pub mod preview;
 /// Exact sections, silhouettes, overlap volume and shared boundary patches.
 pub mod queries;
+/// Holes, bosses and slots read off the faces of any body.
+pub mod recognition;
 /// Drawing views from the kernel: contour generators of curved faces and
 /// hidden-line views.
 pub mod views;
@@ -85,7 +87,18 @@ pub const DEFAULT_BUILD_WORK: u64 = 100_000_000;
 /// Speed-phase target for a complete build or query. Exceeding it does not refuse work.
 pub const TARGET_BUILD_WORK: u64 = 20_000_000;
 
+// The evaluator guards each recipe step and names it. This covers what a build
+// does round the steps, such as the display mesh.
+fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catallax_numbers::guard(run).unwrap_or_else(|refusal| Err(Error::Display(refusal)))
+}
+
+fn measured<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+    catallax_numbers::guard(run).and_then(|answer| answer)
+}
+
 fn bounded_build<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let run = || guarded(run);
     if operation_budget_active() {
         return run();
     }
@@ -100,6 +113,7 @@ fn bounded_build<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> 
 // Rendering producers return their typed refusal when display work runs out,
 // preserving an already completed checkpoint. The request cap stays shared.
 fn rendering_build<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let run = || guarded(run);
     if operation_budget_active() {
         run()
     } else {
@@ -296,7 +310,14 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<catallax_measure::MassProperties> {
-        catallax_measure::mass_properties(&self.built.model, self.built.result, accuracy, decider)
+        measured(|| {
+            catallax_measure::mass_properties(
+                &self.built.model,
+                self.built.result,
+                accuracy,
+                decider,
+            )
+        })
     }
 
     /// Requests only centroidal unit-density inertia.
@@ -305,7 +326,9 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<Option<catallax_measure::InertiaTensor>> {
-        catallax_measure::inertia(&self.built.model, self.built.result, accuracy, decider)
+        measured(|| {
+            catallax_measure::inertia(&self.built.model, self.built.result, accuracy, decider)
+        })
     }
 
     /// Requests the exact body's enclosing axis-aligned box, without display padding.
@@ -314,7 +337,9 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<Option<catallax_measure::BoundingBox>> {
-        catallax_measure::bounding_box(&self.built.model, self.built.result, accuracy, decider)
+        measured(|| {
+            catallax_measure::bounding_box(&self.built.model, self.built.result, accuracy, decider)
+        })
     }
 
     /// Requests an area-weighted centroid of one exact face.
@@ -324,7 +349,7 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<[catallax_measure::Enclosure; 3]> {
-        catallax_measure::face_centroid(&self.built.model, face, accuracy, decider)
+        measured(|| catallax_measure::face_centroid(&self.built.model, face, accuracy, decider))
     }
 
     /// Requests a proven enclosing box of one exact face.
@@ -334,7 +359,7 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<catallax_measure::BoundingBox> {
-        catallax_measure::face_bounding_box(&self.built.model, face, accuracy, decider)
+        measured(|| catallax_measure::face_bounding_box(&self.built.model, face, accuracy, decider))
     }
 
     /// Requests the arc length of an exact trimmed edge.
@@ -344,7 +369,7 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<catallax_measure::Enclosure> {
-        catallax_measure::edge_length(&self.built.model, edge, accuracy, decider)
+        measured(|| catallax_measure::edge_length(&self.built.model, edge, accuracy, decider))
     }
 
     /// Requests the half-arc-length point, not the mean of the edge's endpoints.
@@ -354,7 +379,7 @@ impl ApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         decider: &mut Decider,
     ) -> catallax_numbers::Answered<[catallax_measure::Enclosure; 3]> {
-        catallax_measure::edge_midpoint(&self.built.model, edge, accuracy, decider)
+        measured(|| catallax_measure::edge_midpoint(&self.built.model, edge, accuracy, decider))
     }
 }
 

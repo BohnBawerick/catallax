@@ -168,6 +168,75 @@ fn support(model: &Model, surface: SurfaceId) -> Result<&RationalPatch, Refusal>
     super::spline_fillet::patch_of(model, surface).ok_or_else(unsupported)
 }
 
+/// Whether another surface's section bounds the face. Such a face keeps no
+/// complete rows. It is written like any trimmed face: its patch whole, and its
+/// edges as curves in space within the file's tolerance.
+fn cut_by_a_section(model: &Model, face: FaceId) -> bool {
+    model.face(face).loops.iter().any(|lp| {
+        let Loop::Coedges(coedges) = model.loop_(*lp) else {
+            return false;
+        };
+        coedges.iter().any(|coedge| {
+            let curve = model.edge(model.coedge(*coedge).edge).curve;
+            matches!(
+                model.geom().curve(curve),
+                Curve::PatchSection(_) | Curve::PatchPair(_)
+            )
+        })
+    })
+}
+
+/// Whether a plane beside a face on a straight swept wall cuts it in an edge
+/// that is no whole side of the wall: one whose ends are not both corners.
+fn cut_by_a_plane(model: &Model, face: FaceId) -> bool {
+    let Some(patch) = super::spline_fillet::patch_of(model, model.face(face).surface) else {
+        return false;
+    };
+    let carrier = patch.carrier();
+    let sweep = |row: &[Point3]| row[1].minus(&row[0]).as_rational();
+    let [_, along] = carrier.control_count();
+    if along != 2
+        || sweep(carrier.controls()).is_none()
+        || carrier
+            .controls()
+            .chunks(2)
+            .any(|row| sweep(row) != sweep(carrier.controls()))
+    {
+        return false;
+    }
+    let [nu, nv] = carrier.control_count();
+    let controls = carrier.controls();
+    let corners = [0, nv - 1, (nu - 1) * nv, nu * nv - 1].map(|index| &controls[index]);
+    let beside = |edge: EdgeId| {
+        model.coedges_of_edge(edge).into_iter().any(|coedge| {
+            model.owner_of_coedge(coedge).is_some_and(|(_, face)| {
+                matches!(
+                    model.geom().surface(model.face(face).surface),
+                    Surface::Plane(_)
+                )
+            })
+        })
+    };
+    let inside = |vertex: Option<VertexId>| {
+        vertex.is_some_and(|vertex| {
+            let point = model.geom().position(model.vertex(vertex).point);
+            corners.iter().all(|corner| {
+                let gap = point.minus(corner);
+                [&gap.x, &gap.y, &gap.z]
+                    .into_iter()
+                    .any(|value| value.approx().sign().is_some())
+            })
+        })
+    };
+    model.face(face).loops.iter().any(|lp| {
+        matches!(model.loop_(*lp), Loop::Coedges(coedges) if coedges.iter().any(|coedge| {
+            let id = model.coedge(*coedge).edge;
+            let edge = model.edge(id);
+            (inside(edge.start) || inside(edge.end)) && beside(id)
+        }))
+    })
+}
+
 fn face_ids(model: &Model, body: BodyId) -> impl Iterator<Item = FaceId> + '_ {
     model
         .body(body)
@@ -195,10 +264,25 @@ impl Exporter<'_> {
             return Ok(());
         }
         for face in faces {
-            let checked = RationalPatchFace::of_chart_face(self.model, face, self.dec)?
-                .ok_or_else(|| {
-                    bad("rational STEP faces require their complete checked physical domain")
-                })?;
+            let checked = match RationalPatchFace::of_chart_face(self.model, face, self.dec) {
+                // A cut face is written like any other trimmed face, its edges
+                // with no curve in the patch's parameters. A caller that
+                // requires those has another writer for this refusal, so it
+                // stands there, and where the general writer has no answer.
+                Err(refusal)
+                    if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN
+                        && self.options.seams != crate::Seams::Required
+                        && (cut_by_a_section(self.model, face)
+                            || cut_by_a_plane(self.model, face)) =>
+                {
+                    let _ = self.cut_refusal.set(refusal);
+                    continue;
+                }
+                answer => answer?,
+            }
+            .ok_or_else(|| {
+                bad("rational STEP faces require their complete checked physical domain")
+            })?;
             let surface = self.model.face(face).surface;
             let rows = checked.rows().map(|(edge, boundary, _, forward)| Row {
                 edge,

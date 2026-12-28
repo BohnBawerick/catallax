@@ -35,8 +35,8 @@ pub(crate) use section::{
     Cover, axis_section, boundary_rows, interior_product_rows, search_cover, vanishing_side_row,
 };
 pub use section::{
-    PatchSectionBranch, RationalPatchSection, SectionBranchApproximation, SectionCandidate,
-    SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
+    PatchSectionBranch, RationalPatchSection, RowCrossing, SectionBranchApproximation,
+    SectionCandidate, SectionHits, SectionModel, SectionSearch, SectionSurface, SectionTracePiece,
 };
 mod ball_bounds;
 mod boundary;
@@ -71,6 +71,7 @@ impl Span {
         }
     }
 
+    /// The image under an isometry, over the same parameters.
     fn mapped(&self, map: &Isometry) -> Self {
         let matrix = map.matrix();
         let translation = [&map.translation.x, &map.translation.y, &map.translation.z];
@@ -1434,6 +1435,14 @@ impl RationalPatch {
         Self::new(carrier, dec)
     }
 
+    /// The point at parameters of a patch of one span.
+    pub(crate) fn single_span_point(&self, at: &[Real; 2]) -> Option<Point3> {
+        match self.spans() {
+            [span] => Some(span.point(at)),
+            _ => None,
+        }
+    }
+
     /// Closed complete parameter rectangle in original knot coordinates.
     pub fn domain(&self) -> &[[Rational; 2]; 2] {
         &self.data.domain
@@ -1619,6 +1628,17 @@ impl RationalPatch {
     /// Positive identity of the complete retained definition and checked cover.
     pub fn shares_definition_nodes(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.data, &other.data)
+    }
+    /// The equation of a cut in the parameters of a patch of one span. `None`
+    /// for a patch of several spans.
+    pub fn cut_equation(&self, cut: &SectionSurface) -> Option<RealPoly> {
+        match self.spans() {
+            [span] => Some(cut.equation(span)),
+            _ => None,
+        }
+    }
+    pub(crate) fn definition_address(&self) -> usize {
+        crate::mover::address(&self.data)
     }
 }
 

@@ -310,7 +310,7 @@ END-ISO"
 }
 
 #[test]
-fn other_writers_units_and_unplaceable_copies() {
+fn other_writers_units_and_copies_that_are_not_rigid() {
     let [plate, pin] = parts();
     let mut dec = Decider::default();
 
@@ -320,8 +320,8 @@ fn other_writers_units_and_unplaceable_copies() {
     let StepContent::Assembly(components) = &assembly.definitions[assembly.root].content else {
         panic!("expected an assembly")
     };
-    let [placed] = components.as_slice() else {
-        panic!("expected one rigid copy: {components:?}")
+    let [placed, mirrored, scaled] = components.as_slice() else {
+        panic!("expected three copies: {components:?}")
     };
     assert_eq!(placed.name, "placed");
     assert_eq!(placed.translation_mm, [100., 0., 0.]);
@@ -330,16 +330,20 @@ fn other_writers_units_and_unplaceable_copies() {
     for (found, expected) in placed.rotation.iter().zip([half, 0., half, 0.]) {
         assert!((found - expected).abs() < 1e-12, "{placed:?}");
     }
-    let problems: Vec<_> = assembly
-        .problems
-        .iter()
-        .map(|p| (p.name.as_str(), p.reason.as_str()))
-        .collect();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert_eq!(problems[0].0, "mirrored");
-    assert!(problems[0].1.contains("mirrored"));
-    assert_eq!(problems[1].0, "scaled");
-    assert!(problems[1].1.contains("scaled"));
+    // A mirror and a scale are no position, so each is in a part of its own.
+    assert!(assembly.problems.is_empty(), "{:?}", assembly.problems);
+    for (copy, name) in [(mirrored, "mirrored"), (scaled, "scaled")] {
+        assert_eq!(copy.name, name);
+        assert_ne!(copy.definition, placed.definition);
+        assert_eq!(copy.translation_mm, [100., 0., 0.]);
+    }
+    let found = volumes(&opened);
+    let pin_volume = 48. * std::f64::consts::PI;
+    let names: Vec<&String> = found.keys().collect();
+    assert_eq!(names.len(), 3, "{found:?}");
+    for (volume, times) in found.values().zip([1., 1., 8.]) {
+        assert!((volume - times * pin_volume).abs() < 1e-2, "{found:?}");
+    }
 
     // A part in inches inside a millimetre assembly, and a part that cannot
     // be read beside one that can.
@@ -575,14 +579,17 @@ fn every_copy_of_an_empty_subassembly_is_named() {
         problems: Vec::new(),
     };
     // The subassembly is written first, so its placement is the first one.
-    // Without it the subassembly holds nothing that can be placed.
+    // Where that cannot be read, the subassembly holds nothing to place.
     let file = String::from_utf8(write(&source, &mut dec).unwrap()).unwrap();
-    let placed = entity(&file, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(");
-    let file: String = file
-        .lines()
-        .filter(|line| !line.starts_with(&format!("{placed}=")))
-        .map(|line| format!("{line}\n"))
-        .collect();
+    let placed = entity(&file, "ITEM_DEFINED_TRANSFORMATION(");
+    let broken = |line: &str| {
+        if line.starts_with(&format!("{placed}=")) {
+            format!("{placed}=ITEM_DEFINED_TRANSFORMATION('','',$,$);\n")
+        } else {
+            format!("{line}\n")
+        }
+    };
+    let file: String = file.lines().map(broken).collect();
     let problems = open(file.as_bytes(), &mut dec).unwrap().assembly.problems;
     let names: Vec<_> = problems.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["inner", "Sub", "second"], "{problems:?}");

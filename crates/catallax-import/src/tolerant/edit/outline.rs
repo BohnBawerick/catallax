@@ -144,7 +144,9 @@ pub(super) struct Flat {
     pub samples: Vec<Sample>,
     /// How far the end of the path is from its start, in each parameter.
     pub gap: Uv,
-    /// The area the path goes round, positive anticlockwise.
+    /// The area the path goes round, positive anticlockwise: on a plane what
+    /// the edges' own curves hold ([`Solid::held`]), and on another surface
+    /// what the readings give by Romberg's rule.
     pub area: f64,
 }
 
@@ -180,8 +182,9 @@ pub(super) fn flat(
     row: &[Use],
     shape: &Shape,
 ) -> Flat {
-    // Every reading of the boundary: the use, the parameter and the point.
-    let mut places: Vec<(usize, usize, f64, V)> = Vec::new();
+    // Every reading of the boundary: the use, the parameter and the point,
+    // and whether four even steps along the edge's curve start there.
+    let mut places: Vec<(usize, usize, f64, V, bool)> = Vec::new();
     for (at, u) in row.iter().enumerate() {
         let e = &solid.edges[u.edge];
         let long = e.curve.length(e.range);
@@ -193,7 +196,11 @@ pub(super) fn flat(
         if !u.forward {
             ts.reverse();
         }
-        places.extend(ts.into_iter().map(|t| (at, u.edge, t, e.curve.point(t))));
+        let count = ts.len();
+        places.extend(ts.into_iter().enumerate().map(|(k, t)| {
+            let leads = k % 4 == 0 && k + 4 < count;
+            (at, u.edge, t, e.curve.point(t), leads)
+        }));
     }
     let empty = Flat {
         samples: Vec::new(),
@@ -209,12 +216,16 @@ pub(super) fn flat(
     places.rotate_left(start);
     let sign = if same { 1.0 } else { -1.0 };
     let mut samples: Vec<Sample> = Vec::with_capacity(places.len() + 1);
+    // For each reading, whether four even steps start there, and whether it
+    // is at a pole, where the path is put on a side of the parameters.
+    let mut steps: Vec<[bool; 2]> = Vec::with_capacity(places.len() + 1);
     // The pole the path is at, with the side it is on, and the edge it came by.
     let mut held: Option<(usize, f64, bool, usize)> = None;
     let mut last: Option<(Uv, usize)> = None;
     let first = places[0];
-    for &(at, edge, t, p) in places.iter().chain(std::iter::once(&first)) {
+    for &(at, edge, t, p, leads) in places.iter().chain(std::iter::once(&first)) {
         let tol = solid.edges[edge].tol;
+        steps.push([leads, shape.pole_at(p).is_some()]);
         if let Some((j, value)) = shape.pole_at(p) {
             let Some((before, came)) = last else {
                 return empty;
@@ -259,11 +270,44 @@ pub(super) fn flat(
         last = Some((uv, edge));
     }
     let end = samples.pop().expect("the start, read again");
+    steps.pop();
     let gap = [end.uv[0] - samples[0].uv[0], end.uv[1] - samples[0].uv[1]];
+    // A plane's parameters are its own lengths, and there each edge's curve
+    // gives its share of the area as it is.
+    if let Some(frame) = surface.plane_frame() {
+        let area = solid.held(row, frame);
+        return Flat { samples, gap, area };
+    }
+    let count = samples.len();
+    let cut = |a: Uv, b: Uv| 0.5 * (a[0] * b[1] - a[1] * b[0]);
     let mut area = 0.0;
-    for k in 0..samples.len() {
-        let (a, b) = (samples[k].uv, samples[(k + 1) % samples.len()].uv);
-        area += 0.5 * (a[0] * b[1] - a[1] * b[0]);
+    for k in 0..count {
+        area += cut(samples[k].uv, samples[(k + 1) % count].uv);
+    }
+    // On any other surface the path of an edge in the parameters has no form
+    // to sum. The chords between the readings leave what the path bulges
+    // out of them, which goes with the square of the step, and differs
+    // between an edge cut in two and the same edge whole. Four even steps
+    // read as four chords, as two and as one give the first three rows of
+    // Romberg's table, and what is left goes with the sixth power of the
+    // step. Round a whole circle as it is read here the chords leave a
+    // two-thousandth of the area, and this less than a thousand-millionth.
+    // At a pole the path is not the edge's, and the chords stand.
+    for k in (0..count).filter(|k| steps[*k][0]) {
+        if (0..=4).any(|i| steps[(k + i) % count][1]) {
+            continue;
+        }
+        // From the first reading, so that the size of the parameters does
+        // not enter; past the end of the path, a turn on.
+        let from = samples[k].uv;
+        let q: [Uv; 5] = std::array::from_fn(|i| {
+            let uv = samples[(k + i) % count].uv;
+            let on = if k + i >= count { gap } else { [0.0; 2] };
+            [uv[0] + on[0] - from[0], uv[1] + on[1] - from[1]]
+        });
+        let four = cut(q[1], q[2]) + cut(q[2], q[3]) + cut(q[3], q[4]);
+        let two = cut(q[2], q[4]);
+        area += (19.0 * four - 20.0 * two) / 45.0;
     }
     Flat { samples, gap, area }
 }

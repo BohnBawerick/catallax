@@ -1288,7 +1288,13 @@ pub(super) fn locate(
             return Ok((i, t));
         }
     }
-    panic!("point must lie on curve")
+    Err(off_the_curve().into())
+}
+pub(super) fn off_the_curve() -> Refusal {
+    Refusal::new(
+        "intersect.point-off-curve",
+        "the point lies on no part of the curve",
+    )
 }
 pub(super) fn segment(from: &Point3, to: &Point3, dec: &mut Decider) -> Result<[E; 3], Refusal> {
     let a = [&from.x, &from.y, &from.z];

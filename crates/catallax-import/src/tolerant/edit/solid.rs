@@ -9,7 +9,7 @@ use catallax_recipe::Origin;
 
 use super::chart::{Chart, Side, Visits};
 use super::geom::{
-    Bounds, Curve, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
+    Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -709,6 +709,38 @@ impl Solid {
     pub fn run(&self, u: Use) -> [usize; 2] {
         let [a, b] = self.edges[u.edge].ends;
         if u.forward { [a, b] } else { [b, a] }
+    }
+
+    /// The area that a boundary holds in a plane: positive where it goes
+    /// round anticlockwise, seen with the plane's normal up.
+    ///
+    /// Each edge gives the share that its own curve sweeps
+    /// ([`Curve::swept`]), so the sum is the same however the boundary is
+    /// cut into edges. Where an edge ends at the corner the next one starts
+    /// from, the two curves end as far apart as the corner is loose, and the
+    /// straight way between them is part of the boundary too: left out, it
+    /// would cost the corner's width times its distance from the plane's
+    /// origin, which on a part far from that origin is more than a thin face
+    /// holds.
+    pub fn held(&self, row: &[Use], f: &Frame) -> f64 {
+        // The points a use starts from and ends at, on its curve.
+        let ends = |u: Use| {
+            let e = &self.edges[u.edge];
+            let [a, b] = e.range.map(|t| e.curve.point(t));
+            if u.forward { [a, b] } else { [b, a] }
+        };
+        let mut area = 0.0;
+        for (k, u) in row.iter().enumerate() {
+            let e = &self.edges[u.edge];
+            let own = dot(e.curve.swept(e.range, f.o), f.z);
+            area += if u.forward { own } else { -own };
+            let next = row[(k + 1) % row.len()];
+            if self.run(*u)[1] == self.run(next)[0] {
+                let (from, to) = (ends(*u)[1], ends(next)[0]);
+                area += 0.5 * dot(cross(sub(from, f.o), sub(to, f.o)), f.z);
+            }
+        }
+        area
     }
 
     /// The largest stored tolerance.

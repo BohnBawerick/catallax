@@ -195,6 +195,11 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
             value
         }
     };
+    // The evaluator answers a failed internal check with a refusal, so that it
+    // cannot end the caller's program. Here it stays an internal error.
+    if manifest["refusal"]["code"] == catallax_numbers::INTERNAL_FAULT {
+        manifest["status"] = json!("internal-error");
+    }
     if work.exhausted && manifest["status"] != "internal-error" {
         let display_diagnostics = manifest.get("display_diagnostics").cloned();
         let printing = manifest.get("printing").cloned();

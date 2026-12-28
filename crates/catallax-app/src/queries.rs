@@ -225,6 +225,7 @@ fn query_with_allowance<T>(
     allowance: u64,
     run: impl FnOnce() -> Answered<T>,
 ) -> Result<Answer<T>, QueryRefusal> {
+    let run = || catallax_numbers::guard(run).and_then(|answer| answer);
     let result = if operation_budget_active() {
         run()
     } else {
@@ -454,6 +455,22 @@ pub(crate) fn perpendicular(normal: &Vector3, dec: &mut Decider) -> Result<Vecto
     ))
 }
 
+/// Two turned bodies where the first was made, in a copy of the model. What
+/// stands between two bodies does not change with a turn that both share, and
+/// their numbers are plainer without it. Nothing for bodies without one.
+fn in_common_frame(
+    model: &Model,
+    bodies: [BodyId; 2],
+    dec: &mut Decider,
+) -> Result<Option<(Model, [BodyId; 2])>, Refusal> {
+    if bodies.iter().any(|&body| model.placement(body).is_none()) {
+        return Ok(None);
+    }
+    let mut scratch = model.clone();
+    let frame = catallax_topology::common_frame(&mut scratch, bodies, dec)?;
+    Ok(frame.map(|frame| (scratch, frame.bodies)))
+}
+
 /// Proved overlap volume by regularised exact intersection and the existing
 /// volume integrator. Empty intersection is a successful zero, never an error.
 /// Volume is an enclosure at the requested accuracy, with all marks retained.
@@ -466,7 +483,9 @@ pub fn overlap_volume(
 ) -> Result<Answer<Enclosure>, QueryRefusal> {
     query(model, &[first, second], || {
         dec.check_deadline()?;
-        let mut scratch = model.clone();
+        let framed = in_common_frame(model, [first, second], dec)?;
+        let (mut scratch, [first, second]) =
+            framed.unwrap_or_else(|| (model.clone(), [first, second]));
         let result =
             boolean(&mut scratch, first, second, BoolOp::Intersect, dec).map_err(|e| e.refusal)?;
         let mut volume = catallax_measure::volume(&scratch, result.body, accuracy, dec)?;
@@ -499,7 +518,13 @@ pub fn overlap_volume(
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
 ///
 /// Solids whose proven boxes are apart, in the model axes or in a frame of a
-/// planar face normal, are clear without a Boolean.
+/// planar face normal, are clear without a Boolean. So are solids whose
+/// boundaries the search for their nearest place proves apart
+/// ([`catallax_measure::clear_gap`]) with every shell outside the other
+/// solid. This holds for any faces in any position.
+///
+/// Two solids that were turned are compared where the first was made, because
+/// a turn that both share says nothing about the pair.
 ///
 /// Only where the path above spends the request, in the Boolean or in the
 /// samples, does its work go back to the allowance and a staged search run
@@ -526,127 +551,290 @@ pub fn body_relation(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Result<Answer<BodyRelation>, QueryRefusal> {
-    query(model, &[first, second], || {
-        if accuracy.absolute < Rational::zero() || accuracy.relative < Rational::zero() {
-            return Err(Refusal::new(
-                "app.relation-accuracy",
-                "accuracy must be nonnegative",
-            ));
+    body_relation_within(model, first, second, &Rational::zero(), accuracy, dec)
+}
+
+/// How thick what two parts share, or what separates them, may be where they
+/// touch: 1e-6 mm. Parasolid takes 1e-5 and OpenCASCADE 1e-7.
+pub fn contact_tolerance() -> Rational {
+    Rational::from_ratio(1, 1_000_000).expect("fixed ratio")
+}
+
+/// [`body_relation`] for parts placed to fit, not to the last digit. Solids are
+/// in contact where they share nothing thicker than `tolerance` and come that
+/// near each other, wherever they meet and in how many places at once.
+/// Nothing is moved or rounded for it. The tolerance grows only by the rounding
+/// of binary64 coordinates as large as those where the solids meet.
+///
+/// Contact without the [`CONTACT_WITHIN`] mark is exact. With it, the mark's
+/// bound is the thickness proved. An overlap or a gap that is not proved that
+/// thin keeps the answer `body_relation` gives. A tolerance of zero is
+/// `body_relation`.
+pub fn body_relation_within(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    tolerance: &Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<Answer<BodyRelation>, QueryRefusal> {
+    if *tolerance < Rational::zero() {
+        return query(model, &[first, second], || {
+            Err(Refusal::new(
+                "app.relation-tolerance",
+                "a contact tolerance must be nonnegative",
+            ))
+        });
+    }
+    let answer = query(model, &[first, second], || {
+        related(model, first, second, tolerance, accuracy, dec)
+    })?;
+    // A gap no wider than the tolerance is contact, however it was found.
+    Ok(match &answer.value {
+        BodyRelation::Clear { gap } if gap.hi <= *tolerance => {
+            let bound = gap.hi.clone();
+            touch(answer.marks, bound)
         }
-        let first_faces = model.faces_of_body(first);
-        let second_faces = model.faces_of_body(second);
-        if first_faces.is_empty() || second_faces.is_empty() {
-            return Err(Refusal::new(
-                "app.relation-empty",
-                "empty operand has no minimum gap",
-            ));
-        }
-        if let Some(slack) = Slack::new(model, [first, second])? {
-            return bounds::tolerant_relation(model, first, second, &slack, accuracy, dec);
-        }
-        // Solids whose proven boxes are strictly apart share no point, so their
-        // overlap is zero without a Boolean. Where the boxes in the model axes
-        // meet, boxes in the frame of a planar face normal may be apart. They
-        // cost a few boxes, and nothing where every normal is a model axis.
-        let apart = boxes_apart(model, first, second, dec);
-        let floor = if apart {
-            None
-        } else {
-            // Frames that prove no gap give their work back, so every pair
-            // the Boolean decides keeps its answer at any allowance.
-            let found = catallax_numbers::refund_on_refusal(|| {
-                separation::separation(model, &mut model.clone(), first, second, false, dec)
-                    .ok()
-                    .flatten()
-                    .ok_or(())
-            });
-            found.ok()
-        };
-        // Solids that only touch, or that fit into each other without
-        // meeting, are told apart where their boundaries come together. A
-        // pair this leaves open gives its work back.
-        if !apart && floor.is_none() {
-            let exact = |_: FaceId| Rational::zero();
-            let found = catallax_numbers::refund_on_refusal(|| {
-                match share_no_interior(model, first, second, &exact, dec) {
-                    Ok(Interiors::Disjoint(contact)) => Ok(contact),
-                    _ => Err(()),
-                }
-            });
-            if let Ok(contact) = found {
-                let mut marks = model.body(first).marks.clone();
-                marks.extend(&model.body(second).marks);
-                if contact.touching {
-                    return Ok(Answer::with_marks(BodyRelation::Contact, marks));
-                }
-                return disjoint_relation(model, first, second, marks, None, accuracy, dec);
-            }
-        }
-        let overlap = if apart || floor.is_some() {
-            let mut marks = model.body(first).marks.clone();
-            marks.extend(&model.body(second).marks);
-            Answer::with_marks(
-                Enclosure {
-                    lo: Rational::zero(),
-                    hi: Rational::zero(),
-                },
-                marks,
-            )
-        } else {
-            // Where the Boolean refuses, the arrangement search answers. A
-            // Boolean that spends the request gives its work back to the
-            // staged search.
-            match unless_spent(|| {
-                overlap_volume(model, first, second, accuracy, dec).map_err(|e| e.refusal)
-            }) {
-                Ok(Ok(overlap)) => overlap,
-                Ok(Err(refused)) => {
-                    return arrangement_relation(model, first, second, accuracy, refused, dec);
-                }
-                Err((volume, left)) => {
-                    let refused = volume.err().unwrap_or_else(|| {
-                        Refusal::new(
-                            "numbers.operation-budget",
-                            "operation work allowance exhausted",
-                        )
-                    });
-                    return arrangement::relation(
-                        model,
-                        first,
-                        second,
-                        accuracy,
-                        refused,
-                        Some(left),
-                        dec,
-                    );
-                }
-            }
-        };
-        if overlap.value.lo > Rational::zero() {
-            return Ok(Answer::with_marks(
-                BodyRelation::Clash {
-                    overlap: overlap.value,
-                },
-                overlap.marks,
-            ));
-        }
-        if !overlap.value.hi.is_zero() {
-            let refused = Refusal::new(
-                "app.relation-overlap",
-                format!("overlap volume is unresolved in {:?} mm^3", overlap.value),
-            );
-            return arrangement_relation(model, first, second, accuracy, refused, dec);
-        }
-        disjoint_relation(
-            model,
-            first,
-            second,
-            overlap.marks,
-            floor.as_ref(),
-            accuracy,
-            dec,
-        )
+        _ => answer,
     })
+}
+
+/// Contact, with the thickness it is proved to where that is not zero.
+fn touch(mut marks: MarkLog, within: Rational) -> Answer<BodyRelation> {
+    if !within.is_zero() {
+        marks.push(catallax_numbers::Mark::new(
+            CONTACT_WITHIN,
+            catallax_numbers::BoundKind::Distance,
+            within,
+            "the parts touch: what they share or what separates them is no thicker than this",
+        ));
+    }
+    Answer::with_marks(BodyRelation::Contact, marks)
+}
+
+/// Four units in the last place of the largest coordinate that both bodies
+/// reach, the allowance [`share_no_interior`] adds for numbers of that size.
+fn rounding((model, bodies): (&Model, [BodyId; 2]), dec: &mut Decider) -> Rational {
+    let accuracy = box_accuracy();
+    let far = bodies.map(|body| {
+        let bounds = catallax_measure::bounding_box(model, body, &accuracy, dec).ok()?;
+        let ends = bounds.value?;
+        let ends = ends.min.iter().chain(&ends.max).map(Rational::abs);
+        Some(ends.fold(Rational::zero(), Rational::max))
+    });
+    match far {
+        [Some(a), Some(b)] => a.min(b).mul_pow2(-50),
+        _ => Rational::zero(),
+    }
+}
+
+/// Contact within a tolerance. The smaller of two is tried first, since most
+/// parts that are made to fit are off by rounding alone.
+fn touch_within(
+    model: &Model,
+    [first, second]: [BodyId; 2],
+    [tolerance, rounding]: [&Rational; 2],
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Option<Rational> {
+    if tolerance.is_zero() {
+        return None;
+    }
+    let exact = |_: FaceId| Rational::zero();
+    let least = tolerance / &Rational::from_i64(1000);
+    [&least, tolerance].into_iter().find_map(|thick| {
+        let thick = thick + rounding;
+        catallax_numbers::refund_on_refusal(|| {
+            let found = share_no_interior(model, first, second, &exact, &thick, dec);
+            let Ok(Interiors::Disjoint(contact)) = found else {
+                return Err(());
+            };
+            let near = contact.touching
+                || catallax_measure::solid_gap(model, first, second, accuracy, dec)
+                    .is_ok_and(|gap| gap.value.hi <= contact.within);
+            if near { Ok(contact.within) } else { Err(()) }
+        })
+        .ok()
+    })
+}
+
+fn related(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    tolerance: &Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<BodyRelation> {
+    if accuracy.absolute < Rational::zero() || accuracy.relative < Rational::zero() {
+        return Err(Refusal::new(
+            "app.relation-accuracy",
+            "accuracy must be nonnegative",
+        ));
+    }
+    let given = (model, [first, second]);
+    let framed = in_common_frame(model, [first, second], dec)?;
+    let (model, [first, second]) = framed
+        .as_ref()
+        .map_or((model, [first, second]), |(model, bodies)| (model, *bodies));
+    // The numbers of the common frame are smaller than those the parts were
+    // placed with, and it is those that were rounded.
+    let rounding = if framed.is_none() || tolerance.is_zero() {
+        Rational::zero()
+    } else {
+        rounding(given, dec)
+    };
+    let first_faces = model.faces_of_body(first);
+    let second_faces = model.faces_of_body(second);
+    if first_faces.is_empty() || second_faces.is_empty() {
+        return Err(Refusal::new(
+            "app.relation-empty",
+            "empty operand has no minimum gap",
+        ));
+    }
+    if let Some(slack) = Slack::new(model, [first, second])? {
+        let tolerance = tolerance + &rounding;
+        return bounds::tolerant_relation(model, first, second, &slack, &tolerance, accuracy, dec);
+    }
+    // The search for the nearest place charges next to nothing and proves most
+    // clear pairs by itself, whatever their faces. A pair that it does not
+    // prove clear gives its work back.
+    let found = catallax_numbers::refund_on_refusal(|| {
+        let gap = catallax_measure::clear_gap(model, first, second, accuracy, dec);
+        gap.ok()
+            .and_then(|gap| Some(Answer::with_marks(gap.value?, gap.marks)))
+            .ok_or(())
+    });
+    dec.check_deadline()?;
+    if let Ok(gap) = found {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        return clear_relation(gap, marks, accuracy);
+    }
+    // Solids whose proven boxes are strictly apart share no point, so their
+    // overlap is zero without a Boolean. Where the boxes in the model axes
+    // meet, boxes in the frame of a planar face normal may be apart. They
+    // cost a few boxes, and nothing where every normal is a model axis.
+    let apart = boxes_apart(model, first, second, dec);
+    let floor = if apart {
+        None
+    } else {
+        // Frames that prove no gap give their work back, so every pair
+        // the Boolean decides keeps its answer at any allowance.
+        let found = catallax_numbers::refund_on_refusal(|| {
+            separation::separation(model, &mut model.clone(), first, second, false, dec)
+                .ok()
+                .flatten()
+                .ok_or(())
+        });
+        found.ok()
+    };
+    // Solids that only touch, or that fit into each other without
+    // meeting, are told apart where their boundaries come together. A
+    // pair this leaves open gives its work back.
+    if !apart && floor.is_none() {
+        let exact = |_: FaceId| Rational::zero();
+        let found = catallax_numbers::refund_on_refusal(|| {
+            match share_no_interior(model, first, second, &exact, &Rational::zero(), dec) {
+                Ok(Interiors::Disjoint(contact)) => Ok(contact),
+                _ => Err(()),
+            }
+        });
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        if found.as_ref().is_ok_and(|contact| contact.touching) {
+            return Ok(touch(marks, Rational::zero()));
+        }
+        let allowed = [tolerance, &rounding];
+        if let Some(within) = touch_within(model, [first, second], allowed, accuracy, dec) {
+            return Ok(touch(marks, within));
+        }
+        if found.is_ok() {
+            return disjoint_relation(model, first, second, marks, None, accuracy, dec);
+        }
+    }
+    let overlap = if apart || floor.is_some() {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        Answer::with_marks(
+            Enclosure {
+                lo: Rational::zero(),
+                hi: Rational::zero(),
+            },
+            marks,
+        )
+    } else {
+        // Where the Boolean refuses, the arrangement search answers. A
+        // Boolean that spends the request gives its work back to the
+        // staged search.
+        match unless_spent(|| {
+            overlap_volume(model, first, second, accuracy, dec).map_err(|e| e.refusal)
+        }) {
+            Ok(Ok(overlap)) => overlap,
+            Ok(Err(refused)) => {
+                return arrangement_relation(model, first, second, accuracy, refused, dec);
+            }
+            Err((volume, left)) => {
+                let refused = volume.err().unwrap_or_else(|| {
+                    Refusal::new(
+                        "numbers.operation-budget",
+                        "operation work allowance exhausted",
+                    )
+                });
+                return arrangement::relation(
+                    model,
+                    first,
+                    second,
+                    accuracy,
+                    refused,
+                    Some(left),
+                    dec,
+                );
+            }
+        }
+    };
+    if overlap.value.lo > Rational::zero() {
+        return Ok(Answer::with_marks(
+            BodyRelation::Clash {
+                overlap: overlap.value,
+            },
+            overlap.marks,
+        ));
+    }
+    if !overlap.value.hi.is_zero() {
+        let refused = Refusal::new(
+            "app.relation-overlap",
+            format!("overlap volume is unresolved in {:?} mm^3", overlap.value),
+        );
+        return arrangement_relation(model, first, second, accuracy, refused, dec);
+    }
+    disjoint_relation(
+        model,
+        first,
+        second,
+        overlap.marks,
+        floor.as_ref(),
+        accuracy,
+        dec,
+    )
+}
+
+/// Clear by a gap whose lower end is proven positive. An enclosure wider than
+/// requested is the bounded kind and carries the accuracy mark.
+fn clear_relation(
+    gap: Answer<Enclosure>,
+    mut marks: MarkLog,
+    accuracy: &Accuracy,
+) -> Answered<BodyRelation> {
+    marks.extend(&gap.marks);
+    let gap = gap.value;
+    mark_width(
+        &mut marks,
+        &gap,
+        accuracy,
+        "minimum gap width exceeds the requested accuracy",
+    );
+    Ok(Answer::with_marks(BodyRelation::Clear { gap }, marks))
 }
 
 /// Clear or contact for two exact solids proven to share no interior. No
@@ -1235,4 +1423,4 @@ pub(crate) mod separation;
 #[cfg(test)]
 mod tests;
 
-pub use bounds::{MaterialBounds, material_bounds, relation_within_bounds};
+pub use bounds::{MaterialBounds, material_bounds, material_relation, relation_within_bounds};

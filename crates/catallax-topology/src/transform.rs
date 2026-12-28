@@ -6,15 +6,15 @@ use crate::*;
 use catallax_numbers::{Fact, FactKind, FactOrigin};
 use catallax_recipe::{EdgeName, Origin};
 use catallax_shapes::{
-    Curve, CurveId, GeomKey, Isometry, Meet, MeetOf, PointDef, PointId, Position, SplineSupport,
-    Surface, SurfaceId,
+    Curve, CurveId, GeomKey, Isometry, Meet, MeetOf, Mover, PointDef, PointId, Position,
+    SplineSupport, Surface, SurfaceId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Copy<'a, F> {
     model: &'a mut Model,
     // `None` keeps every defining object not already listed in the maps below.
-    map: Option<&'a Isometry>,
+    mover: Option<Mover<'a>>,
     origin: F,
     surfaces: BTreeMap<SurfaceId, SurfaceId>,
     curves: BTreeMap<CurveId, CurveId>,
@@ -24,6 +24,15 @@ struct Copy<'a, F> {
     // Replaced edges whose replacement runs against the source edge.
     reversed: BTreeSet<EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
+    // Names that take the place of the source's own.
+    names: Names,
+}
+
+/// Names by source face and edge.
+#[derive(Default)]
+struct Names {
+    faces: BTreeMap<FaceId, Vec<Origin>>,
+    edges: BTreeMap<EdgeId, Vec<EdgeName>>,
 }
 
 fn reverse(sense: Sense) -> Sense {
@@ -35,7 +44,7 @@ fn reverse(sense: Sense) -> Sense {
 
 impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
     fn reversing(&self) -> bool {
-        self.map.is_some_and(Isometry::reversing)
+        self.mover.as_ref().is_some_and(|m| m.map().reversing())
     }
     fn incidence(&mut self, a: GeomKey, b: GeomKey, mapped_a: GeomKey, mapped_b: GeomKey) {
         if (mapped_a, mapped_b) != (a, b)
@@ -54,10 +63,10 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.surfaces.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &mut self.mover else {
             return id;
         };
-        let surface = map.surface(self.model.geom().surface(id));
+        let surface = mover.surface(self.model.geom().surface(id));
         let mapped = self.model.geom_mut().add_surface(surface);
         self.surfaces.insert(id, mapped);
         mapped
@@ -66,11 +75,11 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.points.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &self.mover else {
             return id;
         };
         let definition = self.model.geom().point(id).clone();
-        let point = map.apply_point(&self.model.geom().position(id));
+        let point = mover.map().apply_point(&self.model.geom().position(id));
         let definition = match definition {
             PointDef::Explicit(_) => PointDef::Explicit(point),
             PointDef::Meet(meet) => {
@@ -97,19 +106,19 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         if let Some(mapped) = self.curves.get(&id) {
             return *mapped;
         }
-        let Some(map) = self.map else {
+        let Some(mover) = &mut self.mover else {
             return id;
         };
-        let curve = self.model.geom().curve(id).clone();
-        let curve = if let Curve::Intersection(mut c) = curve {
-            c.surfaces = c.surfaces.map(|s| self.surface(s));
-            if map.reversing() {
-                c.surfaces.swap(0, 1);
+        let curve = match mover.curve(self.model.geom().curve(id)) {
+            Ok(curve) => curve,
+            Err(mut c) => {
+                c.surfaces = c.surfaces.map(|s| self.surface(s));
+                if self.reversing() {
+                    c.surfaces.swap(0, 1);
+                }
+                c.witness = self.point(c.witness);
+                Curve::Intersection(c)
             }
-            c.witness = self.point(c.witness);
-            Curve::Intersection(c)
-        } else {
-            map.curve(&curve).expect("analytic curve")
         };
         let mapped = self.model.geom_mut().add_curve(curve);
         if self.model.geom().is_shared_sphere_ellipse(id) {
@@ -155,15 +164,18 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             end,
             tolerance: edge.tolerance,
         });
-        let constructions = self
-            .model
-            .edge_constructions(id)
-            .iter()
-            .filter_map(|name| {
-                let [a, b] = name.between();
-                EdgeName::new((self.origin)(a), (self.origin)(b)).ok()
-            })
-            .collect();
+        let constructions = match self.names.edges.remove(&id) {
+            Some(names) => names,
+            None => self
+                .model
+                .edge_constructions(id)
+                .iter()
+                .filter_map(|name| {
+                    let [a, b] = name.between();
+                    EdgeName::new((self.origin)(a), (self.origin)(b)).ok()
+                })
+                .collect(),
+        };
         self.model.record_edge_constructions(mapped, constructions);
         self.edges.insert(id, mapped);
         mapped
@@ -200,12 +212,15 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             return *mapped;
         }
         let face = self.model.face(id).clone();
-        let origins = self
-            .model
-            .face_origins(id)
-            .iter()
-            .map(&mut self.origin)
-            .collect();
+        let origins = match self.names.faces.remove(&id) {
+            Some(names) => names,
+            None => self
+                .model
+                .face_origins(id)
+                .iter()
+                .map(&mut self.origin)
+                .collect(),
+        };
         let surface = self.surface(face.surface);
         let loops = face.loops.iter().map(|l| self.loop_(*l)).collect();
         for lp in &face.loops {
@@ -364,6 +379,17 @@ pub fn transformed_body(
     });
     let base = model.blend_base(body).filter(|_| saddle);
     let copy = copied(model, body, map, &mut origin);
+    // A turn is kept, so that a question about two copies can leave out what
+    // both share.
+    if !crate::placement::keeps_axes(map) || model.placement(body).is_some() {
+        model.record_placement(
+            copy,
+            crate::Placement {
+                source: body,
+                map: map.clone(),
+            },
+        );
+    }
     if let Some(base) = base {
         let base = copied(model, base, map, &mut origin);
         model.record_blend_base(copy, base);
@@ -380,7 +406,7 @@ fn copied(
     model.body(body);
     let mut copy = Copy {
         model,
-        map: Some(map),
+        mover: Some(Mover::new(map)),
         origin,
         surfaces: BTreeMap::new(),
         curves: BTreeMap::new(),
@@ -389,6 +415,7 @@ fn copied(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     copy.body(body)
 }
@@ -408,7 +435,7 @@ pub fn substituted_body(
     model.body(body);
     let mut copy = Copy {
         model,
-        map: None,
+        mover: None,
         origin: Origin::clone,
         surfaces,
         curves,
@@ -417,6 +444,7 @@ pub fn substituted_body(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     copy.body(body)
 }
@@ -446,7 +474,7 @@ pub fn rejoined_body(
     );
     let mut copy = Copy {
         model,
-        map: None,
+        mover: None,
         origin: Origin::clone,
         surfaces: BTreeMap::new(),
         curves,
@@ -455,7 +483,71 @@ pub fn rejoined_body(
         edges,
         reversed,
         faces: BTreeMap::new(),
+        names: Names::default(),
     };
     let copied = copy.body(body);
     (copied, copy.faces)
+}
+
+/// The faces and the edges of one body with those in the same places of another
+/// that is a moved copy of the same body. `reversed` says that the loops of the two
+/// run opposite ways.
+pub fn counterparts(
+    model: &Model,
+    from: BodyId,
+    to: BodyId,
+    reversed: bool,
+) -> (BTreeMap<FaceId, FaceId>, BTreeMap<EdgeId, EdgeId>) {
+    let mut faces = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    let pairs = model.faces_of_body(from).into_iter();
+    for (a, b) in pairs.zip(model.faces_of_body(to)) {
+        faces.insert(a, b);
+        for (p, q) in model.face(a).loops.iter().zip(&model.face(b).loops) {
+            let (Loop::Coedges(p), Loop::Coedges(q)) = (model.loop_(*p), model.loop_(*q)) else {
+                continue;
+            };
+            let last = q.len().saturating_sub(1);
+            for (i, coedge) in p.iter().enumerate() {
+                if let Some(other) = q.get(if reversed { last - i } else { i }) {
+                    edges.insert(model.coedge(*coedge).edge, model.coedge(*other).edge);
+                }
+            }
+        }
+    }
+    (faces, edges)
+}
+
+/// A moved copy of a source body that keeps the names of `named`, itself a copy of
+/// the same source whose loops run the other way when the flag says so.
+pub(crate) fn placed_copy(
+    model: &mut Model,
+    (source, map): (BodyId, &Isometry),
+    (named, reversed): (BodyId, bool),
+) -> BodyId {
+    let (faces, edges) = counterparts(model, source, named, reversed);
+    let names = Names {
+        faces: faces
+            .into_iter()
+            .map(|(own, face)| (own, model.face_origins(face).to_vec()))
+            .collect(),
+        edges: edges
+            .into_iter()
+            .map(|(own, edge)| (own, model.edge_constructions(edge).to_vec()))
+            .collect(),
+    };
+    let mut copy = Copy {
+        model,
+        mover: Some(Mover::new(map)),
+        origin: Origin::clone,
+        surfaces: BTreeMap::new(),
+        curves: BTreeMap::new(),
+        points: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        reversed: BTreeSet::new(),
+        faces: BTreeMap::new(),
+        names,
+    };
+    copy.body(source)
 }

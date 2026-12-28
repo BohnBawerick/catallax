@@ -1,7 +1,7 @@
 //! Flux, area and moments of a rational patch face that sections trim.
 //!
 //! The face lies on one exact rational patch and is bounded by parts of the
-//! patch's rows and by sections of its own chart. By Green's theorem the
+//! patch's rows, by sections of its own chart and by plane cuts across it. By Green's theorem the
 //! integral of a form `f(u, v)` over the trimmed domain is `∮ F dv` around
 //! its loops, with `F(u, v)` the integral of `f(s, v)` from the first row
 //! `u = u0` to `u`. Rows of constant `v` add nothing, nor does the first row.
@@ -28,12 +28,13 @@
 use crate::integrate::section::{Along, Halve};
 use crate::integrate::{BoundaryJets, Builder, Checked, Program, Stop, Work};
 use crate::surface::Property;
+use catallax_boolean::EdgeOnPatch;
 use catallax_intersect::{CurveTrace, TracePiece};
 use catallax_numbers::{
     Ball, Decider, Integer, Outcome, Rational, Real, Refusal, StrictSign, ZeroProof,
 };
-use catallax_shapes::{Curve, RPoint3, SplineBoundary, SplineSupport, Surface};
-use catallax_topology::{EdgeId, FaceId, Loop, Model, Sense};
+use catallax_shapes::{Curve, RPoint3, RationalPatch, SplineBoundary, SplineSupport, Surface};
+use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -72,7 +73,8 @@ struct Section {
 enum Source {
     /// A section of the patch's own chart.
     Section(Box<Section>),
-    /// Part of the last row of constant `u`, from one local `v` to another.
+    /// Part of a line of constant `u`, from one local `v` to another. Its terms
+    /// hold the `u`.
     Line { v: [Real; 2] },
 }
 
@@ -80,14 +82,14 @@ enum Source {
 /// own `u`, otherwise a whole column, reaching the constant far side.
 struct Term {
     source: usize,
-    u: Option<Rational>,
+    u: Option<Real>,
     program: usize,
     reversed: bool,
 }
 
 struct Jets<'a> {
     source: &'a Source,
-    u: Option<&'a Rational>,
+    u: Option<&'a Real>,
 }
 
 impl BoundaryJets for Jets<'_> {
@@ -128,7 +130,7 @@ impl BoundaryJets for Jets<'_> {
         };
         if let Some(u) = self.u {
             u_jet = vec![zero; order + 1];
-            u_jet[0] = work.rational(u)?;
+            u_jet[0] = work.dec.enclose_at(u, work.precision)?;
         }
         Ok([u_jet, v_jet])
     }
@@ -195,8 +197,8 @@ impl Axis {
     }
 }
 
-/// A trimmed face whose every boundary curve is a patch row or a section of
-/// its own chart. `None` for any other face, which keeps the complete
+/// A trimmed face whose every boundary curve is a patch row, a section of its
+/// own chart or a plane's cut across it. `None` for any other face, which keeps the complete
 /// patch's refusal.
 pub(crate) fn prepare(
     model: &Model,
@@ -207,14 +209,29 @@ pub(crate) fn prepare(
     curves: &mut HashMap<EdgeId, Arc<CurveTrace>>,
     dec: &mut Decider,
 ) -> Result<Option<Face>, Refusal> {
-    let definition = model.face(face);
     let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
-        model.geom().surface(definition.surface)
+        model.geom().surface(model.face(face).surface)
     else {
         return Ok(None);
     };
+    prepare_on(model, face, patch, anchor, property, fitted, curves, dec)
+}
+
+/// As [`prepare`], for a face whose support has the points of `patch` at the
+/// same parameters.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_on(
+    model: &Model,
+    face: FaceId,
+    patch: &RationalPatch,
+    anchor: &RPoint3,
+    property: Property,
+    fitted: bool,
+    curves: &mut HashMap<EdgeId, Arc<CurveTrace>>,
+    dec: &mut Decider,
+) -> Result<Option<Face>, Refusal> {
+    let definition = model.face(face);
     let mut coedges = Vec::new();
-    let mut sections = 0;
     for lp in &definition.loops {
         let Loop::Coedges(cs) = model.loop_(*lp) else {
             return Ok(None);
@@ -231,16 +248,12 @@ pub(crate) fn prepare(
                     {
                         return Ok(None);
                     }
-                    sections += 1;
                 }
                 Curve::BSpline(_) | Curve::Line(_) => {}
                 _ => return Ok(None),
             }
             coedges.push(*c);
         }
-    }
-    if sections == 0 {
-        return Ok(None);
     }
     let shift = if fitted {
         Rational::one().mul_pow2(-1)
@@ -277,31 +290,84 @@ pub(crate) fn prepare(
         return Ok(None);
     }
     let base = -shift.clone();
-    let far = &base + &Rational::one();
+    let far = Real::from_rational(&base + &Rational::one());
     let mut sources = Vec::new();
     // Spans by column and row, each with its terms' sources.
     let mut needed: BTreeMap<[usize; 2], ()> = BTreeMap::new();
-    let mut pending: Vec<(usize, Option<Rational>, [usize; 2], bool)> = Vec::new();
+    let mut pending: Vec<(usize, Option<Real>, [usize; 2], bool)> = Vec::new();
     let half = Ball::from_rational(&Rational::one().mul_pow2(-1), 128);
+    // Edges on a line of constant u, with that u.
+    let mut lines: Vec<(CoedgeId, Real)> = Vec::new();
+    // Whether an edge runs inside the patch. A face of rows alone keeps the
+    // complete patch's refusal.
+    let mut inner = false;
     for c in coedges {
         dec.check_deadline()?;
         let use_ = model.coedge(c);
         let edge = model.edge(use_.edge);
         let curve = model.geom().curve(edge.curve);
-        if let Curve::PatchSection(_) = curve {
+        let mut side = None;
+        if !matches!(curve, Curve::PatchSection(_)) {
+            for candidate in [
+                SplineBoundary::VMin,
+                SplineBoundary::VMax,
+                SplineBoundary::UMin,
+                SplineBoundary::UMax,
+            ] {
+                if patch.boundary_orientation(candidate, curve, dec)?.is_some() {
+                    side = Some(candidate);
+                    break;
+                }
+            }
+        }
+        let Some(side) = side else {
+            inner = true;
             let mut from = edge.start.map(|v| model.vertex(v).point);
             let mut to = edge.end.map(|v| model.vertex(v).point);
             if edge.sense == Sense::Reversed {
                 std::mem::swap(&mut from, &mut to);
             }
-            let traced = match curves.entry(use_.edge) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(Arc::new(
-                    catallax_intersect::trace(model.geom(), edge.curve, from, to, dec)?.value,
-                )),
+            let mut reversed = (edge.sense == Sense::Reversed) != (use_.sense == Sense::Reversed);
+            let pieces = if matches!(curve, Curve::PatchSection(_)) {
+                match curves.entry(use_.edge) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(Arc::new(
+                        catallax_intersect::trace(model.geom(), edge.curve, from, to, dec)?.value,
+                    )),
+                }
+                .pieces()
+                .to_vec()
+            } else {
+                // A plane's cut has a closed form in space. In the parameters
+                // it is followed as the section that it is.
+                match catallax_boolean::edge_on_patch(
+                    model,
+                    definition.surface,
+                    patch,
+                    use_.edge,
+                    dec,
+                )? {
+                    None => return Ok(None),
+                    Some(EdgeOnPatch::Row { axis: 1, .. }) => continue,
+                    Some(EdgeOnPatch::Row { at, .. }) => {
+                        lines.push((c, at));
+                        continue;
+                    }
+                    Some(EdgeOnPatch::Section {
+                        branch,
+                        ends: [from, to],
+                        along,
+                    }) => {
+                        reversed ^= !along;
+                        branch
+                            .trace_arc(Some(&from), Some(&to), dec)?
+                            .into_iter()
+                            .map(TracePiece::section)
+                            .collect()
+                    }
+                }
             };
-            let reversed = (edge.sense == Sense::Reversed) != (use_.sense == Sense::Reversed);
-            for piece in traced.pieces() {
+            for piece in &pieces {
                 let Some(middle) = piece.section_parameters(&half, 0, dec)? else {
                     return Ok(None);
                 };
@@ -321,76 +387,87 @@ pub(crate) fn prepare(
                 }
             }
             continue;
+        };
+        // Rows of constant v, and the first row, add nothing.
+        if side == SplineBoundary::UMax {
+            lines.push((c, Real::from_rational(patch.domain()[0][1].clone())));
         }
-        let mut side = None;
-        for candidate in [
-            SplineBoundary::VMin,
-            SplineBoundary::VMax,
-            SplineBoundary::UMin,
-            SplineBoundary::UMax,
-        ] {
-            if patch.boundary_orientation(candidate, curve, dec)?.is_some() {
-                side = Some(candidate);
-                break;
+    }
+    if !inner {
+        return Ok(None);
+    }
+    for (c, at) in lines {
+        dec.check_deadline()?;
+        let use_ = model.coedge(c);
+        let edge = model.edge(use_.edge);
+        let (start, end) = if use_.sense == Sense::Reversed {
+            (edge.end, edge.start)
+        } else {
+            (edge.start, edge.end)
+        };
+        let (Some(start), Some(end)) = (start, end) else {
+            return Ok(None);
+        };
+        let mut ends = Vec::with_capacity(2);
+        for vertex in [start, end] {
+            let point = model.geom().position(model.vertex(vertex).point);
+            let Some(at) = patch.parameters_at(&point, dec)? else {
+                return Ok(None);
+            };
+            ends.push(at[1].clone());
+        }
+        let Some(order) = compare(&ends[0], &ends[1], dec)? else {
+            return Ok(None);
+        };
+        let reversed = match order {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => continue,
+        };
+        let (low, high) = if reversed {
+            (&ends[1], &ends[0])
+        } else {
+            (&ends[0], &ends[1])
+        };
+        // Split the row where it crosses span rows.
+        for row in 0..rows {
+            let cut = |index: usize| Real::from_rational(axes[1].cuts[index].clone());
+            let lo = match compare(low, &cut(row), dec)? {
+                Some(Ordering::Less | Ordering::Equal) => cut(row),
+                Some(Ordering::Greater) => low.clone(),
+                None => return Ok(None),
+            };
+            let hi = match compare(high, &cut(row + 1), dec)? {
+                Some(Ordering::Greater | Ordering::Equal) => cut(row + 1),
+                Some(Ordering::Less) => high.clone(),
+                None => return Ok(None),
+            };
+            if compare(&lo, &hi, dec)? != Some(Ordering::Less) {
+                continue;
             }
-        }
-        match side {
-            None => return Ok(None),
-            // Rows of constant v, and the first row, add nothing.
-            Some(SplineBoundary::VMin | SplineBoundary::VMax | SplineBoundary::UMin) => {}
-            Some(SplineBoundary::UMax) => {
-                let (start, end) = if use_.sense == Sense::Reversed {
-                    (edge.end, edge.start)
-                } else {
-                    (edge.start, edge.end)
-                };
-                let (Some(start), Some(end)) = (start, end) else {
-                    return Ok(None);
-                };
-                let mut ends = Vec::with_capacity(2);
-                for vertex in [start, end] {
-                    let point = model.geom().position(model.vertex(vertex).point);
-                    let Some(at) = patch.parameters_at(&point, dec)? else {
-                        return Ok(None);
-                    };
-                    ends.push(at[1].clone());
-                }
-                let Some(order) = compare(&ends[0], &ends[1], dec)? else {
-                    return Ok(None);
-                };
-                let reversed = match order {
-                    Ordering::Less => false,
-                    Ordering::Greater => true,
-                    Ordering::Equal => continue,
-                };
-                let (low, high) = if reversed {
-                    (&ends[1], &ends[0])
-                } else {
-                    (&ends[0], &ends[1])
-                };
-                // Split the row where it crosses span rows.
-                for row in 0..rows {
-                    let cut = |index: usize| Real::from_rational(axes[1].cuts[index].clone());
-                    let lo = match compare(low, &cut(row), dec)? {
-                        Some(Ordering::Less | Ordering::Equal) => cut(row),
-                        Some(Ordering::Greater) => low.clone(),
-                        None => return Ok(None),
-                    };
-                    let hi = match compare(high, &cut(row + 1), dec)? {
-                        Some(Ordering::Greater | Ordering::Equal) => cut(row + 1),
-                        Some(Ordering::Less) => high.clone(),
-                        None => return Ok(None),
-                    };
-                    if compare(&lo, &hi, dec)? != Some(Ordering::Less) {
+            sources.push(Source::Line {
+                v: [axes[1].local(row, &lo), axes[1].local(row, &hi)],
+            });
+            let source = sources.len() - 1;
+            for column in 0..columns {
+                // The reach is each whole column before the line and the part of
+                // its own column up to it.
+                let cut = |index: usize| Real::from_rational(axes[0].cuts[index].clone());
+                match compare(&at, &cut(column + 1), dec)? {
+                    Some(Ordering::Greater | Ordering::Equal) => {
+                        pending.push((source, Some(far.clone()), [column, row], reversed));
                         continue;
                     }
-                    sources.push(Source::Line {
-                        v: [axes[1].local(row, &lo), axes[1].local(row, &hi)],
-                    });
-                    let source = sources.len() - 1;
-                    for column in 0..columns {
-                        pending.push((source, Some(far.clone()), [column, row], reversed));
+                    Some(Ordering::Less) => {}
+                    None => return Ok(None),
+                }
+                match compare(&at, &cut(column), dec)? {
+                    Some(Ordering::Greater) => {
+                        let reach = axes[0].local(column, &at);
+                        pending.push((source, Some(reach), [column, row], reversed));
                     }
+                    Some(Ordering::Less | Ordering::Equal) => {}
+                    None => return Ok(None),
                 }
             }
         }
@@ -562,7 +639,7 @@ impl Face {
         let base = k.r(self.base.clone());
         let (u, v, rate) = self.chart(&k, &self.sources[term.source]);
         let u = match &term.u {
-            Some(far) => k.r(far.clone()),
+            Some(far) => k.exact(far),
             None => u,
         };
         let reach = u - base;

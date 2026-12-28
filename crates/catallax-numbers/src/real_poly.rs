@@ -25,6 +25,10 @@ enum Coefficients {
     },
 }
 
+/// Whether either end of the unit interval is a root, and a bracket of each
+/// root between them.
+type SimpleRoots = ([bool; 2], Vec<[Rational; 2]>);
+
 impl RealPoly {
     /// Zero in the specified number of variables.
     pub fn zero(nvars: usize) -> Self {
@@ -316,6 +320,180 @@ impl RealPoly {
             }
         }
         Ok(Some(roots))
+    }
+
+    /// As [`Self::real_roots_in_tower`], for the closed unit interval alone.
+    ///
+    /// The rational norm has every root of the polynomial and those of its
+    /// conjugates. Descartes' rule on enclosed Bernstein coefficients isolates
+    /// the polynomial's own roots where they are simple, and a bracket names the
+    /// one of the norm that it holds. An exact sign at each root of the norm,
+    /// which costs far more, is asked only where enclosures cannot tell, as at a
+    /// double root.
+    pub fn unit_roots_in_tower(&self, dec: &mut Decider) -> Result<Option<Vec<Real>>, Refusal> {
+        assert_eq!(self.nvars(), 1);
+        // Without a root here the norm is not needed.
+        let simple = self.simple_unit_roots(dec)?;
+        if simple
+            .as_ref()
+            .is_some_and(|(ends, brackets)| *ends == [false; 2] && brackets.is_empty())
+        {
+            return Ok(Some(Vec::new()));
+        }
+        let Some(split) = dec.real_poly_tower_split(self)? else {
+            return Ok(None);
+        };
+        if split.norm.is_zero() {
+            return Err(Refusal::new(
+                "numbers.zero-polynomial",
+                "every real number is a root",
+            ));
+        }
+        let mut found = crate::UnitRoots::new(&split.norm, dec)?;
+        if let Some((ends, brackets)) = simple
+            && let Some(own) = found.named(&brackets, dec)?
+        {
+            let mut roots = Vec::new();
+            if ends[0] {
+                roots.push(Real::zero());
+            }
+            for index in own {
+                roots.push(found.value(index, dec)?);
+            }
+            if ends[1] {
+                roots.push(Real::one());
+            }
+            return Ok(Some(roots));
+        }
+        let end = |at: Rational| {
+            split
+                .norm
+                .eval(&at)
+                .is_zero()
+                .then(|| Real::from_rational(at))
+        };
+        let mut candidates: Vec<Real> = end(Rational::zero()).into_iter().collect();
+        for index in 0..found.count() {
+            candidates.push(found.value(index, dec)?);
+        }
+        candidates.extend(end(Rational::one()));
+        let mut roots = Vec::new();
+        for candidate in candidates {
+            if norm_root_sign(&split, &candidate, dec)? == Sign::Zero {
+                roots.push(candidate);
+            }
+        }
+        Ok(Some(roots))
+    }
+
+    /// Whether either end of the unit interval is a root, and a narrow bracket of
+    /// each root between them, in increasing order, where enclosures prove every
+    /// one of those simple. `None` says nothing.
+    fn simple_unit_roots(&self, dec: &mut Decider) -> Result<Option<SimpleRoots>, Refusal> {
+        const BITS: u32 = 128;
+        // Halvings that isolate roots, and halvings that narrow one.
+        const DEEP: u32 = 30;
+        const NARROW: u32 = 48;
+        let mut powers: Vec<Real> = Vec::new();
+        for (monomial, coefficient) in self.terms() {
+            let power = monomial.exponents()[0] as usize;
+            if powers.len() <= power {
+                powers.resize(power + 1, Real::zero());
+            }
+            powers[power] = coefficient;
+        }
+        let Some(degree) = powers.len().checked_sub(1).filter(|n| *n > 0) else {
+            return Ok(None);
+        };
+        // The coefficient b_i is the sum of a_j C(i, j) / C(n, j).
+        let choose = |n: usize, k: usize| {
+            (0..k).fold(Rational::one(), |c, i| {
+                &c * &Rational::from_ratio((n - i) as i64, (i + 1) as i64).expect("nonzero")
+            })
+        };
+        let mut enclosed = Vec::with_capacity(powers.len());
+        for value in &powers {
+            enclosed.push(dec.enclose_budgeted_at(value, BITS)?);
+        }
+        let row: Vec<Ball> = (0..=degree)
+            .map(|i| {
+                (0..=i).fold(Ball::from_rational(&Rational::zero(), BITS), |sum, j| {
+                    let share = &choose(i, j) / &choose(degree, j);
+                    sum + &enclosed[j] * &Ball::from_rational(&share, BITS)
+                })
+            })
+            .collect();
+        // An end that is a root is a coefficient known to be zero.
+        let mut ends = [false; 2];
+        for (end, value) in ends
+            .iter_mut()
+            .zip([powers[0].clone(), self.eval_real(&[Real::one()])])
+        {
+            *end = !nonzero(&value, dec)?;
+        }
+        let sign = |ball: &Ball| match (ball.lo().sign(), ball.hi().sign()) {
+            (Sign::Positive, _) => Some(1_i8),
+            (_, Sign::Negative) => Some(-1),
+            _ => None,
+        };
+        // How often the signs change, or nothing where one is open.
+        let changes = |row: &[Ball], ends: [bool; 2]| -> Option<usize> {
+            let last = row.len() - 1;
+            let mut previous = 0;
+            let mut count = 0;
+            for (i, value) in row.iter().enumerate() {
+                if i == 0 && ends[0] || i == last && ends[1] {
+                    continue;
+                }
+                let now = sign(value)?;
+                if previous != 0 && now != previous {
+                    count += 1;
+                }
+                previous = now;
+            }
+            Some(count)
+        };
+        let half = Ball::from_rational(&Rational::from_ratio(1, 2).expect("nonzero"), BITS);
+        let halves = |row: &[Ball]| -> [Vec<Ball>; 2] {
+            let mut row = row.to_vec();
+            let (mut low, mut high) = (vec![row[0].clone()], vec![row[row.len() - 1].clone()]);
+            for count in (1..row.len()).rev() {
+                for i in 0..count {
+                    row[i] = &(&row[i] + &row[i + 1]) * &half;
+                }
+                low.push(row[0].clone());
+                high.push(row[count - 1].clone());
+            }
+            high.reverse();
+            [low, high]
+        };
+        let mut brackets = Vec::new();
+        let unit = [Rational::zero(), Rational::one()];
+        let mut pending = vec![(unit, row, ends, 0)];
+        while let Some(([lo, hi], row, ends, depth)) = pending.pop() {
+            dec.check_deadline()?;
+            let count = changes(&row, ends);
+            if count == Some(0) {
+                continue;
+            }
+            let middle = (&lo + &hi).mul_pow2(-1);
+            let simple = count == Some(1) && !ends[0] && !ends[1];
+            if simple && depth >= NARROW {
+                brackets.push([lo, hi]);
+                continue;
+            }
+            if !simple && depth >= DEEP {
+                return Ok(None);
+            }
+            let [low, high] = halves(&row);
+            // The cut itself must not be a root.
+            if sign(&high[0]).is_none() {
+                return Ok(None);
+            }
+            pending.push(([middle.clone(), hi], high, [false, ends[1]], depth + 1));
+            pending.push(([lo, middle], low, [ends[0], false], depth + 1));
+        }
+        Ok(Some((ends, brackets)))
     }
 
     /// As [`Self::real_roots`], allowing wider isolating brackets after exact
@@ -734,6 +912,24 @@ impl RealPoly {
             return Ok(a == b);
         }
         (self - other).is_zero(dec)
+    }
+
+    /// Certifies whether `other` is a constant multiple of this nonzero
+    /// polynomial.
+    pub fn has_multiple(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        assert_eq!(self.nvars(), other.nvars());
+        let theirs = other.terms();
+        for (monomial, ours) in self.terms() {
+            if !nonzero(&ours, dec)? {
+                continue;
+            }
+            let theirs = theirs
+                .iter()
+                .find(|(place, _)| *place == monomial)
+                .map_or_else(Real::zero, |(_, value)| value.clone());
+            return (&other.scale(&ours) - &self.scale(&theirs)).is_zero(dec);
+        }
+        Ok(false)
     }
 
     /// Sylvester resultant after certifying all coefficient zeros and degrees.

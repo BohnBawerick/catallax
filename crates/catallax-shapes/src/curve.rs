@@ -455,7 +455,10 @@ impl Curve {
                 minor_sq: c.minor_sq.clone(),
             }),
             Self::BSpline(curve) => Self::BSpline(curve.transformed(pose)),
-            Self::Intersection(_) | Self::PatchSection(_) | Self::PatchPair(_) => return None,
+            Self::PatchSection(_) | Self::PatchPair(_) => {
+                return crate::Isometry::from(pose).curve(self);
+            }
+            Self::Intersection(_) => return None,
         })
     }
 

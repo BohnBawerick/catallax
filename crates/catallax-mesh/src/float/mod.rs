@@ -11,13 +11,14 @@ pub(crate) mod evaluate;
 pub(crate) mod grid;
 mod numerical;
 mod sections;
-mod spline;
+pub(crate) mod spline;
 #[doc(hidden)]
 #[path = "trimmed.rs"]
 pub mod trim;
 
 use evaluate::{Projector, align, anchor, describe, finite, point, positive, sub};
 pub use numerical::describe_numerical_body;
+pub(crate) use numerical::describe_readable_numerical;
 
 type Xyz = [f64; 3];
 type Uv = [f64; 2];
@@ -257,6 +258,23 @@ pub fn describe_body(
     body: BodyId,
     options: &DisplayOptions,
 ) -> Result<DisplayDescription, Refusal> {
+    let mut unread = Vec::new();
+    let description = describe_readable(model, body, options, &mut unread)?;
+    match unread.into_iter().next() {
+        Some((_, reason)) => Err(reason),
+        None => Ok(description),
+    }
+}
+
+/// [`describe_body`], with each face that cannot be read left out and named
+/// with the reason. An edge that cannot be sampled has no points, and every
+/// face it bounds is left out.
+pub(crate) fn describe_readable(
+    model: &Model,
+    body: BodyId,
+    options: &DisplayOptions,
+    unread: &mut Vec<(FaceId, Refusal)>,
+) -> Result<DisplayDescription, Refusal> {
     validate_options(options)?;
     let geom = model.geom();
     let faces = model.faces_of_body(body);
@@ -288,15 +306,18 @@ pub fn describe_body(
     }
 
     let mut surfaces = BTreeMap::new();
+    let mut lost = BTreeMap::new();
+    let mut read = |id| {
+        if let Err(reason) = read_surface(model, &mut surfaces, id, origin) {
+            lost.insert(id, reason);
+        }
+    };
     for &id in &faces {
-        let face = model.face(id);
-        read_surface(model, &mut surfaces, face.surface, origin)?;
+        read(model.face(id).surface);
     }
     for &edge in &edges {
         if let catallax_shapes::Curve::Intersection(c) = geom.curve(model.edge(edge).curve) {
-            for surface in c.surfaces {
-                read_surface(model, &mut surfaces, surface, origin)?;
-            }
+            c.surfaces.into_iter().for_each(&mut read);
         }
     }
     let reader = edges::Reader {
@@ -310,17 +331,18 @@ pub fn describe_body(
         version: DISPLAY_DESCRIPTION_VERSION,
         origin,
         edges: Vec::with_capacity(edges.len()),
-        faces: Vec::with_capacity(faces.len()),
+        faces: Vec::new(),
     };
     let mut edge_index = BTreeMap::new();
     let mut remaining = options.max_edge_points;
+    let unsampled = |edge: EdgeId| {
+        failed(format!(
+            "edge {edge:?} ({:?}) could not be sampled",
+            geom.curve(model.edge(edge).curve).kind()
+        ))
+    };
     for edge in edges {
-        let points = reader.edge(edge, remaining).ok_or_else(|| {
-            failed(format!(
-                "edge {edge:?} ({:?}) could not be sampled",
-                geom.curve(model.edge(edge).curve).kind()
-            ))
-        })?;
+        let points = reader.edge(edge, remaining).unwrap_or_default();
         remaining -= points.len();
         edge_index.insert(edge, result.edges.len());
         result.edges.push(DisplayEdge { edge, points });
@@ -330,11 +352,14 @@ pub fn describe_body(
     for &f in &faces {
         *remaining_uses.entry(model.face(f).surface).or_default() += 1;
     }
-    for face in faces {
+    let mut read_face = |face: FaceId| -> Result<DisplayFace, Refusal> {
         let f = model.face(face);
         let source = geom.surface(f.surface);
         let count = remaining_uses.get_mut(&f.surface).unwrap();
         *count -= 1;
+        if let Some(reason) = lost.get(&f.surface) {
+            return Err(reason.clone());
+        }
         let surface = if *count == 0 {
             surfaces.remove(&f.surface).unwrap()
         } else {
@@ -374,6 +399,9 @@ pub fn describe_body(
                         let coedge = model.coedge(coedge);
                         let edge = edge_index[&coedge.edge];
                         let points = &result.edges[edge].points;
+                        if points.is_empty() {
+                            return Err(unsampled(coedge.edge));
+                        }
                         let samples_for_use = (0..points.len())
                             .map(|i| {
                                 let point = if coedge.sense == Sense::Same {
@@ -411,15 +439,23 @@ pub fn describe_body(
         }
         let periods = chart.periods;
         let reversed = f.sense == Sense::Reversed;
-        result.faces.push(DisplayFace {
+        Ok(DisplayFace {
             face,
             reversed,
             surface,
             bounds,
             periods,
             loops,
-        });
+        })
+    };
+    let mut described = Vec::with_capacity(faces.len());
+    for face in faces {
+        match read_face(face) {
+            Ok(read) => described.push(read),
+            Err(reason) => unread.push((face, reason)),
+        }
     }
+    result.faces = described;
     Ok(result)
 }
 

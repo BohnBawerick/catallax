@@ -134,81 +134,6 @@ impl Bounds {
     }
 }
 
-/// Boxes kept as a tree of boxes, each group halved along its longest side,
-/// so that the boxes that hold a point are found without asking every one.
-pub(crate) struct BoxTree {
-    nodes: Vec<(Bounds, Group)>,
-}
-
-/// A group of a [`BoxTree`]: a few boxes, or its two halves.
-enum Group {
-    Few(Vec<usize>),
-    Halves([usize; 2]),
-}
-
-impl BoxTree {
-    /// How many boxes a group is left with before it is halved no further.
-    const FEW: usize = 8;
-
-    pub fn new(boxes: &[Bounds]) -> Self {
-        let mut tree = Self { nodes: Vec::new() };
-        if !boxes.is_empty() {
-            tree.group(boxes, (0..boxes.len()).collect());
-        }
-        tree
-    }
-
-    fn group(&mut self, boxes: &[Bounds], mut own: Vec<usize>) -> usize {
-        let mut all = Bounds::EMPTY;
-        for i in &own {
-            all.join(&boxes[*i]);
-        }
-        let at = self.nodes.len();
-        self.nodes.push((all, Group::Few(Vec::new())));
-        let side = |k: usize| all.high[k] - all.low[k];
-        let axis = (0..3)
-            .max_by(|a, b| side(*a).total_cmp(&side(*b)))
-            .unwrap_or(0);
-        let middle = |i: &usize| boxes[*i].low[axis] + boxes[*i].high[axis];
-        own.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
-        // Boxes that all lie on one another are not parted by halving.
-        if own.len() <= Self::FEW || middle(&own[0]) >= middle(&own[own.len() - 1]) {
-            self.nodes[at].1 = Group::Few(own);
-        } else {
-            let far = own.split_off(own.len() / 2);
-            let halves = [self.group(boxes, own), self.group(boxes, far)];
-            self.nodes[at].1 = Group::Halves(halves);
-        }
-        at
-    }
-
-    /// The boxes that hold a point, and how many boxes were asked on the
-    /// way: those of the groups and those found.
-    pub fn holding(&self, boxes: &[Bounds], p: V) -> (Vec<usize>, u64) {
-        let (mut found, mut asked) = (Vec::new(), 0);
-        let mut left = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![0]
-        };
-        while let Some(at) = left.pop() {
-            let (all, group) = &self.nodes[at];
-            asked += 1;
-            if !all.holds(p) {
-                continue;
-            }
-            match group {
-                Group::Few(own) => {
-                    asked += own.len() as u64;
-                    found.extend(own.iter().copied().filter(|i| boxes[*i].holds(p)));
-                }
-                Group::Halves(halves) => left.extend(halves),
-            }
-        }
-        (found, asked)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Frame {
     pub o: V,
@@ -513,6 +438,16 @@ impl<const D: usize> Spline<D> {
         }
         out
     }
+    /// Into how many equal parts each stretch between two knots is cut for
+    /// [`summed`]: one where the curve is a polynomial that the rule sums
+    /// exactly, and four where it has weights or a higher degree.
+    pub fn parts(&self) -> u32 {
+        if self.weights.is_some() || self.degree > 8 {
+            4
+        } else {
+            1
+        }
+    }
     /// The distinct knots inside a range, with its ends.
     pub fn breaks(&self, range: [f64; 2]) -> Vec<f64> {
         let mut out = vec![range[0]];
@@ -524,6 +459,43 @@ impl<const D: usize> Spline<D> {
         out.push(range[1]);
         out
     }
+}
+
+/// The integral of `of` over the stretches between `breaks`, each cut into
+/// `parts` equal parts and summed by Gauss's rule with eight points. The
+/// rule is exact for a polynomial of degree 15, so the area that a spline of
+/// degree 8 sweeps between two knots is summed to the last digit.
+///
+/// Every area that a boundary holds is summed by this, in space and in the
+/// parameters of a surface. Chords instead make a boundary's area depend on
+/// how it is cut into edges, by more than a thin face is wide.
+pub(crate) fn summed<const N: usize>(
+    breaks: &[f64],
+    parts: u32,
+    of: impl Fn(f64) -> [f64; N],
+) -> [f64; N] {
+    const GAUSS: [(f64, f64); 4] = [
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_5),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_3),
+    ];
+    let mut sum = [0.0; N];
+    for pair in breaks.windows(2) {
+        let wide = (pair[1] - pair[0]) / f64::from(parts);
+        for part in 0..parts {
+            let middle = pair[0] + (f64::from(part) + 0.5) * wide;
+            for (x, weight) in GAUSS {
+                for side in [-1.0, 1.0] {
+                    let value = of(middle + 0.5 * wide * side * x);
+                    for k in 0..N {
+                        sum[k] += 0.5 * wide * weight * value[k];
+                    }
+                }
+            }
+        }
+    }
+    sum
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -764,10 +736,7 @@ impl Curve {
     /// wherever `o` is and however the boundary is cut into edges (Green's
     /// theorem). A line and a conic have it in closed form: about its centre a
     /// conic sweeps at a constant rate, or for a parabola as the square of its
-    /// parameter. A spline is summed between its knots by Gauss's rule with
-    /// eight points, which is exact for the polynomial that `p x p'` is there
-    /// up to degree 8; a spline with weights or of a higher degree is summed
-    /// over quarters of each span.
+    /// parameter. A spline is summed between its knots ([`summed`]).
     pub fn swept(&self, [low, high]: [f64; 2], o: V) -> V {
         let (from, to) = (self.point(low), self.point(high));
         // About another point than the centre, the chord adds its share.
@@ -781,33 +750,10 @@ impl Curve {
                 let cubes = high * high * high - low * low * low;
                 about(f.o, mul(f.z, -2.0 / 3.0 * focal * focal * cubes))
             }
-            Self::Spline(s) => {
-                const GAUSS: [(f64, f64); 4] = [
-                    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
-                    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
-                    (0.796_666_477_413_626_7, 0.222_381_034_453_374_5),
-                    (0.960_289_856_497_536_3, 0.101_228_536_290_376_3),
-                ];
-                let parts = if s.weights.is_some() || s.degree > 8 {
-                    4
-                } else {
-                    1
-                };
-                let mut sum = [0.0; 3];
-                for pair in s.breaks([low, high]).windows(2) {
-                    for part in 0..parts {
-                        let wide = (pair[1] - pair[0]) / f64::from(parts);
-                        let middle = pair[0] + (f64::from(part) + 0.5) * wide;
-                        for (x, weight) in GAUSS {
-                            for side in [-1.0, 1.0] {
-                                let (p, d) = self.at(middle + 0.5 * wide * side * x);
-                                sum = along(sum, cross(sub(p, o), d), 0.25 * wide * weight);
-                            }
-                        }
-                    }
-                }
-                sum
-            }
+            Self::Spline(s) => summed(&s.breaks([low, high]), s.parts(), |t| {
+                let (p, d) = self.at(t);
+                mul(cross(sub(p, o), d), 0.5)
+            }),
         }
     }
     /// Parameters to measure a curve's part at: 17 evenly spaced, and for a

@@ -1913,7 +1913,7 @@ mod tests {
             seed: [f64; 2],
             spend: &mut dyn FnMut() -> Option<()>,
         ) -> Option<[f64; 2]> {
-            crate::numerical::gap::nearest_within(|uv| self.point(uv), target, seed, spend)
+            crate::numerical::gap::nearest_within(|uv| self.point(uv), target, 1.0, seed, spend)
         }
     }
 

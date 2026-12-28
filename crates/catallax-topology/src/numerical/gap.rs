@@ -497,12 +497,18 @@ pub(in crate::numerical) fn nearest_on_curves(
     seed: [f64; 2],
     spend: impl FnMut() -> Option<()>,
 ) -> Option<[f64; 2]> {
+    let size = [a.bounding_box(), b.bounding_box()]
+        .iter()
+        .flatten()
+        .flatten()
+        .fold(0.0_f64, |most, x| most.max(x.abs()));
     nearest_within(
         |at| {
             let (p, q) = (a.point(at[0]), b.point(at[1]));
             std::array::from_fn(|axis| p[axis] - q[axis])
         },
         &[0.0; 3],
+        size,
         seed,
         spend,
     )

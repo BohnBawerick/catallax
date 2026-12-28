@@ -277,36 +277,43 @@ impl<const D: usize> Spline<D> {
         Axis::taken(self.degree, &self.knots, &[], self.controls.len())
     }
     pub fn at(&self, t: f64) -> ([f64; D], [f64; D]) {
-        let [p, d, _] = self.jet(t);
+        let [p, d] = self.jet(t);
         (p, d)
     }
-    /// The point and its first two derivatives, held to the ends.
-    fn jet(&self, t: f64) -> [[f64; D]; 3] {
+    /// The point and its first derivatives, up to two, held to the ends.
+    fn jet<const O: usize>(&self, t: f64) -> [[f64; D]; O] {
+        let mut out = [[0.0; D]; O];
         let [low, high] = self.domain();
         if low >= high {
-            return [self.controls[0], [0.0; D], [0.0; D]];
+            out[0] = self.controls[0];
+            return out;
         }
         let axis = self.axis();
         let t = t.clamp(low, high);
         let s = axis.span(t, Knot::Starts);
-        let rows = axis.rows::<3>(s, t);
-        let (mut sums, mut weights) = ([[0.0; D]; 3], [0.0; 3]);
-        for i in 0..=self.degree {
-            let at = s - self.degree + i;
-            let weight = self.weights.as_ref().map_or(1.0, |w| w[at]);
-            for k in 0..3 {
-                let share = rows[k][i] * weight;
+        let mut weights = [0.0; O];
+        for (k, row) in axis.rows::<O>(s, t).iter().enumerate() {
+            for (i, share) in row.iter().enumerate() {
+                let at = s - self.degree + i;
+                let share = share * self.weights.as_ref().map_or(1.0, |w| w[at]);
                 weights[k] += share;
                 for x in 0..D {
-                    sums[k][x] += share * self.controls[at][x];
+                    out[k][x] += share * self.controls[at][x];
                 }
             }
         }
-        let [w, dw, ddw] = weights;
-        let p: [f64; D] = std::array::from_fn(|x| sums[0][x] / w);
-        let d: [f64; D] = std::array::from_fn(|x| (sums[1][x] - p[x] * dw) / w);
-        let e = std::array::from_fn(|x| (sums[2][x] - 2.0 * d[x] * dw - p[x] * ddw) / w);
-        [p, d, e]
+        // The quotient's derivatives, each from those before it.
+        for k in 0..O {
+            for x in 0..D {
+                let taken = match k {
+                    0 => 0.0,
+                    1 => out[0][x] * weights[1],
+                    _ => 2.0 * out[1][x] * weights[1] + out[0][x] * weights[2],
+                };
+                out[k][x] = (out[k][x] - taken) / weights[0];
+            }
+        }
+        out
     }
     /// Whether points of it can be worked out: a knot vector with a width, of no
     /// higher a degree than there is room for.
@@ -471,6 +478,12 @@ impl Curve {
     }
     /// The point and its first derivative.
     pub fn at(&self, t: f64) -> (V, V) {
+        if let Self::Spline(s) = self {
+            let [low, high] = s.domain();
+            let (p, d) = s.at(t);
+            // Past its ends a spline runs on along its end tangent.
+            return (along(p, d, t - t.clamp(low, high)), d);
+        }
         let [p, d, _] = self.jet(t);
         (p, d)
     }
@@ -480,14 +493,11 @@ impl Curve {
             Self::Line { o, d } => [along(*o, *d, t), *d, [0.0; 3]],
             Self::Spline(s) => {
                 let [low, high] = s.domain();
-                let [p, d, bend] = s.jet(t);
-                // Past its ends a spline runs on along its end tangent.
-                if t < low {
-                    [along(p, d, t - low), d, [0.0; 3]]
-                } else if t > high {
-                    [along(p, d, t - high), d, [0.0; 3]]
+                if (low..=high).contains(&t) {
+                    s.jet(t)
                 } else {
-                    [p, d, bend]
+                    let (p, d) = self.at(t);
+                    [p, d, [0.0; 3]]
                 }
             }
             Self::Ellipse { .. } | Self::Hyperbola { .. } | Self::Parabola { .. } => {
@@ -530,7 +540,13 @@ impl Curve {
         conic.between([from, inner.get(after).copied().unwrap_or(high)], x)
     }
     pub fn point(&self, t: f64) -> V {
-        self.at(t).0
+        match self {
+            Self::Spline(s) if (s.domain()[0]..=s.domain()[1]).contains(&t) => {
+                let [p] = s.jet(t);
+                p
+            }
+            _ => self.at(t).0,
+        }
     }
     pub fn tangent(&self, t: f64) -> Option<V> {
         unit(self.at(t).1)
@@ -1617,7 +1633,11 @@ impl Surface {
         }
     }
     pub fn point(&self, uv: Uv) -> V {
-        self.at(uv).0
+        match (self, self.round()) {
+            (_, Some((f, round))) => round.point(&f.own(), uv).0,
+            (Self::Patch(p), _) => p.net().point(uv),
+            _ => self.at(uv).0,
+        }
     }
     /// The surface's own unit normal, the direction of `Su x Sv`.
     pub fn normal_at(&self, uv: Uv) -> Option<V> {

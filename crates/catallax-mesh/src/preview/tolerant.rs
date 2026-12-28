@@ -922,6 +922,21 @@ fn build_once(
                     });
                     let near = near.unwrap_or_default();
                     let closure = Closure::of(carrier.charts(), recorded, near);
+                    let turning = Turning {
+                        carrier: &carrier,
+                        closure: &closure,
+                    };
+                    for boundary in 0..face.loops.len() {
+                        for trim in face_trims
+                            .get(&(face.name.as_str(), boundary))
+                            .into_iter()
+                            .flatten()
+                        {
+                            let stations = trim.samples.iter();
+                            turning
+                                .look_past(stations.map(|sample| sample.surface.parameters), dec)?;
+                        }
+                    }
                     entry.insert((carrier, closure))
                 }
             };
@@ -1001,16 +1016,28 @@ fn build_once(
                                 let project = |start, dec: &mut Decider| {
                                     display.project(target, start, dec).map_err(source_error)
                                 };
-                                let beside = surface_of_face.beside_pole(
-                                    target,
-                                    chart.start(seed).parameters,
-                                    dec,
-                                )?;
-                                let beside = beside.filter(|(_, off)| *off <= chord);
-                                let start = beside
-                                    .and_then(|(uv, _)| display.location(chart.wrap(uv)).ok());
-                                let mut projection =
-                                    project(start.or(Some(chart.start(seed))), dec)?;
+                                let start = chart.start(seed);
+                                let mut projection = project(Some(start), dec)?;
+                                // A corner may lie beside a pole, or another
+                                // point where the search did not get there.
+                                // Between corners, a chord that turns far asks
+                                // for the poles below.
+                                let asks = projection.residual_mm > chord
+                                    || surface_of_face.known_pole()
+                                    || corners.contains_key(&index)
+                                        && surface_of_face
+                                            .narrow(projection.location.parameters, dec)?;
+                                if asks
+                                    && let Some((uv, off)) = surface_of_face.beside_pole(
+                                        target,
+                                        start.parameters,
+                                        dec,
+                                    )?
+                                    && off <= chord
+                                    && let Ok(place) = display.location(chart.wrap(uv))
+                                {
+                                    projection = project(Some(place), dec)?;
+                                }
                                 // The evidence keeps the start of a search that
                                 // failed. The node before this one, or the
                                 // nearest of a grid, can still lead to the point.
@@ -1106,6 +1133,9 @@ fn build_once(
                                 let places =
                                     surface_of_face.round_poles(&piece, &mut along, dec)?;
                                 if !places.is_empty() {
+                                    // The face was read before its pole was
+                                    // known.
+                                    kept.places.retain(|place, _| place.0 != face_index);
                                     requests
                                         .entry(edge.name.clone())
                                         .or_default()

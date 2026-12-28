@@ -459,6 +459,45 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         Ok(None)
     }
 
+    /// Looks for the poles of a face whose boundary, at stations in order, turns so
+    /// far between two of them that it may pass one.
+    pub(super) fn look_past(
+        &self,
+        mut stations: impl Iterator<Item = Uv>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let Some(mut last) = stations.next() else {
+            return Ok(());
+        };
+        let mut far = [false; 2];
+        for next in stations {
+            for (axis, period) in self.closure.periods.iter().enumerate() {
+                if let Some(period) = period {
+                    let turn = (next[axis] - last[axis]) / period;
+                    far[axis] |= (turn - turn.round()).abs() > ASKS_FOR_POLES;
+                }
+            }
+            last = next;
+        }
+        for axis in (0..2).filter(|axis| far[*axis]) {
+            self.poles(axis, dec)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a pole of the surface has been found, by whoever asked.
+    pub(super) fn known_pole(&self) -> bool {
+        let known = self.closure.poles.iter().filter_map(OnceCell::get);
+        known.into_iter().any(|poles| !poles.at.is_empty())
+    }
+
+    /// Whether the turning circle through a place is so narrow that a search, which
+    /// is right to a ten-millionth of a millimetre, does not tell the way round it.
+    pub(super) fn narrow(&self, uv: Uv, dec: &mut Decider) -> Result<bool, Refusal> {
+        const NARROW_MM: f64 = 1e-2;
+        Ok(self.width(0, uv, dec)?.min(self.width(1, uv, dec)?) <= NARROW_MM)
+    }
+
     /// The place of a point beside a pole, and how far off it is.
     ///
     /// Beside a pole the parameters are polar: one is the way out from it and the

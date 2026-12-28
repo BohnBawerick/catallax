@@ -172,38 +172,14 @@ pub fn climb(
             }
         };
         let slopes = [a * (1.0 + damping), b, c * (1.0 + damping)];
-        let mut go = |step: Uv| {
-            let next = inside([uv[0] + step[0], uv[1] + step[1]]);
-            let there = jet(next)?;
-            Some((next, there, length(sub(target, there.p))))
-        };
-        let (mut next, mut there, mut reached) = go(if bends {
+        let step = if bends {
             step([p, q, s], 0.0)
         } else {
             step(slopes, 1e-14)
-        })?;
-        if bends {
-            // Far from the foot the bends may say little of the way to it. That
-            // shows where the distance falls by less than a quarter of what they
-            // tell, the usual measure of a trust region (Nocedal and Wright,
-            // "Numerical Optimization", 2006, chapter 4). Then the step of the
-            // slopes is tried as well, and the one that leads nearer is taken.
-            //
-            // Where it falls by more than twice what they tell, the step went
-            // over a fold into the fall toward another place. A point about as
-            // far off as the surface bends does that: nothing holds it there.
-            // Steps lead to the place below their start, so that one is not taken.
-            let [x, y] = [next[0] - uv[0], next[1] - uv[1]];
-            let told = pull[0] * x + pull[1] * y - 0.5 * (p * x * x + 2.0 * q * x * y + s * y * y);
-            let fell = 0.5 * (gap - reached) * (gap + reached);
-            let over = fell > 2.0 * told + gap * stop;
-            if over || fell + gap * stop < 0.25 * told {
-                let other = go(step(slopes, 1e-14))?;
-                if over || other.2 < reached {
-                    (next, there, reached) = other;
-                }
-            }
-        }
+        };
+        let next = inside([uv[0] + step[0], uv[1] + step[1]]);
+        let there = jet(next)?;
+        let reached = length(sub(target, there.p));
         let after = pulls(next, &there);
         // Near the foot of a point off the carrier the distance turns so slowly
         // that rounding hides a move. There the pull tells which place is it.

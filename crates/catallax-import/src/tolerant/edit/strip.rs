@@ -54,9 +54,19 @@ impl Support {
         if self.own.at_border(own.uv) && !Arc::ptr_eq(&self.own, &self.surface) {
             let on = self.surface.foot_from(p, own.uv);
             // A bent face carried on may fold over. Past the fold it shows its
-            // other side, and is no part of the face: the border is the end.
+            // other side, and is no part of the face: the border is the end,
+            // and the distance grows straight away from the place on it.
             if dot(on.normal, own.normal) > 0.0 {
                 return on;
+            }
+            let way = sub(p, self.own.point(own.uv));
+            let (gap, side) = (norm(way), 1.0_f64.copysign(own.signed));
+            if gap > 1e-9 {
+                return Foot {
+                    signed: side * gap,
+                    normal: mul(way, side / gap),
+                    ..own
+                };
             }
         }
         own
@@ -1545,7 +1555,7 @@ mod tests {
                                     dot(way, start.normal) > 0.0,
                                     "{name}: the back of the face at {u}, {share} of the way, {reach} off"
                                 );
-                                assert!(off.abs() <= start.signed.abs() + 1e-9);
+                                assert!(off.abs() <= dist(p, on.own.point(start.uv)) + 1e-9);
                                 if share < 1.0 {
                                     assert!(
                                         (off - reach).abs() < 1e-7,

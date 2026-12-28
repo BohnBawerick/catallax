@@ -205,8 +205,12 @@ pub(super) fn rolls_on([c, way]: [V; 2], [next, then]: [V; 2], radius: f64) -> b
     const KEEPS: f64 = 0.7;
     let step = sub(next, c);
     let long = norm(step);
+    // An edge may turn at a point by as much as counts for smooth. The plane
+    // square to it turns with it, and the centre steps to and fro by no more than
+    // this. No other ball lies as near.
     dot(way, then) > KEEPS
-        && (long < 1e-6 * radius || dot(step, way) > KEEPS * long && dot(step, then) > KEEPS * long)
+        && (long < 4.0 * SMOOTH * radius
+            || dot(step, way) > KEEPS * long && dot(step, then) > KEEPS * long)
 }
 
 /// An edge with the faces its strip rests on.
@@ -273,11 +277,23 @@ pub(super) struct Wedge {
     known: Arc<Vec<Start>>,
     /// The farthest that an edge is from the curve that stands for it.
     wide: f64,
+    /// No section is wider than this by much.
+    most: f64,
 }
 
 impl Wedge {
     pub fn of(side: &Side<'_>, range: [f64; 2]) -> Self {
+        let wide = side.path.as_ref().map_or(0.0, |path| path.wide);
+        let size = match side.blend {
+            Blend::Round(r) => r,
+            Blend::Bevel(_) => 0.0,
+        };
+        let offs = side.known.iter().map(|(_, off)| match side.blend {
+            Blend::Round(_) => norm(off[0]),
+            Blend::Bevel(_) => norm(off[0]).max(norm(off[1])),
+        });
         Self {
+            most: (offs.fold(0.0, f64::max) + size).max(wide),
             curve: Arc::clone(side.curve()),
             range,
             own: side.own.clone(),
@@ -287,7 +303,7 @@ impl Wedge {
             ball: side.ball,
             hand: side.hand,
             known: Arc::clone(&side.known),
-            wide: side.path.as_ref().map_or(0.0, |path| path.wide),
+            wide,
         }
     }
 
@@ -337,6 +353,20 @@ impl Wedge {
             }
         }
         let (gap, t) = best;
+        // Most points asked about are far off, and a section there is a search
+        // for nothing.
+        if gap > 2.0 * self.most + tol {
+            return false;
+        }
+        // A section is a search, and the sides of the faces are one look each.
+        let side = |i: usize| {
+            [&self.own[i], &self.on[i]]
+                .iter()
+                .any(|face| self.ball * face.off(x).0 >= -tol)
+        };
+        if !side(0) || !side(1) {
+            return false;
+        }
         let Some(s) = bed.section(t).or_else(|| bed.section(t.clamp(a, b))) else {
             return false;
         };
@@ -346,14 +376,6 @@ impl Wedge {
                 .map(|q| norm(sub(*q, p)))
                 .fold(self.wide, f64::max);
         if gap > 1.1 * wide + tol {
-            return false;
-        }
-        let side = |i: usize| {
-            [&self.own[i], &self.on[i]]
-                .iter()
-                .any(|face| self.ball * face.off(x).0 >= -tol)
-        };
-        if !side(0) || !side(1) {
             return false;
         }
         let inner = size / speed;
@@ -410,7 +432,7 @@ impl Bed<'_> {
         on: &mut [Support; 2],
         over: Over<'_>,
     ) -> Option<Section> {
-        let least = 1e-3 * (t - from.0).abs();
+        let least = 1e-2 * (t - from.0).abs();
         let (mut last, mut to) = (from, t);
         for _ in 0..256 {
             let mut next = on.clone();
@@ -1010,22 +1032,26 @@ fn read_edge(side: &Side<'_>, dec: &mut Decider) -> Result<EdgeRead, Refusal> {
     };
     out.push((own, [start, to]));
     // A corner of the edge may be on the border that its contact goes over, but
-    // for the last digits. What is left between the two is no stretch.
+    // for the last digits. What is left between the two is no stretch. At an end
+    // of the edge the next one starts at the border all the same, where the two
+    // faces change over, and the strip beside it comes up to there.
     let short = |range: [f64; 2]| e.curve.length(range) < NEXT;
+    let closed = e.ends[0] == e.ends[1];
     while out.len() > 1
         && let Some(k) = out.iter().position(|(_, range)| short(*range))
     {
         let (_, range) = out.remove(k);
-        if k > 0 {
+        if k > 0 && (k < out.len() || closed) {
             out[k - 1].1[1] = range[1];
-        } else {
+        } else if k == 0 && closed {
             out[0].1[0] = range[0];
         }
     }
     let known = Arc::new(known);
     // At its ends an edge may have no section though it has some all along: the
     // ball is as much too large there.
-    for (at, t) in [(0, from), (out.len() - 1, to)] {
+    let last = out.len() - 1;
+    for (at, t) in [(0, out[0].1[0]), (last, out[last].1[1])] {
         let there = Side {
             on: out[at].0.map(|face| side.supports.of(face)),
             known: Arc::clone(&known),

@@ -5,9 +5,15 @@
 //! the centre of such a ball, found on the faces alone, the body's boundary is
 //! one radius away in every direction of that arc.
 
+use std::collections::BTreeMap;
+
 use catallax_features::form::form_surface;
-use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_features::{
+    EvaluationOutcome, ImportFiles, TolerantEvaluation, evaluate_incremental_outcome,
+};
 use catallax_import::tolerant::edit::{Blend, EditSolid};
+use catallax_import::tolerant::opened::BodyView;
+use catallax_mesh::preview::{PreviewOptions, preview_tolerant_body};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Recipe, StepId};
 use catallax_topology::numerical::DEFAULT_WORK;
@@ -105,6 +111,122 @@ fn balls_on_form(name: &str, level: f64, radius: f64, outside: bool) -> Vec<Ball
     out
 }
 
+/// A form cut level, or on a plate, and what is left below the level cut away.
+struct Rim {
+    form: &'static str,
+    level: i32,
+    /// A point near the edge that the round is asked for.
+    near: [&'static str; 3],
+    /// Whether the form stands on a plate, with the ball outside it.
+    plate: bool,
+    /// How far the boundary may be from a ball where it rests on two places at
+    /// once, or nothing where it nowhere does.
+    slack: f64,
+}
+
+fn rim(form: &'static str, level: i32, near: [&'static str; 3]) -> Rim {
+    Rim {
+        form,
+        level,
+        near,
+        plate: form == "pod",
+        slack: 1e-5,
+    }
+}
+
+impl Rim {
+    fn recipe(&self, radius: &str) -> Recipe {
+        let level = self.level;
+        let mut steps = vec![json!({"id": "form", "op": "form", "cage": fixture(self.form)})];
+        if self.plate {
+            steps.extend([
+                block("tool", [-100, -45, -8], [200, 90, 8]),
+                boolean("both", "union", "form", "tool"),
+                block("low", [-200, -200, -408], [400, 400, 400]),
+                boolean("cut", "subtract", "both", "low"),
+            ]);
+        } else {
+            steps.extend([
+                block("tool", [-200, -200, level - 400], [400, 400, 400]),
+                boolean("cut", "subtract", "form", "tool"),
+            ]);
+        }
+        steps.push(
+            json!({"id": "round", "op": "fillet", "body": "cut", "radius": radius,
+            "edges": [{"between": [{"step": "tool"}, {"step": "form"}], "near": self.near}]}),
+        );
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": self.form,
+            "steps": steps, "result": "round"});
+        Recipe::parse(&recipe.to_string()).unwrap()
+    }
+
+    /// Rounds the rim within half the work of a step, and holds the result to
+    /// every ball found on the form's faces alone.
+    fn rolls(&self, radius: &str) {
+        let name = format!("{} at {} rounded {radius}", self.form, self.level);
+        let (built, work) = with_operation_budget(DEFAULT_WORK, || build(&self.recipe(radius)));
+        let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let EvaluationOutcome::Tolerant(result) = built else {
+            panic!("{name}: a rounded form states a tolerance")
+        };
+        assert!(work.used < DEFAULT_WORK / 2, "{name}: {work:?}");
+        let tolerance = result.tolerance_mm().to_f64_nearest();
+        assert!(tolerance < self.slack, "{name}: {tolerance}");
+        let step = StepId::new("again").unwrap();
+        let dec = &mut Decider::default();
+        let solid = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
+        let radius: f64 = radius.parse().unwrap();
+        let balls = balls_on_form(self.form, f64::from(self.level), radius, self.plate);
+        assert!(balls.len() >= 12, "{name}: {}", balls.len());
+        assert_eq!(
+            off_the_ball(&solid, &balls, radius, self.plate),
+            None,
+            "{name}"
+        );
+        // The drawing leaves no face out and closes.
+        let drawn = drawn_volume(&result).unwrap_or_else(|open| panic!("{name}: {open}"));
+        assert!(drawn > 0.0, "{name}");
+    }
+}
+
+fn build(recipe: &Recipe) -> Result<EvaluationOutcome, catallax_features::BuildError> {
+    evaluate_incremental_outcome(recipe, None, &ImportFiles::new(), &mut Decider::default())
+}
+
+/// The volume of a body as it is drawn, or what keeps the drawing from closing.
+fn drawn_volume(result: &TolerantEvaluation) -> Result<f64, String> {
+    let mut volume = 0.0;
+    for i in 0..result.opened().bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = result.opened().body(i) else {
+            return Err(format!("body {i} has no drawing within a tolerance"));
+        };
+        let dec = &mut Decider::default();
+        let mesh = preview_tolerant_body(import, body, &PreviewOptions::default(), dec).unwrap();
+        if let Some(omission) = mesh.omitted.first() {
+            return Err(format!("{omission:?}"));
+        }
+        let mut uses: BTreeMap<[usize; 2], i32> = BTreeMap::new();
+        for triangle in &mesh.triangles {
+            let [a, b, c] = triangle.vertices;
+            for [x, y] in [[a, b], [b, c], [c, a]] {
+                *uses.entry([x.min(y), x.max(y)]).or_default() += if x < y { 1 } else { -1 };
+            }
+            let [p, q, r] = [a, b, c].map(|v| mesh.positions[v]);
+            volume += (0..3)
+                .map(|k| {
+                    let (l, m) = ((k + 1) % 3, (k + 2) % 3);
+                    p[k] * (q[l] * r[m] - q[m] * r[l])
+                })
+                .sum::<f64>()
+                / 6.0;
+        }
+        if let Some((edge, _)) = uses.iter().find(|(_, sum)| **sum != 0) {
+            return Err(format!("open at {:?}", mesh.positions[edge[0]]));
+        }
+    }
+    Ok(volume)
+}
+
 /// Rims of forms as a recipe makes and rounds them, from an edge that is near
 /// a point: the run goes on from there over every face of the rim.
 ///
@@ -114,55 +236,99 @@ fn balls_on_form(name: &str, level: f64, radius: f64, outside: bool) -> Vec<Ball
 /// a hundred times as long, and refused from this edge.
 #[test]
 fn a_ball_rolls_round_the_rims_of_forms() {
-    let below = |level: i32| {
-        vec![
-            block("tool", [-200, -200, level - 400], [400, 400, 400]),
-            boolean("cut", "subtract", "form", "tool"),
-        ]
+    rim("pod", 0, ["-60", "15", "0"]).rolls("5");
+    rim("bottle", 5, ["13", "30", "5"]).rolls("4");
+    rim("mouse", 0, ["48.6", "6.9", "0"]).rolls("3");
+    rim("palm-stone", 0, ["17", "26", "0"]).rolls("3");
+}
+
+/// Beside a bend little wider than the ball, planes square to the edge cross
+/// each other before they reach the ball's centre, and the edges there were left
+/// out. At 8 mm the centre all but stands still while the edge goes round.
+#[test]
+fn a_ball_rolls_round_bends_little_wider_than_itself() {
+    let mouse = rim("mouse", 0, ["48.6", "6.9", "0"]);
+    mouse.rolls("8");
+    mouse.rolls("12");
+    rim("mouse", 4, ["48.6", "6.9", "4"]).rolls("7");
+    rim("palm-stone", 0, ["17", "26", "0"]).rolls("12");
+}
+
+/// The plane square to the edge also holds a ball on the other side of the pod.
+/// The search went over to that one.
+#[test]
+fn a_ball_stays_on_its_side_of_a_nose() {
+    rim("pod", 0, ["-60", "15", "0"]).rolls("16");
+}
+
+/// The ball goes over a corner of a face 0.013 mm before it comes to the end of
+/// an edge, and 0.1 mm before it at 5.5 mm. A strip that short showed the last
+/// digits of the edge's own direction, and folded.
+#[test]
+fn a_ball_goes_over_a_face_next_to_an_edges_end() {
+    let mouse = rim("mouse", 4, ["48.6", "6.9", "4"]);
+    mouse.rolls("4.5");
+    mouse.rolls("5.5");
+}
+
+/// The mouse bends to 4.8 mm at one spot on each side. There a ball of 5 mm
+/// rests on two places 0.034 mm apart, with 0.0000008 mm between it and the face
+/// on the way from the one to the other.
+#[test]
+fn a_ball_rests_on_two_places_of_a_face_at_once() {
+    let mouse = Rim {
+        slack: 1e-4,
+        ..rim("mouse", 4, ["48.6", "6.9", "4"])
     };
-    let on_a_plate = vec![
-        block("tool", [-100, -45, -8], [200, 90, 8]),
-        boolean("both", "union", "form", "tool"),
-        block("low", [-200, -200, -408], [400, 400, 400]),
-        boolean("cut", "subtract", "both", "low"),
-    ];
-    for (name, steps, level, radius, near, outside) in [
-        ("pod", on_a_plate, 0, 5, ["-60", "15", "0"], true),
-        ("bottle", below(5), 5, 4, ["13", "30", "5"], false),
-        ("mouse", below(0), 0, 3, ["48.6", "6.9", "0"], false),
-        ("palm-stone", below(0), 0, 3, ["17", "26", "0"], false),
-    ] {
-        let mut all = vec![json!({"id": "form", "op": "form", "cage": fixture(name)})];
-        all.extend(steps);
-        all.push(json!({"id": "round", "op": "fillet", "body": "cut",
-            "radius": radius.to_string(),
-            "edges": [{"between": [{"step": "tool"}, {"step": "form"}], "near": near}]}));
-        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": name,
-            "steps": all, "result": "round"});
-        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
-        let (built, work) = with_operation_budget(DEFAULT_WORK, || {
-            evaluate_incremental_outcome(
-                &recipe,
-                None,
-                &ImportFiles::new(),
-                &mut Decider::default(),
-            )
-        });
-        let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let EvaluationOutcome::Tolerant(result) = built else {
-            panic!("{name}: a rounded form states a tolerance")
-        };
-        assert!(work.used < DEFAULT_WORK / 2, "{name}: {work:?}");
-        let tolerance = result.tolerance_mm().to_f64_nearest();
-        assert!(tolerance < 1e-5, "{name}: {tolerance}");
-        let step = StepId::new("again").unwrap();
-        let dec = &mut Decider::default();
-        let solid = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
-        let balls = balls_on_form(name, f64::from(level), f64::from(radius), outside);
-        assert!(balls.len() >= 12, "{name}: {}", balls.len());
-        let wrong = off_the_ball(&solid, &balls, f64::from(radius), outside);
-        assert_eq!(wrong, None, "{name}");
-    }
+    mouse.rolls("5");
+}
+
+/// A contact that comes to the border of two faces 0.00001 mm from the end of
+/// an edge goes over it there, and no strip starts off its face.
+#[test]
+fn a_ball_goes_over_a_border_at_an_edges_end() {
+    rim("joint", 8, ["52", "6.5", "8"]).rolls("1");
+}
+
+/// The plate is 90 mm wide. A ball of 30 mm leaves it, and the refusal says so
+/// and where.
+#[test]
+fn a_ball_too_large_for_its_plate_is_told_where() {
+    let refused = build(&rim("pod", 0, ["-60", "15", "0"]).recipe("30"));
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) = refused else {
+        panic!(
+            "a ball of 30 mm does not fit on the plate: {:?}",
+            refused.is_ok()
+        )
+    };
+    assert_eq!(refusal.code, "fillet.radius-too-large");
+    assert!(refusal.detail.contains("near ("), "{}", refusal.detail);
+}
+
+/// The mouse as the app cuts it, with a square of 421 mm drawn 63 mm below. One
+/// strip of its rim was so thin that its own sides crossed. The body was sound,
+/// its drawing left that face out, and so it had no volume.
+#[test]
+fn a_rounded_rim_is_drawn_closed() {
+    let corner = |x: &str, y: &str, id: &str| json!({"kind": "line", "id": id, "to": [x, y]});
+    let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "drawn", "result": "round",
+        "steps": [
+            {"id": "form", "op": "form", "cage": fixture("mouse")},
+            {"id": "square", "op": "sketch",
+                "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "-63"]},
+                "loops": [[corner("210.5", "-210.5", "a"), corner("210.5", "210.5", "b"),
+                    corner("-210.5", "210.5", "c"), corner("-210.5", "-210.5", "d")]]},
+            {"id": "tool", "op": "extrude", "profile": "square", "distance": "63"},
+            {"id": "cut", "op": "boolean", "kind": "subtract", "target": "form", "tool": "tool"},
+            {"id": "round", "op": "fillet", "body": "cut", "radius": "3",
+                "edges": [{"between": [{"step": "tool"}, {"step": "form"}]}]}]});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let EvaluationOutcome::Tolerant(result) = build(&recipe).unwrap() else {
+        panic!("a rounded form states a tolerance")
+    };
+    // OpenCASCADE's volume of the same file. Chords of 0.01 mm lie inside.
+    let volume = drawn_volume(&result).unwrap();
+    assert!((0.0..60.0).contains(&(142_191.93 - volume)), "{volume}");
 }
 
 /// A prism with a smooth wall of four spline faces has an exact model. Turned

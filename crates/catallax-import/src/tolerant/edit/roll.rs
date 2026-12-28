@@ -368,7 +368,7 @@ impl<'a, 'r> Roll<'a, 'r> {
         // On the face itself, and not on its border or where it is carried on.
         let holds = (0..2).all(|i| {
             let foot = own[i].own.foot(c, None);
-            dist(q[i], at.q[i]) <= NEXT
+            own[i].face == at.on[i].face
                 || (foot.signed.abs() - at.radius).abs() < 1e-7 && !own[i].own.at_border(foot.uv)
         });
         (holds && dist(c, at.c) <= NEXT).then(|| Stand {

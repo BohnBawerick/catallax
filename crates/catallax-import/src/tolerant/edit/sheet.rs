@@ -29,6 +29,10 @@ use super::strip::{FIT, Lost, NEXT, Section, Side, Strip, Support, Supports, sol
 /// in millimetres: half of what an imported edge may stray. The gap is stored.
 pub(super) const JOINT: f64 = 5e-3;
 
+/// Two places no farther apart than this differ by their last digits, in
+/// millimetres.
+const LEVEL: f64 = 1e-8;
+
 /// Two corners of a mitre no farther apart than this are one, in millimetres.
 /// The gap is stored.
 const STEP: f64 = 1e-3;
@@ -827,11 +831,11 @@ impl Builder<'_> {
             }
         }
         let [a, b] = joints.map(|v| self.solid.vertices[v].p);
-        let Some((curve, range)) = shared_edge(own, strip, t, [a, b], dec)? else {
+        let Some((curve, range, off)) = shared_edge(own, strip, t, [a, b], dec)? else {
             return Ok(None);
         };
         dec.charge_work(256)?;
-        let across = self.edge(Arc::new(curve), range, joints, 4.0 * FIT);
+        let across = self.edge(Arc::new(curve), range, joints, off);
         for n in 0..2 {
             let [first, second] = std::mem::take(&mut ways[n]);
             ends[n].path.extend(first);
@@ -882,14 +886,16 @@ fn pulled(a: &Surface, b: &Surface, ends: [V; 2]) -> Option<Curve> {
 }
 
 /// The curve two strips share from one point to another, by its share of the
-/// way across the first.
+/// way across the first. With it goes how far it is off them.
 fn shared_edge(
     own: [&Piece<'_>; 2],
     strip: [&Strip; 2],
     t: [f64; 2],
     ends: [V; 2],
     dec: &mut Decider,
-) -> Result<Option<(Curve, [f64; 2])>, Refusal> {
+) -> Result<Option<(Curve, [f64; 2], f64)>, Refusal> {
+    // What a fitted curve strays by.
+    const CLOSE: f64 = 4.0 * FIT;
     let side = &own[0].side;
     // Next to a rail the curve may be a little past either strip's own.
     let wide: [Arc<Surface>; 2] = std::array::from_fn(|n| match &*strip[n].surface {
@@ -918,7 +924,7 @@ fn shared_edge(
         && near_joints(p, q)
         && let Some(curve) = fit([p, q], &at, &off)
     {
-        return Ok(Some((curve, [0.0, 1.0])));
+        return Ok(Some((curve, [0.0, 1.0], CLOSE)));
     }
     // Strips that are nearly level with each other cross far off, or nowhere,
     // and yet keep close where they meet. Then both end on a curve across the
@@ -942,7 +948,7 @@ fn shared_edge(
     if let Some((curve, most)) = &level
         && *most <= STEP
     {
-        return Ok(Some((curve.clone(), [0.0, 1.0])));
+        return Ok(Some((curve.clone(), [0.0, 1.0], CLOSE.max(1.1 * most))));
     }
     // Where the two leave a rail nearly level with each other, steps to the
     // nearest point on both wander. The search for shared curves follows them
@@ -960,13 +966,13 @@ fn shared_edge(
             let middle = 0.5 * (s.range[0] + s.range[1]);
             let [x, y] = ends.map(|p| s.curve.project(p, middle));
             if near_joints(s.curve.point(x), s.curve.point(y)) && (x - y).abs() > 1e-9 {
-                return Ok(Some((s.curve, [x, y])));
+                return Ok(Some((s.curve, [x, y], CLOSE)));
             }
         }
     }
     Ok(level
         .filter(|(_, most)| *most <= JOINT)
-        .map(|(curve, _)| (curve, [0.0, 1.0])))
+        .map(|(curve, most)| (curve, [0.0, 1.0], CLOSE.max(1.1 * most))))
 }
 
 /// A cubic from one point to another through the points that a share of the way
@@ -1389,6 +1395,24 @@ impl<'a> Builder<'a> {
             let [from, to] = [n, m].map(|n: usize| pieces[n].link);
             let beside = from == to || (from + 1) % links.len() == to;
             if beside && gap <= NEXT {
+                // Where one of the two starts at the border that its contact goes
+                // over, the other comes up to there, however little that is.
+                let cut = |n: usize, k: usize| {
+                    let side = &pieces[n].side;
+                    let e = &read.solid.edges[side.edge];
+                    side.on_path() || (pieces[n].range[k] - e.range[k]).abs() > 0.0
+                };
+                let moved = match (cut(n, k[0]), cut(m, k[1])) {
+                    (false, true) => Some((n, k[0], b.c)),
+                    (true, false) => Some((m, k[1], a.c)),
+                    _ => None,
+                };
+                if let Some((n, k, c)) = moved.filter(|_| gap > LEVEL)
+                    && let Some((t, s)) = pieces[n].side.about(c, pieces[n].range[k])
+                    && dist(s.c, c) <= LEVEL
+                {
+                    pieces[n].range[k] = t;
+                }
                 continue;
             }
             // Two edges that go on smoothly may still end on planes that lean
@@ -1408,8 +1432,12 @@ impl<'a> Builder<'a> {
             let ends = [(n, k[0]), (m, k[1])];
             let speed =
                 |(n, k): (usize, usize)| norm(spine(pieces[n].side.curve(), pieces[n].range[k]).1);
-            // One ball that touches a face at two places rests on both.
-            if dist(a.c, b.c) <= NEXT && make.rests([&pieces[n], &pieces[m]], [&a, &b]) {
+            // One ball that touches a face at two places rests on both. Two that
+            // are near enough for one corner are one.
+            if gap > JOINT
+                && dist(a.c, b.c) <= NEXT
+                && make.rests([&pieces[n], &pieces[m]], [&a, &b])
+            {
                 for (n, k) in ends {
                     stops[n][k] = Stop::Rest(gap);
                 }

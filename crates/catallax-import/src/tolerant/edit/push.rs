@@ -211,6 +211,14 @@ fn centre(surface: &Surface, p: V) -> Option<V> {
     }
 }
 
+/// The same where the ball touches another surface at the point and nowhere
+/// nearer. Along an arc that both share, or beside a tighter one, how far the
+/// centre is from the surface does not say that they stay tangent.
+fn touch_centre(surface: &Surface, on: &Surface, p: V) -> Option<V> {
+    let c = centre(surface, p)?;
+    (dist(on.point(on.foot(c, None).uv), p) <= 1e-5).then_some(c)
+}
+
 /// The axis of a surface that goes round one.
 fn axis(surface: &Surface) -> Option<Frame> {
     match surface {
@@ -576,7 +584,7 @@ impl<'a> Move<'a> {
             let mut asked = vec![(self.n, self.by)];
             for (other, p) in rest {
                 let on = &solid.faces[*other].surface;
-                let Some(c) = centre(surface, *p) else {
+                let Some(c) = touch_centre(surface, on, *p) else {
                     asked.push((self.read.normal(*other, *p), 0.0));
                     continue;
                 };
@@ -596,8 +604,8 @@ impl<'a> Move<'a> {
         }
         // It has to rest on all of them, and not only nearly.
         let rests = rest.iter().all(|(other, p)| {
-            centre(surface, *p).is_none_or(|c| {
-                let on = &solid.faces[*other].surface;
+            let on = &solid.faces[*other].surface;
+            touch_centre(surface, on, *p).is_none_or(|c| {
                 let gap = on.foot(add(c, own), None).signed - on.foot(c, None).signed;
                 gap.abs() <= 1e-7 + 1e-9 * self.read.bounds.size()
             })
@@ -613,10 +621,10 @@ impl<'a> Move<'a> {
         let by = self.moves[&own];
         let e = &solid.edges[edge];
         let p = e.curve.point(e.middle());
-        let Some(c) = centre(&solid.faces[own].surface, p) else {
+        let on = &solid.faces[other].surface;
+        let Some(c) = touch_centre(&solid.faces[own].surface, on, p) else {
             return by;
         };
-        let on = &solid.faces[other].surface;
         if on.plane_frame().is_some() {
             return by;
         }
@@ -1298,6 +1306,9 @@ struct Build<'a, 'b> {
     shared: BTreeMap<(usize, usize), (Use, usize)>,
     /// Borders that hang over past what cuts the sheet.
     loose: BTreeSet<usize>,
+    /// How many times farther out a hanging border goes between its ends than
+    /// at them.
+    more: f64,
     on: BTreeSet<usize>,
     settled: Vec<[Arc<Surface>; 2]>,
     /// Strips of faces that stay.
@@ -1318,7 +1329,12 @@ fn carries(rim: &Rim) -> bool {
 impl Move<'_> {
     /// The sheet that takes the place of what moves. `wide` is how far the new
     /// plane goes on past the face where the body cuts it.
-    fn sheet(&mut self, wide: f64, dec: &mut Decider) -> Result<(Sheet, Vec<usize>), Refusal> {
+    fn sheet(
+        &mut self,
+        wide: f64,
+        more: f64,
+        dec: &mut Decider,
+    ) -> Result<(Sheet, Vec<usize>), Refusal> {
         if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
             eprintln!("moves {:?} flats {:?}", self.moves, self.flats);
         }
@@ -1340,6 +1356,7 @@ impl Move<'_> {
             tails: Vec::new(),
             shared: BTreeMap::new(),
             loose: BTreeSet::new(),
+            more,
             on: BTreeSet::new(),
             settled: Vec::new(),
             strips: Vec::new(),
@@ -2110,6 +2127,11 @@ impl Build<'_, '_> {
             let uv = near(uv, from);
             [uv[0] - from[0], uv[1] - from[1]]
         });
+        // Cut edges with a notch need more between the ends.
+        let out: [f64; 2] = std::array::from_fn(|i| {
+            let by = 0.5 * self.more * (off[0][i] + off[1][i]);
+            if i == 0 { by.clamp(-1.0, 1.0) } else { by }
+        });
         let of = |s: f64| {
             let x = s * (all.len() - 1) as f64;
             let k = (x as usize).min(all.len() - 2);
@@ -2119,6 +2141,7 @@ impl Build<'_, '_> {
                     + part * (all[k + 1][i] - all[k][i])
                     + (1.0 - s) * off[0][i]
                     + s * off[1][i]
+                    + 4.0 * s * (1.0 - s) * out[i]
             });
             surface.point(uv)
         };
@@ -2568,9 +2591,10 @@ fn tried(
     let size = read.bounds.size();
     let gone = |p: V| stop(format!("the body beside the face ends near {}", at(p)));
     // A face that goes on level beside the border is cut this much farther out.
-    let mut wide = 0.02 * size + 2.0 * by.abs() + (2.0 * size * by.abs()).sqrt();
+    let first = 0.02 * size + 2.0 * by.abs() + (2.0 * size * by.abs()).sqrt();
+    let mut wide = first;
     let (mut solid, made, strips, near) = loop {
-        let (mut sheet, strips) = own.sheet(wide, dec)?;
+        let (mut sheet, strips) = own.sheet(wide, wide / first - 1.0, dec)?;
         if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
             for (i, f) in sheet.solid.faces.iter().enumerate() {
                 eprintln!(

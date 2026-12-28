@@ -84,6 +84,13 @@ The threaded boss of P8 takes 35.2M instead of 64.4M. The [whole P8 part](p15-tr
 
 What is left is the area of the trimmed spline faces, 16 to 90 million units. It has a square root and does not separate. The weigher needs under two million units for any of these parts, so only a proof waits.
 
+## Answers that changed
+
+- **Same accuracy, other digits:** 92 of the 477 recorded answers, all in the centre. It is summed until it is good for the size of the part, not further.
+- **Closer:** one, which missed the accuracy before.
+- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for ([trade-offs](../../tools/checks/trade-offs.json)).
+- **Opened solids:** hollows that a file marks the other way round are empty now. They were material.
+
 ## Limits
 
 - The stated error is an estimate and no proof. It was never too small on the parts above.

@@ -476,7 +476,7 @@ fn an_end_is_found_without_a_search_unless_the_curve_returns_to_it() {
     // (2t^2 - t, (2t^2 - t)(t + 1)) is at the origin at 0 and at 1/2.
     let back = cubic([["0", "0"], ["-1/3", "-1/3"], ["0", "-1/3"], ["1", "2"]]);
     let refused = back
-        .unique_parameter_of(&p("0", "0", "0"), &mut Decider::default())
+        .parameter_on(&p("0", "0", "0"), &mut Decider::default())
         .unwrap_err();
     assert_eq!(refused.code, "shapes.spline-ambiguous-parameter");
 }

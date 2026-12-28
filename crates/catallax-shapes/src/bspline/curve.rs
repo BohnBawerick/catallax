@@ -1288,6 +1288,15 @@ impl BSplineCurve {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
+        // Not in [`Self::unique_parameter_of`]: its walk leaves the curve's
+        // polynomials ready, and the reader of a file needs them next.
+        if let Some((span, value)) = self.sole_end(point) {
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
         // Rational equations share their roots by cheap arithmetic.
         let rational = [&point.x, &point.y, &point.z]
             .iter()
@@ -1595,13 +1604,6 @@ impl BSplineCurve {
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
         dec.check_deadline()?;
         if let Some((span, value)) = self.placed().get(point, dec)? {
-            return Ok(Some(SplineCurveParameter {
-                curve: self,
-                span,
-                value,
-            }));
-        }
-        if let Some((span, value)) = self.sole_end(point) {
             return Ok(Some(SplineCurveParameter {
                 curve: self,
                 span,

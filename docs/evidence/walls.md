@@ -87,3 +87,4 @@ A wall on one of the random public parts took 0.17 s at the middle, less than 0.
 - The largest wall is 5 to 15 % under the true limit on a skin of spline faces, so a wall just under the limit is refused.
 - A spline face that is curved too tightly for the wall in a part of it is refused, where a cylinder or a turned face of the same shape vanishes and lets its neighbours meet.
 - Most of the time of a smooth form is spent on moving its skin and on reading the written file back.
+- These walls were built with an allowance of 100 M of work. Four of them, on two files, need more than the usual 20 M: the sprocket 45 M, and one random part 60 M. With the usual allowance they are refused.

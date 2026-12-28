@@ -746,6 +746,29 @@ pub(super) fn takes_first(p: [f64; 2], way: [f64; 2], q: [f64; 2]) -> Option<boo
 /// limit itself is off by the last digits of a number.
 const SEAM_ON: f64 = 1e-10;
 
+/// How wide a corner is taken to be at the least: the accuracy the file
+/// states, which "write::step" gives as no less.
+const STATED_CORNER: f64 = 1e-7;
+
+/// What share of a corner's width two curves of a boundary may end apart at
+/// it, by the least of the surface's greatest stretches along its two
+/// parameters.
+///
+/// OpenCASCADE 8.0 takes two ends for one place while they are no farther
+/// apart in the parameters than twice the corner's tolerance over its bound of
+/// the surface's stretch, the lesser of the two parameters' bounds
+/// ("ShapeAnalysis_Wire::CheckLacking"). Past that it mends the outline, here
+/// with an edge of no length, and then meshed an ellipsoid's face with 500
+/// triangles for 146,000, at half its volume: right with the ends 1e-8 of the
+/// parameter apart, wrong at 1e-7, where that limit is 6e-8. Its bound was 11
+/// times the greatest stretch of a ball and of an ellipsoid written as
+/// splines, 5 times that of a spline cone and twice that of a turned dome, so
+/// its limit is the corner's width over 5.4 times the stretch at the least.
+/// This holds a curve written by its controls, which the writer ends where
+/// the next begins, to the digit. Two straight lines along the parameters
+/// end where their edges do, and are held to the corner's width in space.
+const CORNER_SHARE: f64 = 6.0;
+
 /// How far apart in space the places along a way across a surface's
 /// parameters may be, where one curve of a boundary ends at a pole and the
 /// next starts there: the way is the side of the parameters that is the pole,
@@ -844,6 +867,10 @@ fn outlines(
         // For each curve that is a seam's, the parameter its two copies are
         // apart in, in the rows' order.
         let mut seams: Vec<Vec<Option<usize>>> = Vec::new();
+        // For each curve the two corners of its edge, the one the boundary
+        // comes from first, and how far the edge's own curve in space passes
+        // from each.
+        let mut corner_rows: Vec<Vec<[(V, f64); 2]>> = Vec::new();
         let mut whole = true;
         // Whether a use as the file lists it goes its edge's curve's way,
         // counting a boundary and a face that are turned round.
@@ -862,6 +889,7 @@ fn outlines(
         'rows: for boundary in &face.loops {
             let mut row = Vec::new();
             let mut seam_row = Vec::new();
+            let mut corner_row = Vec::new();
             let count = boundary.edges.len();
             for n in 0..count {
                 // A boundary the file turns round is travelled from its last
@@ -908,6 +936,10 @@ fn outlines(
                         curve = parent;
                     }
                 }
+                // The parameter a seam's two curves are a whole turn apart
+                // in. An edge that a face has on both hands may be written
+                // with two curves at one place. It is no seam of the surface:
+                // its curves go where the boundary goes, as any other's.
                 let mut seam = None;
                 let copy = match found[..] {
                     [one] => Some(one),
@@ -936,7 +968,11 @@ fn outlines(
                             // One curve travelled both ways.
                             Some(first)
                         } else {
-                            seam = Some(usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs()));
+                            seam = (0..2).find(|axis| {
+                                rounds[*axis].is_some_and(|turn| {
+                                    ((p[*axis] - q[*axis]).abs() - turn).abs() <= turn / 64.0
+                                })
+                            });
                             let near = |meter: &mut Meter| place(surface.point(p, meter));
                             let Some(is_first) = takes_first(p, way, q) else {
                                 return Err(failed(format!(
@@ -1001,14 +1037,25 @@ fn outlines(
                     break 'rows;
                 };
                 dec.charge_work(2)?;
-                let ends = e.vertices.map(|v| {
-                    let p = body.vertices()[v]
+                let corners = e.vertices.map(|v| {
+                    body.vertices()[v]
                         .source
                         .point
                         .each_ref()
-                        .map(Rational::to_f64_nearest);
-                    space.project(p, &mut meter)
+                        .map(Rational::to_f64_nearest)
                 });
+                let ends = corners.map(|p| space.project(p, &mut meter));
+                // Each corner of the edge and how far the edge's own curve
+                // passes from it, the corner the boundary comes from first.
+                let mut loose = [0, 1].map(|k| {
+                    (
+                        corners[k],
+                        dist(space.point(ends[k], &mut meter).0, corners[k]),
+                    )
+                });
+                if !usage.forward {
+                    loose.reverse();
+                }
                 let closed = e.vertices[0] == e.vertices[1];
                 let between = own_turn(
                     space.finite_range(ends, e.curve_same_sense, closed, &mut meter),
@@ -1038,10 +1085,12 @@ fn outlines(
                 }
                 row.push((flat, [low.min(high), low.max(high)], along));
                 seam_row.push(seam);
+                corner_row.push(loose);
             }
             if !row.is_empty() {
                 rows.push(row);
                 seams.push(seam_row);
+                corner_rows.push(corner_row);
             }
         }
         if !whole || rows.is_empty() {
@@ -1156,12 +1205,46 @@ fn outlines(
         let near = |meter: &mut Meter| place(at(paths[0][0], meter));
         // Where one curve ends the next begins: at one place of the
         // parameters, or along a side of them that is one point of space.
-        // A way across the parameters is such a side only where its ends
-        // are on it to the last digits. A curve that stops a little short of
-        // a pole leaves a small circle round the pole between it and the
-        // next, and a reader that works in the parameters has two places
-        // there and no boundary between them.
-        for path in &paths {
+        // A reader that works in the parameters closes the outline there
+        // itself where the file does not. Between two ends a millionth of a
+        // millimetre apart it puts an edge of no length, and a curve that
+        // stops a little short of a pole leaves a small circle round the pole
+        // open: it has two places there and no boundary between them.
+        //
+        // The surface's greatest stretch along each parameter over the face,
+        // in millimetres for one of the parameter: that reader turns its
+        // tolerance into a distance in the parameters by it.
+        let stretch: [f64; 2] = {
+            let all = || paths.iter().flatten();
+            let (low, high): ([f64; 2], [f64; 2]) = (
+                std::array::from_fn(|i| all().map(|uv| uv[i]).fold(f64::INFINITY, f64::min)),
+                std::array::from_fn(|i| all().map(|uv| uv[i]).fold(f64::NEG_INFINITY, f64::max)),
+            );
+            let mut most = [0.0f64; 2];
+            for i in 0..=4 {
+                for j in 0..=4 {
+                    let uv = [
+                        low[0] + (high[0] - low[0]) * f64::from(i) / 4.0,
+                        low[1] + (high[1] - low[1]) * f64::from(j) / 4.0,
+                    ];
+                    let p = at(uv, &mut meter);
+                    for axis in 0..2 {
+                        // Towards the middle, so that no step leaves a
+                        // surface that ends where the face does.
+                        let inwards = if [i, j][axis] == 4 { -1.0 } else { 1.0 };
+                        let step = inwards * 1e-6 * (1.0 + (high[axis] - low[axis]).abs());
+                        let mut on = uv;
+                        on[axis] += step;
+                        let q = at(on, &mut meter);
+                        if p.iter().chain(&q).all(|x| x.is_finite()) {
+                            most[axis] = most[axis].max(dist(p, q) / step.abs());
+                        }
+                    }
+                }
+            }
+            most
+        };
+        for (r, path) in paths.iter().enumerate() {
             for k in (READINGS - 1..path.len()).step_by(READINGS) {
                 let (a, b) = (path[k], path[(k + 1) % path.len()]);
                 let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
@@ -1169,18 +1252,54 @@ fn outlines(
                 if [p, q, m].iter().flatten().any(|x| !x.is_finite()) {
                     continue;
                 }
-                let across = (0..2).any(|axis| {
-                    let wide = turns[axis].or_else(|| limits[axis].map(|[low, high]| high - low));
-                    wide.is_some_and(|wide| (a[axis] - b[axis]).abs() > wide / 64.0)
-                });
-                let off = dist(p, q).max(dist(p, m));
-                let digits =
-                    64.0 * f64::EPSILON * p.iter().fold(0.0f64, |most, x| most.max(x.abs()));
-                if across && off > ONE_POINT + digits {
-                    return Err(failed(format!(
-                        "a boundary of a face passes a pole of its surface {off:.1e} mm off it in the parameters near {}, where a reader may take the face for another part of the surface",
-                        place(p)
-                    )));
+                // The corner the two curves meet at, and how wide a reader
+                // has it: what the file states, or how far the two edges'
+                // own curves pass from it where that is more.
+                let c = k / READINGS;
+                let next = (c + 1) % corner_rows[r].len();
+                let ((corner, one), (_, other)) = (corner_rows[r][c][1], corner_rows[r][next][0]);
+                let wide = STATED_CORNER.max(one).max(other);
+                // One place. A curve written by its controls can end where
+                // the next begins, and does: no farther from it in the
+                // parameters than a share of the corner's width makes by the
+                // surface's stretch. A straight line along a parameter is
+                // where its edge is, and two of them end as far apart in
+                // space as their edges pass from the corner, which is what
+                // makes a corner wide for any reader.
+                let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
+                let fitted = [c, next]
+                    .iter()
+                    .any(|k| matches!(rows[r][*k].0, Flat::Spline(_)));
+                let one_place = if fitted {
+                    apart * stretch[0].min(stretch[1]) * CORNER_SHARE <= wide
+                } else {
+                    dist(p, q) <= STATED_CORNER + one + other
+                };
+                if !one_place {
+                    // Or the way between them is a side of the parameters
+                    // that is one point: to the last digits, or all of it
+                    // within the corner, as where a boundary passes beside a
+                    // pole more closely than its edges end at the corner.
+                    let off = dist(p, q).max(dist(p, m));
+                    let digits =
+                        64.0 * f64::EPSILON * p.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+                    let jump = (0..2).any(|axis| {
+                        turns[axis].is_some_and(|turn| (a[axis] - b[axis]).abs() > turn / 64.0)
+                    });
+                    let within = jump && [p, q, m].iter().all(|x| dist(*x, corner) <= one + other);
+                    if off > ONE_POINT + digits && !within {
+                        return Err(failed(if pole(a, &mut meter) || pole(b, &mut meter) {
+                            format!(
+                                "a boundary of a face passes a pole of its surface {off:.1e} mm off it in the parameters near {}, where a reader may take the face for another part of the surface",
+                                place(p)
+                            )
+                        } else {
+                            format!(
+                                "two curves of a boundary of a face end {apart:.1e} apart in the parameters at their corner near {}, where a reader may put an edge of no length between them and lose the face",
+                                place(p)
+                            )
+                        }));
+                    }
                 }
                 if dist(p, q) > allow || dist(p, m) > allow {
                     return Err(failed(format!(
@@ -3524,6 +3643,108 @@ mod tests {
             refusal.detail.contains("on the right of its boundaries"),
             "{refusal:?}"
         );
+    }
+
+    /// A corner is as wide as the edges that meet at it pass from it. A spline
+    /// cone's corner at the foot of its seam lies three thousandths of a
+    /// millimetre off the seam and the rim. The rim is then written past the
+    /// seam, the seam as an edge the face has on both hands, with two curves
+    /// at one place, and the curves that meet at the corner end apart by less
+    /// than the corner is wide. The file passes: OpenCASCADE reads its volume
+    /// as 37,698.7 for 37,699.1.
+    #[test]
+    fn a_loose_corner_is_as_wide_as_its_edges_end_from_it() {
+        const PART: &[u8] = include_bytes!("../../../tests/fixtures/spline-cone-loose-occt.step");
+        let dec = &mut Decider::default();
+        let id = catallax_recipe::StepId::new("part").expect("a name");
+        let opened = crate::tolerant::opened::open_step(
+            PART,
+            &crate::sha256_hex(PART),
+            &id,
+            Default::default(),
+            dec,
+        )
+        .expect("the part");
+        let part = crate::tolerant::edit::EditSolid::of_opened(&opened, &id, None, dec)
+            .expect("a solid")
+            .solid;
+        written(&part, dec).expect("the file as written");
+    }
+
+    /// Where two curves of a boundary meet, they end at one place of the
+    /// parameters. A rod's flat end and its wall both cut a spline ellipsoid,
+    /// and the two cuts meet on it at two corners. The file as written
+    /// passes. With one end of a fitted curve moved a hundred-thousandth of
+    /// the parameter, the file is refused: OpenCASCADE puts an edge of no
+    /// length between two such ends and then loses half the body in its
+    /// mesh.
+    #[test]
+    fn two_curves_end_at_one_place_at_their_corner() {
+        const PART: &[u8] =
+            include_bytes!("../../../tests/fixtures/spline-ellipsoid-scaled-occt.step");
+        let dec = &mut Decider::default();
+        let id = catallax_recipe::StepId::new("part").expect("a name");
+        let opened = crate::tolerant::opened::open_step(
+            PART,
+            &crate::sha256_hex(PART),
+            &id,
+            Default::default(),
+            dec,
+        )
+        .expect("the part");
+        let part = crate::tolerant::edit::EditSolid::of_opened(&opened, &id, None, dec)
+            .expect("a solid")
+            .solid;
+        // The part is about (20, 20, 20), 5 by 3 by 9 to a side. The rod
+        // comes down y to 21.5, beside the part's seam and its poles.
+        let rod = rod([22.5, 40.0, 24.0], [0.0, -1.0, 0.0], 2.0, 18.5, 0.0);
+        let cut = boolean(&rod, &part, Kind::Subtract, dec).expect("a hollow");
+        let written = super::super::write::step(&cut, dec).expect("a file");
+        let text = String::from_utf8(written.bytes.clone()).expect("text");
+        let read = |text: &str, dec: &mut Decider| -> Result<(), Refusal> {
+            let (back, names, probes, kept) =
+                read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec)?;
+            let stated = crate::recorded::recorded_tolerance(&kept.bytes)
+                .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+            agree(&Read::new(&back, dec)?, &names, &probes, stated, dec)
+        };
+        read(&text, dec).expect("the file as written");
+        let entity = |id: &str| {
+            text.lines()
+                .find(|line| line.starts_with(&format!("{id}=")))
+                .expect("an entity of the file")
+        };
+        let named = |line: &str| -> Vec<String> {
+            let body = &line[line.find('=').expect("an entity") + 1..];
+            body.split(|c: char| !(c == '#' || c.is_ascii_digit()))
+                .filter(|part| part.starts_with('#') && part.len() > 1)
+                .map(str::to_owned)
+                .collect()
+        };
+        // The first control of each fitted curve in the parameters of the
+        // spline surface.
+        let mut starts = Vec::new();
+        for edge in text.lines().filter(|line| line.contains("=SURFACE_CURVE(")) {
+            for copy in &named(edge)[1..] {
+                let parts = named(entity(copy));
+                if !entity(&parts[0]).contains("B_SPLINE_SURFACE") {
+                    continue;
+                }
+                let curve = entity(&named(entity(&parts[1]))[0]);
+                if curve.contains("=B_SPLINE_CURVE") {
+                    starts.push(named(curve)[0].clone());
+                }
+            }
+        }
+        assert!(starts.len() >= 2, "{} fitted curves", starts.len());
+        let point = entity(&starts[0]);
+        let inside =
+            &point[point.rfind('(').expect("a list") + 1..point.find(')').expect("a list")];
+        let (first, second) = inside.split_once(',').expect("two numbers");
+        let moved = first.parse::<f64>().expect("a number") + 1e-5;
+        let off = format!("{}=CARTESIAN_POINT('',({moved:?},{second}));", starts[0]);
+        let refusal = read(&text.replace(point, &off), dec).expect_err("a corner in two places");
+        assert!(refusal.detail.contains("at their corner"), "{refusal:?}");
     }
 
     /// A row of bodies joined one after another is judged once, against all

@@ -59,10 +59,11 @@ A true limit is a move at which the neighbours have closed over the face, nothin
 None of the 7,847 results was found wrong. What was asked of each:
 
 - The volume is the area of the face times the move, with what the sides that lean and the roundings add, within 2%. Where a side ends on the way, or a body with ball and spline faces has a volume that OpenCASCADE itself gives differently by its two methods, the volume alone says nothing.
-- Then the body is measured along 6,000 lines square to the face, before and after. No line may change by less than nothing or by more than the move, but beside a rounding that slid, and the sum has to be the change of volume.
-- Every face of the result lies on a surface of the body before, on the moved plane, on a moved rounding or bevel, or on a wall square to the face. No point away from the move changes sides.
+- No point away from the move changes sides, and points over the old face have changed sides, of 290 tried on each result.
+- Where the volume alone does not settle it, the body is measured along 6,000 lines square to the face, before and after. No line may change by less than nothing or by more than the move, but beside a rounding that slid, and the sum has to be the change of volume.
+- For the same results, every face lies on a surface of the body before, on the moved plane, on a moved rounding or bevel, or on a wall square to the face.
 
-15 results met one of these only in part, and each was looked at by itself with up to 200,000 lines.
+11 results met one of these only in part. Each of them, or its twin in a copy of the same part, was looked at by itself.
 
 The figures are of the last version but for one check, that a face which is gone has come through. It can only change rows whose face is gone, so those 95 were run again: 12 are refused since, because the neighbours had closed over the face before it came through. One heat sink of over a thousand faces ran past the time limit of the run.
 

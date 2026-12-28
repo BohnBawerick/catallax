@@ -84,28 +84,25 @@ fn rod_with_an_open_rim(at: usize, split: Option<usize>) -> Vec<u8> {
 }
 
 /// A dome of radius 5 in two halves that meet at its top. The edges between them
-/// pass the axis of the surface by a last digit of the file.
-fn dome() -> Vec<u8> {
-    const OFF: f64 = 1.5e-10;
+/// are circles that pass the axis of the surface by `off`.
+fn dome(off: f64) -> Vec<u8> {
     let mut file = File::default();
     let reach = 4.0 / 3.0 * (PI / 8.0).tan() * RADIUS;
-    let quarter = |file: &mut File, side: f64, y: f64| {
-        let controls = [
-            [0.0, y, RADIUS],
-            [side * reach, y, RADIUS],
-            [side * RADIUS, y, reach],
-            [side * RADIUS, y, 0.0],
-        ];
-        cubic(file, &controls, &[(4, 0.0), (4, 1.0)], false)
-    };
-    let profile = quarter(&mut file, 1.0, 0.0);
+    let quarter = [
+        [0.0, 0.0, RADIUS],
+        [reach, 0.0, RADIUS],
+        [RADIUS, 0.0, reach],
+        [RADIUS, 0.0, 0.0],
+    ];
+    let profile = cubic(&mut file, &quarter, &[(4, 0.0), (4, 1.0)], false);
     let (origin, way) = (file.point([0.0; 3]), file.direction(Z));
     let axis = file.add(format!("AXIS1_PLACEMENT('',#{origin},#{way})"));
     let shell = file.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
-    let top = file.vertex([0.0, OFF, RADIUS]);
+    let top = file.vertex([0.0, off, RADIUS]);
     let feet = [1.0, -1.0].map(|side| file.vertex([side * RADIUS, 0.0, 0.0]));
     let ribs = [0, 1].map(|k| {
-        let curve = quarter(&mut file, [1.0, -1.0][k], OFF);
+        let about = [0.0, [1.0, -1.0][k], 0.0];
+        let curve = file.on("CIRCLE", [[0.0, off, 0.0], about, Z], "5.");
         file.edge(top, feet[k], curve)
     });
     let rims = [0, 1].map(|k| {
@@ -127,6 +124,46 @@ fn dome() -> Vec<u8> {
 /// crease by a ten thousandth.
 fn block_with_a_crease() -> Vec<u8> {
     let mut file = File::default();
+    let rows: Vec<String> = [(-10.0, 15.0), (0.0, 10.0), (10.0, 15.0)]
+        .iter()
+        .map(|(x, z)| {
+            let ends = [0.0, 20.0].map(|y| format!("#{}", file.point([*x, y, *z])));
+            format!("({})", ends.join(","))
+        })
+        .collect();
+    let top = file.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,1,2),(2,2),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    block_under(file, top, 15.0, [10.0001, 10.0])
+}
+
+/// A block 20 by 20 by 10 whose top goes on past its right side, and has a step
+/// of a few ten thousandths there.
+fn block_beside_a_step() -> Vec<u8> {
+    let mut file = File::default();
+    let rows: Vec<String> = [
+        (-10.0, 10.0),
+        (10.0, 10.0),
+        (10.0, 10.0004),
+        (30.0, 10.0004),
+    ]
+    .iter()
+    .map(|(x, z)| {
+        let row = [0.0, 5.0, 20.0].map(|y| format!("#{}", file.point([*x, y, *z])));
+        format!("({})", row.join(","))
+    })
+    .collect();
+    let top = file.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(3,3),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    block_under(file, top, 10.0, [10.0, 10.0])
+}
+
+/// A block 20 by 20 under a given top, with the height of its corners and of the
+/// middles of its front and back edges.
+fn block_under(mut file: File, top: usize, high: f64, middles: [f64; 2]) -> Vec<u8> {
     let at = |x: f64, y: f64, z: f64| [x, y, z];
     let polyline = |file: &mut File, points: [[f64; 3]; 3]| {
         let ids: Vec<String> = points
@@ -138,23 +175,12 @@ fn block_with_a_crease() -> Vec<u8> {
             ids.join(",")
         ))
     };
-    let rows: Vec<String> = [(-10.0, 15.0), (0.0, 10.0), (10.0, 15.0)]
-        .iter()
-        .map(|(x, z)| {
-            let ends = [0.0, 20.0].map(|y| format!("#{}", file.point(at(*x, y, *z))));
-            format!("({})", ends.join(","))
-        })
-        .collect();
-    let crease = file.add(format!(
-        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,1,2),(2,2),(0.,1.,2.),(0.,1.),.UNSPECIFIED.)",
-        rows.join(",")
-    ));
     let corners: Vec<(usize, [f64; 3])> = (0..8)
         .map(|i| {
             let p = at(
                 if i & 1 == 0 { -10.0 } else { 10.0 },
                 if i & 2 == 0 { 0.0 } else { 20.0 },
-                if i & 4 == 0 { 0.0 } else { 15.0 },
+                if i & 4 == 0 { 0.0 } else { high },
             );
             (file.vertex(p), p)
         })
@@ -170,10 +196,13 @@ fn block_with_a_crease() -> Vec<u8> {
     let sides = [straight(5, 7), straight(6, 4)];
     let front = polyline(
         &mut file,
-        [corners[4].1, at(0.0, 0.0, 10.0001), corners[5].1],
+        [corners[4].1, at(0.0, 0.0, middles[0]), corners[5].1],
     );
     let front = file.edge(corners[4].0, corners[5].0, front);
-    let back = polyline(&mut file, [corners[7].1, at(0.0, 20.0, 10.0), corners[6].1]);
+    let back = polyline(
+        &mut file,
+        [corners[7].1, at(0.0, 20.0, middles[1]), corners[6].1],
+    );
     let back = file.edge(corners[7].0, corners[6].0, back);
     let high = [front, sides[0], back, sides[1]];
     let planes = [
@@ -202,7 +231,7 @@ fn block_with_a_crease() -> Vec<u8> {
         &[low.iter().rev().map(|e| (*e, false)).collect()],
         true,
     ));
-    faces.push(file.face(crease, &[high.iter().map(|e| (*e, true)).collect()], true));
+    faces.push(file.face(top, &[high.iter().map(|e| (*e, true)).collect()], true));
     file.solid(&faces)
 }
 
@@ -357,7 +386,15 @@ fn an_edge_may_pass_the_pole_of_its_face_by_a_last_digit() {
     let bend = (RADIUS * RADIUS + middle * middle) / middle.powi(3);
     let hole = PI * (middle - bend / 8.0);
     let expected = 250.0 / 3.0 * PI - hole;
-    known("dome", &dome(), [2.0, 0.5], 6.0, expected);
+    for off in [1.5e-10, -1.5e-10, 3e-9, 1e-8] {
+        known(
+            &format!("dome, {off:e}"),
+            &dome(off),
+            [2.0, 0.5],
+            6.0,
+            expected,
+        );
+    }
 }
 
 #[test]
@@ -370,4 +407,10 @@ fn an_edge_may_cross_a_crease_that_it_misses_by_a_little() {
         16.0,
         expected,
     );
+}
+
+#[test]
+fn an_edge_may_run_along_a_step_of_its_face() {
+    let expected = 4000.0 - 10.0 * PI;
+    known("step", &block_beside_a_step(), [5.0, 10.0], 11.0, expected);
 }

@@ -358,6 +358,7 @@ Apart from these, an edge whose curve happened to run against the edge's own dir
 | Rods across each other with radii that differ by much and by little, a rod in a ball a hair inside and outside the touching place, a rod through a ring: joined, cut, common part | 18 | the same | each right or not built by the exact steps |
 | The cut body as a tool on an opened part, joined and taken out, at six places | 12 | all refused at the join or cut | all right |
 | Two rods across each other, a rod through a ball off its middle and through its side, a ball on a rod | 10 | all right | all right |
+| A rod leaning through a rod by the angle of a three, four, five triangle, through its axis and beside it, at the origin and far from it: joined, cut, common part | 12 | not run | all right |
 
 The exact import gives 137 exact bodies from the 422 public files. Before the first repair 133 were handed over and four refused (aet-002, aet-004, aet-005, aet-006). Now all 137 are handed over, and each is the body that the opened file gives along 300 lines. That the other 133 were read right before says something about these files and nothing about the old method: vertices do not protect an arc, as the first row of the table shows.
 

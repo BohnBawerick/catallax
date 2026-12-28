@@ -3120,6 +3120,50 @@ fn exact_bodies_near_a_touch_are_read_as_they_are() {
     assert!(read >= 9, "{read}");
 }
 
+/// Where an exact body stands does not decide how it is read. A rod of 2
+/// leans through a rod of 3, by the angle of a three, four, five triangle,
+/// through its axis and beside it, at the origin and far from it. Nothing
+/// here lies along an axis of the frame, and the bodies are read as they are.
+#[test]
+fn an_exact_body_is_read_in_any_position() {
+    let lean = [0.0, -0.8, 0.6];
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for far in [[0.0, 0.0, 0.0], [1000.0, -2000.0, 500.0]] {
+        for beside in [0.0, 0.5] {
+            for kind in ["union", "subtract", "intersect"] {
+                let at = |p: [f64; 3]| [p[0] + far[0], p[1] + far[1], p[2] + far[2]];
+                let a = zrod("a", 3.0, at([0.0, 0.0, -10.0]), 20.0);
+                let b = json!({"id": "b", "op": "cylinder", "radius": "2", "height": "20",
+                    "pose": {"rotation": ["2", "1", "0", "0"],
+                        "translation": place(at([beside, 8.0, -6.0]))}});
+                let steps = vec![a, b, boolean("made", kind, "a", "b")];
+                let around = [at([-5.0, -10.0, -11.0]), at([5.0, 10.0, 11.0])];
+                let name = format!("{kind}, beside by {beside}, at {far:?}");
+                match handed_over(steps, around, |p| {
+                    let q = [p[0] - far[0], p[1] - far[1], p[2] - far[2]];
+                    let in_a = (3.0 - q[0].hypot(q[1])).min(10.0 - q[2].abs());
+                    let q = [q[0] - beside, q[1], q[2]];
+                    let high = q[0] * lean[0] + q[1] * lean[1] + q[2] * lean[2];
+                    let off = [0, 1, 2].map(|i| q[i] - high * lean[i]);
+                    let from_axis = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+                    let in_b = (2.0 - from_axis).min(10.0 - high.abs());
+                    match kind {
+                        "union" => in_a.max(in_b),
+                        "subtract" => in_a.min(-in_b),
+                        _ => in_a.min(in_b),
+                    }
+                }) {
+                    Ok(true) => read += 1,
+                    Ok(false) => wrong.push(format!("{name}: no exact body")),
+                    Err(why) => wrong.push(format!("{name}: {why}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
+}
+
 /// A body cut from two rods is a tool like any other. It is joined to an
 /// opened part and taken out of it, inside the part, through its walls,
 /// through its top and through its base, and each result is the part with

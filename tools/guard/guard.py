@@ -6,6 +6,7 @@ it, against main's recorded answers.
   records  fail where this branch's list expects less than the base's did
   record   propose steps for new parts and write their lines, answers included
   full     run every public source with a base probe and this one, and compare
+  convert  turn a branch's edits of the old list.jsonl into the part files
 
 The list is a folder with a file for each part and a line for each step, a blank
 line between, so that branches that change different answers merge by
@@ -445,6 +446,101 @@ def full(args):
     return 1 if failures else 0
 
 
+ABSENT = object()
+
+
+def three_way(base, theirs, ours, key):
+    """One value changed on up to two sides: the merged value, and the names of
+    what both sides changed differently (theirs is kept there)."""
+    if theirs == base or theirs == ours:
+        return ours, []
+    if ours == base:
+        return theirs, []
+    return theirs, [key]
+
+
+def merge_line(base, theirs, ours):
+    """A list line changed by a branch (`theirs`) and since by main (`ours`),
+    field by field, and inside the answer figure by figure."""
+    merged, both = {}, []
+    fields = [*ours, *(k for k in theirs if k not in ours)]
+    for field in fields:
+        b, t, o = (side.get(field, ABSENT) for side in (base, theirs, ours))
+        # An answer that turned from built to refused, or back, is one thing:
+        # its figures mean nothing apart.
+        if field == 'answer' and isinstance(b, dict) and isinstance(o, dict) and t is not ABSENT \
+                and t['is'] == b['is'] == o['is']:
+            value = {}
+            for name in [*o, *(k for k in t if k not in o)]:
+                kept, clash = three_way(*(side.get(name, ABSENT) for side in (b, t, o)), f'answer.{name}')
+                both += clash
+                if kept is not ABSENT:
+                    value[name] = kept
+        elif field == 'seconds':
+            value = o if t == b else t
+        else:
+            value, clash = three_way(b, t, o, field)
+            both += clash
+        if value is not ABSENT:
+            merged[field] = value
+    return merged, both
+
+
+def converted(base, theirs, ours):
+    """The new list's lines with a branch's edits of the old one file applied:
+    the lines, the parts they touch, and what needs a look."""
+    rows, touched, look = dict(ours), set(), []
+    for key in [*base, *(k for k in theirs if k not in base)]:
+        before, after, now = base.get(key), theirs.get(key), rows.get(key)
+        if before == after or after == now:
+            continue
+        name = f'{key[0]} {key[1]}'
+        if after is None:
+            if now == before:
+                del rows[key]
+                touched.add(key[0])
+            else:
+                look.append(f'{name}: the branch removes it and main changed it. Kept.')
+            continue
+        if now is None:
+            if before is not None:
+                look.append(f'{name}: main removed it and the branch changed it. Added back.')
+            rows[key] = after
+        else:
+            rows[key], both = merge_line(before or {}, after, now)
+            if both:
+                look.append(f'{name}: both changed {", ".join(both)}. The branch\'s is kept.')
+        touched.add(key[0])
+    return rows, touched, look
+
+
+def convert(args):
+    """Turns a branch's edits of the old list.jsonl into the part files, in the
+    middle of merging main (docs/PART-CHECK.md)."""
+    old = ROOT / 'tools' / 'guard' / 'list.jsonl'
+    if not old.exists():
+        print('No tools/guard/list.jsonl here: nothing to convert.')
+        return 0
+    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True)
+    base = args.base
+    if base is None:
+        merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode == 0
+        base = git('merge-base', 'HEAD', 'MERGE_HEAD' if merging else 'origin/main').stdout.strip()
+    before = git('show', f'{base}:tools/guard/list.jsonl')
+    if before.returncode:
+        raise SystemExit(f'{base} has no tools/guard/list.jsonl. Give --base the last commit of main '
+                         'that the branch merged and that has it.')
+    rows, touched, look = converted(
+        read_list(before.stdout), read_list(old.read_text()), read_list(list_text(args.list)))
+    write_list(args.list, [row for row in rows.values() if row['part'] in touched])
+    for part in touched - {part for part, _ in rows}:
+        (args.list / f'{part}.jsonl').unlink(missing_ok=True)
+    old.unlink()
+    print(f'{len(touched)} part files changed; tools/guard/list.jsonl removed. Commit with git add -A tools/guard.')
+    print('\n'.join(look))
+    return 1 if look else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -468,6 +564,10 @@ def main():
             command.add_argument('--base-probe', type=Path, required=True)
             command.add_argument('--judge', action='store_true',
                                  help='judge volumes by OpenCASCADE too (needs cadquery-ocp)')
+    command = commands.add_parser('convert')
+    command.set_defaults(function=convert)
+    command.add_argument('--list', type=Path, default=LIST)
+    command.add_argument('--base', help='the commit both the branch and main had the old list at')
     args = parser.parse_args()
     return args.function(args)
 

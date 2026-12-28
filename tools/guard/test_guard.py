@@ -134,5 +134,30 @@ class Records(unittest.TestCase):
         self.assertEqual(guard.by_part(gone), {})
 
 
+class Convert(unittest.TestCase):
+    """A branch's edits of the old one-file list, put into main's newer lines."""
+
+    def test_both_sides_of_a_line_survive(self):
+        key, gone, new = ('a', 'hole'), ('a', 'cut'), ('b', 'open')
+        refused = {'is': 'refused', 'code': 'x'}
+        line = lambda answer, **more: {'part': key[0], 'step': key[1], 'answer': answer, **more}
+        base = {key: line(changed(file=1.0)), gone: {'part': 'a', 'step': 'cut', 'answer': refused}}
+        # The branch changed the volume and added a part; main read the file again.
+        theirs = {key: line(changed(file=1.0, volume=900.0)), gone: base[gone],
+                  new: {'part': 'b', 'step': 'open', 'answer': SOLID}}
+        ours = {key: line(changed(file=2.0), fault='meshed wrong'), gone: base[gone]}
+        rows, touched, look = guard.converted(base, theirs, ours)
+        self.assertEqual((rows[key]['answer']['volume'], rows[key]['answer']['file'], rows[key]['fault']),
+                         (900.0, 2.0, 'meshed wrong'))
+        self.assertEqual((rows[new], touched, look), (theirs[new], {'a', 'b'}, []))
+
+        # Built turned to refused is taken whole; a clash keeps the branch's and says so.
+        rows, _, look = guard.converted(base, {key: line(refused), gone: base[gone]}, ours)
+        self.assertEqual(rows[key]['answer'], refused)
+        rows, _, look = guard.converted(base, {key: line(changed(file=3.0)), gone: base[gone]}, ours)
+        self.assertEqual(rows[key]['answer']['file'], 3.0)
+        self.assertEqual(len(look), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

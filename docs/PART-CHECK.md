@@ -118,6 +118,21 @@ A step of your own goes in `"steps"`, a recipe step on the import `part`.
 To cut a part, delete the lines of its file but the `"open"` one and put
 `"retired":"reason"` on that one. A later change may delete the file.
 
+## A branch that edited the old list.jsonl
+
+The list was one file, `tools/guard/list.jsonl`, before it was a folder. A
+branch that changed it merges main, where git reports the file as changed on one
+side and removed on the other, then turns its changes into the part files:
+
+    git merge origin/main
+    python3 tools/guard/guard.py convert
+    git add -A tools/guard && git commit
+
+The command keeps both what the branch changed and what main has changed since,
+line by line and figure by figure. Where both changed the same figure it keeps
+the branch's, names the line and ends with status 1: run those parts to see
+which is right.
+
 ## The full run, by hand
 
 `guard full` (`.github/workflows/guard-full.yml`, started by hand) runs every

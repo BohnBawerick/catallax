@@ -17,9 +17,14 @@
 //!
 //! The part that holds the best point has points as near as one likes, so no
 //! bound of that kind closes it before it is tiny. It is closed whole where the
-//! squared distance only grows away from that point ([`Piece::grows_from`]).
+//! squared distance only grows away from that point. That follows from how the
+//! slopes and bends of a part vary, which no target changes. They are read once
+//! for each group of spans and kept, so one short test closes as much of the
+//! carrier round the point as bends little enough ([`Slopes::grows_from`]).
+//! For a smaller part its own controls say it more closely
+//! ([`Piece::grows_from`]).
 
-use super::{Frame, Jet, Net, Uv, basis::bernstein, vector::*};
+use super::{Frame, Jet, Knot, Net, Uv, basis::bernstein, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
 
 /// Room for some numbers on the stack, or on the heap where there are many.
@@ -318,10 +323,196 @@ pub(super) struct Piece {
     ball: (V, f64),
 }
 
+/// How the slopes and bends of a part of a spline vary. The part is `N / w`, and
+/// `N` is taken about a point near it.
+#[derive(Clone, Debug)]
+pub(super) struct Slopes {
+    about: V,
+    /// A ball round the slopes of `N` in each direction, and the most that the
+    /// slope of the weight is.
+    first: [(V, f64, f64); 2],
+    /// The same for the second derivatives: twice by the first parameter, once
+    /// by each, twice by the second.
+    second: [(V, f64, f64); 3],
+    /// The least and the greatest weight.
+    weight: [f64; 2],
+}
+
+/// The middle of the box of some vectors, how far the farthest is from it, and
+/// the most that their fourth numbers are.
+fn spread(vectors: &[[f64; 4]]) -> (V, f64, f64) {
+    let mut ends = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for c in vectors {
+        for x in 0..3 {
+            ends[0][x] = ends[0][x].min(c[x]);
+            ends[1][x] = ends[1][x].max(c[x]);
+        }
+    }
+    let middle = scaled(add(ends[0], ends[1]), 0.5);
+    let (far, most) = vectors.iter().fold((0.0_f64, 0.0_f64), |(far, most), c| {
+        (
+            far.max(length(sub([c[0], c[1], c[2]], middle))),
+            most.max(c[3].abs()),
+        )
+    });
+    (middle, far, most)
+}
+
+impl Slopes {
+    /// From the controls of a part, the second direction running fastest, and
+    /// what the difference of two neighbours counts for in the first and in the
+    /// second derivative of each direction. Every derivative is then a mean of
+    /// such differences ("The NURBS Book", equation 3.4). `None` where a slope
+    /// jumps inside the part.
+    pub fn new(
+        about: V,
+        controls: &[[f64; 4]],
+        across: usize,
+        counts: [[&[f64]; 2]; 2],
+    ) -> Option<Self> {
+        if !counts
+            .iter()
+            .flatten()
+            .all(|row| row.iter().all(|x| x.is_finite()))
+        {
+            return None;
+        }
+        let moved: Vec<[f64; 4]> = controls
+            .iter()
+            .map(|c| {
+                let [x, y, z] = sub([c[0], c[1], c[2]], scaled(about, c[3]));
+                [x, y, z, c[3]]
+            })
+            .collect();
+        // The differences along one direction of rows of so many. None is left in
+        // a direction of too low a degree.
+        let differ = |rows: &[[f64; 4]], wide: usize, along: bool, by: &[f64]| {
+            let high = rows.len() / wide.max(1);
+            let (high, step) = if along {
+                (high.saturating_sub(1), wide)
+            } else {
+                (high, 1)
+            };
+            let own = wide.saturating_sub(usize::from(!along));
+            let mut out: Vec<[f64; 4]> = Vec::with_capacity(high * own);
+            for i in 0..high {
+                for j in 0..own {
+                    let (a, b) = (rows[i * wide + j], rows[i * wide + j + step]);
+                    let by = by[if along { i } else { j }];
+                    out.push(std::array::from_fn(|x| by * (b[x] - a[x])));
+                }
+            }
+            out
+        };
+        let read = |rows: &[[f64; 4]]| {
+            if rows.is_empty() {
+                ([0.0; 3], 0.0, 0.0)
+            } else {
+                spread(rows)
+            }
+        };
+        let [[first, second], [sideways, twice]] = counts;
+        let by_u = differ(&moved, across, true, first);
+        let by_v = differ(&moved, across, false, sideways);
+        let uu = differ(&by_u, across, true, second);
+        let uv = differ(&by_u, across, false, sideways);
+        let vv = differ(&by_v, across.saturating_sub(1), false, twice);
+        let weight = controls.iter().fold([f64::INFINITY, 0.0_f64], |[a, b], c| {
+            [a.min(c[3]), b.max(c[3])]
+        });
+        Some(Self {
+            about,
+            first: [read(&by_u), read(&by_v)],
+            second: [read(&uu), read(&uv), read(&vv)],
+            weight,
+        })
+    }
+    /// Whether no point of the part is nearer to `target` than `at`, its point at
+    /// `place`, by more than `slack`.
+    ///
+    /// With `p` that point, `r` the way from it to the target and `M = N - w p`,
+    /// the squared distance is more than at `p` by `(|M|^2 - 2 w M . r) / w^2`.
+    /// From `p` the part goes on by `A du + B dv`, with `A` and `B` means of the
+    /// slopes of `M`. `M . r` is its slopes at `p` times the steps and half its
+    /// second derivatives times their squares. So the difference is no less than
+    /// a form in `du` and `dv` with constant coefficients. The form's least value
+    /// is known where its determinant is above zero.
+    pub fn grows_from(
+        &self,
+        part: &[[f64; 2]; 2],
+        degree: [usize; 2],
+        (place, at): &(Uv, Jet),
+        target: V,
+        slack: f64,
+    ) -> bool {
+        let r = sub(target, at.p);
+        let gap = length(r);
+        let off = length(sub(at.p, self.about));
+        let [light, heavy] = self.weight;
+        // How long a step is at least, and what is taken off for the bends.
+        let slope = |i: usize| {
+            let (middle, far, weight) = self.first[i];
+            let far = far + weight * off;
+            (middle, length(middle), far)
+        };
+        let bend = |i: usize, size: f64| {
+            let (_, far, weight) = self.second[i];
+            size + (far + weight * off) * gap
+        };
+        let [(a, long_a, far_a), (b, long_b, far_b)] = [slope(0), slope(1)];
+        let own = |long: f64, far: f64, bend: f64| {
+            let least = long - far;
+            let bend = bend * if bend > 0.0 { heavy } else { light };
+            (least > 0.0).then_some(least * least - bend)
+        };
+        let straight = |i: usize| bend(i, dot(self.second[i].0, r));
+        // What leads nearer from the place, where the part goes on that way.
+        let pull: [f64; 2] = std::array::from_fn(|i| {
+            let pull = dot(at.d[i], r);
+            let [low, high] = part[i];
+            let open = if pull > 0.0 {
+                place[i] < high
+            } else {
+                place[i] > low
+            };
+            if open {
+                2.0 * heavy * heavy * pull.abs()
+            } else {
+                0.0
+            }
+        });
+        let allowed = 4.0 * slack * gap * light * light;
+        match degree {
+            [_, 0] => own(long_a, far_a, straight(0))
+                .is_some_and(|x| x > 0.0 && pull[0] * pull[0] <= allowed * x),
+            [0, _] => own(long_b, far_b, straight(2))
+                .is_some_and(|y| y > 0.0 && pull[1] * pull[1] <= allowed * y),
+            _ => {
+                let (Some(x), Some(y)) = (
+                    own(long_a, far_a, straight(0)),
+                    own(long_b, far_b, straight(2)),
+                ) else {
+                    return false;
+                };
+                let mixed = dot(a, b).abs()
+                    + long_a * far_b
+                    + long_b * far_a
+                    + far_a * far_b
+                    + heavy * bend(1, dot(self.second[1].0, r).abs());
+                let whole = x * y - mixed * mixed;
+                let drop =
+                    pull[0] * pull[0] * y + 2.0 * pull[0] * pull[1] * mixed + pull[1] * pull[1] * x;
+                x > 0.0 && y > 0.0 && whole > 0.0 && drop <= allowed * whole
+            }
+        }
+    }
+}
+
 /// A piece with its halves, which one search after another asks for.
 #[derive(Clone, Debug)]
 pub(super) struct Kept {
     pub piece: Piece,
+    slopes: OnceLock<Option<Box<Slopes>>>,
     /// How often its span was halved for it.
     depth: u8,
     halves: OnceLock<Box<[Kept; 2]>>,
@@ -334,9 +525,16 @@ impl Kept {
     pub fn new(piece: Piece) -> Self {
         Self {
             piece,
+            slopes: OnceLock::new(),
             depth: 0,
             halves: OnceLock::new(),
         }
+    }
+    fn slopes(&self) -> Option<&Slopes> {
+        let made = self
+            .slopes
+            .get_or_init(|| self.piece.slopes().map(Box::new));
+        made.as_deref()
     }
     /// The halves, where they are kept.
     fn halves(&self) -> Option<&[Self; 2]> {
@@ -344,6 +542,7 @@ impl Kept {
             &**self.halves.get_or_init(|| {
                 Box::new(self.piece.halves().map(|piece| Self {
                     piece,
+                    slopes: OnceLock::new(),
                     depth: self.depth + 1,
                     halves: OnceLock::new(),
                 }))
@@ -556,6 +755,25 @@ impl Piece {
             _ => first > 0.0 && second > 0.0 && first * second >= mixed * mixed,
         }
     }
+    /// What the slopes of the piece are, by its own parameters.
+    fn slopes(&self) -> Option<Slopes> {
+        let counts: [[Vec<f64>; 2]; 2] = std::array::from_fn(|i| {
+            let (degree, [low, high]) = (self.degree[i], self.part[i]);
+            let row = |down: usize| {
+                let own = degree.saturating_sub(down);
+                vec![own as f64 / (high - low); own]
+            };
+            [row(0), row(1)]
+        });
+        Slopes::new(
+            self.ball.0,
+            &self.controls,
+            self.degree[1] + 1,
+            counts
+                .each_ref()
+                .map(|rows| rows.each_ref().map(|row| &**row)),
+        )
+    }
     fn middle(&self) -> Uv {
         self.part.map(|[low, high]| low + 0.5 * (high - low))
     }
@@ -673,6 +891,24 @@ impl Ord for Waiting<'_> {
     }
 }
 
+/// Whether the best point itself shows that the part it is in has none nearer.
+fn grown<'a>(
+    net: &Net,
+    law: &Law,
+    known: &Option<(Uv, Jet)>,
+    part: &[[f64; 2]; 2],
+    slack: f64,
+    slopes: impl FnOnce() -> Option<&'a Slopes>,
+) -> bool {
+    let (Law::Own(target), Some(known)) = (law, known) else {
+        return false;
+    };
+    let Some(known) = net.beside(known, part) else {
+        return false;
+    };
+    slopes().is_some_and(|slopes| slopes.grows_from(part, net.degree(), &known, *target, slack))
+}
+
 /// The nearest place of what `law` makes of a net, or of its points set off by a
 /// length between the two in `off`, inside a `region` of the net's parameters.
 /// `reach` climbs from a place of the net and gives `None` once the work is not
@@ -716,11 +952,33 @@ pub(super) fn search(
             || matches!(law, Law::Own(_))
                 && place.is_some_and(|place| piece.grows_from(at, place, target, slack))
     };
+    // The best point as the net itself has it, with its slopes.
+    let known = |best: &Option<Found>| -> Option<(Uv, Jet)> {
+        let (_, place) = best.as_ref().filter(|_| !set_off)?;
+        let place = place.filter(|_| matches!(law, Law::Own(_)))?;
+        Some((place, net.slopes(place, Knot::Starts)))
+    };
     let meets = |part: &[[f64; 2]; 2]| {
         (0..2).all(|i| part[i][0] < region[i][1] && part[i][1] > region[i][0])
     };
     let mut heap = BinaryHeap::new();
     let (mut turn, mut answers) = (0, 0);
+    // A first answer from the nearest span: down the tree by the least bound.
+    if best.is_none() {
+        let mut index = 0;
+        while let Some(halves) = tree.groups[index].halves {
+            let near = |half: &usize| round(tree.groups[*half].ball);
+            index = halves
+                .into_iter()
+                .filter(|half| meets(&tree.groups[*half].part))
+                .min_by(|a, b| near(a).total_cmp(&near(b)))?;
+        }
+        if let Some(part) = tree.piece(net, index, region) {
+            best = reach(part.piece().expect("a piece").middle(), None)?;
+            answers += 1;
+        }
+    }
+    let mut own = known(&best);
     heap.push(Waiting {
         floor: round(tree.groups[0].ball),
         tried: 0,
@@ -734,6 +992,18 @@ pub(super) fn search(
     {
         if enough(&best, floor) {
             break;
+        }
+        // What the best point's own slopes show of the part it is in.
+        let closed = match &part {
+            Part::Group(index) => {
+                let part = &tree.groups[*index].part;
+                grown(net, law, &own, part, slack, || tree.slopes(net, *index))
+            }
+            Part::Kept(kept) => grown(net, law, &own, &kept.piece.part, slack, || kept.slopes()),
+            Part::Loose(_) => false,
+        };
+        if closed {
+            continue;
         }
         looked += 1;
         if looked > PARTS
@@ -786,11 +1056,6 @@ pub(super) fn search(
         for part in parts.into_iter().flatten() {
             let piece = part.piece().expect("a piece");
             let mut floor = floor.max(round(piece.ball));
-            // The first place is looked for before any bound of its piece is.
-            if best.is_none() {
-                best = reach(piece.middle(), None)?;
-                answers += 1;
-            }
             if enough(&best, floor) || settles(&best, piece) {
                 continue;
             }
@@ -814,6 +1079,7 @@ pub(super) fn search(
             {
                 best = Some(found);
                 answers += 1;
+                own = known(&best);
                 if enough(&best, floor) || settles(&best, piece) {
                     continue;
                 }

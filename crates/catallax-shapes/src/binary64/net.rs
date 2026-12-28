@@ -4,7 +4,7 @@ use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
     basis::Row,
     climb,
-    nearest::{Found, Kept, Law, Part, Piece, ball, search, shares},
+    nearest::{Found, Kept, Law, Part, Piece, Slopes, ball, search, shares},
     roundings,
     vector::*,
 };
@@ -41,10 +41,56 @@ pub(super) struct Group {
     pub halves: Option<[usize; 2]>,
     /// The parameters it covers.
     pub part: [[f64; 2]; 2],
+    /// Its first and last span each way.
+    spans: [[usize; 2]; 2],
+    slopes: OnceLock<Option<Box<Slopes>>>,
     piece: OnceLock<Kept>,
 }
 
 impl Tree {
+    /// How the slopes of a group vary, from the net's own controls. `None` where
+    /// it has a crease.
+    pub fn slopes(&self, net: &Net, index: usize) -> Option<&Slopes> {
+        let group = &self.groups[index];
+        let made = group.slopes.get_or_init(|| {
+            let [rows, columns] = std::array::from_fn(|i| {
+                let [first, last] = group.spans[i];
+                first - net.degree[i]..=last
+            });
+            let counts: [[Vec<f64>; 2]; 2] = std::array::from_fn(|i| {
+                let (degree, axis) = (net.degree[i], net.axis(i));
+                let [first, last] = group.spans[i];
+                let from = first - degree;
+                // What a step between two controls counts for in the derivative
+                // of an order, over the knots that both of them share.
+                let row = |order: usize| -> Vec<f64> {
+                    if degree < order {
+                        // Such a part is one span, or jumps between two.
+                        return vec![f64::INFINITY; last - first];
+                    }
+                    let times = (degree + 1 - order) as f64;
+                    (from..=last - order)
+                        .map(|k| times / axis.width(k + order, k + degree + 1))
+                        .collect()
+                };
+                [row(1), row(2)]
+            });
+            let across = columns.clone().count();
+            let controls: Vec<[f64; 4]> = rows
+                .flat_map(|row| {
+                    let own = row * net.count[1];
+                    net.controls[own + columns.start()..=own + columns.end()]
+                        .iter()
+                        .copied()
+                })
+                .collect();
+            let counts = counts
+                .each_ref()
+                .map(|rows| rows.each_ref().map(|row| &**row));
+            Slopes::new(group.ball.0, &controls, across, counts).map(Box::new)
+        });
+        made.as_deref()
+    }
     /// What a group that has no halves makes of a region: its span, or the part
     /// of it that lies there.
     pub fn piece(&self, net: &Net, index: usize, region: [[f64; 2]; 2]) -> Option<Part<'_>> {
@@ -294,6 +340,25 @@ impl Net {
             .flat_map(|i| columns.iter().map(move |column| column[i]))
             .collect()
     }
+    pub(super) fn degree(&self) -> [usize; 2] {
+        self.degree
+    }
+    /// A place in a part with the slopes that the part has there: at a knot where
+    /// the part ends they are those before it. `None` where the place is not in
+    /// the part, or at a corner of it that no one side says.
+    pub(super) fn beside(&self, known: &(Uv, Jet), part: &[[f64; 2]; 2]) -> Option<(Uv, Jet)> {
+        let ((place, _), domain) = (known, self.domain());
+        let within = (0..2).all(|i| part[i][0] <= place[i] && place[i] <= part[i][1]);
+        if !within {
+            return None;
+        }
+        let ends = (0..2).any(|i| place[i] >= part[i][1] && part[i][1] < domain[i][1]);
+        if !ends {
+            return Some(*known);
+        }
+        let starts = (0..2).any(|i| place[i] <= part[i][0] && part[i][0] > domain[i][0]);
+        (!starts).then(|| (*place, self.slopes(*place, Knot::Ends)))
+    }
     pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| {
             let spans: [Vec<usize>; 2] = std::array::from_fn(|i| self.axis(i).spans().collect());
@@ -339,6 +404,11 @@ impl Net {
                     self.knots[i][spans[i][to - 1] + 1],
                 ]
             }),
+            spans: std::array::from_fn(|i| {
+                let [from, to] = part[i];
+                [spans[i][from], spans[i][to - 1]]
+            }),
+            slopes: OnceLock::new(),
             piece: OnceLock::new(),
         });
         let wide = part.map(|[from, to]| to - from);

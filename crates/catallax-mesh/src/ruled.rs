@@ -228,7 +228,7 @@ pub(crate) fn build(
                 let vertex = vertex_at(i);
                 ring.push(Sample {
                     vertex,
-                    uv: chart.canonical(chart.project(draft.mesh.positions[vertex])),
+                    uv: chart.canonical(chart.place(vertex, draft.mesh.positions[vertex])),
                     error: Rational::zero(),
                     filtered_error: 0.0,
                 });
@@ -724,7 +724,7 @@ fn open_strip(
                 vertices.len() - 1 - j
             };
             let vertex = vertices[j];
-            let uv = chart.canonical(chart.project(draft.mesh.positions[vertex]));
+            let uv = chart.canonical(chart.place(vertex, draft.mesh.positions[vertex]));
             chains[i].push(Sample {
                 vertex,
                 uv,
@@ -816,14 +816,11 @@ mod tests {
     use crate::edges::Boundaries;
 
     fn boundaries() -> Boundaries {
-        Boundaries {
-            mesh: crate::Mesh::default(),
-            edges: Default::default(),
-            vertices: Default::default(),
-            exact_positions: Default::default(),
-            rails: Default::default(),
-            marks: Default::default(),
-        }
+        Boundaries::fixed(
+            crate::Mesh::default(),
+            Default::default(),
+            Default::default(),
+        )
     }
 
     fn ring(

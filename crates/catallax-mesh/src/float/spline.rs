@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
 
+use catallax_numbers::Rational;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface,
     binary64::{Knot, Net, Strand},
+    spline_tools::{RationalSplineCurve, RationalSplineSurface},
 };
 
 use super::{DisplaySpline, Xyz, evaluate::*};
@@ -31,6 +33,28 @@ pub(super) fn net(s: &BSplineSurface, origin: Xyz) -> Option<DisplaySpline> {
             .iter()
             .all(|w| w.partial_cmp(&weights[0]) == Some(Ordering::Equal)))
         .then_some(weights),
+    })
+}
+
+/// A net as a STEP file writes it, in millimetres.
+pub(crate) fn step_net(s: &RationalSplineSurface) -> Option<DisplaySpline> {
+    let [nu, nv] = s.control_count();
+    let from = |i: usize| s.controls()[i].each_ref().map(Rational::to_f64_nearest);
+    let order = (0..nv).flat_map(|v| (0..nu).map(move |u| u * nv + v));
+    let weights: Vec<f64> = order
+        .clone()
+        .map(|i| positive(s.weights()[i].to_f64_nearest()))
+        .collect::<Option<_>>()?;
+    let [u, v] = s.knots();
+    Some(DisplaySpline {
+        degree: s.degrees(),
+        knots: [
+            knots(u.iter().map(Rational::to_f64_nearest))?,
+            knots(v.iter().map(Rational::to_f64_nearest))?,
+        ],
+        size: [nu, nv],
+        points: order.map(from).collect(),
+        weights: Some(weights),
     })
 }
 
@@ -115,7 +139,7 @@ fn closed(net: &DisplaySpline, axis: usize) -> bool {
 }
 
 /// A spline edge ready to be sampled.
-pub(super) struct SplineEdge(Strand);
+pub(crate) struct SplineEdge(Strand);
 
 impl SplineEdge {
     pub(super) fn new(curve: &BSplineCurve, origin: Xyz) -> Option<Self> {
@@ -132,12 +156,33 @@ impl SplineEdge {
         Some(Self(Strand::new(curve.degree(), knots, controls)?))
     }
 
-    pub(super) fn evaluator(&self) -> impl FnMut(f64) -> Xyz + '_ {
+    /// A curve as a STEP file writes it, in millimetres.
+    pub(crate) fn step(curve: &RationalSplineCurve) -> Option<Self> {
+        let controls = curve
+            .controls()
+            .iter()
+            .zip(curve.weights())
+            .map(|(p, w)| {
+                let w = positive(w.to_f64_nearest())?;
+                let [x, y, z] = scale(p.each_ref().map(Rational::to_f64_nearest), w);
+                Some([x, y, z, w])
+            })
+            .collect::<Option<_>>()?;
+        let knots = knots(curve.knots().iter().map(Rational::to_f64_nearest))?;
+        Some(Self(Strand::new(curve.degree(), knots, controls)?))
+    }
+
+    pub(crate) fn evaluator(&self) -> impl FnMut(f64) -> Xyz + '_ {
         |t| self.0.point(t)
     }
 
+    /// The parameter of the curve's point nearest to a place.
+    pub(crate) fn nearest(&self, place: Xyz) -> Option<f64> {
+        Some(self.0.nearest(place, None, false, || true)?.at.uv[0])
+    }
+
     /// The ends of the curve and the distinct knots between them.
-    pub(super) fn breaks(&self) -> Vec<f64> {
+    pub(crate) fn breaks(&self) -> Vec<f64> {
         let [low, high] = self.0.domain();
         let mut breaks = self.0.breaks();
         breaks.insert(0, low);
@@ -157,7 +202,7 @@ impl SplineEdge {
             if let Some(end) = end
                 && norm(sub(end, at(domain[i]))) > tolerance * 0.001
             {
-                domain[i] = self.0.nearest(end, None, false, || true)?.at.uv[0];
+                domain[i] = self.nearest(end)?;
             }
         }
         if domain[1] <= domain[0] {

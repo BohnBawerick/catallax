@@ -252,8 +252,8 @@ The same review read the code for what else could give a wrong answer. Each of t
 
 **The trade-offs.**
 
-- **More is refused by the judgement, on purpose.** A result with a shell or a new face that no line could read was passed before. On the 976 review cases, the 1,320 wall pairs and the public files run so far, no result that was right is refused by this.
-- **Work is higher for the same result.** Reading where a point is on a face was not charged, and now is, at 256 chords to a unit. On the review cases the work of a step is 1.6 % higher in all (half of them by less than 1.9 %, one by 31 %). On the steps of the public files that were right before and after it is 5.9 % higher: 20 % on fillets, 7 % on chamfers and on slots through the part, 2 % on cuts, 1.4 % on bosses, mirrors and rows. Fillets rise most because they read faces most: they took up to ten times the run time of a cut for one unit of work. A step that stood within that of the limit of 20 million units runs out now: seven of the 1,827 right steps on the first 184 public files, which stood at 91 to 99.7 % of the limit (aut-001 cut0, gas-003 pattern, nir-008 fillet and chamfer, and the patterns of nir-012, nir-017 and nir-018). Two real savings went in against this and did not bring those seven back: the judgement makes its tables of the written body once where it made them three times, and a place of a moved copy is looked up among the file's edges where every edge of every face near it was searched. None of the seven is lost to a rule: each still builds with more allowance.
+- **More is refused by the judgement, on purpose.** A result with a shell or a new face that no line could read was passed before. On the 976 review cases, the 1,320 wall pairs and the 422 public files, no result that was right is refused by this.
+- **Work is higher for the same result.** Reading where a point is on a face was not charged, and now is, at 256 chords to a unit. On the review cases the work of a step is 1.6 % higher in all (half of them by less than 1.9 %, one by 31 %). On the steps of the 422 public files that were right before and after it is 5.0 % higher: 11 % on fillets, 10 % on chamfers, 6 % on slots through the part, 2 % on cuts and rows, 1.3 % on bosses and mirrors. Fillets rise most because they read faces most: they took up to ten times the run time of a cut for one unit of work. A step that stood within that of the limit of 20 million units runs out now: ten of the 4,124 right steps on the 422 public files, which stood at 91 to 99.5 % of the limit (aut-001 cut0, gas-003 pattern, nir-008 fillet and chamfer, the patterns of nir-012, nir-017, nir-018 and nir-160, and the slots of nir-215 and nir-216). Two real savings went in against this and did not bring those ten back: the judgement makes its tables of the written body once where it made them three times, and a place of a moved copy is looked up among the file's edges where every edge of every face near it was searched. None of the ten is lost to a rule: each still builds with more allowance.
 
 **Measured** with OpenCASCADE 8.0.1.1, as before:
 
@@ -262,11 +262,39 @@ The same review read the code for what else could give a wrong answer. Each of t
 | 976 review cases | 855 right, 98 refused, 23 flagged | the same, case by case |
 | wall pairs at 0 to 0.01 mm, 1,320 | 497 right, 61 flagged | 499 right, 61 flagged: two tools that opened as "not closed" open now, since their loops are told by their areas; none lost |
 | 7 files moved, mirrored, copied, drilled (35 rows) | 35 valid | 35 valid |
-| the first 184 of the 422 public files, 2,119 steps | 1,827 right | 1,820 right: 7 out of work as above, none lost to the judgement |
+| 422 public files, 4,626 steps | 4,124 right | 4,114 right: 10 out of work as above, none lost to the judgement |
 
-The sets and the pairs were run one commit before the two savings and the merge of main at batch 966, none of which changes an answer. The run over all 422 public files at the last state was still going when this was written.
+The sets and the pairs were run one commit before the two savings and the merge of main at batch 966, none of which changes an answer. The moved table and the 422 public files were run at the last state.
 
 Each new test was also run against the code before the fixes, where all of them fail: the edge in pieces comes back with the wrong shape in all eight cases, the body that lost its hollow passes, every step on the tubes with two and three arcs refuses, one edge takes two bevels, a touch on a wall that is gone is still listed, and the cone's tip is not in the IGES file.
+
+
+## What the second check found
+
+A second check of the fixes above found no wrong shape, and three places where a fix had stopped short of its class. Each is put right at its cause, with a test on siblings that fails on the code before.
+
+**An edge is its curve, its stretch and its two faces.** The first fix found a chosen edge again by the points of its curve. Those are not one edge: a second lump that stands along the chosen edge, a plug on a bore's rim or a block along a top edge, has an edge on the same points, and that edge was rounded too and the step then refused. A chosen edge is now the one on that curve, over that stretch, between the same two faces, each face being its surface and the side of it the body is on. No two edges of a valid body share all of that, since the material behind them would be the same wedge twice. The two faces are compared by their surfaces, not by where the surface is stored, so a face that a join keeps under another copy of its surface is still found.
+
+**A boundary's area is summed from its curves, in every place.** The loop areas were made exact where a file is read and where a face's outer boundary is chosen. A third place summed chords: the reading of a written face in the parameters of its surface, which asks whether the face is on the left of its boundaries. A thin ring on a ball was refused there whenever its rims were cut differently, and with it every mirror and row of a thin tube that ends on a ball. Each curve that the file writes in the parameters now gives what it sweeps itself: a line in closed form, a spline by Gauss's rule between its knots, which is exact for the polynomial that the integrand is. The rule is one function, the one the areas in space use.
+
+Two more sums of the same class were found on the way and put right with it. In a plane, the sum left out the straight way across a corner where two edges end a little apart; about a plane's origin twenty metres away, a corner loose by a hundredth of a millimetre cost a hundred times what a thin strip holds. And the kernel's own reading of an edge's path in the parameters of a curved surface, which picks the boundary that goes round a face, summed chords too. On a plane that reading now takes the area from the edges' curves. On a curved surface the path has no form to sum, so the readings already taken are summed by Romberg's rule from four even steps, which leaves less than a thousand-millionth of the area round a whole circle where the chords left a two-thousandth. That is not exact, and it is the one place where it cannot be: a face would have to be thinner than a thousand-millionth of its size for the rest to decide.
+
+**A run of edges has one bevel.** A reference with two distances named which face takes the first, and an edge that was not named took its side from the named edge it goes on from. Where the run came to an edge that another reference had named the other way round, it went by without looking, so the same three references gave two shapes in their two orders. A run now asks every chosen edge it comes to for the same side, and refuses with `chamfer.conflicting-distances` in either order. The same rule settles a closed rim, which stays two edges after joining.
+
+**A bevel's wedge takes its distances as the strip does.** Found while reproducing the stadium the check lists as seen: the wedge that a bevel may change took its two distances in the order the edge's faces are stored in, and the strip in the order the reference names them. With the stored order the other way round, a bevel of two distances was built right and then refused. Both take the named order now. No wrong shape could pass this way, only a right one be refused.
+
+**Smaller.** A point that picks an edge at the place where the file cuts it in two picks the edge on a part that opens exact too, where the exact builder sees two edges: the step goes on within a tolerance, which joins before it chooses. A row of an edge proof says which body of an opened file its edge is in. The test of touches after a round must build in both of its cases. The crate has one box tree.
+
+Measured with OpenCASCADE 8.0.1.1 on the work PC, against the state before these changes:
+
+| Set | Before | Now |
+|---|---|---|
+| 976 review cases | 855 right, 98 refused, 23 flagged | the same, case by case |
+| wall pairs at 0 to 0.01 mm, 1,320 | 499 right | 500 right: one tool that was refused with "no boundary of a face goes round it" builds, since a boundary's area in a plane is its curves' own; none lost |
+| 7 files moved, mirrored, copied, drilled (35 rows) | 35 valid | 35 valid |
+| 422 public files, 4,626 steps | 4,114 right, 151 refused | the same step by step, each refusal with the words it had; work the same to a part in 100,000 |
+
+The public files hold none of the inputs that these changes are for, so they show only that nothing else moved. The inputs are in the tests: a lump along a chosen edge, a thin ring on a ball mirrored, a run between two references in both orders and both ways round, a stadium bevelled both ways round, a point at a cut of an edge. Each of these five fails on the code before.
 
 
 ## What is left

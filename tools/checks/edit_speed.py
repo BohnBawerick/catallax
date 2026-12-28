@@ -140,17 +140,47 @@ def released_commit(app):
 
 
 def build(args):
+    """Build one revision's side: every program the measuring job runs from it.
+
+    The two sides are built beside each other, so `built/<revision>` holds
+    copies, and the native probes come from the checkout's own target folder.
+    """
+    built = args.built / args.revision
+    built.mkdir(parents=True)
+    root, sha = ((args.baseline, os.environ["BASE_SHA"]) if args.revision == "baseline"
+                 else (args.candidate, os.environ["HEAD_SHA"]))
     original = prepare(args.app, int(os.environ["SOURCE_DATE_EPOCH"]))
-    args.binaries.mkdir(parents=True)
-    env = {**os.environ, "CARGO_TARGET_DIR": str(args.binaries.parent / "edit-build")}
-    for revision, root, sha in [("baseline", args.baseline, os.environ["BASE_SHA"]),
-                                ("candidate", args.candidate, os.environ["HEAD_SHA"])]:
-        depend_on(args.app, original, root, sha)
-        subprocess.run(["cargo", "build", "--release", "-p", "soliddraft-cli", "-j", "2"],
-                       cwd=args.app, env=env, check=True)
-        binary = Path(env["CARGO_TARGET_DIR"]) / "release/soliddraft"
-        (args.binaries / revision).write_bytes(binary.read_bytes())
-        (args.binaries / revision).chmod(0o755)
+    depend_on(args.app, original, root, sha)
+    # Both sides must compile the same third-party crates, so the change starts
+    # from the versions main's side resolved, where main's side was kept.
+    lock = args.built / "baseline/Cargo.lock"
+    if args.revision == "candidate" and lock.exists():
+        shutil.copyfile(lock, args.app / "Cargo.lock")
+    target = args.built.parent / "edit-build"
+    subprocess.run(["cargo", "build", "--release", "-p", "soliddraft-cli"], cwd=args.app,
+                   env={**os.environ, "CARGO_TARGET_DIR": str(target)}, check=True)
+    shutil.copy(args.app / "Cargo.lock", built / "Cargo.lock")
+    for binary in (target / "release/soliddraft", root / "target/release/catallax-verify",
+                   root / "target/release/examples/edit_answer",
+                   root / "target/release/examples/edit_display"):
+        shutil.copy(binary, built / binary.name)
+    if args.revision == "baseline":
+        build_stages(root, built)
+
+
+def build_stages(baseline, built):
+    """The benchmark `phases` replays, which only main's side needs."""
+    compiled = subprocess.run(
+        ["cargo", "build", "--locked", "--release", "-p", "catallax-features",
+         "--bench", "rebuild", "--message-format=json"],
+        cwd=baseline, stdout=subprocess.PIPE, text=True, check=True)
+    (built / "rebuild.jsonl").write_text(compiled.stdout)
+    artifacts = [json.loads(line) for line in compiled.stdout.splitlines()]
+    executables = [item["executable"] for item in artifacts
+                   if item.get("reason") == "compiler-artifact"
+                   and item["target"]["name"] == "rebuild" and item.get("executable")]
+    assert len(executables) == 1, "expected one rebuild benchmark executable"
+    shutil.copy(executables[0], built / "rebuild")
 
 
 def without_clock(value):
@@ -405,6 +435,8 @@ def judge_revisions(rows, baseline, candidate, title):
 
 def run(args):
     args.out.mkdir(parents=True)
+    # The released source as the builds compiled it; the date check reads it.
+    prepare(args.app, int(os.environ["SOURCE_DATE_EPOCH"]))
     core = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {core})
     comparator = load(args.app / "ci/compare-scenario-bundles.py", "compare_bundles")
@@ -428,16 +460,15 @@ def run(args):
     for pair in range(MEASURED_PAIRS + 1):
         order = ["baseline", "candidate"] if pair % 2 == 0 else ["candidate", "baseline"]
         for revision in order:
-            sha = pins[revision == "candidate"]
-            root = args.baseline if revision == "baseline" else args.candidate
-            pin(args.app, sha)
+            built = args.built / revision
+            pin(args.app, pins[revision == "candidate"])
             for name, targets in TARGETS.items():
                 dest = args.out / f"{pair}-{revision}" / name
                 load_before = os.getloadavg()
                 command = [sys.executable, str(args.app / "ci/run-scenarios.py"),
                            str(scenarios / f"{name}.json"), "--out", str(dest),
-                           "--soliddraft", str(args.binaries / revision),
-                           "--catallax-verify", str(root / "target/release/catallax-verify")]
+                           "--soliddraft", str(built / "soliddraft"),
+                           "--catallax-verify", str(built / "catallax-verify")]
                 dest.parent.mkdir(exist_ok=True)
                 env = {**os.environ, "CATALLAX_EDIT_DISPLAY_EVIDENCE": "1",
                        "CATALLAX_THREADS": "4" if pair == 0 else "1"}
@@ -451,8 +482,8 @@ def run(args):
                     display_runs[key] = dest
                     if revision == "candidate":
                         base = display_runs[name, "baseline"]
-                        probes = {out: kernel / "target/release/examples/edit_display"
-                                  for out, kernel in ((base, args.baseline), (dest, args.candidate))}
+                        probes = {out: args.built / side / "edit_display"
+                                  for out, side in ((base, "baseline"), (dest, "candidate"))}
                         changes, moved = compare_display(base, dest, probes, targets)
                         graded += moved
                         verified_display[name] = changes
@@ -480,7 +511,7 @@ def run(args):
                     proof.mkdir(parents=True)
                     native_input = proof / "native.json"
                     native_input.write_text(json.dumps(native, indent=2) + "\n")
-                    captured = subprocess.run([str(root / "target/release/examples/edit_answer"),
+                    captured = subprocess.run([str(built / "edit_answer"),
                                                str(native_input), str(proof)],
                                               text=True, capture_output=True, check=True)
                     (proof / "timing.json").write_text(captured.stdout)
@@ -522,7 +553,7 @@ def run(args):
                                     certified_display_ms=statistics.median(s["certified"]["timing"]["display_ms"] for s in rows)))
     report = dict(base=pins[0], head=pins[1], soliddraft=released_commit(args.app),
                   core=core, measured_pairs=MEASURED_PAIRS,
-                  binary_sha256={r: hashlib.sha256((args.binaries / r).read_bytes()).hexdigest()
+                  binary_sha256={r: hashlib.sha256((args.built / r / "soliddraft").read_bytes()).hexdigest()
                                             for r in ("baseline", "candidate")},
                   comparison=("each revision repeats itself exactly; differences between revisions "
                               "are graded and every loss explained; live meshes checked against their "
@@ -538,17 +569,8 @@ def run(args):
 def phases(args):
     root = args.out / "boolean-phases"
     root.mkdir()
-    compiled = subprocess.run(
-        ["cargo", "build", "--locked", "--release", "-p", "catallax-features",
-         "--bench", "rebuild", "--message-format=json", "-j", "2"],
-        cwd=args.baseline, stdout=subprocess.PIPE, text=True, check=True)
-    (root / "build.jsonl").write_text(compiled.stdout)
-    artifacts = [json.loads(line) for line in compiled.stdout.splitlines()]
-    executables = [item["executable"] for item in artifacts
-                   if item.get("reason") == "compiler-artifact"
-                   and item["target"]["name"] == "rebuild" and item.get("executable")]
-    assert len(executables) == 1, "expected one rebuild benchmark executable"
-    binary = Path(executables[0])
+    shutil.copyfile(args.built / "baseline/rebuild.jsonl", root / "build.jsonl")
+    binary = args.built / "baseline/rebuild"
     core = min(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {core})
     stages = ("intersect", "imprint", "classify", "keep", "sew")
@@ -701,7 +723,7 @@ def capture_profile(binary, source, dest, options=()):
 
 def profile(args):
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    binary = args.baseline / "target/release/examples/edit_answer"
+    binary = args.built / "baseline/edit_answer"
     metadata = dict(binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     valgrind=subprocess.check_output(["valgrind", "--version"], text=True).strip(),
                     metric="Callgrind instruction costs, not wall-time measurements")
@@ -729,10 +751,16 @@ def profile(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("build", "run", "phases", "profile"))
-    for name in ("app", "baseline", "candidate", "binaries", "out"):
-        parser.add_argument("--" + name, type=lambda value: Path(value).resolve(), required=True)
+    for name in ("app", "baseline", "candidate", "built", "out"):
+        parser.add_argument("--" + name, type=lambda value: Path(value).resolve(),
+                            required=name != "out")
+    parser.add_argument("--revision", choices=("baseline", "candidate"), help="build: which side")
     parser.add_argument("--audit-python", help="run: a Python with cadquery-ocp, to check changed STEP files")
     arguments = parser.parse_args()
     if arguments.mode == "run" and not arguments.audit_python:
         parser.error("run requires --audit-python")
+    if arguments.mode == "build" and not arguments.revision:
+        parser.error("build requires --revision")
+    if arguments.mode != "build" and not arguments.out:
+        parser.error(f"{arguments.mode} requires --out")
     {"build": build, "run": run, "phases": phases, "profile": profile}[arguments.mode](arguments)

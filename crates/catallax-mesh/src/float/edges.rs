@@ -67,7 +67,9 @@ impl Reader<'_> {
                 spline::SplineEdge::new(c, origin)?.samples(ends, tolerance, max)?
             }
             Curve::Intersection(c) => {
-                let [a, b] = c.surfaces.map(|i| &self.surfaces[&i]);
+                let [Some(a), Some(b)] = c.surfaces.map(|i| self.surfaces.get(&i)) else {
+                    return None;
+                };
                 let [s, t] = c.surfaces.map(|i| geom.surface(i));
                 let cap = match (s, t, a, b, ends) {
                     (

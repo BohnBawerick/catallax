@@ -417,24 +417,30 @@ The numbers are written to the benchmark output so later runs can be compared.
 
 ## Feature recognition
 
-`recognition::recognise(model, body, dec)` reads a body's features off its faces: round holes, groups of equal holes, round bosses and round-ended slots. It builds nothing and changes nothing, and it works the same on a built body and an imported one.
+`catallax_app::recognition` reads a body's features off its faces: round holes, groups of equal holes, round bosses and round-ended slots. It builds nothing and changes nothing. `recognise` takes a body in a model, exact or with recorded tolerances, `recognise_numerical` a numerical body and `recognise_tolerant` a tolerant body of an opened STEP file. All three use one method on one form of the boundary, `catallax_mesh::skin`: points along the edges and the outward normals of the faces there.
 
-The method is the rule-based one of the literature (the attributed adjacency graph of Joshi and Chang, 1988) and of open recognisers such as quiddity: features are patterns in the faces, their surface kinds, the side of each surface that holds material and the edges faces share. The body states all of these, so nothing is fitted or sampled. OpenCASCADE's open source and SMLib have no feature recogniser to follow.
+The method is the rule-based one of the literature (the attributed adjacency graph of Joshi and Chang, 1988): features are patterns in the faces, the side of each surface that holds material and the way faces meet along edges. OpenCASCADE's open source and SMLib have no feature recogniser to follow.
 
 | Feature | Rule |
 |---|---|
-| Round | The faces of one cylinder: same axis, same radius, material on the same side |
-| End of a round | A face it meets along an edge that is not a line along its axis. The end is closed when that face stays within the round's radius and open when it reaches beyond |
-| Hole | A round with material outside whose every side meets an end, and at least one open end. Through when no end is closed. Depth is the distance between two ends that are circles about the axis |
-| Hole pattern | Holes of one radius and one depth, with parallel axes, that open onto the same faces. A hole is in at most one pattern |
-| Boss | A round with material inside, one open end (the face it stands on) and one closed end (its top) |
-| Slot | Two rounds of one radius with material outside and parallel, different axes, joined by exactly two planar faces that are parallel, along the axes and a diameter apart. Blind when a face that meets all four has no edge of its own |
+| Wall | The faces of one circular cylinder or cone that meet along edges, with material on the same side. A spline surface counts as the cylinder or cone it stands for |
+| End of a wall | Its border at the far side along the axis, looked at in 360 places round it. The next face, at that border, leads away from the axis (open) or towards it (closed); the greater part of the turn decides. A face that carries straight on is followed to its other border. Where the face could not be read, the end is neither |
+| Hole | A wall with material outside that leaves no gap of half a turn, has an end known to be open, and has nothing standing in it for half of its length or more. Through when both ends are open, blind when one is closed, not known when the other end could not be read. Depth is the distance between two ends that lie square to the axis within a thousandth of the radius |
+| One hole | Walls of one size on one axis are one hole where a groove, another hole or a saw cut parts them: the facing ends are open, no face closes the way between, and the cut is less than half as long as the wall on its two sides |
+| Tapered hole | A conical hole wall. Beside a steeper wall it is one when it closes by less than 45 degrees in all and is at least half as long as its narrow end is wide; otherwise it is that hole's countersink, step or point. One alone is a hole when it goes through or is deeper than it is wide on each side |
+| Hole pattern | Holes of one diameter and depth with parallel axes that come out on the same faces, past their countersinks, rounded rims and counterbores. A hole is in at most one pattern |
+| Boss | A closed wall with material inside, one open end (the face it stands on) and one closed end (its top) |
+| Slot | Two walls of one radius with material outside and parallel, different axes, joined by two planar faces that are parallel, along the axes and a diameter apart. Blind when a face that meets all four has no edge of its own, not known when a face beside it could not be read |
 
-Every condition in the table is decided exactly: equal radii, parallel and common axes, a point beyond a radius, flats tangent to the ends. Sizes are reported as the nearest doubles to the exact values, for display. A decision the decider cannot make within its allowance returns its refusal.
+The half turn is what holds a pin: a wall round more than half of one keeps it from leaving sideways, a slot's end does not. The way out has to be narrower than the pin by a thousandth, so a half hole at the edge of a circuit board is none. Parts of one wall that slots cut from each other are one hole when together they hold the pin, and each gap either widens the hole or leaves half of the wall standing. A hole is blind where a pin of its size stops, also at a ledge or a rounded floor.
 
-A face no rule reads is in no feature. Not read yet: cones (countersinks, drill points as their own feature), a counterbore as one feature (it reads as a blind hole above a through hole), pockets, steps, fillets and chamfers, and rounds on tori or splines.
+Holes are taken only from shells that bound the material from outside. A hollow sealed inside it has no way in. A model and a numerical body state their shells. On a tolerant body they are the faces its edges join, and each lies inside or outside the others by the solid angle it takes up (Van Oosterom and Strackee, 1983). A shell whose faces look the wrong way for where it lies is turned.
 
-Checked by `crates/catallax-features/tests/recognition.rs` (the P1 bracket's bore, boss, four patterned holes and slot; blind holes; holes of different depth; a boss and a bare rod; a blind slot and a pocket that is not one) and `crates/catallax-step/tests/recognition_import.rs` (the bracket written as STEP without manufacturing information and imported gives the same records). quiddity 0.5.4 reports the same bore, boss, four holes with their pattern and slot on the bracket's STEP file.
+This is a reading in binary64, not a proof. Two walls are one, and two axes the same, within a thousandth of the radius; parts of a wall that nothing joins, within a hundredth. A face that cannot be read is named in `unread`. The features of the others stay, one that needs that face is missing, and what only that face could tell is `None`.
+
+Each width of a stepped hole is a hole. The two walls of a tube, or the two ears of a fork, have a hole each. Not read: openings that are not round, and holes whose thread is modelled down to the point where no round wall is left. Pockets, steps, fillets and chamfers are in no feature.
+
+Checked by `recognition*.rs` in `crates/catallax-app/tests`, the unit tests of the module, and against OpenCASCADE and parts drilled at random by [`tools/hole-finder`](../../tools/hole-finder/judge.py). Results are in [the evidence](../evidence/hole-finder.md).
 
 ## Out of scope for this piece
 

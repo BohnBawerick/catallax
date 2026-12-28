@@ -475,6 +475,27 @@ impl RetainedGeometry {
         )
     }
 
+    /// This surface as one of the kinds with a formula of their own or a
+    /// spline, in millimetres, and whether its normal is opposite to the
+    /// written one's. `None` where only the file's own form will do.
+    pub fn plain_surface(&self, dec: &Decider) -> Option<(crate::Surface, bool)> {
+        if self.source.pose().is_some() {
+            return None;
+        }
+        let (surface, opposite) = self.built_surface(&[], dec).ok()?;
+        (!matches!(surface, crate::Surface::Retained(_))).then_some((surface, opposite))
+    }
+
+    /// This curve as a line, circle, ellipse or spline, in millimetres, as
+    /// [`Self::plain_surface`] gives a surface.
+    pub fn plain_curve(&self, dec: &Decider) -> Option<crate::Curve> {
+        if self.source.pose().is_some() {
+            return None;
+        }
+        let curve = self.built_curve(dec).ok()?;
+        (!matches!(curve, crate::Curve::Retained(_))).then_some(curve)
+    }
+
     pub(crate) fn recognized_surface(
         &self,
         loops: &[crate::FaceLoop],

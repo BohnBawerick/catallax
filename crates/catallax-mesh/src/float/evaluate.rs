@@ -31,13 +31,13 @@ fn vector(p: &Vector3) -> Xyz {
     [&p.x, &p.y, &p.z].map(scalar)
 }
 
-pub(super) fn unit(v: Xyz) -> Option<Xyz> {
+pub(crate) fn unit(v: Xyz) -> Option<Xyz> {
     let largest = positive(v[0].abs().max(v[1].abs()).max(v[2].abs()))?;
     let v = v.map(|x| x / largest);
     Some(scale(v, 1.0 / positive(norm(v))?))
 }
 
-pub(super) fn align(x: f64, near: f64, period: f64) -> f64 {
+pub(crate) fn align(x: f64, near: f64, period: f64) -> f64 {
     x + libm::round((near - x) / period) * period
 }
 
@@ -182,7 +182,7 @@ impl<'a> Projector<'a> {
 
     /// The place of the carrier's nearest point to `p`. `previous` is looked
     /// at first, and is taken for a parameter that says nothing there.
-    pub(super) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
+    pub(crate) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
         let previous = previous.map(|uv| self.canonical(uv));
         if let Some(patch) = &self.spline {
             return patch.project(p, previous, self.periods);

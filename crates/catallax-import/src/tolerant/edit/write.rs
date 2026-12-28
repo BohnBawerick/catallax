@@ -1197,6 +1197,81 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 }
             }
         }
+        // One corner is one place of the parameters. Each path ends where its
+        // own edge's points have their feet, and two edges that meet at a
+        // corner end as far apart as their curves miss it: a millionth of a
+        // millimetre between fitted ones. A reader that works in the
+        // parameters wants the outline closed there to a hundredth of that,
+        // and puts an edge of no length into the gap. So where the next path
+        // of a boundary starts beside where the last ended, a fitted one of
+        // the two is moved to end where the other does: a line, a seam and a
+        // path along a border are exact and stay. Across a pole the two ends
+        // are apart by the angle between them, and stay: an edge that ends
+        // beside a pole has its path end there, and not on the pole.
+        for (r, row) in face.loops.iter().enumerate() {
+            let count = row.len();
+            for k in 0..count {
+                let next = (k + 1) % count;
+                let (last, first) = (row[k], row[next]);
+                // Where the last path ends and the next starts, each on its
+                // own edge.
+                let end = solid.edges[last.edge].range[usize::from(last.forward)];
+                let start = solid.edges[first.edge].range[usize::from(!first.forward)];
+                let (a, far) = (traces[r][k].1.at(end), traces[r][next].1.at(start));
+                // How wide each parameter is where it comes back to its
+                // start. A patch has no parameters past its borders, so a
+                // boundary that crosses one goes on a whole turn away, and
+                // the next path's start is held against the last one's end
+                // on the last one's turn.
+                let wide = |i: usize| match &written {
+                    Surface::Patch(p) if p.closed()[i] => Some(p.domain()[i][1] - p.domain()[i][0]),
+                    Surface::Patch(_) => None,
+                    _ => shape.periods[i],
+                };
+                let by: Uv = std::array::from_fn(|i| {
+                    wide(i).map_or(0.0, |wide| ((a[i] - far[i]) / wide).round() * wide)
+                });
+                let b = [far[0] + by[0], far[1] + by[1]];
+                let across = (0..2).any(|i| {
+                    let size = wide(i).or_else(|| match &written {
+                        Surface::Patch(p) => Some(p.domain()[i][1] - p.domain()[i][0]),
+                        _ => None,
+                    });
+                    size.is_some_and(|size| (a[i] - b[i]).abs() > size / 64.0)
+                });
+                if across {
+                    continue;
+                }
+                if (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= 0.0 {
+                    continue;
+                }
+                // What stays: a line, and a seam, which has a second copy.
+                let fixed = |u: Use, path: &Trace| {
+                    matches!(path, Trace::Line { .. })
+                        || face
+                            .loops
+                            .iter()
+                            .flatten()
+                            .filter(|v| v.edge == u.edge)
+                            .count()
+                            > 1
+                };
+                let (keep_last, keep_first) = (
+                    fixed(last, &traces[r][k].1),
+                    fixed(first, &traces[r][next].1),
+                );
+                if !keep_first {
+                    if let Trace::Fit(s) = &mut traces[r][next].1 {
+                        let n = s.controls.len();
+                        s.controls[if first.forward { 0 } else { n - 1 }] =
+                            [a[0] - by[0], a[1] - by[1]];
+                    }
+                } else if !keep_last && let Trace::Fit(s) = &mut traces[r][k].1 {
+                    let n = s.controls.len();
+                    s.controls[if last.forward { n - 1 } else { 0 }] = b;
+                }
+            }
+        }
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {

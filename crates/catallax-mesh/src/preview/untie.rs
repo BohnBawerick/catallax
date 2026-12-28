@@ -151,14 +151,25 @@ pub(super) fn untie(
         let [a, b] = [a.index(), b.index()];
         *runs.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
     }
-    let fill = paths
-        .iter()
-        .flat_map(|path| {
-            let last = path.len() - 1;
-            (1..last).map(move |i| [path[0].mesh, path[i + 1].mesh, path[i].mesh])
-        })
-        .filter(|[a, b, c]| a != b && b != c && c != a)
-        .collect();
+    let mut fill = Vec::new();
+    for path in &paths {
+        let [first, last] = [path[0].mesh, path[path.len() - 1].mesh];
+        if path.len() == 3 {
+            fill.push([first, last, path[1].mesh]);
+        } else if path.len() > 3 {
+            // Round a point of its own. From an end of the chord, the sides between two
+            // triangles could be sides of the face's own as well.
+            let [a, b] = [first, last].map(|end| mesh.positions[end]);
+            let middle = std::array::from_fn(|axis| (a[axis] + b[axis]) * 0.5);
+            let middle = push(mesh, middle, options)?;
+            fill.push([middle, first, last]);
+            fill.extend(
+                path.windows(2)
+                    .map(|pair| [middle, pair[1].mesh, pair[0].mesh]),
+            );
+        }
+    }
+    fill.retain(|[a, b, c]| a != b && b != c && c != a);
     Ok((cdt, Untied { runs, fill }))
 }
 

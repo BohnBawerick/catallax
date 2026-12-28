@@ -539,6 +539,26 @@ fn trace(
         }
         path.push((t, uv));
     }
+    // A reading right beside a pole of a patch may be any place of the row that is
+    // drawn together there. One a little farther on tells which it is.
+    if let Some(patch) = patch {
+        for (k, beside) in [(0, 1), (path.len() - 1, path.len() - 2)] {
+            let (t, uv) = path[k];
+            if !pole_at(surface, e.curve.point(t)) {
+                continue;
+            }
+            let on = t + (1e-5 * span).copysign(path[beside].0 - t);
+            let next = read(on, path[beside].1);
+            let (_, du, dv) = surface.at(uv);
+            for (i, d) in [du, dv].into_iter().enumerate() {
+                let [low, high] = patch.domain()[i];
+                let one = norm(d) * (high - low) < 1e-3;
+                if one && (next[i] - uv[i]).abs() > 0.01 * (high - low) {
+                    path[k].1[i] = next[i];
+                }
+            }
+        }
+    }
     if !u.forward {
         path.reverse();
     }
@@ -587,7 +607,13 @@ fn trace(
             let mut nodes = Vec::new();
             let mut seed = path[0].1;
             for t in s.breaks(e.range) {
-                seed = read(t, nearest(&path, t).unwrap_or(seed));
+                let known = nearest(&path, t).unwrap_or(seed);
+                let end = t <= a || t >= b;
+                seed = if end && pole_at(surface, e.curve.point(t)) {
+                    known
+                } else {
+                    read(t, known)
+                };
                 nodes.push(node(t, seed));
             }
             nodes
@@ -628,7 +654,14 @@ fn trace(
                 let foot = read(t, seed);
                 let turned =
                     (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
-                let at = surface.point(uv);
+                // Along a step of the surface the last digit of a parameter
+                // decides on which side the place is. Parameters that are one
+                // to that are one.
+                let one: Uv = std::array::from_fn(|i| {
+                    let same = (uv[i] - foot[i]).abs() <= 1e-12 * (1.0 + foot[i].abs());
+                    if same { foot[i] } else { uv[i] }
+                });
+                let at = surface.point(one);
                 turned
                     || dist(at, surface.point(foot)) > 1e-6
                         && !(short && dist(at, e.curve.point(inside(t))) <= 1.5 * e.tol)

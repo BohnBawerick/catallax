@@ -84,8 +84,9 @@ fn rod_with_an_open_rim(at: usize, split: Option<usize>) -> Vec<u8> {
 }
 
 /// A dome of radius 5 in two halves that meet at its top. The edges between them
-/// are circles that pass the axis of the surface by `off`.
-fn dome(off: f64) -> Vec<u8> {
+/// are circles that pass the axis of the surface by `off`. The surface is one of
+/// revolution, or a spline whose first row is drawn together at the top.
+fn dome(off: f64, spline: bool) -> Vec<u8> {
     let mut file = File::default();
     let reach = 4.0 / 3.0 * (PI / 8.0).tan() * RADIUS;
     let quarter = [
@@ -97,7 +98,37 @@ fn dome(off: f64) -> Vec<u8> {
     let profile = cubic(&mut file, &quarter, &[(4, 0.0), (4, 1.0)], false);
     let (origin, way) = (file.point([0.0; 3]), file.direction(Z));
     let axis = file.add(format!("AXIS1_PLACEMENT('',#{origin},#{way})"));
-    let shell = file.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+    let shell = if spline {
+        let part = reach / RADIUS;
+        let round = [
+            [1.0, 0.0],
+            [1.0, part],
+            [part, 1.0],
+            [0.0, 1.0],
+            [-part, 1.0],
+            [-1.0, part],
+            [-1.0, 0.0],
+            [-1.0, -part],
+            [-part, -1.0],
+            [0.0, -1.0],
+            [part, -1.0],
+            [1.0, -part],
+            [1.0, 0.0],
+        ];
+        let rows: Vec<String> = quarter
+            .iter()
+            .map(|[r, _, z]| {
+                let row = round.map(|[x, y]| format!("#{}", file.point([r * x, r * y, *z])));
+                format!("({})", row.join(","))
+            })
+            .collect();
+        file.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({}),.UNSPECIFIED.,.F.,.T.,.F.,(4,4),(4,3,3,3,4),(0.,1.),(0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+            rows.join(",")
+        ))
+    } else {
+        file.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    };
     let top = file.vertex([0.0, off, RADIUS]);
     let feet = [1.0, -1.0].map(|side| file.vertex([side * RADIUS, 0.0, 0.0]));
     let ribs = [0, 1].map(|k| {
@@ -112,8 +143,8 @@ fn dome(off: f64) -> Vec<u8> {
     let base = file.on("PLANE", [[0.0; 3], DOWN, X], "");
     let half = |k: usize| vec![(ribs[k], true), (rims[k], true), (ribs[1 - k], false)];
     let faces = [
-        file.face(shell, &[half(0)], false),
-        file.face(shell, &[half(1)], false),
+        file.face(shell, &[half(0)], spline),
+        file.face(shell, &[half(1)], spline),
         file.face(base, &[vec![(rims[1], false), (rims[0], false)]], true),
     ];
     file.solid(&faces)
@@ -387,13 +418,10 @@ fn an_edge_may_pass_the_pole_of_its_face_by_a_last_digit() {
     let hole = PI * (middle - bend / 8.0);
     let expected = 250.0 / 3.0 * PI - hole;
     for off in [1.5e-10, -1.5e-10, 3e-9, 1e-8] {
-        known(
-            &format!("dome, {off:e}"),
-            &dome(off),
-            [2.0, 0.5],
-            6.0,
-            expected,
-        );
+        for spline in [false, true] {
+            let name = format!("dome, {off:e}, a spline: {spline}");
+            known(&name, &dome(off, spline), [2.0, 0.5], 6.0, expected);
+        }
     }
 }
 

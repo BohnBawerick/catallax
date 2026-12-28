@@ -494,6 +494,7 @@ pub(in crate::tolerant::edit) fn arrange(
             &f.points,
             true,
         )?;
+        let mut own: Vec<(Stay, Face)> = Vec::new();
         for region in found {
             let inside = points_in(&net.read, &region);
             if inside.is_empty() {
@@ -523,16 +524,10 @@ pub(in crate::tolerant::edit) fn arrange(
                 points: region.points.clone(),
                 ..f.clone()
             };
+            own.push((stays, part));
+        }
+        for (stays, part) in healed(own, &cuts) {
             if stays == Stay::Rim {
-                if let Some(p) = pinched(&part, &pieces, &net.vertices) {
-                    return Err(refuse(
-                        "tolerant.too-thick",
-                        format!(
-                            "too thick: the rim of the opening comes to nothing at ({:.2}, {:.2}, {:.2})",
-                            p[0], p[1], p[2]
-                        ),
-                    ));
-                }
                 rims.push(part);
                 continue;
             }
@@ -597,29 +592,57 @@ fn open_at(p: V) -> Refusal {
     )
 }
 
-/// A corner at which a face is pinched to nothing between two boundaries that
-/// run into each other's direction there, as the rim of an opening is where the
-/// wall just reaches across it. Beside such a corner the two are nearer to each
-/// other than any reader can tell apart.
-fn pinched(face: &Face, pieces: &[Piece], vertices: &[Vertex]) -> Option<V> {
-    let mut leave: BTreeMap<usize, Vec<(usize, V)>> = BTreeMap::new();
-    for (row, uses) in face.loops.iter().enumerate() {
-        for u in uses {
-            let p = &pieces[u.edge];
-            for (t, v) in p.range.iter().zip(p.ends) {
-                if let Some(way) = p.curve.tangent(*t) {
-                    leave.entry(v).or_default().push((row, way));
-                }
-            }
+/// Joins the parts of a face that have the same fate across the cuts between
+/// them. A sheet cuts a face as far as it goes, and where nothing of the sheet
+/// stays the cut parts nothing. Left there, it may run into the face's own
+/// boundary as closely as no reader can tell apart.
+fn healed(mut parts: Vec<(Stay, Face)>, cuts: &[usize]) -> Vec<(Stay, Face)> {
+    for cut in cuts {
+        let place = |forward: bool| {
+            parts.iter().enumerate().find_map(|(i, (_, part))| {
+                part.loops.iter().enumerate().find_map(|(r, row)| {
+                    let on = |u: &Use| u.edge == *cut && u.forward == forward;
+                    Some((i, r, row.iter().position(on)?))
+                })
+            })
+        };
+        let (Some((i, r, a)), Some((j, q, b))) = (place(true), place(false)) else {
+            continue;
+        };
+        if parts[i].0 != parts[j].0 {
+            continue;
         }
+        if i == j {
+            without(&mut parts[i].1.loops, (r, a), (q, b));
+            continue;
+        }
+        let count = parts[i].1.loops.len();
+        let other = parts[j].1.clone();
+        let whole = &mut parts[i].1;
+        whole.loops.extend(other.loops);
+        whole.points.extend(other.points);
+        without(&mut whole.loops, (r, a), (count + q, b));
+        parts.swap_remove(j);
     }
-    let nothing = leave.into_iter().find(|(_, ways)| {
-        ways.iter().enumerate().any(|(i, (row, way))| {
-            let mut rest = ways[i + 1..].iter();
-            rest.any(|(other, next)| other != row && norm(cross(*way, *next)) <= 1e-2)
-        })
-    });
-    nothing.map(|(v, _)| vertices[v].p)
+    parts
+}
+
+/// Takes an edge out of boundaries that go along it both ways. Two boundaries
+/// become one, and one becomes two.
+fn without(loops: &mut Vec<Vec<Use>>, (r, a): (usize, usize), (q, b): (usize, usize)) {
+    let after = |row: &[Use], k: usize| [&row[k + 1..], &row[..k]].concat();
+    if r == q {
+        let row = loops.swap_remove(r);
+        let (low, high) = (a.min(b), a.max(b));
+        loops.push(row[low + 1..high].to_vec());
+        loops.push([&row[high + 1..], &row[..low]].concat());
+    } else {
+        let mut row = after(&loops[r], a);
+        row.extend(after(&loops[q], b));
+        loops[r] = row;
+        loops.swap_remove(q);
+    }
+    loops.retain(|row| !row.is_empty());
 }
 
 /// A boundary along the pieces that its edges were cut into.

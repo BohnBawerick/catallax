@@ -339,6 +339,72 @@ fn a_wall_too_thick_names_the_place_and_the_largest() {
     );
 }
 
+/// The volume of a solid by lines through it.
+fn volume_of(solid: &EditSolid) -> f64 {
+    const LINES: i32 = 240;
+    let dec = &mut Decider::default();
+    let [low, high] = solid.bounds(dec).unwrap();
+    let step: [f64; 2] = std::array::from_fn(|i| (high[i] - low[i]) / f64::from(LINES));
+    let at = |i: usize, k: i32| low[i] + (f64::from(k) + 0.437) * step[i];
+    let lines: Vec<[P; 2]> = (0..LINES)
+        .flat_map(|i| (0..LINES).map(move |j| (i, j)))
+        .map(|(i, j)| [[at(0, i), at(1, j), low[2] - 1.0], [0.0, 0.0, 1.0]])
+        .collect();
+    let spans = solid.spans_inside(&lines, dec).unwrap();
+    let long: f64 = spans.iter().flatten().flatten().map(|[a, b]| b - a).sum();
+    long * step[0] * step[1]
+}
+
+/// A cut with the wall on both of its sides parts nothing and is not left. In a
+/// drum with a hole beside its rim the wall of the hole just reaches the drum's
+/// side, inside the wall of that, and would touch it along a curve.
+#[test]
+fn a_cut_that_parts_nothing_is_not_left() {
+    let id = StepId::new("wall").unwrap();
+    let round = |id: &str, at: P, r: &str| json!({"id": id, "op": "cylinder", "radius": r, "height": "10", "pose": pose(at)});
+    let drum = solid(&[
+        round("a", [0.0; 3], "10"),
+        round("b", [5.0, 0.0, 0.0], "3"),
+        boolean("part", "subtract", "a", "b"),
+    ]);
+    let open = |p: P| -> Vec<FaceRef> { vec![serde_json::from_value(near(p)).unwrap()] };
+    let dec = &mut Decider::default();
+    let wall = drum.shell(&open([-5.0, 0.0, 10.0]), 2.0, &id, dec).unwrap();
+    // The hollow is a disc of 8 less what one of 5 about the hole covers of it.
+    let covered = 25.0 * (-0.28f64).acos() + 64.0 * 0.8f64.acos() - 24.0;
+    let expected = 910.0 * PI - 8.0 * (64.0 * PI - covered);
+    let found = volume_of(&wall);
+    assert!(
+        (found / expected - 1.0).abs() < 3e-3,
+        "{found} for {expected}"
+    );
+    // Three outside, three inside and one rim.
+    assert_eq!(wall.publish(dec).unwrap().origins.len(), 7);
+    // A bevel of one under a wall of two leaves a corner that two lines go on
+    // through.
+    let line = |i: usize, [x, y]: [i32; 2]| json!({"kind": "line", "id": format!("s{i}"), "to": [x.to_string(), y.to_string()]});
+    let corners = [[30, 0], [30, 20], [0, 20], [0, 1], [1, 0]];
+    let row: Vec<Value> = corners
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| line(i, p))
+        .collect();
+    let bevelled = solid(&[
+        json!({"id": "section", "op": "sketch", "plane": {"rotation": ["1", "0", "0", "0"],
+            "translation": ["0", "0", "0"]}, "loops": [row]}),
+        json!({"id": "part", "op": "extrude", "profile": "section", "distance": "10"}),
+    ]);
+    let wall = bevelled
+        .shell(&open([15.0, 10.0, 10.0]), 2.0, &id, dec)
+        .unwrap();
+    let found = volume_of(&wall);
+    let expected = 599.5 * 10.0 - 26.0 * 16.0 * 8.0;
+    assert!(
+        (found / expected - 1.0).abs() < 3e-3,
+        "{found} for {expected}"
+    );
+}
+
 /// Imported parts, with a corner off its faces: rounds and bevels smaller than
 /// the wall leave a sharp corner inside, a drill's tip a ball, and a pin thinner
 /// than the wall stays whole. The steps after a wall go on from it.
@@ -408,20 +474,6 @@ fn an_imported_part_is_hollowed_and_goes_on() {
             "tip": {"cone": "118"},
             "at": [{"id": "h", "point": ["15", "20", "16"], "direction": ["0", "0", "-1"]}]}),
     ]);
-    let volume_of = |solid: &EditSolid| {
-        const LINES: i32 = 240;
-        let dec = &mut Decider::default();
-        let [low, high] = solid.bounds(dec).unwrap();
-        let step: [f64; 2] = std::array::from_fn(|i| (high[i] - low[i]) / f64::from(LINES));
-        let at = |i: usize, k: i32| low[i] + (f64::from(k) + 0.437) * step[i];
-        let lines: Vec<[P; 2]> = (0..LINES)
-            .flat_map(|i| (0..LINES).map(move |j| (i, j)))
-            .map(|(i, j)| [[at(0, i), at(1, j), low[2] - 1.0], [0.0, 0.0, 1.0]])
-            .collect();
-        let spans = solid.spans_inside(&lines, dec).unwrap();
-        let long: f64 = spans.iter().flatten().flatten().map(|[a, b]| b - a).sum();
-        long * step[0] * step[1]
-    };
     let dec = &mut Decider::default();
     let hollow = pins.shell(&[], 2.0, &id, dec).unwrap();
     let found = volume_of(&hollow);

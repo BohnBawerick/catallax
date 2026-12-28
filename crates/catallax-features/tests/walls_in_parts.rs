@@ -208,7 +208,7 @@ impl Drawn {
                 continue;
             }
             if let To(_) = side
-                && p[1] == q[1]
+                && (p[1] - q[1]).abs() < 1e-12
             {
                 let surface =
                     file.plane([0.0, p[1], 0.0], [0.0, p[0] - q[0], 0.0], [1.0, 0.0, 0.0]);
@@ -660,6 +660,22 @@ fn a_turned_face_ends_on_its_axis() {
             &asks,
         ));
     }
+    // Grown by more than its hole is wide, a bush has none: the pipes about the
+    // two rims meet on the axis.
+    let bush = Drawn(vec![
+        To([10.0, 0.0]),
+        To([10.0, 6.0]),
+        To([2.0, 6.0]),
+        To([2.0, 0.0]),
+    ]);
+    let asks = [Move(1.5), Move(2.5), Move(4.0), Wall(1.0)];
+    off.extend(judged(
+        "bush",
+        &bush.revolved(),
+        &bush.steps(true),
+        None,
+        &asks,
+    ));
     let ring = Drawn(vec![
         Arc([5.0, 0.0], [1.0, 0.0], true),
         Arc([5.0, 0.0], [9.0, 0.0], true),

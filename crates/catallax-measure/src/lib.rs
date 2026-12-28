@@ -147,7 +147,8 @@ impl Accuracy {
         );
     }
 
-    fn allowed_width(&self, enclosure: &Enclosure) -> Rational {
+    /// How wide an enclosure may be to be as accurate as asked.
+    pub fn allowed_width(&self, enclosure: &Enclosure) -> Rational {
         let magnitude = if enclosure.lo.sign() == enclosure.hi.sign() {
             enclosure.lo.abs().min(enclosure.hi.abs())
         } else {
@@ -168,7 +169,7 @@ impl Accuracy {
 
     /// What is asked of a centre of mass: against its distance from the origin and the
     /// size of its solid.
-    fn of_centre(&self, centre: &[Enclosure; 3], volume: &Enclosure) -> Self {
+    pub fn of_centre(&self, centre: &[Enclosure; 3], volume: &Enclosure) -> Self {
         let far = centre
             .iter()
             .map(least_size)
@@ -179,7 +180,7 @@ impl Accuracy {
 
     /// What is asked of an inertia tensor: against its largest entry, which is on the
     /// diagonal.
-    fn of_tensor(&self, tensor: &InertiaTensor) -> Self {
+    pub fn of_tensor(&self, tensor: &InertiaTensor) -> Self {
         let most = (0..3).map(|i| least_size(&tensor[i][i])).max();
         self.of_size(&most.expect("three entries"))
     }

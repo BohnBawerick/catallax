@@ -2165,6 +2165,11 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
                 }
             }
         }
+        // What is too thin to place is left out of a moved face. If it is
+        // needed, the parts do not close without it.
+        if last.is_none() && !sheet.faces.is_empty() {
+            continue;
+        }
         let inside = last.unwrap_or_else(|| {
             Err(refuse(
                 "tolerant.side",

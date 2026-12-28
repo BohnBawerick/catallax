@@ -2779,13 +2779,15 @@ pub(super) fn push(
     given.join_edges();
     given.compact();
     let (lump, own, rest) = lump_of(&given, face, dec)?;
+    let start = current_operation_work().used;
     let mut whole = match once(&lump, own, by, dec) {
         Ok(solid) => solid,
         Err(why) => {
             if current_operation_work().exhausted {
                 return Err(why);
             }
-            return Err(limited(&lump, own, by, why, dec));
+            let spent = current_operation_work().used - start;
+            return Err(limited(&lump, own, by, why, spent, dec));
         }
     };
     let bounds = Read::new(&whole, dec)?.bounds;
@@ -2839,7 +2841,14 @@ pub(super) fn changed(source: &Solid, result: &Solid) -> Vec<usize> {
 
 /// The refusal of a move that has no result, with the farthest one found that
 /// has.
-fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) -> Refusal {
+fn limited(
+    lump: &Solid,
+    face: usize,
+    by: f64,
+    why: Refusal,
+    spent: u64,
+    dec: &mut Decider,
+) -> Refusal {
     let (way, instead) = if by > 0.0 {
         ("out", "; extrude from the face instead")
     } else {
@@ -2865,7 +2874,12 @@ fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) 
     };
     // The first step says whether it can move at all.
     let (mut good, mut bad) = (0.0, by);
+    let start = current_operation_work().used;
     for k in 0..7 {
+        // No more than the move itself took, or little.
+        if k > 0 && current_operation_work().used - start > spent.max(500_000) {
+            break;
+        }
         let next = if k == 0 {
             1e-2 * by
         } else {

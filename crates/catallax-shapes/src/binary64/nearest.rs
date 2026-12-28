@@ -134,10 +134,6 @@ pub fn climb(
     let (mut pull, mut held, mut most) = pulls(uv, &at);
     let (mut damping, mut settled) = (0.0_f64, false);
     for _ in 0..STEPS {
-        if most <= stop {
-            settled = true;
-            break;
-        }
         let r = sub(target, at.p);
         let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
         // What the bend of the surface takes from the squares.
@@ -145,6 +141,7 @@ pub fn climb(
         let [p, q, s] = [a - bent[0], b - bent[1], c - bent[2]];
         let free: [bool; 2] = std::array::from_fn(|i| !held[i] && [a, c][i] > 0.0);
         if free == [false; 2] {
+            settled = most <= stop;
             break;
         }
         // The bends lead on where they have a least place. Past the middle of a
@@ -177,6 +174,14 @@ pub fn climb(
         } else {
             step(slopes, 1e-14)
         };
+        // Done where the pull and the move it asks for are both under what
+        // rounding tells. The pull alone does not say so: about as far off as
+        // the surface bends, a pull that small still asks for a long move.
+        let way = add(scaled(at.d[0], step[0]), scaled(at.d[1], step[1]));
+        if most <= stop && length(way) <= stop {
+            settled = true;
+            break;
+        }
         let next = inside([uv[0] + step[0], uv[1] + step[1]]);
         let there = jet(next)?;
         let reached = length(sub(target, there.p));

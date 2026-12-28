@@ -1042,3 +1042,40 @@ fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
         }
     }
 }
+
+/// A point almost as far off as a surface bends, where the distance hardly
+/// changes along it. The foot is still found to what the figures tell: the
+/// rounding of a point over the share of the distance that is left.
+#[test]
+fn a_foot_is_sharp_where_the_surface_bends_about_the_point() {
+    let mut dice = Dice(14);
+    for (.., f) in frames() {
+        for left in [1e-3, 1e-5, 1e-7] {
+            let bend = 16.0;
+            // z = -x^2 / 32 - y^2 / 18 over a square of 8.
+            let row = |x: f64| [(-4.0, 16.0), (0.0, -16.0), (4.0, 16.0)].map(|(a, s)| (x + a, s));
+            let controls: Vec<[f64; 4]> = row(0.0)
+                .into_iter()
+                .flat_map(|(x, a)| {
+                    row(0.0).map(|(y, b)| {
+                        let p = f.point([x, y, -a / (2.0 * bend) - b / 18.0]);
+                        [p[0], p[1], p[2], 1.0]
+                    })
+                })
+                .collect();
+            let line = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let net = Net::new([2, 2], [line.clone(), line], controls).unwrap();
+            let top = net.point([0.5, 0.5]);
+            let target = f.point([0.0, 0.0, -bend * (1.0 - left)]);
+            for _ in 0..200 {
+                let start = [0, 1].map(|_| dice.between(0.45, 0.55));
+                let jet = |uv| Some(net.jet(uv, Knot::Starts));
+                let limits = net.domain().map(Some);
+                let found = climb(jet, target, start, limits, [false; 2], net.grain(target));
+                let off = length(sub(found.unwrap().p, top));
+                let told = 0.25 * net.grain(target) / left;
+                assert!(off <= told.max(1e-13), "{left} left: {off:e} over {told:e}");
+            }
+        }
+    }
+}

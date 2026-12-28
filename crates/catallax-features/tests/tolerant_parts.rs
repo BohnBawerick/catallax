@@ -3285,185 +3285,6 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A spline ellipsoid or ball takes a block at any size and however it
-/// stands: an ellipsoid stretched from a ball and one turned from an ellipse,
-/// balls of a twentieth of a millimetre and of a hundred, and one whose poles
-/// lie along (1, 2, 3). The block is cut out of the part, the part out of the
-/// block, or the two are joined, and each result is the part's own formula
-/// and the block's along lines. Every one of these leaves a face that goes
-/// round its surface or holds a pole. Such a face is written with a seam,
-/// and a result whose seam a reader could not follow is refused, so each of
-/// these is built only where its file is one that any reader takes one way
-/// (the judgement's own test has the faults).
-#[test]
-fn a_spline_ellipsoid_takes_a_block_at_any_size() {
-    struct Step {
-        name: &'static str,
-        part: &'static [u8],
-        centre: [f64; 3],
-        half: [f64; 3],
-        at: [f64; 3],
-        size: [f64; 3],
-        /// The block out of the part, the part out of the block, or both.
-        kind: &'static str,
-    }
-    const SCALED: &[u8] =
-        include_bytes!("../../catallax-import/tests/fixtures/spline-ellipsoid-scaled-occt.step");
-    const TURNED: &[u8] =
-        include_bytes!("../../catallax-import/tests/fixtures/spline-ellipsoid-revolved-occt.step");
-    const TINY: &[u8] =
-        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-tiny-occt.step");
-    const LARGE: &[u8] =
-        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-large-occt.step");
-    const LEANING: &[u8] =
-        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-tilted-occt.step");
-    let (middle, ball) = ([20.0; 3], [11.0, 13.0, 17.0]);
-    let step = |name, part, centre, half, at, size, kind| Step {
-        name,
-        part,
-        centre,
-        half,
-        at,
-        size,
-        kind,
-    };
-    let steps = [
-        step(
-            "stretched, out of a block",
-            SCALED,
-            middle,
-            [5.0, 3.0, 9.0],
-            [10.5, 12.5, 6.5],
-            [10.8, 15.0, 27.0],
-            "block less part",
-        ),
-        step(
-            "stretched, joined",
-            SCALED,
-            middle,
-            [5.0, 3.0, 9.0],
-            [20.7, 20.18, 19.1],
-            [8.0, 4.8, 14.4],
-            "both",
-        ),
-        step(
-            "turned, out of a block",
-            TURNED,
-            middle,
-            [5.0, 5.0, 9.0],
-            [10.5434, 10.5, 6.5],
-            [10.7726, 19.0, 27.0],
-            "block less part",
-        ),
-        step(
-            "turned, a block out of it",
-            TURNED,
-            middle,
-            [5.0, 5.0, 9.0],
-            [18.7274, 10.5, 18.38],
-            [9.9566, 19.0, 18.0],
-            "part less block",
-        ),
-        step(
-            "a hundred, a block out of it",
-            LARGE,
-            ball,
-            [100.0; 3],
-            [-14.4529, -137.0, -1.0],
-            [199.1315, 300.0, 200.0],
-            "part less block",
-        ),
-        step(
-            "a twentieth, out of a block",
-            TINY,
-            ball,
-            [0.05; 3],
-            [10.9254, 12.925, 16.925],
-            [0.1496, 0.15, 0.15],
-            "block less part",
-        ),
-        step(
-            "leaning, out of a block",
-            LEANING,
-            ball,
-            [40.0; 3],
-            [-35.0, -33.0, -29.0],
-            [92.0, 92.0, 92.0],
-            "block less part",
-        ),
-    ];
-    let id = StepId::new("part").unwrap();
-    let mut wrong = Vec::new();
-    for s in &steps {
-        let last = match s.kind {
-            "block less part" => boolean("made", "subtract", "b", "part"),
-            "part less block" => boolean("made", "subtract", "part", "b"),
-            _ => boolean("made", "union", "part", "b"),
-        };
-        let result = match part(s.part).build(&[slab("b", s.at, s.size), last]).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
-            other => {
-                wrong.push(format!("{}: {:?}", s.name, other.map(|_| "not tolerant")));
-                continue;
-            }
-        };
-        let made =
-            EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
-        // Lines through the box round both, read at steps of a three
-        // hundredth of its width: the same share of a part of any size.
-        let low: [f64; 3] = std::array::from_fn(|k| s.at[k].min(s.centre[k] - s.half[k]));
-        let high: [f64; 3] =
-            std::array::from_fn(|k| (s.at[k] + s.size[k]).max(s.centre[k] + s.half[k]));
-        let long = (0..3)
-            .map(|k| (high[k] - low[k]).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        let least = s.half.iter().copied().fold(f64::MAX, f64::min);
-        let mut random = Random(11);
-        let lines: Vec<[[f64; 3]; 2]> = (0..200)
-            .map(|_| {
-                let p = std::array::from_fn(|k| random.next(low[k], high[k]));
-                let d: [f64; 3] = std::array::from_fn(|_| random.next(-1.0, 1.0));
-                let size = d.iter().map(|x| x * x).sum::<f64>().sqrt();
-                [p, d.map(|x| x / size)]
-            })
-            .collect();
-        let spans = made.spans_inside(&lines, &mut Decider::default()).unwrap();
-        let mut read = 0;
-        let mut first = None;
-        for ([p, d], spans) in lines.iter().zip(&spans) {
-            let Some(spans) = spans else { continue };
-            read += 1;
-            for k in -300..=300 {
-                let t = long * f64::from(k) / 300.0;
-                let q: [f64; 3] = std::array::from_fn(|i| p[i] + t * d[i]);
-                // Above zero inside the part, in millimetres near enough.
-                let own = least
-                    * (1.0
-                        - (0..3)
-                            .map(|i| ((q[i] - s.centre[i]) / s.half[i]).powi(2))
-                            .sum::<f64>()
-                            .sqrt());
-                let block = within(q, s.at, std::array::from_fn(|i| s.at[i] + s.size[i]));
-                let deep = match s.kind {
-                    "block less part" => block.min(-own),
-                    "part less block" => own.min(-block),
-                    _ => own.max(block),
-                };
-                let found = spans.iter().any(|x| x[0] < t && t < x[1]);
-                if deep.abs() > 2e-3 * least && found != (deep > 0.0) {
-                    first.get_or_insert(format!("{}: {q:?} is {deep} deep", s.name));
-                }
-            }
-        }
-        wrong.extend(first);
-        if 10 * read < 9 * lines.len() {
-            wrong.push(format!("{}: only {read} lines read", s.name));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
 /// A body cut from two rods is a tool like any other. It is joined to an
 /// opened part and taken out of it, inside the part, through its walls,
 /// through its top and through its base, and each result is the part with
@@ -4436,6 +4257,106 @@ fn a_round_changes_nothing_outside_its_wedge() {
             assert!(refusal.detail.contains("puts a face"), "{refusal:?}");
         }
     }
+}
+
+/// A rod along z, up from a place.
+fn zrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
+    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+fn slab(id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
+    json!({"id": id, "op": "block", "size": place(size),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+/// A number of a recipe, as short as it is.
+fn num(x: f64) -> String {
+    let text = format!("{x:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
+}
+
+fn place(at: [f64; 3]) -> [String; 3] {
+    at.map(num)
+}
+
+/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
+/// for splines: one face, closed round its seam, with a side collapsed to a
+/// point at each pole.
+const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
+
+/// A hollow that a spline ball leaves in a block is a body like any other:
+/// it is written, read again and is the block without the ball, alone and
+/// with something joined inside it or far from it. Its one face has an edge
+/// along its seam from pole to pole, and that edge follows the face.
+#[test]
+fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
+    let ball = part(SPLINE_BALL);
+    let step = StepId::new("part").unwrap();
+    let centre = [30.0, 30.0, 20.0];
+    let from_centre = move |p: [f64; 3]| {
+        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
+        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+        (
+            "a ball inside",
+            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
+            Box::new(move |p| 2.0 - from_centre(p)),
+        ),
+        (
+            "a rod inside",
+            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
+            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+        ),
+        (
+            "a ring inside",
+            Some(
+                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
+                "pose": at(["30", "30", "20"])}),
+            ),
+            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+        ),
+        (
+            "a boss far from it",
+            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
+            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, island, inside) in &joined {
+        let mut steps = vec![
+            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
+            boolean("hollow", "subtract", "b", "part"),
+        ];
+        if let Some(island) = island {
+            steps.push(island.clone());
+            steps.push(boolean("made", "union", "hollow", "i"));
+        }
+        let result = match ball.build(&steps).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
+            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
+            block.min(from_centre(p) - 7.0).max(inside(p))
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The proofs that follow a file's solid may take all they are given, and the

@@ -20,6 +20,7 @@ use catallax_import::{
     Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
 };
 use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_shapes::binary64::Net;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
     Torus, TorusSheet, Vector3,
@@ -107,8 +108,8 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 pub(super) enum SourceChart {
     /// With the limits of its latitude, if it is a ball's.
     Analytic(Box<chart::Chart>, Limits),
-    /// With the axes along which it closes on itself.
-    Spline(BSplineSurface, [bool; 2]),
+    /// With the axes along which it closes on itself, and its reading in binary64.
+    Spline(BSplineSurface, [bool; 2], Box<Net>),
     /// A kind with no chart of its own here, as the file has it.
     Retained(NativeChart),
 }
@@ -122,15 +123,17 @@ impl SourceChart {
                 return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
             Surface::BSpline(s) => {
-                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2]);
+                let surface = s.geometry.to_surface(dec)?;
+                let net = Box::new(Net::read(&surface, dec)?);
+                let open = Self::Spline(surface, [false; 2], net);
                 let mut closed = [false; 2];
                 for (axis, closed) in closed.iter_mut().enumerate() {
                     *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
                 }
-                let Self::Spline(surface, _) = open else {
+                let Self::Spline(surface, _, net) = open else {
                     unreachable!("made as a spline")
                 };
-                return Ok(Self::Spline(surface, closed));
+                return Ok(Self::Spline(surface, closed, net));
             }
             Surface::Plane(p) => GeomSurface::Plane(Plane {
                 origin: real_point(&p.origin),
@@ -212,7 +215,7 @@ impl SourceChart {
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
-            Self::Spline(_, closed) => closed.map(|turns| turns.then_some(1.0)),
+            Self::Spline(_, closed, _) => closed.map(|turns| turns.then_some(1.0)),
             Self::Retained(chart) => chart.periods(),
         }
     }
@@ -242,7 +245,7 @@ impl SourceChart {
         match self {
             Self::Retained(chart) => chart.position(uv, dec),
             Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -258,7 +261,7 @@ impl SourceChart {
                 .filtered_normal(c.canonical(uv))
                 .map(|(n, _)| n.map(|v| v.mid()))
                 .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -278,7 +281,7 @@ impl SourceChart {
         tolerance: f64,
         dec: &mut Decider,
     ) -> Result<Uv, Refusal> {
-        let (s, closed) = match self {
+        let (s, closed, net) = match self {
             Self::Analytic(c, _) => {
                 let uv = c.project(p);
                 return if uv.iter().all(|v| v.is_finite()) {
@@ -301,45 +304,34 @@ impl SourceChart {
                     )))
                 };
             }
-            Self::Spline(s, closed) => (s, *closed),
+            Self::Spline(s, closed, net) => (s, *closed, net),
         };
-        let previous = previous.map(|uv| Self::wrap(uv, closed));
         let domain = s.domain();
-        let scale = domain.map(|d| (d[1] - d[0]).to_f64_nearest());
-        let seeds = previous
-            .into_iter()
-            .chain((0..3).flat_map(|i| (0..3).map(move |j| [i as f64 * 0.5, j as f64 * 0.5])));
-        for mut uv in seeds {
-            for _ in 0..24 {
-                dec.check_deadline()?;
-                let u = parameter(uv[0], domain[0])?;
-                let v = parameter(uv[1], domain[1])?;
-                let jet = s.jet_box([&u, &u], [&v, &v], BITS, dec)?;
-                let residual = sub(p, chart::position(&jet.value)?);
-                if norm(residual) <= tolerance {
-                    return Ok(uv);
-                }
-                let a = chart::position(&jet.first[0])?.map(|x| x * scale[0]);
-                let b = chart::position(&jet.first[1])?.map(|x| x * scale[1]);
-                let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
-                let det = aa * bb - ab * ab;
-                if !det.is_finite() || det <= 0.0 {
-                    break;
-                }
-                let (ra, rb) = (dot(residual, a), dot(residual, b));
-                let step = [(ra * bb - rb * ab) / det, (rb * aa - ra * ab) / det];
-                let next = Self::wrap(std::array::from_fn(|i| uv[i] + step[i]), closed);
-                let next = next.map(|value| value.clamp(0.0, 1.0));
-                // Parameter identity detects stagnation, not geometric equality.
-                if chart::key(next) == chart::key(uv) {
-                    break;
-                }
-                uv = next;
-            }
+        let ends = domain.map(|d| d.map(Rational::to_f64_nearest));
+        let seed = previous.map(|uv| -> Uv {
+            let uv = Self::wrap(uv, closed);
+            std::array::from_fn(|i| ends[i][0] + uv[i] * (ends[i][1] - ends[i][0]))
+        });
+        let Some(found) = net.nearest(p, seed, closed, || dec.check_deadline().is_ok()) else {
+            return Err(dec
+                .check_deadline()
+                .expect_err("a search ends early only unpaid"));
+        };
+        let uv: Uv = std::array::from_fn(|i| {
+            let [low, high] = ends[i];
+            ((found.at.uv[i] - low) / (high - low)).clamp(0.0, 1.0)
+        });
+        let u = parameter(uv[0], domain[0])?;
+        let v = parameter(uv[1], domain[1])?;
+        let on = chart::position(&s.evaluate_box([&u, &u], [&v, &v], BITS, dec)?)?;
+        let off = norm(sub(p, on));
+        if off <= tolerance {
+            Ok(uv)
+        } else {
+            Err(failure(format!(
+                "a trim point is {off:e} mm off its surface"
+            )))
         }
-        Err(failure(
-            "spline trim projection did not converge within the preview work limit",
-        ))
     }
 }
 

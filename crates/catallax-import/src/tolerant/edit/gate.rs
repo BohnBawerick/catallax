@@ -1372,7 +1372,11 @@ fn outlines(
                 // parameter, a seam and the path of a short edge at a loose
                 // corner are where their edges are.
                 let apart = (a[0] - b[0]).hypot(a[1] - b[1]);
-                let close_by = dist(p, q) <= 2.0 * super::write::CLOSE;
+                // Half of what the writer joins by, on both counts, so that a
+                // last digit does not set the check and the writer apart:
+                // the writer measures from its edges' own ends, and this from
+                // where the corners' feet are.
+                let close_by = dist(p, q) <= super::write::CLOSE;
                 let room = |k: usize, start: bool, to: [f64; 2]| {
                     let (Flat::Spline(s), _, along) = &rows[r][k] else {
                         return false;
@@ -1389,7 +1393,7 @@ fn outlines(
                     };
                     close_by
                         || (to[0] - own[0] - by[0]).hypot(to[1] - own[1] - by[1])
-                            <= 0.25 * (inner[0] - own[0]).hypot(inner[1] - own[1])
+                            <= 0.125 * (inner[0] - own[0]).hypot(inner[1] - own[1])
                 };
                 let fitted = room(next, true, a) || room(c, false, b);
                 let share = if surface.is_round() {

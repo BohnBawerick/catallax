@@ -1,11 +1,5 @@
 //! One closed side of an analytic surface, and whether a point, a segment, a
 //! circle or a whole carrier keeps to it. Every answer is exact at equality.
-//!
-//! With some slack the same questions are asked of lengths. Two axes that turn
-//! or shift a little against each other over the faces in question count as
-//! one: a motion smaller than a share of the slack makes them one, and moves no
-//! point of those faces farther than that. Each comparison has its own such
-//! motion, so parts that no single motion could seat are compared all the same.
 
 use super::{CODE, zero};
 use crate::geometry::sign;
@@ -14,57 +8,13 @@ use catallax_intersect::CurveForm;
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Cone, Cylinder, Plane, Point3, Sphere, SplineSupport, Surface, Vector3};
 
-/// How far from exact a comparison may be.
-#[derive(Clone, Debug)]
-pub(super) struct Slack {
-    /// How far a point may lie beyond the side, or, below zero, how far inside
-    /// it every point must lie.
-    pub(super) give: Rational,
-    /// A bound of the squared distances between the points compared and the
-    /// origins of the two surfaces.
-    pub(super) reach: Rational,
-    /// How far one difference in direction may move a point.
-    pub(super) turn: Rational,
-}
-
-/// The most differences in direction that one comparison lets pass: that of an
-/// edge, and that of the face inside it.
-const DIFFERENCES: i64 = 2;
-
-impl Slack {
-    /// `part` 16ths of a length, and `rest` 16ths for all the differences.
-    fn parts(length: &Rational, part: i64, rest: i64, reach: Rational) -> Self {
-        let share = |n: i64, d: i64| length * &Rational::from_ratio(n, d).expect("fixed ratio");
-        Self {
-            give: share(part, 16),
-            reach,
-            turn: share(rest, 16 * DIFFERENCES),
-        }
-    }
-
-    /// Nearly all for the distance.
-    pub(super) fn upright(length: &Rational, reach: Rational) -> Self {
-        Self::parts(length, 15, 1, reach)
-    }
-
-    /// The same length with a quarter of it for the differences.
-    pub(super) fn leaning(&self) -> Self {
-        let whole = Rational::from_ratio(16, 15).expect("fixed ratio");
-        Self::parts(&(&self.give * &whole), 12, 4, self.reach.clone())
-    }
-
-    /// Every point farther inside than a length.
-    pub(super) fn apart(length: &Rational, reach: Rational) -> Self {
-        Self::parts(length, -17, 1, reach)
-    }
-}
-
-/// The side of `surface` its normal points to, or the other one. Without
-/// `slack` everything is exact. A `strict` side is without the surface itself.
+/// The side of `surface` its normal points to, or the other one. `give` is how
+/// far a point may lie beyond it: zero for exact entities, and below zero how far
+/// it must stay off. A `strict` side is without the surface itself.
 pub(super) struct Side<'s> {
     pub(super) surface: &'s Surface,
     pub(super) positive: bool,
-    pub(super) slack: Option<&'s Slack>,
+    pub(super) give: &'s Rational,
     pub(super) strict: bool,
 }
 
@@ -97,18 +47,18 @@ fn across(v: &Vector3, axis: &Vector3) -> Vector3 {
     v.minus(&axis.scaled(&(&v.dot(axis) / &axis.norm_squared())))
 }
 
+/// Whether `point` lies on the line through `origin` along `axis`.
+fn on_axis(
+    point: &Point3,
+    origin: &Point3,
+    axis: &Vector3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    zero(&point.minus(origin).cross(axis).norm_squared(), dec)
+}
+
 fn parallel(a: &Vector3, b: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
     zero(&a.cross(b).norm_squared(), dec)
-}
-
-/// The squared sine of the angle between two directions.
-fn turned(a: &Vector3, b: &Vector3) -> Real {
-    &a.cross(b).norm_squared() / &(&a.norm_squared() * &b.norm_squared())
-}
-
-/// The squared cosine of it.
-fn leaned(a: &Vector3, b: &Vector3) -> Real {
-    &a.dot(b).square() / &(&a.norm_squared() * &b.norm_squared())
 }
 
 /// Whether every straight line of the surface that fills it ends on the
@@ -125,63 +75,20 @@ fn ruled(surface: &Surface) -> bool {
     )
 }
 
-/// Whether a carrier crosses the plane at every point where it reaches it. A
-/// `plain` answer asks for an angle that no small error can hide.
-pub(super) fn crosses(
-    plane: &Plane,
-    other: &Surface,
-    plain: bool,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let along = match other {
-        Surface::Plane(o) => {
-            return if plain {
-                plainly(&turned(&plane.normal, &o.normal), dec)
-            } else {
-                Ok(!parallel(&plane.normal, &o.normal, dec)?)
-            };
-        }
-        // Every line of the cone climbs at the same rate along its axis, or
-        // nearly so where the axis leans by less than half a degree.
-        Surface::Cone(o) if !plain => return parallel(&plane.normal, &o.axis, dec),
-        Surface::Cone(o) => {
-            let [most, steepest] = [
-                Rational::from_ratio(1, 20_000),
-                Some(Rational::from_i64(50)),
-            ]
-            .map(|value| Real::from(value.expect("fixed ratio")));
-            let upright = &most - &turned(&plane.normal, &o.axis);
-            let steep = &steepest - &o.slope.square();
-            return Ok(sign(&upright, dec, CODE)? == Sign::Positive
-                && sign(&steep, dec, CODE)? == Sign::Positive);
-        }
+/// Whether a carrier crosses the plane at every point where it reaches it.
+pub(super) fn crosses(plane: &Plane, other: &Surface, dec: &mut Decider) -> Result<bool, Refusal> {
+    Ok(match other {
+        Surface::Plane(o) => !parallel(&plane.normal, &o.normal, dec)?,
         // Its lines would have to lie in the plane where they only touch it.
-        Surface::Cylinder(o) => &o.axis,
-        Surface::EllipticCylinder(o) => &o.axis,
-        Surface::BSpline(SplineSupport::BezierExtrusion(o)) => o.direction(),
-        _ => return Ok(false),
-    };
-    crossed_by(plane, along, plain, dec)
-}
-
-/// Whether a straight line along `dir` crosses the plane.
-pub(super) fn crossed_by(
-    plane: &Plane,
-    dir: &Vector3,
-    plain: bool,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    if plain {
-        plainly(&leaned(&plane.normal, dir), dec)
-    } else {
-        Ok(!zero(&plane.normal.dot(dir), dec)?)
-    }
-}
-
-/// Whether a squared sine is that of six degrees or more.
-fn plainly(square: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
-    let least = Real::from(Rational::from_ratio(1, 100).expect("fixed ratio"));
-    Ok(sign(&(square - &least), dec, CODE)? == Sign::Positive)
+        Surface::Cylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
+        Surface::EllipticCylinder(o) => !zero(&plane.normal.dot(&o.axis), dec)?,
+        Surface::BSpline(SplineSupport::BezierExtrusion(o)) => {
+            !zero(&plane.normal.dot(o.direction()), dec)?
+        }
+        // Every line of the cone climbs at the same rate along its axis.
+        Surface::Cone(o) => parallel(&plane.normal, &o.axis, dec)?,
+        _ => false,
+    })
 }
 
 /// The two points of an ellipse, or a circle, whose heights over a plane are
@@ -257,40 +164,20 @@ pub(super) fn curve_distance(form: &CurveForm, p: &Point3) -> Option<Real> {
     }
 }
 
-/// Whether a squared length is no more than that of `loose`.
-pub(super) fn within(square: &Real, loose: &Rational, dec: &mut Decider) -> Result<bool, Refusal> {
-    if loose.is_zero() {
-        return zero(square, dec);
-    }
-    let most = Real::from(loose * loose);
-    Ok(sign(&(square - &most), dec, CODE)? != Sign::Positive)
-}
-
-/// Whether a point is on a segment, or within `loose` of it.
+/// Whether a point is on a segment.
 pub(super) fn on_segment(
     p: &Point3,
     from: &Point3,
     to: &Point3,
-    loose: &Rational,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let (w, long) = (p.minus(from), to.minus(from));
-    if loose.is_zero() {
-        if !zero(&w.cross(&long).norm_squared(), dec)? {
-            return Ok(false);
-        }
-        let along = w.dot(&long);
-        return Ok(sign(&along, dec, CODE)? != Sign::Negative
-            && sign(&(&along - &long.norm_squared()), dec, CODE)? != Sign::Positive);
-    }
-    let whole = long.norm_squared();
-    if !within(&(&w.cross(&long).norm_squared() / &whole), loose, dec)? {
+    if !zero(&w.cross(&long).norm_squared(), dec)? {
         return Ok(false);
     }
     let along = w.dot(&long);
-    let past = &Real::from(loose.clone()) * &whole.sqrt();
-    Ok(sign(&(&along + &past), dec, CODE)? != Sign::Negative
-        && sign(&(&(&along - &whole) - &past), dec, CODE)? != Sign::Positive)
+    Ok(sign(&along, dec, CODE)? != Sign::Negative
+        && sign(&(&along - &long.norm_squared()), dec, CODE)? != Sign::Positive)
 }
 
 impl Side<'_> {
@@ -303,117 +190,44 @@ impl Side<'_> {
         })
     }
 
-    /// The same for a value whose sign is exact, or with slack for the length it
-    /// stands for.
-    fn allows(
-        &self,
-        value: &Real,
-        length: impl FnOnce() -> Real,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        match self.slack {
-            None => self.clear(value, dec),
-            Some(slack) => self.clear(&(&length() + &Real::from(slack.give.clone())), dec),
+    /// Whether points have to stay off the surface by some length.
+    pub(super) fn demands(&self) -> bool {
+        *self.give < Rational::zero()
+    }
+
+    /// Whether every comparison with the surface can take such a length.
+    pub(super) fn measures(&self) -> bool {
+        matches!(self.surface, Surface::Plane(_) | Surface::Cylinder(_))
+    }
+
+    /// The same as [`Self::clear`] for a length.
+    fn clear_length(&self, value: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
+        if self.demands() {
+            return self.clear(&(value + &Real::from(self.give.clone())), dec);
         }
-    }
-
-    /// The same for a length.
-    fn beyond(&self, length: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
-        self.allows(length, || length.clone(), dec)
-    }
-
-    /// A value positive on the surface's outward side, seen from this one.
-    fn seen(&self, value: Real) -> Real {
-        if self.positive { value } else { -value }
+        self.clear(value, dec)
     }
 
     /// Whether `value`, positive on the surface's outward side, is on this
-    /// one. It is `scale` times a length.
+    /// one. `scale` turns the length `give` into the value's own measure.
     fn holds(
         &self,
         value: &Real,
         scale: impl FnOnce() -> Real,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let value = self.seen(value.clone());
-        self.allows(&value, || &value / &scale(), dec)
-    }
-
-    /// Whether a point is on this side, for a squared distance from the axis,
-    /// centre or core of the surface less the square of `radius`.
-    fn square_holds(
-        &self,
-        value: &Real,
-        radius: &Real,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let length = || self.seen(&(value + &radius.square()).sqrt() - radius);
-        self.allows(&self.seen(value.clone()), length, dec)
-    }
-
-    /// Whether a squared sine is so small that over the whole reach it moves no
-    /// point by more than its share of the slack.
-    fn slight(&self, square: &Real, dec: &mut Decider) -> Result<bool, Refusal> {
-        let Some(slack) = self.slack else {
-            return Ok(false);
+        let value = if self.positive {
+            value.clone()
+        } else {
+            -value.clone()
         };
-        let room = Real::from(&slack.turn * &slack.turn);
-        let moved = square * &Real::from(slack.reach.clone());
-        Ok(sign(&(&room - &moved), dec, CODE)? != Sign::Negative)
-    }
-
-    /// The slack that is left when points lie a length off where a comparison
-    /// takes them.
-    pub(super) fn left(&self, shift: &Rational) -> Option<Slack> {
-        self.slack.map(|slack| Slack {
-            give: &slack.give - shift,
-            ..slack.clone()
-        })
-    }
-
-    /// The same side with other slack.
-    pub(super) fn with<'t>(&'t self, slack: Option<&'t Slack>) -> Side<'t> {
-        Side { slack, ..*self }
-    }
-
-    fn parallel(&self, a: &Vector3, b: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
-        match self.slack {
-            None => parallel(a, b, dec),
-            Some(_) => self.slight(&turned(a, b), dec),
+        if self.give.is_zero() {
+            return self.clear(&value, dec);
         }
-    }
-
-    fn square_to(&self, a: &Vector3, b: &Vector3, dec: &mut Decider) -> Result<bool, Refusal> {
-        match self.slack {
-            None => zero(&a.dot(b), dec),
-            Some(_) => self.slight(&leaned(a, b), dec),
-        }
-    }
-
-    /// Whether `point` lies on the line through `origin` along `axis`. With
-    /// slack it may be off it, and how far is added to `shift`.
-    fn on_axis(
-        &self,
-        point: &Point3,
-        origin: &Point3,
-        axis: &Vector3,
-        shift: &mut Rational,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let away = point.minus(origin);
-        let Some(slack) = self.slack else {
-            return zero(&away.cross(axis).norm_squared(), dec);
-        };
-        let square = across(&away, axis).norm_squared();
-        let above = square.to_f64().max(0.0).sqrt().mul_add(1.0 + 1e-6, 1e-18);
-        let Some(above) = Rational::from_f64_exact(above) else {
-            return Ok(false);
-        };
-        if above > slack.give.abs() || !within(&square, &above, dec)? {
-            return Ok(false);
-        }
-        *shift = &*shift + &above;
-        Ok(true)
+        self.clear(
+            &(&value + &(&Real::from(self.give.clone()) * &scale())),
+            dec,
+        )
     }
 
     pub(super) fn point(&self, p: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
@@ -426,7 +240,7 @@ impl Side<'_> {
             Surface::Cone(s) => self.cone_point(s, p, dec),
             Surface::Cylinder(_) | Surface::Sphere(_) => {
                 let value = self.square(p).expect("a quadric with a radius");
-                self.square_holds(&value, &self.radius(), dec)
+                self.holds(&value, || self.square_scale(), dec)
             }
             _ => {
                 let Some((center, axis, major, minor, _)) = ring(self.surface) else {
@@ -437,7 +251,7 @@ impl Side<'_> {
                 let two = Real::from_i64(2);
                 let value = &(&w.norm_squared() + &(&major.square() - &minor.square()))
                     - &(&(&two * major) * &rho);
-                self.square_holds(&value, minor, dec)
+                self.holds(&value, || &two * minor, dec)
             }
         }
     }
@@ -445,17 +259,12 @@ impl Side<'_> {
     /// The cone's inside is the part of its nappe round the axis; everything
     /// behind the apex is outside.
     fn cone_point(&self, s: &Cone, p: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
-        if self.slack.is_some() {
-            let w = p.minus(&s.apex);
-            let height = &w.dot(&s.axis) / &length(&s.axis);
-            let value = &across(&w, &s.axis).norm_squared().sqrt() - &(&s.slope * &height);
-            return self.holds(&value, || steepness(s), dec);
-        }
         let ahead = sign(&p.minus(&s.apex).dot(&s.axis), dec, CODE)?;
         if ahead == Sign::Negative {
             return Ok(self.positive);
         }
-        self.clear(&self.seen(cone_square(s, p)), dec)
+        let value = cone_square(s, p);
+        self.clear(&if self.positive { value } else { -value }, dec)
     }
 
     /// Squared distance from the axis or centre less the squared radius.
@@ -469,12 +278,14 @@ impl Side<'_> {
         }
     }
 
-    fn radius(&self) -> Real {
-        match self.surface {
+    /// The least rate at which [`Self::square`] grows with distance outside.
+    fn square_scale(&self) -> Real {
+        let radius = match self.surface {
             Surface::Cylinder(s) => s.radius_sq.sqrt(),
             Surface::Sphere(s) => s.radius.clone(),
             _ => Real::zero(),
-        }
+        };
+        &Real::from_i64(2) * &radius
     }
 
     /// Whether the segment keeps to this side. The equation is a quadratic
@@ -485,21 +296,6 @@ impl Side<'_> {
         to: &Point3,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        if let (Surface::Cone(s), Some(slack), true) = (self.surface, self.slack, self.positive) {
-            // A cone that lies a length farther inside is one with its apex
-            // farther along its axis.
-            let along = &(&Real::from(slack.give.clone()) * &steepness(s)) / &s.slope;
-            let inner = Surface::Cone(Cone {
-                apex: s.apex.plus(&unit(&s.axis).scaled(&along)),
-                ..s.clone()
-            });
-            let side = Side {
-                surface: &inner,
-                slack: None,
-                ..*self
-            };
-            return side.segment(from, to, dec);
-        }
         for end in [from, to] {
             if !self.point(end, dec)? {
                 return Ok(false);
@@ -543,12 +339,13 @@ impl Side<'_> {
         {
             return Ok(true);
         }
-        let four = Real::from_i64(4);
-        if self.slack.is_some() {
-            let least = &c - &(&b.square() / &(&four * &a));
-            return self.square_holds(&least, &self.radius(), dec);
-        }
-        self.clear(&(&(&(&four * &a) * &c) - &b.square()), dec)
+        let c = if self.demands() {
+            &c + &(&Real::from(self.give.clone()) * &self.square_scale())
+        } else {
+            c
+        };
+        let least = &(&(&Real::from_i64(4) * &a) * &c) - &b.square();
+        self.clear(&least, dec)
     }
 
     /// How the circle lies to this side; `on` is some point of it.
@@ -560,44 +357,28 @@ impl Side<'_> {
         on: &Point3,
         dec: &mut Decider,
     ) -> Result<Round, Refusal> {
-        let mut shift = Rational::zero();
-        let (level, from) = match self.surface {
-            Surface::Plane(s) => (self.parallel(&s.normal, normal, dec)?, None),
-            Surface::Sphere(s) => (
-                self.on_axis(&s.center, center, normal, &mut shift, dec)?,
-                None,
-            ),
-            Surface::Cylinder(s) => (
-                self.parallel(&s.axis, normal, dec)?
-                    && self.on_axis(center, &s.origin, &s.axis, &mut shift, dec)?,
-                None,
-            ),
-            Surface::Cone(s) => (
-                self.parallel(&s.axis, normal, dec)?
-                    && self.on_axis(center, &s.apex, &s.axis, &mut shift, dec)?,
-                Some((&s.apex, &s.axis)),
-            ),
+        let level = match self.surface {
+            Surface::Plane(s) => parallel(&s.normal, normal, dec)?,
+            Surface::Sphere(s) => on_axis(&s.center, center, normal, dec)?,
+            Surface::Cylinder(s) => {
+                parallel(&s.axis, normal, dec)? && on_axis(center, &s.origin, &s.axis, dec)?
+            }
+            Surface::Cone(s) => {
+                parallel(&s.axis, normal, dec)? && on_axis(center, &s.apex, &s.axis, dec)?
+            }
             _ => match ring(self.surface) {
-                Some((c, axis, ..)) => (
-                    self.parallel(axis, normal, dec)?
-                        && self.on_axis(center, c, axis, &mut shift, dec)?,
-                    Some((c, axis)),
-                ),
+                Some((c, axis, ..)) => {
+                    parallel(axis, normal, dec)? && on_axis(center, c, axis, dec)?
+                }
                 None => return Ok(Round::Unknown),
             },
         };
-        // A circle beside the axis of a cylinder or a sphere is taken as it is.
-        if level && (shift.is_zero() || from.is_some()) {
-            let left = self.left(&shift);
-            let kept = match from {
-                Some((origin, axis)) if !shift.is_zero() => {
-                    let aside = across(&center.minus(origin), axis);
-                    let on = on.plus(&aside.scaled(&Real::from_i64(-1)));
-                    self.with(left.as_ref()).point(&on, dec)?
-                }
-                _ => self.point(on, dec)?,
-            };
-            return Ok(if kept { Round::Kept } else { Round::Unknown });
+        if level {
+            return Ok(if self.point(on, dec)? {
+                Round::Kept
+            } else {
+                Round::Unknown
+            });
         }
         // On these the equation is a constant and one harmonic of the angle.
         let two = Real::from_i64(2);
@@ -607,7 +388,7 @@ impl Side<'_> {
                 &self.square(center).expect("a sphere") + radius_sq,
                 center.minus(&s.center).scaled(&two),
             ),
-            Surface::Cylinder(s) if self.parallel(&s.axis, normal, dec)? => (
+            Surface::Cylinder(s) if parallel(&s.axis, normal, dec)? => (
                 &self.square(center).expect("a cylinder") + radius_sq,
                 across(&center.minus(&s.origin), &s.axis).scaled(&two),
             ),
@@ -620,11 +401,11 @@ impl Side<'_> {
         } else {
             &mean + &reach
         };
-        let kept = match self.surface {
-            Surface::Plane(s) => self.holds(&worst, || length(&s.normal), dec)?,
-            _ => self.square_holds(&worst, &self.radius(), dec)?,
+        let scale = || match self.surface {
+            Surface::Plane(s) => length(&s.normal),
+            _ => self.square_scale(),
         };
-        if kept {
+        if self.holds(&worst, scale, dec)? {
             return Ok(Round::Kept);
         }
         let step = unit(&slope).scaled(&radius_sq.sqrt());
@@ -633,13 +414,6 @@ impl Side<'_> {
         } else {
             center.plus(&step)
         })))
-    }
-
-    /// Whether a box that keeps to the side is enough: not where the points
-    /// have to stay farther inside.
-    pub(super) fn boxed(&self) -> bool {
-        self.slack
-            .is_none_or(|slack| slack.give >= Rational::zero())
     }
 
     /// Whether the surface's equation keeps this side's strict sign on a box.
@@ -698,10 +472,8 @@ impl Side<'_> {
 
     fn beside_plane(&self, s: &Plane, other: &Surface, dec: &mut Decider) -> Result<bool, Refusal> {
         let (center, reach) = match other {
-            Surface::Plane(o) if self.parallel(&s.normal, &o.normal, dec)? => {
-                (&o.origin, Real::zero())
-            }
-            Surface::Cylinder(o) if self.square_to(&s.normal, &o.axis, dec)? => {
+            Surface::Plane(o) if parallel(&s.normal, &o.normal, dec)? => (&o.origin, Real::zero()),
+            Surface::Cylinder(o) if zero(&s.normal.dot(&o.axis), dec)? => {
                 (&o.origin, (&o.radius_sq * &s.normal.norm_squared()).sqrt())
             }
             Surface::Sphere(o) => (&o.center, &o.radius * &length(&s.normal)),
@@ -769,10 +541,11 @@ impl Side<'_> {
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if !self.positive {
-            return Ok(bounded && self.beyond(&(radius - &(distance + tube)), dec)?);
+            return Ok(bounded && self.clear_length(&(radius - &(distance + tube)), dec)?);
         }
         let apart = distance - tube;
-        Ok(self.beyond(&(&apart - radius), dec)? || self.beyond(&-(&apart + radius), dec)?)
+        Ok(self.clear_length(&(&apart - radius), dec)?
+            || self.clear_length(&-(&apart + radius), dec)?)
     }
 
     fn round_cylinder(
@@ -783,18 +556,19 @@ impl Side<'_> {
     ) -> Result<bool, Refusal> {
         let radius = s.radius_sq.sqrt();
         match other {
-            Surface::Plane(o) if self.positive && self.square_to(&o.normal, &s.axis, dec)? => {
+            Surface::Plane(o)
+                if self.positive && !self.demands() && zero(&o.normal.dot(&s.axis), dec)? =>
+            {
                 let d = o.normal.dot(&s.origin.minus(&o.origin));
                 let far = &d.square() - &(&s.radius_sq * &o.normal.norm_squared());
-                let away = || &(&d.square() / &o.normal.norm_squared()).sqrt() - &radius;
-                self.allows(&far, away, dec)
+                self.clear(&far, dec)
             }
             Surface::Cylinder(o) => {
                 let w = o.origin.minus(&s.origin);
                 let tube = o.radius_sq.sqrt();
                 let common = s.axis.cross(&o.axis);
                 let turned = common.norm_squared();
-                if self.parallel(&s.axis, &o.axis, dec)? {
+                if zero(&turned, dec)? {
                     let distance = across(&w, &s.axis).norm_squared().sqrt();
                     return self.round(&distance, &tube, &radius, true, dec);
                 }
@@ -803,7 +577,7 @@ impl Side<'_> {
                 }
                 let distance = (&w.dot(&common).square() / &turned).sqrt();
                 let far = &(&distance - &tube) - &radius;
-                self.beyond(&far, dec)
+                self.clear_length(&far, dec)
             }
             Surface::Sphere(o) => {
                 let distance = across(&o.center.minus(&s.origin), &s.axis)
@@ -814,16 +588,13 @@ impl Side<'_> {
                 } else {
                     &radius - &(&distance + &o.radius)
                 };
-                self.beyond(&far, dec)
+                self.clear_length(&far, dec)
             }
             _ => {
                 let Some((center, axis, major, minor, _)) = ring(other) else {
                     return Ok(false);
                 };
-                let mut shift = Rational::zero();
-                if !self.parallel(axis, &s.axis, dec)?
-                    || !self.on_axis(center, &s.origin, &s.axis, &mut shift, dec)?
-                {
+                if !parallel(axis, &s.axis, dec)? || !on_axis(center, &s.origin, &s.axis, dec)? {
                     return Ok(false);
                 }
                 let far = if self.positive {
@@ -831,7 +602,7 @@ impl Side<'_> {
                 } else {
                     &radius - &(major + minor)
                 };
-                self.with(self.left(&shift).as_ref()).beyond(&far, dec)
+                self.clear_length(&far, dec)
             }
         }
     }
@@ -840,55 +611,47 @@ impl Side<'_> {
         let (center, core, tube) = match other {
             Surface::Sphere(o) => (&o.center, None, &o.radius),
             _ => match ring(other) {
-                Some((center, axis, major, minor, _)) if self.parallel(axis, &s.axis, dec)? => {
+                Some((center, axis, major, minor, _)) if parallel(axis, &s.axis, dec)? => {
                     (center, Some(major), minor)
                 }
                 _ => return Ok(false),
             },
         };
-        let mut shift = Rational::zero();
-        if !self.on_axis(center, &s.apex, &s.axis, &mut shift, dec)? {
+        if !on_axis(center, &s.apex, &s.axis, dec)? {
             return Ok(false);
         }
-        let left = self.left(&shift);
-        let side = self.with(left.as_ref());
         let ahead = &center.minus(&s.apex).dot(&s.axis) / &length(&s.axis);
         if core.is_none() && self.positive {
             // A ball round the axis is outside only where it is all behind
             // the apex.
-            return side.beyond(&-(&ahead + tube), dec);
+            return self.clear(&-(&ahead + tube), dec);
         }
         let middle = &core.cloned().unwrap_or_else(Real::zero) - &(&s.slope * &ahead);
-        let reach = tube * &steepness(s);
+        let reach = tube * &(&Real::one() + &s.slope.square()).sqrt();
         let worst = if self.positive {
             &middle - &reach
         } else {
             &middle + &reach
         };
-        side.holds(&worst, || steepness(s), dec)
+        self.holds(&worst, Real::zero, dec)
     }
 
     fn round_ring(&self, other: &Surface, dec: &mut Decider) -> Result<bool, Refusal> {
         let Some((center, axis, major, minor, _)) = ring(self.surface) else {
             return Ok(false);
         };
-        let mut shift = Rational::zero();
         // The profile of a surface round the same axis, or the plane's side.
         let (distance, tube) = match other {
             Surface::Plane(o) if self.positive => {
                 let d = o.normal.dot(&center.minus(&o.origin));
                 let reach = &(major * &across(&o.normal, axis).norm_squared().sqrt())
                     + &(minor * &length(&o.normal));
-                let away = || {
-                    let normal = o.normal.norm_squared();
-                    &(&d.square() / &normal).sqrt() - &(&reach / &normal.sqrt())
-                };
-                return self.allows(&(&d.square() - &reach.square()), away, dec);
+                return self.clear(&(&d.square() - &reach.square()), dec);
             }
             Surface::Cylinder(o)
                 if self.positive
-                    && self.parallel(&o.axis, axis, dec)?
-                    && self.on_axis(&o.origin, center, axis, &mut shift, dec)? =>
+                    && parallel(&o.axis, axis, dec)?
+                    && on_axis(&o.origin, center, axis, dec)? =>
             {
                 ((&o.radius_sq.sqrt() - major).square().sqrt(), Real::zero())
             }
@@ -906,14 +669,13 @@ impl Side<'_> {
                     // A ball round one point of the core circle still meets
                     // the tube elsewhere, so only a ball beside it is outside.
                     let far = &(&distance - &o.radius) - minor;
-                    return self.beyond(&far, dec);
+                    return self.clear(&far, dec);
                 }
                 (distance, o.radius.clone())
             }
             _ => match ring(other) {
                 Some((c, a, core, tube, _))
-                    if self.parallel(a, axis, dec)?
-                        && self.on_axis(c, center, axis, &mut shift, dec)? =>
+                    if parallel(a, axis, dec)? && on_axis(c, center, axis, dec)? =>
                 {
                     let along = c.minus(center).norm_squared();
                     ((&(core - major).square() + &along).sqrt(), tube.clone())
@@ -922,19 +684,16 @@ impl Side<'_> {
             },
         };
         let bounded = matches!(other, Surface::Sphere(_)) || ring(other).is_some();
-        self.with(self.left(&shift).as_ref())
-            .round(&distance, &tube, minor, bounded, dec)
+        self.round(&distance, &tube, minor, bounded, dec)
     }
 
     /// Points of a carrier that between them lie in every piece of it beyond
     /// this side which has no boundary there, or `None` where the pair has no
     /// closed form. A bounded face whose edges keep to this side keeps to it
-    /// too unless it holds one of them. With slack that is so but for a length
-    /// that is added to `shift`.
+    /// too unless it holds one of them.
     pub(super) fn extrema(
         &self,
         other: &Surface,
-        shift: &mut Rational,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
         // Heights along a line are linear, and the inside of a cylinder, a
@@ -949,8 +708,8 @@ impl Side<'_> {
         }
         match self.surface {
             Surface::Plane(s) => self.above_plane(s, other, dec),
-            Surface::Cylinder(s) => self.near_cylinder(s, other, shift, dec),
-            Surface::Cone(s) => self.near_cone(s, other, shift, dec),
+            Surface::Cylinder(s) => self.near_cylinder(s, other, dec),
+            Surface::Cone(s) => self.near_cone(s, other, dec),
             Surface::Sphere(s) if self.positive => Ok(match other {
                 Surface::Plane(o) => {
                     let along =
@@ -970,7 +729,7 @@ impl Side<'_> {
                 }
                 _ => None,
             }),
-            _ => self.near_ring(other, shift, dec),
+            _ => self.near_ring(other, dec),
         }
     }
 
@@ -1004,13 +763,12 @@ impl Side<'_> {
         &self,
         s: &Cylinder,
         other: &Surface,
-        shift: &mut Rational,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
         Ok(match other {
             Surface::Plane(o) => {
                 let steep = s.axis.dot(&o.normal);
-                if self.square_to(&s.axis, &o.normal, dec)? {
+                if zero(&steep, dec)? {
                     // What lies inside is an endless strip.
                     return Ok(Some(Vec::new()));
                 }
@@ -1018,14 +776,14 @@ impl Side<'_> {
                 Some(vec![s.origin.plus(&s.axis.scaled(&along))])
             }
             Surface::Cylinder(o) => {
-                if self.parallel(&s.axis, &o.axis, dec)? {
+                if parallel(&s.axis, &o.axis, dec)? {
                     return Ok(Some(Vec::new()));
                 }
                 Some(self.crossing_cylinder(s, o, dec)?)
             }
             Surface::Cone(o)
-                if self.parallel(&s.axis, &o.axis, dec)?
-                    && self.on_axis(&o.apex, &s.origin, &s.axis, shift, dec)? =>
+                if parallel(&s.axis, &o.axis, dec)?
+                    && on_axis(&o.apex, &s.origin, &s.axis, dec)? =>
             {
                 Some(Vec::new())
             }
@@ -1038,7 +796,7 @@ impl Side<'_> {
                 };
                 Some(vec![o.center.plus(&unit(&out).scaled(&o.radius))])
             }
-            Surface::Sphere(o) if self.on_axis(&o.center, &s.origin, &s.axis, shift, dec)? => {
+            Surface::Sphere(o) if on_axis(&o.center, &s.origin, &s.axis, dec)? => {
                 let pole = unit(&s.axis).scaled(&o.radius);
                 Some(vec![
                     o.center.plus(&pole),
@@ -1048,8 +806,8 @@ impl Side<'_> {
             _ => match ring(other) {
                 Some((center, axis, major, minor, ref_dir))
                     if matches!(other, Surface::Torus(_))
-                        && self.parallel(axis, &s.axis, dec)?
-                        && self.on_axis(center, &s.origin, &s.axis, shift, dec)? =>
+                        && parallel(axis, &s.axis, dec)?
+                        && on_axis(center, &s.origin, &s.axis, dec)? =>
                 {
                     let radius = if self.positive {
                         major - minor
@@ -1106,21 +864,19 @@ impl Side<'_> {
         &self,
         s: &Cone,
         other: &Surface,
-        shift: &mut Rational,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
         if let Surface::Plane(o) = other {
             let steep = s.axis.dot(&o.normal);
-            if self.square_to(&s.axis, &o.normal, dec)? {
+            if zero(&steep, dec)? {
                 return Ok(Some(Vec::new()));
             }
             let along = &o.normal.dot(&o.origin.minus(&s.apex)) / &steep;
             return Ok(Some(vec![s.apex.plus(&s.axis.scaled(&along))]));
         }
-        let mut coaxial = |origin: &Point3, axis: &Vector3, dec: &mut Decider| {
+        let coaxial = |origin: &Point3, axis: &Vector3, dec: &mut Decider| {
             Ok::<bool, Refusal>(
-                self.parallel(&s.axis, axis, dec)?
-                    && self.on_axis(origin, &s.apex, &s.axis, shift, dec)?,
+                parallel(&s.axis, axis, dec)? && on_axis(origin, &s.apex, &s.axis, dec)?,
             )
         };
         Ok(match other {
@@ -1146,7 +902,6 @@ impl Side<'_> {
     fn near_ring(
         &self,
         other: &Surface,
-        shift: &mut Rational,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
         let Some((center, axis, major, _, ref_dir)) = ring(self.surface) else {
@@ -1156,7 +911,7 @@ impl Side<'_> {
             return Ok(None);
         }
         Ok(match other {
-            Surface::Plane(o) if self.parallel(axis, &o.normal, dec)? => {
+            Surface::Plane(o) if parallel(axis, &o.normal, dec)? => {
                 let along = &o.normal.dot(&o.origin.minus(center)) / &o.normal.norm_squared();
                 Some(vec![
                     center
@@ -1165,8 +920,7 @@ impl Side<'_> {
                 ])
             }
             Surface::Cylinder(o)
-                if self.parallel(axis, &o.axis, dec)?
-                    && self.on_axis(&o.origin, center, axis, shift, dec)? =>
+                if parallel(axis, &o.axis, dec)? && on_axis(&o.origin, center, axis, dec)? =>
             {
                 Some(vec![
                     center.plus(&unit(ref_dir).scaled(&o.radius_sq.sqrt())),
@@ -1175,82 +929,6 @@ impl Side<'_> {
             _ => None,
         })
     }
-}
-
-/// Where an analytic surface is placed.
-pub(super) fn origin(surface: &Surface) -> Option<&Point3> {
-    match surface {
-        Surface::Plane(s) => Some(&s.origin),
-        Surface::Cylinder(s) => Some(&s.origin),
-        Surface::Cone(s) => Some(&s.apex),
-        Surface::Sphere(s) => Some(&s.center),
-        Surface::EllipticCylinder(s) => Some(&s.origin),
-        _ => ring(surface).map(|(center, ..)| center),
-    }
-}
-
-/// Points on all sides of a ball or a ring.
-pub(super) fn around(surface: &Surface) -> Vec<Point3> {
-    let (center, axis, across, reach, rise) = match surface {
-        Surface::Sphere(s) => (&s.center, &s.axis, &s.ref_dir, s.radius.clone(), &s.radius),
-        _ => match ring(surface) {
-            Some((center, axis, major, minor, across)) => {
-                (center, axis, across, major + minor, minor)
-            }
-            None => return Vec::new(),
-        },
-    };
-    let [up, one] = [unit(axis), unit(across)];
-    let two = up.cross(&one);
-    let core = &reach - rise;
-    let mut points = Vec::new();
-    for turn in [1, -1].map(Real::from_i64) {
-        points.push(center.plus(&one.scaled(&(&reach * &turn))));
-        points.push(center.plus(&two.scaled(&(&reach * &turn))));
-        points.push(
-            center
-                .plus(&one.scaled(&core))
-                .plus(&up.scaled(&(rise * &turn))),
-        );
-    }
-    points
-}
-
-/// The point of a surface nearest to another point, for one near it.
-pub(super) fn foot(surface: &Surface, p: &Point3) -> Option<Point3> {
-    // A point on an axis or in a centre is as near on all sides.
-    let way = |v: &Vector3| (v.norm_squared().to_f64() > 1e-12).then(|| unit(v));
-    let to =
-        |center: &Point3, radius: &Real| Some(center.plus(&way(&p.minus(center))?.scaled(radius)));
-    Some(match surface {
-        Surface::Plane(s) => {
-            let height = &p.minus(&s.origin).dot(&s.normal) / &s.normal.norm_squared();
-            p.plus(&s.normal.scaled(&-height))
-        }
-        Surface::Cylinder(s) => {
-            let out = across(&p.minus(&s.origin), &s.axis);
-            let axis = p.plus(&out.scaled(&Real::from_i64(-1)));
-            to(&axis, &s.radius_sq.sqrt())?
-        }
-        Surface::Sphere(s) => to(&s.center, &s.radius)?,
-        Surface::Cone(s) => {
-            let w = p.minus(&s.apex);
-            let out = way(&across(&w, &s.axis))?;
-            let along = unit(&s.axis).plus(&out.scaled(&s.slope));
-            s.apex
-                .plus(&along.scaled(&(&w.dot(&along) / &along.norm_squared())))
-        }
-        _ => {
-            let (center, axis, major, minor, _) = ring(surface)?;
-            let out = way(&across(&p.minus(center), axis))?;
-            to(&center.plus(&out.scaled(major)), minor)?
-        }
-    })
-}
-
-/// How much faster a cone's equation grows than the distance from it.
-fn steepness(s: &Cone) -> Real {
-    (&Real::one() + &s.slope.square()).sqrt()
 }
 
 fn length(v: &Vector3) -> Real {

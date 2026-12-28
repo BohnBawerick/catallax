@@ -27,12 +27,12 @@
 
 use super::critical::Core;
 use super::critical::{CorePair, Critical, Dirs, Family, critical};
-use super::nearest::{self, Nearest, What};
+use super::nearest::{self, Depth, Nearest, What};
 use super::{EdgeCurve, PairEntity, edge_curve, enclose, face_surface, root, sign, unit, zero};
-use crate::{Accuracy, Enclosure, distance::PreparedFace};
+use crate::{Accuracy, Enclosure, Fit, distance::PreparedFace};
 use catallax_boolean::Containment;
 use catallax_numbers::{
-    Answer, Answered, Ball, Decider, MarkLog, Outcome, Rational, Real, Refusal, Sign,
+    Answer, Answered, Ball, Decider, Interval, MarkLog, Outcome, Rational, Real, Refusal, Sign,
 };
 use catallax_shapes::{Point3, Surface, Vector3, distance::Finite};
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
@@ -1138,6 +1138,19 @@ pub(super) fn solids(
         dec.check_deadline()?;
         return Ok(Answer::exact(None));
     }
+    let gap = measured(model, bodies, &found, accuracy, dec)?;
+    Ok(Answer::with_marks(Some(gap.value), gap.marks))
+}
+
+/// The distance that the search in space bounds, made exact where the closed
+/// forms cover it.
+fn measured(
+    model: &Model,
+    bodies: [BodyId; 2],
+    found: &Nearest,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<Enclosure> {
     let ends = [found.lo, found.hi].map(Rational::from_f64_exact);
     let [Some(lo), Some(hi)] = ends else {
         return Err(uncovered(format!(
@@ -1150,7 +1163,7 @@ pub(super) fn solids(
     if enclosure.lo < enclosure.hi {
         let exact = catallax_numbers::refund_on_refusal(|| {
             let tight = accuracy.reached(&enclosure);
-            let Some((value, covered)) = closed_forms(model, &found, tight, dec)? else {
+            let Some((value, covered)) = closed_forms(model, found, tight, dec)? else {
                 return Ok::<_, Refusal>(None);
             };
             Ok(Some((enclose(&value, accuracy, property, dec)?, covered)))
@@ -1158,7 +1171,7 @@ pub(super) fn solids(
         dec.check_deadline()?;
         if let Ok(Some((exact, covered))) = exact {
             if covered {
-                return Ok(Answer::with_marks(Some(exact.value), exact.marks));
+                return Ok(exact);
             }
             if exact.value.hi < enclosure.hi && exact.value.hi >= enclosure.lo {
                 enclosure.hi = exact.value.hi;
@@ -1167,5 +1180,65 @@ pub(super) fn solids(
     }
     let mut marks = MarkLog::new();
     accuracy.mark(&mut marks, &[&enclosure], property);
-    Ok(Answer::with_marks(Some(enclosure), marks))
+    Ok(Answer::with_marks(enclosure, marks))
+}
+
+/// How two solids lie to each other, for parts that are made to fit
+/// ([`crate::fit`]).
+pub(super) fn fit(
+    model: &Model,
+    bodies: [BodyId; 2],
+    limit: &Rational,
+    loose: &dyn Fn(FaceId) -> Rational,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<Fit> {
+    let limit = Interval::from_rational(limit).lo().max(0.0);
+    let off = |face: FaceId| Interval::from_rational(&loose(face)).hi();
+    let (found, fit) = nearest::fit(model, bodies, limit, &off, meet, accuracy, dec)?;
+    let most = bodies.map(|body| {
+        let faces = model.faces_of_body(body);
+        faces.iter().map(|face| off(*face)).fold(0.0, f64::max)
+    });
+    let Some(fit) = fit else {
+        let far = Interval::from_rational(&(&(&plain(most[0]) + &plain(most[1])) + &plain(limit)));
+        if found.lo > far.hi() && separate(model, bodies, &found, dec) {
+            let gap = measured(model, bodies, &found, accuracy, dec)?;
+            return Ok(Answer::with_marks(Fit::Apart(gap.value), gap.marks));
+        }
+        dec.check_deadline()?;
+        let gap = [found.lo, found.hi].map(Rational::from_f64_exact);
+        return Ok(Answer::exact(Fit::Open {
+            gap: match gap {
+                [Some(lo), Some(hi)] => Some(Enclosure { lo, hi }),
+                _ => None,
+            },
+        }));
+    };
+    Ok(Answer::exact(match fit.depth {
+        Depth::Exact => Fit::Touching {
+            within: Rational::zero(),
+            near: Rational::zero(),
+        },
+        Depth::Within(depth) => Fit::Touching {
+            within: &plain(depth.max(found.hi)) + &plain(fit.loose),
+            near: plain(found.hi),
+        },
+        Depth::Deeper(at, room) => Fit::Deep {
+            at: at.map(plain),
+            room: plain(room),
+        },
+        Depth::Open => Fit::Open {
+            gap: Rational::from_f64_exact(found.hi).map(|hi| Enclosure {
+                lo: Rational::zero(),
+                hi,
+            }),
+        },
+    }))
+}
+
+/// A finite machine number as it is.
+fn plain(x: f64) -> Rational {
+    Rational::from_f64_exact(x).unwrap_or_else(Rational::zero)
 }

@@ -21,6 +21,7 @@
 //! refused attempt gives its work back.
 
 use catallax_numbers::Ball;
+use catallax_shapes::binary64::Strand;
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface, full_turn_axis};
 use catallax_shapes::{BSplineCurve, Point3, RationalAtlas, SplineSupport};
 use catallax_topology::numerical::{CopyTag, NumericalNativeTrim};
@@ -116,16 +117,6 @@ fn surface64(source: &RationalSplineSurface) -> Result<Surface64, ImportError> {
         points,
     )
     .map_err(|_| unsupported("a spline carrier has no binary64 form"))
-}
-
-fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
-    let points = controls64(source.controls(), source.weights());
-    Curve64::new(
-        source.degree(),
-        source.knots().iter().map(f64_of).collect(),
-        points,
-    )
-    .map_err(|_| unsupported("a spline edge has no binary64 form"))
 }
 
 type OffsetCertificate = n::surface::CertifiedSplineOffset;
@@ -662,7 +653,6 @@ pub(super) fn curve(
     };
     let rational = source.geometry.clone().into_clamped(dec)?;
     let curve = rational.to_curve(dec)?;
-    let binary64 = curve64(&rational)?;
     let [lo, hi] = rational.domain().map(Rational::clone);
     let parameters = if edge.start.name == edge.end.name {
         if edge.curve_same_sense {
@@ -671,8 +661,9 @@ pub(super) fn curve(
             [hi, lo]
         }
     } else {
+        let read = Strand::read(&curve, dec)?;
         let ends = [&edge.start.point, &edge.end.point]
-            .map(|point| nearest_parameter(&binary64, [&lo, &hi], point));
+            .map(|point| nearest_parameter(&read, [&lo, &hi], point));
         let [a, b] = ends;
         let (a, b) = (a?, b?);
         if (a < b) != edge.curve_same_sense || a == b {
@@ -697,39 +688,17 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// The parameter of `curve` nearest `point`, snapped to an end within a
 /// relative 1e-12 of it.
 fn nearest_parameter(
-    curve: &Curve64,
+    curve: &Strand,
     [lo, hi]: [&Rational; 2],
     point: &Vec3,
 ) -> Result<Rational, ImportError> {
     let target = point.each_ref().map(f64_of);
+    let t = curve
+        .nearest(target, None, false, || true)
+        .ok_or_else(|| unsupported("a spline edge does not evaluate"))?
+        .at
+        .uv[0];
     let (a, b) = (f64_of(lo), f64_of(hi));
-    let at = |t: f64| -> Result<f64, ImportError> {
-        curve
-            .evaluate_point(t)
-            .map(|p| distance(point3(p), target))
-            .map_err(|_| unsupported("a spline edge does not evaluate"))
-    };
-    let steps = 64 * curve.knots().len().max(2);
-    let mut best = (a, at(a)?);
-    for i in 1..=steps {
-        let t = a + (b - a) * (i as f64 / steps as f64);
-        let d = at(t)?;
-        if d < best.1 {
-            best = (t, d);
-        }
-    }
-    let width = (b - a) / steps as f64;
-    let (mut left, mut right) = ((best.0 - width).max(a), (best.0 + width).min(b));
-    for _ in 0..100 {
-        let m1 = left + (right - left) / 3.0;
-        let m2 = right - (right - left) / 3.0;
-        if at(m1)? <= at(m2)? {
-            right = m2;
-        } else {
-            left = m1;
-        }
-    }
-    let t = 0.5 * (left + right);
     let snap = 1e-12 * (b - a);
     if t - a <= snap {
         return Ok(lo.clone());

@@ -1,8 +1,8 @@
 //! Display sampling of admitted native carriers. No exact Model is fabricated.
 //!
-//! The carriers are sampled in binary64 through their display variants: the
-//! preview takes thousands of samples per face and claims no bound on any of
-//! them, and an enclosing evaluation of each costs a body's whole allowance.
+//! The carriers are sampled in binary64: the preview takes thousands of samples
+//! per face and claims no bound on any of them, and an enclosing evaluation of
+//! each costs a body's whole allowance.
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Write,
@@ -14,7 +14,7 @@ use catallax_import::{
     tolerant::{
         TolerantBody, TolerantFace, TolerantUse,
         admission::{NativeTrim, TolerantImport},
-        native::{DisplayCurve, DisplaySurface, NativeLocation, NativeSurface},
+        native::{NativeCurve, NativeLocation, NativeSurface},
     },
 };
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
@@ -51,9 +51,9 @@ fn point(value: &[Rational; 3]) -> Result<P, Refusal> {
     }
 }
 
-/// A retained native surface, made for display, with what closes its chart.
+/// A retained native surface with what closes its chart.
 pub(super) struct NativeChart {
-    surface: Box<DisplaySurface>,
+    surface: NativeSurface,
     /// For each parameter axis along which the surface closes on itself,
     /// whether it declares a period or not, where a turn starts and its width.
     seams: Limits,
@@ -70,9 +70,11 @@ impl NativeChart {
         tolerance: f64,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let limits = [limits(source, 0), limits(source, 1)];
+        let limits = source
+            .limits()
+            .map(|range| range.filter(|[low, high]| low < high));
         let mut chart = Self {
-            surface: Box::new(source.for_display(dec).map_err(source_error)?),
+            surface: source.clone(),
             seams: [None; 2],
             limits,
             faces_back: source.faces_back(),
@@ -187,8 +189,8 @@ impl SurfaceSamples for Carrier {
 }
 
 enum EdgeCarrier {
-    /// The retained native curve, made for display, and its end parameters.
-    Native(Box<DisplayCurve>, [f64; 2]),
+    /// The retained native curve and its end parameters.
+    Native(NativeCurve, [f64; 2]),
     Line([P; 2]),
 }
 impl EdgeCarrier {
@@ -206,9 +208,7 @@ impl EdgeCarrier {
             _ => None,
         }
         .ok_or_else(|| failure("active edge has no retained native carrier"))?
-        .for_display(dec)
-        .map(Box::new)
-        .map_err(source_error)?;
+        .clone();
         let first = trim.samples.first().unwrap().curve.parameters[0];
         let last = trim.samples.last().unwrap().curve.parameters[0];
         Ok(Self::Native(
@@ -333,42 +333,6 @@ fn edge_samples(
     Ok(output)
 }
 
-/// The place nearest a point among a grid of a surface's own points, where its
-/// chart is bounded or turns: a start for a search that others led astray.
-fn nearest_place(
-    source: &NativeSurface,
-    surface: &DisplaySurface,
-    target: P,
-    dec: &mut Decider,
-) -> Result<Option<NativeLocation>, Refusal> {
-    const STEPS: u32 = 24;
-    // An axis with neither is a line's length, or an angle the chart does not
-    // say it turns by, as a trimmed circle's is: one turn holds all of those.
-    let [u, v] = [0, 1].map(|axis| {
-        let turn = source.periods()[axis].unwrap_or(source.angular_period());
-        limits(source, axis).unwrap_or([0.0, turn])
-    });
-    let mut best: Option<(f64, NativeLocation)> = None;
-    for i in 0..=STEPS {
-        for j in 0..=STEPS {
-            let at = |[low, high]: [f64; 2], step: u32| {
-                low + (high - low) * f64::from(step) / f64::from(STEPS)
-            };
-            let Ok(location) = surface.location([at(u, i), at(v, j)]) else {
-                continue;
-            };
-            let sample = optional(surface.sample(location, dec).map_err(source_error))?;
-            if let Some(sample) = sample {
-                let away = distance(sample.point_mm, target);
-                if best.is_none_or(|(least, _)| away < least) {
-                    best = Some((away, location));
-                }
-            }
-        }
-    }
-    Ok(best.map(|(_, location)| location))
-}
-
 /// Where the evidence puts a trim at a fraction of its edge. Two stations a trim
 /// has on either side of a seam are taken the short way, over it.
 fn trim_seed(trim: &NativeTrim, fraction: f64, periods: [Option<f64>; 2]) -> NativeLocation {
@@ -392,19 +356,6 @@ fn trim_seed(trim: &NativeTrim, fraction: f64, periods: [Option<f64>; 2]) -> Nat
             a.parameters[axis] + weight * step
         }),
     }
-}
-
-/// The finite limits of a native surface's charts along one axis.
-fn limits(source: &NativeSurface, axis: usize) -> Option<[f64; 2]> {
-    let mut range: Option<[f64; 2]> = None;
-    for chart in 0..source.chart_count() {
-        let [Some(low), Some(high)] = &source.domain(chart)[axis] else {
-            return None;
-        };
-        let [low, high] = [low, high].map(catallax_numbers::Rational::to_f64_nearest);
-        range = Some(range.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]));
-    }
-    range.filter(|[low, high]| low < high)
 }
 
 /// Whether every edge loop of a face runs out along its edges and straight
@@ -918,8 +869,6 @@ fn build_once(
                     .get(&(face.name.as_str(), boundary_index))
                     .ok_or_else(|| failure("native trim evidence is missing"))?;
                 let mut nodes: Vec<Node> = Vec::new();
-                // One look over the whole face for each boundary.
-                let mut scanned = false;
                 for offset in 0..boundary.edges.len() {
                     let usage_index = if boundary.orientation {
                         offset
@@ -978,37 +927,18 @@ fn build_once(
                                 None,
                             ) => {
                                 let target = mesh.positions[index];
-                                let project = |start, dec: &mut Decider| {
-                                    display.project(target, start, dec).map_err(source_error)
-                                };
-                                let mut projection = project(Some(chart.start(seed)), dec)?;
-                                // The evidence keeps the start of a search that
-                                // failed. The node before this one, or the
-                                // nearest of a grid, can still lead to the point.
+                                // The nearest place there is. Where it is far
+                                // off, the evidence's own turn may be another
+                                // than the node's before this one.
+                                let start = Some(chart.start(seed));
+                                let mut projection =
+                                    display.project(target, start, dec).map_err(source_error)?;
                                 if projection.residual_mm > chord {
                                     let near = nodes.last().map_or(seed.parameters, |node| node.uv);
-                                    let previous = nodes.last().and_then(|node| {
-                                        display.location(chart.wrap(node.uv)).ok()
-                                    });
-                                    if previous.is_some() {
-                                        let other = project(previous, dec)?;
-                                        if other.residual_mm < projection.residual_mm {
-                                            projection = other;
-                                        }
-                                    }
-                                    if projection.residual_mm > chord
-                                        && !scanned
-                                        && let Some(source) = surface
-                                    {
-                                        scanned = true;
-                                        let start = nearest_place(source, display, target, dec)?;
-                                        let other = project(start, dec)?;
-                                        if other.residual_mm < projection.residual_mm {
-                                            projection = other;
-                                        }
-                                    }
-                                    projection.location.parameters = display
-                                        .align_parameters(projection.location.parameters, near);
+                                    projection.location.parameters = display.align_parameters(
+                                        projection.location.parameters,
+                                        Some(near),
+                                    );
                                 }
                                 // The face's triangles are measured on its carrier,
                                 // so a boundary sample's own miss is checked here,

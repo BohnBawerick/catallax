@@ -384,6 +384,7 @@ impl Flat {
                     knots,
                     controls,
                     weights,
+                    kept: Default::default(),
                 }))
             }
             _ => None,
@@ -3572,6 +3573,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             controls: vec![[7.0, 7.0], [7.0, 9.0], [5.0, 9.0]],
             weights: Some(vec![1.0, 0.5f64.sqrt(), 1.0]),
+            kept: Default::default(),
         });
         let down = Flat::Line {
             o: [5.0, 9.0],

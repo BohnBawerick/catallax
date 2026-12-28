@@ -1,19 +1,20 @@
-//! The curve a surface is turned from, and the nearest point of it.
+//! The curve a surface is turned from, with what a search along it needs.
 //!
 //! In the half plane through the axis a turned surface is its profile, and the
-//! nearest point of the surface is the nearest point there. The profile is cut
-//! once into cells that are nearly straight, each in a box that holds the
-//! controls of its Bezier pieces, so that a search leaves out every cell whose
-//! box is farther than a point already found (as [`super::geom::Patch`] does
-//! with its own). Within a cell the distance has a turning point where the way
-//! to the point is square to the profile. No part of the profile is skipped,
+//! nearest point of the surface is the nearest point there. The profile keeps
+//! itself as the spline that [`catallax_shapes::binary64`] searches. It also
+//! keeps cells that are nearly straight, each in a box that holds the controls
+//! of its Bezier pieces: a line that misses a box misses that part, and each
+//! cell has at most one foot of its own. No part of the profile is skipped,
 //! whatever its size.
 
 use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 
+use catallax_shapes::binary64::{Jet, Strand, climb};
+
 use super::bound::pieces;
-use super::geom::{Curve, Frame};
+use super::geom::{Curve, Frame, grain};
 
 /// A nearly straight stretch of a profile.
 #[derive(Clone, Copy, Debug)]
@@ -22,53 +23,34 @@ struct Cell {
     /// The least and the greatest distance from the axis and height.
     low: [f64; 2],
     high: [f64; 2],
-    /// The profile at the start, in the middle and at the end.
-    at: [Reading; 3],
-}
-
-/// The distance from the axis and the height, and how they change.
-#[derive(Clone, Copy, Debug)]
-struct Reading {
-    p: [f64; 2],
-    d: [f64; 2],
-}
-
-impl Reading {
-    fn of(curve: &Curve, f: &Frame, t: f64) -> Self {
-        let (p, d) = curve.at(t);
-        let (p, d) = (f.local(p), f.vector_local(d));
-        let r = p[0].hypot(p[1]);
-        let out = if r > 0.0 {
-            (p[0] * d[0] + p[1] * d[1]) / r
-        } else {
-            d[0].hypot(d[1])
-        };
-        Self {
-            p: [r, p[2]],
-            d: [out, d[2]],
-        }
-    }
-
-    fn gap(&self, q: [f64; 2]) -> f64 {
-        (q[0] - self.p[0]).hypot(q[1] - self.p[1])
-    }
-
-    /// Above zero where the profile comes nearer to a point as it goes on.
-    fn nears(&self, q: [f64; 2]) -> f64 {
-        (q[0] - self.p[0]) * self.d[0] + (q[1] - self.p[1]) * self.d[1]
-    }
 }
 
 /// The frame and the range that cells were made for.
 type Key = [f64; 8];
 
-/// A curve that is turned about an axis, with its cells once they were asked
-/// for. They follow from the curve and never tell two profiles apart.
+fn key(f: &Frame, range: [f64; 2]) -> Key {
+    [
+        f.o[0], f.o[1], f.o[2], f.z[0], f.z[1], f.z[2], range[0], range[1],
+    ]
+}
+
+fn same(a: &Key, b: &Key) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.total_cmp(b).is_eq())
+}
+
+/// A range of the curve as the spline that a search goes through, and the same in
+/// a half plane of the axis where it lies in one.
+type Part = (Key, Option<(Arc<Strand>, Option<Arc<Strand>>)>);
+
+/// A curve that is turned about an axis, with its cells and its splines once
+/// they were asked for. They follow from the curve and never tell two profiles
+/// apart.
 #[derive(Clone, Debug)]
 pub(crate) struct Profile {
     curve: Curve,
     #[allow(clippy::type_complexity)]
     cells: Arc<RwLock<Vec<(Key, Option<Arc<Vec<Cell>>>)>>>,
+    parts: Arc<RwLock<Vec<Part>>>,
 }
 
 impl PartialEq for Profile {
@@ -89,6 +71,7 @@ impl From<Curve> for Profile {
         Self {
             curve,
             cells: Arc::default(),
+            parts: Arc::default(),
         }
     }
 }
@@ -97,10 +80,8 @@ impl Profile {
     /// The cells of a range, about an axis. `None` for a curve with no Bezier
     /// pieces to hold it.
     fn cells(&self, f: &Frame, range: [f64; 2]) -> Option<Arc<Vec<Cell>>> {
-        let key = [
-            f.o[0], f.o[1], f.o[2], f.z[0], f.z[1], f.z[2], range[0], range[1],
-        ];
-        let same = |own: &Key| own.iter().zip(&key).all(|(a, b)| a.total_cmp(b).is_eq());
+        let key = key(f, range);
+        let same = |own: &Key| same(own, &key);
         let known = |all: &[(Key, Option<Arc<Vec<Cell>>>)]| {
             all.iter().find(|own| same(&own.0)).map(|own| own.1.clone())
         };
@@ -201,109 +182,80 @@ impl Profile {
                 span,
                 low: [near, z[0]],
                 high: [far, z[1]],
-                // At its ends as it runs inside: beyond them it may turn.
-                at: [span[0], middle, span[1]].map(|t| {
-                    let give = 1e-9 * (span[1] - span[0]);
-                    let inside = t.clamp(span[0] + give, span[1] - give);
-                    Reading {
-                        p: Reading::of(curve, f, t).p,
-                        d: Reading::of(curve, f, inside).d,
-                    }
-                }),
             });
         }
         (!out.is_empty()).then_some(out)
     }
 
-    /// The parameter of the point nearest a point of the half plane, given by
-    /// its distance from the axis and its height.
-    pub fn nearest(&self, f: &Frame, range: [f64; 2], q: [f64; 2]) -> Option<f64> {
-        let cells = self.cells(f, range)?;
-        let least = |cell: &Cell| {
-            let off = |i: usize| (cell.low[i] - q[i]).max(q[i] - cell.high[i]).max(0.0);
-            off(0).hypot(off(1))
-        };
-        // The nearest box first, and of those that hold the point the one with
-        // the nearest middle. Most of the others are dropped by it.
-        let first = (0..cells.len()).min_by(|a, b| {
-            let key = |i: usize| (least(&cells[i]), cells[i].at[1].gap(q));
-            let (a, b) = (key(*a), key(*b));
-            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-        })?;
-        let mut best = self.within(f, &cells[first], q);
-        for (i, cell) in cells.iter().enumerate() {
-            if i != first && least(cell) < best.0 {
-                let own = self.within(f, cell, q);
-                if own.0 < best.0 {
-                    best = own;
-                }
-            }
+    /// The part of the curve between two parameters as one spline, and that in a
+    /// half plane of the axis.
+    fn part(&self, f: &Frame, range: [f64; 2]) -> Part {
+        let key = key(f, range);
+        let known = |all: &[Part]| all.iter().find(|own| same(&own.0, &key)).cloned();
+        let read = self.parts.read().map(|all| known(&all));
+        if let Ok(Some(found)) = read {
+            return found;
         }
-        Some(best.1)
+        let made = self.curve.strand(range).map(|part| {
+            let flat = part.half_plane(&f.own()).map(Arc::new);
+            (part, flat)
+        });
+        if let Ok(mut all) = self.parts.write()
+            && known(&all).is_none()
+        {
+            all.push((key, made.clone()));
+        }
+        (key, made)
     }
 
-    /// The parameters of every point that is nearer to a point of the half plane
-    /// than the profile is on either side of it.
-    pub fn feet(&self, f: &Frame, range: [f64; 2], q: [f64; 2]) -> Vec<f64> {
+    /// The parameter of the point nearest a point of the half plane, given by
+    /// its distance from the axis and its height. `None` where the range has no
+    /// length.
+    pub fn nearest(&self, f: &Frame, range: [f64; 2], [out, up]: [f64; 2]) -> Option<f64> {
+        let own = match &self.curve {
+            Curve::Spline(s) => {
+                let [low, high] = s.domain();
+                [range[0].max(low), range[1].min(high)]
+            }
+            _ => range,
+        };
+        let (part, flat) = self.part(f, own).1?;
+        // Of a plain curve the slopes and bends close the part round the foot at
+        // once. For a circle that a point makes there is only one dear bound.
+        let found = match flat {
+            Some(flat) => flat.nearest_in(own, [out, up, 0.0], None, || true),
+            None => {
+                let target = f.point([out, 0.0, up]);
+                part.nearest_turned(own, target, &f.own(), false, || true)
+            }
+        }
+        .expect("a search that is paid for finds a place");
+        Some(self.curve.of_strand(&part, found.at.uv[0]))
+    }
+
+    /// The nearest point of every cell to a point of the half plane. Those are all
+    /// the places that are nearer than the profile is on either side of them, and
+    /// ends of cells.
+    pub fn feet(&self, f: &Frame, range: [f64; 2], [out, up]: [f64; 2]) -> Vec<f64> {
         let cells = self.cells(f, range);
         let own = cells.iter().flat_map(|cells| cells.iter());
-        own.map(|cell| self.within(f, cell, q).1).collect()
-    }
-
-    /// The nearest point of a cell: its distance and parameter.
-    fn within(&self, f: &Frame, cell: &Cell, q: [f64; 2]) -> (f64, f64) {
-        let middle = 0.5 * (cell.span[0] + cell.span[1]);
-        let at = [cell.span[0], middle, cell.span[1]];
-        let slope = cell.at.map(|own| own.nears(q));
-        let mut best = (f64::INFINITY, middle);
-        for (own, t) in cell.at.iter().zip(at) {
-            let gap = own.gap(q);
-            if gap < best.0 {
-                best = (gap, t);
-            }
-        }
-        for k in 0..2 {
-            if !(slope[k] > 0.0 && slope[k + 1] < 0.0) {
-                continue;
-            }
-            // Between a place it nears at and one it leaves at: by the chord of
-            // the slope, with the end that stays halved in weight.
-            let (mut a, mut b) = ((at[k], slope[k]), (at[k + 1], slope[k + 1]));
-            let mut stays = 0;
-            for step in 0..80 {
-                let mut t = (a.0 * b.1 - b.0 * a.1) / (b.1 - a.1);
-                if !(t > a.0 && t < b.0) || step % 8 == 7 {
-                    t = 0.5 * (a.0 + b.0);
-                }
-                if !(t > a.0 && t < b.0) {
-                    break;
-                }
-                let own = Reading::of(&self.curve, f, t);
-                let gap = own.gap(q);
-                if gap <= best.0 {
-                    best = (gap, t);
-                }
-                let s = own.nears(q);
-                if s > 0.0 {
-                    a = (t, s);
-                    if stays == 1 {
-                        b.1 *= 0.5;
-                    }
-                    stays = 1;
-                } else {
-                    b = (t, s);
-                    if stays == 2 {
-                        a.1 *= 0.5;
-                    }
-                    stays = 2;
-                }
-                let size = own.d[0].hypot(own.d[1]);
-                if s.abs() <= 1e-14 * size * (1e-3 + gap) || (b.0 - a.0) * size <= 1e-13 {
-                    break;
-                }
-            }
-        }
-        best
+        let (frame, target) = (f.own(), [out, up, 0.0]);
+        let stop = grain(f.o).max(grain(target));
+        own.map(|cell| {
+            let middle = 0.5 * (cell.span[0] + cell.span[1]);
+            let jet = |[t, _]: [f64; 2]| {
+                let [p, d, bend] = self.curve.jet(t);
+                Some(frame.half_plane(Jet {
+                    p,
+                    d: [d, [0.0; 3]],
+                    dd: [bend, [0.0; 3], [0.0; 3]],
+                }))
+            };
+            let limits = [Some(cell.span), None];
+            climb(jet, target, [middle, 0.0], limits, [false; 2], stop)
+                .map_or(middle, |found| found.uv[0])
+        })
+        .collect()
     }
 
     /// The parts of a line in which it can be within `near` of the surface:
@@ -380,6 +332,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
             controls: row.map(|[r, h]| f.point([r, 0.0, h])).to_vec(),
             weights: None,
+            kept: Default::default(),
         }));
         let q = [9.0, 4.6];
         let gap = |t: f64| {

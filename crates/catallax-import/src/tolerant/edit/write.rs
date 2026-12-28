@@ -777,6 +777,90 @@ pub(crate) fn parts(solid: &Solid, dec: &mut Decider) -> Result<Vec<Solid>, Refu
         .collect())
 }
 
+/// The first line through a point of one shell that crosses another, or `own`, itself,
+/// cleanly.
+fn through(
+    read: &Read<'_>,
+    faces: &[usize],
+    shell: &[usize],
+    own: bool,
+    dec: &mut Decider,
+) -> Result<Vec<super::solid::Pass>, Refusal> {
+    // One point is mostly enough, and finding those of a face is work.
+    for p in faces.iter().flat_map(|face| read.points_in(*face)) {
+        for dir in super::solid::rays() {
+            let of = shell.iter().copied();
+            let passes = read.passes_of(of, p, dir, f64::NEG_INFINITY, dec)?;
+            // A shell that touches this one here says nothing of it, nor
+            // does a line that slips through a joint of a loose one.
+            if let Some(passes) = passes
+                && super::solid::depth(&passes, f64::NEG_INFINITY) == 0
+                && (own && !passes.is_empty()
+                    || !own && passes.iter().all(|pass| pass.t.abs() > 1e-5))
+            {
+                return Ok(passes);
+            }
+        }
+    }
+    Err(refuse(
+        "tolerant.void",
+        "no line crosses a shell of the body cleanly, so its inside is not known",
+    ))
+}
+
+/// Turns each shell of one body to look the way its place asks: outward where it is in
+/// the open or in a hollow, and inward where it lies in material.
+///
+/// A file says which way a shell looks by the order of its loops and by up to three
+/// flags, and writers differ on what they mean by them. Where a shell lies is not open to
+/// that, and it is what the drawing goes by too. A shell that no line reads keeps what
+/// the file says.
+pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+    let shells = solid.shells();
+    if shells.len() < 2 {
+        return Ok(());
+    }
+    let mut wrong = Vec::new();
+    let read = Read::new(solid, dec)?;
+    let boxes: Vec<Bounds> = shells
+        .iter()
+        .map(|faces| {
+            let mut own = Bounds::EMPTY;
+            for face in faces {
+                own.join(&read.boxes[*face]);
+            }
+            own
+        })
+        .collect();
+    let holds = |a: &Bounds, b: &Bounds| b.corners().into_iter().all(|p| a.holds(p));
+    let unread = |refusal: &Refusal| refusal.code == "tolerant.void";
+    'shells: for (i, faces) in shells.iter().enumerate() {
+        let inward = match through(&read, faces, faces, true, dec) {
+            Ok(passes) => passes.last().is_some_and(|last| last.lean < 0.0),
+            Err(refusal) if unread(&refusal) => continue,
+            Err(refusal) => return Err(refusal),
+        };
+        let mut round = 0;
+        for (j, other) in shells.iter().enumerate() {
+            if j == i || !holds(&boxes[j], &boxes[i]) {
+                continue;
+            }
+            match through(&read, faces, other, false, dec) {
+                Ok(passes) => round += u32::from(super::solid::depth(&passes, 0.0) != 0),
+                Err(refusal) if unread(&refusal) => continue 'shells,
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        if inward == round.is_multiple_of(2) {
+            wrong.extend(faces.iter().copied());
+        }
+    }
+    for face in wrong {
+        solid.faces[face].turn_over();
+    }
+    Ok(())
+}
+
 /// The shells as separate solids: each outer shell with the voids in it.
 ///
 /// A line through a shell tells all there is to know of it: the shell is a void
@@ -804,30 +888,7 @@ pub(crate) fn lumps(
     let mut voids = vec![false; shells.len()];
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); shells.len()];
     for (i, faces) in shells.iter().enumerate() {
-        // The first line through a point of this shell that crosses another
-        // cleanly.
-        let mut cross = |shell: usize| -> Result<Vec<super::solid::Pass>, Refusal> {
-            // One point is mostly enough, and finding those of a face is work.
-            for p in faces.iter().flat_map(|face| read.points_in(*face)) {
-                for dir in super::solid::rays() {
-                    let of = shells[shell].iter().copied();
-                    let passes = read.passes_of(of, p, dir, f64::NEG_INFINITY, dec)?;
-                    // A shell that touches this one here says nothing of it, nor
-                    // does a line that slips through a joint of a loose one.
-                    if let Some(passes) = passes
-                        && super::solid::depth(&passes, f64::NEG_INFINITY) == 0
-                        && (shell == i && !passes.is_empty()
-                            || shell != i && passes.iter().all(|pass| pass.t.abs() > 1e-5))
-                    {
-                        return Ok(passes);
-                    }
-                }
-            }
-            Err(refuse(
-                "tolerant.void",
-                "no line crosses a shell of the body cleanly, so its inside is not known",
-            ))
-        };
+        let mut cross = |shell: usize| through(&read, faces, &shells[shell], shell == i, dec);
         voids[i] = cross(i)?.last().is_some_and(|last| last.lean < 0.0);
         for j in 0..shells.len() {
             if j != i

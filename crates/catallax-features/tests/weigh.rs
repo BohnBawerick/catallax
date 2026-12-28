@@ -188,3 +188,48 @@ fn freeform_and_bent_solids_weigh_what_was_worked_by_hand() {
         );
     }
 }
+
+/// A block with a hollow, and a block in the hollow. Files differ on how they say which way
+/// a shell looks, and where it lies tells.
+#[test]
+fn a_hollow_counts_as_one_however_its_file_marks_it() {
+    let block = |id: &str, at: &str, size: &str| {
+        json!({"id": id, "op": "block", "size": [size, size, size],
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": [at, at, at]}})
+    };
+    let boolean = |id: &str, kind: &str, target: &str, tool: &str| json!({"id": id, "op": "boolean", "kind": kind, "target": target, "tool": tool});
+    let recipe = part(&[
+        block("whole", "0", "10"),
+        block("space", "2", "5"),
+        boolean("hollow", "subtract", "whole", "space"),
+    ]);
+    let EvaluationOutcome::Exact(built) = evaluated(&recipe) else {
+        panic!("blocks are exact")
+    };
+    let dec = &mut Decider::default();
+    let mut bytes = Vec::new();
+    let (model, body) = (&built.built().model, built.built().result);
+    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains("ORIENTED_CLOSED_SHELL"))
+        .expect("a hollow is written as a shell of its own");
+    let turned = if line.contains(".F.") {
+        line.replace(".F.", ".T.")
+    } else {
+        line.replace(".T.", ".F.")
+    };
+    for (way, text) in [
+        ("as written", text.clone()),
+        ("marked the other way", text.replace(line, &turned)),
+    ] {
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        assert_eq!(opened.bodies().len(), 1, "{way}");
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        holds(way, found.volume, 1000.0 - 125.0, 1e-3);
+    }
+}

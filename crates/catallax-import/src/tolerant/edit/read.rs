@@ -238,6 +238,7 @@ pub(crate) fn source_body(
     // A fitted carrier is off the file's own by the error of its fit.
     solid.measure(&|edge| fitted.contains(&edge), dec)?;
     seams(&mut solid, dec)?;
+    super::write::face_by_place(&mut solid, dec)?;
     Ok(solid)
 }
 

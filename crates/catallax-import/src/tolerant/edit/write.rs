@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
-use catallax_topology::{Sense, numerical as n};
 
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
@@ -843,94 +842,6 @@ fn through(
         "tolerant.void",
         "no line crosses a shell of the body cleanly, so its inside is not known",
     ))
-}
-
-/// Turns each shell of one body to look the way its place asks: outward where it is in
-/// the open or in a hollow, and inward where it lies in material.
-///
-/// A file says which way a shell looks by the order of its loops and by up to three
-/// flags, and writers differ on what they mean by them. Where a shell lies is not open to
-/// that, and it is what the drawing goes by too. A shell that no line reads keeps what
-/// the file says.
-pub(crate) fn face_by_place(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
-    let shells = solid.shells();
-    let mut wrong = Vec::new();
-    let read = Read::new(solid, dec)?;
-    let boxes: Vec<Bounds> = shells
-        .iter()
-        .map(|faces| {
-            let mut own = Bounds::EMPTY;
-            for face in faces {
-                own.join(&read.boxes[*face]);
-            }
-            own
-        })
-        .collect();
-    let unread = |refusal: &Refusal| refusal.code == "tolerant.void";
-    'shells: for (i, faces) in shells.iter().enumerate() {
-        let inward = match through(&read, faces, faces, true, dec) {
-            Ok(passes) => passes.last().is_some_and(|last| last.lean < 0.0),
-            Err(refusal) if unread(&refusal) => continue,
-            Err(refusal) => return Err(refusal),
-        };
-        let mut round = 0;
-        for (j, other) in shells.iter().enumerate() {
-            // A box is wider than what is in it, so only boxes apart tell anything.
-            if j == i || !boxes[j].meets(&boxes[i]) {
-                continue;
-            }
-            match through(&read, faces, other, false, dec) {
-                Ok(passes) => round += u32::from(super::solid::depth(&passes, 0.0) != 0),
-                Err(refusal) if unread(&refusal) => continue 'shells,
-                Err(refusal) => return Err(refusal),
-            }
-        }
-        if inward == round.is_multiple_of(2) {
-            wrong.extend(faces.iter().copied());
-        }
-    }
-    for face in wrong {
-        solid.faces[face].turn_over();
-    }
-    Ok(())
-}
-
-/// [`face_by_place`] for the definition of a body that is not admitted yet, whose
-/// surfaces and edges the checks take as they are. One that cannot be read as an edit
-/// reads it keeps what its file says.
-pub(crate) fn definition_by_place(
-    definition: &mut n::NumericalDefinition,
-    native: &mut [n::NumericalNativeTrim],
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let read = super::read::definition(definition, &|_, _| 0.0, &|_| Vec::new(), dec);
-    let mut solid = match read {
-        Ok(solid) => solid,
-        Err(refusal) if refusal.code.starts_with("tolerant.") => return Ok(()),
-        Err(refusal) => return Err(refusal),
-    };
-    face_by_place(&mut solid, dec)?;
-    for (face, placed) in definition.faces.iter_mut().zip(&solid.faces) {
-        if (face.sense == Sense::Same) == placed.same {
-            continue;
-        }
-        let turned = |sense: Sense| match sense {
-            Sense::Same => Sense::Reversed,
-            Sense::Reversed => Sense::Same,
-        };
-        face.sense = turned(face.sense);
-        for row in &mut face.loops {
-            row.reverse();
-            for trim in row {
-                trim.sense = turned(trim.sense);
-                trim.uv.reverse();
-            }
-        }
-        for trim in native.iter_mut().filter(|trim| trim.face == face.key) {
-            trim.use_index = face.loops[trim.boundary].len() - 1 - trim.use_index;
-        }
-    }
-    Ok(())
 }
 
 /// The shells as separate solids: each outer shell with the voids in it.

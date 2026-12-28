@@ -90,6 +90,9 @@ fn breaks(curve: &Curve, range: [f64; 2]) -> Vec<f64> {
 impl Solid {
     /// What the solid weighs, over its own faces and with the tolerances it stores.
     pub fn weigh(&self, within: f64, dec: &mut Decider) -> Result<Weight, Refusal> {
+        if let Some(why) = &self.unsure {
+            return Err(Refusal::new("measure.side-not-sure", why.clone()));
+        }
         let mut out = Boundary::default();
         for edge in &self.edges {
             out.edges.push(weigh::Edge {

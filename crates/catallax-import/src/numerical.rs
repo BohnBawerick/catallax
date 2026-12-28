@@ -376,6 +376,13 @@ fn import_document(
 ) -> Result<StepImport, ImportError> {
     let expected_sha256 = parsed.source_sha256();
     let recorded = recorded.map(|record| &record.tolerance_mm);
+    if !parsed.sides_are_sure() {
+        return Err(Refusal::new(
+            "import.side-not-sure",
+            "the marks of the file do not agree, and its faces could bound more than one solid",
+        )
+        .into());
+    }
     let mut model = Model::new();
     let strict = parsed
         .certified_view(&crate::request::decider())
@@ -512,17 +519,13 @@ fn import_document(
 fn admit(
     kind: BodyKind,
     solid: &str,
-    mut definition: n::NumericalDefinition,
-    mut native_trims: Vec<n::NumericalNativeTrim>,
+    definition: n::NumericalDefinition,
+    native_trims: Vec<n::NumericalNativeTrim>,
     options: &n::NumericalOptions,
     recorded: Option<&Rational>,
     cap: &mut EdgeCap,
     dec: &mut Decider,
 ) -> Result<n::NumericalBody, Refusal> {
-    if kind == BodyKind::Solid {
-        // The checks take a shell that looks inwards for one that is right.
-        crate::tolerant::edit::definition_by_place(&mut definition, &mut native_trims, dec)?;
-    }
     let body = match recorded {
         Some(recorded) => n::admit_recorded(
             kind,

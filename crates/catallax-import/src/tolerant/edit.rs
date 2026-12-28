@@ -50,6 +50,7 @@ mod roots;
 mod section;
 mod series;
 mod sheet;
+pub(crate) mod sides;
 mod solid;
 mod strip;
 mod turned;
@@ -62,7 +63,6 @@ pub use boolean::Kind as BooleanKind;
 pub use drill::DrillBand;
 
 use solid::{Solid, refuse};
-pub(crate) use write::definition_by_place;
 
 /// A closed solid of one or more separate lumps, in binary64, with a
 /// tolerance on every vertex and edge and the origins of every face.
@@ -583,8 +583,39 @@ pub fn weigh_opened(
     Ok((weight, names.split_off(last)))
 }
 
+/// What has to be turned on a body of a file for its marks to say where its faces lie.
+/// `None` for a body that cannot be read as a solid.
+pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec)
+        .and_then(|solid| sides::settle(&solid, dec));
+    match found.map_err(super::Error::Numerical) {
+        Ok(sides) => Ok(Some(sides)),
+        Err(error) if super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Reads one body of an opened file, whichever way it was opened.
 fn opened_body(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut solid = body_as_opened(opened, index, origin, dec)?;
+    solid.unsure = opened
+        .unsure_side(index)
+        .map(|side| format!("face {}: {}", side.face, side.reason));
+    Ok(solid)
+}
+
+fn body_as_opened(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
@@ -687,11 +718,8 @@ fn source_part(
         .map_err(|e| from_import(e.into()))?;
     let angles = admission::source_angles(&contexts).map_err(from_import)?;
     let source = opened.source();
-    let mut body = source.bodies()[index]
+    let body = source.bodies()[index]
         .materialize(dec)
-        .map_err(from_import)?
-        .into_owned();
-    let mut reader = super::plain::PlainReader::new(parsed, source.mm_per_unit(), &angles);
-    super::healing::agree(&mut body, &mut reader, dec).map_err(from_import)?;
+        .map_err(from_import)?;
     read::source_body(&body, parsed, source.mm_per_unit(), &angles, origin, dec)
 }

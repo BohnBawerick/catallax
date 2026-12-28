@@ -17,7 +17,6 @@ mod checks;
 pub(crate) mod constructed;
 mod native_sewing;
 mod sewing;
-mod turns;
 mod wire;
 pub(crate) use native_sewing::Source as NativeSource;
 
@@ -90,8 +89,7 @@ pub enum HealingChange {
         body: String,
         /// Source face.
         face: String,
-        /// Shell consistency, loops that go round the other side of the face, or
-        /// whole-solid outward orientation.
+        /// Shell consistency or whole-solid outward orientation.
         cause: String,
     },
     /// A source edge no longer than the initial uncertainty was removed: a
@@ -359,16 +357,6 @@ pub(crate) struct NativeTopologyRepair {
     pub issues: Vec<HealingIssue>,
 }
 
-/// Turns the faces and loops of a body, read as its file has it, so that they agree
-/// ([`checks::shells`]). What cannot be brought to agree stays as it is.
-pub(crate) fn agree(
-    body: &mut TolerantBody,
-    reader: &mut super::plain::PlainReader<'_>,
-    dec: &mut Decider,
-) -> Result<(), Error> {
-    checks::shells(body, &mut Plan::default(), Some(reader), dec)
-}
-
 /// Repair source walks and shell orientations without asking for a global
 /// geometry or solid certificate. The native sampled tier performs its own fits.
 pub(crate) fn repair_native_topology(
@@ -422,7 +410,7 @@ pub(crate) fn repair_native_topology(
     *stage = super::admission::NativeStage::Sewing;
     native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;
-    checks::shells(&mut candidate, &mut plan, Some(reader), dec)?;
+    checks::shells(&mut candidate, &mut plan, dec)?;
     if let Some(issue) = plan
         .issues
         .iter()
@@ -536,7 +524,7 @@ pub(super) fn attempt_with_bounds(
                     "sewing" => sewing::sew(index, body, &mut plan, dec),
                     "wire" => wire::fix(index, &source.bodies[index], body, &mut plan, None, dec),
                     "face" => checks::faces(index, body, &mut plan, bounds, dec),
-                    "shell" => checks::shells(body, &mut plan, None, dec),
+                    "shell" => checks::shells(body, &mut plan, dec),
                     "solid" => checks::solid(body, &mut plan, dec),
                     _ => unreachable!(),
                 };

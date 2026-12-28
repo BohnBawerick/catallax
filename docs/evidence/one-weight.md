@@ -81,7 +81,7 @@ A review found three faults that none of the sets above show, and two errors sta
 | --- | --- | --- |
 | 147 files from OpenCASCADE: rounds on convex and concave rims, grooves, rings, balls, each also mirrored, tilted and with every normal turned, some as splines | 78 wrong or refused | all agree with OpenCASCADE within the stated error |
 | 9 pairs of blind holes and bosses across balls, shafts and a ring, tiny, thin and far from the origin | the same shapes hung | cut and joined bodies differ by the tool to 1e-9 mm³, in under 10 ms |
-| 1,279 public files, 3,732 solids | | no volume, kind or refusal changed |
+| 1,279 public files, 3,732 solids | | no volume and no refusal changed. One body each of `tur-009` and `00001513` opens one grade lower, which comes with the [evaluator](one-evaluator.md) |
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the files, each as written and with its normals turned, and four of the pairs.
 

@@ -11,7 +11,7 @@ use crate::{Curve, Placement, Surface};
 
 use super::super::native::{
     NativeCurve, NativeLocation, NativeProjection, NativeSample, NativeSurface, NativeUvCurve,
-    Restarts, sample_station,
+    sample_station,
 };
 use super::{
     EntityTolerance, Error, NativeTrim, NativeWarning, SampledCheck, TolerantBody, TolerantCounts,
@@ -35,13 +35,8 @@ pub(super) struct Context<'a> {
     pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
     /// Where each surface asked about closes ([`Self::closed`]).
     closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
-    /// Binary64 readings of source curves and surfaces for the gap rule.
-    curves64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
-    surfaces64: BTreeMap<u64, Arc<super::super::native::Binary64Carrier>>,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
-    /// What searching again for nearest points has used in this file.
-    restarts: Restarts,
     /// What the file's own writer knows of it, in the request that wrote it.
     pub(super) written: Option<&'a super::Written>,
 }
@@ -67,11 +62,8 @@ impl<'a> Context<'a> {
             surfaces: BTreeMap::new(),
             pcurves: BTreeMap::new(),
             closed: BTreeMap::new(),
-            curves64: BTreeMap::new(),
-            surfaces64: BTreeMap::new(),
             repair_cap,
             stage: super::NativeStage::BodyBuild,
-            restarts: Restarts::default(),
             written: None,
         }
     }
@@ -86,12 +78,7 @@ impl<'a> Context<'a> {
         if let Some(curve) = self.curves.get(&entity) {
             return Ok(Arc::clone(curve));
         }
-        let read = if self.written.is_some() {
-            NativeCurve::from_written
-        } else {
-            NativeCurve::from_source
-        };
-        let curve = Arc::new(read(
+        let curve = Arc::new(NativeCurve::from_source(
             self.parsed,
             entity,
             self.scale,
@@ -105,12 +92,7 @@ impl<'a> Context<'a> {
         if let Some(surface) = self.surfaces.get(&entity) {
             return Ok(Arc::clone(surface));
         }
-        let read = if self.written.is_some() {
-            NativeSurface::from_written
-        } else {
-            NativeSurface::from_source
-        };
-        let surface = Arc::new(read(
+        let surface = Arc::new(NativeSurface::from_source(
             self.parsed,
             entity,
             self.scale,
@@ -147,13 +129,8 @@ impl<'a> Context<'a> {
         if let Some(curve) = self.pcurves.get(&entity) {
             return Ok(Some(Arc::clone(curve)));
         }
-        let curve = match NativeUvCurve::from_source(
-            self.parsed,
-            entity,
-            self.scale,
-            self.angles.clone(),
-            dec,
-        ) {
+        let curve = match NativeUvCurve::from_source(self.parsed, entity, self.angles.clone(), dec)
+        {
             Ok(curve) => Arc::new(curve),
             Err(error) if crate::tolerant::native::control(&error) => return Err(error),
             // This carrier is only an optional hint. Required 3D curve and
@@ -485,7 +462,6 @@ impl PlaneFrame {
             residual_mm: norm(subtract(position, target.point_mm))
                 + target.uncertainty_mm
                 + uncertainty,
-            iterations: 1,
             converged: true,
             settled: true,
         }
@@ -548,22 +524,9 @@ struct EdgeSamples {
     carrier: PhysicalCurve,
 }
 fn chart_at(curve: &NativeCurve, parameter: f64, preferred: usize) -> usize {
-    let contains = |index| {
-        let limits = &curve.domain(index)[0];
-        limits[0]
-            .as_ref()
-            .is_none_or(|low| parameter >= low.to_f64_nearest())
-            && limits[1]
-                .as_ref()
-                .is_none_or(|high| parameter <= high.to_f64_nearest())
-    };
-    if contains(preferred) {
-        preferred
-    } else {
-        (0..curve.chart_count())
-            .find(|&index| contains(index))
-            .unwrap_or(preferred)
-    }
+    curve
+        .location(parameter)
+        .map_or(preferred, |location| location.chart)
 }
 
 /// The source curve of an edge and the carrier its points are read from.
@@ -664,7 +627,7 @@ fn recorded_edge(
                 let target = vertices[vertex].point_mm;
                 ends[endpoint] = match &carrier {
                     PhysicalCurve::Native(curve) => {
-                        let location = curve.project(target, None, dec)?.location;
+                        let location = curve.project(target, dec)?.location;
                         if endpoint == 0 {
                             chart = location.chart;
                         }
@@ -728,11 +691,7 @@ fn finite_edge(
     for (endpoint, &vertex) in edge.vertices.iter().enumerate() {
         let target = vertices[vertex];
         let fit = match &carrier {
-            PhysicalCurve::Native(curve) => {
-                let found = curve.project(target.point_mm, None, dec)?;
-                context.restarts.next_place();
-                curve.search_again(target.point_mm, found, &mut context.restarts, dec)?
-            }
+            PhysicalCurve::Native(curve) => curve.project(target.point_mm, dec)?,
             PhysicalCurve::Point(point) => NativeProjection {
                 location: NativeLocation {
                     chart: 0,
@@ -743,7 +702,6 @@ fn finite_edge(
                     uncertainty_mm: 8.0 * f64::EPSILON * norm(*point),
                 },
                 residual_mm: norm(subtract(*point, target.point_mm)),
-                iterations: 0,
                 converged: true,
                 settled: true,
             },
@@ -767,7 +725,6 @@ fn finite_edge(
                         uncertainty_mm: 8.0 * f64::EPSILON * norm(evaluated),
                     },
                     residual_mm: norm(subtract(evaluated, target.point_mm)),
-                    iterations: 1,
                     converged: true,
                     settled: true,
                 }
@@ -904,22 +861,14 @@ fn closed_surface_samples(
         }
         _ => [None; 2],
     };
-    let mut limits = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-    for chart in 0..surface.chart_count() {
-        for (axis, range) in limits.iter_mut().enumerate() {
-            let fallback = match natural[axis] {
-                Some(natural) => natural,
-                None => return_finite_limits(surface.domain(chart)[axis].each_ref())?,
-            };
-            let low = surface.domain(chart)[axis][0]
-                .as_ref()
-                .map_or(fallback[0], Rational::to_f64_nearest);
-            let high = surface.domain(chart)[axis][1]
-                .as_ref()
-                .map_or(fallback[1], Rational::to_f64_nearest);
-            range[0] = range[0].min(low);
-            range[1] = range[1].max(high);
-        }
+    let mut limits = [[0.0; 2]; 2];
+    for (axis, range) in limits.iter_mut().enumerate() {
+        *range = surface.limits()[axis].or(natural[axis]).ok_or_else(|| {
+            invalid(
+                "import.tolerant-broken-topology",
+                "edgeless face has an unbounded nonangular parameter",
+            )
+        })?;
     }
     let mut count = 0;
     let closure_width = tolerance.tolerance;
@@ -964,16 +913,6 @@ fn closed_surface_samples(
         }
     }
     Ok((count, limits))
-}
-
-fn return_finite_limits(limits: [&Option<Rational>; 2]) -> Result<[f64; 2], Error> {
-    match limits {
-        [Some(low), Some(high)] => Ok([low.to_f64_nearest(), high.to_f64_nearest()]),
-        _ => Err(invalid(
-            "import.tolerant-broken-topology",
-            "edgeless face has an unbounded nonangular parameter",
-        )),
-    }
 }
 
 fn pcurves(
@@ -1021,15 +960,7 @@ impl FaceCopy {
     /// The u/v at a parameter of the 3D curve.
     fn sample(&self, parameter: f64, dec: &mut Decider) -> Result<[f64; 2], Error> {
         match self {
-            Self::File(curve) => curve
-                .sample(
-                    NativeLocation {
-                        chart: 0,
-                        parameters: [parameter, 0.0],
-                    },
-                    dec,
-                )
-                .map(|(uv, _)| uv),
+            Self::File(curve) => curve.sample(parameter, dec).map(|(uv, _)| uv),
             Self::Reparametrised(trace) => Ok(trace.uv(parameter)),
         }
     }
@@ -1356,9 +1287,7 @@ pub(super) fn check_body(
                         plane.project(target)
                     } else {
                         let surface = surface.as_ref().expect("native surface");
-                        let found = surface.project(target.point_mm, None, dec)?;
-                        context.restarts.next_place();
-                        surface.search_again(target.point_mm, found, &mut context.restarts, dec)?
+                        surface.project(target.point_mm, None, dec)?
                     };
                     let residual = projection.residual_mm + target.uncertainty_mm;
                     tolerance.measure(projection.sample.uncertainty_mm)?;
@@ -1379,8 +1308,6 @@ pub(super) fn check_body(
                 });
                 for (use_index, usage) in boundary.edges.iter().enumerate() {
                     let edge = edges[usage.edge].as_ref().expect("active source edge");
-                    let [start, end] = body.edges[usage.edge].vertices;
-                    let closed = start == end;
                     let associated = match (edge.source_curve, surface_entity) {
                         (Some(curve), Some(surface)) => match pcurves(context, curve, surface, dec)
                         {
@@ -1459,7 +1386,6 @@ pub(super) fn check_body(
                     let mut placed_by_copy = false;
                     // Stations whose search found no nearest point on the face.
                     let mut unproved = Unproved::default();
-                    context.restarts.next_place();
                     let mut samples = Vec::with_capacity(STATIONS + 1);
                     for station in 0..=STATIONS {
                         dec.charge_work(1)?;
@@ -1572,23 +1498,12 @@ pub(super) fn check_body(
                                     location: seed,
                                     sample,
                                     residual_mm: norm(subtract(sample.point_mm, target.point_mm)),
-                                    iterations: 0,
                                     converged: true,
                                     settled: true,
                                 }
                             }
                             _ if plane.is_some() => plane.as_ref().expect("plane").project(target),
-                            (Some(surface), _) => {
-                                let found = surface.project_for_trim(
-                                    target.point_mm,
-                                    seed,
-                                    None,
-                                    closed,
-                                    dec,
-                                )?;
-                                let restarts = &mut context.restarts;
-                                surface.search_again(target.point_mm, found, restarts, dec)?
-                            }
+                            (Some(surface), _) => surface.project(target.point_mm, seed, dec)?,
                             _ => unreachable!("face carrier established"),
                         };
                         if let Some(surface) = &surface
@@ -1830,12 +1745,10 @@ pub(super) fn check_body(
                             let mut fit = trace::Fit {
                                 curve: &edge.carrier,
                                 surface: surface.as_ref().expect("native trace surface"),
-                                closed,
                                 precision: body.options.initial_mm.to_f64_nearest(),
                                 maximum_residual: 0.0,
                                 samples: 0,
                                 converged: 0,
-                                restarts: &mut context.restarts,
                             };
                             fit.rebuild(&mut samples, dec)?;
                             (fit.samples, fit.maximum_residual, fit.converged)

@@ -738,6 +738,7 @@ fn spline_arc(
     let (lo, hi) = (spans[0].lo, spans[spans.len() - 1].hi);
     let geo = Geo::Spline {
         spans: spans.clone(),
+        whole: Default::default(),
     };
     // Parameter ranges in order; a closed carrier may wrap past its end.
     let mut exact_ends = None;

@@ -597,16 +597,44 @@ pub fn shared_attempt<T, E>(
 /// [`refund_on_refusal`] and [`shared_attempt`] give a stopped attempt's
 /// charges back. This does not: a request never does more work than its limit.
 pub fn optional_work<T>(run: impl FnOnce() -> T) -> (T, bool) {
+    optional_work_leaving(0, run)
+}
+
+/// [`optional_work`] that leaves `reserve` units for what the request does
+/// after it, or all that is left where that is less. What the run may charge is
+/// then known beforehand, and whether anything is left does not depend on where
+/// it stopped.
+pub fn optional_work_leaving<T>(reserve: u64, run: impl FnOnce() -> T) -> (T, bool) {
+    // The request's own limit, put back however the run ends.
+    struct Lowered(Option<(u64, u64)>);
+    impl Drop for Lowered {
+        fn drop(&mut self) {
+            if let Some((request, limit)) = self.0.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == request
+                    {
+                        state.limit = limit;
+                    }
+                });
+            }
+        }
+    }
     ask_pending_cap();
     let before = ACTIVE.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|state| (state.request, state.exhausted))
+        slot.borrow_mut().as_mut().map(|state| {
+            let limit = state.limit;
+            state.limit = limit.saturating_sub(reserve).max(state.used.min(limit));
+            (state.request, state.exhausted, limit)
+        })
     });
+    let lowered = Lowered(before.map(|(request, _, limit)| (request, limit)));
     // A tape of one decision cannot describe an exhaustion that is cleared.
     crate::ahead::unrecordable();
     let result = run();
-    let ran_out = before.is_some_and(|(request, exhausted)| {
+    drop(lowered);
+    let ran_out = before.is_some_and(|(request, exhausted, _)| {
         ACTIVE.with(|slot| {
             slot.borrow_mut().as_mut().is_some_and(|state| {
                 let ran_out = state.request == request
@@ -2380,6 +2408,36 @@ mod allowance_tests {
             assert!(!optional_work(|| ()).1, "it was exhausted before");
         });
         assert_eq!((work.used, work.refunded, work.exhausted), (10, 0, true));
+    }
+
+    #[test]
+    fn optional_work_leaves_what_it_was_told_to() {
+        let (_, work) = with_operation_budget(10, || {
+            assert_eq!(optional_work_leaving(4, || charge(6)), (false, false));
+            assert_eq!(operation_work_left(), Some(4));
+            // Nothing is left for a second run, and the request goes on.
+            assert_eq!(optional_work_leaving(4, || charge(1)), (true, true));
+            assert_eq!(operation_work_left(), Some(4));
+            // A reserve larger than what is left lets the run charge nothing.
+            assert_eq!(optional_work_leaving(9, || charge(1)), (true, true));
+            // An attempt inside a run does not reach the reserve either.
+            assert_eq!(
+                optional_work_leaving(3, || {
+                    let refused: Result<(), ()> = refund_on_refusal(|| {
+                        assert!(!charge(1));
+                        Err(())
+                    });
+                    assert!(refused.is_err());
+                    charge(2)
+                }),
+                (true, true)
+            );
+            // A run that unwinds puts the request's own limit back.
+            let fell = std::panic::catch_unwind(|| optional_work_leaving(4, || panic!("fell")));
+            assert!(fell.is_err());
+            assert!(!charge(4));
+        });
+        assert_eq!((work.used, work.exhausted), (10, false));
     }
 
     #[test]

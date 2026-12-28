@@ -14,16 +14,8 @@ pub(super) fn collapsed(
 ) -> Result<Option<f64>, Error> {
     let mut substantial = false;
     for axis in 0..2 {
-        let span = surface.periods()[axis].or_else(|| {
-            let mut low = f64::INFINITY;
-            let mut high = f64::NEG_INFINITY;
-            for chart in 0..surface.chart_count() {
-                let limits = &surface.domain(chart)[axis];
-                low = low.min(limits[0].as_ref()?.to_f64_nearest());
-                high = high.max(limits[1].as_ref()?.to_f64_nearest());
-            }
-            Some(high - low)
-        });
+        let span = surface.periods()[axis]
+            .or_else(|| surface.limits()[axis].map(|[low, high]| high - low));
         substantial |= span.is_some_and(|span| {
             span > 0.0 && (ends[1][axis] - ends[0][axis]).abs() >= span * ONE_ANGLE
         });

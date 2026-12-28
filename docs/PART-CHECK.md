@@ -39,6 +39,23 @@ there is none, and the answer is judged by the record and by the saved file.
 Where it is shown to be wrong, or the two cannot be settled, the line says so
 with `"truth_by":"none"` and a `"note"`.
 
+## Census files
+
+A dozen files of the public STEP census with many spline patches are listed by
+`"census"` (their id there) and `"sha256"`. Opening them is heavy, so a change
+that costs work shows on them first: a solid turns into surfaces. They are
+fetched from the public ABC archive (about 1.5 GB, kept in the job's cache) and
+never stored here; see the
+[source and licence scope](archive/milestones/R8-public-step-census.md#source-and-licence-scope).
+Each is only opened, and its one line records:
+
+| Field | Meaning |
+| --- | --- |
+| `solids`, `surfaces` | the bodies that open as solids, and those left as surfaces |
+| `read_work` | the work the approximate reading of the file took |
+
+It fails on fewer solids, or on more than a third more work with no more solids.
+
 ## What fails a batch
 
 - a volume that differs from `truth`, also on a step that was refused before

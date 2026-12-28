@@ -243,6 +243,19 @@ pub struct MassProperties {
 }
 
 impl MassProperties {
+    /// Whether the centre and the tensor are as accurate as asked.
+    fn reached(&self, accuracy: &Accuracy) -> bool {
+        let centre = self.centroid.iter().all(|centre| {
+            let asked = accuracy.of_centre(centre, &self.volume);
+            centre.iter().all(|value| asked.reached(value))
+        });
+        centre
+            && self.inertia.iter().all(|tensor| {
+                let asked = accuracy.of_tensor(tensor);
+                tensor.iter().flatten().all(|value| asked.reached(value))
+            })
+    }
+
     /// The same body after a rigid motion: the volume and area stay, the centre
     /// moves with it and the inertia tensor turns. No face is read again.
     pub fn moved(&self, map: &Isometry, dec: &Decider) -> Result<Self, Refusal> {

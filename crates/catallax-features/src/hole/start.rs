@@ -96,7 +96,7 @@ impl Column {
 
 /// A flat face's plane with its outward normal.
 fn plane(model: &Model, face: FaceId) -> Option<Plane> {
-    match crate::analytic_shell::outward(model, face)? {
+    match crate::distance_build::analytic_shell::outward(model, face)? {
         Surface::Plane(plane) => Some(plane),
         _ => None,
     }

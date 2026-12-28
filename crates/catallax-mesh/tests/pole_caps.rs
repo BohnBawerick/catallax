@@ -401,7 +401,8 @@ fn turned_top(off: f64) -> (Vec<u8>, f64) {
 
 /// A quarter of the ball, from a latitude up to the pole, its round face a spline
 /// that covers no more than that face: a patch that does not turn, whose upper side
-/// is one point, and its lower one too where it starts at the other pole.
+/// is one point, and its lower one too where it starts at the other pole. The loop of
+/// that face begins at the pole.
 fn spline_quarter(low: f64) -> (Vec<u8>, f64) {
     let mut f = File::default();
     let half = (PI / 2. - low) / 4.;
@@ -460,7 +461,7 @@ fn spline_quarter(low: f64) -> (Vec<u8>, f64) {
     let sides = [[0., -1., 0.], [-1., 0., 0.]].map(|out| f.on("PLANE", [[0.; 3], out, Z], ""));
     let mut faces = Vec::new();
     if whole {
-        faces.push(f.face(ball, &[vec![(far, true), (near, false)]], true));
+        faces.push(f.face(ball, &[vec![(near, false), (far, true)]], true));
         faces.push(f.face(sides[0], &[vec![(near, true), (axis, false)]], true));
         faces.push(f.face(sides[1], &[vec![(far, false), (axis, true)]], true));
     } else {
@@ -468,7 +469,7 @@ fn spline_quarter(low: f64) -> (Vec<u8>, f64) {
         let low = f.edge(feet[0].0, feet[1].0, circle);
         let [out, back] = [(foot, feet[0]), (feet[1], foot)].map(|(a, b)| f.segment(a, b));
         let bottom = f.on("PLANE", [[0., 0., height], DOWN, X], "");
-        faces.push(f.face(ball, &[vec![(low, true), (far, true), (near, false)]], true));
+        faces.push(f.face(ball, &[vec![(near, false), (low, true), (far, true)]], true));
         faces.push(f.face(
             sides[0],
             &[vec![(out, true), (near, true), (axis, false)]],

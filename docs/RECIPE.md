@@ -570,19 +570,31 @@ A profile with Bezier segments turns through 360 degrees only; other angles refu
 
 **Definition.** For one placement let `ŵ = w / |w|`. A point `x` has depth `z = (x − p) · ŵ` and distance `ρ` from the axis. The tool is `T = { x : ρ <= r(z) }`, where `r(z)` is:
 
-- for `z < 0`, the entry: `r = r0`, the radius at depth 0. That is `Dc/2` with a counterbore, `Dk/2` with a countersink, and `D/2` otherwise;
+- for `z < 0`, the entry: `r = r0`, the radius at depth 0, and only where `x` lies behind the start face, as defined below. `r0` is `Dc/2` with a counterbore, `Dk/2` with a countersink, and `D/2` otherwise;
 - with a counterbore: `Dc/2` for `0 <= z <= hc`, then `D/2` down to `h`;
 - with a countersink: `max(D/2, Dk/2 − z tan(β/2))` for `0 <= z <= h`;
 - with no head: `D/2` for `0 <= z <= h`;
 - below a blind hole with a cone tip: `D/2 − (z − h) tan(α/2)` while that is positive. With a flat tip, nothing below `h`;
 - for `"through"`, `h` is infinite and there is no tip.
 
-The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement.
+The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement. Every tool starts on the body `S` the step was given, not on what an earlier placement left.
+
+**The start face.** A hole starts on a face and goes one way. Its start face is the face of `S` that `p` lies on, or lies in an opening of, and that the drilling direction enters. For `p` inside the material it is the first face met on the way back from `p` against `ŵ`. For `p` in open space there is none.
+
+Above depth 0 the tool takes, on each line along the axis within `r0`, the points between depth 0 and the start face, where the start face rises above depth 0. A plane counts beyond its trims. A curved start face goes on over smooth and outward edges. Everything else above depth 0 stays:
+
+- a flat start face square to the axis has nothing above depth 0 to clear when `p` is on it;
+- a slanted or curved one loses the lip that rises within the mouth;
+- what stands in front of the start face, across open space, is never cut;
+- a wall beside the mouth is cut below the start face and not above it, so a head wider than its pocket leaves the pocket's walls standing.
+
+Where nothing stands in front of the start face, this is the same cut as that of a tool without an upper end, and it is built that way.
 
 **Names.** `{"hole": {"at": <placement id>, "part": <part>}}` with part:
 
 | `part` | Surface |
 |---|---|
+| `start` | the flat the tool starts with, where a wall beside the mouth leaves some of it |
 | `entry` | the cylinder of radius `r0` above depth 0 |
 | `counterbore_wall`, `counterbore_floor` | the counterbore's cylinder and its flat floor at `hc` |
 | `countersink` | the countersink cone |
@@ -590,7 +602,7 @@ The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement.
 | `floor` | the flat floor at `h` for a flat tip, or the planar annular ledge at `h` where the head's remaining radius exceeds the cone tip's starting radius |
 | `tip` | the point cone, cone tip only |
 
-A part exists only where it bounds the result. `entry` appears only where material lies above the placement point within `r0` of the axis. Faces of `S` keep their origins. The structural check rejects parts a hole cannot make, such as `floor` on a through hole.
+A part exists only where it bounds the result. `entry` appears only where the start face rises above the placement point within `r0` of the axis. Faces of `S` keep their origins. The structural check rejects parts a hole cannot make, such as `floor` on a through hole.
 
 For a blind hole whose countersink or counterbore has not narrowed to `D/2` at `h`, the cone tip still starts at radius `D/2` as defined above. The planar annulus between those radii carries `floor`, including when `tip` is a cone. This records the naming decision without changing the tool's point set.
 
@@ -598,11 +610,11 @@ For a blind hole whose countersink or counterbore has not narrowed to `D/2` at `
 
 Choices:
 
-- **The tool continues above the placement point.** A hole started on a slanted or curved face then leaves no lip of material above its start plane. The alternative is a tool that starts exactly at depth 0. That is more local, but every hole on a non-flat face needs its start point placed by hand above the surface.
+- **The tool goes above the placement point as far as its start face does.** A hole started on a slanted or curved face then leaves no lip, and a hole on a pocket floor or between two plates leaves what stands in front. A tool that starts exactly at depth 0 needs its start point placed by hand above every face that is not flat. A tool without an upper end, the rule until 28 December 2026, also drilled whatever stood in front of the start face. To drill several plates, start on the first one.
 - **Placements are points and directions, not positions on a named face.** A hole then depends on no face's frame, and moving the face does not move the hole by surprise. The alternative is a face reference plus 2D coordinates. The hole would follow its face, but the language would need a rule for each face's 2D frame.
 - **One step holds several placements, each with an id.** A bolt circle is one feature, and deleting one hole keeps the others' names. The alternative is one step per hole. That is simpler, but a bolt circle of twelve holes becomes twelve steps.
 
-Both kernels implement the named hole operation from these axial bands, including through holes, flat and conical blind tips, counterbores, countersinks and their surviving origins. The B-rep uses finite construction caps excluded by the target's defining bound. Strictly disjoint parallel tools can be subtracted as one compound; other placements are subtracted successively. The field compiles the same defining bands into independent analytic cells, not a B-rep. Inherited general cone/torus intersection gaps remain unfinished work.
+Both kernels implement the named hole operation from these axial bands, including through holes, flat and conical blind tips, counterbores, countersinks and their surviving origins. The B-rep first bounds every face over the mouth. Where none stands in front of the start face it uses a finite construction cap excluded by the target's defining bound. Otherwise the tool starts on the start plane, or in the open space in front of a curved start face. A curved start face with a wall beside it within `r0` refuses with `hole.start-beside-wall`. The field asks a grid of its own values and refuses with `field.hole-start` where a curved or buried start has something in front. Strictly disjoint parallel tools can be subtracted as one compound; other placements are subtracted successively. The field compiles the same defining bands into independent analytic cells, not a B-rep. Inherited general cone/torus intersection gaps remain unfinished work.
 
 Standard 118-degree blind drill points and 82- and 100-degree countersinks build at the exact slopes of [section 1.3.2](#132-wall-slopes) within the unchanged 100,000,000 request allowance. Construction retains the defining meridian stations and coaxial circular sections, including real annular floors when a head is shorter than its transition depth. Planar first-hit extrusions and separated single-branch stock-quadric caps are implemented; general non-planar limits remain an unfinished reduction.
 

@@ -311,7 +311,6 @@ pub(super) fn tolerant_relation(
     first: BodyId,
     second: BodyId,
     slack: &Slack,
-    tolerance: &Rational,
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Answered<BodyRelation> {
@@ -336,7 +335,7 @@ pub(super) fn tolerant_relation(
     let Some(floor) = floor else {
         let bounds = slack.faces(model);
         let bound = |face: FaceId| bounds[&face].clone();
-        let contact = share_no_interior(model, first, second, &bound, tolerance, dec)?;
+        let contact = share_no_interior(model, first, second, &bound, dec)?;
         let Interiors::Disjoint(contact) = contact else {
             return match arrangement::deeper_than(model, [first, second], total, accuracy, dec)? {
                 Some(clash) => Ok(clash),

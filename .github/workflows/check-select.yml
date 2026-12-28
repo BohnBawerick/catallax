@@ -34,6 +34,8 @@ on:
         value: ${{ jobs.select.outputs.replay_matrix }}
       scoreboard:
         value: ${{ jobs.select.outputs.scoreboard }}
+      guard:
+        value: ${{ jobs.select.outputs.guard }}
       packages:
         value: ${{ jobs.select.outputs.packages }}
       changed_answers:
@@ -66,6 +68,7 @@ jobs:
       replay: ${{ steps.select.outputs.replay }}
       replay_matrix: ${{ steps.select.outputs.replay_matrix }}
       scoreboard: ${{ steps.select.outputs.scoreboard }}
+      guard: ${{ steps.select.outputs.guard }}
       packages: ${{ steps.select.outputs.packages }}
       changed_answers: ${{ steps.select.outputs.changed_answers }}
       base_commit: ${{ steps.select.outputs.base_commit }}

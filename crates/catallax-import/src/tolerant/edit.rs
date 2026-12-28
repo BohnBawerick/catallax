@@ -42,6 +42,8 @@ pub(super) mod geom;
 mod iges;
 mod level;
 mod outline;
+mod parts;
+mod profile;
 mod read;
 mod roots;
 mod section;
@@ -49,6 +51,7 @@ mod series;
 mod sheet;
 mod solid;
 mod strip;
+mod turned;
 mod wedge;
 mod write;
 

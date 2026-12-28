@@ -9,7 +9,45 @@
 //! nothing. A part that should not have stayed, or one that is missing, leaves
 //! edges without a second face, and that is refused.
 
+use super::super::geom::Part;
+use super::super::section::sections_in;
 use super::*;
+
+/// What is known of two faces that go on into each other and also cross.
+pub(in crate::tolerant::edit) struct Known {
+    /// The edges and the corners at which they go on into each other.
+    pub edges: Vec<usize>,
+    pub corners: Vec<V>,
+    /// The parts of each in which it may come to the other elsewhere, where
+    /// they were searched.
+    pub open: Option<[Vec<Part>; 2]>,
+}
+
+impl Known {
+    /// How near a place is to where two faces go on into each other to be of
+    /// that, in mm: twice what two faces may part by at a smooth edge.
+    const BESIDE: f64 = 1e-2;
+
+    /// Whether a point is where the two go on into each other.
+    pub fn joins(&self, read: &Read<'_>, p: V) -> bool {
+        self.corners.iter().any(|q| dist(*q, p) <= Self::BESIDE)
+            || self.edges.iter().any(|edge| {
+                let chords = &read.chords[*edge];
+                chords.bounds.grown(Self::BESIDE).holds(p)
+                    && read.nearest_on(*edge, p).gap <= Self::BESIDE
+            })
+    }
+
+    /// Whether a curve the two share inside a box is no more than that.
+    pub fn runs(&self, read: &Read<'_>, curve: &Curve, range: [f64; 2], bounds: &Bounds) -> bool {
+        let points = (0..=64).map(|k| {
+            let t = range[0] + (range[1] - range[0]) * f64::from(k) / 64.0;
+            curve.point(t)
+        });
+        let mut points = points.filter(|p| bounds.holds(*p));
+        points.all(|p| self.joins(read, p))
+    }
+}
 
 /// The corners and cuts found so far.
 struct Net<'a> {
@@ -126,7 +164,8 @@ pub(in crate::tolerant::edit) struct Arranged {
 }
 
 /// Cuts faces along each other and joins the parts that `keep` keeps into a
-/// closed solid. `apart` tells pairs that are known not to cross, and `laid`
+/// closed solid. `apart` tells pairs that are proved not to cross, `beside` what
+/// is known of pairs that go on into each other and cross elsewhere, and `laid`
 /// the edges that lie in a face beside those of its own. `keep` is
 /// given
 /// a face and points inside one part of it, those with the most room first.
@@ -138,12 +177,14 @@ pub(in crate::tolerant::edit) struct Arranged {
 pub(in crate::tolerant::edit) fn arrange(
     sheets: &Solid,
     apart: &dyn Fn(usize, usize) -> bool,
+    beside: &BTreeMap<(usize, usize), Known>,
     laid: &[(usize, usize)],
     outer: &[Face],
     keep: &mut Sort<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Arranged>, Refusal> {
     let count = sheets.faces.len();
+    let known_of = |a: usize, b: usize| beside.get(&(a.min(b), a.max(b)));
     let mut net = Net {
         read: Read::new(sheets, dec)?,
         vertices: sheets.vertices.clone(),
@@ -203,7 +244,20 @@ pub(in crate::tolerant::edit) fn arrange(
             }
             dec.charge_work(1)?;
             let surface = &sheets.faces[face].surface;
+            // Where the face goes on from a face of the edge, the edge leaves
+            // it at their common edge.
+            let joins: Vec<&Known> = users
+                .iter()
+                .filter_map(|own| known_of(*own, face))
+                .collect();
             for hit in roots::crossings(&e.curve, e.range, surface, reach, dec)? {
+                let leaves = |t: &f64| {
+                    let p = e.curve.point(*t);
+                    joins.iter().any(|known| known.joins(&net.read, p))
+                };
+                if hit.over.iter().any(leaves) {
+                    continue;
+                }
                 if hit.covers(e.range) || lying(&e.curve, hit.over, surface, reach) {
                     net.lies[edge].push((face, hit.over));
                     found.extend(hit.over.map(|t| (f64::INFINITY, edge, face, t)));
@@ -269,14 +323,22 @@ pub(in crate::tolerant::edit) fn arrange(
                         .iter()
                         .all(|s| s.foot(v.p, None).signed.abs() <= 2.0 * JOIN + v.tol)
             };
+            let joins = known_of(a, b);
+            let joined = |p: V| joins.is_some_and(|known| known.joins(&net.read, p));
             let known: Vec<V> = net
                 .vertices
                 .iter()
-                .filter(|v| both(v))
+                .filter(|v| both(v) && !joined(v.p))
                 .map(|v| v.p)
                 .collect();
             let bounds = common.grown(1e-3 + 1e-3 * common.size());
-            let shared = sections(s, t, &bounds, &known, dec)?;
+            let open = joins.and_then(|known| known.open.as_ref());
+            let mut shared = sections_in(s, t, &bounds, &known, CONTACT, open, dec)?;
+            if let Some(known) = joins {
+                let along = |own: &Section| known.runs(&net.read, &own.curve, own.range, &bounds);
+                shared.curves.retain(|own| !along(own));
+                shared.corners.retain(|p| !known.joins(&net.read, *p));
+            }
             for p in shared.corners {
                 if [a, b].iter().all(|f| net.within(*f, p, JOIN)) {
                     net.contact_at(p, [s, t]);
@@ -323,13 +385,19 @@ pub(in crate::tolerant::edit) fn arrange(
                     vec![hit.t]
                 };
                 for t in ends {
+                    // The curve and the surface go on far past the faces, and
+                    // most of their meetings are nobody's corner.
+                    let p = e.curve.point(t);
+                    let near = |f: &usize| net.read.boxes[*f].grown(0.1).holds(p);
+                    if ![a, b, face].iter().all(near) {
+                        continue;
+                    }
                     let known = on_curve(&net, shares);
                     if hit.t.total_cmp(&t).is_eq()
                         && grazes(&e.curve, t, &known, &surface, CONTACT, dec)?
                     {
                         continue;
                     }
-                    let p = e.curve.point(t);
                     let off = aside_at(sheets, [a, b], &e.curve, p)
                         .max(aside_at(sheets, [a, face], &e.curve, p))
                         .max(aside_at(sheets, [b, face], &e.curve, p));
@@ -456,6 +524,15 @@ pub(in crate::tolerant::edit) fn arrange(
                 ..f.clone()
             };
             if stays == Stay::Rim {
+                if let Some(p) = pinched(&part, &pieces, &net.vertices) {
+                    return Err(refuse(
+                        "tolerant.too-thick",
+                        format!(
+                            "too thick: the rim of the opening comes to nothing at ({:.2}, {:.2}, {:.2})",
+                            p[0], p[1], p[2]
+                        ),
+                    ));
+                }
                 rims.push(part);
                 continue;
             }
@@ -520,8 +597,33 @@ fn open_at(p: V) -> Refusal {
     )
 }
 
+/// A corner at which a face is pinched to nothing between two boundaries that
+/// run into each other's direction there, as the rim of an opening is where the
+/// wall just reaches across it. Beside such a corner the two are nearer to each
+/// other than any reader can tell apart.
+fn pinched(face: &Face, pieces: &[Piece], vertices: &[Vertex]) -> Option<V> {
+    let mut leave: BTreeMap<usize, Vec<(usize, V)>> = BTreeMap::new();
+    for (row, uses) in face.loops.iter().enumerate() {
+        for u in uses {
+            let p = &pieces[u.edge];
+            for (t, v) in p.range.iter().zip(p.ends) {
+                if let Some(way) = p.curve.tangent(*t) {
+                    leave.entry(v).or_default().push((row, way));
+                }
+            }
+        }
+    }
+    let nothing = leave.into_iter().find(|(_, ways)| {
+        ways.iter().enumerate().any(|(i, (row, way))| {
+            let mut rest = ways[i + 1..].iter();
+            rest.any(|(other, next)| other != row && norm(cross(*way, *next)) <= 1e-2)
+        })
+    });
+    nothing.map(|(v, _)| vertices[v].p)
+}
+
 /// A boundary along the pieces that its edges were cut into.
-fn darts(row: &[Use], parts: &[Vec<usize>]) -> Vec<Dart> {
+pub(super) fn darts(row: &[Use], parts: &[Vec<usize>]) -> Vec<Dart> {
     let mut out = Vec::new();
     for u in row {
         let run = parts[u.edge].iter().map(|piece| Dart {

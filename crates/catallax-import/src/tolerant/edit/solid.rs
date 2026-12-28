@@ -486,7 +486,12 @@ impl<'a> Read<'a> {
             }
             dec.charge_work(4)?;
             let range = [low.max(after) - 1e-6, high + 1e-6];
-            for hit in super::roots::crossings(&path, range, &f.surface, 1e-7, dec)? {
+            // Only where the line comes to a box that holds some of the surface.
+            let mut hits = Vec::new();
+            for part in f.surface.along_line((o, dir), range, 1e-5) {
+                hits.extend(super::roots::crossings(&path, part, &f.surface, 1e-7, dec)?);
+            }
+            for hit in hits {
                 if hit.t < after {
                     continue;
                 }

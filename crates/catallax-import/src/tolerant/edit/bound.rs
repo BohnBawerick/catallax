@@ -1065,6 +1065,7 @@ fn differ(a: &[Vec<Point>], b: &[Vec<Point>], scale: [f64; 2]) -> Option<(f64, [
 
 #[cfg(test)]
 mod tests {
+    use super::super::profile::Profile;
     use super::*;
     use crate::tolerant::edit::geom::Spline;
 
@@ -1179,7 +1180,7 @@ mod tests {
         });
         let across = Frame::new([5.0, 0.0, 0.0], [0.0, 1.0, 0.0], None).unwrap();
         let turned = |curve: Curve, range| Surface::Revolution {
-            curve: Box::new(curve),
+            curve: Profile::from(curve),
             f,
             range,
         };

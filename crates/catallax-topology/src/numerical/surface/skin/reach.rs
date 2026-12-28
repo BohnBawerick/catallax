@@ -1425,6 +1425,50 @@ impl<'a> Reach<'a> {
         }
     }
 
+    /// Proves that the skin does not fold on the way to a distance: that it is
+    /// nowhere curved to that side as tightly as the distance. Two parts of it
+    /// may still run into each other.
+    pub fn unfolded(&mut self, d: f64, dec: &mut Decider) -> Result<Found, Refusal> {
+        let mut stop: Option<Stop> = None;
+        let mut stack: Vec<usize> = (0..self.cells.len()).collect();
+        while let Some(i) = stack.pop() {
+            dec.charge_work(1)?;
+            let cell = &self.cells[i];
+            let curved = cell
+                .shape
+                .as_ref()
+                .map_or(f64::INFINITY, |shape| shape.curved);
+            if d * curved <= 1.0 - MARGIN || self.small(cell, d) {
+                continue;
+            }
+            let before = stop.map(|stop| stop.radius);
+            self.witness(i, i, d, &mut stop);
+            // A tighter place is looked for only where the last one was looser.
+            if before.is_some_and(|radius| radius * curved <= 1.0) {
+                continue;
+            }
+            if self.cells.len() > CELLS {
+                let [a, b] = self.cells[i].bounds;
+                let stop = stop.unwrap_or(Stop {
+                    radius: d,
+                    faces: [self.cells[i].face; 2],
+                    points: [mul(add(a, b), 0.5); 2],
+                    why: WallStop::Unsure,
+                });
+                return Ok(Found {
+                    distance: None,
+                    stop: Some(stop),
+                });
+            }
+            let axis = self.cells[i].turns;
+            stack.extend(self.halve(i, axis).into_iter().flatten());
+        }
+        Ok(Found {
+            distance: Some(stop.map_or(d, |stop| CLOSE * stop.radius)),
+            stop,
+        })
+    }
+
     /// Proves the skin clear to a distance, or to the largest that a place
     /// found on the way allows. What is proved for one distance holds for
     /// every smaller one and is kept.

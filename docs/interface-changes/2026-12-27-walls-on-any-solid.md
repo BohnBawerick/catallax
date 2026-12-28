@@ -6,6 +6,7 @@ Change: `shell` and `offset` run on every body that states a tolerance: an impor
 
 - `shell` and `offset` on a body that the numerical evaluator built, a rounded one included, give `EvaluationOutcome::Tolerant`. They refused with `features.tolerant-input` before. Split, thicken and draft still refuse so.
 - New refusals: `tolerant.too-thick` with the place and, where one was found, the largest wall that works; `tolerant.level-edge`; `tolerant.lost-face`.
+- `SkinOptions` gains `may_meet`. It is false by default, and nothing changes for a caller that does not set it.
 
 Why: ROADMAP 8.9 hollows smooth forms and imported parts. Nothing asks where a body came from.
 Migration: a caller that fell back to another path on `features.tolerant-input` from a `shell` or an `offset` gets a body, or one of the refusals above.

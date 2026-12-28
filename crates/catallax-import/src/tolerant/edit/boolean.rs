@@ -435,7 +435,9 @@ impl<'a> Work<'a> {
                         } else {
                             [face, *own]
                         };
-                        sheet.is_some_and(|sheet| sheet.continues(self.reads[0].solid, a, b))
+                        sheet.is_some_and(|sheet| {
+                            !sheet.faces.is_empty() && sheet.continues(self.reads[0].solid, a, b)
+                        })
                     });
                     if same {
                         let range = self.reads[side].solid.edges[edge].range;
@@ -1545,7 +1547,7 @@ fn cuts<'a>(
     work.touch_vertices(dec)?;
     work.cross_edges(dec)?;
     work.cross_faces(sheet, dec)?;
-    if sheet.is_some() {
+    if sheet.is_some_and(|sheet| !sheet.faces.is_empty()) {
         work.share_edges();
     }
     // The vertices on each face: on its boundary and inside it.
@@ -1609,15 +1611,7 @@ fn cuts<'a>(
                 curves,
                 corners,
                 touch,
-            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)
-                .inspect_err(|why| {
-                    if std::env::var_os("CX_PUSH").is_some() {
-                        eprintln!(
-                            "pair {a} {b} {} {:?} | {:?} in {bounds:?}",
-                            why.detail, surfaces[0], surfaces[1]
-                        );
-                    }
-                })?;
+            } = sections_known_to(surfaces[0], surfaces[1], &bounds, &known, work.least, dec)?;
             let on_both = |p: &V| {
                 work.reads[0].place(a, *p, JOIN) != Place::Out
                     && work.reads[1].place(b, *p, JOIN) != Place::Out
@@ -2177,24 +2171,6 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
             ))
         })?;
         used[i] = inside != sheet.adds;
-    }
-    if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
-        for (i, r) in new.iter().enumerate() {
-            let p = points_in(&cuts.work.reads[1], r).first().copied();
-            let row: Vec<_> = r
-                .loops
-                .iter()
-                .flatten()
-                .map(|d| {
-                    let m = cuts.work.pieces[d.piece].middle();
-                    (d.piece, d.forward, m.map(|x| (x * 1e3).round() / 1e3))
-                })
-                .collect();
-            eprintln!(
-                "part {i} of {} used {} hangs {} at {p:?} {row:?}",
-                r.face, used[i], hangs[i]
-            );
-        }
     }
     let borders = |all: &[Region]| {
         let mut at: BTreeMap<Dart, usize> = BTreeMap::new();

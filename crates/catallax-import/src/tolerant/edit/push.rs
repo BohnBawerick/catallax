@@ -1343,9 +1343,6 @@ impl Move<'_> {
         more: f64,
         dec: &mut Decider,
     ) -> Result<(Sheet, Vec<usize>), Refusal> {
-        if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
-            eprintln!("moves {:?} flats {:?}", self.moves, self.flats);
-        }
         let borders = self.borders()?;
         let whole = borders
             .iter()
@@ -2584,12 +2581,8 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
             break;
         }
         let own = Move::new(&read, face, by, way)?;
-        match tried(lump, &read, own, dec) {
-            Ok(made) => return Ok(made),
-            Err(why) if std::env::var_os("CX_PUSH").is_some() => {
-                eprintln!("way {way:?} {by}: {}: {}", why.code, why.detail);
-            }
-            Err(_) => {}
+        if let Ok(made) = tried(lump, &read, own, dec) {
+            return Ok(made);
         }
     }
     Err(first)
@@ -2609,19 +2602,6 @@ fn tried(
     let mut wide = first;
     let (mut solid, made, strips, near) = loop {
         let (mut sheet, strips) = own.sheet(wide, wide / first - 1.0, dec)?;
-        if std::env::var("CX_PUSH").is_ok_and(|v| v == "2") {
-            for (i, f) in sheet.solid.faces.iter().enumerate() {
-                eprintln!(
-                    "face {i} {:?} same {} loops {:?}",
-                    f.surface, f.same, f.loops
-                );
-            }
-            for (i, e) in sheet.solid.edges.iter().enumerate() {
-                let p = e.range.map(|t| e.curve.point(t));
-                eprintln!("edge {i} {:?} {:?} tol {:.1e}", e.ends, p, e.tol);
-            }
-            eprintln!("laid {:?} on {:?}", sheet.laid, sheet.on);
-        }
         let mut put = glue(lump, &sheet, dec);
         // A sheet that passes through the old place of what it replaces may be
         // partly in the material and partly out of it.
@@ -2931,9 +2911,6 @@ fn limited(
     } else {
         ("in", "; cut into the face instead")
     };
-    if std::env::var_os("CX_PUSH").is_some() {
-        eprintln!("push {by}: {}: {}", why.code, why.detail);
-    }
     // What a step inside says is no answer to a person.
     let detail = if why.code == CODE {
         why.detail

@@ -67,7 +67,9 @@ pub(in crate::tolerant::edit) fn parted(
             vec![(e.range[0], e.ends[0]), (e.range[1], e.ends[1])],
         );
     }
-    let mut curves: Vec<(usize, Arc<Curve>, Vec<(f64, usize)>)> = Vec::new();
+    // Each line's curve with the places on it, each with its corner.
+    type Row = Vec<(f64, usize)>;
+    let mut curves: Vec<(usize, Arc<Curve>, Row)> = Vec::new();
     for (k, line) in lines.iter().enumerate() {
         dec.charge_work(16)?;
         let Some(curve) = surface.iso(line.way, line.at) else {

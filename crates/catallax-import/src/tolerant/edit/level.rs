@@ -2104,7 +2104,7 @@ impl Build<'_> {
             }],
             None => self.names_of(a),
         };
-        let whole = row.iter().all(|(.., range)| *range == e.range);
+        let whole = row.len() == 1 || round.is_some();
         for (surface, share, range) in row {
             let half = 0.5 * (share[0] + share[1]);
             let middle = 0.5 * (range[0] + range[1]);

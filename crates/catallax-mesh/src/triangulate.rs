@@ -1870,6 +1870,34 @@ impl FaceBuilder<'_, '_> {
         Ok(point)
     }
 
+    /// The middles of those free sides between two border samples that an earlier
+    /// face or edge has already, or that this face has twice. Four facets would
+    /// meet in such a side: see `preview::sides`.
+    fn doubled(&self, labels: &[bool]) -> Vec<Uv> {
+        let mut own: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+        let mut free = Vec::new();
+        for facet in (self.cdt.inner_faces()).filter(|facet| labels[facet.index()]) {
+            let uv = facet.vertices().map(|v| [v.data().uv.x, v.data().uv.y]);
+            let [a, b, c] = facet.vertices().map(|v| v.data().mesh);
+            if a == b || b == c || c == a || !self.central(uv) {
+                continue;
+            }
+            for side in facet.adjacent_edges() {
+                let ends = [side.from(), side.to()].map(|v| *v.data());
+                let [a, b] = ends.map(|node| node.mesh);
+                let pair = (a.min(b), a.max(b));
+                *own.entry(pair).or_default() += 1;
+                if !side.is_constraint_edge() {
+                    free.push((pair, ends.map(|node| node.uv)));
+                }
+            }
+        }
+        free.retain(|(pair, _)| own[pair] > 2 || self.prior_chords.contains(pair));
+        free.into_iter()
+            .map(|(_, [a, b])| self.chart.canonical([a.x.midpoint(b.x), a.y.midpoint(b.y)]))
+            .collect()
+    }
+
     /// Samples facets for preview refinement. These checks are not bounds.
     fn finish_preview(&mut self, face: FaceId, sense: Sense) -> Result<Vec<Triangle>, Refusal> {
         let tolerance = self.options.chord_tolerance.to_f64_nearest();
@@ -1904,10 +1932,10 @@ impl FaceBuilder<'_, '_> {
                 let cross: [f64; 3] = std::array::from_fn(|i| {
                     ab[(i + 1) % 3] * ac[(i + 2) % 3] - ab[(i + 2) % 3] * ac[(i + 1) % 3]
                 });
+                // A facet with its corners in one line has no normal to judge, as
+                // beside a cone's point. Its neighbours still meet in it.
                 let norm = cross.iter().map(|x| x * x).sum::<f64>().sqrt();
-                if norm == 0.0 {
-                    continue;
-                }
+                let angle = angle.filter(|_| norm > 0.0);
                 let mut refine = false;
                 for weights in [
                     [0.5, 0.5, 0.0],
@@ -1968,15 +1996,21 @@ impl FaceBuilder<'_, '_> {
                 vertices.rotate_left(first);
                 triangles.push(Triangle { vertices, face });
             }
-            if pending.is_empty() {
-                triangles.sort_unstable_by_key(|t| t.vertices);
-                return Ok(triangles);
+            let whole = pending.is_empty();
+            if whole {
+                for point in self.doubled(&labels) {
+                    pending.insert(key(point), point);
+                }
             }
             let mut added = false;
             for point in pending.into_values() {
                 for shift in self.shifts() {
                     added |= self.free_point([point[0] + shift[0], point[1] + shift[1]])?;
                 }
+            }
+            if !added && whole {
+                triangles.sort_unstable_by_key(|t| t.vertices);
+                return Ok(triangles);
             }
             if !added {
                 return Err(failure(
@@ -4065,7 +4099,20 @@ pub(crate) fn build_preview(
         .map(|&face| Ok((face, regular_chart(model, face, &options, dec)?)))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
     let mut boundaries = crate::preview::edges::build(model, body, &charts, visual, dec)?;
+    // Sides between points that faces share, each for the first face that has it.
+    let shared = boundaries.mesh.positions.len();
+    let chords = (boundaries.mesh.edges.iter()).flat_map(|edge| edge.vertices.windows(2));
+    let mut prior_chords: BTreeSet<(usize, usize)> = chords
+        .map(|ends| (ends[0].min(ends[1]), ends[0].max(ends[1])))
+        .collect();
+    let mut noted = 0;
     for face in faces {
+        for triangle in &boundaries.mesh.triangles[noted..] {
+            let [a, b, c] = triangle.vertices;
+            let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (a.min(b), a.max(b)));
+            prior_chords.extend(sides.into_iter().filter(|side| side.1 < shared));
+        }
+        noted = boundaries.mesh.triangles.len();
         crate::preview::strips::restrict(model, face, charts.get_mut(&face).unwrap(), &boundaries);
         if crate::preview::strips::build(model, face, &charts[&face], &mut boundaries, visual, dec)?
         {
@@ -4092,11 +4139,9 @@ pub(crate) fn build_preview(
                             if first == last && boundaries.merged_vertices {
                                 continue;
                             }
-                            let a = chart.project(boundaries.mesh.positions[first]);
-                            let b = align(
-                                chart.project(boundaries.mesh.positions[last]),
-                                a,
-                                chart.periodic,
+                            let [a, b] = chart.chord(
+                                boundaries.mesh.positions[first],
+                                boundaries.mesh.positions[last],
                             );
                             segments.push((a, b, first, last));
                         }
@@ -4140,7 +4185,6 @@ pub(crate) fn build_preview(
             return Err(failure("preview face has no finite parameter region"));
         }
         let hessian = chart.hessian(bounds[1][0].abs().max(bounds[1][1].abs()), dec)?;
-        let prior_chords = BTreeSet::new();
         let rails = edges::Rails::default();
         let wishes = Wishes::default();
         let is_ruled = ruled(model, face, chart, &options);

@@ -449,6 +449,32 @@ impl Chart {
         [u, v]
     }
 
+    /// The ends of a border's chord in the chart. A pole has no longitude of its
+    /// own, so a chord that ends there comes to it along the longitude of its other
+    /// end.
+    pub(crate) fn chord(&self, a: [f64; 3], b: [f64; 3]) -> [Uv; 2] {
+        let [from, to] = [self.project(a), self.project(b)];
+        match [self.pole_at(a), self.pole_at(b)] {
+            [Some(v), None] => [[to[0], v], to],
+            [None, Some(v)] => [from, [from[0], v]],
+            _ => [from, align(to, from, self.periodic)],
+        }
+    }
+
+    /// The height of the pole that a point is, to a file's last digits.
+    fn pole_at(&self, p: [f64; 3]) -> Option<f64> {
+        const DIGITS_MM: f64 = 1e-10;
+        let pole = match self.surface {
+            Surface::Sphere(_) => 0.25,
+            Surface::Cone(_) => 0.0,
+            _ => return None,
+        };
+        let analytic = self.analytic();
+        let d = std::array::from_fn(|i| p[i] - analytic.origin[i]);
+        let [x, y, z] = analytic.frame.map(|axis| dot(d, axis));
+        (libm::hypot(x, y) <= DIGITS_MM).then(|| libm::copysign(pole, z))
+    }
+
     /// Whether every longitude denotes one point at this height: a pole of a
     /// sphere or the apex of a cone.
     pub(crate) fn pole(&self, v: f64) -> bool {

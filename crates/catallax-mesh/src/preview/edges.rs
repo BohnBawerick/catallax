@@ -201,8 +201,7 @@ impl Sampler<'_> {
             if matches!(chart.surface, catallax_shapes::Surface::Plane(_)) {
                 continue;
             }
-            let uv_a = chart.project(a);
-            let uv_b = align(chart.project(b), uv_a, chart.periodic);
+            let [uv_a, uv_b] = chart.chord(a, b);
             let uv_m = align(chart.project(points[1]), uv_a, chart.periodic);
             // A corner sector needs the certified sampler's resolution in both
             // chart directions; a single direction leaves slivers along its arcs.

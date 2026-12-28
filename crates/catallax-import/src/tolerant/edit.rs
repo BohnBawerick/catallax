@@ -42,6 +42,7 @@ pub(super) mod geom;
 mod iges;
 mod outline;
 mod read;
+mod roll;
 mod roots;
 mod section;
 mod series;
@@ -362,8 +363,10 @@ impl EditSolid {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        let source = blend::whole_edges(&self.solid);
+        let (solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
         let mut built = Self {
-            solid: blend::blend(&self.solid, selection, blend, ordered, step, dec)?,
+            solid,
             kept: None,
             copies: None,
         };
@@ -373,9 +376,8 @@ impl EditSolid {
         // may change: nothing outside the wedges of the chosen edges.
         let (_, kept, back) =
             gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&built.solid), dec)?;
-        if let Some(back) = &back {
-            blend::within(&self.solid, selection, blend, ordered, back, dec)?;
-        }
+        let made = back.as_ref().unwrap_or(&built.solid);
+        wedge::judge(&source, made, &asked, dec)?;
         built.kept = kept.map(std::sync::Arc::new);
         Ok(built)
     }
@@ -392,7 +394,9 @@ impl EditSolid {
         result: &Self,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        blend::within(&self.solid, selection, blend, ordered, &result.solid, dec)
+        let source = blend::whole_edges(&self.solid);
+        let asked = blend::asked(&source, selection, blend, ordered, dec)?;
+        wedge::judge(&source, &result.solid, &asked, dec)
     }
 
     /// Where the body touches itself, or two of its lumps touch, without a

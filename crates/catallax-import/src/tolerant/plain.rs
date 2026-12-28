@@ -1050,6 +1050,11 @@ impl PlainSurface {
         let flat = norm(normal) <= 1e-12 * norm(along) * norm(over);
         if flat { None } else { unit(normal) }
     }
+    /// How fast the point moves with each parameter.
+    pub(super) fn speeds(&self, uv: [f64; 2], meter: &mut Meter) -> [f64; 2] {
+        let [_, du, dv] = self.evaluate(uv, meter);
+        [norm(du), norm(dv)]
+    }
     /// The point at the surface's own parameters.
     pub(super) fn point(&self, uv: [f64; 2], meter: &mut Meter) -> V3 {
         self.evaluate(uv, meter)[0]

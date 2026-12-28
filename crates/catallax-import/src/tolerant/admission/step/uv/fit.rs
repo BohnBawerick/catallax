@@ -25,59 +25,12 @@ impl Fit {
         uv
     }
 
-    // Refinement starts between two admitted stations, not on a global
-    // projection grid. A singular or stalled step leaves the previous seed
-    // for the independent correspondence check below.
-    fn project(&self, t: f64, mut uv: [f64; 2], dec: &mut Decider) -> Result<[f64; 2], Error> {
+    // The nearest place of the surface to a point of the curve, from between two
+    // admitted stations. The correspondence check below judges it.
+    fn project(&self, t: f64, uv: [f64; 2], dec: &mut Decider) -> Result<[f64; 2], Error> {
         dec.charge_work(self.curve_work)?;
         let (point, _) = self.curve.evaluate([t, 0.]);
-        let mut best = uv;
-        let mut error = f64::INFINITY;
-        for _ in 0..6 {
-            dec.charge_work(self.surface_work)?;
-            let (at, bound) = self.surface.evaluate(uv);
-            let gap = distance(&at, &point) + bound;
-            if !gap.is_finite() || gap >= error {
-                break;
-            }
-            best = uv;
-            error = gap;
-            if gap <= self.tolerance * 0.01 {
-                break;
-            }
-            let mut derivatives = [[0.; 3]; 2];
-            for (axis, derivative) in derivatives.iter_mut().enumerate() {
-                let mut nearby = uv;
-                let step = 1e-7 * (1. + uv[axis].abs());
-                nearby[axis] += if uv[axis] + step > self.limits[axis][1] {
-                    -step
-                } else {
-                    step
-                };
-                nearby = self.inside(nearby);
-                let h = nearby[axis] - uv[axis];
-                if h == 0. {
-                    continue;
-                }
-                dec.charge_work(self.surface_work)?;
-                let (next, _) = self.surface.evaluate(nearby);
-                *derivative = std::array::from_fn(|i| (next[i] - at[i]) / h);
-            }
-            let [u, v] = derivatives;
-            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-            let residual = std::array::from_fn(|i| point[i] - at[i]);
-            let (uu, uv_dot, vv) = (dot(u, u), dot(u, v), dot(v, v));
-            let det = uu * vv - uv_dot * uv_dot;
-            if !det.is_finite() || det <= 1e-24 * (uu + vv).powi(2) {
-                break;
-            }
-            let (du, dv) = (dot(u, residual), dot(v, residual));
-            uv = self.inside([
-                uv[0] + (vv * du - uv_dot * dv) / det,
-                uv[1] + (uu * dv - uv_dot * du) / det,
-            ]);
-        }
-        Ok(best)
+        Ok(self.inside(self.surface.nearest(point, uv, dec)?))
     }
 
     // The parameter along which the surface collapses at uv, such as

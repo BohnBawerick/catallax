@@ -384,7 +384,7 @@ A tool opened from a file stopped being read: a plate that OpenCASCADE draws fro
 
 The 36 cases with such a plate as tool or as part are as they were before: 27 right, 7 refused and 2 flagged, the same cases. On the code before, the 24 cases with the plate as tool stopped with no work left.
 
-**What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. In an exact Boolean of two such patches the search is the operation, and runs out as it did.
+**What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. Outside that check nothing bounds the search but the operation's allowance, as before.
 
 ## What is left
 

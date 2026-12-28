@@ -386,6 +386,16 @@ The 36 cases with such a plate as tool or as part are as they were before: 27 ri
 
 **What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. Outside that check nothing bounds the search but the operation's allowance, as before.
 
+## An edge on a seam, beside a pole
+
+A hollow that a spline ball leaves in a block stopped being built: "an edge does not follow its face closely enough", at a point on the ball's seam near its equator. The ball is one spline face, closed round its seam and collapsed to a point at each pole, as OpenCASCADE writes a ball when asked for splines.
+
+**What was wrong.** Where a body is written, each edge is followed in the parameters of its faces. On a closed face a point of the seam has two names, an angle of nothing and a whole turn, and the follower keeps the name of the point before by moving a foot whole turns towards it. On a spline patch it did so only if that brought the foot within a billionth of a turn of the border, and otherwise let the foot keep its own name. A foot is not known that closely. Beside a pole the angle moves the point by nothing: at the end of the ball's seam edge it changes the place by 1e-14 mm, and the foot's angle came out 6.5e-9 past the seam, where the slack was 6.28e-9. The path then had one end named nothing and the other a whole turn, the curve between the two ran half-way round the ball, 14 mm off, and no halving cures that. The place reported, near the equator, is only where the halving stopped. Every foot of the edge was on the seam to 1e-14 mm; the path did not step onto the back of the face. The nearest-point search has returned such angles since it takes Newton steps; before, they happened to stay inside the slack.
+
+**What is done.** Two values of a parameter name one place where they move the point by less than the path is held to the face, a thousandth of a micron: on a seam, at the start of a path on one, and where a whole turn brings a foot past a border. Where turns are counted round a pole a path can be finer than that in space, and there only what the point's own digits leave of the angle is taken for nothing.
+
+**Proof.** The test builds the hollow of a spline ball in a block, alone and with a ball, a rod or a ring joined inside it or a boss far from it, and holds each against its formula along 400 lines. All five are refused on the code before, with the reported words to the digit.
+
 ## What is left
 
 - **A turned face is listed the way that reads valid with OpenCASCADE's repair, and why is not understood.** On a cylinder, a cone, a ball and a ring the listing is the one that reader's source asks for, and it reads valid with and without the repair. A turned face reads valid with the repair only the other way round. Read without repair the opened turned parts are invalid for other reasons, so the plain reading of a turned face is not held to anything. Some listings of a cylinder's boundary that end with the right use are still invalid without repair: where the boundary starts matters too, and what decides it is not known.

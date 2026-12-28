@@ -77,24 +77,28 @@ pub(super) fn agree(
     };
     let mut meter = Meter::default();
     let turns = surface.wraps(&mut meter);
-    let closed = surface.shuts(&mut meter);
+    let poles = surface.poles(&mut meter);
+    let closed = surface.shuts(&poles, &mut meter);
     if closed && !seam || shut && !closed {
         meter.charge(dec)?;
         return Ok(None);
     }
     let mut read = Outline {
         surface: &surface,
+        poles: &poles,
         turns,
         meter,
         area: [0.0; 2],
         ends: [[f64::INFINITY, f64::NEG_INFINITY]; 2],
         last: None,
-        went: 0.0,
+        went: [0.0; 2],
         pole: None,
         at_pole: false,
     };
     let mut wound = [0.0_f64; 2];
     let mut goes_round = [false; 2];
+    // The parameter that has no value at a pole.
+    let mut free = None;
     for bound in &face.loops {
         let mut row: Vec<(usize, bool)> = bound
             .edges
@@ -108,12 +112,14 @@ pub(super) fn agree(
         let Some(first) = row.iter().position(|(edge, forward)| {
             let v = body.edges[*edge].vertices[usize::from(!forward)];
             let p = &body.vertices[v].source.point;
-            !surface.on_axis(p.each_ref().map(Rational::to_f64_nearest))
+            surface
+                .pole_at(p.each_ref().map(Rational::to_f64_nearest), &poles)
+                .is_none()
         }) else {
             return Ok(None);
         };
         row.rotate_left(first);
-        (read.last, read.went, read.pole) = (None, 0.0, None);
+        (read.last, read.went, read.pole) = (None, [0.0; 2], None);
         let mut start = None;
         for (edge, forward) in row {
             let edge = &body.edges[edge];
@@ -154,9 +160,15 @@ pub(super) fn agree(
         let (Some(start), Some(end), false) = (start, read.last, read.at_pole) else {
             return Ok(None);
         };
-        if let Some(pole) = read.pole {
-            // Along a pole the first parameter goes by what brings the loop home.
-            read.area[0] += pole * read.went;
+        if let Some((axis, value)) = read.pole {
+            // Along a pole the other parameter goes by what brings the loop home.
+            let other = 1 - axis;
+            if free.is_some_and(|free| free != other) {
+                return Ok(None);
+            }
+            free = Some(other);
+            let sign = if other == 0 { 1.0 } else { -1.0 };
+            read.area[other] += sign * value * read.went[other];
             continue;
         }
         let round: Uv = std::array::from_fn(|i| {
@@ -172,15 +184,15 @@ pub(super) fn agree(
     }
     // Loops that go round one parameter enclose the face between them where the
     // other goes on for ever. Then only the area against that one is the face's.
-    let area = match goes_round {
-        [false, false] | [true, false]
-            if wound[0] == 0.0 && (!goes_round[0] || turns[1].is_none()) =>
-        {
-            read.area[0]
-        }
-        [false, true] if wound[1] == 0.0 && turns[0].is_none() => read.area[1],
-        _ => return Ok(None),
-    };
+    let round = |i: usize| goes_round[i] || free == Some(i);
+    let against = usize::from(round(1));
+    if round(0) && round(1)
+        || wound[against] != 0.0
+        || goes_round[against] && turns[1 - against].is_some()
+    {
+        return Ok(None);
+    }
+    let area = read.area[against];
     let wide = read.ends.map(|[low, high]| high - low);
     if area.is_nan() || area.abs() <= LEAST * wide[0] * wide[1] {
         return Ok(None);
@@ -193,16 +205,18 @@ pub(super) fn agree(
 /// Loops followed in the parameters of a surface, past the turns of one that closes.
 struct Outline<'a> {
     surface: &'a PlainSurface,
+    poles: &'a [([f64; 3], usize)],
     turns: [Option<f64>; 2],
     meter: Meter,
     /// The area under the loops against the first parameter, and against the second.
     area: Uv,
     ends: [Uv; 2],
     last: Option<Uv>,
-    /// How far this loop went in the first parameter, but for its way along a pole.
-    went: f64,
-    /// The second parameter of the pole that this loop goes through.
-    pole: Option<f64>,
+    /// How far this loop went in each parameter, but for its way along a pole.
+    went: Uv,
+    /// The parameter that keeps its value at the pole that this loop goes through, and
+    /// the value.
+    pole: Option<(usize, f64)>,
     at_pole: bool,
 }
 
@@ -210,8 +224,8 @@ impl Outline<'_> {
     /// Goes on to a point, where it is near enough to the last to tell the way. `None`
     /// where nothing tells it, as for a loop that goes through two poles.
     fn step(&mut self, p: [f64; 3]) -> Option<bool> {
-        let on_pole = self.surface.on_axis(p);
-        if on_pole && self.at_pole {
+        let on_pole = self.surface.pole_at(p, self.poles);
+        if on_pole.is_some() && self.at_pole {
             return Some(true);
         }
         let seed = self.last.filter(|_| !self.at_pole);
@@ -224,17 +238,21 @@ impl Outline<'_> {
             self.take(found.uv);
             return Some(true);
         };
-        if on_pole {
+        if let Some(axis) = on_pole {
             if self.pole.is_some() {
                 return None;
             }
-            self.take([last[0], found.uv[1]]);
-            (self.pole, self.at_pole) = (Some(found.uv[1]), true);
+            let mut uv = last;
+            uv[axis] = found.uv[axis];
+            self.take(uv);
+            (self.pole, self.at_pole) = (Some((axis, uv[axis])), true);
             return Some(true);
         }
-        if self.at_pole {
-            // The loop leaves it at some other place of the first parameter.
-            self.last = Some([found.uv[0], last[1]]);
+        if let (Some((axis, value)), true) = (self.pole, self.at_pole) {
+            // The loop leaves it at some other place of the other parameter.
+            let mut from = found.uv;
+            from[axis] = value;
+            self.last = Some(from);
             self.at_pole = false;
             self.take(found.uv);
             return Some(true);
@@ -252,11 +270,11 @@ impl Outline<'_> {
     }
     fn take(&mut self, uv: Uv) {
         if let Some(last) = self.last {
-            self.went += uv[0] - last[0];
             self.area[0] -= 0.5 * (last[1] + uv[1]) * (uv[0] - last[0]);
             self.area[1] += 0.5 * (last[0] + uv[0]) * (uv[1] - last[1]);
         }
         for i in 0..2 {
+            self.went[i] += self.last.map_or(0.0, |last| uv[i] - last[i]);
             self.ends[i] = [self.ends[i][0].min(uv[i]), self.ends[i][1].max(uv[i])];
         }
         self.last = Some(uv);

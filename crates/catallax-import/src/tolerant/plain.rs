@@ -893,29 +893,44 @@ impl PlainSurface {
         }
         uv
     }
-    /// Whether the surface is closed: each parameter comes back or ends in points,
-    /// as on a ring or a ball.
-    pub(super) fn shuts(&self, meter: &mut Meter) -> bool {
-        let wraps = self.wraps(meter);
-        let limits = self.limits();
-        let mut ends_in_points = |axis: usize| {
-            let Some(ends) = limits[axis] else {
-                return false;
-            };
+    /// The points that a whole side of the parameters is, each with the parameter that
+    /// keeps its limit there.
+    pub(super) fn poles(&self, meter: &mut Meter) -> Vec<(V3, usize)> {
+        let (wraps, limits) = (self.wraps(meter), self.limits());
+        let mut found = Vec::new();
+        for axis in 0..2 {
             let across = limits[1 - axis]
                 .or(wraps[1 - axis].map(|turn| [0.0, turn]))
                 .unwrap_or([0.0, 1.0]);
-            ends.iter().all(|end| {
+            for end in limits[axis].into_iter().flatten() {
                 let [a, b, c] = [0.0, 0.3, 0.7].map(|part| {
                     let mut uv = [across[0] + part * (across[1] - across[0]); 2];
-                    uv[axis] = *end;
+                    uv[axis] = end;
                     self.evaluate(uv, meter)[0]
                 });
-                norm(sub(a, b)).max(norm(sub(a, c))) <= NEAR_MM
-            })
-        };
-        wraps.iter().any(Option::is_some)
-            && (0..2).all(|axis| wraps[axis].is_some() || ends_in_points(axis))
+                if norm(sub(a, b)).max(norm(sub(a, c))) <= NEAR_MM {
+                    found.push((a, axis));
+                }
+            }
+        }
+        found
+    }
+    /// The parameter that keeps its value where a point of the surface is a pole, one
+    /// of these or on the axis.
+    pub(super) fn pole_at(&self, point: V3, poles: &[(V3, usize)]) -> Option<usize> {
+        if self.on_axis(point) {
+            return Some(1);
+        }
+        let mut poles = poles.iter();
+        let found = poles.find(|(pole, _)| norm(sub(*pole, point)) <= NEAR_MM);
+        found.map(|(_, axis)| *axis)
+    }
+    /// Whether the surface is closed: each parameter comes back or ends in points,
+    /// as on a ring or a ball.
+    pub(super) fn shuts(&self, poles: &[(V3, usize)], meter: &mut Meter) -> bool {
+        let wraps = self.wraps(meter);
+        let ends = |axis: usize| poles.iter().filter(|pole| pole.1 == axis).count() == 2;
+        wraps.iter().any(Option::is_some) && (0..2).all(|axis| wraps[axis].is_some() || ends(axis))
     }
     /// The side of this surface that `curve` is, control for control.
     ///

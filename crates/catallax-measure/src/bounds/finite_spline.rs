@@ -1,16 +1,126 @@
 //! Bounded spline extrema and checked planar-cap boundary ownership.
 
 use super::{Accuracy, Budget, Extrema, spline};
-use catallax_numbers::{Ball, Decider, Refusal};
+use catallax_numbers::{Ball, Decider, Interval, Real, Refusal};
 use catallax_shapes::{Curve, SplineSupport, Surface};
 use catallax_topology::{
-    BezierExtrusionWall, BodyId, EdgeId, FaceId, Loop, Model, RationalPatchFace,
+    BezierExtrusionWall, BodyId, EdgeId, FaceId, Loop, Model, RationalPatchFace, counterparts,
+    made_from,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What a body that is a turned copy was made from. A turn changes no parameter
+/// and no incidence, so which edges are rails and where edges end on their
+/// curves are read there, from the shorter numbers.
+#[derive(Default)]
+pub(super) struct Twin {
+    body: Option<BodyId>,
+    faces: BTreeMap<FaceId, FaceId>,
+    edges: BTreeMap<EdgeId, EdgeId>,
+    copies: BTreeMap<EdgeId, EdgeId>,
+    /// The turn and the shift, row by row.
+    motion: Option<[[Interval; 4]; 3]>,
+}
+
+impl Twin {
+    /// Roots are read to `bits`, which the query needs of them again.
+    pub(super) fn of(
+        model: &Model,
+        body: BodyId,
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Self, Refusal> {
+        let (source, map) = made_from(model, body);
+        if source == body {
+            return Ok(Self::default());
+        }
+        let (faces, copies) = counterparts(model, source, body, map.reversing());
+        if faces.len() != model.faces_of_body(body).len()
+            || copies.len() != model.edges_of_body(body).len()
+        {
+            return Ok(Self::default());
+        }
+        let read = |value: &Real| -> Result<Interval, Refusal> {
+            Ok(match value.rational_ref() {
+                Some(_) => value.approx(),
+                None => dec.enclose_at(value, bits)?.to_interval(),
+            })
+        };
+        let [a, b, c] = map.matrix();
+        let t = &map.translation;
+        let mut motion = Vec::with_capacity(3);
+        for ([x, y, z], shift) in [(a, &t.x), (b, &t.y), (c, &t.z)] {
+            motion.push([read(x)?, read(y)?, read(z)?, read(shift)?]);
+        }
+        Ok(Self {
+            motion: motion.try_into().ok(),
+            body: Some(source),
+            faces: faces.into_iter().map(|(own, copy)| (copy, own)).collect(),
+            edges: copies.iter().map(|(&own, &copy)| (copy, own)).collect(),
+            copies,
+        })
+    }
+
+    /// The body to read a boundary from.
+    pub(super) fn own(&self, body: BodyId) -> BodyId {
+        self.body.unwrap_or(body)
+    }
+
+    /// Where a box of the source is on the copy. The numbers of a copy turned by
+    /// an angle have only wide estimates of their own.
+    pub(super) fn placed(&self, at: [Interval; 3]) -> [Interval; 3] {
+        self.motion.map_or(at, |motion| {
+            motion.map(|[x, y, z, shift]| x * at[0] + y * at[1] + z * at[2] + shift)
+        })
+    }
+
+    /// Whether a difference of two places of the source, nothing where they are
+    /// level, is on the copy not negative along an axis, or not positive for a side
+    /// of -1.
+    pub(super) fn beyond(&self, axis: usize, apart: [Option<Interval>; 3], side: f64) -> bool {
+        let mut sum: Option<Interval> = None;
+        for (k, apart) in apart.into_iter().enumerate() {
+            let factor = match &self.motion {
+                Some(motion) => motion[axis][k],
+                None if k == axis => Interval::point(1.0).expect("finite"),
+                None => continue,
+            };
+            let Some(apart) = apart.filter(|_| factor.lo() != 0.0 || factor.hi() != 0.0) else {
+                continue;
+            };
+            let share = if self.motion.is_some() {
+                factor * apart
+            } else {
+                apart
+            };
+            sum = Some(sum.map_or(share, |sum| sum + share));
+        }
+        sum.is_none_or(|sum| {
+            if side > 0.0 {
+                sum.lo() >= 0.0
+            } else {
+                sum.hi() <= 0.0
+            }
+        })
+    }
+
+    pub(super) fn face(&self, face: FaceId) -> FaceId {
+        *self.faces.get(&face).unwrap_or(&face)
+    }
+
+    pub(super) fn edge(&self, edge: EdgeId) -> EdgeId {
+        *self.edges.get(&edge).unwrap_or(&edge)
+    }
+
+    fn copy(&self, edge: EdgeId) -> EdgeId {
+        *self.copies.get(&edge).unwrap_or(&edge)
+    }
+}
 
 pub(super) fn edge(
     model: &Model,
     id: EdgeId,
+    twin: &Twin,
     accuracy: &Accuracy,
     budget: &mut Budget,
     dec: &mut Decider,
@@ -23,12 +133,16 @@ pub(super) fn edge(
     };
     // A cut can stop the edge partway along its curve.
     let mut ends = Vec::with_capacity(2);
-    for vertex in [model.edge(id).start, model.edge(id).end] {
+    let own = model.edge(twin.edge(id));
+    let Curve::BSpline(source) = model.geom().curve(own.curve) else {
+        unreachable!("a copy's curve is of its source's kind");
+    };
+    for vertex in [own.start, own.end] {
         let Some(vertex) = vertex else {
             return spline::curve_extrema(curve, curve.domain(), accuracy, budget, dec);
         };
         let point = model.geom().position(model.vertex(vertex).point);
-        let at = curve.parameter_on(&point, dec)?.ok_or_else(|| {
+        let at = source.parameter_on(&point, dec)?.ok_or_else(|| {
             Refusal::new(
                 "measure.unsupported-surface",
                 "a spline rail does not hold its own vertex",
@@ -61,18 +175,19 @@ pub(super) fn edge(
 pub(super) fn band(
     model: &Model,
     face: FaceId,
+    twin: &Twin,
     accuracy: &Accuracy,
     budget: &mut Budget,
     dec: &mut Decider,
 ) -> Result<Option<Extrema>, Refusal> {
-    let Some(wall) = BezierExtrusionWall::of_face(model, face, dec)? else {
+    let Some(wall) = BezierExtrusionWall::of_face(model, twin.face(face), dec)? else {
         return Ok(None);
     };
     // Every coordinate is affine along a generator, so its minimum and maximum
     // on the wall are attained on its rails.
     let mut extrema: Option<Extrema> = None;
     for step in wall.loops().iter().flatten().filter(|step| step.along == 0) {
-        let rail = edge(model, step.edge, accuracy, budget, dec)?;
+        let rail = edge(model, twin.copy(step.edge), twin, accuracy, budget, dec)?;
         match &mut extrema {
             Some(extrema) => extrema.merge(&rail),
             None => extrema = Some(rail),
@@ -85,8 +200,13 @@ pub(super) fn rims(
     model: &Model,
     body: Option<BodyId>,
     face: FaceId,
+    twin: &Twin,
     dec: &mut Decider,
 ) -> Result<BTreeSet<EdgeId>, Refusal> {
+    if twin.body.is_some() {
+        let own = rims(model, twin.body, twin.face(face), &Twin::default(), dec)?;
+        return Ok(own.into_iter().map(|edge| twin.copy(edge)).collect());
+    }
     let faces = if let Some(body) = body {
         model.faces_of_body(body)
     } else {

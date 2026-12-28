@@ -51,6 +51,9 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "SERIES_RECIPROCALS",
         Kind::Uncharged,
     ),
+    // One sum of pi for each precision, for every request. It is not counted,
+    // whichever request fills it.
+    ("catallax-numbers/src/ball.rs", "PI", Kind::Uncharged),
     // Bounded diagnostic-code storage, never a geometric proof. Every read
     // charges its input bytes before lookup, whether the code is warm or cold.
     (

@@ -13,7 +13,7 @@ pub(crate) mod disk;
 mod gauss;
 mod gauss_nodes;
 pub(crate) mod section;
-pub(crate) use analytic::{Analytic, Reduced};
+pub(crate) use analytic::{Analytic, ArcInputs, Polynomial, Reduced};
 pub(crate) use gauss::{BoundaryJets, NativeArea, Rule as GaussRule};
 
 const ORDER: usize = 20;
@@ -199,6 +199,19 @@ impl<'a> Work<'a> {
         }
         self.charge()?;
         Ok(Ball::from_rational(r, self.precision))
+    }
+
+    /// A fraction that need not be in lowest terms, over a positive denominator.
+    pub(crate) fn ratio(
+        &mut self,
+        numerator: &catallax_numbers::Integer,
+        denominator: &catallax_numbers::Integer,
+    ) -> Checked<Ball> {
+        if numerator.is_zero() {
+            return Ok(self.zero.clone());
+        }
+        self.charge()?;
+        Ok(Ball::from_ratio(numerator, denominator, self.precision).expect("a denominator"))
     }
 
     pub(crate) fn real(&mut self, value: &Real) -> Checked<Ball> {

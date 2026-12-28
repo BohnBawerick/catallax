@@ -17,8 +17,8 @@
 use super::{Box3, cross, dot, point, vector};
 use crate::region::Location;
 use catallax_numbers::{Interval, Rational, Real};
-use catallax_shapes::{BSplineCurve, Curve, Point3, PointId, Surface, Vector3};
-use catallax_topology::{FaceId, Loop, Model};
+use catallax_shapes::{BSplineCurve, Curve, Plane, Point3, PointId, Surface, Vector3};
+use catallax_topology::{FaceId, Loop, LoopId, Model, Sense};
 
 /// Halvings of one Bezier span before the location is given up. An arc that
 /// short is no wider than the last places of its own coordinates.
@@ -47,6 +47,9 @@ struct Facing {
 struct Piece {
     toward: Box3,
     ends: [[Interval; 4]; 2],
+    /// One where the boundary walks the piece from its first end to its
+    /// second, and minus one where it walks it back.
+    walk: i64,
 }
 
 fn one() -> Interval {
@@ -362,6 +365,7 @@ fn curved_pieces(
     (mut arcs, mut closed): (Vec<Arc>, bool),
     ends: (Option<PointId>, Option<PointId>),
     query: &Box3,
+    walk: i64,
     pieces: &mut Vec<Piece>,
 ) -> Option<()> {
     let mut whole = |arcs: &[Arc]| -> Option<()> {
@@ -372,6 +376,7 @@ fn curved_pieces(
         pieces.extend(cuts.iter().map(|facing| Piece {
             toward: facing.toward,
             ends: [facing.arc.start(), facing.arc.end()],
+            walk,
         }));
         Some(())
     };
@@ -400,10 +405,12 @@ fn curved_pieces(
                 pieces.push(Piece {
                     toward: head,
                     ends: [start, arcs[first.1].end()],
+                    walk,
                 });
                 pieces.push(Piece {
                     toward: tail,
                     ends: [arcs[last.0].start(), end],
+                    walk,
                 });
                 return Some(());
             }
@@ -420,6 +427,7 @@ fn whole_edge(
     curve: &BSplineCurve,
     ends: (Option<PointId>, Option<PointId>),
     query: &Box3,
+    walk: i64,
     off: impl Fn(&Box3) -> bool,
 ) -> Option<Piece> {
     let (Some(from), Some(to)) = ends else {
@@ -440,7 +448,7 @@ fn whole_edge(
     let ends = [from, to].map(|end| homogeneous(&model.geom().position(end)));
     net.extend(ends);
     let toward = facing(&[&Arc::new(net)?], query)?;
-    Some(Piece { toward, ends })
+    Some(Piece { toward, ends, walk })
 }
 
 /// Whether a homogeneous point lies to the left of the line through `from`
@@ -452,7 +460,7 @@ fn left(at: &[Interval; 4], from: &Box3, along: &Box3, normal: &Box3) -> Option<
         at[1] - from[1] * at[3],
         at[2] - from[2] * at[3],
     ];
-    let side = dot(cross(offset, *along), *normal);
+    let side = dot(cross(*along, offset), *normal);
     if side.lo() > 0.0 {
         Some(true)
     } else if side.hi() < 0.0 {
@@ -462,10 +470,11 @@ fn left(at: &[Interval; 4], from: &Box3, along: &Box3, normal: &Box3) -> Option<
     }
 }
 
-/// The odd or even crossings of the ray from `from` along `along` with the
-/// pieces, or `None` when a piece or an end is too near the ray's line.
-fn parity(pieces: &[Piece], from: &Box3, along: &Box3, normal: &Box3) -> Option<bool> {
-    let mut odd = false;
+/// How often the pieces cross the ray from `from` along `along` from right to
+/// left, less how often from left to right, or `None` when a piece or an end is
+/// too near the ray's line.
+fn crossings(pieces: &[Piece], from: &Box3, along: &Box3, normal: &Box3) -> Option<i64> {
+    let mut sum = 0;
     for piece in pieces {
         let reach = dot(*along, piece.toward);
         if reach.hi() < 0.0 {
@@ -479,37 +488,61 @@ fn parity(pieces: &[Piece], from: &Box3, along: &Box3, normal: &Box3) -> Option<
             .ends
             .each_ref()
             .map(|end| left(end, from, along, normal));
-        odd ^= a? != b?;
+        sum += match (a?, b?) {
+            (false, true) => piece.walk,
+            (true, false) => -piece.walk,
+            _ => 0,
+        };
     }
-    Some(odd)
+    Some(sum)
 }
 
-/// The location of `at` in a planar face that has at least one B-spline
-/// edge, from control hulls alone. A circle and an ellipse are chains of
-/// rational arcs like any other. `None` leaves the point to the exact tests.
-pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Option<Location> {
-    let f = model.face(face);
-    let Surface::Plane(plane) = model.geom().surface(f.surface) else {
-        return None;
-    };
-    let query = point(at);
-    // The argument holds in the face's plane. A curve in the plane has every
-    // control there, so a control or point proved off it marks a face whose
-    // boundary leaves its plane; the exact tests decide that.
-    let origin = point(&plane.origin);
-    let normal = vector(&plane.normal);
-    let off = |at: &Box3| !dot(std::array::from_fn(|k| at[k] - origin[k]), normal).contains_zero();
-    if off(&query) {
-        return None;
+/// A point in a plane, in hardware intervals.
+struct View {
+    query: Box3,
+    origin: Box3,
+    normal: Box3,
+}
+
+impl View {
+    /// `None` for a point proved off the plane.
+    fn new(plane: &Plane, at: &Point3) -> Option<Self> {
+        let view = Self {
+            query: point(at),
+            origin: point(&plane.origin),
+            normal: vector(&plane.normal),
+        };
+        (!view.off(&view.query)).then_some(view)
     }
-    let mut pieces = Vec::new();
-    let mut spline = false;
-    for &l in &f.loops {
-        let Loop::Coedges(coedges) = model.loop_(l) else {
+
+    /// Whether a point is proved off the plane.
+    fn off(&self, at: &Box3) -> bool {
+        !dot(std::array::from_fn(|k| at[k] - self.origin[k]), self.normal).contains_zero()
+    }
+
+    /// The pieces of one loop. The argument holds in the face's plane. A curve
+    /// in the plane has every control there, so a control or point proved off it
+    /// marks a face whose boundary leaves its plane; the exact tests decide that.
+    fn walk(&self, model: &Model, lp: LoopId, pieces: &mut Vec<Piece>) -> Option<()> {
+        let Loop::Coedges(coedges) = model.loop_(lp) else {
             return None;
         };
+        // A closed curve does not wind round a point outside its box.
+        if let Some(bounds) = crate::graph::loop_box(model, lp) {
+            if self.off(&bounds) {
+                return None;
+            }
+            if crate::graph::boxes_apart(&bounds, &self.query) {
+                return Some(());
+            }
+        }
         for &coedge in coedges {
-            let edge = model.coedge(coedge).edge;
+            let coedge = model.coedge(coedge);
+            let edge = coedge.edge;
+            let walk = match crate::geometry::product(coedge.sense, model.edge(edge).sense) {
+                Sense::Same => 1,
+                Sense::Reversed => -1,
+            };
             let ends = crate::geometry::natural_ends(model, edge);
             match model.geom().curve(model.edge(edge).curve) {
                 Curve::Line(_) => {
@@ -518,80 +551,137 @@ pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Optio
                     };
                     if [from, to]
                         .iter()
-                        .any(|&end| off(&point(&model.geom().position(end))))
+                        .any(|&end| self.off(&point(&model.geom().position(end))))
                     {
                         return None;
                     }
                     let [from, to] = [from, to].map(|end| homogeneous(&model.geom().position(end)));
                     let arc = Arc::new(vec![from, to])?;
                     let mut arcs = Vec::new();
-                    cut(arc, &query, &mut arcs)?;
-                    for facing in arcs {
-                        pieces.push(Piece {
-                            toward: facing.toward,
-                            ends: [facing.arc.start(), facing.arc.end()],
-                        });
-                    }
+                    cut(arc, &self.query, &mut arcs)?;
+                    pieces.extend(arcs.into_iter().map(|facing| Piece {
+                        toward: facing.toward,
+                        ends: [facing.arc.start(), facing.arc.end()],
+                        walk,
+                    }));
                 }
                 curve => {
                     if let Curve::BSpline(curve) = curve
-                        && let Some(piece) = whole_edge(model, curve, ends, &query, off)
+                        && let Some(piece) =
+                            whole_edge(model, curve, ends, &self.query, walk, |at| self.off(at))
                     {
-                        spline = true;
                         pieces.push(piece);
                         continue;
                     }
                     let (arcs, closed) = chain(curve)?;
                     let leaves = |at: &[Interval; 4]| {
-                        let offset = std::array::from_fn(|k| at[k] - origin[k] * at[3]);
-                        !dot(offset, normal).contains_zero()
+                        let offset = std::array::from_fn(|k| at[k] - self.origin[k] * at[3]);
+                        !dot(offset, self.normal).contains_zero()
                     };
                     if arcs.iter().flat_map(|arc| &arc.controls).any(leaves) {
                         return None;
                     }
-                    spline |= matches!(curve, Curve::BSpline(_));
-                    curved_pieces(model, (arcs, closed), ends, &query, &mut pieces)?;
+                    curved_pieces(model, (arcs, closed), ends, &self.query, walk, pieces)?;
                 }
             }
         }
+        Some(())
     }
-    if !spline {
-        return None;
-    }
-    // In-plane directions: the normal crossed with each axis, then sums.
-    let axes: Vec<Box3> = (0..3)
-        .map(|axis| {
-            cross(
-                normal,
-                std::array::from_fn(|i| {
-                    Interval::point(if i == axis { 1.0 } else { 0.0 }).expect("finite")
-                }),
-            )
-        })
-        .filter(|along| along.iter().any(|x| !x.contains_zero()))
-        .collect();
-    let mut directions = axes.clone();
-    for i in 0..axes.len() {
-        for j in i + 1..axes.len() {
-            directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k]));
-            directions.push(std::array::from_fn(|k| axes[i][k] - axes[j][k]));
-            // Two skew ways, for a point on an outline's line of symmetry.
-            for skew in [0.3125, -0.6875] {
-                let skew = Interval::point(skew).expect("finite");
-                directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k] * skew));
+
+    /// How often the pieces wind round the point, counterclockwise about the
+    /// plane's normal.
+    fn winding(&self, pieces: &[Piece]) -> Option<i64> {
+        // Most loops of a large face are nowhere near the point.
+        if pieces.is_empty() {
+            return Some(0);
+        }
+        // In-plane directions: the normal crossed with each axis, then sums.
+        let axes: Vec<Box3> = (0..3)
+            .map(|axis| {
+                cross(
+                    self.normal,
+                    std::array::from_fn(|i| {
+                        Interval::point(if i == axis { 1.0 } else { 0.0 }).expect("finite")
+                    }),
+                )
+            })
+            .filter(|along| along.iter().any(|x| !x.contains_zero()))
+            .collect();
+        let mut directions = axes.clone();
+        for i in 0..axes.len() {
+            for j in i + 1..axes.len() {
+                directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k]));
+                directions.push(std::array::from_fn(|k| axes[i][k] - axes[j][k]));
+                // Two skew ways, for a point on an outline's line of symmetry.
+                for skew in [0.3125, -0.6875] {
+                    let skew = Interval::point(skew).expect("finite");
+                    directions.push(std::array::from_fn(|k| axes[i][k] + axes[j][k] * skew));
+                }
             }
         }
+        directions
+            .iter()
+            .find_map(|along| crossings(pieces, &self.query, along, &self.normal))
     }
-    for along in directions {
-        if let Some(odd) = parity(&pieces, &query, &along, &normal) {
-            return Some(if odd {
-                Location::Inside
-            } else {
-                Location::Outside
-            });
-        }
+}
+
+/// A face with no more edges than this, all of them lines and conics, keeps the
+/// exact walk. It is short there, and later steps read its signs again.
+const SHORT_WALK: usize = 32;
+
+/// The location of `at` in a planar face, from control hulls alone. A circle and
+/// an ellipse are chains of rational arcs like any other. `None` leaves the
+/// point to the exact tests.
+pub(crate) fn planar_location(model: &Model, face: FaceId, at: &Point3) -> Option<Location> {
+    let f = model.face(face);
+    let Surface::Plane(plane) = model.geom().surface(f.surface) else {
+        return None;
+    };
+    let mut edges = f.loops.iter().flat_map(|&lp| match model.loop_(lp) {
+        Loop::Coedges(coedges) => coedges.as_slice(),
+        Loop::Vertex(_) => &[],
+    });
+    if !edges.clone().any(|&coedge| {
+        let edge = model.edge(model.coedge(coedge).edge);
+        matches!(model.geom().curve(edge.curve), Curve::BSpline(_))
+    }) && edges.nth(SHORT_WALK).is_none()
+    {
+        return None;
     }
-    None
+    let view = View::new(plane, at)?;
+    let mut pieces = Vec::new();
+    for &lp in &f.loops {
+        view.walk(model, lp, &mut pieces)?;
+    }
+    Some(if view.winding(&pieces)? % 2 != 0 {
+        Location::Inside
+    } else {
+        Location::Outside
+    })
+}
+
+/// How often each group of loops in a plane winds round `at`, counterclockwise
+/// about the plane's normal, from control hulls alone. `None` leaves a group to
+/// the exact tests.
+pub(crate) fn planar_windings(
+    model: &Model,
+    plane: &Plane,
+    groups: &[Vec<LoopId>],
+    at: &Point3,
+) -> Vec<Option<i64>> {
+    let Some(view) = View::new(plane, at) else {
+        return vec![None; groups.len()];
+    };
+    groups
+        .iter()
+        .map(|loops| {
+            let mut pieces = Vec::new();
+            for &lp in loops {
+                view.walk(model, lp, &mut pieces)?;
+            }
+            view.winding(&pieces)
+        })
+        .collect()
 }
 
 /// Whether a planar curve of rational arcs, or the stretch of it between `ends`
@@ -852,6 +942,62 @@ mod tests {
                     None,
                     "({x}, {y})"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_winds_once_round_a_point_inside_it_and_the_way_it_runs() {
+        for circular in [false, true] {
+            let mut model = Model::new();
+            let mut dec = Decider::default();
+            let face = quarter_disc(circular, &mut model, &mut dec);
+            let Surface::Plane(plane) = model.geom().surface(model.face(face).surface).clone()
+            else {
+                unreachable!("a planar face");
+            };
+            let there = model.face(face).loops[0];
+            let Loop::Coedges(coedges) = model.loop_(there).clone() else {
+                unreachable!("a loop of edges");
+            };
+            let back = coedges
+                .iter()
+                .rev()
+                .map(|&coedge| {
+                    let edge = model.coedge(coedge).edge;
+                    model.add_coedge(Coedge {
+                        edge,
+                        sense: Sense::Reversed,
+                    })
+                })
+                .collect();
+            let back = model.add_loop(Loop::Coedges(back));
+            for (x, y, inside) in [
+                ("1", "1", 1),
+                ("27/10", "29/10", 1),
+                ("28/10", "29/10", 0),
+                ("9", "1", 0),
+            ] {
+                let at = point(x, y);
+                let groups = [vec![there], vec![back], vec![there, back]];
+                assert_eq!(
+                    planar_windings(&model, &plane, &groups, &at),
+                    [Some(inside), Some(-inside), Some(0)],
+                    "({x}, {y})"
+                );
+                // The exact walk settles what this leaves open, in one signature
+                // with it, so the two have to count the same way.
+                let id = model.geom_mut().add_point(PointDef::Explicit(at.clone()));
+                let exact = crate::fast_region::signatures(
+                    &model,
+                    &Surface::Plane(plane.clone()),
+                    &[vec![there], vec![back]],
+                    id,
+                    &mut dec,
+                );
+                if let Some(exact) = exact.unwrap() {
+                    assert_eq!(exact, [inside, -inside], "({x}, {y})");
+                }
             }
         }
     }

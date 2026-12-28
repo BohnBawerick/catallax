@@ -1288,6 +1288,15 @@ impl BSplineCurve {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<SplineCurveParameter<'a>>, Refusal> {
+        // Not in [`Self::unique_parameter_of`]: its walk leaves the curve's
+        // polynomials ready, and the reader of a file needs them next.
+        if let Some((span, value)) = self.sole_end(point) {
+            return Ok(Some(SplineCurveParameter {
+                curve: self,
+                span,
+                value,
+            }));
+        }
         // Rational equations share their roots by cheap arithmetic.
         let rational = [&point.x, &point.y, &point.z]
             .iter()
@@ -1472,6 +1481,76 @@ impl BSplineCurve {
             }
         }
         Ok(only)
+    }
+    /// The end of the curve at `point`, where the curve is there and nowhere
+    /// else: every other control lies ahead of that end along the chord. A
+    /// point of the curve is a mean of its controls with positive weights, and
+    /// inside the curve the far end's counts on a curve of one span, and that of
+    /// some control but the end's own on any (Piegl and Tiller, *The NURBS
+    /// Book*, section 3.2). An edge that runs along a whole curve asks for both
+    /// ends, so most questions stop here. Plain numbers only: they need no proof.
+    fn sole_end(&self, point: &Point3) -> Option<(usize, Real)> {
+        fn plain(p: &Point3) -> Option<[&Rational; 3]> {
+            Some([
+                p.x.rational_ref()?,
+                p.y.rational_ref()?,
+                p.z.rational_ref()?,
+            ])
+        }
+        let at = plain(point)?;
+        let last = self.control_count() - 1;
+        let (knots, degree) = (self.knots(), self.degree());
+        let one_span = last == degree;
+        for (end, far, knot, clamped) in [
+            (0, last, degree, knots[0] == knots[degree]),
+            (
+                last,
+                0,
+                last + 1,
+                knots[last + 1] == knots[last + 1 + degree],
+            ),
+        ] {
+            if !clamped || plain(self.control(end))? != at {
+                continue;
+            }
+            let boxed = |i: usize| {
+                let p = self.control(i);
+                [&p.x, &p.y, &p.z].map(Real::approx)
+            };
+            let from = boxed(end);
+            let ahead = |i: usize| {
+                let (p, q) = (boxed(i), boxed(far));
+                let along = (0..3).fold(Interval::point(0.0).expect("finite"), |sum, axis| {
+                    sum + (p[axis] - from[axis]) * (q[axis] - from[axis])
+                });
+                along.lo() > 0.0
+            };
+            let way = |i: usize| -> Option<[Rational; 3]> {
+                let p = plain(self.control(i))?;
+                Some(std::array::from_fn(|axis| p[axis] - at[axis]))
+            };
+            let chord = std::cell::OnceCell::new();
+            for i in (0..=last).filter(|&i| i != end && !ahead(i)) {
+                let chord = chord.get_or_init(|| way(far)).as_ref()?;
+                if chord.iter().all(Rational::is_zero) {
+                    return None;
+                }
+                if i == far {
+                    continue;
+                }
+                let ahead = way(i)?
+                    .iter()
+                    .zip(chord)
+                    .fold(Rational::zero(), |sum, (a, b)| sum + a * b)
+                    .sign();
+                if ahead == Sign::Negative || (ahead == Sign::Zero && !one_span) {
+                    return None;
+                }
+            }
+            let span = if end == 0 { degree } else { last };
+            return Some((span, Real::from_rational(knots[knot].clone())));
+        }
+        None
     }
     /// Whether hardware boxes already hold a point off the curve's control
     /// hull. It costs no work and proves nothing otherwise.

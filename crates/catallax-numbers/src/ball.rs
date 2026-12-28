@@ -705,7 +705,29 @@ fn pi(precision: u32, dec: Option<&Decider>) -> Result<Ball, Refusal> {
     {
         return crate::ahead::record_pi(p, dec);
     }
+    if dec.is_none() {
+        return Ok(known_pi(p));
+    }
     pi_enclosure(p, dec, &mut |dec| pi_series(p, dec))
+}
+/// The enclosure of pi at one precision, summed once in the process. Every
+/// angle asks for it, and its two series cost more than the angle's own. Which
+/// request sums it says nothing about the request, so the sum is not counted.
+fn known_pi(p: u32) -> Ball {
+    static PI: std::sync::Mutex<std::collections::BTreeMap<u32, Ball>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    const PRECISIONS: usize = 64;
+    let known = || PI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pi) = known().get(&p) {
+        return pi.clone();
+    }
+    let pi = crate::operation::uncounted_memo(|| pi_series(p, None)).expect("unbounded pi series");
+    let mut known = known();
+    if known.len() >= PRECISIONS {
+        known.clear();
+    }
+    known.insert(p, pi.clone());
+    pi
 }
 /// The cache protocol of one checked pi enclosure: reuse this request's
 /// completed ball at the same precision, or compute it with `series` and keep
@@ -876,3 +898,19 @@ fn asin_point(x: &Rational, p: u32) -> Ball {
 }
 binops!(Ball; Add::add, Sub::sub, Mul::mul);
 negop!(Ball);
+
+#[cfg(test)]
+mod known_pi_tests {
+    use super::*;
+
+    #[test]
+    fn pi_from_memory_is_the_pi_that_was_summed() {
+        for p in [1, 53, 128, 257] {
+            let summed = pi_series(p, None).unwrap();
+            for pi in [Ball::pi(p), Ball::pi(p)] {
+                assert_eq!((pi.lo(), pi.hi()), (summed.lo(), summed.hi()));
+                assert_eq!(pi.precision(), p);
+            }
+        }
+    }
+}

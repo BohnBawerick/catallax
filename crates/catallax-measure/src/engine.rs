@@ -11,7 +11,7 @@ use catallax_shapes::{
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
-use crate::integrate::{Reduced, Stop, Work};
+use crate::integrate::{ArcInputs, Reduced, Stop, Work};
 use crate::planar;
 use crate::surface::{self, Compiled, Property};
 use crate::{Accuracy, Enclosure};
@@ -26,6 +26,8 @@ pub(crate) struct TraceCache {
     carriers: HashMap<catallax_shapes::CurveId, Option<Curve>>,
     reduced: HashMap<EdgeId, Reduced>,
     torus_rectangles: HashMap<FaceId, Option<std::sync::Arc<crate::torus::rectangle::Domain>>>,
+    walls: HashMap<FaceId, crate::bezier_extrusion::Wall>,
+    arcs: HashMap<EdgeId, Option<ArcInputs>>,
 }
 
 impl TraceCache {
@@ -123,6 +125,20 @@ enum Prepared<'a> {
         area_numerator: Rational,
         normal_squared: Rational,
     },
+}
+
+/// An arc between two points given in plain numbers.
+fn plain_arc(
+    model: &Model,
+    curve: catallax_shapes::CurveId,
+    from: Option<catallax_shapes::PointId>,
+    to: Option<catallax_shapes::PointId>,
+) -> Option<ArcInputs> {
+    let plain = |point: Option<catallax_shapes::PointId>| match model.geom().point(point?) {
+        catallax_shapes::PointDef::Explicit(point) => point.as_rational(),
+        _ => None,
+    };
+    ArcInputs::new(model.geom().curve(curve), &plain(from)?, &plain(to)?)
 }
 
 pub(crate) fn anchor(model: &Model, faces: &[FaceId]) -> RPoint3 {
@@ -389,7 +405,13 @@ pub(crate) fn measure_with_work(
             continue;
         }
         if matches!(surface, Surface::BSpline(SplineSupport::BezierExtrusion(_))) {
-            let integral = match crate::bezier_extrusion::prepare(model, id, anchor, property, dec)
+            let wall = match traces.walls.entry(id) {
+                Entry::Occupied(entry) => Ok(entry.into_mut()),
+                Entry::Vacant(entry) => crate::bezier_extrusion::Wall::new(model, id, dec)
+                    .map(|wall| entry.insert(wall)),
+            };
+            let integral = match wall
+                .map(|wall| crate::bezier_extrusion::prepare(wall, anchor, property))
             {
                 // A wall with a side that is neither a rail nor a generator is
                 // measured on its patch.
@@ -580,23 +602,12 @@ pub(crate) fn measure_with_work(
                         };
                         let mut integral =
                             if torus.is_none() && exact.is_none() && analytic.is_none() {
-                                from.zip(to).and_then(|(from, to)| {
-                                    match (model.geom().point(from), model.geom().point(to)) {
-                                        (
-                                            catallax_shapes::PointDef::Explicit(from),
-                                            catallax_shapes::PointDef::Explicit(to),
-                                        ) => from.as_rational().zip(to.as_rational()).and_then(
-                                            |(from, to)| {
-                                                compiled.boundary.analytic(
-                                                    model.geom().curve(edge.curve),
-                                                    &from,
-                                                    &to,
-                                                )
-                                            },
-                                        ),
-                                        _ => None,
-                                    }
-                                })
+                                traces
+                                    .arcs
+                                    .entry(c.edge)
+                                    .or_insert_with(|| plain_arc(model, edge.curve, from, to))
+                                    .as_ref()
+                                    .and_then(|arc| compiled.boundary.analytic_along(arc, &[]))
                             } else {
                                 None
                             };

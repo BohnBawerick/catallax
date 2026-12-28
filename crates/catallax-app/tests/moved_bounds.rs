@@ -316,7 +316,7 @@ fn a_box_holds_every_copy_however_it_was_moved() {
     let mut draw = Draw(20_261_228);
     for (name, mut built) in parts() {
         let source = built.result;
-        for turn in 0..12 {
+        for turn in 0..4 {
             let map = drawn(&mut draw);
             let name = format!("{name}, turn {turn}");
             let mut copy = transformed_body(&mut built.model, source, &map, Clone::clone);

@@ -189,38 +189,51 @@ impl MassProperties {
             centroid: self
                 .centroid
                 .as_ref()
-                .map(|centre| moved_centre(centre, map, dec))
+                .map(|centre| {
+                    moved_centre(centre, map, &(widest(centre) * Rational::from_i64(4)), dec)
+                })
                 .transpose()?,
             inertia: self
                 .inertia
                 .as_ref()
-                .map(|tensor| moved_tensor(tensor, map, dec))
+                .map(|tensor| {
+                    let limit = widest(tensor.iter().flatten()) * Rational::from_i64(TURNED_SHARE);
+                    moved_tensor(tensor, map, &limit, dec)
+                })
                 .transpose()?,
         })
     }
 }
 
-/// The precisions that a root in a turn is read to, one after the other.
-const TURN_BITS: [u32; 3] = [64, 128, 256];
+/// The most bits that a root in a turn is read to.
+const TURN_BITS: u32 = 256;
 
-/// What a turn makes of measured values, with its roots read only as sharply as
-/// the values deserve: until reading them makes no value wider than `share` times
-/// the widest that went in, which is what an exact turn could do. Any precision
-/// encloses the right values, a low one only wider.
+/// What a turn makes of measured values that are none larger than `largest`, with
+/// its roots read only as sharply as a width of `limit` needs. What such a root
+/// costs grows fast with its precision. Any precision encloses the right values, a
+/// low one only wider.
 fn turned<T>(
     map: &Isometry,
-    given: &Rational,
-    share: i64,
+    largest: &Rational,
+    limit: &Rational,
     dec: &Decider,
     turn: impl Fn(&[[Enclosure; 3]; 3], &[Enclosure; 3]) -> T,
     widest: impl Fn(&T) -> Rational,
 ) -> Result<T, Refusal> {
-    let limit = given * &Rational::from_i64(share);
-    let most = dec.policy().max_precision_bits;
+    // A sum of nine products, each with two rounded factors.
+    const GUARD: u64 = 8;
+    let most = TURN_BITS.min(dec.policy().max_precision_bits);
+    let mut bits = if limit.is_zero() {
+        most
+    } else {
+        let ratio = largest / limit;
+        let above = ratio.numerator().bit_length() + GUARD;
+        let bits = above.saturating_sub(ratio.denominator().bit_length());
+        u32::try_from(bits).unwrap_or(most).max(64).min(most)
+    };
     let [a, b, c] = map.matrix();
     let t = &map.translation;
-    for bits in TURN_BITS {
-        let bits = bits.min(most);
+    loop {
         let read = |[x, y, z]: [&Real; 3]| -> Result<[Enclosure; 3], Refusal> {
             let one = |value: &Real| -> Result<Enclosure, Refusal> {
                 Ok(match value.rational_ref() {
@@ -236,11 +249,20 @@ fn turned<T>(
             read(c.each_ref())?,
         ];
         let found = turn(&rows, &read([&t.x, &t.y, &t.z])?);
-        if widest(&found) <= limit || bits == most || bits == TURN_BITS[2] {
+        if bits == most || widest(&found) <= *limit {
             return Ok(found);
         }
+        bits = bits.saturating_mul(2).min(most);
     }
-    unreachable!("the last precision is taken as it is")
+}
+
+/// The largest size among values.
+fn largest<'a>(values: impl IntoIterator<Item = &'a Enclosure>) -> Rational {
+    values
+        .into_iter()
+        .map(|value| value.lo.abs().max(value.hi.abs()))
+        .max()
+        .unwrap_or_else(Rational::zero)
 }
 
 fn widest<'a>(values: impl IntoIterator<Item = &'a Enclosure>) -> Rational {
@@ -254,12 +276,13 @@ fn widest<'a>(values: impl IntoIterator<Item = &'a Enclosure>) -> Rational {
 fn moved_centre(
     centre: &[Enclosure; 3],
     map: &Isometry,
+    limit: &Rational,
     dec: &Decider,
 ) -> Result<[Enclosure; 3], Refusal> {
     turned(
         map,
-        &widest(centre),
-        4,
+        &largest(centre),
+        limit,
         dec,
         |rows, shift| {
             std::array::from_fn(|i| {
@@ -282,6 +305,7 @@ fn moved_centre(
 fn moved_tensor(
     tensor: &InertiaTensor,
     map: &Isometry,
+    limit: &Rational,
     dec: &Decider,
 ) -> Result<InertiaTensor, Refusal> {
     let mut middle = [0, 1, 2].map(|i| (&tensor[i][i].lo + &tensor[i][i].hi).mul_pow2(-1));
@@ -298,8 +322,8 @@ fn moved_tensor(
     });
     turned(
         map,
-        &widest(tensor.iter().flatten()),
-        16,
+        &largest(apart.iter().flatten()),
+        limit,
         dec,
         |rows, _| {
             std::array::from_fn(|i| {
@@ -353,7 +377,7 @@ fn moved_measure<T>(
     property: &str,
     dec: &mut Decider,
     mut measure: impl FnMut(&Accuracy, &mut Decider) -> Result<T, Refusal>,
-    mut turn: impl FnMut(&T, &Decider) -> Result<T, Refusal>,
+    mut turn: impl FnMut(&T, &Rational, &Decider) -> Result<T, Refusal>,
     values: impl Fn(&T) -> Vec<&Enclosure>,
 ) -> Result<(Answer<T>, T), Refusal> {
     let share = Rational::from_i64(TURNED_SHARE);
@@ -362,14 +386,15 @@ fn moved_measure<T>(
         absolute: &accuracy.absolute / &share,
     };
     let own = measure(&finer, dec)?;
-    let mut moved = turn(&own, dec)?;
+    let limit = (&accuracy.relative * &largest(values(&own))).max(accuracy.absolute.clone());
+    let mut moved = turn(&own, &limit, dec)?;
     let reached = |moved: &T| values(moved).iter().all(|value| accuracy.reached(value));
     if !reached(&moved) && !accuracy.absolute.is_zero() {
         let absolute = Accuracy {
             relative: Rational::zero(),
             absolute: finer.absolute,
         };
-        moved = turn(&measure(&absolute, dec)?, dec)?;
+        moved = turn(&measure(&absolute, dec)?, &accuracy.absolute, dec)?;
     }
     let mut marks = MarkLog::default();
     let stated = values(&moved);
@@ -406,7 +431,7 @@ fn moved_centroid(
             )?;
             Ok(answer.value.try_into().expect("three coordinates"))
         },
-        |centre, dec| moved_centre(centre, map, dec),
+        |centre, limit, dec| moved_centre(centre, map, limit, dec),
         |centre| centre.iter().collect(),
     )
 }
@@ -438,7 +463,7 @@ fn moved_inertia(
             )?;
             Ok(answer.value.expect("a body with a centre has a tensor"))
         },
-        |tensor, dec| moved_tensor(tensor, map, dec),
+        |tensor, limit, dec| moved_tensor(tensor, map, limit, dec),
         |tensor| tensor.iter().flatten().collect(),
     )
     .map(|(answer, _)| answer)

@@ -2,7 +2,10 @@
 //! rest of them looks like. Each arrangement is asked where it touches, a
 //! little apart and a little too deep, so a touch is never read as either and
 //! an overlap somewhere else is still found.
-use catallax_app::queries::{BodyRelation, CONTACT_WITHIN, body_relation, contact_faces};
+use catallax_app::queries::{
+    BodyRelation, CONTACT_WITHIN, body_relation, body_relation_within, contact_faces,
+    contact_tolerance,
+};
 use catallax_boolean::{BoolOp, SUB_TOLERANCE_MERGE, boolean};
 use catallax_features::{Built, evaluate};
 use catallax_measure::Accuracy;
@@ -328,9 +331,19 @@ fn poses() -> Vec<(&'static str, Isometry)> {
 }
 
 fn relation(model: &Model, a: BodyId, b: BodyId) -> (Result<Want, String>, u64, f64) {
+    relation_within(model, a, b, &Rational::zero())
+}
+
+fn relation_within(
+    model: &Model,
+    a: BodyId,
+    b: BodyId,
+    tolerance: &Rational,
+) -> (Result<Want, String>, u64, f64) {
     let clock = std::time::Instant::now();
     let (answer, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
-        body_relation(model, a, b, &Accuracy::default(), &mut Decider::default())
+        let accuracy = Accuracy::default();
+        body_relation_within(model, a, b, tolerance, &accuracy, &mut Decider::default())
     });
     let answer = match answer {
         Ok(answer) => Ok(match answer.value {
@@ -341,6 +354,49 @@ fn relation(model: &Model, a: BodyId, b: BodyId) -> (Result<Want, String>, u64, 
         Err(refused) => Err(refused.refusal.to_string()),
     };
     (answer, work.used, clock.elapsed().as_secs_f64())
+}
+
+/// A shift that comes to less than the contact tolerance.
+const FIT: [f64; 3] = [1.7e-7, -2.3e-7, 1.1e-7];
+
+/// Two parts as an application places them: both leaning by a turn that
+/// binary64 rounds, and the second one off by a shift and a very small turn.
+fn placed(model: &mut Model, a: BodyId, b: BodyId, shift: [f64; 3]) -> [BodyId; 2] {
+    let exact = |x: f64| Rational::from_f64_exact(x).unwrap();
+    let pose = |turn: [f64; 4], to: [f64; 3]| {
+        let ([w, x, y, z], [a, b, c]) = (turn.map(exact), to.map(exact));
+        let turn = Rotation::from_quaternion(w, x, y, z).unwrap();
+        Isometry::from(&Pose::from_rational(turn, RVector3::new(a, b, c)))
+    };
+    let whole = pose([0.8, 0.31, -0.42, 0.17], [12.7, -3.1, 40.3]);
+    let off = pose([1.0, 2e-10, -3e-10, 1e-10], shift);
+    [(a, whole.clone()), (b, off.then(&whole))]
+        .map(|(body, map)| transformed_body(model, body, &map, Clone::clone))
+}
+
+/// The same arrangements placed to fit, where nothing touches to the last digit.
+#[test]
+fn every_kind_of_contact_placed_to_fit() {
+    let mut wrong = Vec::new();
+    for (name, pair, places) in arrangements() {
+        let mut model = Model::new();
+        let [a, b] = pair(&mut model);
+        for (by, want) in &places {
+            let b = transformed_body(&mut model, b, &slide(*by), Clone::clone);
+            let [a, b] = placed(&mut model, a, b, FIT);
+            let (got, work, seconds) = relation_within(&model, a, b, &contact_tolerance());
+            println!("{name}, to fit, {by:?}: {want:?} {got:?}, work {work}, {seconds:.3} s");
+            // Too deep in such a pose may be more than the Boolean can take. It is
+            // no touch then either.
+            let refused = *want == Overlap && got.is_err();
+            if got != Ok(*want) && !refused {
+                wrong.push(format!(
+                    "{name}, moved {by:?}: {want:?} but {got:?} work {work} {seconds:.2}s"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
@@ -1068,6 +1124,14 @@ fn flush_parts_that_overlap_do_not_touch() {
                 }
             }
         }
+        for (one, two) in [(a, b), (b, a)] {
+            let [one, two] = placed(&mut m, one, two, FIT);
+            let (got, work, _) = relation_within(&m, one, two, &contact_tolerance());
+            println!("{name}, to fit: {got:?} {work}");
+            if matches!(got, Ok(Touch | Apart)) {
+                wrong.push(format!("{name}, to fit: {got:?} {work}"));
+            }
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -1117,6 +1181,12 @@ fn flush_parts_side_by_side_touch() {
                     wrong.push(format!("{name}, {bound:?}, {pose}: {got:?} {work}"));
                 }
             }
+        }
+        let [a, b] = placed(&mut m, a, b, FIT);
+        let (got, work, _) = relation_within(&m, a, b, &contact_tolerance());
+        println!("{name}, to fit: {got:?} {work}");
+        if got != Ok(Touch) {
+            wrong.push(format!("{name}, to fit: {got:?} {work}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -1242,6 +1312,29 @@ fn random_solids_of_cubes_agree_with_counting() {
             *tally.entry(format!("{kind} {want:?}: {said}")).or_default() += 1;
             if got != Ok(want) && (bound.is_none() || got.is_ok()) {
                 wrong.push(format!("{case}, {bound:?}: {want:?} but {got:?} {work}"));
+            }
+        }
+        let [a0, b0] = [a, b];
+        let [a, b] = placed(&mut m, a, b, FIT);
+        let (got, work, _) = relation_within(&m, a, b, &contact_tolerance());
+        let said = got
+            .as_ref()
+            .map_or("undecided".into(), |got| format!("{got:?}"));
+        *tally.entry(format!("to fit {want:?}: {said}")).or_default() += 1;
+        if got != Ok(want) {
+            wrong.push(format!("{case}, to fit: {want:?} but {got:?} {work}"));
+        }
+        // Off along every axis by more than the tolerance, nothing touches.
+        if want == Touch {
+            let off = [0, 1, 2].map(|i| if case >> i & 1 == 0 { 1.3e-6 } else { -1.3e-6 });
+            let [a, b] = placed(&mut m, a0, b0, off);
+            let (got, work, _) = relation_within(&m, a, b, &contact_tolerance());
+            let said = got
+                .as_ref()
+                .map_or("undecided".into(), |got| format!("{got:?}"));
+            *tally.entry(format!("just off: {said}")).or_default() += 1;
+            if got == Ok(Touch) {
+                wrong.push(format!("{case}, off by {off:?}: {got:?} {work}"));
             }
         }
     }

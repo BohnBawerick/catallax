@@ -56,7 +56,12 @@ pub enum EdgeProofOutcome {
 /// A proof result tied to one edge of the input part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeProof {
-    /// Edge identifier in this part.
+    /// Which body of the part the edge is in, counted as the part holds its
+    /// bodies: 0 for a part that is one body. An opened file holds each body
+    /// as it opened, and an exact body's edge handles are its own model's, so
+    /// two bodies may give the same key.
+    pub body: usize,
+    /// Edge identifier in that body.
     pub edge: EdgeProofKey,
     /// Result after checking the edge's face uses.
     pub outcome: EdgeProofOutcome,
@@ -167,6 +172,7 @@ pub fn prove_exact_edges(
             Ok(Rational::zero())
         });
         report.push(EdgeProof {
+            body: 0,
             edge: EdgeProofKey::Exact(id),
             outcome,
         });
@@ -294,6 +300,7 @@ fn prove_numerical_selection(
         });
         remaining -= 1;
         report.push(EdgeProof {
+            body: 0,
             edge: EdgeProofKey::Numerical(edge.key.clone()),
             outcome,
         });

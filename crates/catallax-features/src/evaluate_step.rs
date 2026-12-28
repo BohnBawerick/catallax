@@ -282,13 +282,18 @@ pub(super) fn run(
 }
 
 /// Whether a round or bevel was refused for what it asks, which no other
-/// construction can make good: a reference that names two edges as well, an
+/// construction can make good: a radius law that names several edges, an
 /// edge given its two distances both ways, a size that is not positive.
+///
+/// A point that is as near to two edges is not among these. Whether it is
+/// depends on how the file cuts its edges: a point at the place where a file
+/// cuts one edge in two is as near to both pieces, and the construction
+/// within a tolerance joins the pieces before it chooses. Where the point is
+/// as near to two edges that are two, that construction says so too.
 fn own_fault(refusal: &Refusal) -> bool {
     matches!(
         refusal.code,
-        "recipe.ambiguous-reference"
-            | "fillet.ambiguous-edge"
+        "fillet.ambiguous-edge"
             | "chamfer.ambiguous-order"
             | "chamfer.conflicting-distances"
             | "fillet.non-positive-radius"
@@ -2329,5 +2334,7 @@ mod tests {
             ""
         )));
         assert!(!own_fault(&exact()));
+        // A point as near to two edges may be at a cut of one edge.
+        assert!(!own_fault(&Refusal::new("recipe.ambiguous-reference", "")));
     }
 }

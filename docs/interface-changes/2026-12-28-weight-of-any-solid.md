@@ -4,7 +4,7 @@ Pieces: 6 (measurement), 8 (STEP import)
 
 Change: new `catallax_measure::weigh`. `weigh_body`, `weigh_numerical` and `weigh` give the volume, area, centre of mass, inertia and each face's area and middle of a closed solid, each with a stated error. `catallax_import::tolerant::edit::weigh_opened` and `EditSolid::weigh` do so for opened and edited solids. A body of another kind implements `Carrier` for its surfaces and `Path` for its curves.
 
-The `Accuracy` of a centre of mass and of an inertia tensor is now held to the size of the whole, no longer to each number by itself. The coordinates of a centre may be as wide as `relative` times the largest coordinate plus the size of the solid, and the entries of a tensor as wide as `relative` times its largest entry. A `relative` of 0 keeps the old meaning. `mass_properties`, `volume_area_centroid`, `centroid`, `inertia` and the properties of offset prisms follow it.
+The `Accuracy` of a centre of mass and of an inertia tensor is now held to the size of the whole, no longer to each number by itself. The coordinates of a centre may be as wide as `relative` times the largest coordinate plus the size of the solid, and the entries of a tensor as wide as `relative` times its largest entry. With a `relative` of 0 only `absolute` counts. `mass_properties`, `volume_area_centroid`, `centroid`, `inertia` and the properties of offset prisms follow it.
 
 Why: only an exact solid could be measured, so an application had to weigh every other one from its triangles. And a coordinate or product of inertia that is exactly zero was asked for to 1e-30 mm, whatever the size of the part. That took most of the time of a proof.
 

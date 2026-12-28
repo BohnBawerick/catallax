@@ -46,8 +46,13 @@ type Sums = [f64; COUNT];
 /// How the size of each property grows with the size of the solid.
 const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2, 0];
 
-/// Stretches one edge is cut into at most.
-const PANELS: usize = 4096;
+/// Stretches of one edge that are halved at most. One that would need more keeps the
+/// error it has.
+const HALVED: usize = 4096;
+/// Places at which one edge is cut because it leaves a stretch of the parameters. An edge
+/// that would need more runs to and fro over a knot and is refused: a table is never read
+/// outside its stretch.
+const CUTS: usize = 1 << 17;
 /// The share of a stretch between knots that counts as being at its end.
 const AT_KNOT: f64 = 1e-9;
 /// The share of an edge at which the parameters are read beside a pole.
@@ -1166,18 +1171,22 @@ fn round(
         .map(|pair| ([pair[0], pair[1]], 0))
         .collect();
     let rule = kronrod();
-    let mut panels = 0;
+    let (mut halved, mut cuts) = (0, 0);
     while let Some(([from, to], depth)) = stack.pop() {
-        panels += 1;
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut nodes = Vec::with_capacity(rule.len());
         for [x, ..] in &rule {
             nodes.push((middle + half * x, piece.at(middle + half * x, by)?));
         }
         let cells = [0, 1].map(|i| inner.grids[i].cell(nodes[7].1.uv[i]));
-        if panels < PANELS
-            && let Some(cut) = leaves(piece, by, &inner.grids, cells, &nodes)?
-        {
+        if let Some(cut) = leaves(piece, by, &inner.grids, cells, &nodes)? {
+            cuts += 1;
+            if cuts > CUTS {
+                return Err(refuse(
+                    "measure.edge-lost",
+                    "an edge runs to and fro between two stretches of its face",
+                ));
+            }
             stack.push(([cut, to], depth));
             stack.push(([from, cut], depth));
             continue;
@@ -1222,7 +1231,8 @@ fn round(
             let room = allowed[k] * (2.0 * half.abs() / whole);
             settled &= own.error[k] <= room.max(1e-14 * own.size[k]);
         }
-        if !settled && depth < 40 && panels < PANELS {
+        if !settled && depth < 40 && halved < HALVED {
+            halved += 1;
             stack.push(([middle, to], depth + 1));
             stack.push(([from, middle], depth + 1));
             continue;

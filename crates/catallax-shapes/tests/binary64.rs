@@ -1139,3 +1139,54 @@ fn a_long_thin_closed_face_is_never_answered_with_its_far_side() {
         }
     }
 }
+
+/// Wherever steps end inside a surface, nothing is left that pulls them on: for
+/// points nearer than the surface bends, as far and much farther, from starts
+/// close by and across the whole face. Steps that once came no nearer have to
+/// find back to full ones.
+#[test]
+fn steps_end_where_nothing_pulls_on() {
+    let mut dice = Dice(16);
+    let mut ended = 0;
+    for turn in 0..60 {
+        let wave = [0.05, 0.4, 1.5][turn % 3];
+        let controls = (0..49)
+            .map(|k| {
+                let w = if turn % 2 == 0 {
+                    1.0
+                } else {
+                    dice.between(0.5, 2.0)
+                };
+                let (x, y) = ((k / 7) as f64, (k % 7) as f64);
+                [w * (x + 0.4 * y), w * y, w * dice.between(-wave, wave), w]
+            })
+            .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+        let net = Net::new([3, 3], [knots.clone(), knots], controls).unwrap();
+        for k in 0..200 {
+            let [near, start] = [0, 1].map(|_| [0, 1].map(|_| dice.between(0.0, 4.0)));
+            let target = add(net.point(near), dice.vector([0.1, 1.0, 5.0, 40.0][k % 4]));
+            let stop = net.grain(target);
+            let jet = |uv| Some(net.jet(uv, Knot::Starts));
+            let limits = net.domain().map(Some);
+            let found = climb(jet, target, start, limits, [false; 2], stop).unwrap();
+            // At a border or a knot the surface may bend otherwise beside it.
+            let inside = found.uv.iter().all(|t| (t - t.round()).abs() > 1e-9);
+            if !inside {
+                continue;
+            }
+            ended += 1;
+            let at = net.jet(found.uv, Knot::Starts);
+            let r = sub(target, at.p);
+            for d in at.d {
+                let pull = dot(r, d).abs() / length(d);
+                assert!(
+                    pull <= 64.0 * stop,
+                    "{target:?} from {start:?}: a pull of {pull:e} is left at {:?}",
+                    found.uv
+                );
+            }
+        }
+    }
+    assert!(ended > 3000, "{ended}");
+}

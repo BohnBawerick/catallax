@@ -494,7 +494,7 @@ impl Curve {
         (p, d)
     }
     /// The point and its first two derivatives.
-    fn jet(&self, t: f64) -> [V; 3] {
+    pub(super) fn jet(&self, t: f64) -> [V; 3] {
         match self {
             Self::Line { o, d } => [along(*o, *d, t), *d, [0.0; 3]],
             Self::Spline(s) => {

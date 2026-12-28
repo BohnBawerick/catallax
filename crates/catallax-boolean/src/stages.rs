@@ -232,17 +232,19 @@ fn excludes_finite_point(
 pub(crate) fn classify_piece(
     model: &mut Model,
     piece: FaceId,
-    other: BodyId,
-    other_faces: &[FaceId],
+    other: &crate::containment::Target,
     dec: &mut Decider,
 ) -> Result<(FaceClass, Option<FaceId>), Refusal> {
     let face = model.face(piece).clone();
     let mut counterpart = None;
     let class = crate::points::find(model, piece, dec, |model, point, rational, dec| {
-        for &other_face in other_faces {
-            let opposite = model.face(other_face).clone();
+        for &other_face in other.faces.iter() {
             // A counterpart must contain this witness on its finite support.
             // Exclusion here asserts no equality or separation of carriers.
+            if other.excludes(model, other_face, rational) {
+                continue;
+            }
+            let opposite = model.face(other_face).clone();
             if face.surface != opposite.surface
                 && excludes_finite_point(model.geom().surface(opposite.surface), rational, dec)?
             {
@@ -285,7 +287,7 @@ pub(crate) fn classify_piece(
                 }));
             }
         }
-        match crate::classify_point(model, other, rational, dec) {
+        match crate::containment::classify_in(model, other, rational, dec) {
             Outcome::Proven(crate::Containment::Inside) => Ok(Some(FaceClass::Inside)),
             Outcome::Proven(crate::Containment::Outside) => Ok(Some(FaceClass::Outside)),
             Outcome::ProvenCoincident(_) => Ok(None),
@@ -310,7 +312,7 @@ pub fn classify(
         (&imprinted.first, imprinted.b),
         (&imprinted.second, imprinted.a),
     ] {
-        let other_faces = model.faces_of_body(other);
+        let other = crate::containment::Target::new(model, other);
         // Each piece is classified on its own. Other threads classify later
         // pieces whole, each on a copy of the model as it was when the loop
         // was handed over. This thread takes such a result when the piece
@@ -330,14 +332,14 @@ pub fn classify(
                 index,
                 dec,
                 || {
-                    let (base, pieces, other_faces) = (
+                    let (base, pieces, other) = (
                         std::sync::Arc::new(model.clone()),
                         pieces.clone(),
-                        other_faces.clone(),
+                        other.clone(),
                     );
                     move |index: usize, dec: &mut Decider| {
                         crate::geometry::plan(&base, |model| {
-                            classify_piece(model, pieces[index], other, &other_faces, dec)
+                            classify_piece(model, pieces[index], &other, dec)
                         })
                     }
                 },
@@ -347,7 +349,7 @@ pub fn classify(
             let (class, counterpart) = match planned {
                 Some(planned) => planned.commit(model),
                 None => crate::geometry::on_a_copy(model, |model| {
-                    classify_piece(model, piece, other, &other_faces, dec)
+                    classify_piece(model, piece, &other, dec)
                 }),
             }?;
             classes.insert(piece, class);

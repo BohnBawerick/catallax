@@ -67,12 +67,7 @@ impl BSplineCurve {
     ) -> Result<Self, Refusal> {
         validate_axis(degree, &knots, homogeneous.len(), dec)?;
         let data = validate_homogeneous(&homogeneous, dec)?;
-        let net = Net {
-            degrees: [degree, 0],
-            knots: [knots.into(), Arc::from([Rational::zero(), Rational::one()])],
-            count: [homogeneous.len(), 1],
-            controls: homogeneous,
-        };
+        let net = curve_net(degree, knots.into(), homogeneous);
         Ok(Self::from_net(
             net,
             data.controls,

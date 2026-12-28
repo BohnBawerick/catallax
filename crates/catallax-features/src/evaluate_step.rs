@@ -1173,18 +1173,7 @@ fn build(
                         Ok(tool.starting(start))
                     })
                     .collect::<Result<Vec<_>, Refusal>>()?;
-                let mut disjoint = true;
-                for i in 0..tools.len() {
-                    for other in &tools[..i] {
-                        if !tools[i].disjoint(other, dec)? {
-                            disjoint = false;
-                            break;
-                        }
-                    }
-                    if !disjoint {
-                        break;
-                    }
-                }
+                let disjoint = crate::hole::HoleTool::all_disjoint(&tools, dec)?;
                 if disjoint && !tools.is_empty() {
                     let mut lumps = Vec::new();
                     for (tool, placement) in tools.iter().zip(at) {

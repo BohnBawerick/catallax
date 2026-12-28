@@ -2,6 +2,7 @@
 
 use crate::Containment;
 use crate::geometry::{r, refusal, sign, undecided};
+use crate::graph::FaceFilters;
 use crate::region::{Location, locate};
 use catallax_intersect::{
     Contact, CurveSurface, intersect_curve_surface, intersect_curve_surface_with_line_parameter,
@@ -9,6 +10,35 @@ use catallax_intersect::{
 use catallax_numbers::{Coincidence, Decider, Outcome, Refusal, Sign, ZeroProof};
 use catallax_shapes::{Curve, Line, Point3, PointDef, RVector3, SplineSupport, Surface, Vector3};
 use catallax_topology::{BodyId, BodyKind, FaceId, Loop, Model, Sense, SplinePrism};
+use std::sync::Arc;
+
+/// The body that points are placed in: its faces, and a box round each, so
+/// that a point or a ray meets the faces near it and no others. A box is made
+/// when it is first asked for and serves every later point.
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub(crate) body: BodyId,
+    pub(crate) faces: Arc<[FaceId]>,
+    filters: Arc<FaceFilters>,
+    closed: bool,
+}
+
+impl Target {
+    pub(crate) fn new(model: &Model, body: BodyId) -> Self {
+        let faces = model.faces_of_body(body);
+        Self {
+            body,
+            filters: FaceFilters::of(&faces),
+            faces: faces.into(),
+            closed: shells_closed(model, body),
+        }
+    }
+
+    /// Whether a face's box leaves the point out.
+    pub(crate) fn excludes(&self, model: &Model, face: FaceId, point: &Point3) -> bool {
+        self.filters.excludes(model, face, point)
+    }
+}
 
 pub(crate) fn faces(
     model: &mut Model,
@@ -16,7 +46,17 @@ pub(crate) fn faces(
     point: &Point3,
     dec: &mut Decider,
 ) -> Outcome<Containment> {
-    match classify(model, faces, point, dec) {
+    faces_near(model, faces, &FaceFilters::of(faces), point, dec)
+}
+
+fn faces_near(
+    model: &mut Model,
+    faces: &[FaceId],
+    filters: &Arc<FaceFilters>,
+    point: &Point3,
+    dec: &mut Decider,
+) -> Outcome<Containment> {
+    match classify(model, faces, filters, point, dec) {
         Ok(Some(value)) => Outcome::Proven(value),
         Ok(None) => Outcome::ProvenCoincident(Coincidence {
             proof: ZeroProof::ExactArithmetic,
@@ -70,6 +110,7 @@ fn on_face(
 fn classify(
     model: &mut Model,
     faces: &[FaceId],
+    filters: &Arc<FaceFilters>,
     point: &Point3,
     dec: &mut Decider,
 ) -> Result<Option<Containment>, Refusal> {
@@ -88,18 +129,21 @@ fn classify(
         let _span_task = span_tasks.task();
         ahead.at(index, || {
             let (model, faces, point) = (model.clone(), faces.to_vec(), point.clone());
+            let filters = filters.clone();
             move |index: usize, dec: &mut Decider| {
-                let _ = on_face(&mut model.clone(), faces[index], query, &point, dec);
+                if !filters.excludes(&model, faces[index], &point) {
+                    let _ = on_face(&mut model.clone(), faces[index], query, &point, dec);
+                }
             }
         });
-        if on_face(model, face, query, point, dec)? {
+        if !filters.excludes(model, face, point) && on_face(model, face, query, point, dec)? {
             return Ok(None);
         }
     }
     drop(ahead);
     #[cfg(feature = "work-span")]
     drop(span_tasks);
-    if let Some(found) = wall_parity(model, faces, point, dec)? {
+    if let Some(found) = wall_parity(model, faces, filters, point, dec)? {
         return Ok(Some(found));
     }
     let substitute = faces.iter().any(|&face| algebraic_spline(model, face));
@@ -114,6 +158,7 @@ fn classify(
     if let Some(found) = clear_parity(
         model,
         faces,
+        filters,
         point,
         normal.as_ref().map(|(_, direction)| direction),
         dec,
@@ -127,7 +172,8 @@ fn classify(
         // clear of every curved face, a ray aimed at a plane's origin that
         // they do prove clear is counted first.
         if let Some(aimed) = aimed_past_curved(model, faces, point, &direction)
-            && let Some(inside) = ray_parity_owned(model, faces, point, aimed, substitute, dec)?
+            && let Some(inside) =
+                ray_parity_owned(model, faces, filters, point, aimed, substitute, dec)?
         {
             return Ok(Some(if inside {
                 Containment::Inside
@@ -135,7 +181,9 @@ fn classify(
                 Containment::Outside
             }));
         }
-        if let Some(inside) = ray_parity_owned(model, faces, point, direction, substitute, dec)? {
+        if let Some(inside) =
+            ray_parity_owned(model, faces, filters, point, direction, substitute, dec)?
+        {
             return Ok(Some(if inside {
                 Containment::Inside
             } else {
@@ -162,7 +210,9 @@ fn classify(
             continue;
         }
         let direction = RVector3::new(r(1), a, b).to_real();
-        if let Some(inside) = ray_parity_owned(model, faces, point, direction, substitute, dec)? {
+        if let Some(inside) =
+            ray_parity_owned(model, faces, filters, point, direction, substitute, dec)?
+        {
             return Ok(Some(if inside {
                 Containment::Inside
             } else {
@@ -197,7 +247,13 @@ fn aimed_past_curved(
             .iter()
             .all(|support| crate::carrier_bounds::ray_misses_patch(support, point, direction))
     };
-    if curved.is_empty() || clear(normal) {
+    // Nothing here proves a ray clear of any other curved support.
+    if curved.is_empty()
+        || curved
+            .iter()
+            .any(|support| !matches!(support, Surface::BSpline(_)))
+        || clear(normal)
+    {
         return None;
     }
     faces.iter().find_map(|&face| {
@@ -255,6 +311,7 @@ fn clear_directions() -> Vec<RVector3> {
 fn wall_parity(
     model: &mut Model,
     faces: &[FaceId],
+    filters: &Arc<FaceFilters>,
     point: &Point3,
     dec: &mut Decider,
 ) -> Result<Option<Containment>, Refusal> {
@@ -293,7 +350,7 @@ fn wall_parity(
         })
     };
     let ray = |model: &mut Model, direction, dec: &mut Decider| match ray_parity_owned(
-        model, &others, point, direction, false, dec,
+        model, &others, filters, point, direction, false, dec,
     ) {
         Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
         result => result,
@@ -383,6 +440,7 @@ fn algebraic_spline(model: &Model, face: FaceId) -> bool {
 fn clear_parity(
     model: &mut Model,
     faces: &[FaceId],
+    filters: &Arc<FaceFilters>,
     point: &Point3,
     preferred: Option<&Vector3>,
     dec: &mut Decider,
@@ -412,7 +470,7 @@ fn clear_parity(
             continue;
         }
         dec.charge_work(1)?;
-        match ray_parity_owned(model, &others, point, direction, true, dec) {
+        match ray_parity_owned(model, &others, filters, point, direction, true, dec) {
             Ok(Some(inside)) => {
                 return Ok(Some(if inside {
                     Containment::Inside
@@ -434,9 +492,16 @@ fn ray_crossings(
     model: &mut Model,
     curve: catallax_shapes::CurveId,
     face: FaceId,
+    filters: &FaceFilters,
     substitute: bool,
     dec: &mut Decider,
 ) -> Result<Option<usize>, Refusal> {
+    // Most faces of a large body are nowhere near the ray.
+    if let Curve::Line(line) = model.geom().curve(curve)
+        && filters.misses_ray(model, face, &line.origin, &line.dir)
+    {
+        return Ok(Some(0));
+    }
     let surface = model.face(face).surface;
     // A ray clear of a patch's control nets does not cross the patch.
     if let Curve::Line(line) = model.geom().curve(curve)
@@ -560,7 +625,8 @@ pub(crate) fn ray_parity(
     direction: &Vector3,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
-    ray_parity_owned(model, faces, point, direction.clone(), false, dec)
+    let filters = FaceFilters::of(faces);
+    ray_parity_owned(model, faces, &filters, point, direction.clone(), false, dec)
 }
 /// As [`ray_parity`]. With `substitute`, for a body with algebraic spline
 /// faces, the ray meets planes by substitution: its origin is then often an
@@ -570,6 +636,7 @@ pub(crate) fn ray_parity(
 fn ray_parity_owned(
     model: &mut Model,
     faces: &[FaceId],
+    filters: &Arc<FaceFilters>,
     point: &Point3,
     direction: Vector3,
     substitute: bool,
@@ -588,12 +655,13 @@ fn ray_parity_owned(
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
         ahead.at(index, || {
-            let (model, faces) = (model.clone(), faces.to_vec());
+            let (model, faces, filters) = (model.clone(), faces.to_vec(), filters.clone());
             move |index: usize, dec: &mut Decider| {
-                let _ = ray_crossings(&mut model.clone(), curve, faces[index], substitute, dec);
+                let (model, face) = (&mut model.clone(), faces[index]);
+                let _ = ray_crossings(model, curve, face, &filters, substitute, dec);
             }
         });
-        let Some(found) = ray_crossings(model, curve, face, substitute, dec)? else {
+        let Some(found) = ray_crossings(model, curve, face, filters, substitute, dec)? else {
             return Ok(None);
         };
         crossings += found;
@@ -661,15 +729,27 @@ pub(crate) fn classify_point(
     point: &Point3,
     dec: &mut Decider,
 ) -> Outcome<Containment> {
+    let target = Target::new(model, body);
+    classify_in(model, &target, point, dec)
+}
+
+/// [`classify_point`] for a body asked about many points.
+pub(crate) fn classify_in(
+    model: &mut Model,
+    target: &Target,
+    point: &Point3,
+    dec: &mut Decider,
+) -> Outcome<Containment> {
+    let body = target.body;
     match model.body(body).kind {
         BodyKind::Empty => Outcome::Proven(Containment::Outside),
         BodyKind::Solid => match prism(model, body, point, dec) {
             Ok(Some(answer)) => answer,
-            Ok(None) if !shells_closed(model, body) => Outcome::Refused(refusal(
+            Ok(None) if !target.closed => Outcome::Refused(refusal(
                 "boolean.not-solid",
                 "point containment requires closed shells",
             )),
-            Ok(None) => faces(model, &model.faces_of_body(body), point, dec),
+            Ok(None) => faces_near(model, &target.faces, &target.filters, point, dec),
             Err(error) => Outcome::Refused(error),
         },
         _ => Outcome::Refused(refusal(

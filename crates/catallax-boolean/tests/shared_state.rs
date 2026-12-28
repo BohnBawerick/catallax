@@ -51,6 +51,9 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "SERIES_RECIPROCALS",
         Kind::Uncharged,
     ),
+    // One sum of pi for each precision, for every request. It is not counted,
+    // whichever request fills it.
+    ("catallax-numbers/src/ball.rs", "PI", Kind::Uncharged),
     // Bounded diagnostic-code storage, never a geometric proof. Every read
     // charges its input bytes before lookup, whether the code is warm or cold.
     (
@@ -68,6 +71,12 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     (
         "catallax-numbers/src/transfer/json.rs",
         "decider",
+        Kind::PerThread,
+    ),
+    // Bytes of one JSON value that this encoding scope has still to pay for.
+    (
+        "catallax-numbers/src/transfer/json.rs",
+        "unpaid",
         Kind::PerThread,
     ),
     // Carries only this encoding scope's first refusal, never a cached proof.
@@ -228,6 +237,12 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     // exact arithmetic run uncounted, with no decision.
     (
         "catallax-shapes/src/bspline.rs",
+        "derivatives",
+        Kind::Uncharged,
+    ),
+    // The same for a curve.
+    (
+        "catallax-shapes/src/bspline/curve.rs",
         "derivatives",
         Kind::Uncharged,
     ),

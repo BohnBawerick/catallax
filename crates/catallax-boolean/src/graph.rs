@@ -1063,7 +1063,7 @@ enum Filter {
 
 pub(crate) struct FaceFilters(BTreeMap<FaceId, std::sync::OnceLock<Filter>>);
 
-fn boxes_apart(a: &HardwareBox, b: &HardwareBox) -> bool {
+pub(crate) fn boxes_apart(a: &HardwareBox, b: &HardwareBox) -> bool {
     (0..3).any(|axis| a[axis].hi() < b[axis].lo() || b[axis].hi() < a[axis].lo())
 }
 
@@ -1238,7 +1238,9 @@ fn spans_curve(model: &Model, edge: EdgeId) -> bool {
 
 /// A box around an edge's own stretch of its curve.
 pub(crate) fn edge_box(model: &Model, edge: EdgeId) -> Option<HardwareBox> {
-    conic_arc_box(model, edge).or_else(|| crate::carrier_bounds::edge_enclosure(model, edge))
+    catallax_numbers::uncounted_memo(|| {
+        conic_arc_box(model, edge).or_else(|| crate::carrier_bounds::edge_enclosure(model, edge))
+    })
 }
 
 /// A box around a face, where one is known.
@@ -1247,6 +1249,15 @@ pub(crate) fn face_bounds(model: &Model, face: FaceId) -> Option<HardwareBox> {
 }
 
 impl FaceFilters {
+    pub(crate) fn of<'a>(faces: impl IntoIterator<Item = &'a FaceId>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self(
+            faces
+                .into_iter()
+                .map(|&face| (face, std::sync::OnceLock::new()))
+                .collect(),
+        ))
+    }
+
     fn get(&self, model: &Model, face: FaceId) -> &Filter {
         self.0[&face].get_or_init(|| {
             let surface = model.geom().surface(model.face(face).surface);
@@ -1301,7 +1312,31 @@ impl FaceFilters {
         }
     }
 
-    fn excludes(&self, model: &Model, face: FaceId, position: &catallax_shapes::Point3) -> bool {
+    /// Whether a face's box holds no point of the ray from `origin` along
+    /// `direction`.
+    pub(crate) fn misses_ray(
+        &self,
+        model: &Model,
+        face: FaceId,
+        origin: &catallax_shapes::Point3,
+        direction: &catallax_shapes::Vector3,
+    ) -> bool {
+        self.bounds(model, face).is_some_and(|bounds| {
+            misses_line(
+                &bounds,
+                &point_box(origin),
+                &vector_box(direction),
+                [0.0, f64::INFINITY],
+            )
+        })
+    }
+
+    pub(crate) fn excludes(
+        &self,
+        model: &Model,
+        face: FaceId,
+        position: &catallax_shapes::Point3,
+    ) -> bool {
         match self.get(model, face) {
             Filter::Box(Some(bounds)) => crate::carrier_bounds::excludes_point(bounds, position),
             Filter::Patch(net) => net.misses_point(position),
@@ -1328,6 +1363,24 @@ fn plane_box(model: &Model, face: FaceId) -> Option<HardwareBox> {
         }
     }
     bounds
+}
+
+/// A box around a loop of edges.
+pub(crate) fn loop_box(model: &Model, lp: catallax_topology::LoopId) -> Option<HardwareBox> {
+    let Loop::Coedges(coedges) = model.loop_(lp) else {
+        return None;
+    };
+    catallax_numbers::uncounted_memo(|| {
+        let mut bounds: Option<HardwareBox> = None;
+        for &coedge in coedges {
+            let next = edge_box(model, model.coedge(coedge).edge)?;
+            bounds = Some(match bounds {
+                None => next,
+                Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+            });
+        }
+        bounds
+    })
 }
 
 /// A box around a cone or cylinder face.
@@ -1369,7 +1422,7 @@ fn ruled_box(model: &Model, face: FaceId) -> Option<HardwareBox> {
         return Some(bounds);
     };
     let apex = point_box(&cone.apex);
-    if misses_line(&bounds, &apex, &vector_box(&cone.axis)) {
+    if misses_line(&bounds, &apex, &vector_box(&cone.axis), WHOLE_LINE) {
         return Some(bounds);
     }
     Some(std::array::from_fn(|i| bounds[i].hull(&apex[i])))
@@ -1383,11 +1436,18 @@ fn vector_box(v: &catallax_shapes::Vector3) -> HardwareBox {
     [v.x.approx(), v.y.approx(), v.z.approx()]
 }
 
-/// Whether no point of the line through `origin` along `direction` lies in
-/// the box. A coordinate whose direction is not known to be zero or apart from
-/// zero leaves the line's parameter unconstrained there.
-fn misses_line(bounds: &HardwareBox, origin: &HardwareBox, direction: &HardwareBox) -> bool {
-    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+/// Every parameter of a line.
+const WHOLE_LINE: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+
+/// Whether no point of the line through `origin` along `direction`, between
+/// two parameters, lies in the box. A coordinate whose direction is not known to
+/// be zero or apart from zero leaves the line's parameter unconstrained there.
+fn misses_line(
+    bounds: &HardwareBox,
+    origin: &HardwareBox,
+    direction: &HardwareBox,
+    [mut lo, mut hi]: [f64; 2],
+) -> bool {
     for i in 0..3 {
         if direction[i].lo() == 0.0 && direction[i].hi() == 0.0 {
             if bounds[i].hi() < origin[i].lo() || origin[i].hi() < bounds[i].lo() {
@@ -2141,13 +2201,7 @@ fn section_inputs(
     });
     let mut pass = PairPass {
         // Carrier discovery visits even the faces excluded from membership.
-        filters: std::sync::Arc::new(FaceFilters(
-            face_order
-                .into_iter()
-                .flatten()
-                .map(|&id| (id, std::sync::OnceLock::new()))
-                .collect(),
-        )),
+        filters: FaceFilters::of(face_order.into_iter().flatten()),
         bounds: crate::bounds::FaceBounds::new(algebraic),
         trimmed,
         finite_bounds: crate::bounds::FaceBounds::new(false),
@@ -3313,7 +3367,7 @@ mod tests {
         let at = |v: f64| Interval::point(v).unwrap();
         let bounds = [span(-2.0, 2.0), span(-11.0, -10.0), span(8.0, 12.0)];
         let line = |origin: [f64; 3], direction: [Interval; 3]| {
-            misses_line(&bounds, &origin.map(at), &direction)
+            misses_line(&bounds, &origin.map(at), &direction, WHOLE_LINE)
         };
         // The z axis, and a line through the box along it.
         assert!(line([0.0, 0.0, -100.0], [at(0.0), at(0.0), at(1.0)]));

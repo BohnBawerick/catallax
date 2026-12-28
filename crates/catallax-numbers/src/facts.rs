@@ -101,14 +101,12 @@ pub struct FactBook<K: Clone + Ord> {
     span_subjects: crate::work_span::Entries,
 }
 
-// The handover keeps the recorded fields only, as it did before the index;
-// reading a book back rebuilds it, and the watch and work-span fields start
-// empty.
+// The handover keeps the facts and their classes. What else a book holds
+// follows from the facts, so reading a book back makes it again, and the
+// watch and work-span fields start empty.
 impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
     fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
         self.facts.write(writer)?;
-        self.keys.write(writer)?;
-        self.edges.write(writer)?;
         self.classes.write(writer)?;
         self.components.write(writer)
     }
@@ -117,18 +115,16 @@ impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
         let facts: Vector<Fact<K>> = Codec::read(reader)?;
         for (at, fact) in facts.iter().enumerate() {
             book.index(at, fact);
+            book.keys.insert(fact.key());
+            book.join_tangents(fact);
         }
         book.facts = facts;
-        book.keys = Codec::read(reader)?;
-        book.edges = Codec::read(reader)?;
         book.classes = Codec::read(reader)?;
         book.components = Codec::read(reader)?;
         Ok(book)
     }
     fn register(registry: &mut Registry) {
         registry.add::<Vector<Fact<K>>>();
-        registry.add::<OrdSet<(FactKind, K, K, Option<K>)>>();
-        registry.add::<OrdMap<(FactKind, K), OrdSet<K>>>();
         registry.add::<OrdMap<(FactKind, K), usize>>();
         registry.add::<Vector<Component>>();
     }
@@ -179,6 +175,19 @@ impl<K: Copy + Ord> FactBook<K> {
     }
 }
 
+impl<K: Copy + Ord> Fact<K> {
+    /// What tells this fact from others: a relation that holds both ways
+    /// names its lower subject first.
+    fn key(&self) -> (FactKind, K, K, Option<K>) {
+        let symmetric = self.kind != FactKind::Incident;
+        if symmetric && self.b < self.a {
+            (self.kind, self.b, self.a, self.at)
+        } else {
+            (self.kind, self.a, self.b, self.at)
+        }
+    }
+}
+
 impl<K: Copy + Ord> FactBook<K> {
     /// An empty book.
     pub fn new() -> Self {
@@ -204,14 +213,9 @@ impl<K: Copy + Ord> FactBook<K> {
         if fact.a == fact.b {
             return false;
         }
-        let symmetric = fact.kind != FactKind::Incident;
-        let (a, b) = if symmetric && fact.b < fact.a {
-            (fact.b, fact.a)
-        } else {
-            (fact.a, fact.b)
-        };
-        self.note(|| FactRead::Recorded(fact.kind, a, b, fact.at));
-        if self.keys.insert((fact.kind, a, b, fact.at)).is_some() {
+        let key = fact.key();
+        self.note(|| FactRead::Recorded(key.0, key.1, key.2, key.3));
+        if self.keys.insert(key).is_some() {
             return false;
         }
         #[cfg(feature = "work-span")]
@@ -223,16 +227,7 @@ impl<K: Copy + Ord> FactBook<K> {
                 self.span_subjects.write("fact tangents", 2 * id + 1);
             }
         }
-        if fact.kind == FactKind::Tangent {
-            self.edges
-                .entry((fact.kind, fact.a))
-                .or_default()
-                .insert(fact.b);
-            self.edges
-                .entry((fact.kind, fact.b))
-                .or_default()
-                .insert(fact.a);
-        }
+        self.join_tangents(&fact);
         match fact.kind {
             FactKind::Tangent => {}
             FactKind::Incident => {
@@ -257,6 +252,15 @@ impl<K: Copy + Ord> FactBook<K> {
         #[cfg(feature = "work-span")]
         self.span_subjects.write("fact list", u64::MAX);
         true
+    }
+
+    // Enters each subject of a tangency under the other.
+    fn join_tangents(&mut self, fact: &Fact<K>) {
+        if fact.kind == FactKind::Tangent {
+            for (a, b) in [(fact.a, fact.b), (fact.b, fact.a)] {
+                self.edges.entry((fact.kind, a)).or_default().insert(b);
+            }
+        }
     }
 
     // Enters the fact at position `at` under each subject it names.
@@ -667,21 +671,22 @@ mod watch_tests {
             assert!(book.record(recorded));
         }
 
+        // What follows from the facts is not written, and is there again.
         let mut decider = crate::Decider::default();
-        let mut legacy = Writer::new(&mut decider);
-        book.facts.write(&mut legacy).unwrap();
-        book.keys.write(&mut legacy).unwrap();
-        book.edges.write(&mut legacy).unwrap();
-        book.classes.write(&mut legacy).unwrap();
-        book.components.write(&mut legacy).unwrap();
+        let mut least = Writer::new(&mut decider);
+        book.facts.write(&mut least).unwrap();
+        book.classes.write(&mut least).unwrap();
+        book.components.write(&mut least).unwrap();
         let mut decider = crate::Decider::default();
         let mut current = Writer::new(&mut decider);
         book.write(&mut current).unwrap();
-        assert_eq!(current.written_bytes(), legacy.written_bytes());
+        assert_eq!(current.written_bytes(), least.written_bytes());
 
         let bytes = crate::transfer::encode(&book, &mut crate::Decider::default()).unwrap();
         let read: FactBook<u32> =
             crate::transfer::decode(&bytes, &mut crate::Decider::default()).unwrap();
+        assert_eq!(read.keys, book.keys);
+        assert_eq!(read.edges, book.edges);
         let expected: [&[&Fact<u32>]; 10] = [
             &[],
             &[&incident_12],

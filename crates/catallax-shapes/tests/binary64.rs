@@ -841,7 +841,7 @@ fn a_turned_curve_hides_nothing_however_far_its_axis_is() {
                         };
                         let out = far + 1.0 + dice.between(0.0, rough);
                         // Half of them lie in one plane with the axis.
-                        let lean = f64::from(turn % 4 / 2) * dice.between(-rough, rough);
+                        let lean = (turn % 4 / 2) as f64 * dice.between(-rough, rough);
                         // Half of them pass each point many times.
                         let up = if turn % 2 == 0 {
                             dice.between(0.0, 3.0 * rough)

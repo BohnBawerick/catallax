@@ -771,15 +771,19 @@ impl<'a> Move<'a> {
         self.moves.keys().copied().filter(has).collect()
     }
 
-    /// The shortest shift that takes a corner with every face there that moves.
+    /// The shift of a corner. Where a rounding ends at it, that is the
+    /// rounding's own: at the corner it is level with the flat, and its normal
+    /// there does not show that it also goes along the face it rests on. A
+    /// rounding between others has the longest, and theirs differ from it only
+    /// along themselves.
     fn lead(&self, v: usize) -> V {
-        let p = self.read.solid.vertices[v].p;
-        let asked = |face: &usize| {
-            let n = self.read.normal(*face, p);
-            (n, dot(self.moves[face], n))
-        };
-        let asked: Vec<(V, f64)> = self.members(v).iter().map(asked).collect();
-        shift(&asked, 1e-2 * self.by.abs()).unwrap_or(mul(self.n, self.by))
+        let longest = self
+            .members(v)
+            .into_iter()
+            .filter(|face| !self.flats.contains(face))
+            .map(|face| self.moves[&face])
+            .max_by(|a, b| norm(*a).total_cmp(&norm(*b)));
+        longest.unwrap_or(mul(self.n, self.by))
     }
 
     /// Where a corner of the border goes, as shares of the way with the place.
@@ -801,7 +805,7 @@ impl<'a> Move<'a> {
         // rounding does, and the corner is on it. Beside it the two faces are
         // level with each other, and say nothing of where along them it is.
         let round = |rim: &&Rim| rim.smooth && !self.flats.contains(&rim.own);
-        if let Some(k) = rims.iter().position(|rim| round(&rim)) {
+        if let Some(k) = rims.iter().position(round) {
             let (rim, other) = (rims[k], rims[1 - k]);
             let old = Run::of(&solid.edges[rim.edge], rim.forward);
             let curve = moved_curve(&old.curve, self.moves[&rim.own]);
@@ -1026,6 +1030,11 @@ struct Build<'a, 'b> {
     /// The new edges by the old ones.
     edges: BTreeMap<usize, (usize, Run)>,
     laid: Vec<Laid>,
+    /// The old edge that each of those is the new place of.
+    laid_for: Vec<usize>,
+    /// Edges that carry a moved rounding's border on past a face that cuts it,
+    /// each with the old edge it goes on from.
+    tails: Vec<(usize, Use)>,
     on: BTreeSet<usize>,
     settled: Vec<[Arc<Surface>; 2]>,
     /// Strips of faces that stay.
@@ -1057,6 +1066,8 @@ impl Move<'_> {
             inner: BTreeMap::new(),
             edges: BTreeMap::new(),
             laid: Vec::new(),
+            laid_for: Vec::new(),
+            tails: Vec::new(),
             on: BTreeSet::new(),
             settled: Vec::new(),
             strips: Vec::new(),
@@ -1099,6 +1110,19 @@ impl Move<'_> {
         }
         for face in own.moves.keys() {
             build.moved_face(*face, &rings, wide)?;
+        }
+        // A flat and a rounding end on each other as far as either goes: what
+        // cuts them both off cuts their border too.
+        for k in 0..build.laid.len() {
+            let Laid { face, .. } = build.laid[k];
+            let old = build.laid_for[k];
+            for (_, u) in build.tails.iter().filter(|(edge, _)| *edge == old) {
+                build.laid.push(Laid {
+                    edge: u.edge,
+                    face,
+                    forward: !u.forward,
+                });
+            }
         }
         let sheet = Sheet {
             solid: build.out,
@@ -1497,7 +1521,10 @@ impl Build<'_, '_> {
         let mut alive: Vec<usize> = (0..n).collect();
         // A border of a flat alone, or a part of one, may lose edges.
         let flat = |s: &Span| own.flats.contains(&s.rims[0].own);
-        while !one {
+        loop {
+            if one {
+                break;
+            }
             let m = alive.len();
             let mut next: Option<(f64, usize, V)> = None;
             for i in 0..m {
@@ -1536,7 +1563,9 @@ impl Build<'_, '_> {
                 dec.charge_work(32)?;
                 let Some(h) = gone else { continue };
                 if m <= 2 {
-                    return Err(stop("the face shrinks to nothing"));
+                    return Err(stop(
+                        "the faces round it close over it and nothing of it is left",
+                    ));
                 }
                 let holds = [a, s, c].map(|k| {
                     let rims = &spans[k].rims;
@@ -1580,12 +1609,10 @@ impl Build<'_, '_> {
                     made: None,
                 });
             }
-            let path = own.climb(
-                tip,
-                h.min(1.0 - 1e-9),
-                None,
-                [&last(&spans[a]), &spans[c].rims[0]],
-            )?;
+            let sides = [&last(&spans[a]), &spans[c].rims[0]];
+            let path = own
+                .climb(tip, h.min(1.0 - 1e-9), None, sides)
+                .map_err(|_| stop("the faces round it close over it and nothing of it is left"))?;
             corners.insert(
                 c,
                 Corner {
@@ -2004,7 +2031,7 @@ impl Build<'_, '_> {
                 laid.extend(
                     row.iter()
                         .filter(|u| !cut.contains(&u.edge))
-                        .filter_map(|u| new(self, u)),
+                        .filter_map(|u| Some((u.edge, new(self, u)?))),
                 );
                 continue;
             }
@@ -2044,11 +2071,14 @@ impl Build<'_, '_> {
             }
             loops.insert(0, row);
         }
-        self.laid.extend(laid.into_iter().map(|u| Laid {
-            edge: u.edge,
-            face: own,
-            forward: u.forward,
-        }));
+        for (old, u) in laid {
+            self.laid_for.push(old);
+            self.laid.push(Laid {
+                edge: u.edge,
+                face: own,
+                forward: u.forward,
+            });
+        }
         self.out.faces.push(Face {
             surface,
             same: f.same == kept,
@@ -2115,7 +2145,9 @@ impl Build<'_, '_> {
                 let t = if end { run.to } else { run.from };
                 let way = run.curve.tangent(t).unwrap_or([0.0; 3]);
                 let by = self.over(way, n);
-                parts.push(self.beyond(run, end, by, corner));
+                let tail = self.beyond(run, end, by, corner);
+                self.tails.push((row[at % count].edge, tail.0));
+                parts.push(tail);
             }
             let [(before, from), (after, to)] = [parts[0], parts[1]];
             let kept: Vec<Use> = (start..=last).map(|k| own(self, k)).collect();
@@ -2169,6 +2201,24 @@ fn once(lump: &Solid, face: usize, by: f64, dec: &mut Decider) -> Result<Solid, 
             Glued::Wide | Glued::Lost => return Err(stop("nothing is left of the body")),
         }
     };
+    // A face that is not there any more has gone through to the other side of
+    // the body, or into another part of it. Where neither is so, the faces
+    // beside it have closed over it.
+    let plane = &own.moved[&face].0;
+    if !made
+        .iter()
+        .any(|(f, _)| Arc::ptr_eq(&solid.faces[*f].surface, plane))
+    {
+        for p in read.points_in(face).into_iter().take(8) {
+            let q = along(p, own.n, by);
+            let inside = read.bounds.holds(q) && read.contains(q, dec)?;
+            if inside != (by > 0.0) {
+                return Err(stop(
+                    "the faces round it close over it and nothing of it is left",
+                ));
+            }
+        }
+    }
     // A strip is part of the face it carries on.
     let mut pieces: Vec<usize> = made
         .iter()
@@ -2396,7 +2446,7 @@ fn limited(lump: &Solid, face: usize, by: f64, why: Refusal, dec: &mut Decider) 
     };
     // The first step says whether it can move at all.
     let (mut good, mut bad) = (0.0, by);
-    for k in 0..9 {
+    for k in 0..7 {
         let next = if k == 0 {
             1e-2 * by
         } else {

@@ -419,6 +419,21 @@ impl<'a> Work<'a> {
                         continue;
                     }
                     dec.charge_work(1)?;
+                    // An edge of a face lies in the same surface carried on, all
+                    // of it. No search is needed to say so.
+                    let same = self.reads[side].users[edge].iter().any(|(own, _)| {
+                        let [a, b] = if side == 0 {
+                            [*own, face]
+                        } else {
+                            [face, *own]
+                        };
+                        sheet.is_some_and(|sheet| sheet.continues(self.reads[0].solid, a, b))
+                    });
+                    if same {
+                        let range = self.reads[side].solid.edges[edge].range;
+                        self.lies[side][edge].push((face, range));
+                        continue;
+                    }
                     let e = &self.reads[side].solid.edges[edge];
                     let surface = &self.reads[other].solid.faces[face].surface;
                     let known = self.known_to(reach);

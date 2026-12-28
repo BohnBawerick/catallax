@@ -397,9 +397,9 @@ impl DirectSolid {
             .0;
         }
         if let Some((face, by)) = self.flat_move(&edit)? {
-            // A body with a model of its own keeps one where the face, its
-            // neighbours and their corners have an exact construction.
-            let fitted = !matches!(self.body(), BodyView::Tolerant { .. });
+            // Where the face, its neighbours and their corners have an exact
+            // construction, the numerical checks admit the body as a whole.
+            let fitted = !matches!(self.material, Some(Material::Stated(_)));
             if fitted {
                 let made = catallax_numbers::refund_on_refusal(|| {
                     self.apply_fitted(edit.clone(), sewing.clone(), options.clone(), dec)

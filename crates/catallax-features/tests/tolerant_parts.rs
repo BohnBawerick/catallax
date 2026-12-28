@@ -30,6 +30,17 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
+/// The tolerance in millimetres that a result of either block states. The corner
+/// of the one is put where its three flats meet. The other keeps it, 0.003 mm off
+/// them, and says so.
+fn stated(which: &str) -> std::ops::Range<f64> {
+    if which == "numerical" {
+        0.0..1e-6
+    } else {
+        0.0029..0.01
+    }
+}
+
 struct Part {
     bytes: &'static [u8],
     sha256: String,
@@ -198,15 +209,11 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             ("pattern", &pattern[..], 2.0 * BLOCK, 2),
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
-            // Of the one block the corner is put where its three flats meet. The
-            // other keeps it, 0.003 mm off them, and says so.
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            let stated = if which == "numerical" {
-                0.0..1e-6
-            } else {
-                0.0029..0.01
-            };
-            assert!(stated.contains(&tolerance), "{which} {name}: {tolerance}");
+            assert!(
+                stated(which).contains(&tolerance),
+                "{which} {name}: {tolerance}"
+            );
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -1639,7 +1646,8 @@ fn a_hole_goes_where_a_person_puts_it() {
             }
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
-            assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
+            let tolerance = result.tolerance_mm().to_f64_nearest();
+            assert!(stated(which).contains(&tolerance), "{name}: {tolerance}");
             let solid =
                 EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
             let found = whole - volume_along(&solid);
@@ -1918,8 +1926,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        // Its loose corner is put where its flats meet.
-        assert!((0.0..1e-6).contains(&report.tolerance_mm));
+        assert!(stated("numerical").contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);

@@ -82,8 +82,11 @@ pub struct Nearest {
 /// Newton's method on the squared distance from a start, inside the limits.
 /// Where the distance bends the wrong way for it, or the step comes no nearer,
 /// the step is that of Gauss and Newton, shortened as Levenberg and Marquardt
-/// do. `round` marks a direction whose two limits are one place. `stop` is the
-/// length under which a move says nothing. `None` once `jet` gives none.
+/// do. `round` marks a direction whose two limits are one place. A place there
+/// has two names, and is given the one beside the start. `stop` is the length
+/// under which a move says nothing: a direction that moves the point by less
+/// from one limit to the other, as at a pole, keeps what the start has.
+/// `None` once `jet` gives none.
 pub fn climb(
     mut jet: impl FnMut(Uv) -> Option<Jet>,
     target: V,
@@ -101,16 +104,18 @@ pub fn climb(
             None => uv[i],
         })
     };
+    let wide = limits.map(|limit| limit.map_or(1.0, |[low, high]| high - low));
     // How each direction still pulls toward the target, which are held at a
-    // limit, and how long a move the greatest pull asks for.
+    // limit or by a pole, and how long a move the greatest pull asks for.
     let pulls = |uv: Uv, at: &Jet| {
         let r = sub(target, at.p);
         let mut pull = at.d.map(|d| dot(r, d));
         let held: [bool; 2] = std::array::from_fn(|i| {
-            !round[i]
-                && limits[i].is_some_and(|[low, high]| {
-                    (uv[i] <= low && pull[i] < 0.0) || (uv[i] >= high && pull[i] > 0.0)
-                })
+            length(at.d[i]) * wide[i] <= stop
+                || !round[i]
+                    && limits[i].is_some_and(|[low, high]| {
+                        (uv[i] <= low && pull[i] < 0.0) || (uv[i] >= high && pull[i] > 0.0)
+                    })
         });
         let mut most = 0.0_f64;
         for i in 0..2 {
@@ -214,6 +219,20 @@ pub fn climb(
             break;
         } else {
             damping = (8.0 * damping).max(0.01);
+        }
+    }
+    for i in 0..2 {
+        let (Some([low, high]), true) = (limits[i], round[i]) else {
+            continue;
+        };
+        let aside = (uv[i] - low).min(high - uv[i]);
+        let speed = length(at.d[i]);
+        if speed * wide[i] > stop && aside * speed <= stop && aside < 1e-3 * wide[i] {
+            uv[i] = if start[i] - low < high - start[i] {
+                low
+            } else {
+                high
+            };
         }
     }
     Some(Climb {

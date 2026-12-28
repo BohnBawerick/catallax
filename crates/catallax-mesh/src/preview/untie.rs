@@ -11,8 +11,8 @@
 //! drawn facing back. How often the boundary goes round a place says which it is:
 //! once on the face, not at all beside it, and once backwards on a flap (the winding
 //! number, as in `shell.rs`). The face across an edge still has the whole chord, so
-//! a thin triangle joins that to its two pieces. Every side is then run once each
-//! way, whatever crosses, and the body stays closed.
+//! a thin triangle joins that to its two pieces. Every side is then run as
+//! often one way as the other, whatever crosses, and the body stays closed.
 //!
 //! A flap wider than the chord target is no such thing: the boundary goes wrong, and
 //! the face is refused.

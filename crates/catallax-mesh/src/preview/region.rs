@@ -319,6 +319,7 @@ pub(super) fn draw(
             (cdt, Some(untied))
         }
     };
+    let cut = untied.is_some();
     seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
     finish_face(
         FaceOutput {
@@ -334,7 +335,7 @@ pub(super) fn draw(
         options,
         dec,
     )?;
-    let (against, mut border) = covered_once(&borders, start, mesh, dec)?;
+    let (against, mut border) = covered_once((&borders, cut), start, mesh, dec)?;
     if against {
         let triangles = &mut mesh.triangles[start..];
         for triangle in triangles.iter_mut() {
@@ -1011,8 +1012,12 @@ fn straight_cut([low, high]: [&[Node]; 2], frame: &Frame) -> Cut {
 /// that triangle: with a hole on the wrong side, some would be run backwards.
 /// Where all of them are, the triangles face against the boundary, and the answer
 /// is true. With it come the sides along the boundary, as the triangles run them.
+///
+/// Where the boundary was cut because it crosses itself, two pieces of it can lie on
+/// one line. Four triangles meet there, two that run the side each way: they cancel,
+/// and only what is left over counts.
 fn covered_once(
-    borders: &[Vec<usize>],
+    (borders, cut): (&[Vec<usize>], bool),
     start: usize,
     mesh: &PreviewMesh<String, String>,
     dec: &mut Decider,
@@ -1044,7 +1049,14 @@ fn covered_once(
         for (_, kind) in side {
             counts[*kind] += 1;
         }
-        let [there, back, chord, chord_back] = counts;
+        let [mut there, mut back, mut chord, mut chord_back] = counts;
+        if cut {
+            for [one, other] in [[&mut there, &mut back], [&mut chord, &mut chord_back]] {
+                let both = (*one).min(*other);
+                *one -= both;
+                *other -= both;
+            }
+        }
         if chord == chord_back && there == back && there <= 1 {
             continue;
         }
@@ -1243,6 +1255,7 @@ fn seam_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Triangle;
     use std::f64::consts::TAU;
 
     /// A ring's tube, or a straight one where the ring has no radius.
@@ -1572,5 +1585,31 @@ mod tests {
                 columns.len()
             );
         }
+    }
+
+    /// Four triangles on one side, two each way, close a face whose boundary was cut
+    /// and no other.
+    #[test]
+    fn sides_run_twice_each_way_cancel_where_the_boundary_was_cut() {
+        let triangle = |vertices| Triangle {
+            vertices,
+            face: String::new(),
+        };
+        let mesh = PreviewMesh {
+            positions: vec![[0.0; 3]; 6],
+            triangles: [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]
+                .map(triangle)
+                .into(),
+            ..PreviewMesh::default()
+        };
+        let borders = [vec![1, 2, 0, 3, 1], vec![1, 4, 0, 5, 1]];
+        let dec = &mut Decider::default();
+        let (against, border) = covered_once((&borders, true), 0, &mesh, dec).unwrap();
+        assert!(!against && border.len() == 8);
+        assert!(covered_once((&borders, false), 0, &mesh, dec).is_err());
+        // A side that is run more often one way than back is still a gap.
+        let mut open = mesh;
+        open.triangles.pop();
+        assert!(covered_once((&borders, true), 0, &open, dec).is_err());
     }
 }

@@ -30,7 +30,7 @@ The papers are cited from knowledge and were not reread.
 
 ## What it replaces
 
-The searches over all pairs in outlines, edge reuse and hole tools. The restart at the first coarse edge. The test of a cap against its convex hull. Separate meshing and measuring of turned copies. The rule that only the caps of a screw thread may keep a face without a cut. Format version 6 of a saved part, which can still be read.
+The searches over all pairs in outlines, edge reuse and hole tools. The restart at the first coarse edge. The test of a cap against its convex hull. Separate meshing and measuring of turned copies. The rule that only the caps of a screw thread may keep a face without a cut. Every format of a saved part before the present one: a part saved in one of them is refused.
 
 ## Proof
 

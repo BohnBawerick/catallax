@@ -303,23 +303,33 @@ fn seamed_cap(off: f64, side: f64, spline: bool) -> (Vec<u8>, f64) {
     )
 }
 
+/// A number in the twelve digits other programs write.
+fn written(value: f64) -> f64 {
+    format!("{value:.11e}").parse().unwrap()
+}
+
 /// The cap whose flat leans by `lean` and passes a pole of the ball `off` inside it,
 /// as other programs write it: the ball's part is two faces, which meet along the
 /// meridian that the flat leans to. Upright, the rim ends that meridian at one pole
 /// and passes close by the other.
+///
+/// In twelve digits, as they write it: the rim's own nearest point to a pole is then
+/// next to its corner there, and not on it.
 fn halved_cap(lean: f64, off: f64) -> (Vec<u8>, f64) {
     let mut f = File::default();
-    let up = [lean.sin(), 0., lean.cos()];
+    let up = [lean.sin(), 0., lean.cos()].map(written);
     let height = RADIUS * lean.cos() - off;
     let from_pole = lean + (height / RADIUS).acos();
-    let start = [RADIUS * from_pole.sin(), 0., RADIUS * from_pole.cos()];
-    let centre = up.map(|c| c * height);
-    let rim = (RADIUS * RADIUS - height * height).sqrt();
-    let toward: P = std::array::from_fn(|k| (start[k] - centre[k]) / rim);
+    let start = [RADIUS * from_pole.sin(), 0., RADIUS * from_pole.cos()].map(written);
+    let centre = up.map(|c| written(c * height));
+    let rim = written((RADIUS * RADIUS - height * height).sqrt());
+    let toward: P = std::array::from_fn(|k| written((start[k] - centre[k]) / rim));
     let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.");
     let flat = f.on("PLANE", [centre, up.map(|c| -c), toward], "");
     let [low, pole] = [start, [0., 0., RADIUS]].map(|p| f.vertex(p));
-    let circle = f.on("CIRCLE", [centre, up, toward], &format!("{rim:?}"));
+    // The circle starts on the other side, half a turn from the corner.
+    let away = toward.map(|c| -c);
+    let circle = f.on("CIRCLE", [centre, up, away], &format!("{rim:?}"));
     let (there, back) = (f.edge(low, pole, circle), f.edge(pole, low, circle));
     let circle = f.on("CIRCLE", [[0.; 3], [0., -1., 0.], X], "10.");
     let seam = f.edge(low, pole, circle);
@@ -497,9 +507,12 @@ fn cone_wedge(angle: f64) -> (Vec<u8>, f64) {
     let circle = f.on("CIRCLE", [[0.; 3], Z, X], "8.");
     let arc = f.edge(near.0, far.0, circle);
     let [out, back] = [(centre, near), (far, centre)].map(|(a, b)| f.segment(a, b));
-    let [rise, fall] = [(far, tip), (tip, near)].map(|(a, b)| f.segment(a, b));
+    // Both from their other end, and the cone's loop from the far corner, as
+    // OpenCASCADE writes them.
+    let [rise, fall] = [(tip, far), (near, tip)].map(|(a, b)| f.segment(a, b));
     let axis = f.segment(centre, tip);
-    let slope = (HEIGHT / TALL).atan();
+    // In twelve digits the cone's own point is a little off the corner there.
+    let slope = written((HEIGHT / TALL).atan());
     let cone = f.on(
         "CONICAL_SURFACE",
         [[0.; 3], DOWN, X],
@@ -508,7 +521,11 @@ fn cone_wedge(angle: f64) -> (Vec<u8>, f64) {
     let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
     let flats = [[0., -1., 0.], [-sin, cos, 0.]].map(|out| f.on("PLANE", [[0.; 3], out, Z], ""));
     let faces = [
-        f.face(cone, &[vec![(arc, true), (rise, true), (fall, true)]], true),
+        f.face(
+            cone,
+            &[vec![(rise, false), (fall, false), (arc, true)]],
+            true,
+        ),
         f.face(
             bottom,
             &[vec![(back, false), (arc, false), (out, false)]],
@@ -516,12 +533,12 @@ fn cone_wedge(angle: f64) -> (Vec<u8>, f64) {
         ),
         f.face(
             flats[0],
-            &[vec![(out, true), (fall, false), (axis, false)]],
+            &[vec![(out, true), (fall, true), (axis, false)]],
             true,
         ),
         f.face(
             flats[1],
-            &[vec![(back, true), (axis, true), (rise, false)]],
+            &[vec![(back, true), (axis, true), (rise, true)]],
             true,
         ),
     ];

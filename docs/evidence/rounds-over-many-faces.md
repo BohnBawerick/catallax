@@ -42,33 +42,35 @@ The search with first derivatives alone, the second formula past a border, halvi
 
 ## The nine rounds
 
-Times are for the round alone, before on a work PC that was busy with other runs, and now on two GitHub machines, which differ in speed. The volumes are OpenCASCADE 8.0.1's of the written file. It finds each of them valid, with one solid.
+Times are for the round alone, before on a work PC that was busy with other runs, and now on a GitHub machine. The volumes are OpenCASCADE 8.0.1's of the written file. It finds each of them valid, with one solid.
 
-| Round | Before | Now, faster machine | Now, slower machine | Volume | Planned |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Palm stone, 1 | 9.0 s | 1.6 s | 2.3 s | 112,463.0299 | |
-| Palm stone, 3 | 183.8 s | 1.9 s | 2.8 s | 111,836.7432 | 111,836.6 |
-| Grip, end and mouth, 2 | 18.3 s | 1.6 s and 0.5 s | 2.3 s and 0.7 s | 89,077.2457 | 89,077.2 |
-| Joint, base and mouth, 2 | 36.2 s | 3.3 s and 0.5 s | 4.6 s and 0.7 s | 139,727.7771 | 139,727.8 |
-| Mouse, 3 | 134.5 s | 2.8 s | 3.9 s | 142,191.9340 | |
-| Bottle, 4 | 18.2 s | 1.7 s | 2.5 s | 714,270.3555 | 714,270.4 |
-| Pod foot, 0.5 | 236.1 s | 1.9 s | 2.8 s | 245,597.3805 | |
-| Pod foot, 2 | refused | 2.7 s | 3.9 s | 245,858.5360 | |
-| Pod foot, 5 | refused | 2.9 s | 4.3 s | 247,109.7865 | 247,108.7 |
+| Round | Before | Now | Volume | Planned |
+| --- | ---: | ---: | ---: | ---: |
+| Palm stone, 1 | 9.0 s | 1.3 s | 112,463.0299 | |
+| Palm stone, 3 | 183.8 s | 1.7 s | 111,836.7432 | 111,836.6 |
+| Grip, end and mouth, 2 | 18.3 s | 1.4 s and 0.5 s | 89,077.2457 | 89,077.2 |
+| Joint, base and mouth, 2 | 36.2 s | 3.0 s and 0.5 s | 139,727.7771 | 139,727.8 |
+| Mouse, 3 | 134.5 s | 2.4 s | 142,191.9340 | |
+| Bottle, 4 | 18.2 s | 1.5 s | 714,270.3555 | 714,270.4 |
+| Pod foot, 0.5 | 236.1 s | 1.7 s | 245,597.3805 | |
+| Pod foot, 2 | refused | 2.4 s | 245,858.5360 | |
+| Pod foot, 5 | refused | 2.6 s | 247,109.7865 | 247,108.7 |
 
-The two rims of the grip and of the joint were timed one by one. The bottle is cut at 5 and 200 for its volume and at 8 and 203 for its times. The charged work of a round is 0.9 to 3.4 million units, of 20 million allowed. Every edge is within 0.000004 mm of its faces; before, two of these had gaps of 0.0004 and 0.0017 mm. The mouse, the bottle and the palm stone were also rounded from ten different edges of the rim each, before the last changes. All thirty built, with the same volume from every edge measured.
+GitHub machines differ in speed. A slower one took 1.5 times as long for the same work, up to 4.6 s for the joint.
+
+The two rims of the grip and of the joint were timed one by one. The bottle is cut at 5 and 200 for its volume and at 8 and 203 for its times. The charged work of a round is 0.9 to 3.1 million units, of 20 million allowed. Every edge is within 0.000004 mm of its faces; before, two of these had gaps of 0.0004 and 0.0017 mm. The mouse, the bottle and the palm stone were also rounded from ten different edges of the rim each, before the last changes. All thirty built, with the same volume from every edge measured.
 
 **Other sizes on the same forms.** These refused while the sizes of the plan built. In each a ball of that size goes all the way round, found by rolling it over the form's faces with nothing of this code.
 
-| Form, cut at | Radius | What refused it | Now, slower machine |
+| Form, cut at | Radius | What refused it | Now |
 | --- | --- | --- | ---: |
-| Mouse, 4 | 4.5 and 5.5 | a strip 0.013 or 0.1 mm wide that folded | 5.9 s and 5.3 s |
-| Mouse, 4 | 5 | the ball rests on two places | 7.6 s, within 0.00005 mm |
-| Mouse, 4 | 7 | planes square to the edge cross | 4.8 s |
-| Mouse, 0 | 8 and 12 | the same | 6.5 s and 3.7 s |
-| Palm stone, 0 | 12 | the same | 3.6 s |
-| Pod on its plate | 16 | the ball on the other side | 5.7 s |
-| Joint, 8 | 1 | a contact at the border 0.00001 mm from an edge's end | 5.0 s |
+| Mouse, 4 | 4.5 and 5.5 | a strip 0.013 or 0.1 mm wide that folded | 3.6 s and 3.3 s |
+| Mouse, 4 | 5 | the ball rests on two places | 4.6 s, within 0.00005 mm |
+| Mouse, 4 | 7 | planes square to the edge cross | 2.9 s |
+| Mouse, 0 | 8 and 12 | the same | 4.0 s and 2.2 s |
+| Palm stone, 0 | 12 | the same | 2.1 s |
+| Pod on its plate | 16 | the ball on the other side | 3.5 s |
+| Joint, 8 | 1 | a contact at the border 0.00001 mm from an edge's end | 3.0 s |
 
 The pod at 30 is refused as it should be: the plate is 90 mm wide and the ball leaves it. The refusal says "too large" and gives the place on the plate's edge.
 
@@ -89,25 +91,23 @@ The pod at 30 is refused as it should be: the plate is 90 mm wide and the ball l
 
 **Three rounds that an earlier version of this work lost** are among those that build. They are nir-099 at 3.4 on the edges near (22.533, -57.916, 39.964) and (-24.179, -62.079, 46.239), and nir-143 at 1.3 on the edge near (-7.081, 71.461, 132.472). The walls there are thinner than the round, so the face behind the wall cuts through the strips. Two strips met in an edge 0.0004 mm off one of them, kept as exact, and the corner on it was missed. Main builds these three; why its edge lies closer was not traced. Keeping the distance brought these back and 20 more that main refuses.
 
-**The 422 public files,** with cuts, holes, bosses, copies, fillets and chamfers, 4,626 steps:
+**The 422 public files,** with cuts, holes, bosses, copies, fillets and chamfers. Eleven of them are assemblies that open with every repeated part in place since batch 64, as OpenCASCADE reads them. The volumes to compare with are from before that, so they are left out here; on them main alone gives the same answers. The other 411 files take 4,527 steps. "Before" is main of 27 December, before it charged for reading a face's boundary.
 
-| | Main before | Now |
+| | Before | Now |
 | --- | ---: | ---: |
-| Right | 4,114 | 4,126 |
+| Right | 4,042 | 4,052 |
 | Exact | 294 | 294 |
 | Built, volume not OpenCASCADE's | 65 | 66 |
 | Built, a face left out of the picture | 2 | 2 |
-| Refused | 151 | 138 |
+| Refused | 124 | 113 |
 
 No step that was right is refused.
 
 | Change | Steps | Why |
 | --- | ---: | --- |
-| Refused, now right | 3 | aut-001 cut0, fin-018 pattern and gas-003 pattern ran out of work. They cost less now. |
+| Refused, now right | 1 | The pattern on fin-018 ran out of work. It costs less now. |
 | Refused, now right | 9 | Fillets on nir-151, nir-157, nir-170, nir-193, nir-194 and pri-006 (two) and chamfers on nir-138 and nir-143. OpenCASCADE's own body is invalid for six of them; on nir-143 it has a hundred times the part's volume. It finds these results valid. The ball rests on both faces at every point read on nir-193, nir-194 and pri-006, and on one at nearly every point on nir-170. |
 | Refused, now built, volume differs | 1 | A fillet on nir-139, by 0.12 percent. The ball rests on both faces at all 540 points read. |
-
-Eight of the steps that main lost to its own charge for reading a face's boundary still run out of work ([the page on parts](tolerant-parts.md)).
 
 The tests are in [`smooth_rim_rounds.rs`](../../crates/catallax-features/tests/smooth_rim_rounds.rs). They build the rims of forms as a recipe does, at the sizes above, and the rim of a spline prism that was turned off its axes in binary64. They find balls on the faces alone, hold the rounded body to one radius from each centre, and ask that its drawing closes. The lost corner has no test here: it needs an imported part, and those files are not part of this repository.
 
@@ -117,4 +117,4 @@ The tests are in [`smooth_rim_rounds.rs`](../../crates/catallax-features/tests/s
 - **"The strip runs into the body",** 63 rounds, mostly where a wall or a boss covers the contact on both sides.
 - **"A curve two faces share stops inside a face",** 17 rounds, from 51.
 - **One fillet on a coil,** nir-029 of the public files. An earlier version of this work built it, with a joint 0.00014 mm off that it kept as exact. Two corners lie 0.0009 mm apart there, and the round is refused, as on main.
-- **Time on slow machines.** Each of the nine takes under 5 s on both machines above. Of the other sizes, five take 5 to 8 s on the slower one.
+- **Time on slow machines.** The nine take under 5 s on both kinds of GitHub machine. Of the other sizes, the mouse at 5 and at 8 took 6.5 to 7.6 s on the slower kind, measured before the last merge with main. A busy PC takes longer.

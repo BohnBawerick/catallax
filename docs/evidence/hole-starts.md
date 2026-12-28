@@ -62,10 +62,10 @@ The field takes the same material at the places asked in twelve of these cases.
 
 | Result | Holes |
 | --- | ---: |
-| within 2 % of OpenCASCADE | 77 |
+| within 2 % of OpenCASCADE | 78 |
 | further off: two by the coarse sum on holes that only graze the part, one as before the change | 3 |
 | not comparable: one assembly file read whole, and one file with two solids in one place | 5 |
-| refused, each with the same words as before the change | 3 |
+| refused, each with the same words as before the change | 2 |
 
 The files that led to the change now agree with OpenCASCADE:
 

@@ -1,8 +1,8 @@
 //! Display sampling of admitted native carriers. No exact Model is fabricated.
 //!
-//! The carriers are sampled in binary64 through their display variants: the
-//! preview takes thousands of samples per face and claims no bound on any of
-//! them, and an enclosing evaluation of each costs a body's whole allowance.
+//! The carriers are sampled in binary64: the preview takes thousands of samples
+//! per face and claims no bound on any of them, and an enclosing evaluation of
+//! each costs a body's whole allowance.
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Write,
@@ -24,7 +24,7 @@ use super::{
     imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
         Limits, Region, TURN_DEPTH, bends, control, distance, draw, draw_other, failure,
-        fewest_chords, follows, turns_far,
+        fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
     turning::{Closure, Turning, closes},
@@ -51,7 +51,7 @@ fn point(value: &[Rational; 3]) -> Result<P, Refusal> {
     }
 }
 
-/// A retained native surface, made for display, with what closes its chart.
+/// A retained native surface with what closes its chart.
 pub(super) struct NativeChart {
     surface: NativeSurface,
     /// For each parameter axis along which the surface closes on itself,
@@ -189,7 +189,7 @@ impl SurfaceSamples for Carrier {
 }
 
 enum EdgeCarrier {
-    /// The retained native curve, made for display, and its end parameters.
+    /// The retained native curve and its end parameters.
     Native(NativeCurve, [f64; 2]),
     Line([P; 2]),
 }

@@ -724,7 +724,7 @@ fn recorded(
 ) -> Result<Recorded, Refusal> {
     let levers = RoundingLevers::of(written.0, written.1, dec)?;
     let rounding = RoundingError::bound(errors, levers)?;
-    let exact = largest_entity_tolerance(body, dec)? + rounding.bound_mm.clone();
+    let exact = body.tolerances().largest_mm() + rounding.bound_mm.clone();
     let text = exact.to_decimal_bounds(options.significant_digits).1;
     let tolerance_mm = Rational::parse(&text)
         .map_err(|_| bad("file-number", "recorded tolerance cannot be reread"))?;
@@ -738,18 +738,6 @@ fn recorded(
         text,
         rounding_text,
     })
-}
-
-/// The body's largest entity tolerance. A body read back from a handover
-/// written before the tolerance report has no report, so its largest is read
-/// from its checks and rule T1's floor, as the report would have read it.
-fn largest_entity_tolerance(body: &NumericalBody, dec: &mut Decider) -> Result<Rational, Refusal> {
-    let report = body.tolerances();
-    if !report.entities.is_empty() {
-        return Ok(report.largest_mm());
-    }
-    let floor = tolerance::BodyFrame::of(body.definition(), dec)?.floor_mm();
-    Ok(tolerance::largest_recorded(body.evidence()).max(floor))
 }
 
 /// The record of the tolerance: a description string of its own, after the

@@ -87,10 +87,13 @@ struct Budget {
     bits: u32,
     remaining: u64,
 }
+/// The precision of a coordinate, where nothing says that less will do.
+const BITS: u32 = 256;
+
 impl Budget {
-    fn new(dec: &Decider) -> Result<Self, Refusal> {
+    fn new(bits: u32, dec: &Decider) -> Result<Self, Refusal> {
         let policy = *dec.policy();
-        let bits = policy.max_precision_bits.min(256);
+        let bits = policy.max_precision_bits.min(bits);
         if bits == 0 || policy.max_work == 0 {
             return Err(budget());
         }
@@ -138,11 +141,18 @@ struct Query<'a> {
 }
 
 /// How far a body's vertices reach.
+///
+/// A piece of the body that is nowhere past these vertices moves no end of the box,
+/// and stands for the stretch between them. That stretch is rounded inward, so it
+/// is no bound of its own: whenever a piece is taken this way, the vertices
+/// themselves have to go into the box ([`Query::ends`]).
 struct Reach {
     /// On each axis, between the outermost vertices, rounded inward.
     between: Extrema,
     /// Those vertices, where the body was made.
     ends: [[Point3; 2]; 3],
+    /// Whether a piece was taken for the stretch between them.
+    used: std::cell::Cell<bool>,
 }
 
 impl Reach {
@@ -180,7 +190,14 @@ impl Reach {
                 max: between,
             },
             ends: found.map(|ends| ends.map(|(_, p)| p)),
+            used: std::cell::Cell::new(false),
         })
+    }
+
+    /// The stretch between the vertices, for a piece that is nowhere past them.
+    fn stretch(&self) -> Extrema {
+        self.used.set(true);
+        self.between.clone()
     }
 
     /// Whether a point is on no side of the body past its outermost vertices.
@@ -223,18 +240,41 @@ impl<'a> Query<'a> {
         controls
             .into_iter()
             .all(|point| held.holds(&self.twin, point))
-            .then(|| held.between.clone())
+            .then(|| held.stretch())
+    }
+
+    /// The outermost vertices as the body has them, where a piece was taken for the
+    /// stretch between them. Every such piece was proved to be on no side past
+    /// them, so with these the box holds it, however the stretch was rounded and
+    /// however sharply the turn was read.
+    fn ends(&mut self, dec: &Decider) -> Result<Option<Extrema>, Refusal> {
+        let Some(held) = self.held.as_ref().filter(|held| held.used.get()) else {
+            return Ok(None);
+        };
+        let mut total = None;
+        for (at, end) in held.ends.iter().flatten().enumerate() {
+            // One corner is often the end on several axes.
+            let same = |other: &Point3| {
+                other.x.same_node(&end.x) && other.y.same_node(&end.y) && other.z.same_node(&end.z)
+            };
+            if held.ends.iter().flatten().take(at).any(same) {
+                continue;
+            }
+            merge(&mut total, self.budget.point(&self.twin.point(end), dec)?);
+        }
+        Ok(total)
     }
 
     fn new(
         model: &'a Model,
         body: Option<BodyId>,
         accuracy: &'a Accuracy,
+        bits: u32,
         dec: &Decider,
     ) -> Result<Self, Refusal> {
-        let budget = Budget::new(dec)?;
+        let budget = Budget::new(bits, dec)?;
         let twin = match body {
-            Some(body) => finite_spline::Twin::of(model, body, budget.bits, dec)?,
+            Some(body) => finite_spline::Twin::of(model, body, bits, dec)?,
             None => finite_spline::Twin::default(),
         };
         Ok(Self {
@@ -603,7 +643,7 @@ impl<'a> Query<'a> {
             && let Some(bounds) = catallax_boolean::edge_bounds(self.model, self.twin.edge(id))
             && held.holds_box(&self.twin, &bounds)
         {
-            return Ok(held.between.clone());
+            return Ok(held.stretch());
         }
         let form = curve_form(self.model.geom(), edge.curve, dec)?;
         if matches!(
@@ -1028,13 +1068,48 @@ pub(crate) fn body(
     }
     // A turn by an angle puts the same few roots into every coordinate.
     catallax_numbers::reuse_operation_enclosures();
-    let mut query = Query::new(model, Some(body), accuracy, dec)?;
+    // What such a root costs grows fast with its precision. A copy is read as
+    // sharply as the accuracy needs and no sharper. The box holds the body at any
+    // precision, only its width depends on it.
+    let mut bits = if finite_spline::turned_by_root(model, body) {
+        FIRST_BITS
+    } else {
+        BITS
+    };
+    loop {
+        let answer = body_at(model, body, &faces, accuracy, bits, dec);
+        let sharp_enough = match &answer {
+            Ok(answer) => answer.marks.is_empty(),
+            Err(refusal) => refusal.code != "measure.budget-exhausted",
+        };
+        if sharp_enough || bits >= BITS.min(dec.policy().max_precision_bits) {
+            let answer = answer?;
+            return Ok(Answer::with_marks(Some(answer.value), answer.marks));
+        }
+        bits *= 2;
+    }
+}
+
+/// The precision that a copy turned by a root is read at first.
+const FIRST_BITS: u32 = 64;
+
+fn body_at(
+    model: &Model,
+    body: BodyId,
+    faces: &[FaceId],
+    accuracy: &Accuracy,
+    bits: u32,
+    dec: &mut Decider,
+) -> Answered<BoundingBox> {
+    let mut query = Query::new(model, Some(body), accuracy, bits, dec)?;
     let mut total = None;
-    for face in faces {
+    for &face in faces {
         merge(&mut total, query.face(face, dec)?);
     }
-    let answer = total.unwrap().finish(accuracy);
-    Ok(Answer::with_marks(Some(answer.value), answer.marks))
+    if let Some(ends) = query.ends(dec)? {
+        merge(&mut total, ends);
+    }
+    Ok(total.expect("a body with faces").finish(accuracy))
 }
 pub(crate) fn face(
     model: &Model,
@@ -1043,7 +1118,7 @@ pub(crate) fn face(
     dec: &mut Decider,
 ) -> Answered<BoundingBox> {
     accuracy.validate();
-    let mut query = Query::new(model, None, accuracy, dec)?;
+    let mut query = Query::new(model, None, accuracy, BITS, dec)?;
     let single = [face];
     let faces = model.face_chart_cover(face).unwrap_or(&single);
     let mut total = None;
@@ -1082,5 +1157,78 @@ mod undecided_evidence {
         let refusal = nonzero(&value, &mut starved()).unwrap_err();
         assert_eq!(refusal.code, "measure.bounds-not-separated");
         assert_eq!(refusal.undecided(), Some(&decision));
+    }
+}
+
+/// A box is a bound whatever its numbers were read to.
+#[cfg(test)]
+mod precision {
+    use super::*;
+    use catallax_numbers::StrictSign;
+    use catallax_shapes::{Isometry, Pose, RPoint3, RVector3, Rotation};
+
+    fn whole(x: i64, y: i64, z: i64) -> RVector3 {
+        RVector3::new(x.into(), y.into(), z.into())
+    }
+
+    #[test]
+    fn a_box_holds_a_turned_copy_at_any_precision() {
+        let dec = &mut Decider::default();
+        let accuracy = Accuracy::default();
+        let home = Pose::from_rational(
+            Rotation::identity(),
+            RVector3::new(Rational::from_ratio(1, 3).unwrap(), (-7).into(), 0.into()),
+        );
+        let mut model = Model::new();
+        let size = [
+            2.into(),
+            Rational::from_ratio(1, 7).unwrap(),
+            Rational::from_ratio(10, 3).unwrap(),
+        ];
+        let block = catallax_topology::block(&mut model, size, &home).unwrap();
+        let origin = RPoint3::new(0.into(), 0.into(), 0.into());
+        let mirror = Isometry::reflection(&origin, &whole(1, 2, 3)).unwrap();
+        let mut copies = Vec::new();
+        for (axis, angle) in [
+            (whole(0, 0, 1), 17),
+            (whole(1, 1, 0), 23),
+            (whole(3, -2, 5), 90),
+            (whole(1, 0, 0), 180),
+        ] {
+            let turn = Isometry::around_axis(&origin, &axis, &angle.into(), dec).unwrap();
+            for map in [turn.clone(), turn.then(&mirror)] {
+                copies.push(catallax_topology::transformed_body(
+                    &mut model,
+                    block,
+                    &map,
+                    Clone::clone,
+                ));
+            }
+        }
+        for body in copies {
+            let faces = model.faces_of_body(body);
+            for bits in [1, 2, 5, 11, 24, 53, 64, 128, 256] {
+                let found = body_at(&model, body, &faces, &accuracy, bits, dec)
+                    .unwrap()
+                    .value;
+                for vertex in model.vertices_of_body(body) {
+                    let p = model.geom().position(model.vertex(vertex).point);
+                    for (i, x) in [&p.x, &p.y, &p.z].into_iter().enumerate() {
+                        let low = x - &Real::from(found.min[i].clone());
+                        let high = &Real::from(found.max[i].clone()) - x;
+                        for room in [low, high] {
+                            assert!(
+                                matches!(
+                                    dec.sign(&room),
+                                    Outcome::Proven(StrictSign::Positive)
+                                        | Outcome::ProvenCoincident(_)
+                                ),
+                                "{body:?} at {bits} bits, axis {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

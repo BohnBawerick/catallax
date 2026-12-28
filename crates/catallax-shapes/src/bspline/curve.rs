@@ -1,15 +1,16 @@
 //! One-dimensional carriers, including exact views of clamped surface boundaries.
 
 use super::{
-    BSplineSurface, Net, bounds, de_boor, invalid, sole_control, validate_axis, validate_controls,
-    zero,
+    BSplineSurface, Net, bounds, de_boor, invalid, read_homogeneous, sole_control, validate_axis,
+    validate_controls, weighted, write_homogeneous, zero,
 };
 use crate::{Isometry, Point3, Pose, math};
+use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 use catallax_numbers::{
     Ball, Decider, Interval, Outcome, Rational, Real, RealPoly, Refusal, Sign, StrictSign,
     ZeroProof,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod construction;
 
@@ -45,7 +46,45 @@ impl SplineBoundary {
     }
 }
 
-#[derive(Debug, catallax_numbers::Transfer)]
+/// A curve's homogeneous value net and its first and second derivative nets,
+/// which are made on first use: see [`super::Jets`].
+struct CurveNets {
+    value: Net,
+    derivatives: OnceLock<[Option<Net>; 2]>,
+}
+
+impl CurveNets {
+    fn new(value: Net) -> Self {
+        Self {
+            value,
+            derivatives: OnceLock::new(),
+        }
+    }
+
+    fn get(&self, order: usize) -> Option<&Net> {
+        let Some(index) = order.checked_sub(1) else {
+            return Some(&self.value);
+        };
+        // An uncharged memo on a shared curve: its fill is not counted.
+        self.derivatives.get_or_init(|| {
+            catallax_numbers::uncounted_memo(|| {
+                let first = self.value.derivative(0);
+                let second = first.as_ref().and_then(|net| net.derivative(0));
+                [first, second]
+            })
+        })[index]
+            .as_ref()
+    }
+}
+
+// Which nets have been made is no part of the curve.
+impl std::fmt::Debug for CurveNets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.value, f)
+    }
+}
+
+#[derive(Debug)]
 struct Owned {
     degree: usize,
     knots: Arc<[Rational]>,
@@ -53,11 +92,65 @@ struct Owned {
     weights: Arc<[Real]>,
     lower: Rational,
     constant: bool,
-    nets: [Option<Net>; 3],
+    nets: CurveNets,
     transport: Option<CurveTransport>,
     /// Points whose only parameter on this curve a solver already found.
-    #[transfer(skip)]
     placed: crate::rational_patch::Placed<(usize, Real)>,
+}
+
+/// The net of a curve with these homogeneous controls: one row of a surface's.
+fn curve_net(degree: usize, knots: Arc<[Rational]>, controls: Vec<[Real; 4]>) -> Net {
+    Net {
+        degrees: [degree, 0],
+        knots: [knots, Arc::from([Rational::zero(), Rational::one()])],
+        count: [controls.len(), 1],
+        controls,
+    }
+}
+
+// The derivative nets, and the value net where it is the controls times the
+// weights, follow from what is written.
+impl Codec for Owned {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.degree.write(writer)?;
+        self.knots.write(writer)?;
+        self.controls.write(writer)?;
+        self.weights.write(writer)?;
+        self.lower.write(writer)?;
+        self.constant.write(writer)?;
+        let homogeneous = &self.nets.value.controls;
+        write_homogeneous(homogeneous, &self.controls, &self.weights, writer)?;
+        self.transport.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let degree = Codec::read(reader)?;
+        let knots: Arc<[Rational]> = Codec::read(reader)?;
+        let controls: Vec<Point3> = Codec::read(reader)?;
+        let weights: Arc<[Real]> = Codec::read(reader)?;
+        let lower = Codec::read(reader)?;
+        let constant = Codec::read(reader)?;
+        let homogeneous = read_homogeneous(&controls, &weights, reader)?;
+        let nets = CurveNets::new(curve_net(degree, knots.clone(), homogeneous));
+        Ok(Self {
+            degree,
+            knots,
+            controls,
+            weights,
+            lower,
+            constant,
+            nets,
+            transport: Codec::read(reader)?,
+            placed: crate::rational_patch::Placed::default(),
+        })
+    }
+
+    fn register(registry: &mut Registry) {
+        registry.add::<Net>();
+        registry.add::<Vec<Point3>>();
+        registry.add::<Arc<[Real]>>();
+        registry.add::<Option<CurveTransport>>();
+    }
 }
 #[derive(Debug, catallax_numbers::Transfer)]
 struct CurveTransport {
@@ -284,16 +377,7 @@ impl BSplineCurve {
         constant: bool,
         transport: Option<CurveTransport>,
     ) -> Self {
-        let net = Net {
-            degrees: [degree, 0],
-            knots: [knots, Arc::from([Rational::zero(), Rational::one()])],
-            count: [controls.len(), 1],
-            controls: controls
-                .iter()
-                .zip(weights.iter())
-                .map(|(p, w)| [&p.x * w, &p.y * w, &p.z * w, w.clone()])
-                .collect(),
-        };
+        let net = curve_net(degree, knots, weighted(&controls, &weights));
         Self::from_net(net, controls, weights, lower, constant, transport)
     }
 
@@ -307,8 +391,6 @@ impl BSplineCurve {
     ) -> Self {
         let degree = net.degrees[0];
         let knots = net.knots[0].clone();
-        let first = net.derivative(0);
-        let second = first.as_ref().and_then(|n| n.derivative(0));
         Self {
             definition: Definition::Owned(Arc::new(Owned {
                 degree,
@@ -317,7 +399,7 @@ impl BSplineCurve {
                 weights,
                 lower,
                 constant,
-                nets: [Some(net), first, second],
+                nets: CurveNets::new(net),
                 transport,
                 placed: crate::rational_patch::Placed::default(),
             })),
@@ -491,7 +573,7 @@ impl BSplineCurve {
     }
     fn net(&self, order: usize) -> Option<&Net> {
         match &self.definition {
-            Definition::Owned(data) => data.nets[order].as_ref(),
+            Definition::Owned(data) => data.nets.get(order),
             Definition::Boundary { surface, side } => {
                 let index = if side.axis() == 0 {
                     [0, 1, 3]

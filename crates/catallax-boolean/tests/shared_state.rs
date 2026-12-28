@@ -73,6 +73,12 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "decider",
         Kind::PerThread,
     ),
+    // Bytes of one JSON value that this encoding scope has still to pay for.
+    (
+        "catallax-numbers/src/transfer/json.rs",
+        "unpaid",
+        Kind::PerThread,
+    ),
     // Carries only this encoding scope's first refusal, never a cached proof.
     (
         "catallax-numbers/src/transfer/json.rs",
@@ -231,6 +237,12 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     // exact arithmetic run uncounted, with no decision.
     (
         "catallax-shapes/src/bspline.rs",
+        "derivatives",
+        Kind::Uncharged,
+    ),
+    // The same for a curve.
+    (
+        "catallax-shapes/src/bspline/curve.rs",
         "derivatives",
         Kind::Uncharged,
     ),

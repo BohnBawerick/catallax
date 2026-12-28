@@ -3,6 +3,7 @@
 
 mod spline_parts;
 
+use catallax_app::handover::{read_body, write_body};
 use catallax_features::{Built, evaluate};
 use catallax_measure::MassProperties;
 use catallax_mesh::Mesh;
@@ -117,7 +118,11 @@ fn costs(recipe: &Recipe) -> (Built, Vec<(&'static str, OperationWork)>) {
         )
         .unwrap()
     });
+    let (bytes, save) = counted(|| write_body(&built, &mut Decider::default()).unwrap());
+    let (_, open) = counted(|| read_body(&bytes, &mut Decider::default()).unwrap());
     let costs = vec![
+        ("save", save),
+        ("open", open),
         ("build", build),
         ("display", draw),
         ("mass", weigh),
@@ -160,9 +165,33 @@ fn work_grows_with_the_walls_and_not_with_their_square() {
     }
 }
 
+/// A saved part holds what defines its walls once, not the tables that follow and
+/// not the same numbers again for each like wall. A gear of 200 teeth has 2,803
+/// faces.
+#[test]
+fn a_gear_of_200_teeth_is_saved_and_opened_within_one_request() {
+    let built = evaluate(&bored(&gear(2.0, 200, 0.05)), &mut Decider::default()).unwrap();
+    let (bytes, save) = counted(|| write_body(&built, &mut Decider::default()).unwrap());
+    let (read, open) = counted(|| read_body(&bytes, &mut Decider::default()).unwrap());
+    eprintln!(
+        "{} bytes, {} to save, {} to open",
+        bytes.len(),
+        save.used,
+        open.used
+    );
+    for work in [save, open] {
+        assert!(work.used < catallax_app::TARGET_BUILD_WORK, "{work:?}");
+    }
+    assert_eq!(
+        read.model.counts(read.result),
+        built.model.counts(built.result)
+    );
+    assert_eq!(write_body(&read, &mut Decider::default()).unwrap(), bytes);
+}
+
 /// What the sine and cosine of an angle in degrees cost once at the precision that
 /// mass asks for, however large the part is.
-const ANGLE: u64 = 10_000_000;
+const ANGLE: u64 = 4_000_000;
 
 /// A turned copy's display and mass come from the body it was copied from, at
 /// that body's cost, and are where the turn takes them.

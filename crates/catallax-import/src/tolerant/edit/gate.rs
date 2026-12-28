@@ -746,6 +746,15 @@ pub(super) fn takes_first(p: [f64; 2], way: [f64; 2], q: [f64; 2]) -> Option<boo
 /// limit itself is off by the last digits of a number.
 const SEAM_ON: f64 = 1e-10;
 
+/// How far apart in space the places along a way across a surface's
+/// parameters may be, where one curve of a boundary ends at a pole and the
+/// next starts there: the way is the side of the parameters that is the pole,
+/// one point but for the last digits of a number. OpenCASCADE 8.0 took a face
+/// for the rest of its surface where a seam stopped 2.5e-7 of its parameter
+/// short of the pole, 2.5e-6 mm across, and read it right with that one end
+/// set on the pole.
+const ONE_POINT: f64 = 1e-9;
+
 /// How many readings are taken of each curve of an outline, both ends
 /// counted.
 const READINGS: usize = 13;
@@ -1147,6 +1156,11 @@ fn outlines(
         let near = |meter: &mut Meter| place(at(paths[0][0], meter));
         // Where one curve ends the next begins: at one place of the
         // parameters, or along a side of them that is one point of space.
+        // A way across the parameters is such a side only where its ends
+        // are on it to the last digits. A curve that stops a little short of
+        // a pole leaves a small circle round the pole between it and the
+        // next, and a reader that works in the parameters has two places
+        // there and no boundary between them.
         for path in &paths {
             for k in (READINGS - 1..path.len()).step_by(READINGS) {
                 let (a, b) = (path[k], path[(k + 1) % path.len()]);
@@ -1154,6 +1168,19 @@ fn outlines(
                 let [p, q, m] = [a, b, middle].map(|uv| at(uv, &mut meter));
                 if [p, q, m].iter().flatten().any(|x| !x.is_finite()) {
                     continue;
+                }
+                let across = (0..2).any(|axis| {
+                    let wide = turns[axis].or_else(|| limits[axis].map(|[low, high]| high - low));
+                    wide.is_some_and(|wide| (a[axis] - b[axis]).abs() > wide / 64.0)
+                });
+                let off = dist(p, q).max(dist(p, m));
+                let digits =
+                    64.0 * f64::EPSILON * p.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+                if across && off > ONE_POINT + digits {
+                    return Err(failed(format!(
+                        "a boundary of a face passes a pole of its surface {off:.1e} mm off it in the parameters near {}, where a reader may take the face for another part of the surface",
+                        place(p)
+                    )));
                 }
                 if dist(p, q) > allow || dist(p, m) > allow {
                     return Err(failed(format!(
@@ -3335,8 +3362,9 @@ mod tests {
     /// ellipsoid's face holds both its poles and is written with a seam. The
     /// file as written passes. Each fault that made OpenCASCADE take the far
     /// end for that face is refused: either of the seam's curves in the
-    /// parameters two thousand-millionths off the limit of the surface, and
-    /// the seam's boundary left out of the face.
+    /// parameters two thousand-millionths off the limit of the surface, a
+    /// seam's curve that stops short of the pole, and the seam's boundary
+    /// left out of the face.
     #[test]
     fn a_face_on_a_closed_spline_is_held_to_its_seam() {
         const PART: &[u8] =
@@ -3428,6 +3456,36 @@ mod tests {
                 "{refusal:?}"
             );
         }
+        // A seam's curve that stops short of the pole it ends at: a straight
+        // one a millionth shorter, a fitted one with its last number along
+        // the seam a little nearer its first.
+        let copy = entity(&named(entity(seam))[1]);
+        let curve = entity(&named(entity(&named(copy)[1]))[0]);
+        let short = if curve.contains("=LINE(") {
+            let vector = entity(&named(curve)[1]);
+            let length = &vector
+                [vector.rfind(',').expect("a length") + 1..vector.rfind(')').expect("a length")];
+            let less = format!("{:?}", number(&length.to_owned()) * (1.0 - 1e-6));
+            let shorter = vector.replace(&format!(",{length})"), &format!(",{less})"));
+            text.replace(vector, &shorter)
+        } else {
+            let controls: Vec<String> = named(curve)
+                .into_iter()
+                .filter(|id| entity(id).contains("=CARTESIAN_POINT("))
+                .collect();
+            let (first, last) = (&controls[0], &controls[controls.len() - 1]);
+            let (from, mut at) = (written_at(first), written_at(last));
+            let along = 1 - across;
+            let back = (number(&from[along]) - number(&at[along])).signum();
+            at[along] = format!("{:?}", number(&at[along]) + 2.5e-7 * back);
+            let off = format!("{last}=CARTESIAN_POINT('',({}));", at.join(","));
+            text.replace(entity(last), &off)
+        };
+        let refusal = read(&short, dec).expect_err("a seam short of its pole");
+        assert!(
+            refusal.detail.contains("passes a pole of its surface"),
+            "{refusal:?}"
+        );
         // The seam's boundary left out: the face keeps the boundary round its
         // hole alone.
         let edge = text

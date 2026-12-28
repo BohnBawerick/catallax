@@ -113,6 +113,30 @@ pub fn apply_source(
     )
 }
 
+/// [`apply_source`] for one solid of the file, by its name, as if the file held
+/// nothing else. A solid that has no exact form refuses the whole file, and does
+/// not refuse another solid here.
+///
+/// Proposals are numbered in this solid alone. The record names the solid, and
+/// [`rebuild_source`] replays it.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_solid(
+    model: &mut Model,
+    format: SourceFormat,
+    source: &[u8],
+    solid: &str,
+    name: &str,
+    options: &ImportOptions,
+    decisions: &[Decision],
+    step: Option<&StepId>,
+) -> Result<Imported, ImportRefusal> {
+    let sha = sha256_hex(source);
+    let file = format.read_solid(source, solid)?;
+    let mut imported = apply_file(model, file, sha, name, options, decisions, step)?;
+    imported.record.solid = Some(solid.to_owned());
+    Ok(imported)
+}
+
 /// The repair of one read source.
 fn apply_file(
     model: &mut Model,
@@ -339,6 +363,7 @@ fn apply_file(
         }),
         changes,
         face_tolerances,
+        solid: None,
         iges_repair: None,
     };
     crate::request::decider()
@@ -778,15 +803,14 @@ pub fn rebuild_source(
         })
         .collect();
     let mut built_model = model.clone();
-    let imported = apply_source(
-        &mut built_model,
-        format,
-        source,
-        &record.source.name,
-        options,
-        &decisions,
-        step,
-    )
+    let name = &record.source.name;
+    let model_of = &mut built_model;
+    let imported = match &record.solid {
+        Some(solid) => apply_solid(
+            model_of, format, source, solid, name, options, &decisions, step,
+        ),
+        None => apply_source(model_of, format, source, name, options, &decisions, step),
+    }
     .map_err(|refusal| match refusal {
         // It closed when it was recorded.
         ImportRefusal::NotSolid { .. } => outdated(""),

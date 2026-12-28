@@ -229,6 +229,7 @@ impl NumericalImport {
                 derivative: None,
                 changes: vec![],
                 face_tolerances: vec![],
+                solid: None,
                 iges_repair: None,
             },
             source_admission: None,

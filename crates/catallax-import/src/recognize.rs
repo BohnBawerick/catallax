@@ -459,6 +459,36 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     Reader::new(source.source_graph(), dec)?.file()
 }
 
+/// Reads one solid or surface model of a Part 21 file, by its name, as
+/// [`read_step`] reads it. What else is in the file is not read.
+pub(crate) fn read_step_solid(
+    bytes: &[u8],
+    name: &str,
+    dec: &Decider,
+) -> Result<StepFile, ImportRefusal> {
+    let mut meter = Decider::new(*dec.policy());
+    meter.set_deadline(dec.deadline());
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let source = source.assembled(None, false, &mut meter)?;
+    let reader = Reader::new(source.source_graph(), dec)?;
+    let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
+    let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
+    let entity = reader.entity(id)?;
+    let reader = reader.for_body(id);
+    let mut file = StepFile {
+        mm_per_unit: reader.scale.clone(),
+        solids: Vec::new(),
+        surface_models: Vec::new(),
+    };
+    match entity.type_name() {
+        "MANIFOLD_SOLID_BREP" => file.solids.push(reader.solid(id)?),
+        "BREP_WITH_VOIDS" => file.solids.push(reader.hollow_solid(id)?),
+        "SHELL_BASED_SURFACE_MODEL" => file.surface_models.push(reader.surface_model(id)?),
+        _ => return Err(unsupported(id, entity)),
+    }
+    Ok(file)
+}
+
 /// Reads only what the checked and numerical admissions take.
 pub(crate) fn read_graph(graph: &Graph, dec: &Decider) -> Result<StepFile, ImportRefusal> {
     let reader = Reader {

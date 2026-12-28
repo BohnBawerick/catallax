@@ -318,6 +318,9 @@ fn own_fault(refusal: &Refusal) -> bool {
             | "chamfer.conflicting-distances"
             | "fillet.non-positive-radius"
             | "chamfer.non-positive-distance"
+            | "import.invalid-decision"
+            | "import.source-solid"
+            | "import.left-open"
     )
 }
 
@@ -651,19 +654,58 @@ fn build(
                 None => {
                     let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
                     // A file the caller has opened is not proved again.
-                    let _known = numerical
+                    let opened = numerical
                         .as_deref()
-                        .and_then(|context| context.opened.get(&file.sha256))
-                        .map(|opened| opened.known());
-                    catallax_import::apply_source(
-                        model,
-                        format,
-                        files[&file.sha256],
-                        &file.name,
-                        &Default::default(),
-                        &decisions,
-                        Some(&step.id),
-                    )
+                        .and_then(|context| context.opened.get(&file.sha256));
+                    let _known = opened.map(|opened| opened.known());
+                    let (source, options) = (files[&file.sha256], Default::default());
+                    let whole = |model: &mut Model| {
+                        catallax_import::apply_source(
+                            model,
+                            format,
+                            source,
+                            &file.name,
+                            &options,
+                            &decisions,
+                            Some(&step.id),
+                        )
+                    };
+                    match source_solid {
+                        // Decisions are numbered over the whole file.
+                        Some(solid) if decisions.is_empty() => {
+                            // One solid of a file is not refused for another
+                            // that has no exact form.
+                            let mixed = opened.is_some_and(|opened| {
+                                (0..opened.bodies().len()).any(|i| {
+                                    !matches!(
+                                        opened.body(i),
+                                        Some(catallax_import::tolerant::opened::BodyView::Certified { .. })
+                                    )
+                                })
+                            });
+                            let read = if mixed {
+                                None
+                            } else {
+                                Some(catallax_numbers::refund_on_refusal(|| whole(model)))
+                            };
+                            match read {
+                                Some(Ok(imported)) => Ok(imported),
+                                read => catallax_import::apply_solid(
+                                    model,
+                                    format,
+                                    source,
+                                    solid,
+                                    &file.name,
+                                    &options,
+                                    &decisions,
+                                    Some(&step.id),
+                                )
+                                // A proposal is known by its number in the file.
+                                .map_err(|alone| read.and_then(Result::err).unwrap_or(alone)),
+                            }
+                        }
+                        _ => whole(model),
+                    }
                 }
             }
             .map_err(import_refusal)?;

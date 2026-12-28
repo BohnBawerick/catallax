@@ -91,6 +91,25 @@ impl SourceFormat {
         }
     }
 
+    /// Reads one solid or surface model of `bytes` by its name. Another solid
+    /// that has no exact form does not refuse it. An IGES file is still read
+    /// whole, because its faces say only together which body they are of.
+    pub(crate) fn read_solid(self, bytes: &[u8], name: &str) -> Result<StepFile, ImportRefusal> {
+        let dec = Decider::default();
+        match self {
+            Self::Step => crate::recognize::read_step_solid(bytes, name, &dec),
+            Self::Iges => {
+                let mut file = read_iges_with_decider(bytes, &dec)?;
+                file.solids.retain(|solid| solid.name == name);
+                file.surface_models.retain(|model| model.name == name);
+                if file.solids.is_empty() && file.surface_models.is_empty() {
+                    return Err(malformed(format!("{name} is not a solid of the file")));
+                }
+                Ok(file)
+            }
+        }
+    }
+
     /// Lists solid entity keys in reader order without building or collecting bodies.
     ///
     /// Use the returned length as the solid count and a key as a recipe import's

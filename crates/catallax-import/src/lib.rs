@@ -82,7 +82,9 @@ pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,
 };
 pub use recognize::*;
-pub use repair::{Imported, apply, apply_source, canonical_bytes, rebuild, rebuild_source};
+pub use repair::{
+    Imported, apply, apply_solid, apply_source, canonical_bytes, rebuild, rebuild_source,
+};
 pub use request::with_deadline;
 
 catallax_numbers::transfer_json!(RepairRecord);

@@ -289,9 +289,23 @@ impl numerical_fillet::Context {
         {
             return Ok(false);
         }
+        self.take(step, opened, only, pose, dec)
+    }
+
+    /// Takes an opened part as a solid with a tolerance, exact or not.
+    fn take(
+        &mut self,
+        step: &Step,
+        opened: &Arc<OpenedStep>,
+        only: Option<&str>,
+        pose: &catallax_recipe::Pose,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
         let map = crate::profile::placement(pose, dec)?;
         let still = map.same_motion(&catallax_shapes::Pose::identity(), dec)?;
-        let whole = still && chosen.len() == opened.bodies().len();
+        let whole = still
+            && (opened.source().bodies().iter())
+                .all(|body| only.is_none_or(|name| name == body.name()));
         let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
         if !still {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;
@@ -310,6 +324,13 @@ impl numerical_fillet::Context {
     /// Whether a step that the construction within a tolerance has works on a
     /// body that came from a file the caller has opened, by way of any steps.
     pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
+        // A decision about the file is for the exact importer to act on.
+        if let Operation::ImportStep {
+            file, decisions, ..
+        } = &step.op
+        {
+            return decisions.is_empty() && self.opened.contains_key(&file.sha256);
+        }
         let inputs = step.op.inputs();
         if self.opened.is_empty()
             || inputs.iter().any(|(id, _)| self.edits.contains_key(*id))
@@ -374,6 +395,19 @@ impl numerical_fillet::Context {
     ) -> Result<bool, Refusal> {
         self.tried = Some(step.id.clone());
         let built = match &step.op {
+            // A part that opened exact and that the exact importer has no answer
+            // for is a solid like any other.
+            Operation::ImportStep {
+                file,
+                source_solid,
+                pose,
+                ..
+            } => {
+                let Some(opened) = self.opened.get(&file.sha256).cloned() else {
+                    return Ok(false);
+                };
+                return self.take(step, &opened, source_solid.as_deref(), pose, dec);
+            }
             Operation::Boolean { kind, target, tool } => {
                 let a = self.solid_of(target, bodies, model, dec)?;
                 let b = self.solid_of(tool, bodies, model, dec)?;

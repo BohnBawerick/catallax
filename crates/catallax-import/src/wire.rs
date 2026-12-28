@@ -207,6 +207,10 @@ pub struct RepairRecord {
     /// Nonzero whole-face exceptions against source geometry, not output error.
     /// Empty for clean sources and declined repairs.
     pub face_tolerances: Vec<FaceTolerance>,
+    /// The one solid that was imported, where the rest of the file was not read
+    /// ([`crate::apply_solid`]). Absent for a whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solid: Option<String>,
     /// The IGES repair route's record, present only in records of format
     /// [`crate::iges_repair::IGES_REPAIR_FORMAT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]

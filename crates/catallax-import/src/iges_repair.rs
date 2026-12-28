@@ -488,6 +488,7 @@ pub(crate) fn imported(
         derivative: opened.record.derivative.clone(),
         changes: Vec::new(),
         face_tolerances: Vec::new(),
+        solid: None,
         iges_repair: Some(Box::new(opened.record.clone())),
     };
     let comparison = crate::correspondence::SourceSnapshot::new(

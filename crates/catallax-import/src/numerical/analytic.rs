@@ -1747,6 +1747,7 @@ fn admit_definition_inner(
         derivative: None,
         changes: Vec::new(),
         face_tolerances,
+        solid: None,
         iges_repair: None,
     };
     Ok(StepImport::Numerical(Box::new(NumericalImport {

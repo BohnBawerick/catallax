@@ -370,6 +370,10 @@ fn as_written(s: &Surface) -> Surface {
     }
 }
 
+/// How close the path of an edge in a face's parameters is held to the face,
+/// and so how close two places of the face are that the path takes for one.
+const CLOSE: f64 = 1e-6;
+
 /// The parameters of an edge's points on a face, as one unbroken path that
 /// goes on from `last`.
 fn trace(
@@ -399,15 +403,47 @@ fn trace(
             })
         })
     });
+    // How far apart two values of a parameter may be and name one place of
+    // the face: as far as moves the point by less than the path is held to
+    // it. A foot is found to no more than that. On a seam it falls on either
+    // side, and beside a pole, where a whole range of the angle is one place
+    // to the last digit, at any angle: a quarter turn stands for that.
+    let give = |uv: Uv, i: usize, w: f64| -> f64 {
+        let (_, du, dv) = surface.at(uv);
+        let rate = norm(if i == 0 { du } else { dv });
+        if rate * 0.25 * w > CLOSE {
+            CLOSE / rate
+        } else {
+            0.25 * w
+        }
+    };
+    // What a point's own digits leave of a parameter there. The search for a
+    // foot stops where the distance no longer falls in its last digits, and
+    // sixteen times that is this much of the parameter: little where the
+    // surface moves with it, and much of a turn beside a pole. Where a path
+    // is counted in turns, as round a pole, it may be finer than the path is
+    // held to the face, and only this is taken for nothing.
+    let known = |uv: Uv, i: usize, w: f64| -> f64 {
+        let (p, du, dv) = surface.at(uv);
+        let rate = norm(if i == 0 { du } else { dv });
+        let digits = 64.0 * f64::EPSILON * p.iter().fold(1.0f64, |most, x| most.max(x.abs()));
+        if rate * 0.25 * w > digits {
+            (digits / rate).max(1e-9 * w)
+        } else {
+            0.25 * w
+        }
+    };
     let near = |uv: Uv, to: Uv| -> Uv {
         std::array::from_fn(|i| match wrap[i] {
             Some(w) => {
                 let moved = uv[i] + ((to[i] - uv[i]) / w).round() * w;
                 match patch {
-                    // A patch has no parameters past its borders.
+                    // A patch has no parameters past its borders. A foot
+                    // that a whole turn brings past one by no more than it
+                    // is known to is at the border.
                     Some(p) => {
-                        let d = p.domain()[i];
-                        if moved >= d[0] - 1e-9 * w && moved <= d[1] + 1e-9 * w {
+                        let (d, give) = (p.domain()[i], give(uv, i, w));
+                        if moved >= d[0] - give && moved <= d[1] + give {
                             moved.clamp(d[0], d[1])
                         } else {
                             uv[i]
@@ -445,7 +481,7 @@ fn trace(
         {
             // On from the pole: the next value this way of where the last use
             // ended, and a whole turn on where the same edge comes back.
-            let (i, slack) = (r.free, 1e-9 * w);
+            let (i, slack) = (r.free, known(raw, r.free, w));
             let mut x = raw[i] + ((r.from[i] - raw[i]) / w).round() * w;
             if r.whole {
                 // The same edge back: one turn on from where it came in,
@@ -462,8 +498,8 @@ fn trace(
             match patch {
                 // A patch has no parameters past its borders.
                 Some(p) => {
-                    let d = p.domain()[i];
-                    if x >= d[0] - slack && x <= d[1] + slack {
+                    let (d, give) = (p.domain()[i], give(raw, i, w));
+                    if x >= d[0] - give && x <= d[1] + give {
                         first[i] = x.clamp(d[0], d[1]);
                     }
                 }
@@ -481,7 +517,10 @@ fn trace(
                 let [low, high] = patch.domain()[i];
                 let turn = high - low;
                 let on = |x: f64| (x - low).min(high - x);
-                if closed[i] && on(first[i]) < 1e-7 * turn && on(next[i]) > 1e-7 * turn {
+                if closed[i]
+                    && on(first[i]) < give(first, i, turn)
+                    && on(next[i]) > give(next, i, turn)
+                {
                     first[i] = if next[i] - low < high - next[i] {
                         low
                     } else {
@@ -578,7 +617,7 @@ fn trace(
                 let t = pair[0].t + s * (pair[1].t - pair[0].t);
                 let uv = fit.at(t).0;
                 let foot = read(t, uv);
-                dist(surface.point(uv), surface.point(foot)) > 1e-6
+                dist(surface.point(uv), surface.point(foot)) > CLOSE
             });
             if off {
                 let t = 0.5 * (pair[0].t + pair[1].t);

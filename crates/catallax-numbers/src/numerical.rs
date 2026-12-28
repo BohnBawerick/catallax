@@ -311,7 +311,7 @@ mod tests {
     use crate::transfer::{Codec, Reader, Writer, decode, encode};
 
     #[test]
-    fn checks_keep_the_legacy_handover_layout() {
+    fn checks_of_an_older_format_read_as_the_checks_made_today() {
         let scope = "wall/rim:0".to_owned();
         let range = [Rational::one(), Rational::zero()];
         let upper_mm = Rational::parse("0.0045").unwrap();
@@ -337,19 +337,18 @@ mod tests {
                 upper_mm: upper_mm.clone(),
             });
         }
-        // The fixture is a version 3 record. A later format version changes
-        // only the version word after the magic and the closing SHA-256
-        // digest, so the layout check compares the record between them, and
-        // the old bytes must still decode whole.
+        // The fixture is a version 3 record. It must still decode whole, and
+        // written again it is the same record as the checks made here.
         let legacy = include_bytes!("../tests/fixtures/legacy-numerical-checks.cxb");
         let encoded = encode(&checks, &mut Decider::default()).unwrap();
-        let record = |bytes: &[u8]| bytes[12..bytes.len() - 32].to_vec();
         assert_eq!(&encoded[..8], &legacy[..8]);
-        assert_eq!(record(&encoded), record(legacy));
-        assert_eq!(
-            decode::<Vec<NumericalCheck>>(legacy, &mut Decider::default()).unwrap(),
-            checks
-        );
+        assert!(encoded.len() < legacy.len());
+        let read =
+            |bytes: &[u8]| decode::<Vec<NumericalCheck>>(bytes, &mut Decider::default()).unwrap();
+        assert_eq!(read(&encoded), checks);
+        let old = read(legacy);
+        assert_eq!(old, checks);
+        assert_eq!(encode(&old, &mut Decider::default()).unwrap(), encoded);
     }
 
     #[test]

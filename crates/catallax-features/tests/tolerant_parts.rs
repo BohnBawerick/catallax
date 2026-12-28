@@ -4010,7 +4010,7 @@ fn a_bevel_goes_round_corners_with_its_walls() {
         .blend(&rim, Blend::Bevel([1.0, 1.0]), false, &step, dec)
         .unwrap();
     // The wall at x = 8, as it is, out and in.
-    for by in [0.0, 0.5, -0.5] {
+    for by in [0.0f64, 0.5, -0.5] {
         let made = if by.abs() > 0.0 {
             &moved(&part, &names[1], by).unwrap()
         } else {

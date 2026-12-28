@@ -1,6 +1,12 @@
 use std::f64::consts::TAU;
 
-use catallax_shapes::{ParamKind, Point3, Surface, Vector3};
+pub(crate) use catallax_shapes::binary64::vector::{
+    add, cross, dot, length as norm, scaled as scale, sub,
+};
+use catallax_shapes::{
+    ParamKind, Point3, Surface, Vector3,
+    binary64::{Frame, Round, Tube},
+};
 
 use super::{DisplayFrame, DisplaySurface, Uv, Xyz, spline};
 
@@ -25,38 +31,10 @@ fn vector(p: &Vector3) -> Xyz {
     [&p.x, &p.y, &p.z].map(scalar)
 }
 
-pub(crate) fn sub(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-pub(crate) fn add(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-
-pub(crate) fn scale(a: Xyz, s: f64) -> Xyz {
-    a.map(|x| x * s)
-}
-
-pub(crate) fn dot(a: Xyz, b: Xyz) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn cross(a: Xyz, b: Xyz) -> Xyz {
-    std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
-}
-
-pub(crate) fn norm(v: Xyz) -> f64 {
-    libm::sqrt(dot(v, v))
-}
-
 pub(crate) fn unit(v: Xyz) -> Option<Xyz> {
     let largest = positive(v[0].abs().max(v[1].abs()).max(v[2].abs()))?;
     let v = v.map(|x| x / largest);
     Some(scale(v, 1.0 / positive(norm(v))?))
-}
-
-pub(super) fn angle(y: f64, x: f64) -> f64 {
-    libm::atan2(y, x) / TAU
 }
 
 pub(crate) fn align(x: f64, near: f64, period: f64) -> f64 {
@@ -145,7 +123,7 @@ pub(super) fn describe(s: &Surface, origin: Xyz) -> Option<DisplaySurface> {
 
 pub(crate) struct Projector<'a> {
     surface: &'a DisplaySurface,
-    spline: Option<spline::Patch<'a>>,
+    spline: Option<spline::Patch>,
     pub(crate) domain: [Option<[f64; 2]>; 2],
     pub(crate) periods: [Option<f64>; 2],
 }
@@ -202,103 +180,80 @@ impl<'a> Projector<'a> {
         uv
     }
 
+    /// The place of the carrier's nearest point to `p`. `previous` is looked
+    /// at first, and is taken for a parameter that says nothing there.
     pub(crate) fn project(&mut self, p: Xyz, previous: Option<Uv>) -> Uv {
-        use DisplaySurface as D;
         let previous = previous.map(|uv| self.canonical(uv));
-        if let Some(patch) = &mut self.spline {
+        if let Some(patch) = &self.spline {
             return patch.project(p, previous, self.periods);
         }
-        let frame = match self.surface {
-            D::Plane(frame)
-            | D::Cylinder { frame, .. }
-            | D::Cone { frame, .. }
-            | D::Sphere { frame, .. }
-            | D::Torus { frame, .. }
-            | D::EllipticCylinder { frame, .. } => frame,
-            _ => unreachable!("only direct carriers have a projector"),
-        };
-        let delta = sub(p, frame.origin);
-        let [x, y, z] = [frame.x, frame.y, frame.z].map(|axis| dot(delta, axis));
-        let u = if x == 0.0 && y == 0.0 {
-            previous.map_or(0.0, |p| p[0])
-        } else {
-            angle(y, x)
-        };
-        match self.surface {
-            D::Plane(_) => [x, y],
-            D::Cylinder { .. } | D::Cone { .. } => [u, z],
-            D::Sphere { .. } => [u, angle(z, libm::sqrt(x * x + y * y))],
-            D::Torus { major, .. } => [u, angle(z, libm::sqrt(x * x + y * y) - major)],
-            D::EllipticCylinder { radii, .. } => [angle(y / radii[1], x / radii[0]), z],
-            _ => unreachable!(),
-        }
+        let (frame, round, units) = self.round();
+        let near = previous.map_or(0.0, |uv| uv[0] * TAU);
+        let uv = round.foot(frame.local(p), 0.0, near);
+        [uv[0] / units[0], uv[1] / units[1]]
     }
 
     pub(crate) fn position(&mut self, uv: Uv) -> Xyz {
-        if let Some(patch) = &mut self.spline {
-            patch.at(uv)
-        } else {
-            self.jet(uv).0
+        match &self.spline {
+            Some(patch) => patch.at(uv),
+            None => self.jet(uv).0,
         }
     }
 
-    // Closest-parameter surface point and its two parametric tangents. The
-    // analytic projection is a chart inverse on the carrier; off it, only the
-    // tangents and normal component of the displacement are used.
+    /// The point, and two vectors along the surface that keep their direction
+    /// where a parameter stands still, at an apex or a pole.
     pub(crate) fn jet(&mut self, uv: Uv) -> (Xyz, [Xyz; 2]) {
-        use DisplaySurface as D;
-        if let Some(patch) = &mut self.spline {
+        if let Some(patch) = &self.spline {
             return patch.jet(uv);
         }
-        let [u, v] = uv;
-        if let D::Plane(f) = self.surface {
-            return (add(f.origin, add(scale(f.x, u), scale(f.y, v))), [f.x, f.y]);
-        }
-        let (s, c) = libm::sincos(u * TAU);
-        let circle = |f: &DisplayFrame, rx: f64, ry: f64| {
-            (
-                add(scale(f.x, rx * c), scale(f.y, ry * s)),
-                add(scale(f.x, -rx * s), scale(f.y, ry * c)),
-            )
+        let (frame, round, units) = self.round();
+        let uv = [uv[0] * units[0], uv[1] * units[1]];
+        let jet = round.jet(&frame, uv);
+        let around = match round {
+            Round::Plane | Round::EllipticCylinder(_) => jet.d[0],
+            _ => Round::Cylinder(1.0).jet(&frame, uv).d[0],
         };
-        match self.surface {
-            D::Cylinder { frame: f, radius } => {
-                let (r, t) = circle(f, *radius, *radius);
-                (add(f.origin, add(r, scale(f.z, v))), [t, f.z])
+        (jet.p, [around, jet.d[1]])
+    }
+
+    /// The carrier's chart, and what one of the display's parameters is in it:
+    /// angles count turns.
+    fn round(&self) -> (Frame, Round, Uv) {
+        use DisplaySurface as D;
+        let (f, round, units) = match self.surface {
+            D::Plane(frame) => (frame, Round::Plane, [1.0; 2]),
+            D::Cylinder { frame, radius } => (frame, Round::Cylinder(*radius), [TAU, 1.0]),
+            D::EllipticCylinder { frame, radii } => {
+                (frame, Round::EllipticCylinder(*radii), [TAU, 1.0])
             }
-            D::EllipticCylinder { frame: f, radii } => {
-                let (r, t) = circle(f, radii[0], radii[1]);
-                (add(f.origin, add(r, scale(f.z, v))), [t, f.z])
+            D::Cone { frame, slope } => {
+                let cone = Round::Cone {
+                    r: 0.0,
+                    slope: *slope,
+                };
+                (frame, cone, [TAU, 1.0])
             }
-            D::Cone { frame: f, slope } => {
-                let (r, t) = circle(f, *slope, *slope);
-                let dv = add(f.z, r);
-                (add(f.origin, scale(dv, v)), [t, dv])
-            }
-            D::Sphere { frame: f, radius } => {
-                let (r, t) = circle(f, *radius, *radius);
-                let (sv, cv) = libm::sincos(v * TAU);
-                (
-                    add(f.origin, add(scale(r, cv), scale(f.z, radius * sv))),
-                    [t, add(scale(r, -sv), scale(f.z, radius * cv))],
-                )
-            }
+            D::Sphere { frame, radius } => (frame, Round::Sphere(*radius), [TAU; 2]),
             D::Torus {
-                frame: f,
+                frame,
                 major,
                 minor,
             } => {
-                let (r, t) = circle(f, 1.0, 1.0);
-                let (sv, cv) = libm::sincos(v * TAU);
-                (
-                    add(
-                        f.origin,
-                        add(scale(r, major + minor * cv), scale(f.z, minor * sv)),
-                    ),
-                    [t, add(scale(r, -sv), scale(f.z, cv))],
-                )
+                let ring = Round::Torus {
+                    major: *major,
+                    minor: *minor,
+                    tube: Tube::Outer,
+                };
+                (frame, ring, [TAU; 2])
             }
-            _ => unreachable!(),
-        }
+            D::BSpline(_) | D::Grid(_) => unreachable!("only direct carriers have a chart"),
+        };
+        let frame = Frame {
+            o: f.origin,
+            x: f.x,
+            y: f.y,
+            z: f.z,
+        };
+        (frame, round, units)
     }
 }

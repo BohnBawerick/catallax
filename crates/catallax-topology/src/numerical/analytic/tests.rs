@@ -119,7 +119,8 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
 // itself charges nothing. There is one figure for each hole order.
 const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [1_668, 1_668];
 const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 1_640;
-const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [9_998, 9_998];
+// Less what the nearest places of two edges save with the curves' own slopes.
+const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [9_896, 9_896];
 const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [2_196, 2_196];
 const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [1_744, 1_744];
 const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [1_756, 1_756];

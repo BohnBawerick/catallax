@@ -35,7 +35,7 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::lift::{Bounded, Lifted, Scratch};
+use super::lift::{Bounded, Lifted};
 use super::{
     EdgeCopies, FaceCopyRef, Hints, Limits, Peak, PlannedPiece, Search, breaks, numeric, planned,
     polish, under_allowance, work_cap,
@@ -124,14 +124,14 @@ fn squared_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 
 /// The point of one copy at `x`: the 3D curve, or the face copy lifted
 /// through the surface.
-fn copy_point(lifted: &Lifted, on_face: bool, x: f64, scratch: &mut Scratch) -> Bounded<[f64; 3]> {
+fn copy_point(lifted: &Lifted, on_face: bool, x: f64) -> Bounded<[f64; 3]> {
     if !on_face {
-        return lifted.curve.point(x, scratch);
+        return lifted.curve.point(x);
     }
     let uv = lifted
-        .face_at(x, scratch)
+        .face_at(x)
         .expect("a geometric reading is taken of a copy with its own u/v");
-    lifted.surface.point(uv.value, scratch)
+    lifted.surface.point(uv.value)
 }
 
 /// Takes one evaluation of a copy from what is left of an allowance, before
@@ -146,18 +146,12 @@ fn spend(lifted: &Lifted, on_face: bool, left: &mut u64) -> Option<()> {
 }
 
 /// The two copies at the same parameter. `None` when `left` runs out.
-pub(super) fn pair(
-    lifted: &Lifted,
-    scratch: &mut Scratch,
-    way: Way,
-    x: f64,
-    left: &mut u64,
-) -> Option<Foot> {
+pub(super) fn pair(lifted: &Lifted, way: Way, x: f64, left: &mut u64) -> Option<Foot> {
     let on_face = way == Way::Backward;
     spend(lifted, on_face, left)?;
-    let own = copy_point(lifted, on_face, x, scratch);
+    let own = copy_point(lifted, on_face, x);
     spend(lifted, !on_face, left)?;
-    let other = copy_point(lifted, !on_face, x, scratch);
+    let other = copy_point(lifted, !on_face, x);
     Some(Foot {
         at: x,
         foot: x,
@@ -176,20 +170,14 @@ pub(super) fn pair(
 /// not taken, so the pair is never further apart than the same-parameter
 /// pair. Each evaluation is taken from `left` before it is made; `None` when
 /// `left` runs out.
-pub(super) fn foot(
-    lifted: &Lifted,
-    scratch: &mut Scratch,
-    way: Way,
-    x: f64,
-    left: &mut u64,
-) -> Option<Foot> {
+pub(super) fn foot(lifted: &Lifted, way: Way, x: f64, left: &mut u64) -> Option<Foot> {
     let [lo, hi] = lifted.range();
     let on_face = way == Way::Backward;
     spend(lifted, on_face, left)?;
-    let target = copy_point(lifted, on_face, x, scratch);
+    let target = copy_point(lifted, on_face, x);
     let mut s = x.clamp(lo, hi);
     spend(lifted, !on_face, left)?;
-    let mut base = copy_point(lifted, !on_face, s, scratch);
+    let mut base = copy_point(lifted, !on_face, s);
     let mut squared = squared_distance(&target.value, &base.value);
     for _ in 0..FOOT_STEPS {
         let scale = s.abs().max(hi - lo);
@@ -198,7 +186,7 @@ pub(super) fn foot(
             step = -step;
         }
         spend(lifted, !on_face, left)?;
-        let shifted = copy_point(lifted, !on_face, s + step, scratch);
+        let shifted = copy_point(lifted, !on_face, s + step);
         let rate: [f64; 3] = std::array::from_fn(|k| (shifted.value[k] - base.value[k]) / step);
         let residual: [f64; 3] = std::array::from_fn(|k| target.value[k] - base.value[k]);
         let (along, speed) = (dot(&rate, &residual), dot(&rate, &rate));
@@ -210,7 +198,7 @@ pub(super) fn foot(
             break;
         }
         spend(lifted, !on_face, left)?;
-        let there = copy_point(lifted, !on_face, next, scratch);
+        let there = copy_point(lifted, !on_face, next);
         let moved = squared_distance(&target.value, &there.value);
         if moved >= squared {
             break;
@@ -246,14 +234,14 @@ fn recorded(
 fn read_pair(search: &mut Search<'_>, way: Way, x: f64) -> Result<Foot, Refusal> {
     let before = search.left();
     let mut left = before;
-    let found = pair(search.lifted, &mut search.scratch, way, x, &mut left);
+    let found = pair(search.lifted, way, x, &mut left);
     recorded(search, before, left, found)
 }
 
 fn read_foot(search: &mut Search<'_>, way: Way, x: f64) -> Result<Foot, Refusal> {
     let before = search.left();
     let mut left = before;
-    let found = foot(search.lifted, &mut search.scratch, way, x, &mut left);
+    let found = foot(search.lifted, way, x, &mut left);
     recorded(search, before, left, found)
 }
 

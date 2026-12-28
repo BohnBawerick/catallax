@@ -58,6 +58,10 @@
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_shapes::binary64::{
+    Jet, Knot, UNIT_ROUNDOFF, climb, roundings,
+    vector::{scaled, sub},
+};
 use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Surface};
 
 mod geometric;
@@ -70,9 +74,10 @@ pub mod refit;
 pub(in crate::numerical) use geometric::measure_geometric_counted;
 pub use geometric::{GeometricMeasure, measure_geometric};
 
-use lift::{Curve64, Face64, Lifted, Revolved, Scratch, Surface64};
+use lift::{Curve64, Face64, Lifted, MOVE_ROUNDINGS, Revolved, Surface64};
 
 pub(in crate::numerical) use lift::defining_points;
+#[cfg(test)]
 pub(in crate::numerical) use lift::nearest_within;
 pub(in crate::numerical) use numeric::{chebyshev_shares, try_brent_maximum};
 
@@ -81,7 +86,6 @@ pub(in crate::numerical) use numeric::{chebyshev_shares, try_brent_maximum};
 /// tolerance rules.
 pub(in crate::numerical) struct FramedSurface {
     surface: Surface64,
-    scratch: Scratch,
     /// The period of u on a surface of revolution.
     pub period_u: Option<f64>,
 }
@@ -96,16 +100,12 @@ impl FramedSurface {
         let surface = lift::framed_surface(surface, origin, dec)?;
         let period_u =
             matches!(surface, Surface64::Revolved { .. }).then_some(std::f64::consts::TAU);
-        Ok(Self {
-            surface,
-            scratch: Scratch::default(),
-            period_u,
-        })
+        Ok(Self { surface, period_u })
     }
 
     /// The point at `uv`.
     pub(in crate::numerical) fn point(&mut self, uv: [f64; 2]) -> [f64; 3] {
-        self.surface.point(uv, &mut self.scratch).value
+        self.surface.point(uv).value
     }
 
     /// A bound of the binary64 rounding of a point of this surface over a
@@ -123,7 +123,7 @@ impl FramedSurface {
                 [u[0] / 2.0 + u[1] / 2.0, v[0] / 2.0 + v[1] / 2.0],
             ]
             .into_iter()
-            .map(|uv| self.surface.point(uv, &mut self.scratch).error)
+            .map(|uv| self.surface.point(uv).error)
             .fold(0.0, f64::max)
     }
 
@@ -136,8 +136,7 @@ impl FramedSurface {
         seed: [f64; 2],
         spend: impl FnMut() -> Option<()>,
     ) -> Option<[f64; 2]> {
-        self.surface
-            .foot_spending(target, seed, &mut self.scratch, spend)
+        self.surface.foot_spending(target, seed, spend)
     }
 
     /// The u/v of the foot of `point` on a plane, by the plane's own frame:
@@ -248,7 +247,7 @@ impl FramedSurface {
         }
         Some(std::array::from_fn(|axis| {
             let slack = BOX_ROUNDINGS
-                * numeric::UNIT_ROUNDOFF
+                * UNIT_ROUNDOFF
                 * low[axis].abs().max(high[axis].abs()).max(f64::MIN_POSITIVE);
             [low[axis] - slack, high[axis] + slack]
         }))
@@ -259,7 +258,6 @@ impl FramedSurface {
 /// face's boundary in its parameters.
 pub(in crate::numerical) struct FramedUvCurve {
     curve: lift::Spline<3>,
-    scratch: Scratch,
 }
 
 impl FramedUvCurve {
@@ -270,7 +268,6 @@ impl FramedUvCurve {
     ) -> Result<Self, Refusal> {
         Ok(Self {
             curve: lift::uv_curve(source, dec)?,
-            scratch: Scratch::default(),
         })
     }
 
@@ -286,7 +283,7 @@ impl FramedUvCurve {
 
     /// The u/v at `t`.
     pub(in crate::numerical) fn point(&mut self, t: f64) -> [f64; 2] {
-        let value = self.curve.point(t, &mut self.scratch).value;
+        let value = self.curve.point(t).value;
         [value[0], value[1]]
     }
 }
@@ -301,7 +298,7 @@ const COORDINATES: f64 = 2.0;
 /// and Stability of Numerical Algorithms", 2nd ed., section 2.1), times
 /// [`COORDINATES`].
 pub(in crate::numerical) fn point_rounding(point: &[f64; 3]) -> f64 {
-    COORDINATES * numeric::UNIT_ROUNDOFF * point.iter().fold(0.0_f64, |most, c| most.max(c.abs()))
+    COORDINATES * UNIT_ROUNDOFF * point.iter().fold(0.0_f64, |most, c| most.max(c.abs()))
 }
 
 /// Source: the allowance `lift.rs` gives a domain border, sixteen roundings
@@ -360,7 +357,6 @@ pub(super) const ROOT_DEPTH: u32 = numeric::ROOT_DEPTH;
 /// for the distance readings of the tolerance rules.
 pub(in crate::numerical) struct FramedCurve {
     curve: Curve64,
-    scratch: Scratch,
     /// The parameter range, low end first.
     pub range: [f64; 2],
     /// The low end, every distinct knot strictly inside the range, and the
@@ -398,7 +394,6 @@ impl FramedCurve {
         breaks.push(range[1]);
         Ok(Self {
             curve,
-            scratch: Scratch::default(),
             range,
             breaks,
             degree,
@@ -407,7 +402,7 @@ impl FramedCurve {
 
     /// The point at `t`.
     pub(in crate::numerical) fn point(&mut self, t: f64) -> [f64; 3] {
-        self.curve.point(t, &mut self.scratch).value
+        self.curve.point(t).value
     }
 
     /// A bound of the binary64 rounding of a point of this curve, as a
@@ -418,7 +413,7 @@ impl FramedCurve {
         COORDINATES
             * [low, low / 2.0 + high / 2.0, high]
                 .into_iter()
-                .map(|t| self.curve.point(t, &mut self.scratch).error)
+                .map(|t| self.curve.point(t).error)
                 .fold(0.0, f64::max)
     }
 
@@ -452,7 +447,7 @@ impl FramedCurve {
             Curve64::Line { .. } => {
                 let ends = self.range;
                 for t in ends {
-                    let p = self.curve.point(t, &mut self.scratch).value;
+                    let p = self.curve.point(t).value;
                     take(p, [0.0; 3]);
                 }
             }
@@ -483,7 +478,7 @@ impl FramedCurve {
         }
         std::array::from_fn(|axis| {
             let slack = BOX_ROUNDINGS
-                * numeric::UNIT_ROUNDOFF
+                * UNIT_ROUNDOFF
                 * low[axis].abs().max(high[axis].abs()).max(f64::MIN_POSITIVE);
             [low[axis] - slack, high[axis] + slack]
         })
@@ -491,30 +486,44 @@ impl FramedCurve {
 }
 
 /// The parameters at which two framed curves are nearest each other, from a
-/// seed: the Gauss-Newton of the surface foot ([`FramedSurface::foot`]) on
-/// the offset from one curve to the other, which is zero where they cross.
-/// OpenCASCADE's `Extrema_GenLocateExtCC` and SMLib's
-/// `SmCurve::LocalCurveSolve` refine a seed the same way, by Newton's method
-/// on the two conditions that the offset is at right angles to both curves.
-/// The parameters are not held to either curve's range. `spend` is asked
-/// before each reading of the two curves, one point of each. Where it gives
+/// seed: Newton's method on the two conditions that the offset from one curve
+/// to the other is at right angles to both. OpenCASCADE's
+/// `Extrema_GenLocateExtCC` and SMLib's `SmCurve::LocalCurveSolve` refine a
+/// seed the same way. The parameters are not held to either curve's range.
+/// `spend` is asked three times before each reading of the two curves, once for
+/// the points and once for each order of their derivatives. Where it gives
 /// `None` that reading is not made, nor any after it, and the search gives
 /// `None`.
 pub(in crate::numerical) fn nearest_on_curves(
     a: &mut FramedCurve,
     b: &mut FramedCurve,
     seed: [f64; 2],
-    spend: impl FnMut() -> Option<()>,
+    mut spend: impl FnMut() -> Option<()>,
 ) -> Option<[f64; 2]> {
-    nearest_within(
+    let size = [a.bounding_box(), b.bounding_box()]
+        .iter()
+        .flatten()
+        .flatten()
+        .fold(0.0_f64, |most, x| most.max(x.abs()));
+    let found = climb(
         |at| {
-            let (p, q) = (a.point(at[0]), b.point(at[1]));
-            std::array::from_fn(|axis| p[axis] - q[axis])
+            for _ in 0..3 {
+                spend()?;
+            }
+            let ([p, dp, ddp], [q, dq, ddq]) = (a.curve.jet(at[0]), b.curve.jet(at[1]));
+            Some(Jet {
+                p: sub(p, q),
+                d: [dp, scaled(dq, -1.0)],
+                dd: [ddp, [0.0; 3], scaled(ddq, -1.0)],
+            })
         },
-        &[0.0; 3],
+        [0.0; 3],
         seed,
-        spend,
-    )
+        [None; 2],
+        [false; 2],
+        MOVE_ROUNDINGS * UNIT_ROUNDOFF * size,
+    )?;
+    Some(found.uv)
 }
 
 /// The binary64 evaluator of a 3D curve with no kernel form: the point at a
@@ -962,15 +971,12 @@ fn crossings(
         }
         Face64::Native(spline) => {
             let middle = from + (to - from) / 2.0;
-            let span =
-                numeric::find_span(&spline.knots, spline.degree, spline.controls.len(), middle);
-            numeric::bezier_piece(
-                &spline.knots,
-                spline.degree,
-                &spline.controls,
+            let axis = spline.axis();
+            let span = axis.span(middle, Knot::Starts);
+            axis.restricted(
                 span,
-                from,
-                to,
+                &spline.controls[span - spline.degree..=span],
+                [from, to],
             )
         }
     };
@@ -1002,7 +1008,7 @@ fn crossings(
             let mut left = before;
             let finished = numeric::sign_changes(
                 &coefficients,
-                numeric::UNIT_ROUNDOFF * numeric::roundings(piece.len() - 1) * size,
+                UNIT_ROUNDOFF * roundings(piece.len() - 1) * size,
                 &mut shares,
                 &mut left,
             );
@@ -1078,7 +1084,6 @@ pub fn plan(
     }
     let mut search = Search {
         lifted: &lifted,
-        scratch: Scratch::default(),
         limit: limits.work,
         evaluations: 0,
         other: 0,
@@ -1116,7 +1121,6 @@ struct Sample {
 
 struct Search<'a> {
     lifted: &'a Lifted,
-    scratch: Scratch,
     limit: u64,
     evaluations: u64,
     /// Work other than residual evaluations: transforms and domain probes.
@@ -1148,7 +1152,7 @@ impl Search<'_> {
         }
         self.evaluations += 1;
         self.other += stated;
-        let lift::Bounded { value, error } = self.lifted.residual(t, &mut self.scratch);
+        let lift::Bounded { value, error } = self.lifted.residual(t);
         Ok(Sample {
             t,
             residual: value,
@@ -1281,7 +1285,6 @@ fn under_allowance<T>(
     };
     let mut search = Search {
         lifted: &lifted,
-        scratch: Scratch::default(),
         limit,
         evaluations: 0,
         other: 0,
@@ -1465,7 +1468,7 @@ fn domain_exit(search: &mut Search<'_>, breaks: &[f64]) -> Result<Option<f64>, R
     for pair in order {
         let middle = pair[0] + (pair[1] - pair[0]) / 2.0;
         search.reserve(1)?;
-        if lifted.outside(middle, &mut search.scratch) {
+        if lifted.outside(middle) {
             return Ok(Some(if forward { pair[0] } else { pair[1] }));
         }
     }
@@ -1620,7 +1623,7 @@ fn finish(
         / 2.0;
     // These probes were set aside when the search started, so the total
     // stays inside the edge's work allowance.
-    let (allowance, evaluations) = search.lifted.allowance(best.t, reach, &mut search.scratch);
+    let (allowance, evaluations) = search.lifted.allowance(best.t, reach);
     debug_assert!(evaluations <= lift::ALLOWANCE_EVALUATIONS);
     search.evaluations += evaluations;
     // What the sampled carriers state for the points those probes read.
@@ -1735,7 +1738,7 @@ fn conic_maximum(search: &mut Search<'_>, dec: &mut Decider) -> Result<Sample, R
         let mut left = before;
         let finished = numeric::sign_changes(
             &numeric::bernstein_from_power(&power),
-            numeric::UNIT_ROUNDOFF * numeric::roundings(power.len() - 1) * size,
+            UNIT_ROUNDOFF * roundings(power.len() - 1) * size,
             &mut shares,
             &mut left,
         );
@@ -1864,7 +1867,7 @@ fn polynomial_maximum(
         let mut left = before;
         let finished = numeric::sign_changes(
             &numeric::bernstein_from_power(&slope),
-            numeric::UNIT_ROUNDOFF * numeric::roundings(slope.len() - 1) * size,
+            UNIT_ROUNDOFF * roundings(slope.len() - 1) * size,
             &mut roots,
             &mut left,
         );

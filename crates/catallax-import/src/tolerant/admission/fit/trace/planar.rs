@@ -1,45 +1,7 @@
 use super::super::super::ProjectedTrace;
 use super::super::*;
 use crate::geometry_source::{Curve as SourceCurve, Geometry, Surface as SourceSurface};
-
-struct Spline<'a> {
-    degree: usize,
-    knots: &'a [f64],
-    weights: &'a [f64],
-    controls: &'a [[f64; 2]],
-}
-impl Spline<'_> {
-    fn value(&self, parameter: f64, work: &mut Vec<[f64; 3]>) -> Option<[f64; 2]> {
-        let n = self.controls.len();
-        let span = self
-            .knots
-            .partition_point(|knot| *knot <= parameter)
-            .saturating_sub(1)
-            .clamp(self.degree, n - 1);
-        work.clear();
-        for index in span - self.degree..=span {
-            let w = self.weights[index];
-            work.push([self.controls[index][0] * w, self.controls[index][1] * w, w]);
-        }
-        for level in 1..=self.degree {
-            for j in (level..=self.degree).rev() {
-                let index = span - self.degree + j;
-                let width = self.knots[index + self.degree + 1 - level] - self.knots[index];
-                let alpha = if width == 0.0 {
-                    0.0
-                } else {
-                    (parameter - self.knots[index]) / width
-                };
-                work[j] = std::array::from_fn(|axis| {
-                    (1.0 - alpha) * work[j - 1][axis] + alpha * work[j][axis]
-                });
-            }
-        }
-        let value = work[self.degree];
-        let uv = [value[0] / value[2], value[1] / value[2]];
-        (value[2] > 0.0 && uv.iter().all(|value| value.is_finite())).then_some(uv)
-    }
-}
+use catallax_shapes::binary64::blend;
 
 pub(in super::super) fn project(
     context: &Context<'_>,
@@ -102,18 +64,17 @@ pub(in super::super) fn project(
     {
         return Ok(None);
     }
-    let spline = Spline {
-        degree: curve.degree(),
-        knots: &knots,
-        weights: &weights,
-        controls: &controls,
-    };
-    let mut work = Vec::with_capacity(curve.degree() + 1);
+    let weighted: Vec<[f64; 3]> = controls
+        .iter()
+        .zip(&weights)
+        .map(|([u, v], w)| [u * w, v * w, *w])
+        .collect();
     for sample in samples {
         dec.charge_work(1)?;
-        let Some(uv) = spline.value(sample.curve.parameters[0], &mut work) else {
+        let Some([u, v, w]) = blend(&knots, &weighted, sample.curve.parameters[0]) else {
             return Ok(None);
         };
+        let uv = [u / w, v / w];
         let actual = surface.sample(surface.location(uv)?, dec)?;
         let expected = surface.sample(sample.surface, dec)?;
         let error = norm(subtract(actual.point_mm, expected.point_mm))

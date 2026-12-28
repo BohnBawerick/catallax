@@ -452,6 +452,34 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         Kind::Uncharged,
     ),
     ("catallax-step/src/fit.rs", "WEIGHTS", Kind::Uncharged),
+    // A spline's spans in groups, their Bezier pieces and the halves of those, in
+    // binary64, with how far the slopes of each turn. The fill makes no decision
+    // and runs no exact arithmetic.
+    (
+        "catallax-shapes/src/binary64/net.rs",
+        "slopes",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/nearest.rs",
+        "slopes",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/net.rs",
+        "tree",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/net.rs",
+        "piece",
+        Kind::Uncharged,
+    ),
+    (
+        "catallax-shapes/src/binary64/nearest.rs",
+        "halves",
+        Kind::Uncharged,
+    ),
     // The refusal one export keeps in case its general writer has no answer. It
     // is made by a check that ran and was charged in any case, and set once.
     (

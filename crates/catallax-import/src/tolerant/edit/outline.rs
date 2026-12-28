@@ -22,7 +22,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Surface, Uv, V, dist, mul, norm, on_axis, sub, unit};
+use super::geom::{Patch, Profile, Surface, Uv, V, dist, mul, norm, on_axis, sub, unit};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -733,7 +733,7 @@ fn turned_by(surface: &Surface, by: f64) -> Surface {
                 shift: sub(f.o, about(f.o)),
             };
             Surface::Revolution {
-                curve: Box::new(map.curve(curve)),
+                curve: Profile::from(map.curve(curve)),
                 f: turn(f),
                 range: *range,
             }

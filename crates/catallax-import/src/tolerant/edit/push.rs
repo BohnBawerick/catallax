@@ -281,51 +281,7 @@ fn unseamed(solid: &Solid) -> Solid {
         if !round {
             continue;
         }
-        let mut loops = Vec::new();
-        let mut points = std::mem::take(&mut face.points);
-        for row in std::mem::take(&mut face.loops) {
-            let seam = |u: &Use| row.iter().filter(|w| w.edge == u.edge).count() > 1;
-            if !row.iter().any(seam) {
-                loops.push(row);
-                continue;
-            }
-            // What is left between the seam's uses, joined at its corners.
-            let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
-            let mut used: BTreeSet<usize> = BTreeSet::new();
-            while !left.is_empty() {
-                let mut next = vec![left.remove(0)];
-                let start = solid.run(next[0])[0];
-                loop {
-                    let end = solid.run(next[next.len() - 1])[1];
-                    used.insert(end);
-                    if end == start {
-                        break;
-                    }
-                    let Some(k) = left.iter().position(|u| solid.run(*u)[0] == end) else {
-                        break;
-                    };
-                    next.push(left.remove(k));
-                }
-                loops.push(next);
-            }
-            // Where the surface comes to its axis.
-            let tip = |p: V| match &*face.surface {
-                Surface::Cone { f, r, slope } => dist(p, along(f.o, f.z, -r / slope)),
-                Surface::Revolution { f, .. } => {
-                    let l = f.local(p);
-                    l[0].hypot(l[1])
-                }
-                _ => f64::INFINITY,
-            };
-            for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
-                let own = &solid.vertices[v];
-                if !used.contains(&v) && !points.contains(&v) && tip(own.p) <= 1e-6 + own.tol {
-                    points.push(v);
-                }
-            }
-        }
-        face.loops = loops;
-        face.points = points;
+        super::level::open_seams(solid, face);
     }
     out
 }

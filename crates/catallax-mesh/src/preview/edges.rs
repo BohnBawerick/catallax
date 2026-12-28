@@ -317,8 +317,26 @@ pub(crate) fn build(
             let last = if i + 1 == pieces.len() {
                 end
             } else {
-                result.push(sample(piece, 1.0, dec)?, options)?
+                // An edge that starts or ends by rounding beside a joint of its
+                // trace has a piece there with no length to draw.
+                let joint = sample(piece, 1.0, dec)?;
+                let from = result.mesh.positions[*indices.last().unwrap()];
+                let short = |other: [f64; 3]| {
+                    let d: [f64; 3] = std::array::from_fn(|i| joint[i] - other[i]);
+                    d[0].hypot(d[1]).hypot(d[2]) <= VERTEX_MERGE_MM.min(chord * 0.25)
+                };
+                if short(from) {
+                    continue;
+                }
+                if i + 2 == pieces.len() && short(result.mesh.positions[end]) {
+                    end
+                } else {
+                    result.push(joint, options)?
+                }
             };
+            if i > 0 && last == end && *indices.last().unwrap() == end {
+                break;
+            }
             let start = *indices.last().unwrap();
             Sampler {
                 piece,

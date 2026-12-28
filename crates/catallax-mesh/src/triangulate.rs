@@ -2637,6 +2637,34 @@ fn ruled(model: &Model, face: FaceId, chart: &Chart, options: &MeshOptions) -> b
         })
 }
 
+/// The chart rectangle that a face lies in, from its border's chords and the
+/// places of its loose vertices.
+///
+/// A border that winds round a cone has the cone's point inside it, whether or not
+/// the face names that point. It lies beyond every sample of the border.
+fn chart_bounds(chart: &Chart, segments: &[Segment], projected: &[Uv]) -> [[f64; 2]; 2] {
+    std::array::from_fn(|i| {
+        if chart.periodic[i] {
+            return [0.0, 1.0];
+        }
+        if i == 1 && matches!(chart.surface, Surface::Sphere(_)) {
+            return [-0.25, 0.25];
+        }
+        let values = || projected.iter().map(|uv| uv[i]);
+        let low = values().fold(f64::INFINITY, f64::min);
+        let high = values().fold(f64::NEG_INFINITY, f64::max);
+        if i == 1 && matches!(chart.surface, Surface::Cone(_)) {
+            let turns: f64 = segments.iter().map(|(a, b, _, _)| b[0] - a[0]).sum();
+            // A face that names the point has a sample there, to its rounding.
+            let named = low.abs().min(high.abs()) <= low.abs().max(high.abs()) * 1e-12;
+            if turns.abs() > 0.5 && !named {
+                return [low.min(0.0), high.max(0.0)];
+            }
+        }
+        [low, high]
+    })
+}
+
 fn face_mesh(
     model: &Model,
     face_id: FaceId,
@@ -2803,21 +2831,7 @@ fn face_mesh(
             None
         };
     let sense = band.map_or(sense, |band| band.sense);
-    let bounds = std::array::from_fn(|i| {
-        if chart.periodic[i] {
-            [0.0, 1.0]
-        } else if i == 1 && matches!(chart.surface, Surface::Sphere(_)) {
-            [-0.25, 0.25]
-        } else {
-            [
-                projected.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min),
-                projected
-                    .iter()
-                    .map(|p| p[i])
-                    .fold(f64::NEG_INFINITY, f64::max),
-            ]
-        }
-    });
+    let bounds = chart_bounds(chart, &segments, &projected);
     if bounds
         .iter()
         .any(|b| !b[0].is_finite() || !b[1].is_finite() || b[0] >= b[1])
@@ -4118,21 +4132,7 @@ pub(crate) fn build_preview(
             continue;
         }
         projected.extend(segments.iter().flat_map(|&(a, b, _, _)| [a, b]));
-        let bounds = std::array::from_fn(|i| {
-            if chart.periodic[i] {
-                [0.0, 1.0]
-            } else if i == 1 && chart.periodic[0] && matches!(chart.surface, Surface::Sphere(_)) {
-                [-0.25, 0.25]
-            } else {
-                [
-                    projected.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min),
-                    projected
-                        .iter()
-                        .map(|p| p[i])
-                        .fold(f64::NEG_INFINITY, f64::max),
-                ]
-            }
-        });
+        let bounds = chart_bounds(chart, &segments, &projected);
         if bounds
             .iter()
             .any(|b| !b[0].is_finite() || !b[1].is_finite() || b[0] >= b[1])

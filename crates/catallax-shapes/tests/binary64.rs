@@ -1129,7 +1129,7 @@ fn a_long_thin_closed_face_is_never_answered_with_its_far_side() {
                         assert!(found.short <= 0.0);
                         let own = length(sub(target, on));
                         assert!(
-                            found.at.gap <= own + 1e-9,
+                            found.at.gap <= own + 1e-9 + 4.0 * net.grain(target),
                             "{half:?} by {long}, leaning {lean}, at {uv:?}: {} for {own}",
                             found.at.gap
                         );

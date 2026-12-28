@@ -148,16 +148,28 @@ pub fn climb(
             break;
         }
         // The bends lead on where they have a least place, damped or not. Past
-        // the middle of a hollow they have none, and the slopes alone do. For a
-        // point farther off than the surface bends, steps of the slopes go past
-        // the foot by more than they came from before it, so no damping of those
-        // ever ends there.
+        // the middle of a hollow they have none, and the slopes alone are tried.
+        // For a point farther off than the surface bends, steps of the slopes go
+        // past the foot by more than they came from before it, so no damping of
+        // those ever ends there.
         let bends = match free {
             [true, true] => p > 0.0 && p * s - q * q > LEAST * a * c,
             [true, false] => p > LEAST * a,
             _ => s > LEAST * c,
         };
-        let [e, g, h] = if bends { [p, q, s] } else { [a, b, c] };
+        let [e, g, h] = if bends {
+            [p, q, s]
+        } else if damping > 0.0 && free == [true; 2] {
+            // A step of the slopes came no nearer there. The bends are kept then,
+            // and raised by just what gives them a least place (Nocedal and
+            // Wright, "Numerical Optimization", 2006, section 3.4): the lesser of
+            // their two sizes, in shares of the slopes' squares, comes to a tenth.
+            let (x, y, z) = (p / a, q / (a * c).sqrt(), s / c);
+            let raise = 0.1 - 0.5 * (x + z) + (0.5 * (x - z)).hypot(y);
+            [p + raise * a, q, s + raise * c]
+        } else {
+            [a, b, c]
+        };
         let (e, h) = (e + damping * a, h + damping * c);
         let step = match free {
             [true, false] => [pull[0] / e, 0.0],
@@ -215,7 +227,7 @@ pub fn climb(
         } else {
             high
         };
-        if uv[i] != side && aside < 1e-3 * wide[i] && aside * length(at.d[i]) <= stop {
+        if (uv[i] - side).abs() > 0.0 && aside < 1e-3 * wide[i] && aside * length(at.d[i]) <= stop {
             uv[i] = side;
             at = jet(uv)?;
             gap = length(sub(target, at.p));

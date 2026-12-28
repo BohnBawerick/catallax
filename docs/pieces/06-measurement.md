@@ -190,6 +190,11 @@ impl Enclosure {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Accuracy { pub relative: Rational, pub absolute: Rational }
 // Accuracy: Default (relative 10^-12, absolute 10^-30)
+impl Accuracy {
+    pub fn allowed_width(&self, enclosure: &Enclosure) -> Rational;
+    pub fn of_centre(&self, centre: &[Enclosure; 3], volume: &Enclosure) -> Accuracy;
+    pub fn of_tensor(&self, tensor: &InertiaTensor) -> Accuracy;
+}
 pub type InertiaTensor = [[Enclosure; 3]; 3];
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MassProperties { pub volume: Enclosure, pub area: Enclosure, pub centroid: Option<[Enclosure; 3]>, pub inertia: Option<InertiaTensor> }

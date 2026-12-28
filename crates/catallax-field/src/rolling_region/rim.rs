@@ -35,7 +35,7 @@
 
 use super::path::{Cover, Frame, Path};
 use super::revolved::{angle, hull_points, panels};
-use super::{BITS, gap, interval};
+use super::{BITS, gap, interval, nearest_station};
 use crate::geometry::{enclose, sign};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Isometry, Point3, Vector3};
@@ -381,32 +381,11 @@ impl Rough {
     /// The parameter of the centre nearest `p` (in the frame): the best of
     /// 1024 samples, polished by a golden-section search.
     fn nearest(&self, p: [f64; 3]) -> f64 {
-        const SAMPLES: usize = 1024;
         let gap = |u: f64| {
             let c = self.centre(u, f64::sqrt);
             (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)
         };
-        let step = 2.0 / SAMPLES as f64;
-        let mut best = (f64::INFINITY, 0.0);
-        for i in 0..SAMPLES {
-            let u = -1.0 + step * (i as f64 + 0.5);
-            let g = gap(u);
-            if g < best.0 {
-                best = (g, u);
-            }
-        }
-        let ratio = (5f64.sqrt() - 1.0) / 2.0;
-        let (mut lo, mut hi) = ((best.1 - step).max(-1.0), (best.1 + step).min(1.0));
-        for _ in 0..80 {
-            let a = hi - ratio * (hi - lo);
-            let b = lo + ratio * (hi - lo);
-            if gap(a) < gap(b) {
-                hi = b;
-            } else {
-                lo = a;
-            }
-        }
-        (lo + hi) / 2.0
+        nearest_station(gap).map_or(0.0, |[lo, hi]| (lo + hi) / 2.0)
     }
 }
 

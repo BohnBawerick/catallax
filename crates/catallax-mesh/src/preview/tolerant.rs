@@ -12,7 +12,7 @@ use catallax_import::{
     Curve,
     geometry_source::Topology,
     tolerant::{
-        TolerantBody, TolerantFace, TolerantUse,
+        TolerantBody, TolerantEdge, TolerantFace, TolerantUse,
         admission::{NativeTrim, TolerantImport},
         native::{DisplayCurve, DisplaySurface, NativeLocation, NativeSurface},
     },
@@ -23,11 +23,12 @@ use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, push},
     region::{
-        Limits, Region, TURN_DEPTH, bends, control, distance, draw, draw_other, failure,
-        fewest_chords, follows, optional, turns_far,
+        Limits, Region, TURN_DEPTH, WELD, bends, control, crossing, distance, draw, draw_other,
+        failure, fewest_chords, follows, optional, turns_far,
     },
     shell::settle,
-    turning::{Closure, Turning, closes},
+    sides::Shared,
+    turning::{Chord, Closure, Corners, Turning, closes},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -192,6 +193,22 @@ enum EdgeCarrier {
     Line([P; 2]),
 }
 impl EdgeCarrier {
+    /// What an edge is drawn along: the retained curve, or between the points at
+    /// its ends where it is straight.
+    fn of_edge(
+        import: &TolerantImport,
+        edge: &TolerantEdge,
+        trim: &NativeTrim,
+        ends: [P; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        if edge.degenerate || matches!(edge.curve, Curve::Line(..)) {
+            Ok(Self::Line(ends))
+        } else {
+            Self::of(import, &edge.name, trim, dec)
+        }
+    }
+
     /// The retained curve of an edge that is not straight.
     fn of(
         import: &TolerantImport,
@@ -478,61 +495,17 @@ fn sliver(import: &TolerantImport, body: &str, face: &TolerantFace, trims: &Face
         && encloses_nothing(face, trims)
 }
 
-/// The trim chords, as the mesh indices at their ends, that cross or touch
-/// another trim chord in the parameter plane.
+/// The mesh points of the chords of some loops that cross or touch another.
 fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize; 2]>, Refusal> {
-    let mut chords = Vec::new();
-    for ring in loops {
-        for i in 0..ring.len() {
-            let [a, b] = [ring[i], ring[(i + 1) % ring.len()]];
-            if a.mesh != b.mesh || a.uv.map(f64::to_bits) != b.uv.map(f64::to_bits) {
-                chords.push([a, b]);
-            }
-        }
-    }
-    let span = |c: &[Node; 2]| [c[0].uv[0].min(c[1].uv[0]), c[0].uv[0].max(c[1].uv[0])];
-    chords.sort_by(|a, b| span(a)[0].total_cmp(&span(b)[0]));
-    let orient =
-        |a: Uv, b: Uv, c: Uv| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let within = |a: Uv, b: Uv, c: Uv| {
-        (a[0].min(b[0])..=a[0].max(b[0])).contains(&c[0])
-            && (a[1].min(b[1])..=a[1].max(b[1])).contains(&c[1])
-    };
-    let mut crossing = BTreeSet::new();
-    let mut tests = 0u64;
-    for (i, p) in chords.iter().enumerate() {
-        let reach = span(p)[1];
-        for q in chords[i + 1..].iter().take_while(|q| span(q)[0] <= reach) {
-            tests += 1;
-            let shared = |n: &Node| {
-                q.iter()
-                    .any(|m| m.mesh == n.mesh && m.uv.map(f64::to_bits) == n.uv.map(f64::to_bits))
-            };
-            if p.iter().any(shared) {
-                continue;
-            }
-            let [p0, p1, q0, q1] = [p[0].uv, p[1].uv, q[0].uv, q[1].uv];
-            let d = [
-                orient(q0, q1, p0),
-                orient(q0, q1, p1),
-                orient(p0, p1, q0),
-                orient(p0, p1, q1),
-            ];
-            let proper = d[0] * d[1] < 0.0 && d[2] * d[3] < 0.0;
-            let touching = (d[0] == 0.0 && within(q0, q1, p0))
-                || (d[1] == 0.0 && within(q0, q1, p1))
-                || (d[2] == 0.0 && within(p0, p1, q0))
-                || (d[3] == 0.0 && within(p0, p1, q1));
-            if proper || touching {
-                for chord in [p, q] {
-                    let [a, b] = [chord[0].mesh, chord[1].mesh];
-                    crossing.insert([a.min(b), a.max(b)]);
-                }
-            }
-        }
-    }
-    dec.charge_traversal(tests + chords.len() as u64)?;
-    Ok(crossing.into_iter().collect())
+    let chords = loops.iter().flat_map(|ring| {
+        let next = ring.iter().cycle().skip(1);
+        ring.iter().zip(next).map(|(a, b)| [*a, *b])
+    });
+    let found: BTreeSet<[usize; 2]> = crossing(chords, WELD, dec)?
+        .into_iter()
+        .map(|[a, b]| [a.mesh.min(b.mesh), a.mesh.max(b.mesh)])
+        .collect();
+    Ok(found.into_iter().collect())
 }
 
 /// Asks for the source curve's own point halfway along every chord of a
@@ -811,11 +784,8 @@ fn build_once(
             if !row.is_empty() && missing.is_empty() {
                 return Ok(());
             }
-            let carrier = if straight {
-                EdgeCarrier::Line(ends.map(|index| mesh.positions[index]))
-            } else {
-                EdgeCarrier::of(import, &edge.name, trim, dec)?
-            };
+            let ends = ends.map(|index| mesh.positions[index]);
+            let carrier = EdgeCarrier::of_edge(import, edge, trim, ends, dec)?;
             if row.is_empty() {
                 let pieces = if straight { 1 } else { pieces[index] };
                 *row = edge_samples(&carrier, pieces, options, dec)?;
@@ -860,6 +830,11 @@ fn build_once(
         .filter(|edge| !matches!(edge.curve, Curve::Line(..)))
         .map(|edge| edge.name.as_str())
         .collect();
+    let corners: Corners = (vertices.iter().zip(body.vertices()))
+        .map(|(at, vertex)| (*at, vertex.tolerance_mm().to_f64_nearest()))
+        .collect();
+    let slack = |at: usize| corners.get(&at).copied().unwrap_or(0.0);
+    let mut sides = Shared::of(&mesh);
     let mut drawn = Vec::new();
     // The boundary of each drawn face whose surface has another part for it.
     let mut regions: BTreeMap<usize, (Region<'_>, usize)> = BTreeMap::new();
@@ -903,195 +878,283 @@ fn build_once(
                     });
                     let near = near.unwrap_or_default();
                     let closure = Closure::of(carrier.charts(), recorded, near);
+                    let turning = Turning {
+                        carrier: &carrier,
+                        closure: &closure,
+                    };
+                    for boundary in 0..face.loops.len() {
+                        for trim in face_trims
+                            .get(&(face.name.as_str(), boundary))
+                            .into_iter()
+                            .flatten()
+                        {
+                            let stations = trim.samples.iter();
+                            turning
+                                .look_past(stations.map(|sample| sample.surface.parameters), dec)?;
+                        }
+                    }
                     entry.insert((carrier, closure))
                 }
             };
             let (carrier, closure) = (&*carrier, &*closure);
             let surface_of_face = Turning { carrier, closure };
             let periods = closure.periods;
-            let mut boundaries = Vec::new();
-            for (boundary_index, boundary) in face.loops.iter().enumerate() {
-                if boundary.edges.is_empty() {
-                    continue;
-                }
-                let trim_rows = face_trims
-                    .get(&(face.name.as_str(), boundary_index))
-                    .ok_or_else(|| failure("native trim evidence is missing"))?;
-                let mut nodes: Vec<Node> = Vec::new();
-                // One look over the whole face for each boundary.
-                let mut scanned = false;
-                for offset in 0..boundary.edges.len() {
-                    let usage_index = if boundary.orientation {
-                        offset
-                    } else {
-                        boundary.edges.len() - 1 - offset
-                    };
-                    let usage = &boundary.edges[usage_index];
-                    let trim = trim_rows[usage_index];
-                    let edge = &body.edges()[usage.edge];
-                    let row = edges.get(edge.name.as_str()).ok_or_else(|| {
-                        failure(format!("shared edge {} has no preview samples", edge.name))
-                    })?;
-                    // What the body records for this edge and the vertices it
-                    // was made to end at, on top of the face's own chord target.
-                    let recorded = edge
-                        .vertices
-                        .iter()
-                        .map(|vertex| body.vertices()[*vertex].tolerance_mm())
-                        .fold(edge.tolerance_mm(), |most, each| most.max(each))
-                        .to_f64_nearest();
-                    let reach = options.chord_tolerance.to_f64_nearest() + recorded;
-                    let mut before: Option<(f64, Uv)> = None;
-                    for offset in 0..row.len() {
-                        let (fraction, index) = row[if usage.forward == boundary.orientation {
+            let boundaries = loop {
+                let mut boundaries = Vec::new();
+                for (boundary_index, boundary) in face.loops.iter().enumerate() {
+                    if boundary.edges.is_empty() {
+                        continue;
+                    }
+                    let trim_rows = face_trims
+                        .get(&(face.name.as_str(), boundary_index))
+                        .ok_or_else(|| failure("native trim evidence is missing"))?;
+                    let mut nodes: Vec<Node> = Vec::new();
+                    // One look over the whole face for each boundary.
+                    let mut scanned = false;
+                    for offset in 0..boundary.edges.len() {
+                        let usage_index = if boundary.orientation {
                             offset
                         } else {
-                            row.len() - 1 - offset
-                        }];
-                        let collapsed = collapsed_vertices.contains(&index);
-                        if !collapsed
-                            && let Some(node) = nodes.last()
-                            && node.mesh == index
-                        {
-                            before = Some((fraction, node.uv));
-                            continue;
-                        }
-                        let seed = trim_seed(
-                            trim,
-                            if usage.forward {
-                                fraction
-                            } else {
-                                1.0 - fraction
-                            },
-                            periods,
-                        );
-                        let place = (face_index, boundary_index, usage_index, fraction.to_bits());
-                        let known = kept.places.get(&place).copied();
-                        let mut uv = match (carrier, known) {
-                            (_, Some(uv)) => uv,
-                            (
-                                Carrier::Native(
-                                    chart @ NativeChart {
-                                        surface: display, ..
-                                    },
-                                ),
-                                None,
-                            ) => {
-                                let target = mesh.positions[index];
-                                let project = |start, dec: &mut Decider| {
-                                    display.project(target, start, dec).map_err(source_error)
-                                };
-                                let mut projection = project(Some(chart.start(seed)), dec)?;
-                                // The evidence keeps the start of a search that
-                                // failed. The node before this one, or the
-                                // nearest of a grid, can still lead to the point.
-                                if projection.residual_mm > chord {
-                                    let near = nodes.last().map_or(seed.parameters, |node| node.uv);
-                                    let previous = nodes.last().and_then(|node| {
-                                        display.location(chart.wrap(node.uv)).ok()
-                                    });
-                                    if previous.is_some() {
-                                        let other = project(previous, dec)?;
-                                        if other.residual_mm < projection.residual_mm {
-                                            projection = other;
-                                        }
-                                    }
-                                    if projection.residual_mm > chord
-                                        && !scanned
-                                        && let Some(source) = surface
-                                    {
-                                        scanned = true;
-                                        let start = nearest_place(source, display, target, dec)?;
-                                        let other = project(start, dec)?;
-                                        if other.residual_mm < projection.residual_mm {
-                                            projection = other;
-                                        }
-                                    }
-                                    projection.location.parameters = display
-                                        .align_parameters(projection.location.parameters, near);
-                                }
-                                // The face's triangles are measured on its carrier,
-                                // so a boundary sample's own miss is checked here,
-                                // once, against what the body admits for it.
-                                if projection.residual_mm > reach {
-                                    return Err(failure(format!(
-                                        "a sample of edge {} is {:e} mm from face {}, past the {recorded:e} mm recorded for the edge",
-                                        edge.name, projection.residual_mm, face.name
-                                    )));
-                                }
-                                projection.location.parameters
-                            }
-                            _ => seed.parameters,
+                            boundary.edges.len() - 1 - offset
                         };
-                        kept.places.insert(place, uv);
-                        // The record has so few samples along a thread that they
-                        // can skip a turn. A trim runs on without a jump from
-                        // one node to the next, but at a pole, whose own turn
-                        // the drawing finds.
-                        if let Some(previous) = nodes.last() {
-                            for (axis, period) in periods.iter().enumerate() {
-                                if let Some(period) = *period {
-                                    let expected = previous.uv[axis];
-                                    uv[axis] += ((expected - uv[axis]) / period).round() * period;
-                                }
+                        let usage = &boundary.edges[usage_index];
+                        let trim = trim_rows[usage_index];
+                        let edge = &body.edges()[usage.edge];
+                        let row = edges.get(edge.name.as_str()).ok_or_else(|| {
+                            failure(format!("shared edge {} has no preview samples", edge.name))
+                        })?;
+                        // What the body records for this edge and the vertices it
+                        // was made to end at, on top of the face's own chord target.
+                        let recorded = edge
+                            .vertices
+                            .iter()
+                            .map(|vertex| body.vertices()[*vertex].tolerance_mm())
+                            .fold(edge.tolerance_mm(), |most, each| most.max(each))
+                            .to_f64_nearest();
+                        let reach = options.chord_tolerance.to_f64_nearest() + recorded;
+                        // A search that ends further off than the edge is recorded to be
+                        // stopped at another place: the far side of a narrow gap, say.
+                        let missed = chord.min(recorded * 2.0 + 1e-6);
+                        let mut before: Option<(f64, Node)> = None;
+                        let mut curve: Option<EdgeCarrier> = None;
+                        for offset in 0..row.len() {
+                            let (fraction, index) = row[if usage.forward == boundary.orientation {
+                                offset
+                            } else {
+                                row.len() - 1 - offset
+                            }];
+                            let collapsed = collapsed_vertices.contains(&index);
+                            if !collapsed
+                                && let Some(node) = nodes.last()
+                                && node.mesh == index
+                            {
+                                before = Some((fraction, *node));
+                                continue;
                             }
-                        }
-                        if nodes.last().is_some_and(|node| {
-                            node.mesh == index
-                                && (node.uv[0] - uv[0]).hypot(node.uv[1] - uv[1]) <= 1e-8
-                        }) {
-                            continue;
-                        }
-                        // A chord straight in space can bend on the carrier: the
-                        // face would then end off its edge, and triangles pile
-                        // up between the two. Both faces take the split.
-                        if let (false, Some(requests), Some((start, from))) =
-                            (edge.degenerate, requests.as_deref_mut(), before)
-                        {
-                            let at_use = (face_index, boundary_index, usage_index);
-                            let span = (at_use, [start, fraction].map(f64::to_bits));
-                            // Later rounds ask only about the chords they split.
-                            if !kept.straight.contains(&span) {
-                                if bends(&surface_of_face, [from, uv], chord, dec)? {
-                                    requests
-                                        .entry(edge.name.clone())
-                                        .or_default()
-                                        .push((start + fraction) * 0.5);
+                            let seed = trim_seed(
+                                trim,
+                                if usage.forward {
+                                    fraction
                                 } else {
-                                    kept.straight.insert(span);
+                                    1.0 - fraction
+                                },
+                                periods,
+                            );
+                            let place =
+                                (face_index, boundary_index, usage_index, fraction.to_bits());
+                            let known = kept.places.get(&place).copied();
+                            let mut uv = match (carrier, known) {
+                                (_, Some(uv)) => uv,
+                                (
+                                    Carrier::Native(
+                                        chart @ NativeChart {
+                                            surface: display, ..
+                                        },
+                                    ),
+                                    None,
+                                ) => {
+                                    let target = mesh.positions[index];
+                                    let project = |start, dec: &mut Decider| {
+                                        display.project(target, start, dec).map_err(source_error)
+                                    };
+                                    let start = chart.start(seed);
+                                    let mut projection = project(Some(start), dec)?;
+                                    // A corner may lie beside a pole, or another
+                                    // point where the search did not get there.
+                                    // Between corners, a chord that turns far asks
+                                    // for the poles below.
+                                    let asks = projection.residual_mm > missed
+                                        || surface_of_face.known_pole()
+                                        || corners.contains_key(&index)
+                                            && surface_of_face
+                                                .narrow(projection.location.parameters, dec)?;
+                                    if asks
+                                        && let Some((uv, off)) = surface_of_face.beside_pole(
+                                            target,
+                                            (&nodes, start.parameters),
+                                            dec,
+                                        )?
+                                        && off <= chord
+                                        && let Ok(place) = display.location(chart.wrap(uv))
+                                    {
+                                        // The search would stop short of its digits.
+                                        projection.location = place;
+                                        projection.residual_mm = off;
+                                    }
+                                    // The evidence keeps the start of a search that
+                                    // failed. The node before this one, or the
+                                    // nearest of a grid, can still lead to the point.
+                                    if projection.residual_mm > missed {
+                                        let near =
+                                            nodes.last().map_or(seed.parameters, |node| node.uv);
+                                        let previous = nodes.last().and_then(|node| {
+                                            display.location(chart.wrap(node.uv)).ok()
+                                        });
+                                        if previous.is_some() {
+                                            let other = project(previous, dec)?;
+                                            if other.residual_mm < projection.residual_mm {
+                                                projection = other;
+                                            }
+                                        }
+                                        if projection.residual_mm > missed
+                                            && !scanned
+                                            && let Some(source) = surface
+                                        {
+                                            scanned = true;
+                                            let start =
+                                                nearest_place(source, display, target, dec)?;
+                                            let other = project(start, dec)?;
+                                            if other.residual_mm < projection.residual_mm {
+                                                projection = other;
+                                            }
+                                        }
+                                        projection.location.parameters = display
+                                            .align_parameters(projection.location.parameters, near);
+                                    }
+                                    // The face's triangles are measured on its carrier,
+                                    // so a boundary sample's own miss is checked here,
+                                    // once, against what the body admits for it.
+                                    if projection.residual_mm > reach {
+                                        return Err(failure(format!(
+                                            "a sample of edge {} is {:e} mm from face {}, past the {recorded:e} mm recorded for the edge",
+                                            edge.name, projection.residual_mm, face.name
+                                        )));
+                                    }
+                                    projection.location.parameters
+                                }
+                                _ => seed.parameters,
+                            };
+                            uv = surface_of_face.same_side(uv, &nodes, dec)?;
+                            kept.places.insert(place, uv);
+                            // The record has so few samples along a thread that they
+                            // can skip a turn. A trim runs on without a jump from
+                            // one node to the next, but at a pole, whose own turn
+                            // the drawing finds.
+                            if let Some(previous) = nodes.last() {
+                                for (axis, period) in periods.iter().enumerate() {
+                                    if let Some(period) = *period {
+                                        let expected = previous.uv[axis];
+                                        uv[axis] +=
+                                            ((expected - uv[axis]) / period).round() * period;
+                                    }
                                 }
                             }
+                            if nodes.last().is_some_and(|node| {
+                                node.mesh == index
+                                    && (node.uv[0] - uv[0]).hypot(node.uv[1] - uv[1]) <= 1e-8
+                            }) {
+                                continue;
+                            }
+                            // A chord straight in space can bend on the carrier: the
+                            // face would then end off its edge, and triangles pile
+                            // up between the two. Both faces take the split.
+                            if let (false, Some(requests), Some((start, from))) =
+                                (edge.degenerate, requests.as_deref_mut(), before)
+                            {
+                                let at_use = (face_index, boundary_index, usage_index);
+                                let span = (at_use, [start, fraction].map(f64::to_bits));
+                                // Later rounds ask only about the chords they split.
+                                if !kept.straight.contains(&span) {
+                                    let ends = [from.mesh, index];
+                                    let piece = Chord {
+                                        uv: [from.uv, uv],
+                                        points: ends.map(|at| mesh.positions[at]),
+                                        slack: ends.map(slack),
+                                        range: [start, fraction],
+                                    };
+                                    let mut along = |at: f64, dec: &mut Decider| {
+                                        let curve = match &mut curve {
+                                            Some(curve) => curve,
+                                            empty => {
+                                                let ends = edge
+                                                    .vertices
+                                                    .map(|end| mesh.positions[vertices[end]]);
+                                                let trim = first_trim[edge.name.as_str()];
+                                                empty.insert(EdgeCarrier::of_edge(
+                                                    import, edge, trim, ends, dec,
+                                                )?)
+                                            }
+                                        };
+                                        curve.sample(at, dec)
+                                    };
+                                    let places =
+                                        surface_of_face.round_poles(&piece, &mut along, dec)?;
+                                    if !places.is_empty() {
+                                        // The face was read before its pole was
+                                        // known.
+                                        kept.places.retain(|place, _| place.0 != face_index);
+                                        requests
+                                            .entry(edge.name.clone())
+                                            .or_default()
+                                            .extend(places);
+                                    } else if bends(&surface_of_face, piece.uv, chord, dec)? {
+                                        requests
+                                            .entry(edge.name.clone())
+                                            .or_default()
+                                            .push((start + fraction) * 0.5);
+                                    } else {
+                                        kept.straight.insert(span);
+                                    }
+                                }
+                            }
+                            let node = Node { uv, mesh: index };
+                            before = Some((fraction, node));
+                            nodes.push(node);
                         }
-                        before = Some((fraction, uv));
-                        nodes.push(Node { uv, mesh: index });
                     }
-                }
-                if nodes.len() < 4 || nodes[0].mesh != nodes.last().unwrap().mesh {
-                    return Err(failure("native trim loop is not closed"));
-                }
-                let first = nodes[0];
-                let last = *nodes.last().unwrap();
-                let first_usage = &boundary.edges[if boundary.orientation {
-                    0
-                } else {
-                    boundary.edges.len() - 1
-                }];
-                let vertex = body.edges()[first_usage.edge].vertices
-                    [usize::from(first_usage.forward != boundary.orientation)];
-                let tolerance = body.vertices()[vertex].tolerance_mm().to_f64_nearest();
-                for endpoint in [first, last] {
-                    if distance(
-                        carrier.position(endpoint.uv, dec)?,
-                        mesh.positions[first.mesh],
-                    ) > tolerance
-                    {
-                        return Err(failure(
-                            "native UV closure exceeds its measured vertex tolerance",
-                        ));
+                    if nodes.len() < 4 || nodes[0].mesh != nodes.last().unwrap().mesh {
+                        return Err(failure("native trim loop is not closed"));
                     }
+                    let first = nodes[0];
+                    let last = *nodes.last().unwrap();
+                    let first_usage = &boundary.edges[if boundary.orientation {
+                        0
+                    } else {
+                        boundary.edges.len() - 1
+                    }];
+                    let vertex = body.edges()[first_usage.edge].vertices
+                        [usize::from(first_usage.forward != boundary.orientation)];
+                    let tolerance = body.vertices()[vertex].tolerance_mm().to_f64_nearest();
+                    for endpoint in [first, last] {
+                        if distance(
+                            carrier.position(endpoint.uv, dec)?,
+                            mesh.positions[first.mesh],
+                        ) > tolerance
+                        {
+                            return Err(failure(
+                                "native UV closure exceeds its measured vertex tolerance",
+                            ));
+                        }
+                    }
+                    boundaries.push(nodes);
                 }
-                boundaries.push(nodes);
-            }
+                if !surface_of_face.look_back(&boundaries, dec)? {
+                    break boundaries;
+                }
+                // Placed beside poles that nobody knew of.
+                kept.places.retain(|place, _| place.0 != face_index);
+                kept.straight.retain(|(at_use, _)| at_use.0 != face_index);
+            };
             // Every face is built again with the splits asked for so far.
             if requests.as_ref().is_some_and(|asked| !asked.is_empty()) {
                 return Ok(None);
@@ -1111,11 +1174,12 @@ fn build_once(
                 vertex,
                 natural: natural.map(|domain| domain.bounds),
                 closure: closure.clone(),
+                corners: &corners,
             };
             let found = draw(
                 &region,
                 carrier,
-                false,
+                (false, &mut sides),
                 |loops, dec| {
                     let Some(requests) = requests.as_deref_mut() else {
                         return Ok(false);
@@ -1151,7 +1215,7 @@ fn build_once(
         let carriers = &kept.carriers;
         let mut other = |face: usize, mesh: &mut PreviewMesh<String, String>, dec: &mut Decider| {
             let (region, at) = &regions[&face];
-            draw_other(region, &carriers[at].0, mesh, options, dec)
+            draw_other(region, &carriers[at].0, &mut sides, mesh, options, dec)
         };
         let solid = 0..drawn.len();
         settle(&mut mesh, &drawn, &[solid], &mut other, dec)?;

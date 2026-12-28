@@ -191,8 +191,30 @@ pub struct OpenedStep {
     file_admission_work_used: u64,
     native_admission_work_used: u64,
     checked_upgrade_work_used: u64,
+    /// The solids whose faces this opening proved not to cross.
+    proved: Vec<crate::intersect::Proved>,
 }
+
+/// While it lives, a build on this thread takes over what one opening proved
+/// ([`OpenedStep::known`]).
+#[must_use]
+pub struct Known {
+    _verdicts: crate::intersect::Verdicts,
+}
+
 impl OpenedStep {
+    /// Lets the builds on this thread reuse this opening's proofs that a solid's
+    /// faces do not cross, for as long as the result lives. A proof serves only
+    /// the same faces with the same numbers, so a build that reads the file again
+    /// answers as it would without, and spends less.
+    pub fn known(&self) -> Known {
+        let verdicts = crate::intersect::verdict_scope();
+        crate::intersect::trust(&self.proved);
+        Known {
+            _verdicts: verdicts,
+        }
+    }
+
     /// A file that only the native admission has read. No body of it has an
     /// exact or a numerical model.
     pub(super) fn of_native(native: admission::TolerantImport) -> Self {
@@ -218,6 +240,7 @@ impl OpenedStep {
             file_admission_work_used: 0,
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
+            proved: Vec::new(),
         }
     }
     /// Immutable original body definitions, before any repair.
@@ -463,7 +486,6 @@ pub fn open_step_placed(
     pose: &Pose,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    let _verdicts = crate::intersect::verdict_scope();
     let before = current_operation_work().used;
     let (parsed, source, angles) =
         admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
@@ -472,6 +494,20 @@ pub fn open_step_placed(
 }
 
 fn open_prepared(
+    step: &StepId,
+    parsed: Arc<ParsedStep>,
+    source: Arc<TolerantFile>,
+    angles: crate::geometry_source::AngleUnit,
+    read_work_used: u64,
+    dec: &mut Decider,
+) -> Result<OpenedStep, Error> {
+    let _verdicts = crate::intersect::verdict_scope();
+    let mut opened = admit_prepared(step, parsed, source, angles, read_work_used, dec)?;
+    opened.proved = crate::intersect::passed();
+    Ok(opened)
+}
+
+fn admit_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
@@ -495,6 +531,7 @@ fn open_prepared(
         file_admission_work_used: 0,
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
+        proved: Vec::new(),
     };
     let recorded = parsed
         .recorded_tolerance(&result.source.mm_per_unit)
@@ -721,6 +758,7 @@ pub fn open_checked_step(
         file_admission_work_used: 0,
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
+        proved: Vec::new(),
     };
     let mut spline = PendingSplines::default();
     let repairs = checked_admit(
@@ -734,6 +772,7 @@ pub fn open_checked_step(
     repair_refused(&parsed, &mut result, repairs, step, dec);
     admit_sheets(&mut result, &mut spline, dec);
     admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
+    result.proved = crate::intersect::passed();
     Ok(result)
 }
 
@@ -1699,6 +1738,7 @@ pub(crate) fn assert_two_body_spline_pass(
         file_admission_work_used: 0,
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
+        proved: Vec::new(),
     };
     let checked = files
         .into_iter()
@@ -2005,6 +2045,7 @@ mod tests {
                     file_admission_work_used: 0,
                     native_admission_work_used: 0,
                     checked_upgrade_work_used: 0,
+                    proved: Vec::new(),
                 };
                 checked_admit_under(
                     edge_work,

@@ -294,15 +294,18 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step rounds or bevels a body that came from a file the caller
-    /// has opened, by way of any steps.
+    /// Whether a step cuts, joins, rounds or bevels a body that came from a file
+    /// the caller has opened, by way of any steps.
     pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
         let inputs = step.op.inputs();
         if self.opened.is_empty()
             || inputs.iter().any(|(id, _)| self.edits.contains_key(*id))
             || !matches!(
                 step.op,
-                Operation::Fillet { .. } | Operation::Chamfer { .. }
+                Operation::Boolean { .. }
+                    | Operation::Hole { .. }
+                    | Operation::Fillet { .. }
+                    | Operation::Chamfer { .. }
             )
         {
             return false;

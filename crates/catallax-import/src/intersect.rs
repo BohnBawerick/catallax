@@ -405,7 +405,7 @@ pub(crate) fn check_pair_by_surfaces(solid: &Solid) -> Result<(), ImportRefusal>
     check_pairs(&solid.name, &solid.faces, None, None, None).map_err(|failure| *failure.error)
 }
 
-pub(crate) use verdicts::scope as verdict_scope;
+pub(crate) use verdicts::{Proved, Scope as Verdicts, passed, scope as verdict_scope, trust};
 
 /// Whole solids' exact verdicts kept for the length of one opening.
 mod verdicts {
@@ -425,17 +425,82 @@ mod verdicts {
 
     struct Kept {
         faces: Vec<Face>,
-        /// What was placed for the faces when their pairs were proved.
-        placed: Option<Rc<Derived>>,
+        placed: Placed,
         verdict: Verdict,
+    }
+
+    /// What was placed for the faces when their pairs were proved.
+    enum Placed {
+        Here(Option<Rc<Derived>>),
+        /// Whether anything was, in an earlier opening. The same faces are given
+        /// the same places again.
+        Earlier(bool),
     }
 
     impl Kept {
         fn answers(&self, faces: &[Face]) -> bool {
             let placed = derived::for_faces(faces);
             self.faces == faces
-                && self.placed.as_ref().map(Rc::as_ptr) == placed.as_ref().map(Rc::as_ptr)
+                && match &self.placed {
+                    Placed::Here(here) => {
+                        here.as_ref().map(Rc::as_ptr) == placed.as_ref().map(Rc::as_ptr)
+                    }
+                    Placed::Earlier(any) => *any == placed.is_some(),
+                }
         }
+    }
+
+    /// A solid whose faces an opening proved not to cross.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Proved {
+        name: String,
+        built: bool,
+        faces: Vec<Face>,
+        placed: bool,
+    }
+
+    /// The solids proved in the scope that is open.
+    pub(crate) fn passed() -> Vec<Proved> {
+        KEPT.with(|kept| {
+            let kept = kept.borrow();
+            let mut all: Vec<Proved> = kept
+                .iter()
+                .flatten()
+                .flat_map(|((name, built, _), entries)| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.verdict.is_none())
+                        .map(|entry| Proved {
+                            name: name.clone(),
+                            built: *built,
+                            faces: entry.faces.clone(),
+                            placed: match &entry.placed {
+                                Placed::Here(here) => here.is_some(),
+                                Placed::Earlier(any) => *any,
+                            },
+                        })
+                })
+                .collect();
+            all.sort_by(|a, b| (&a.name, a.built, a.placed).cmp(&(&b.name, b.built, b.placed)));
+            all
+        })
+    }
+
+    /// Takes over what an earlier opening proved, for the scope that is open.
+    pub(crate) fn trust(proved: &[Proved]) {
+        KEPT.with(|kept| {
+            if let Some(kept) = kept.borrow_mut().as_mut() {
+                for solid in proved {
+                    kept.entry(key(&solid.name, solid.built, &solid.faces))
+                        .or_default()
+                        .push(Kept {
+                            faces: solid.faces.clone(),
+                            placed: Placed::Earlier(solid.placed),
+                            verdict: None,
+                        });
+                }
+            }
+        });
     }
 
     thread_local! {
@@ -443,6 +508,7 @@ mod verdicts {
     }
 
     /// Keeps verdicts until the outermost scope ends.
+    #[must_use]
     pub(crate) struct Scope(bool);
 
     impl Drop for Scope {
@@ -512,7 +578,7 @@ mod verdicts {
             if let Some(kept) = kept.borrow_mut().as_mut() {
                 kept.entry(key(name, built, faces)).or_default().push(Kept {
                     faces: faces.to_vec(),
-                    placed: derived::for_faces(faces),
+                    placed: Placed::Here(derived::for_faces(faces)),
                     verdict,
                 });
             }

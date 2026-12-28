@@ -235,16 +235,32 @@ pub(super) fn run(
 ) -> Result<Outcome, Refusal> {
     let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
     let mut changes = Changes::default();
-    let mut result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
-    // The exact steps have no construction for many edges of an opened part.
-    // The part is a solid like any other, so the step goes on within a stated
-    // tolerance, as it does on a part that opened with one. A request that
-    // contradicts itself is refused whatever builds it, and is not tried again.
+    // The exact steps have no construction for many edges of an opened part, and
+    // no end within the allowance for some cuts of one. The part is a solid like
+    // any other, so the step goes on within a stated tolerance, as it does on a
+    // part that opened with one. A request that contradicts itself is refused
+    // whatever builds it, and is not tried again.
+    let goes_on = modes
+        .numerical
+        .as_deref()
+        .is_some_and(|context| context.goes_on_from_file(step, recipe));
+    let cuts = matches!(step.op, Operation::Boolean { .. } | Operation::Hole { .. });
+    let mut exact = |modes: &mut Modes<'_, '_>, model: &mut Model, dec: &mut Decider| {
+        build(recipe, files, modes, step, inputs, &mut changes, model, dec)
+    };
+    let mut result = if goes_on && cuts {
+        // A cut that ran out of work leaves the second construction its
+        // allowance.
+        catallax_numbers::refund_on_refusal(|| exact(modes, model, dec))
+    } else {
+        exact(modes, model, dec)
+    };
     let again = match (&result, modes.numerical.as_deref_mut()) {
         (Err(refusal), Some(context))
-            if refusal.undecided().is_none()
+            if goes_on
                 && !own_fault(refusal)
-                && context.goes_on_from_file(step, recipe) =>
+                && (refusal.undecided().is_none()
+                    || cuts && refusal.code == "numbers.operation-budget") =>
         {
             Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
         }
@@ -281,7 +297,7 @@ pub(super) fn run(
     })
 }
 
-/// Whether a round or bevel was refused for what it asks, which no other
+/// Whether a step was refused for what it asks, which no other
 /// construction can make good: a reference that names two edges as well, an
 /// edge given its two distances both ways, a size that is not positive.
 fn own_fault(refusal: &Refusal) -> bool {
@@ -296,7 +312,7 @@ fn own_fault(refusal: &Refusal) -> bool {
     )
 }
 
-/// The refusal of a round or bevel that the exact builders refused and the
+/// The refusal of a step that the exact builders refused and the
 /// construction within a tolerance refused too.
 ///
 /// An attempt that ran out of work or time decided nothing, and is reported
@@ -623,6 +639,11 @@ fn build(
                 ),
                 None => {
                     let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
+                    // A file the caller has opened is not proved again.
+                    let _known = numerical
+                        .as_deref()
+                        .and_then(|context| context.opened.get(&file.sha256))
+                        .map(|opened| opened.known());
                     catallax_import::apply_source(
                         model,
                         format,

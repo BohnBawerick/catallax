@@ -1916,12 +1916,12 @@ fn a_loose_part_writes_iges() {
 }
 
 /// An exact part opened by the caller is built as it always was.
-#[test]
-fn an_exact_part_stays_exact() {
+/// A part of one step, opened from the file it is written to.
+fn exact_part(step: Value) -> Part {
     let recipe = Recipe::parse(
         &json!({
             "format": catallax_recipe::FORMAT, "name": "part",
-            "steps": [block("a", [0, 0, 0], [2, 3, 4])], "result": "a",
+            "result": step["id"], "steps": [step],
         })
         .to_string(),
     )
@@ -1936,8 +1936,45 @@ fn an_exact_part_stays_exact() {
         &mut bytes,
     )
     .unwrap();
-    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-    let part = part(bytes);
+    let part = part(Box::leak(bytes.into_boxed_slice()));
+    assert!(matches!(
+        part.opened.body(0),
+        Some(BodyView::Certified { .. })
+    ));
+    part
+}
+
+#[test]
+fn a_cut_with_no_exact_form_goes_on_within_a_tolerance() {
+    // A flat beside a ring's axis cuts it in a curve of the fourth degree.
+    let part = exact_part(ring("0", "5"));
+    let cut = [
+        block("side", [3, -10, -10], [20, 20, 20]),
+        boolean("cut", "subtract", "part", "side"),
+    ];
+    let left = volume(&part.tolerant("a flat beside the axis", &cut));
+    // What a disc of radius `r` has past the flat, and the ring's own discs one
+    // height after another.
+    let past = |r: f64| r * r * (3.0 / r).acos() - 3.0 * (r * r - 9.0).sqrt();
+    let layers = 20_000;
+    let gone: f64 = (0..layers)
+        .map(|i| {
+            let z = (f64::from(i) + 0.5) / f64::from(layers) * 2.0 - 1.0;
+            let half = (1.0 - z * z).sqrt();
+            (past(5.0 + half) - past(5.0 - half)) * 2.0 / f64::from(layers)
+        })
+        .sum();
+    let whole = 10.0 * std::f64::consts::PI.powi(2);
+    assert!(
+        (left / (whole - gone) - 1.0).abs() < 2e-3,
+        "{left} for {}",
+        whole - gone
+    );
+}
+
+#[test]
+fn an_exact_part_stays_exact() {
+    let part = exact_part(block("a", [0, 0, 0], [2, 3, 4]));
     let steps = [
         block("tool", [1, 1, 1], [5, 5, 5]),
         boolean("cut", "subtract", "part", "tool"),
@@ -1952,7 +1989,8 @@ fn an_exact_part_stays_exact() {
     else {
         panic!("an exact part gives an exact result");
     };
-    assert_eq!(work.used, plain.used);
+    // What the opening proved of the part is not proved again.
+    assert!(work.used < plain.used, "{work:?} {plain:?}");
     assert_eq!(
         with.built().model.counts(with.built().result),
         without.built().model.counts(without.built().result)

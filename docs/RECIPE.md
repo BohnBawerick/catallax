@@ -1450,7 +1450,7 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a fillet or chamfer that has no exact form.
+An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a cut, a join, a hole, a fillet or a chamfer that has no exact form or none within the allowance. That step and those after it then build within a tolerance.
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `mirror` and `pattern`, one after another. Split, shell, offset, thicken and draft refuse with `features.tolerant-input`.
 

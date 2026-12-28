@@ -41,7 +41,8 @@ width it did not achieve.
 ## What this piece is for
 
 Piece 6 computes body mass properties, face areas and centroids, edge lengths and half-arc-length points, and body and face axis-aligned bounds. Results are proven enclosures with exact rational ends for the geometry as built.
-It works from exact definitions only: the surfaces' parametrisations and their derivatives (piece 2), the certified traces of edge arcs (piece 4), and `Ball` enclosures of `pi` and elementary functions (piece 1). It never measures a mesh or a sample.
+[The weight of any closed solid](#the-weight-of-any-closed-solid) is the exception: it takes solids that are not exact too, and states an error without a proof.
+Everything else works from exact definitions only: the surfaces' parametrisations and their derivatives (piece 2), the certified traces of edge arcs (piece 4), and `Ball` enclosures of `pi` and elementary functions (piece 1). It never measures a mesh or a sample.
 
 ## Number types
 
@@ -74,7 +75,7 @@ A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones,
 ## Rules
 
 1. **Containment.** Every result encloses the true value: `lo <= value <= hi`. A true value outside its enclosure is a wrong proven answer (DESIGN.md, R2).
-2. **Accuracy.** `Accuracy { relative, absolute }` asks for a width `hi - lo` of at most `max(relative * m, absolute)`, where `m` is the smaller of `|lo|` and `|hi|` when `lo` and `hi` have the same sign, and 0 otherwise. The default is `relative = 10^-12`, `absolute = 10^-30`. The rule applies to each centroid coordinate and each tensor entry.
+2. **Accuracy.** `Accuracy { relative, absolute }` asks for a width `hi - lo` of at most `max(relative * m, absolute)`, where `m` is the smaller of `|lo|` and `|hi|` when `lo` and `hi` have the same sign, and 0 otherwise. The default is `relative = 10^-12`, `absolute = 10^-30`. A centre of mass is one vector and an inertia one tensor, and one of their numbers may be zero. So `m` for each coordinate is the larger of its own and the size of the whole: the largest coordinate plus a length no longer than the solid is wide, and the largest entry of the tensor. A turn of the solid then changes nothing. A `relative` of 0 leaves `absolute` alone.
 3. **When the budget does not allow it.** The answer is still a proven enclosure, only wider, and it carries one mark per property that missed its width: code `measure.accuracy-not-reached`, kind `BoundKind::Value`, bound the width reached. `mass_properties` adds at most four marks, in the order volume, area, centroid, inertia. Centroid and inertia each contribute one mark with the largest entry width if any entry missed its target.
 4. **Exact results.** The enclosure has `lo == hi` in exactly these cases, where the property is rational and the computation can be done in rationals:
    - the volume, centroid and inertia of a body whose faces are all planes and whose vertices are all `Explicit` rational points;
@@ -312,6 +313,25 @@ refinement. An unsettled exact candidate predicate returns
 `measure.bounds-not-separated`; an unbounded face returns
 `measure.unbounded-face`. Numeric extrema enclosures that miss the requested
 width carry the ordinary accuracy marks. No query measures display triangles.
+
+## The weight of any closed solid
+
+`catallax_measure::weigh` gives volume, area, centre of mass, inertia and each face's area and middle, each as a `Measured { value, error }` in binary64. `weigh_body` takes a solid of a `Model`, `weigh_numerical` a fitted one, and `catallax_import::tolerant::edit::weigh_opened` or `EditSolid::weigh` an opened or edited one.
+
+- **The interface.** `weigh` itself takes a `Boundary`: faces and edges, with a `Carrier` for each surface and a `Path` for each curve. A carrier says how its parameters run, and gives a point with its derivatives and the nearest place to a point. A path gives a point with its derivative. A new kind of body needs these and nothing else.
+- **The method.** Each property is a sum of integrals round the faces, by the divergence theorem and Green's theorem. An edge is followed in the parameters of its face by its nearest points. No triangle and no fitted curve comes into it.
+- **The error** is the difference of two quadrature rules, plus the tolerance of a face or its edges over the area of the face. It is an estimate with room, not a proof. For a proof of an exact solid call `mass_properties`.
+- **Work.** About one unit for eight points of a surface.
+
+| Code | When |
+| --- | --- |
+| `measure.not-solid` | the body is no closed solid |
+| `measure.open-boundary` | an edge has no face on one side, a boundary runs the wrong way round its face, or the outward areas do not sum to nothing |
+| `measure.no-volume` | the volume is not above zero by more than its error, as for a solid inside out |
+| `measure.edge-lost`, `measure.edge-range`, `measure.edge-off-face` | an edge could not be followed, runs against its curve, or has a point with no place on its face |
+| `measure.unsupported-surface` | a face or edge of a kind with no form in ordinary numbers |
+
+[What was measured](../evidence/one-weight.md)
 
 ## What defines correct behaviour
 

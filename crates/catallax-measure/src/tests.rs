@@ -1361,19 +1361,19 @@ fn a_turned_copy_measures_as_the_same_block_built_in_its_place() {
     let built = catallax_topology::block(&mut model, size, &place).unwrap();
     let accuracy = Accuracy::default();
     let [moved, built] = [copy, built].map(|body| {
-        mass_properties(&model, body, &accuracy, &mut dec)
-            .unwrap()
-            .value
+        let found = mass_properties(&model, body, &accuracy, &mut dec).unwrap();
+        assert!(found.marks.is_empty(), "{:?}", found.marks);
+        found.value
     });
     let all = |found: &MassProperties| -> Vec<Enclosure> {
         [&found.volume, &found.area]
             .into_iter()
-            .chain(found.mixed())
+            .chain(found.centroid.iter().flatten())
+            .chain(found.inertia.iter().flatten().flatten())
             .cloned()
             .collect()
     };
     for (a, b) in all(&moved).iter().zip(all(&built)) {
         assert!(a.lo <= b.hi && b.lo <= a.hi, "{a:?} against {b:?}");
-        assert!(meets_width(a, &accuracy), "{a:?}");
     }
 }

@@ -99,7 +99,8 @@ fn an_exact_part_and_its_file_weigh_what_is_proved_of_it() {
     }
 }
 
-/// Proving these took up to 100 million units and more than a minute.
+/// Proving all of these took more than 100 million units and two minutes, most of it
+/// for the inertia.
 #[test]
 fn a_round_on_a_spline_wall_is_weighed_at_once() {
     let pose = |turn: [&str; 4], at: [&str; 3]| json!({"rotation": turn, "translation": at});

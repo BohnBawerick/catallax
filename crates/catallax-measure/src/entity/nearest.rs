@@ -53,8 +53,8 @@ mod wall;
 use carrier::{Carrier, Frame, Shape};
 use cell::{
     Axis, Cell, Net, P3, Traced, Weighted, bounds, boxes_apart, cross, dot, fdot, fminus,
-    hulls_apart, length, minus, place, plus, point, read, root, solve, span, spans, times, unit,
-    vector, weighted,
+    hulls_apart, length, minus, place, plus, point, read, root, solve, span, spans, take_work,
+    times, unit, vector, weighted, work,
 };
 use trim::{Edges, Known, Trim, Where};
 
@@ -1652,6 +1652,16 @@ impl Search<'_, '_> {
         self.upper <= near(who)
     }
 
+    /// Checks the deadline before a pair of pieces is narrowed. Where the depth is
+    /// measured as well, what was done so far is charged.
+    fn charge(&self, dec: &mut Decider) -> Result<(), Refusal> {
+        if self.near.is_some() {
+            dec.charge_work(take_work())
+        } else {
+            dec.check_deadline()
+        }
+    }
+
     fn run(mut self, accuracy: &Accuracy, dec: &mut Decider) -> Result<Nearest, Refusal> {
         let roots = [0, 1].map(|side| self.sides[side].tree.len().checked_sub(1));
         let [Some(a), Some(b)] = roots else {
@@ -1728,12 +1738,12 @@ impl Search<'_, '_> {
                     self.things(who, node.lower, dec);
                 }
                 Task::Runs(pair) => {
-                    dec.check_deadline()?;
+                    self.charge(dec)?;
                     cells += 1;
                     self.runs(*pair, node.lower, dec);
                 }
                 Task::Pair(pair) => {
-                    dec.check_deadline()?;
+                    self.charge(dec)?;
                     cells += 1;
                     self.narrow(*pair, node.lower, dec);
                 }
@@ -1875,6 +1885,7 @@ fn rings_apart(a: &Cell, b: &Cell) -> f64 {
 /// until they go down. What it finds is only a proposal.
 fn least_of(count: usize, value: &impl Fn(&[f64; 4]) -> f64) -> [f64; 4] {
     const STEP: f64 = 1e-3;
+    work(100);
     let mut at = [0.5; 4];
     let mut now = value(&at);
     for _ in 0..12 {
@@ -2004,6 +2015,7 @@ pub(super) fn fit(
     dec: &mut Decider,
 ) -> Result<(Nearest, Option<Fit>), Refusal> {
     let sets = bodies.map(|body| (model.edges_of_body(body), model.faces_of_body(body)));
+    take_work();
     let scratch = RefCell::new(None);
     let [a, b] = &sets;
     let sides = [
@@ -2040,20 +2052,18 @@ pub(super) fn fit(
     if found.hi > limit + off {
         return Ok((found, None));
     }
-    if meet(dec) {
-        let fit = Fit {
-            depth: Depth::Exact,
-            loose: 0.0,
-        };
-        return Ok((found, Some(fit)));
-    }
-    let deep = depth::Deep::new(&sides, bodies, limit, loose);
-    let (depth, beside) = deep.run(dec)?;
-    let fit = Fit {
-        depth,
-        loose: off.max(beside),
+    let mut deep = depth::Deep::new(&sides, bodies, limit, loose);
+    // A place that is deep in both costs little to find and settles the pair. The
+    // depth is measured only where neither that nor an exact proof does.
+    let (depth, loose) = if let Some(deeper) = deep.look(dec)? {
+        (deeper, off)
+    } else if meet(dec) {
+        (Depth::Exact, 0.0)
+    } else {
+        let (depth, beside) = deep.run(dec)?;
+        (depth, off.max(beside))
     };
-    Ok((found, Some(fit)))
+    Ok((found, Some(Fit { depth, loose })))
 }
 
 /// How two bodies that come near each other fit.

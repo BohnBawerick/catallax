@@ -23,6 +23,20 @@ pub(super) type P3 = [Interval; 3];
 pub(super) type Weighted = [Interval; 4];
 pub(super) type F3 = [f64; 3];
 
+thread_local! {
+    /// Work done on this thread since it was last taken.
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts work in machine numbers, in units that take about as long as a unit of
+/// exact work, so that one allowance stops both alike.
+pub(super) fn work(units: usize) {
+    WORK.with(|work| work.set(work.get().saturating_add(units as u64)));
+}
+pub(super) fn take_work() -> u64 {
+    WORK.with(std::cell::Cell::take)
+}
+
 pub(super) fn point(value: f64) -> Interval {
     Interval::point(value).unwrap_or_else(Interval::entire)
 }
@@ -838,6 +852,7 @@ pub(super) fn hulls_apart(a: &Cell, b: &Cell) -> f64 {
     let mut way = fminus(&a.centre(), &b.centre());
     let mut simplex: Vec<F3> = Vec::with_capacity(4);
     let mut best = (0.0_f64, None);
+    work((p.len() + q.len()) / 2 + 4);
     for _ in 0..24 {
         let square = fdot(&way, &way);
         if square <= 1e-300 {

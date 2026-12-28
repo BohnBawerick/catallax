@@ -6,7 +6,7 @@
 //! own tangent plane ([`Sheet`]).
 
 use super::carrier::{Carrier, Range};
-use super::cell::{Cell, F3, Net, P3, cross, dot, fdot, fminus, length, point, size, unit};
+use super::cell::{Cell, F3, Net, P3, cross, dot, fdot, fminus, length, point, size, unit, work};
 use super::poly::Poly;
 use catallax_numbers::Interval;
 use std::cell::RefCell;
@@ -280,6 +280,7 @@ impl Sheet {
 
     fn compared(&self, net: &Net) -> Option<Over> {
         const LITTLE: f64 = 1e-9;
+        work(8 * self.rough.controls.len() * net.count[0].max(net.count[1]));
         let first = self.over_by(net, 1)?;
         let bent = net.count.iter().any(|n| *n > 2);
         if !bent || first.slip <= LITTLE {

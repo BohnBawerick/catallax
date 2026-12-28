@@ -368,6 +368,52 @@ fn shifted_round_parts_touch_up_to_the_tolerance() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Two parts joined by a neck of about the size of rounding are one part. It
+/// overlaps each of the two, and another such pair that has one of them, however
+/// thin the neck.
+#[test]
+fn what_shares_a_whole_part_overlaps_it() {
+    let mut wrong = Vec::new();
+    let lean = Isometry::from(&pose(about([1.0, 2.0, 3.0], 0.7), [0.1, 0.2, 0.3]));
+    for kind in ["cube", "ball", "rod"] {
+        for lap in [2.0_f64.powi(-49), 1e-12, 1e-7, 5e-7, 1e-3, 2.0] {
+            let mut m = Model::new();
+            let part = |m: &mut Model, by: f64| match kind {
+                "cube" => slab(m, [10.0; 3], [by, by, 0.0]),
+                "ball" => sphere(m, q("5"), &pose(STILL, [by, 0.0, 0.0])).unwrap(),
+                _ => bar(m, 5.0, 10.0, [by, 0.0, 0.0]),
+            };
+            let alone = part(&mut m, 0.0);
+            let [right, left] = [10.0 - lap, lap - 10.0].map(|by| {
+                let (first, second) = (part(&mut m, 0.0), part(&mut m, by));
+                join(&mut m, first, second)
+            });
+            for (way, whole) in [("straight", None), ("leaning", Some(&lean))] {
+                let [alone, right, left] = [alone, right, left].map(|body| {
+                    whole.map_or(body, |map| {
+                        transformed_body(&mut m, body, map, Clone::clone)
+                    })
+                });
+                for (name, a, b) in [
+                    ("both, one", right, alone),
+                    ("one, both", alone, right),
+                    ("both, both", right, left),
+                    ("both, both the other way", left, right),
+                ] {
+                    let (got, spent) = ask(&m, a, b, &contact_tolerance());
+                    println!("{kind} by {lap:.1e}, {way}, {name}: {got:?} {spent}");
+                    if got != Ok(Got::Overlap) {
+                        wrong.push(format!(
+                            "{kind} by {lap:.1e}, {way}, {name}: {got:?} {spent}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Just under the tolerance is a touch, and just over it is none, near the
 /// origin, leaning, and for parts drawn 10 km out.
 #[test]

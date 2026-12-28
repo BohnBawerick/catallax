@@ -899,7 +899,8 @@ pub enum Fit {
     /// They share nothing and are this far apart.
     Apart(Enclosure),
     /// They come near each other, and no place of either boundary is deeper in
-    /// the other solid than this, nor is the gap wider. Zero is exact.
+    /// the other solid than this, nor is the gap wider. Nor do they have the same
+    /// room inside. Zero is exact.
     Touching {
         /// The length proved.
         within: Rational,
@@ -929,9 +930,11 @@ pub enum Fit {
 /// face may be from the one it stands for, and widens the limit where that face
 /// meets another.
 ///
-/// `meet` is asked once the boundaries are known to come that near, before the
-/// depth is measured: whether the two are proved to touch exactly. Then nothing
-/// more is measured, and the length is zero.
+/// A ball in both solids is looked for before anything is measured, since that
+/// costs little and settles most pairs that overlap. `meet` is asked next, once
+/// the boundaries are known to come that near: whether the two are proved to touch
+/// exactly. Then nothing more is measured, and the length is zero. What is done is
+/// charged to the request's allowance.
 #[allow(clippy::too_many_arguments)]
 pub fn fit(
     model: &Model,

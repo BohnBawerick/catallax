@@ -15,7 +15,7 @@
 
 use super::cell::{
     Axis, Cell, F3, P3, cross, dot, fdot, length, middle, minus, plus, point, read, root, size,
-    span, times, unit, vector,
+    span, times, unit, vector, work,
 };
 use catallax_numbers::{Decider, Interval};
 use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
@@ -367,6 +367,7 @@ impl Carrier {
     /// so a piece that nearly lies on the surface gets a second pair, from the
     /// surface's equation written out over the piece ([`Self::written`]).
     pub(super) fn heights(&self, cell: &Cell) -> Range {
+        work(cell.mid().len() + 4);
         let mut held: Range = [f64::NEG_INFINITY, f64::INFINITY];
         let meet = |held: &mut Range, [lo, hi]: Range| {
             *held = [held[0].max(lo), held[1].min(hi)];

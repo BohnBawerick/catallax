@@ -28,20 +28,35 @@
 //! halved is where the two meet, and there the bounds close in as the square of
 //! the size.
 //!
-//! A boundary that goes no deeper than the length anywhere, and a place well
-//! inside one solid that is out of the other, leave no thicker overlap. A place
-//! found deeper settles the opposite. Everything else is left open.
+//! Two solids with the same room inside have no boundary deep in either, so depth
+//! alone does not tell a touch. Where the boundaries run together the insides must
+//! be on opposite sides, and every piece shows it for itself ([`Deep::opposed`]):
 //!
-//! One place tells for a whole lump, so a lump is taken to hang together where it
-//! is thicker than a few times the length. Two parts of it joined by a neck
-//! thinner than that would need a place each.
+//! Let no boundary be deeper than T in the other solid, and let both solids hold a
+//! ball of more than 2T about one place. The part of the first solid that is at
+//! least 2T deep has that place in a part that hangs together, and nothing of the
+//! second boundary comes there, so all of that part is in the second solid. Its
+//! skin lies 2T straight under places of the first boundary. So what lies 2T under
+//! the places of one of the two boundaries has to be out of the other solid. Far
+//! from the other boundary it is, since the place itself is. Near it a way of less
+//! than T from there, along which the first solid is still more than T deep, has to
+//! lead to where the other solid is known not to be.
+//!
+//! Faces that lie flush cannot show it, and need not while they look one way
+//! ([`Deep::looks_one_way`]): a skin is closed, so somewhere it lies under a face
+//! that looks another way. Nothing is said of lumps or of what joins them. What is
+//! not looked for is a skin held there by an edge that points inward, with another
+//! part of the first boundary less than 4T across from it.
+//!
+//! A ball in both solids settles the opposite and is looked for first. Everything
+//! else is left open.
 //!
 //! The proofs run in machine intervals rounded outward. Plain numbers choose what
 //! to try, and may refuse, but prove nothing.
 
 use super::cell::{
     Cell, F3, Net, P3, bounds, boxes_apart, cross, dot, fdot, fminus, hulls_apart, length, middle,
-    minus, plus, point, times,
+    minus, plus, point, take_work, times, work,
 };
 use super::trim::{Trim, Where};
 use super::wall::{Rise, Wall, climb, plane};
@@ -68,6 +83,10 @@ const ASKED: usize = 600;
 const SUNK: usize = 48;
 /// Parts of faces looked at altogether.
 const LOOKED: usize = 60_000;
+/// What the ways of a wall may change within the reach ([`Wall::rise`]).
+const BENT: f64 = 0.005;
+/// Cuts to show that what is under a boundary is out of the other solid.
+const TURNS: usize = 400;
 
 /// What is known of the depth.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,8 +151,9 @@ enum Bit {
 }
 
 enum Step {
-    /// The piece is no deeper than this.
-    Held(f64),
+    /// The piece is no deeper than this, and whether what is under it was shown to
+    /// be out of the other solid.
+    Held(f64, bool),
     Halve([usize; 2]),
     /// Nothing narrows the piece further.
     Lost,
@@ -142,8 +162,9 @@ enum Step {
 /// What some walls say of a piece.
 #[derive(Clone, Copy)]
 enum Try {
-    /// It is no deeper than this.
-    Held(f64),
+    /// It is no deeper than this, and whether they show what is under it to be
+    /// out of the other solid.
+    Held(f64, bool),
     /// They part it from the rest, but it is too large to say how.
     Wide,
     /// This neighbour is on both sides of them.
@@ -179,6 +200,10 @@ pub(super) struct Deep<'s, 'a> {
     looks: usize,
     /// The most that two faces with a wall between them may be off together.
     beside: Count<f64>,
+    /// The most that a boundary may be deep in the other solid ([`Self::opposed`]).
+    thick: f64,
+    /// Whether the pieces in hand have to show what is under them.
+    turning: Count<bool>,
     scratch: RefCell<Option<Model>>,
 }
 
@@ -194,7 +219,9 @@ impl<'s, 'a> Deep<'s, 'a> {
         loose: [Vec<f64>; 2],
     ) -> Self {
         let most = |side: usize| loose[side].iter().fold(0.0_f64, |m, x| m.max(*x));
-        let reach = 2.0 * (limit + most(0) + most(1));
+        let thick = limit + most(0) + most(1);
+        // Two ways of twice that much, and once for how deep the first begins.
+        let reach = 5.0 * thick;
         Self {
             sides,
             bodies,
@@ -214,74 +241,97 @@ impl<'s, 'a> Deep<'s, 'a> {
             looked: Count::new(0),
             looks: LOOKED,
             beside: Count::new(0.0),
+            thick,
+            turning: Count::new(false),
             scratch: RefCell::new(None),
             loose,
         }
     }
 
-    /// The depth of both boundaries.
-    pub(super) fn run(mut self, dec: &mut Decider) -> Result<(Depth, f64), Refusal> {
-        let mut depth = self.both(dec)?;
-        if let Depth::Deeper(at, room) = &mut depth
-            && let Some(ball) = self.ball(at, dec)
-        {
-            (*at, *room) = ball;
-        }
-        dec.check_deadline()?;
-        Ok((depth, self.beside.get()))
-    }
-
-    fn both(&mut self, dec: &mut Decider) -> Result<Depth, Refusal> {
-        match self.plainly(dec)? {
-            Some(found) => Ok(found),
-            None => self.proved(0, dec),
-        }
-    }
-
-    /// A deep place where most solids that overlap have one: at a corner or amid
-    /// a face.
-    fn plainly(&mut self, dec: &mut Decider) -> Result<Option<Depth>, Refusal> {
-        for own in 0..2 {
-            self.own = own;
-            self.walls.borrow_mut().clear();
-            self.sunken.set(0);
-            let found = match self.corners(dec)? {
-                None => self.middles(dec)?,
-                found => found,
-            };
-            if found.is_some() {
-                return Ok(found);
+    /// A deep place where most solids that overlap have one: amid a face, under it
+    /// where the other solid is on the same side, or at a corner. This costs little
+    /// and comes before anything is bounded.
+    pub(super) fn look(&mut self, dec: &mut Decider) -> Result<Option<Depth>, Refusal> {
+        for corners in [false, true] {
+            for own in 0..2 {
+                self.own = own;
+                self.walls.borrow_mut().clear();
+                self.sunken.set(0);
+                let found = if corners {
+                    self.corners(dec)?
+                } else {
+                    self.middles(dec)?
+                };
+                if let Some(found) = found {
+                    return Ok(Some(self.with_room(found, dec)?));
+                }
             }
         }
         Ok(None)
+    }
+
+    /// The depth of both boundaries, and how far the faces that meet may be off.
+    pub(super) fn run(mut self, dec: &mut Decider) -> Result<(Depth, f64), Refusal> {
+        let depth = self.proved(0, dec)?;
+        let depth = self.with_room(depth, dec)?;
+        Ok((depth, self.beside.get()))
+    }
+
+    /// A deep place with a ball in both solids, where one is found.
+    fn with_room(&self, found: Depth, dec: &mut Decider) -> Result<Depth, Refusal> {
+        let found = match found {
+            Depth::Deeper(at, 0.0) => {
+                let (at, room) = self.ball(&at, dec).unwrap_or((at, 0.0));
+                Depth::Deeper(at, room)
+            }
+            found => found,
+        };
+        self.settle(dec)?;
+        Ok(found)
+    }
+
+    /// Charges what was done since the last time.
+    fn settle(&self, dec: &mut Decider) -> Result<(), Refusal> {
+        dec.charge_work(take_work())
     }
 
     /// The depth from bounds of every piece. Of the places that seem deep, as many
     /// as `sunken` says count as looked at already.
     fn proved(&mut self, sunken: usize, dec: &mut Decider) -> Result<Depth, Refusal> {
         let mut most = 0.0_f64;
+        let mut left: [Vec<Task>; 2] = [Vec::new(), Vec::new()];
+        // One of the boundaries is enough to show what is under it.
+        self.turning.set(true);
         for own in 0..2 {
-            self.own = own;
-            self.tried.borrow_mut().clear();
-            self.walls.borrow_mut().clear();
-            self.looked.set(0);
-            self.sunken.set(sunken);
-            match self.one(dec)? {
+            self.start(own, sunken);
+            match self.one(&mut left[own], dec)? {
                 Depth::Within(depth) => most = most.max(depth),
                 other => return Ok(other),
             }
+            if self.turning.get() && self.looks_one_way(&left[own], dec) {
+                self.turning.set(false);
+            }
         }
-        // One of the solids has its inside out of the other one. Then so has the
-        // other, since neither boundary goes deeper into the first.
-        for own in 0..2 {
-            self.own = own;
-            match self.inside_out(dec)? {
+        if !self.turning.get() {
+            return Ok(Depth::Within(most));
+        }
+        for (own, left) in left.into_iter().enumerate() {
+            self.start(own, sunken);
+            match self.turned(left, dec)? {
                 Depth::Within(_) => return Ok(Depth::Within(most)),
                 Depth::Open => {}
                 deeper => return Ok(deeper),
             }
         }
         Ok(Depth::Open)
+    }
+
+    fn start(&mut self, own: usize, sunken: usize) {
+        self.own = own;
+        self.tried.borrow_mut().clear();
+        self.walls.borrow_mut().clear();
+        self.looked.set(0);
+        self.sunken.set(sunken);
     }
 
     fn other(&self) -> usize {
@@ -985,15 +1035,16 @@ impl<'s, 'a> Deep<'s, 'a> {
         Some(out)
     }
 
-    /// The depth of this side's boundary in the other solid.
-    fn one(&self, dec: &mut Decider) -> Result<Depth, Refusal> {
+    /// The depth of this side's boundary in the other solid. The pieces that do not
+    /// show what is under them are put aside.
+    fn one(&self, aside: &mut Vec<Task>, dec: &mut Decider) -> Result<Depth, Refusal> {
         let side = &self.sides[self.own];
         let mut open: Vec<Task> = Vec::new();
         for at in 0..side.things.len() {
             if !matches!(side.things[at].what, What::Face(_)) {
                 continue;
             }
-            dec.check_deadline()?;
+            self.settle(dec)?;
             let Some(near) = self.around(&side.things[at].bounds, dec) else {
                 return Ok(Depth::Open);
             };
@@ -1014,57 +1065,36 @@ impl<'s, 'a> Deep<'s, 'a> {
         let mut told: BTreeSet<usize> = BTreeSet::new();
         let mut steps = 0;
         while let Some(mut task) = open.pop() {
-            dec.check_deadline()?;
+            self.settle(dec)?;
             steps += 1;
             if steps > STEPS || self.looked.get() > self.looks {
                 return Ok(Depth::Open);
             }
-            if task.own.inside == Where::Across && self.is_ready(self.own, task.own.at) {
-                task.own.inside = side.trim(task.own.at, dec).locate(&task.own.cell, dec);
-                if task.own.inside == Where::Out {
-                    continue;
-                }
-            }
-            task.near
-                .retain(|near| self.apart(&task.own, near, dec) <= self.reach);
-            if task.near.is_empty() {
+            if !self.is_beside(&mut task, dec) {
                 continue;
             }
-            self.lowest.borrow_mut().clear();
-            self.ups.borrow_mut().clear();
             match self.step(&task, dec) {
-                Step::Held(depth) => {
+                Step::Held(depth, opposed) => {
                     most = most.max(depth);
                     told.insert(task.own.at);
                     for near in &task.near {
                         let off = self.allowed(task.own.at, near.at) - self.limit;
                         self.beside.set(self.beside.get().max(off));
                     }
+                    if !opposed {
+                        if let Some(found) = self.under(&task.own, dec) {
+                            return Ok(found);
+                        }
+                        aside.push(task);
+                    }
                 }
                 Step::Lost => return Ok(Depth::Open),
-                Step::Halve([who, axis]) => {
+                Step::Halve(cut) => {
                     if let Some(place) = self.deeper(&task, dec)? {
                         return Ok(Depth::Deeper(place, 0.0));
                     }
-                    let (own, piece) = match who.checked_sub(1) {
-                        None => (self.own, task.own.clone()),
-                        Some(i) => (self.other(), task.near.swap_remove(i)),
-                    };
-                    let Some(halves) = piece.cell.halves(axis, dec) else {
+                    if !self.cut(task, cut, &mut open, dec) {
                         return Ok(Depth::Open);
-                    };
-                    let halves = halves
-                        .into_iter()
-                        .filter_map(|cell| self.part_of(own, &piece, cell, dec));
-                    let halves: Vec<Piece> = halves.collect();
-                    if who == 0 {
-                        for own in halves {
-                            let near = self.cut_down(&own, &task.near, dec);
-                            open.push(Task { own, near });
-                        }
-                    } else {
-                        task.near.extend(halves);
-                        open.push(task);
                     }
                 }
             }
@@ -1072,6 +1102,290 @@ impl<'s, 'a> Deep<'s, 'a> {
         self.shells(&told, dec).map(|found| match found {
             Depth::Within(_) => Depth::Within(most),
             other => other,
+        })
+    }
+
+    /// Whether a piece has anything of the other boundary near it. Its task is
+    /// brought up to what is known of the two.
+    fn is_beside(&self, task: &mut Task, dec: &mut Decider) -> bool {
+        let Task { own, near } = task;
+        if own.inside == Where::Across && self.is_ready(self.own, own.at) {
+            let trim = self.sides[self.own].trim(own.at, dec);
+            own.inside = trim.locate(&own.cell, dec);
+            if own.inside == Where::Out {
+                return false;
+            }
+        }
+        near.retain(|near| self.apart(own, near, dec) <= self.reach);
+        self.lowest.borrow_mut().clear();
+        self.ups.borrow_mut().clear();
+        !near.is_empty()
+    }
+
+    /// Halves the piece of a task, or one of its neighbours.
+    fn cut(
+        &self,
+        mut task: Task,
+        [who, axis]: [usize; 2],
+        open: &mut Vec<Task>,
+        dec: &mut Decider,
+    ) -> bool {
+        let (own, piece) = match who.checked_sub(1) {
+            None => (self.own, task.own.clone()),
+            Some(i) => (self.other(), task.near.swap_remove(i)),
+        };
+        let Some(halves) = piece.cell.halves(axis, dec) else {
+            return false;
+        };
+        let halves = halves
+            .into_iter()
+            .filter_map(|cell| self.part_of(own, &piece, cell, dec));
+        let halves: Vec<Piece> = halves.collect();
+        if who == 0 {
+            for own in halves {
+                let near = self.cut_down(&own, &task.near, dec);
+                open.push(Task { own, near });
+            }
+        } else {
+            task.near.extend(halves);
+            open.push(task);
+        }
+        true
+    }
+
+    /// Whether what is under some pieces is out of the other solid. They are cut
+    /// until each shows it. The part of a piece with nothing of the other boundary
+    /// near it is out of the other solid, and so is what is under it.
+    fn turned(&self, mut open: Vec<Task>, dec: &mut Decider) -> Result<Depth, Refusal> {
+        let mut left = TURNS;
+        let mut rest: Vec<Task> = Vec::new();
+        while let Some(mut task) = open.pop() {
+            self.settle(dec)?;
+            if !self.is_beside(&mut task, dec) {
+                continue;
+            }
+            let own = &task.own;
+            let cut = match self.step(&task, dec) {
+                Step::Held(_, true) => continue,
+                Step::Held(_, false) => {
+                    if let Some(found) = self.under(own, dec) {
+                        return Ok(found);
+                    }
+                    let axis = usize::from(own.cell.measure(1)[0] > own.cell.measure(0)[0]);
+                    [0, axis]
+                }
+                Step::Halve(cut) => cut,
+                Step::Lost => return Ok(Depth::Open),
+            };
+            // What is this small and still on the same side stays so.
+            if left == 0 || own.reach() < 4.0 * self.thick {
+                rest.push(task);
+                continue;
+            }
+            left -= 1;
+            if !self.cut(task, cut, &mut open, dec) {
+                return Ok(Depth::Open);
+            }
+        }
+        Ok(if self.looks_one_way(&rest, dec) {
+            Depth::Within(0.0)
+        } else {
+            Depth::Open
+        })
+    }
+
+    /// Whether some pieces cannot hold a skin between them, since there is a
+    /// direction that leads away from all of them or along those that are flat.
+    ///
+    /// Let the skin of a part that is 2T deep lie only under these pieces, and take
+    /// the place of the part that is farthest in this direction. A step on in the
+    /// direction comes no nearer to any place of the boundary that is 2T from there,
+    /// so it stays in the part, and there is no farthest place.
+    fn looks_one_way(&self, tasks: &[Task], dec: &mut Decider) -> bool {
+        const TURNS: usize = 60;
+        const CLEAR: f64 = 0.05;
+        let side = &self.sides[self.own];
+        // A flat face may come nearer by next to nothing on the way across the solid,
+        // since a direction along it is known to rounding only.
+        let across = side.tree.last().map_or(f64::INFINITY, |all| {
+            all.bounds
+                .iter()
+                .fold(0.0_f64, |m, held| m.hypot(held[1] - held[0]))
+        });
+        let along = 1e-3 * self.limit / across.max(1.0);
+        let mut ways: Vec<(P3, F3, bool)> = Vec::new();
+        for task in tasks {
+            let Some(way) = self.inwards(&task.own, dec) else {
+                return false;
+            };
+            let (mid, flat) = (middle(&way), side.things[task.own.at].flat);
+            let known =
+                |(_, other, both): &(P3, F3, bool)| *both && fdot(other, &mid) > 1.0 - 1e-15;
+            if !(flat && ways.iter().any(known)) {
+                ways.push((way, mid, flat));
+            }
+        }
+        work(20 * ways.len());
+        let sum: F3 = std::array::from_fn(|k| ways.iter().map(|(_, way, _)| way[k]).sum());
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let axes = axes.into_iter().flat_map(|way| [way, way.map(|x| -x)]);
+        let first = ways.iter().take(12).map(|(_, way, _)| *way);
+        std::iter::once(sum).chain(first).chain(axes).any(|start| {
+            let mut way = start;
+            // The direction is turned off every piece that it leads to.
+            for _ in 0..TURNS {
+                let long = fdot(&way, &way).sqrt();
+                if long < 1e-3 || !long.is_finite() {
+                    return false;
+                }
+                way = way.map(|x| x / long);
+                let mut turned = false;
+                for (_, into, flat) in &ways {
+                    let (goal, gain) = (if *flat { 0.0 } else { 2.0 * CLEAR }, fdot(into, &way));
+                    if gain < goal - 1e-16 {
+                        way = std::array::from_fn(|k| way[k] + (goal - gain) * into[k]);
+                        turned = true;
+                    }
+                }
+                if !turned {
+                    break;
+                }
+            }
+            let long = fdot(&way, &way).sqrt();
+            long > 1e-3
+                && ways.iter().all(|(into, _, flat)| {
+                    let gain = dot(into, &way.map(|x| point(x / long))).lo();
+                    gain > if *flat { -along } else { CLEAR / 2.0 }
+                })
+        })
+    }
+
+    /// The ways into this solid from a piece, each of a length of one.
+    fn inwards(&self, own: &Piece, dec: &mut Decider) -> Option<P3> {
+        let sign = if self.is_out(self.own, own.at) {
+            -1.0
+        } else {
+            1.0
+        };
+        let way = match self.sides[self.own].surface(own.at, dec) {
+            Some(carrier) => carrier.normals(&carrier.cover(&own.cell)),
+            None => {
+                let slopes = own.cell.slopes();
+                let [a, b] = slopes.as_slice() else {
+                    return None;
+                };
+                let normal = cross(a, b);
+                let long = length(&normal);
+                if long.lo() <= 0.0 {
+                    return None;
+                }
+                normal.map(|x| x / long)
+            }
+        };
+        Some(way.map(|x| x * point(sign)))
+    }
+
+    /// Whether what is under a piece is out of the other solid, by some walls whose
+    /// common front is. Each wall comes with how far a place has to go along its
+    /// way to be in front of the wall and of what is behind it.
+    ///
+    /// From the place 2T under one of the piece a further way of less than T has to
+    /// lead there. Along a single wall's own way it gains all of its length.
+    fn opposed(&self, own: &Piece, walls: &[(&Wall, f64)], dec: &mut Decider) -> bool {
+        if !self.turning.get() {
+            return true;
+        }
+        let Some(into) = self.inwards(own, dec) else {
+            return false;
+        };
+        let mut rows: Vec<(P3, F3, f64)> = Vec::new();
+        for (wall, need) in walls {
+            let Some(rise) = wall.rise(&own.cell, self.reach) else {
+                return false;
+            };
+            let along = dot(&into, &rise.change).lo() - BENT;
+            let short = need / self.thick - 2.0 * along;
+            rows.push((rise.change, middle(&rise.way), short + 1e-9));
+        }
+        if let [(.., short)] = rows.as_slice() {
+            return *short < 1.0 - BENT;
+        }
+        // A way that gains what is missing at every wall, turned to the wall where
+        // it gains too little.
+        let mut way = [0.0; 3];
+        for (_, front, _) in &rows {
+            way = std::array::from_fn(|k| way[k] + front[k]);
+        }
+        for _ in 0..24 {
+            let long = fdot(&way, &way).sqrt();
+            if long < 1e-6 || !long.is_finite() {
+                return false;
+            }
+            way = way.map(|x| x / long * (1.0 - BENT));
+            let spare = |(change, _, short): &(P3, F3, f64)| {
+                dot(change, &way.map(point)).lo() - BENT - short
+            };
+            let Some((least, front)) = rows
+                .iter()
+                .map(|row| (spare(row), row.1))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            else {
+                return false;
+            };
+            if least > 0.0 {
+                return true;
+            }
+            way = std::array::from_fn(|k| way[k] + 0.3 * front[k]);
+        }
+        false
+    }
+
+    /// A ball in both solids under a piece where the other solid is on the same
+    /// side of its boundary as this one.
+    fn under(&self, piece: &Piece, dec: &mut Decider) -> Option<Depth> {
+        [[0.5, 0.5], [0.27, 0.62]].into_iter().find_map(|share| {
+            let p = piece.cell.near(share);
+            let near = self.around(&p.map(|x| [x, x]), dec)?;
+            self.under_place(piece, share, &near, dec)
+        })
+    }
+
+    fn under_place(
+        &self,
+        piece: &Piece,
+        share: [f64; 2],
+        near: &[Piece],
+        dec: &mut Decider,
+    ) -> Option<Depth> {
+        if self.sunken.get() >= SUNK {
+            return None;
+        }
+        let p = piece.cell.near(share);
+        let into = self.inward(piece.at, &piece.cell, share)?;
+        let spot = self.single(piece, &p);
+        let same = near.iter().any(|piece| {
+            self.apart(&spot, piece, dec) <= self.thick
+                && self
+                    .wall(self.other(), piece, &p, dec)
+                    .and_then(|wall| wall.foot(&p))
+                    .is_some_and(|(_, front)| fdot(&front, &into) < -0.5)
+        });
+        if !same {
+            return None;
+        }
+        let side = &self.sides[self.own];
+        if side.trim(piece.at, dec).locate(&spot.cell, dec) != Where::In {
+            return None;
+        }
+        self.sunken.set(self.sunken.get() + 1);
+        let least = 4.0 * self.thick;
+        let size = piece.reach();
+        [0.3, 0.1, 0.03, 0.003, 0.0].iter().find_map(|part| {
+            let deep = (part * size).max(least);
+            let q: F3 = std::array::from_fn(|k| p[k] + deep * into[k]);
+            let clear = (0..2).all(|side| self.clears(side, &q, deep / 2.0, dec))
+                && (0..2).all(|side| self.classed(side, &q, dec) == Some(Containment::Inside));
+            clear.then_some(Depth::Deeper(q, deep / 2.0))
         })
     }
 
@@ -1104,6 +1418,16 @@ impl<'s, 'a> Deep<'s, 'a> {
     /// Whether some way or other holds a piece out of the other solid.
     fn step(&self, task: &Task, dec: &mut Decider) -> Step {
         let Task { own, near } = task;
+        // The depth by ways that say nothing of what is under the piece.
+        let mut held = f64::INFINITY;
+        let mut told = |found: Try| match found {
+            Try::Held(depth, true) => Some(Step::Held(depth, true)),
+            Try::Held(depth, false) => {
+                held = held.min(depth);
+                None
+            }
+            _ => None,
+        };
         // A small piece next to a place of the other boundary.
         if own.reach() < self.limit {
             const EDGE: f64 = 1e-9;
@@ -1123,7 +1447,10 @@ impl<'s, 'a> Deep<'s, 'a> {
                     known => known,
                 };
                 if far + EDGE <= self.limit && matches!(inside, Where::In | Where::Nearly) {
-                    return Step::Held(far + EDGE);
+                    let opposed = !self.turning.get();
+                    if let Some(step) = told(Try::Held(far + EDGE, opposed)) {
+                        return step;
+                    }
                 }
             }
         }
@@ -1164,21 +1491,23 @@ impl<'s, 'a> Deep<'s, 'a> {
             let name = name(self.own, own, dec);
             add(name, wall, &mut walls, dec);
         }
-        if let Some(depth) = self.before_theirs(task, &walls, &theirs, dec) {
-            return Step::Held(depth);
+        if let Some((depth, opposed)) = self.before_theirs(task, &walls, &theirs, dec)
+            && let Some(step) = told(Try::Held(depth, opposed))
+        {
+            return step;
         }
         let first = self.behind_one(task, &walls, None, dec);
-        if let Try::Held(depth) = first {
-            return Step::Held(depth);
+        if let Some(step) = told(first) {
+            return step;
         }
         let second = self.before_one(task, &walls, dec);
-        if let Try::Held(depth) = second {
-            return Step::Held(depth);
+        if let Some(step) = told(second) {
+            return step;
         }
         if let Some(few) = self.cover(task, &walls, dec)
-            && let Try::Held(depth) = self.behind_one(task, &walls, Some(&few), dec)
+            && let Some(step) = told(self.behind_one(task, &walls, Some(&few), dec))
         {
-            return Step::Held(depth);
+            return step;
         }
         // One wall for each face near the piece, the nearest of its spans.
         let mut nearest: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
@@ -1193,8 +1522,8 @@ impl<'s, 'a> Deep<'s, 'a> {
         }
         let faces: Vec<usize> = nearest.values().map(|(_, at)| *at).collect();
         let third = self.behind_one(task, &walls, Some(&faces), dec);
-        if let Try::Held(depth) = third {
-            return Step::Held(depth);
+        if let Some(step) = told(third) {
+            return step;
         }
         // Where no face's own surface serves, a plane between the two may.
         if let Try::Failed(at) = first
@@ -1204,10 +1533,13 @@ impl<'s, 'a> Deep<'s, 'a> {
             let mut faces = faces;
             faces.push(at);
             for several in [None, Some(faces.as_slice())] {
-                if let Try::Held(depth) = self.behind_one(task, &walls, several, dec) {
-                    return Step::Held(depth);
+                if let Some(step) = told(self.behind_one(task, &walls, several, dec)) {
+                    return step;
                 }
             }
+        }
+        if held < f64::INFINITY {
+            return Step::Held(held, false);
         }
         match (first, second, third) {
             (Try::Failed(at), Try::Failed(_), Try::Failed(_)) => self.divide(task, at, &walls),
@@ -1225,13 +1557,17 @@ impl<'s, 'a> Deep<'s, 'a> {
     /// shorter than the place is deep.
     ///
     /// Where the faces are not opposed no step is needed ([`Self::mixed_ways`]).
+    ///
+    /// What is 2T under the piece is seen from the same surfaces. Were it in the
+    /// other solid, it would be at least T deep there, since nothing of the other
+    /// boundary is more than T deep in this solid.
     fn before_theirs(
         &self,
         task: &Task,
         walls: &Walls,
         theirs: &[Option<usize>],
         dec: &mut Decider,
-    ) -> Option<f64> {
+    ) -> Option<(f64, bool)> {
         let Task { own, near } = task;
         let mut needs: BTreeMap<usize, f64> = BTreeMap::new();
         let mut most = f64::INFINITY;
@@ -1242,6 +1578,37 @@ impl<'s, 'a> Deep<'s, 'a> {
             // Each lies on its own surface, so nothing of it is in front.
             needs.insert(at, walls[at].1.filter(|behind| *behind <= room)?);
         }
+        let depth = self.out_of_theirs(task, walls, theirs, (&needs, most), dec)?;
+        let opposed = !self.turning.get() || {
+            let into = self.inwards(own, dec);
+            let under: Option<BTreeMap<usize, f64>> = needs
+                .iter()
+                .map(|(&at, need)| {
+                    let change = walls[at].0.rise(&own.cell, self.reach)?.change;
+                    let along = dot(into.as_ref()?, &change).lo() - BENT;
+                    Some((at, need - 2.0 * self.thick * along + 1e-9 * self.thick))
+                })
+                .collect();
+            let less = self.thick * (1.0 - 1e-9);
+            under.is_some_and(|under| {
+                self.out_of_theirs(task, walls, theirs, (&under, less), dec)
+                    .is_some()
+            })
+        };
+        Some((depth, opposed))
+    }
+
+    /// How deep a place may be in the other solid that is behind the surface of each
+    /// face near a piece by no more than some lengths, if no more than `most`.
+    fn out_of_theirs(
+        &self,
+        task: &Task,
+        walls: &Walls,
+        theirs: &[Option<usize>],
+        (needs, most): (&BTreeMap<usize, f64>, f64),
+        dec: &mut Decider,
+    ) -> Option<f64> {
+        let Task { own, near } = task;
         let need = needs.values().fold(0.0_f64, |m, x| m.max(*x));
         let smooth = near.iter().all(|piece| !piece.cell.is_sharp());
         if smooth && (needs.len() < 2 || need <= 0.0) {
@@ -1255,7 +1622,7 @@ impl<'s, 'a> Deep<'s, 'a> {
         if let Some(depth) = step.filter(|depth| *depth <= most) {
             return Some(depth);
         }
-        let longer = self.mixed_ways(task, walls, theirs, dec)?;
+        let longer = self.mixed_ways(task, walls, (theirs, needs), dec)?;
         let depth = (point(need) * point(longer)).hi();
         (smooth && depth <= most).then_some(depth)
     }
@@ -1321,7 +1688,7 @@ impl<'s, 'a> Deep<'s, 'a> {
         &self,
         task: &Task,
         walls: &Walls,
-        theirs: &[Option<usize>],
+        (theirs, needs): (&[Option<usize>], &BTreeMap<usize, f64>),
         dec: &mut Decider,
     ) -> Option<f64> {
         const ROOM: f64 = 0.01;
@@ -1338,8 +1705,8 @@ impl<'s, 'a> Deep<'s, 'a> {
         let mut round: BTreeSet<usize> = BTreeSet::new();
         let mut behind: BTreeSet<usize> = BTreeSet::new();
         for (piece, at) in near.iter().zip(theirs) {
-            let (wall, need) = &walls[(*at)?];
-            if (*need)? > 0.0 {
+            let wall = &walls[(*at)?].0;
+            if *needs.get(&(*at)?)? > 0.0 {
                 behind.insert(piece.at);
             }
             if self.sides[self.other()].surface(piece.at, dec).is_some() {
@@ -1454,9 +1821,20 @@ impl<'s, 'a> Deep<'s, 'a> {
             if let Some(depth) = self.depth_of(own, walls, &group, most)
                 && self.leaves(own, walls, &group, dec)
             {
-                return Try::Held(depth);
+                let ways: Vec<(&Wall, f64)> = group
+                    .iter()
+                    .map(|(&at, up)| (&*walls[at].0, walls[at].1.unwrap_or(0.0) + up))
+                    .collect();
+                if self.opposed(own, &ways, dec) {
+                    return Try::Held(depth, true);
+                }
+                found = match found {
+                    Try::Held(known, _) => Try::Held(known.min(depth), false),
+                    _ => Try::Held(depth, false),
+                };
+            } else if !matches!(found, Try::Held(..)) {
+                found = Try::Wide;
             }
-            found = Try::Wide;
         }
         found
     }
@@ -1547,7 +1925,12 @@ impl<'s, 'a> Deep<'s, 'a> {
             .iter()
             .all(|&(at, up)| self.leaves(own, walls, &BTreeMap::from([(at, up)]), dec));
         if out {
-            Try::Held(depth.max(0.0))
+            // Any of the walls may be the one that a place is in front of.
+            let depth = depth.max(0.0);
+            let opposed = each
+                .iter()
+                .all(|&(at, _)| self.opposed(own, &[(&*walls[at].0, depth)], dec));
+            Try::Held(depth, opposed)
         } else {
             Try::Wide
         }
@@ -1930,7 +2313,7 @@ impl<'s, 'a> Deep<'s, 'a> {
                 return Ok(Some(p));
             }
         }
-        dec.check_deadline()?;
+        self.settle(dec)?;
         Ok(None)
     }
 
@@ -1942,11 +2325,14 @@ impl<'s, 'a> Deep<'s, 'a> {
         let mut left = MANY;
         self.sunken.set(0);
         for (at, thing) in side.things.iter().enumerate() {
-            let apart = self.sides[self.other()]
-                .tree
-                .last()
-                .map_or(0.0, |other| boxes_apart(&thing.bounds, &other.bounds));
-            if !matches!(thing.what, What::Face(_)) || apart > 0.0 || !self.is_ready(self.own, at) {
+            let far = |held: &Box3| {
+                let other = self.sides[self.other()].tree.last();
+                other.is_some_and(|other| boxes_apart(held, &other.bounds) > self.thick)
+            };
+            if !matches!(thing.what, What::Face(_))
+                || far(&thing.bounds)
+                || !self.is_ready(self.own, at)
+            {
                 continue;
             }
             let Some(roots) = self.roots(self.own, at, dec) else {
@@ -1957,20 +2343,25 @@ impl<'s, 'a> Deep<'s, 'a> {
                 for share in [[0.5, 0.5], [0.27, 0.62]] {
                     let p = piece.cell.near(share);
                     let spot = Cell::Net(Net::single(p.map(point)));
-                    if left == 0 || self.is_beyond(self.other(), &p) {
+                    if left == 0 || far(&p.map(|x| [x, x])) {
                         continue;
                     }
                     left -= 1;
                     if trim.locate(&spot, dec) != Where::In {
                         continue;
                     }
-                    let near = self.around(&p.map(|x| [x, x]), dec);
-                    if near.is_some_and(|near| self.sunk(&p, &near, piece, dec)) {
+                    let Some(near) = self.around(&p.map(|x| [x, x]), dec) else {
+                        continue;
+                    };
+                    if self.sunk(&p, &near, piece, dec) {
                         return Ok(Some(Depth::Deeper(p, 0.0)));
+                    }
+                    if let Some(found) = self.under_place(piece, share, &near, dec) {
+                        return Ok(Some(found));
                     }
                 }
             }
-            dec.check_deadline()?;
+            self.settle(dec)?;
         }
         Ok(None)
     }
@@ -2013,7 +2404,7 @@ impl<'s, 'a> Deep<'s, 'a> {
                 }
             }
         }
-        dec.check_deadline()?;
+        self.settle(dec)?;
         Ok(None)
     }
 
@@ -2047,93 +2438,7 @@ impl<'s, 'a> Deep<'s, 'a> {
                     Some(Containment::Inside) => return Ok(Depth::Deeper(place, 0.0)),
                     _ => return Ok(Depth::Open),
                 }
-                dec.check_deadline()?;
-            }
-        }
-        Ok(Depth::Within(0.0))
-    }
-
-    /// Whether some place well inside each lump of this solid is out of the
-    /// other one. Two solids that fill the same room have no place of either
-    /// boundary deep in the other.
-    fn inside_out(&self, dec: &mut Decider) -> Result<Depth, Refusal> {
-        let side = &self.sides[self.own];
-        let model = side.model;
-        let deep = self.reach;
-        for &lump in &model.body(self.bodies[self.own]).lumps {
-            let faces = model.lump(lump).shells.iter();
-            let faces = faces.flat_map(|&shell| &model.shell(shell).faces);
-            let mut places: Vec<F3> = Vec::new();
-            for face in faces {
-                let Some(&at) = side.index.get(&What::Face(*face)) else {
-                    continue;
-                };
-                let Some(roots) = self.roots(self.own, at, dec) else {
-                    continue;
-                };
-                for piece in roots.iter() {
-                    let Some(net) = piece.cell.net() else {
-                        continue;
-                    };
-                    for share in [[0.5, 0.5], [0.37, 0.59], [0.71, 0.23]] {
-                        let p = net.near(share);
-                        let spot = Cell::Net(Net::single(p.map(point)));
-                        if side.trim(at, dec).locate(&spot, dec) != Where::In {
-                            continue;
-                        }
-                        let slopes = Cell::Net(net.clone());
-                        let Some(way) = self.inward(at, &slopes, share) else {
-                            continue;
-                        };
-                        let q: F3 = std::array::from_fn(|k| p[k] + 1.5 * deep * way[k]);
-                        // Deep enough under its own face, and far from the others.
-                        let spot = self.single(piece, &q);
-                        let alone = side.things.iter().enumerate().all(|(i, thing)| {
-                            let held = q.map(|x| [x, x]);
-                            i == at
-                                || !matches!(thing.what, What::Face(_))
-                                || boxes_apart(&thing.bounds, &held) > deep
-                                || side
-                                    .surface(i, dec)
-                                    .is_some_and(|c| c.apart(&spot.cell) > deep)
-                        });
-                        if alone {
-                            places.push(q);
-                        }
-                    }
-                }
-                if places.len() > 24 {
-                    break;
-                }
-            }
-            places.sort_by_key(|p| !self.is_beyond(self.other(), p));
-            let mut out = false;
-            for p in places.iter().take(4) {
-                match self.classed(self.other(), p, dec) {
-                    Some(Containment::Outside) => {
-                        out = true;
-                        break;
-                    }
-                    Some(Containment::Inside) => {
-                        // Deep in this solid. In the other one too where nothing
-                        // of its boundary is near.
-                        let held = p.map(|x| [x - self.limit, x + self.limit]);
-                        let near = self.around(&held, dec);
-                        let of = self.piece_of(p);
-                        if near.is_some_and(|near| {
-                            near.iter().all(|piece| {
-                                self.apart(&of, piece, dec) > self.allowed(of.at, piece.at)
-                            })
-                        }) {
-                            return Ok(Depth::Deeper(*p, 0.0));
-                        }
-                    }
-                    _ => {}
-                }
-                dec.check_deadline()?;
-            }
-            if !out {
-                return Ok(Depth::Open);
+                self.settle(dec)?;
             }
         }
         Ok(Depth::Within(0.0))
@@ -2212,21 +2517,6 @@ impl<'s, 'a> Deep<'s, 'a> {
             }
         }
         false
-    }
-
-    fn piece_of(&self, p: &F3) -> Piece {
-        let things = &self.sides[self.own].things;
-        let at = things
-            .iter()
-            .position(|thing| !matches!(thing.what, What::Face(_)));
-        Piece {
-            at: at.unwrap_or(0),
-            root: 0,
-            cell: Cell::Net(Net::single(p.map(point))),
-            inside: Where::In,
-            held: None,
-            sides: Rc::default(),
-        }
     }
 
     /// The direction into this solid at a place of a piece, in plain numbers.

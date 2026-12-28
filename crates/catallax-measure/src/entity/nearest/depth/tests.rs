@@ -451,6 +451,55 @@ fn what_is_inside_is_not_beside() {
     }
 }
 
+/// Cubes on the black squares of a board, joined by necks as thin as rounding or a
+/// few times the length. Two sets of them that have a cube in common share it,
+/// whatever else hangs on it, and no bound calls that a touch. Two sets without one
+/// only touch, by their edges.
+#[test]
+fn a_neck_does_not_hide_what_is_shared() {
+    // The middle and the four corners, as bits of a set.
+    const SQUARES: [[f64; 2]; 5] = [[0.0; 2], [1.0; 2], [-1.0; 2], [1.0, -1.0], [-1.0, 1.0]];
+    let pairs = [
+        (0b00011, 0b00001),
+        (0b00011, 0b00101),
+        (0b01011, 0b00010),
+        (0b00001, 0b11110),
+        (0b00011, 0b01100),
+    ];
+    let mut wrong = Vec::new();
+    for lap in [2.0_f64.powi(-49), 5e-7, 1.5e-6] {
+        let mut model = Model::new();
+        let mut board = |set: usize, down: f64| {
+            let squares = (0..5).filter(|k| set >> k & 1 == 1).map(|k| SQUARES[k]);
+            let cubes = squares.map(|at| {
+                let at = [at[0] * (10.0 - lap), at[1] * (10.0 - lap), down];
+                Kind::Block([10.0; 3]).build(&mut model, &self::at(at))
+            });
+            let cubes: Vec<BodyId> = cubes.collect();
+            let join = |a, b| {
+                let dec = &mut Decider::default();
+                boolean(&mut model, a, b, BoolOp::Unite, dec).unwrap().body
+            };
+            cubes.into_iter().reduce(join).unwrap()
+        };
+        // One on the other they touch by whole faces, whatever they have in common.
+        let boards = pairs
+            .map(|(first, second)| [board(first, 0.0), board(second, 0.0), board(second, 10.0)]);
+        for ((first, second), [a, b, above]) in pairs.into_iter().zip(boards) {
+            for bodies in [[a, b], [b, a], [a, above], [above, a]] {
+                let found = proved(&model, bodies, 0.0, 3_000);
+                let shares = first & second != 0 && !bodies.contains(&above);
+                if shares && found.is_some() || !shares && lap < 1e-6 && found.is_none() {
+                    wrong.push(format!(
+                        "{first:05b} and {second:05b}, a neck of {lap:.1e}: {found:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Faces that may be off by a length of their own touch at that much more depth.
 #[test]
 fn bounds_of_faces_widen_the_limit() {

@@ -2725,7 +2725,17 @@ fn tried(
         }
     }
     super::check::sound(&after, new.into_iter(), dec)?;
-    judge(&own, &solid, dec)?;
+    // Sides that lean may leave part of what is under a face as it goes out on
+    // the other side. Then the face is still there just before that.
+    if let Came::Under(deep) = judge(&own, &solid, dec)? {
+        let short = once(lump, face, 0.97 * deep * by, dec)?;
+        let near = Move::new(read, face, 0.97 * deep * by, Way::Rounded)?;
+        if !matches!(came(&near, &short, dec)?, Came::There) {
+            return Err(stop(
+                "the faces round it close over it and nothing of it is left",
+            ));
+        }
+    }
     drop(after);
     touching(&mut solid, near, dec)?;
     Ok(solid)
@@ -2774,11 +2784,24 @@ fn flush(solid: &mut Solid, own: &Move<'_>) {
 
 /// Refuses a body that differs from the one before outside the layer between
 /// the old place of what moved and the new one.
+/// Where the face of a changed body is after a move.
+enum Came {
+    /// In its new place.
+    There,
+    Not,
+    /// Gone, and all that a point of it passes with it: it has come through to
+    /// the other side or into other material.
+    Through,
+    /// Gone, with some of what its points pass still there, because sides that
+    /// lean go on over it. The material, or the gap, under it ends this far on.
+    Under(f64),
+}
+
 /// Whether the face of a changed body is where the move takes it: the material
 /// that a point of it passes on the way is there now, or gone.
-fn arrived(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<bool, Refusal> {
+fn came(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusal> {
     let Surface::Plane(frame) = &*own.read.solid.faces[own.face].surface else {
-        return Ok(false);
+        return Ok(Came::Not);
     };
     let read = Read::new(after, dec)?;
     let level = (0..after.faces.len()).any(|f| {
@@ -2788,55 +2811,48 @@ fn arrived(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<bool, Ref
         })
     });
     let points = own.read.points_in(own.face);
-    let mut passed = |share: f64| -> Result<Option<bool>, Refusal> {
-        let mut told = None;
-        for p in points.iter().take(32) {
-            let q = along(*p, own.n, share * own.by);
-            let inside = match read.contains(q, dec) {
-                Ok(inside) => inside,
-                // Too near a wall to tell.
-                Err(refusal) if refusal.code == "tolerant.side" => continue,
-                Err(refusal) => return Err(refusal),
-            };
-            if inside == (own.by > 0.0) {
-                return Ok(Some(true));
-            }
-            told = Some(false);
-        }
-        Ok(told)
+    // Too near a wall there is nothing to tell.
+    let inside = |read: &Read<'_>, q: V, dec: &mut Decider| match read.contains(q, dec) {
+        Err(refusal) if refusal.code == "tolerant.side" => Ok(None),
+        told => told.map(Some),
     };
-    // Sides that lean may leave little of the face at the end of the way.
     if level {
-        return Ok(passed(0.5)? != Some(false));
+        // Sides that lean may leave little of the face at the end of the way.
+        let mut told = false;
+        for p in points.iter().take(32) {
+            match inside(&read, along(*p, own.n, 0.5 * own.by), dec)? {
+                Some(is) if is == (own.by > 0.0) => return Ok(Came::There),
+                Some(_) => told = true,
+                None => {}
+            }
+        }
+        return Ok(if told { Came::Not } else { Came::There });
     }
-    // A face that is gone has come through to the other side or into other
-    // material. So nearly every point of it has passed all that was in its way,
-    // and not only those where the body is thin.
-    let before = own.read;
-    let [mut through, mut held] = [0u32; 2];
+    let (mut passed, mut left, mut deep) = (false, false, 0.0f64);
     for p in points.iter().take(32) {
-        let mut all = true;
-        for k in 1..16 {
-            let q = along(*p, own.n, f64::from(k) / 16.0 * own.by);
-            let [was, is] = [before, &read].map(|read| read.contains(q, dec));
-            let (was, is) = match (was, is) {
-                (Ok(was), Ok(is)) => (was, is),
-                (Err(refusal), _) | (_, Err(refusal)) if refusal.code != "tolerant.side" => {
-                    return Err(refusal);
-                }
-                _ => continue,
+        for k in 1..=16 {
+            let share = if k == 16 { 0.999 } else { f64::from(k) / 16.0 };
+            let q = along(*p, own.n, share * own.by);
+            let (Some(was), Some(is)) = (inside(own.read, q, dec)?, inside(&read, q, dec)?) else {
+                continue;
             };
             if was == (own.by > 0.0) {
                 break;
             }
-            all &= was != is;
+            deep = deep.max(share);
+            passed |= was != is;
+            left |= was == is;
         }
-        *(if all { &mut through } else { &mut held }) += 1;
     }
-    Ok(through >= 4 * held)
+    Ok(match (passed, left) {
+        (true, false) => Came::Through,
+        // It is still there at the new plane, where the face should be.
+        (true, true) if deep < 0.99 => Came::Under(deep),
+        _ => Came::Not,
+    })
 }
 
-fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal> {
+fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<Came, Refusal> {
     let start = match &*own.read.solid.faces[own.face].surface {
         Surface::Plane(frame) => frame.o,
         _ => [0.0; 3],
@@ -2847,8 +2863,12 @@ fn judge(own: &Move<'_>, after: &Solid, dec: &mut Decider) -> Result<(), Refusal
         h >= low - JOINT && h <= high + JOINT
     };
     match super::wedge::differs(own.read.solid, after, &within, dec)? {
-        None if arrived(own, after, dec)? => Ok(()),
-        None => Err(stop("the face would not come to its new place")),
+        None => match came(own, after, dec)? {
+            Came::Not => Err(stop(
+                "the faces round it close over it and nothing of it is left",
+            )),
+            came => Ok(came),
+        },
         Some((_, x)) => Err(stop(format!(
             "the body would change away from the face, near {}",
             at(x)
@@ -2943,11 +2963,11 @@ pub(super) fn within(
     let mut own = Move::new(&read, face, by, Way::Rounded)?;
     let first = match judge(&own, result, dec) {
         Err(first) => first,
-        done => return done,
+        Ok(_) => return Ok(()),
     };
     let strip = own.strip().ok_or_else(|| first.clone())?;
     own.moves = strip;
-    judge(&own, result, dec).map_err(|_| first)
+    judge(&own, result, dec).map(|_| ()).map_err(|_| first)
 }
 
 /// The faces of a moved body that are not, edge for edge, those of the body it

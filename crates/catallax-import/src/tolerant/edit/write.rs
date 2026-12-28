@@ -1203,9 +1203,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // millimetre between fitted ones. A reader that works in the
         // parameters wants the outline closed there to a hundredth of that,
         // and puts an edge of no length into the gap. So where the next path
-        // of a boundary starts beside where the last ended, a fitted one of
-        // the two is moved to end where the other does: a line, a seam and a
-        // path along a border are exact and stay. Across a pole the two ends
+        // of a boundary starts beside where the last ended, at one place of
+        // the face, a fitted one of the two is moved to end where the other
+        // does: a line, a seam and a path along a border are exact and stay. Across a pole the two ends
         // are apart by the angle between them, and stay: an edge that ends
         // beside a pole has its path end there, and not on the pole.
         for (r, row) in face.loops.iter().enumerate() {
@@ -1245,6 +1245,29 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 if (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= 0.0 {
                     continue;
                 }
+                // An end is moved within one place of the face, twice what a
+                // path is held to its edge, or no farther than a quarter of
+                // the way to the control next to it. At a corner that stands
+                // off its edges the two end as far apart as the corner is
+                // loose, and a short edge's path, moved that far at its end,
+                // folded back on itself.
+                let one_place = dist(written.point(a), written.point(far)) <= 2.0 * CLOSE;
+                let room = |s: &Spline<2>, end: usize, to: Uv| {
+                    let n = s.controls.len();
+                    if one_place {
+                        return true;
+                    }
+                    if n < 2 {
+                        return false;
+                    }
+                    let (own, next) = if end == 0 {
+                        (s.controls[0], s.controls[1])
+                    } else {
+                        (s.controls[n - 1], s.controls[n - 2])
+                    };
+                    (to[0] - own[0]).hypot(to[1] - own[1])
+                        <= 0.25 * (next[0] - own[0]).hypot(next[1] - own[1])
+                };
                 // What stays: a line, and a seam, which has a second copy.
                 let fixed = |u: Use, path: &Trace| {
                     matches!(path, Trace::Line { .. })
@@ -1262,13 +1285,25 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 );
                 if !keep_first {
                     if let Trace::Fit(s) = &mut traces[r][next].1 {
-                        let n = s.controls.len();
-                        s.controls[if first.forward { 0 } else { n - 1 }] =
-                            [a[0] - by[0], a[1] - by[1]];
+                        let end = if first.forward {
+                            0
+                        } else {
+                            s.controls.len() - 1
+                        };
+                        let to = [a[0] - by[0], a[1] - by[1]];
+                        if room(s, end, to) {
+                            s.controls[end] = to;
+                        }
                     }
                 } else if !keep_last && let Trace::Fit(s) = &mut traces[r][k].1 {
-                    let n = s.controls.len();
-                    s.controls[if last.forward { n - 1 } else { 0 }] = b;
+                    let end = if last.forward {
+                        s.controls.len() - 1
+                    } else {
+                        0
+                    };
+                    if room(s, end, b) {
+                        s.controls[end] = b;
+                    }
                 }
             }
         }

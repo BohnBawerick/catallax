@@ -185,18 +185,11 @@ impl<T> From<T> for Late<T> {
     }
 }
 
-/// The version of the body record from which a patch can name its origin.
-const ORIGIN_VERSION: u32 = 6;
-
 impl<T: Codec> Codec for Late<T> {
     fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
         self.value.write(writer)
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        // Older records always hold the value.
-        if reader.version() < ORIGIN_VERSION {
-            return T::read(reader).map(Self::from);
-        }
         Ok(Self {
             value: OnceLock::read(reader)?,
         })
@@ -232,12 +225,7 @@ impl Codec for Embedding {
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let lower = Rational::read(reader)?;
-        // Older records hold the one proof there was.
-        let most = if reader.version() < ORIGIN_VERSION {
-            None
-        } else {
-            Option::<[Rational; 2]>::read(reader)?
-        };
+        let most = Option::<[Rational; 2]>::read(reader)?;
         Ok(match most {
             None => Self::Monotone(lower),
             Some(most) => Self::Sided { least: lower, most },
@@ -385,7 +373,6 @@ struct Data {
     /// The controls and polynomials of a patch with an origin are written out
     /// when they are first read. A body can have many thousand charts, and
     /// most are never asked for more than their domain.
-    #[transfer(since = 6)]
     origin: Option<Origin>,
     carrier: Late<BSplineSurface>,
     domain: Domain,

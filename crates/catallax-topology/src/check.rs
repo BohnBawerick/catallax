@@ -20,6 +20,9 @@
 //! OpenCASCADE (`BRepLib::UpdateTolerances`). A tolerant edge therefore
 //! forces its vertices up and never its faces, and an exact face beside it
 //! stays exact.
+//!
+//! A tolerant edge has what its tolerance speaks of: the part of its curve it
+//! is, and its copy on each face that is not flat.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -469,6 +472,31 @@ impl Checker<'_> {
                             ),
                             (&f, face.tolerance.as_ref(), GeomKey::Surface(face.surface)),
                         );
+                        // A tolerance is a distance between two copies, so
+                        // there have to be two. On a plane the second is the
+                        // foot of the first.
+                        if edge.tolerance.is_some()
+                            && !matches!(surface, catallax_shapes::Surface::Plane(_))
+                        {
+                            if m.edge_range(coedge.edge).is_none() {
+                                self.fault("topology.missing-range", || {
+                                    format!(
+                                        "edge {:?} has {} and does not say which part of its curve it is",
+                                        coedge.edge,
+                                        stated(edge.tolerance.as_ref())
+                                    )
+                                });
+                            }
+                            if m.trace(*c).is_none() {
+                                self.fault("topology.missing-trace", || {
+                                    format!(
+                                        "edge {:?} has {} and no copy on face {f:?}",
+                                        coedge.edge,
+                                        stated(edge.tolerance.as_ref())
+                                    )
+                                });
+                            }
+                        }
                         let first_face = if let Some(uses) = scan.edges.get_mut(&coedge.edge) {
                             match coedge.sense {
                                 Sense::Same => uses.same += 1,

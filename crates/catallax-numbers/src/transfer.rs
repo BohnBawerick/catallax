@@ -15,12 +15,8 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
-// Version 2 added free wires, version 3 added entity tolerances,
-// version 4 added shared-sphere ellipse proofs to the geometry store,
-// version 5 added the parameter tubes of pair trace pieces, and version 6 lets
-// a patch name what its controls are written out from.
-const VERSION: u32 = 6;
-const OLDEST_VERSION: u32 = 1;
+// Raised by every change of what is written. Only this version is read.
+const VERSION: u32 = 7;
 
 mod json;
 pub use json::charge_json_number;
@@ -176,7 +172,6 @@ impl<'a> Writer<'a> {
 }
 
 pub struct Reader<'a> {
-    version: u32,
     data: &'a [u8],
     at: usize,
     objects: &'a [Option<Box<dyn Any>>],
@@ -186,10 +181,6 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn version(&self) -> u32 {
-        self.version
-    }
-
     pub fn handle<T: 'static>(&self, index: u32) {
         let mut handles = self.handles.borrow_mut();
         let entry = handles.entry(TypeId::of::<T>()).or_default();
@@ -346,7 +337,7 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
             .try_into()
             .map_err(|_| invalid("truncated version"))?,
     );
-    if !(OLDEST_VERSION..=VERSION).contains(&version) {
+    if version != VERSION {
         return Err(Refusal::new(
             "handover.version-mismatch",
             "unsupported body handover format version",
@@ -366,7 +357,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
     let handles = RefCell::new(HashMap::new());
     let mut rationals = RationalCache::default();
     let mut reader = Reader {
-        version,
         data: &bytes[12..end],
         at: 0,
         objects: &objects,
@@ -402,7 +392,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
     objects.resize_with(count, || None);
     for _ in 0..count {
         let mut reader = Reader {
-            version,
             data: &bytes[12..end],
             at,
             objects: &objects,
@@ -423,7 +412,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         reader.take(length)?;
         at = reader.at;
         let mut record = Reader {
-            version,
             data: &bytes[12 + start..12 + start + length],
             at: 0,
             objects: &objects,
@@ -436,7 +424,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
         objects[id as usize] = Some(value);
     }
     let mut reader = Reader {
-        version,
         data: &bytes[12..end],
         at,
         objects: &objects,
@@ -449,7 +436,6 @@ pub fn decode<T: Codec>(bytes: &[u8], decider: &mut Decider) -> Result<T, Refusa
     reader.take(length)?;
     reader.finish()?;
     let mut root = Reader {
-        version,
         data: &bytes[12 + start..12 + start + length],
         at: 0,
         objects: &objects,
@@ -909,51 +895,21 @@ mod tests {
     use crate::{Rational, Real};
 
     #[derive(crate::Transfer, Debug, PartialEq)]
-    struct Versioned {
+    struct Cached {
         kept: u64,
-        #[transfer(since = 5)]
-        added: u64,
         #[transfer(skip)]
         cached: u64,
     }
 
     #[test]
-    fn a_field_since_a_version_reads_as_default_from_older_records() {
-        let value = Versioned {
+    fn a_skipped_field_is_not_written_and_reads_as_its_default() {
+        let value = Cached {
             kept: 11,
-            added: 12,
             cached: 13,
         };
         let bytes = encode(&value, &mut Decider::default()).unwrap();
-        assert_eq!(&bytes[8..12], &VERSION.to_le_bytes());
-        // Written and read back now: the field since version 5 travels, the
-        // skipped cache does not.
-        assert_eq!(
-            decode::<Versioned>(&bytes, &mut Decider::default()).unwrap(),
-            Versioned {
-                kept: 11,
-                added: 12,
-                cached: 0,
-            }
-        );
-        // A version 4 record of the same type has no such field. The record
-        // ends with the root's length and its bytes, `kept` then `added`.
-        let end = bytes.len() - 32;
-        let length = end - 16 - 8;
-        assert_eq!(&bytes[length..end - 16], &16_u64.to_le_bytes());
-        let mut old = bytes[..end - 8].to_vec();
-        old[length..length + 8].copy_from_slice(&8_u64.to_le_bytes());
-        old[8..12].copy_from_slice(&4_u32.to_le_bytes());
-        let digest = Sha256::digest(&old);
-        old.extend_from_slice(&digest);
-        assert_eq!(
-            decode::<Versioned>(&old, &mut Decider::default()).unwrap(),
-            Versioned {
-                kept: 11,
-                added: 0,
-                cached: 0,
-            }
-        );
+        let read = decode::<Cached>(&bytes, &mut Decider::default()).unwrap();
+        assert_eq!((read.kept, read.cached), (11, 0));
     }
 
     #[test]
@@ -1214,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn metered_json_preserves_payload_and_reads_version_one() {
+    fn metered_json_preserves_payload_and_only_this_version_reads() {
         struct Metadata(Vec<String>);
         impl Codec for Metadata {
             fn write(&self, w: &mut Writer) -> Result<(), Refusal> {
@@ -1227,30 +1183,21 @@ mod tests {
         let value = Metadata(vec!["line\nquote\"".into(), "é".into()]);
         let json = serde_json::to_vec(&value.0).unwrap();
         let kind = type_name::<Metadata>();
-        let mut legacy = MAGIC.to_vec();
-        legacy.extend(1_u32.to_le_bytes());
-        legacy.extend((kind.len() as u64).to_le_bytes());
-        legacy.extend(kind.as_bytes());
-        legacy.extend(0_u64.to_le_bytes());
-        legacy.extend(0_u64.to_le_bytes());
-        legacy.extend((8 + json.len() as u64).to_le_bytes());
-        legacy.extend((json.len() as u64).to_le_bytes());
-        legacy.extend(json);
-        legacy.extend(Sha256::digest(&legacy).as_slice());
-        let mut current = legacy[..legacy.len() - 32].to_vec();
-        current[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        let mut current = MAGIC.to_vec();
+        current.extend(VERSION.to_le_bytes());
+        current.extend((kind.len() as u64).to_le_bytes());
+        current.extend(kind.as_bytes());
+        current.extend(0_u64.to_le_bytes());
+        current.extend(0_u64.to_le_bytes());
+        current.extend((8 + json.len() as u64).to_le_bytes());
+        current.extend((json.len() as u64).to_le_bytes());
+        current.extend(json);
         current.extend(Sha256::digest(&current).as_slice());
         assert_eq!(encode(&value, &mut Decider::default()).unwrap(), current);
-        // Every version from the oldest to the current one reads, and no other.
-        for version in OLDEST_VERSION..=VERSION {
-            let mut stored = legacy[..legacy.len() - 32].to_vec();
-            stored[8..12].copy_from_slice(&version.to_le_bytes());
-            stored.extend(Sha256::digest(&stored).as_slice());
-            let restored: Metadata = decode(&stored, &mut Decider::default()).unwrap();
-            assert_eq!(restored.0, value.0);
-        }
-        for version in [OLDEST_VERSION - 1, VERSION + 1] {
-            let mut stored = legacy[..legacy.len() - 32].to_vec();
+        let restored: Metadata = decode(&current, &mut Decider::default()).unwrap();
+        assert_eq!(restored.0, value.0);
+        for version in [VERSION - 1, VERSION + 1] {
+            let mut stored = current[..current.len() - 32].to_vec();
             stored[8..12].copy_from_slice(&version.to_le_bytes());
             stored.extend(Sha256::digest(&stored).as_slice());
             assert_eq!(

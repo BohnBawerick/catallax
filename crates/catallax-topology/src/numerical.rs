@@ -361,7 +361,7 @@ pub struct NumericalBody {
 }
 
 /// A previous checked state. Its checks apply to this definition and tolerance only.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct NumericalHistory {
     /// The generating definition at this stage.
     pub definition: NumericalDefinition,
@@ -832,52 +832,6 @@ impl NumericalBody {
     /// them.
     pub fn topology_faults(&self) -> Vec<crate::TopologyFault> {
         self.model.check(self.body)
-    }
-
-    /// Builds this body's model again with a tolerance on every vertex and
-    /// edge, for a body read from a record whose model had none (a handover
-    /// written before format version 3).
-    ///
-    /// The values are those of the body's tolerance report. A record older
-    /// than the report has none; every vertex and edge of such a body takes
-    /// the largest tolerance its evidence records
-    /// ([`tolerance::largest_recorded`]), or rule T1's fixed 1e-7 mm where
-    /// that is larger. That is an upper value for each entity, and a rebuild
-    /// measures each one again.
-    pub(super) fn restore_model_tolerances(&mut self) -> Result<(), Refusal> {
-        let definition = &self.definition;
-        let indices_hold = definition
-            .edges
-            .iter()
-            .all(|edge| edge.vertices.iter().all(|v| *v < definition.vertices.len()))
-            && definition
-                .faces
-                .iter()
-                .flat_map(|face| face.loops.iter().flatten())
-                .all(|trim| trim.edge < definition.edges.len());
-        if !indices_hold {
-            return Err(catallax_numbers::transfer::invalid(
-                "a numerical definition names a vertex or an edge it does not have",
-            ));
-        }
-        let stored = if self.tolerances.entities.is_empty() {
-            let largest =
-                tolerance::largest_recorded(&self.evidence).max(tolerance::floor_minimum_mm());
-            StoredTolerances::uniform(definition, Tolerance::new(largest)?)
-        } else {
-            StoredTolerances::of(definition, &self.tolerances, &self.evidence)?
-        };
-        // A record from before the model kept its shells has one of them.
-        let faces = (0..definition.faces.len()).collect();
-        let (model, body) = ModelGeometry::of(definition).topology(
-            definition,
-            self.kind(),
-            &[vec![faces]],
-            Some(&stored),
-        );
-        self.model = model;
-        self.body = body;
-        Ok(())
     }
 
     /// The tolerance of the vertex or the edge with this key, read from the
@@ -2212,7 +2166,8 @@ fn build_inner_kind_on(
     // entities and compares their stored tolerances; it evaluates nothing and
     // makes no decision, so like every `Model::check` it is not charged.
     let stored = StoredTolerances::of(&definition, &tolerances, &evidence)?;
-    let (model, body) = geometry.topology(&definition, kind, &lumps, Some(&stored));
+    let (mut model, body) = geometry.topology(&definition, kind, &lumps, Some(&stored));
+    store_copies(&mut model, &definition, &native_trims);
     if let Some(fault) = model.check(body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
     }
@@ -2232,6 +2187,64 @@ fn build_inner_kind_on(
         tolerances,
         import_gaps: Vec::new(),
     })
+}
+
+/// Stores the range of every edge of a numerical body's model, and the copy of
+/// every edge use on a face that is not flat. The model's edges and coedges are
+/// in the order of the definition's tables.
+fn store_copies(
+    model: &mut Model,
+    definition: &NumericalDefinition,
+    native_trims: &[NumericalNativeTrim],
+) {
+    let ascending = |edge: &NumericalEdge| edge.parameters[0] < edge.parameters[1];
+    for (handle, edge) in model.edge_handles().into_iter().zip(&definition.edges) {
+        let [first, last] = edge.parameters.clone();
+        let range = if ascending(edge) {
+            [first, last]
+        } else {
+            [last, first]
+        };
+        if range[0] < range[1] {
+            model.store_edge_range(handle, range);
+        }
+    }
+    let native: BTreeMap<_, _> = native_trims
+        .iter()
+        .map(|trim| ((trim.face.as_str(), trim.boundary, trim.use_index), trim))
+        .collect();
+    let mut coedges = model.coedge_handles().into_iter();
+    for face in &definition.faces {
+        for (boundary, uses) in face.loops.iter().enumerate() {
+            for (use_index, (trim, coedge)) in uses.iter().zip(coedges.by_ref()).enumerate() {
+                if matches!(face.surface, Surface::Plane(_)) {
+                    continue;
+                }
+                let trace = match native.get(&(face.key.as_str(), boundary, use_index)) {
+                    Some(native) => crate::Trace {
+                        path: crate::TracePath::Curve(native.curve.clone()),
+                        tag: native.tag.clone(),
+                    },
+                    None => {
+                        // The ends are in the order the loop is travelled, and a
+                        // trace is in the order of the curve's parameter.
+                        let [from, to] = trim.uv.clone();
+                        let along =
+                            (trim.sense == Sense::Same) == ascending(&definition.edges[trim.edge]);
+                        crate::Trace {
+                            path: crate::TracePath::Straight(std::sync::Arc::new(if along {
+                                [from, to]
+                            } else {
+                                [to, from]
+                            })),
+                            tag: trim.tag.clone(),
+                        }
+                    }
+                };
+                model.store_trace(coedge, trace);
+            }
+        }
+    }
 }
 
 /// The geometry of a numerical body's model: one point per vertex, one
@@ -2271,12 +2284,26 @@ impl<'a> StoredTolerances<'a> {
             .split_at_checked(definition.vertices.len())
             .filter(|(_, edges)| edges.len() == definition.edges.len())
             .ok_or_else(mismatch)?;
+        let certified: BTreeSet<&str> = certified_edge_keys(evidence).collect();
+        // A vertex's distances to the ends of its edges are enclosed one by one,
+        // unless a file's own number stands for them. An edge's gap is found by
+        // a search, unless a certificate bounds it.
+        let recorded = evidence.checks().iter().any(|check| {
+            matches!(check, NumericalCheck::Samples { name, .. } if name == tolerance::RECORDED_VERTEX)
+        });
         let read = |entities: &[tolerance::EntityTolerance], kind: tolerance::EntityKind| {
             entities
                 .iter()
                 .map(|entity| {
                     if entity.kind == kind {
-                        Tolerance::new(entity.tolerance_mm.clone())
+                        let mm = entity.tolerance_mm.clone();
+                        if (kind == tolerance::EntityKind::Vertex && !recorded)
+                            || certified.contains(entity.key.as_str())
+                        {
+                            Tolerance::proved(mm)
+                        } else {
+                            Tolerance::new(mm)
+                        }
                     } else {
                         Err(mismatch())
                     }
@@ -2286,23 +2313,15 @@ impl<'a> StoredTolerances<'a> {
         Ok(Self {
             vertices: read(vertices, tolerance::EntityKind::Vertex)?,
             edges: read(edges, tolerance::EntityKind::Edge)?,
-            certified: certified_edge_keys(evidence).collect(),
+            certified,
         })
-    }
-
-    /// One tolerance for every vertex and edge of `definition`.
-    fn uniform(definition: &NumericalDefinition, tolerance: Tolerance) -> Self {
-        Self {
-            vertices: vec![tolerance.clone(); definition.vertices.len()],
-            edges: vec![tolerance; definition.edges.len()],
-            certified: BTreeSet::new(),
-        }
     }
 }
 
 impl ModelGeometry {
     /// The geometry of a definition that admission has accepted before, with
     /// nothing validated again.
+    #[cfg(test)]
     fn of(definition: &NumericalDefinition) -> Self {
         let mut model = Model::new();
         let points = definition

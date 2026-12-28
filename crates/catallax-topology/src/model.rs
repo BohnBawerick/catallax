@@ -14,9 +14,9 @@ use crate::{
 mod incidence;
 pub use incidence::BodyIncidence;
 mod journal;
-pub(crate) use journal::TopoRead;
+use journal::TopoJournal;
 pub use journal::{Journal, Reads, Relocate, Remap};
-use journal::{TopoJournal, TopoOp};
+pub(crate) use journal::{TopoOp, TopoRead};
 
 /// Entity counts of one body.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -67,6 +67,10 @@ pub struct Model {
     face_origins: OrdMap<FaceId, Vec<Origin>>,
     edge_constructions: OrdMap<EdgeId, Vec<EdgeName>>,
     blend_bases: OrdMap<BodyId, BodyId>,
+    // What only an entity with a tolerance has, beside it: see `trace.rs`.
+    pub(crate) edge_ranges: OrdMap<EdgeId, std::sync::Arc<[catallax_numbers::Rational; 2]>>,
+    pub(crate) traces: OrdMap<CoedgeId, std::sync::Arc<crate::Trace>>,
+    pub(crate) body_checks: OrdMap<BodyId, Vec<crate::BodyCheck>>,
     // Where a turned copy came from. It only makes later questions cheaper, so
     // a model read back goes without it.
     #[transfer(skip)]
@@ -122,7 +126,7 @@ impl Model {
     }
 
     // Writes the change into the journal, while one is kept.
-    fn note(&mut self, op: impl FnOnce() -> TopoOp) {
+    pub(crate) fn note(&mut self, op: impl FnOnce() -> TopoOp) {
         if let Some(journal) = &mut self.journal {
             journal.ops.push(op());
         }
@@ -489,6 +493,11 @@ impl Model {
         self.edges.handles()
     }
 
+    /// Every coedge of the model, in creation order.
+    pub(crate) fn coedge_handles(&self) -> Vec<CoedgeId> {
+        self.coedges.handles()
+    }
+
     /// Every coedge that uses `e`, in creation order.
     pub fn coedges_of_edge(&self, e: EdgeId) -> Vec<CoedgeId> {
         self.edge(e);
@@ -700,7 +709,10 @@ impl Model {
     /// fact. A tolerant entity has its tolerance as the record of what its
     /// builder measured. A vertex's tolerance may not be less than an edge's
     /// that ends at it, nor an edge's less than a face's it bounds
-    /// (`topology.tolerance-order`).
+    /// (`topology.tolerance-order`). A tolerant edge says which part of its
+    /// curve it is and has a copy on each face that is not flat
+    /// (`topology.missing-range`, `topology.missing-trace`). Whether its
+    /// tolerances leave a body a solid is [`Self::check_tolerances`].
     pub fn check(&self, b: BodyId) -> Vec<TopologyFault> {
         crate::check::check(self, b)
     }

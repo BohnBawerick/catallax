@@ -89,8 +89,16 @@ One model holds exact and tolerant entities ([Checkpoint 2 decisions, section 4.
 - A vertex's tolerance is how far its point may lie from the end of each of its edges' curves. An edge's is how far its curve may lie from its copy on each of its faces. A face's is how far its surface may lie from the surface it stands for.
 - The order is vertex >= edge >= face, with exact counting as zero. A tolerant edge forces its vertices to at least its own tolerance. It never forces a face: an exact face beside a tolerant edge stays exact.
 - The builder that makes an entity measures its tolerance (rules T1 to T4). `check` reads the value and measures nothing.
+- A tolerance says how it is known: `ToleranceBasis::Proved` for a bound over the whole entity, `Measured { places }` for the largest distance found at so many places. A measured number can be too small between two places, so it is never shown as a bound. How a value is known is no part of the value: tolerances compare by size.
 
-A copy that keeps an entity's geometry keeps its tolerance: an isometry copy (`transformed_body`), a journal replay and a handover. `substituted_body` copies a body with listed points, curves and surfaces replaced and all other geometry shared, keeping face origins, edge names and tolerances; its caller proves that each replacement keeps the source's incidences (piece 5 uses it to merge sub-tolerance planes). The builders of this piece, and every exact operation of the later pieces, make exact entities.
+A tolerance is a distance between two copies, so an edge that has one also has these two, kept beside the entities as names are:
+
+- **Range** (`add_ranged_edge`, `edge_range`): the two parameters of its curve it runs between, the lower first, whichever way the edge runs. On a closed curve the higher one may lie past the joint.
+- **Trace** (`add_traced_coedge`, `trace`): its copy on the face of a coedge, in the face's own parameters at the edge's parameter. It is straight or a curve, and its `CopyTag` says which copy was made from the other. A plane needs none: the copy there is the foot of the curve.
+
+A side of a surface that is one point, such as a pole, is no edge. The loop passes through the vertex there and the trace goes on from another angle. `SurfaceForm::sides` of piece 2 says which sides those are.
+
+A copy that keeps an entity's geometry keeps its tolerance, its range and its traces: an isometry copy (`transformed_body`), a journal replay and a handover. `substituted_body` copies a body with listed points, curves and surfaces replaced and all other geometry shared, keeping face origins, edge names and tolerances; its caller proves that each replacement keeps the source's incidences (piece 5 uses it to merge sub-tolerance planes). The builders of this piece, and every exact operation of the later pieces, make exact entities.
 
 ### Orientation
 
@@ -143,6 +151,24 @@ It reads the entities, their tolerances and the fact book only, and makes no num
 | `topology.euler` | A shell whose Euler characteristic, counted as below, is not of the form `2 - 2g` for a whole number `g >= 0`. |
 | `topology.missing-incidence` | A fact the body needs is not recorded: an edge's curve `Incident` on the surface of a face that uses the edge; an edge's start or end point `Incident` on the edge's curve; a vertex loop's point `Incident` on its face's surface. Each is asked of the fact book with `holds(Incident, ...)`. A pair needs its fact only where both of its entities are exact. |
 | `topology.tolerance-order` | A vertex whose tolerance is less than that of an edge that ends at it; an edge whose tolerance is less than that of a face that uses it; a vertex loop's vertex whose tolerance is less than its face's. No tolerance counts as zero. |
+| `topology.missing-range` | An edge with a tolerance on a face that is not flat, which does not say which part of its curve it is. |
+| `topology.missing-trace` | An edge with a tolerance, on a face that is not flat, without a trace there. |
+
+### When a solid with tolerances is valid
+
+`check_tolerances(b)` asks whether the tolerances of a body leave it a solid. Qi and Shapiro (2006) call a body valid when the points clearly inside and the points clearly outside still describe one bounded solid with an inside ([research note](../research/kernel-gaps/02-tolerant-validity.md)). They give no cheap test. This one is ours: if entities that share nothing keep their zones apart, and neighbours meet only in the zone of what they share, then all zones together are one band about the boundary, no thicker than twice the largest tolerance. What is left is that every shell holds more than that band.
+
+| Code | Fault |
+| --- | --- |
+| `topology.zones-touch` | Two entities that share no topology whose tolerances add up to more than half their distance (rule T5). Two faces are not paired. |
+| `topology.no-inside` | A shell whose volume is not more than its area times the body's largest tolerance. |
+| `topology.inside-out` | An outer shell whose faces look into the material, or a void's that look out of it. |
+
+`check` runs first, and its faults are returned alone. An exact body has nothing more to answer. The distances are searched and the volume is summed in binary64, so this is no proof, and it never closes a gap. A shell with an edge whose curve has no parameters is not measured and is not refused for it. A body that passes is recorded with `BodyCheck::Tolerances`. Whole-edge bounds and faces that pass through each other are separate checks (`BodyCheck::WholeEdges`, `BodyCheck::FacesApart`), recorded by whoever proves them.
+
+`shell_measures(b)` gives the volume and area of each shell from its own faces: Green's theorem over each face's parameters along its traces, and the divergence theorem over the shell. It needs no seam: loops that go round a surface are summed across it, up to the pole the face goes on to.
+
+`measured_edge_gap(e, places)` gives the largest distance found between an edge and its copies, and how many places were looked at.
 
 The Euler characteristic of a shell is `V + R - E + sum over faces of chi(face)`, where `V` counts the shell's distinct vertices (vertex-loop vertices included), `R` its distinct ring edges (each ring edge counts as one edge with one virtual vertex), `E` its distinct edges (ring edges included), and `chi(face)` is `2 - k` for a face with `k` loops (vertex loops included), except that a loopless face on a torus counts 0.
 This reads each face as a sphere with `k` holes and the closed torus as a torus. The count is a necessary condition only.
@@ -257,7 +283,7 @@ Refusals: `topology.non-positive-size`, `topology.cone-is-cylinder`, `topology.t
 
 Refusal of `Tolerance::new`: `topology.tolerance-not-positive`.
 
-Faults: `topology.body-kind`, `topology.empty-part`, `topology.shared-entity`, `topology.loop-not-closed`, `topology.edge-ends`, `topology.edge-use`, `topology.unbounded-face`, `topology.vertex-loop`, `topology.disconnected-shell`, `topology.euler`, `topology.missing-incidence`, `topology.tolerance-order`.
+Faults: `topology.body-kind`, `topology.empty-part`, `topology.shared-entity`, `topology.loop-not-closed`, `topology.edge-ends`, `topology.edge-use`, `topology.unbounded-face`, `topology.vertex-loop`, `topology.disconnected-shell`, `topology.euler`, `topology.missing-incidence`, `topology.tolerance-order`, `topology.missing-range`, `topology.missing-trace`; from `check_tolerances` also `topology.zones-touch`, `topology.no-inside`, `topology.inside-out`.
 
 ## Exact public interface
 
@@ -277,7 +303,7 @@ pub type BodyId = Handle<Body>;
 pub enum Sense { Same, Reversed }
 // A length in millimetres, greater than zero. `None` in an entity is exact.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Tolerance(/* private */);
+pub struct Tolerance { /* private */ }
 impl Tolerance {
     pub fn new(mm: Rational) -> Result<Self, Refusal>;
     pub fn mm(&self) -> &Rational;
@@ -412,6 +438,13 @@ Each body is a block rebuilt over the block's own geometry and facts, with toler
 32c. One face at 1e-6 mm, its four edges at 2e-6 mm and their four vertices at 3e-6 mm: an empty `check`. The face alone at 1e-6 mm: `topology.tolerance-order` four times.
 32d. One edge moved to a new handle of its own line, for which no fact is recorded: exact, every fault is `topology.missing-incidence`; with the edge and its two vertices at 1e-6 mm, an empty `check`.
 32e. The body of 32c keeps every tolerance through `transformed_body` by a translation and by a reflection, through a journal replay onto a model that has grown, and through a handover.
+
+### Solids with tolerances
+
+33a. A swept circle, a turned line and a turned spline, each a wall between two flats with rims at 1e-6 mm: an empty `check_tolerances`, and the volume and area of the formula to 1e-7. The same after a rotation, after a reflection and after a handover.
+33b. A bowl whose wall has one rim and ends in a pole, and the closed inside of a ring that crosses its axis: the volume and area of the formula to 1e-7.
+33c. Two rims 0.01 mm apart: sound at 0.002 mm, `topology.zones-touch` at 0.003 mm. A drum with every face turned over: `topology.inside-out`. Its wall without traces: `topology.missing-trace`.
+33d. A rim drawn 0.001 mm off on the wall: `measured_edge_gap` finds 0.001 mm.
 
 ### Determinism
 

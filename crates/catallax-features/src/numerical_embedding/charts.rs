@@ -209,10 +209,10 @@ pub(super) fn parameter_cuts(
 ) -> Result<Vec<f64>, Refusal> {
     let mut cuts = Vec::new();
     if let Native::Spline(curve) = edge {
-        cuts.extend_from_slice(curve.internal_knots());
+        cuts.extend(curve.breaks());
     }
     if let Some(spline) = face.spline()
-        && (0..2).any(|axis| !spline.surface.internal_knots(axis).is_empty())
+        && (0..2).any(|axis| !spline.surface.breaks(axis).is_empty())
     {
         const PROBES: usize = DENSITIES[0];
         let parameters: [f64; PROBES + 1] =
@@ -224,12 +224,7 @@ pub(super) fn parameter_cuts(
             uv[i] = face.invert(edge.point(parameters[i]), Some(uv[i - 1]), tolerances, dec)?;
         }
         for axis in 0..2 {
-            let mut previous = None;
-            for knot in spline.surface.internal_knots(axis) {
-                if previous == Some(*knot) {
-                    continue;
-                }
-                previous = Some(*knot);
+            for knot in &spline.surface.breaks(axis) {
                 for i in 0..PROBES {
                     dec.charge_work(1)?;
                     let a = uv[i][axis] - knot;

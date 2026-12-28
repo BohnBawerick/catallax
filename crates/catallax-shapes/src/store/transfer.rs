@@ -15,20 +15,27 @@ impl Codec for GeomStore {
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let surfaces: Arena<Surface> = Codec::read(reader)?;
+        let curves: Arena<Curve> = Codec::read(reader)?;
+        let forms = FormCells {
+            curves: curves.values.iter().map(|_| CurveCell::default()).collect(),
+            surfaces: surfaces
+                .values
+                .iter()
+                .map(|_| SurfaceCell::default())
+                .collect(),
+        };
         Ok(Self {
-            surfaces: Codec::read(reader)?,
-            curves: Codec::read(reader)?,
+            forms,
+            surfaces,
+            curves,
             points: Codec::read(reader)?,
             facts: Codec::read(reader)?,
             implicits: Codec::read(reader)?,
             curve_equations: Codec::read(reader)?,
             approximate_points: Codec::read(reader)?,
             closed_conic_supports: Codec::read(reader)?,
-            shared_sphere_ellipses: if reader.version() >= 4 {
-                Codec::read(reader)?
-            } else {
-                OrdSet::new()
-            },
+            shared_sphere_ellipses: Codec::read(reader)?,
             ..Self::default()
         })
     }

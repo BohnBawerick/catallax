@@ -42,9 +42,7 @@ pub struct PairTracePiece {
     /// Whether the piece was refined on whole source spans: it then has a
     /// parameter tube, its queries search boxes round its points, and its
     /// roots carry both sources' parameters.
-    #[transfer(since = 5)]
     refined: bool,
-    #[transfer(since = 5)]
     tube: Option<Arc<[TubePanel]>>,
     /// The trace polynomials compiled per precision; see [`Self::compiled`].
     #[transfer(skip)]

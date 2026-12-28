@@ -1,0 +1,415 @@
+//! SCRATCH REVIEW: reproduces suspected faults. Each test prints what happens.
+use catallax_numbers::{Decider, MarkLog, Rational, Real};
+use catallax_shapes::{
+    BSplineCurve, ChartedCurve, ChartedSurface, Circle, Curve, ExtrudedSurface, Line, OffsetCurve,
+    Plane, Point3, PointDef, Pose, RevolvedSurface, Sphere, Surface, Torus, Vector3,
+};
+use catallax_topology::{
+    Body, BodyId, BodyKind, Coedge, Edge, Face, FaceId, Loop, Lump, Model, Sense, Shell,
+    Tolerance, Trace, TracePath, Vertex,
+};
+use std::f64::consts::{PI, TAU};
+
+fn q(t: &str) -> Rational {
+    Rational::parse(t).unwrap()
+}
+fn f(x: f64) -> Rational {
+    Rational::from_f64_exact(x).unwrap()
+}
+fn p(x: &str, y: &str, z: &str) -> Point3 {
+    Point3::new(q(x).into(), q(y).into(), q(z).into())
+}
+fn pf(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(f(x).into(), f(y).into(), f(z).into())
+}
+fn v(x: &str, y: &str, z: &str) -> Vector3 {
+    Vector3::new(q(x).into(), q(y).into(), q(z).into())
+}
+fn other(s: Sense) -> Sense {
+    if s == Sense::Same { Sense::Reversed } else { Sense::Same }
+}
+fn codes(f: &[catallax_topology::TopologyFault]) -> Vec<String> {
+    f.iter().map(|f| format!("{}: {}", f.code, f.detail)).collect()
+}
+fn solid(m: &mut Model, shells: Vec<Vec<FaceId>>) -> BodyId {
+    let lumps = shells
+        .into_iter()
+        .map(|faces| {
+            let shell = m.add_shell(Shell { faces });
+            m.add_lump(Lump { shells: vec![shell] })
+        })
+        .collect();
+    m.add_body(Body { kind: BodyKind::Solid, lumps, wires: Vec::new(), marks: MarkLog::new() })
+}
+fn circle(c: Point3, n: Vector3, r2: &str, x: Vector3, dec: &mut Decider) -> Curve {
+    Curve::Circle(Circle::new(c, n, q(r2).into(), x, dec).unwrap())
+}
+fn plane(o: Point3, n: Vector3, x: Vector3, dec: &mut Decider) -> Surface {
+    Surface::Plane(Plane::new(o, n, x, dec).unwrap())
+}
+fn vertex(m: &mut Model, at: Point3, tol: Option<&str>) -> catallax_topology::VertexId {
+    let point = m.geom_mut().add_point(PointDef::Explicit(at));
+    m.add_vertex(Vertex { point, tolerance: tol.map(|t| Tolerance::new(q(t)).unwrap()) })
+}
+/// A closed edge on a circle, with one vertex.
+fn rim(m: &mut Model, curve: Curve, at: Point3, tol: Option<&str>) -> catallax_topology::EdgeId {
+    let start = vertex(m, at, tol);
+    let curve = m.geom_mut().add_curve(curve);
+    m.add_edge(Edge { curve, sense: Sense::Same, start: Some(start), end: Some(start), tolerance: None })
+}
+fn face(m: &mut Model, s: Surface, sense: Sense, loops: &[(catallax_topology::EdgeId, Sense)]) -> FaceId {
+    let surface = m.geom_mut().add_surface(s);
+    face_on(m, surface, sense, loops)
+}
+fn face_on(m: &mut Model, surface: catallax_shapes::SurfaceId, sense: Sense, loops: &[(catallax_topology::EdgeId, Sense)]) -> FaceId {
+    let loops = loops
+        .iter()
+        .map(|(edge, sense)| {
+            let c = m.add_coedge(Coedge { edge: *edge, sense: *sense });
+            m.add_loop(Loop::Coedges(vec![c]))
+        })
+        .collect();
+    m.add_face(Face { surface, sense, loops, tolerance: None })
+}
+fn report(m: &mut Model, body: BodyId, what: &str) {
+    let mut dec = Decider::default();
+    let structure = codes(&m.check(body));
+    let measures = m.shell_measures(body, &mut dec);
+    let faults = m.check_tolerances(body, &mut dec);
+    println!(
+        "OUT {what}: structure={structure:?} measures={:?} faults={:?} passed={:?}",
+        measures.map(|m| m.iter().map(|s| s.map(|s| (s.volume, s.area))).collect::<Vec<_>>()).map_err(|e| e.code),
+        faults.map(|f| codes(&f)).map_err(|e| e.code),
+        m.passed_checks(body)
+    );
+}
+
+/// A ball of radius 10 cut at x = 5, the larger part kept. The rim does not go
+/// round the ball's axis (z).
+#[test]
+fn ball_with_a_side_flat() {
+    for tol in [None, Some("0.000001")] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let c = circle(p("5", "0", "0"), v("1", "0", "0"), "75", v("0", "1", "0"), &mut dec);
+        let e = rim(&mut m, c, pf(5.0, 75f64.sqrt(), 0.0), tol);
+        let ball = Surface::Sphere(Sphere::new(p("0", "0", "0"), q("10").into(), v("0", "0", "1"), v("1", "0", "0"), &mut dec).unwrap());
+        let a = face(&mut m, ball, Sense::Same, &[(e, Sense::Reversed)]);
+        let flat = plane(p("5", "0", "0"), v("1", "0", "0"), v("0", "1", "0"), &mut dec);
+        let b = face(&mut m, flat, Sense::Same, &[(e, Sense::Same)]);
+        let body = solid(&mut m, vec![vec![a, b]]);
+        println!("OUT true volume {} area {}", 4000.0 * PI / 3.0 - PI * 25.0 * 25.0 / 3.0, 400.0 * PI - 100.0 * PI + 75.0 * PI);
+        report(&mut m, body, &format!("ball with side flat, vertex tolerance {tol:?}"));
+    }
+}
+
+/// A cylinder r 2 h 5 whose wall is a swept closed spline circle, rims on the
+/// same spline, straight traces over the whole spline.
+#[test]
+fn a_wall_swept_from_a_closed_spline() {
+    for tol in [None, Some("0.000001")] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = |z: f64, dec: &mut Decider| {
+            let at = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [-2.0, 2.0], [-2.0, 0.0], [-2.0, -2.0], [0.0, -2.0], [2.0, -2.0], [2.0, 0.0]];
+            let knots = ["0", "0", "0", "1", "1", "2", "2", "3", "3", "4", "4", "4"].map(q).to_vec();
+            BSplineCurve::new(
+                2,
+                knots,
+                at.iter().map(|a| pf(a[0], a[1], z)).collect(),
+                (0..9).map(|i| if i % 2 == 0 { f(1.0).into() } else { f(s).into() }).collect(),
+                dec,
+            )
+            .unwrap()
+        };
+        let base = ring(0.0, &mut dec);
+        let sweep = ExtrudedSurface::new(Curve::BSpline(base), v("0", "0", "5"), &mut dec).unwrap();
+        let wall = m.geom_mut().add_surface(Surface::Charted(ChartedSurface::Extruded(sweep)));
+        let mut faces = Vec::new();
+        let mut rims = Vec::new();
+        for (end, z) in [0.0, 5.0].into_iter().enumerate() {
+            let at = vertex(&mut m, pf(2.0, 0.0, z), tol);
+            let curve = m.geom_mut().add_curve(Curve::BSpline(ring(z, &mut dec)));
+            let e = m.add_ranged_edge(
+                Edge { curve, sense: Sense::Same, start: Some(at), end: Some(at), tolerance: tol.map(|t| Tolerance::new(q(t)).unwrap()) },
+                [q("0"), q("4")],
+            );
+            let (on, back) = (Sense::Same, Sense::Reversed);
+            let [wall_way, flat_way] = if end == 0 { [on, back] } else { [back, on] };
+            let v_ = end as f64;
+            let c = m.add_traced_coedge(
+                Coedge { edge: e, sense: wall_way },
+                Trace::new(TracePath::Straight([[f(0.0), f(v_)], [f(4.0), f(v_)]].into())),
+            );
+            rims.push(m.add_loop(Loop::Coedges(vec![c])));
+            let flat = plane(pf(0.0, 0.0, z), v("0", "0", "1"), v("1", "0", "0"), &mut dec);
+            faces.push(face(&mut m, flat, flat_way, &[(e, flat_way)]));
+        }
+        faces.push(m.add_face(Face { surface: wall, sense: Sense::Same, loops: rims, tolerance: None }));
+        let body = solid(&mut m, vec![faces]);
+        println!("OUT true volume {} area {}", 20.0 * PI, 28.0 * PI);
+        report(&mut m, body, &format!("swept closed spline wall, tolerance {tol:?}"));
+    }
+}
+
+/// The inside-out drum: a swept circle wall with exact rims, so the wall has no
+/// traces, and tolerant vertices. Every face sense is turned over.
+#[test]
+fn an_inside_out_solid_that_cannot_be_measured() {
+    for turned in [false, true] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let c = circle(p("0", "0", "0"), v("0", "0", "1"), "4", v("1", "0", "0"), &mut dec);
+        let sweep = ExtrudedSurface::new(c, v("0", "0", "5"), &mut dec).unwrap();
+        let wall = m.geom_mut().add_surface(Surface::Charted(ChartedSurface::Extruded(sweep)));
+        let flip = |s: Sense| if turned { other(s) } else { s };
+        let mut faces = Vec::new();
+        let mut rims = Vec::new();
+        for (end, z) in ["0", "5"].into_iter().enumerate() {
+            let c = circle(p("0", "0", z), v("0", "0", "1"), "4", v("1", "0", "0"), &mut dec);
+            let e = rim(&mut m, c, p("2", "0", z), Some("0.000001"));
+            let (on, back) = (Sense::Same, Sense::Reversed);
+            let [wall_way, flat_way] = if end == 0 { [on, back] } else { [back, on] };
+            rims.push((e, flip(wall_way)));
+            let flat = plane(p("0", "0", z), v("0", "0", "1"), v("1", "0", "0"), &mut dec);
+            faces.push(face(&mut m, flat, flip(flat_way), &[(e, flip(flat_way))]));
+        }
+        faces.push(face_on(&mut m, wall, flip(Sense::Same), &rims));
+        let body = solid(&mut m, vec![faces]);
+        report(&mut m, body, &format!("swept drum with exact rims, inside out = {turned}"));
+    }
+}
+
+/// A turned part with a round of radius 2 at the foot of a boss, and a small
+/// second lump far from every real face, where the unused part of the round's
+/// ring surface runs.
+#[test]
+fn a_round_at_the_foot_of_a_boss() {
+    let at_phantom = [5.0 + 2.0 * (PI / 4.0).cos(), 0.0, 2.0 + 2.0 * (PI / 4.0).sin()];
+    for (what, at) in [("lump on the unused part of the ring surface", at_phantom), ("lump away from it", [6.9, 0.0, 4.6])] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let z = |h: &str, r: &str, r2: &str, m: &mut Model, dec: &mut Decider| {
+            let c = circle(p("0", "0", h), v("0", "0", "1"), r2, v("1", "0", "0"), dec);
+            rim(m, c, p(r, "0", h), Some("0.000001"))
+        };
+        let c1 = z("-2", "10", "100", &mut m, &mut dec);
+        let c2 = z("0", "10", "100", &mut m, &mut dec);
+        let c3 = z("0", "5", "25", &mut m, &mut dec);
+        let c4 = z("2", "3", "9", &mut m, &mut dec);
+        let c5 = z("6", "3", "9", &mut m, &mut dec);
+        let (on, back) = (Sense::Same, Sense::Reversed);
+        let cyl = |r2: &str| {
+            Surface::Cylinder(catallax_shapes::Cylinder {
+                origin: p("0", "0", "0"),
+                axis: v("0", "0", "1"),
+                radius_sq: q(r2).into(),
+                ref_dir: v("1", "0", "0"),
+            })
+        };
+        let flat = |h: &str, dec: &mut Decider| plane(p("0", "0", h), v("0", "0", "1"), v("1", "0", "0"), dec);
+        let bottom = flat("-2", &mut dec);
+        let annulus = flat("0", &mut dec);
+        let top = flat("6", &mut dec);
+        let ring = Surface::Torus(Torus {
+            center: p("0", "0", "2"),
+            axis: v("0", "0", "1"),
+            major: q("5").into(),
+            minor: q("2").into(),
+            ref_dir: v("1", "0", "0"),
+        });
+        let faces = vec![
+            face(&mut m, bottom, back, &[(c1, back)]),
+            face(&mut m, cyl("100"), on, &[(c1, on), (c2, back)]),
+            face(&mut m, annulus, on, &[(c2, on), (c3, back)]),
+            // The round: its material is outside the tube.
+            face(&mut m, ring, back, &[(c3, on), (c4, back)]),
+            face(&mut m, cyl("9"), on, &[(c4, on), (c5, back)]),
+            face(&mut m, top, on, &[(c5, on)]),
+        ];
+        // A small tetrahedron of its own, with tolerant corners.
+        let d = 0.25;
+        let pts = [at, [at[0] + d, at[1], at[2]], [at[0], at[1] + d, at[2]], [at[0], at[1], at[2] + d]];
+        let vs: Vec<_> = pts.iter().map(|a| vertex(&mut m, pf(a[0], a[1], a[2]), Some("0.001"))).collect();
+        let mut edges = std::collections::BTreeMap::new();
+        for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let dir = [pts[b][0] - pts[a][0], pts[b][1] - pts[a][1], pts[b][2] - pts[a][2]];
+            let line = Curve::Line(Line {
+                origin: pf(pts[a][0], pts[a][1], pts[a][2]),
+                dir: Vector3::new(f(dir[0]).into(), f(dir[1]).into(), f(dir[2]).into()),
+            });
+            let curve = m.geom_mut().add_curve(line);
+            edges.insert((a, b), m.add_edge(Edge { curve, sense: Sense::Same, start: Some(vs[a]), end: Some(vs[b]), tolerance: None }));
+        }
+        let mut tet = Vec::new();
+        for tri in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            let [a, b, c] = tri.map(|i| pts[i]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            let x = Vector3::new(f(u[0]).into(), f(u[1]).into(), f(u[2]).into());
+            let nv = Vector3::new(f(n[0]).into(), f(n[1]).into(), f(n[2]).into());
+            let surface = Surface::Plane(Plane { origin: pf(a[0], a[1], a[2]), normal: nv, ref_dir: x });
+            let coedges = (0..3)
+                .map(|k| {
+                    let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                    let (edge, sense) = if i < j { (edges[&(i, j)], on) } else { (edges[&(j, i)], back) };
+                    m.add_coedge(Coedge { edge, sense })
+                })
+                .collect();
+            let lp = m.add_loop(Loop::Coedges(coedges));
+            let surface = m.geom_mut().add_surface(surface);
+            tet.push(m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None }));
+        }
+        let body = solid(&mut m, vec![faces, tet]);
+        report(&mut m, body, what);
+    }
+}
+
+/// Two tetrahedra: the long edge of one passes through a small face of the other.
+#[test]
+fn a_long_edge_through_a_small_face() {
+    let mut m = Model::new();
+    let (on, back) = (Sense::Same, Sense::Reversed);
+    let mut tet = |pts: [[f64; 3]; 4], m: &mut Model| -> Vec<FaceId> {
+        let vs: Vec<_> = pts.iter().map(|a| vertex(m, pf(a[0], a[1], a[2]), Some("0.001"))).collect();
+        let mut edges = std::collections::BTreeMap::new();
+        for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let dir = Vector3::new(f(pts[b][0] - pts[a][0]).into(), f(pts[b][1] - pts[a][1]).into(), f(pts[b][2] - pts[a][2]).into());
+            let curve = m.geom_mut().add_curve(Curve::Line(Line { origin: pf(pts[a][0], pts[a][1], pts[a][2]), dir }));
+            edges.insert((a, b), m.add_edge(Edge { curve, sense: on, start: Some(vs[a]), end: Some(vs[b]), tolerance: None }));
+        }
+        let det = {
+            let e: Vec<[f64; 3]> = (1..4).map(|i| [0, 1, 2].map(|k| pts[i][k] - pts[0][k])).collect();
+            e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0])
+        };
+        let tris = if det > 0.0 {
+            [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+        } else {
+            [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]]
+        };
+        tris.into_iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|i| pts[i]);
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                let surface = Surface::Plane(Plane {
+                    origin: pf(a[0], a[1], a[2]),
+                    normal: Vector3::new(f(n[0]).into(), f(n[1]).into(), f(n[2]).into()),
+                    ref_dir: Vector3::new(f(u[0]).into(), f(u[1]).into(), f(u[2]).into()),
+                });
+                let coedges = (0..3)
+                    .map(|k| {
+                        let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                        let (edge, sense) = if i < j { (edges[&(i, j)], on) } else { (edges[&(j, i)], back) };
+                        m.add_coedge(Coedge { edge, sense })
+                    })
+                    .collect();
+                let lp = m.add_loop(Loop::Coedges(coedges));
+                let surface = m.geom_mut().add_surface(surface);
+                m.add_face(Face { surface, sense: on, loops: vec![lp], tolerance: None })
+            })
+            .collect()
+    };
+    // A plate-like tetrahedron, its big face in z = 0 and 1 mm wide near x = 3.
+    let small = tet([[2.5, -0.5, 0.0], [3.5, -0.5, 0.0], [3.0, 0.5, 0.0], [3.0, 0.0, -0.4]], &mut m);
+    // A needle whose long edge goes through that face at (3, 0, 0).
+    let needle = tet([[-47.0, 0.0, -5.0], [53.0, 0.0, 5.0], [53.0, 3.0, 9.0], [53.0, -3.0, 9.0]], &mut m);
+    let body = solid(&mut m, vec![small, needle]);
+    report(&mut m, body, "long edge through a small face (they cross)");
+}
+
+/// One face without loops on a swept or plain open surface: no boundary at all.
+#[test]
+fn one_face_with_no_boundary() {
+    let mut dec = Decider::default();
+    let mut m = Model::new();
+    let c = circle(p("0", "0", "0"), v("0", "0", "1"), "4", v("1", "0", "0"), &mut dec);
+    let sweep = ExtrudedSurface::new(c, v("0", "0", "1"), &mut dec).unwrap();
+    let surface = m.geom_mut().add_surface(Surface::Charted(ChartedSurface::Extruded(sweep)));
+    let a = m.add_face(Face { surface, sense: Sense::Same, loops: Vec::new(), tolerance: None });
+    let body = solid(&mut m, vec![vec![a]]);
+    println!("OUT endless tube with no loops: {:?}", codes(&m.check(body)));
+}
+
+#[test]
+fn a_deadline_stays_on_a_curve() {
+    let mut dec = Decider::default();
+    let mut m = Model::new();
+    let knots = ["0", "0", "1", "1"].map(q).to_vec();
+    let spline = BSplineCurve::new(1, knots, vec![p("0", "0", "0"), p("1", "0", "0")], vec![q("1").into(), q("1").into()], &mut dec).unwrap();
+    let id = m.geom_mut().add_curve(Curve::BSpline(spline));
+    let mut late = Decider::default();
+    late.set_deadline(Some(std::time::Instant::now()));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let first = m.geom().curve_form(id, &mut late).map(|c| c.is_some()).map_err(|e| e.code);
+    let second = m.geom().curve_form(id, &mut Decider::default()).map(|c| c.is_some()).map_err(|e| e.code);
+    let copy = m.clone();
+    let third = copy.geom().curve_form(id, &mut Decider::default()).map(|c| c.is_some()).map_err(|e| e.code);
+    println!("OUT deadline: late request {first:?}; next request with no deadline {second:?}; on a clone {third:?}");
+}
+
+#[test]
+fn a_swept_offset_circle_is_called_a_strip() {
+    let mut dec = Decider::default();
+    let c = circle(p("0", "0", "0"), v("0", "0", "1"), "4", v("1", "0", "0"), &mut dec);
+    let off = Curve::Charted(ChartedCurve::Offset(OffsetCurve::new(c.clone(), v("0", "0", "1"), Real::from(q("1")), &mut dec).unwrap()));
+    for (what, curve) in [("circle", c), ("offset circle", off)] {
+        let s = Surface::Charted(ChartedSurface::Extruded(ExtrudedSurface::new(curve, v("0", "0", "1"), &mut dec).unwrap()));
+        println!("OUT domain of swept {what}: {:?}", s.domain());
+    }
+    let _ = (TAU, RevolvedSurface::new);
+}
+
+/// The swept drum again, its copies or its corners far from its edges, and every
+/// tolerance a millionth of a millimetre.
+#[test]
+fn copies_and_corners_far_from_the_edges() {
+    for (what, lift, out) in [("top copy 2.5 mm below its edge", 0.5, 0.0), ("corners 0.5 mm off their edges", 1.0, 0.5)] {
+        let mut dec = Decider::default();
+        let mut m = Model::new();
+        let c = circle(p("0", "0", "0"), v("0", "0", "1"), "4", v("1", "0", "0"), &mut dec);
+        let sweep = ExtrudedSurface::new(c, v("0", "0", "5"), &mut dec).unwrap();
+        let wall = m.geom_mut().add_surface(Surface::Charted(ChartedSurface::Extruded(sweep)));
+        let mut faces = Vec::new();
+        let mut rims = Vec::new();
+        for (end, z) in [0.0, 5.0].into_iter().enumerate() {
+            let at = vertex(&mut m, pf(2.0 + out, 0.0, z), Some("0.000001"));
+            let c = Curve::Circle(Circle::new(pf(0.0, 0.0, z), v("0", "0", "1"), q("4").into(), v("1", "0", "0"), &mut dec).unwrap());
+            let curve = m.geom_mut().add_curve(c);
+            let e = m.add_ranged_edge(
+                Edge { curve, sense: Sense::Same, start: Some(at), end: Some(at), tolerance: Some(Tolerance::new(q("0.000001")).unwrap()) },
+                [q("0"), f(TAU)],
+            );
+            let (on, back) = (Sense::Same, Sense::Reversed);
+            let [wall_way, flat_way] = if end == 0 { [on, back] } else { [back, on] };
+            let h = if end == 0 { 0.0 } else { lift };
+            let use_ = m.add_traced_coedge(
+                Coedge { edge: e, sense: wall_way },
+                Trace::new(TracePath::Straight([[f(0.0), f(h)], [f(TAU), f(h)]].into())),
+            );
+            rims.push(m.add_loop(Loop::Coedges(vec![use_])));
+            let flat = plane(pf(0.0, 0.0, z), v("0", "0", "1"), v("1", "0", "0"), &mut dec);
+            faces.push(face(&mut m, flat, flat_way, &[(e, flat_way)]));
+        }
+        faces.push(m.add_face(Face { surface: wall, sense: Sense::Same, loops: rims, tolerance: None }));
+        let body = solid(&mut m, vec![faces]);
+        report(&mut m, body, what);
+    }
+}
+
+#[test]
+fn what_a_stored_curve_and_surface_now_carry() {
+    use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+    println!(
+        "OUT sizes: CurveForm {} SurfaceForm {} bytes; Vertex {} Edge {} Face {} Tolerance {}",
+        std::mem::size_of::<CurveForm>(),
+        std::mem::size_of::<SurfaceForm>(),
+        std::mem::size_of::<Vertex>(),
+        std::mem::size_of::<Edge>(),
+        std::mem::size_of::<Face>(),
+        std::mem::size_of::<Tolerance>(),
+    );
+}

@@ -187,6 +187,7 @@ fn near(
             }
             let curve = super::geo::Geo::Spline {
                 spans: super::geo::decompose(profile.degree(), &knots, &ctrl),
+                whole: Default::default(),
             };
             let u = curve.param(std::array::from_fn(|k| target[k] - v * w64[k]));
             let on_profile = profile.point_at(&Real::from(rational(u)?), dec)?;

@@ -185,86 +185,49 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
 }
 
 #[test]
-fn a_record_without_tolerances_gets_them_back_from_its_report() {
-    // A handover written before format version 3 stored the model with no
-    // tolerance on any entity.
-    let source = admitted();
-    let mut read = source.clone();
-    let (model, id) = ModelGeometry::of(&read.definition).topology(
-        &read.definition,
-        read.kind(),
-        &shells::of_kind(&read.definition, read.kind()),
-        None,
-    );
-    (read.model, read.body) = (model, id);
-    assert!(!read.topology_faults().is_empty());
-    read.restore_model_tolerances().unwrap();
-    assert_eq!(stored(&read), stored(&source));
-    assert_eq!(read.topology_faults(), Vec::new());
-    assert_eq!(read.counts(), source.counts());
-    // Entity for entity, it is the model admission built.
-    for vertex in source.model.vertex_handles() {
-        assert_eq!(read.model.vertex(vertex), source.model.vertex(vertex));
-    }
-    for edge in source.model.edge_handles() {
-        assert_eq!(read.model.edge(edge), source.model.edge(edge));
-    }
-    let faces = source.model.faces_of_body(source.body);
-    assert_eq!(read.model.faces_of_body(read.body), faces);
-    for face in faces {
-        assert_eq!(read.model.face(face), source.model.face(face));
-    }
-}
-
-#[test]
-fn a_record_older_than_the_report_takes_its_largest_recorded_tolerance() {
+fn an_edge_with_a_tolerance_has_its_range_and_its_copy_on_the_wall() {
     let source = build(
         gapped("1.004"),
         NumericalOptions::default(),
         &mut Decider::default(),
     )
     .unwrap();
-    let mut read = source.clone();
-    read.tolerances = ToleranceReport::default();
-    read.restore_model_tolerances().unwrap();
-    let largest = tolerance::largest_recorded(&source.evidence);
-    assert!(largest > q("0.004"));
-    assert_eq!(largest, source.tolerances.largest_mm());
-    let (vertices, edges, faces) = stored(&read);
-    assert!(
-        vertices
-            .iter()
-            .all(|value| value.as_ref() == Some(&largest))
-    );
-    // An edge between two planes is exact again. The others take the value.
-    assert!(edges.iter().flatten().all(|value| *value == largest));
-    let kept = edges.iter().flatten().count();
-    assert!(0 < kept && kept < edges.len(), "{edges:?}");
-    assert_eq!(faces, 0);
-    assert_eq!(read.topology_faults(), Vec::new());
-
-    // Where every recorded distance is zero, rule T1's fixed 1e-7 mm.
-    let mut clean = admitted();
-    assert!(tolerance::largest_recorded(&clean.evidence) < tolerance::floor_minimum_mm());
-    clean.tolerances = ToleranceReport::default();
-    clean.restore_model_tolerances().unwrap();
-    let (vertices, edges, _) = stored(&clean);
-    assert!(
-        vertices
-            .iter()
-            .all(|value| value.as_ref() == Some(&tolerance::floor_minimum_mm()))
-    );
-    assert!(edges.iter().all(Option::is_none));
-}
-
-#[test]
-fn a_definition_with_a_missing_edge_is_refused_not_indexed() {
-    let mut read = admitted();
-    read.definition.faces[0].loops[0][0].edge = read.definition.edges.len();
+    let mut bare = source.clone();
+    bare.model.edge_ranges.clear();
+    bare.model.traces.clear();
+    let codes: BTreeSet<_> = bare
+        .topology_faults()
+        .into_iter()
+        .map(|fault| fault.code)
+        .collect();
     assert_eq!(
-        read.restore_model_tolerances().unwrap_err().code,
-        "handover.invalid-data"
+        codes,
+        BTreeSet::from(["topology.missing-range", "topology.missing-trace"])
     );
+    let mut dec = Decider::default();
+    let record = catallax_numbers::transfer::encode(&source, &mut dec).unwrap();
+    let read: NumericalBody = catallax_numbers::transfer::decode(&record, &mut dec).unwrap();
+    assert_eq!(read.topology_faults(), Vec::new());
+    for edge in source.model.edge_handles() {
+        assert!(source.model.edge_range(edge).is_some());
+        assert_eq!(read.model.edge_range(edge), source.model.edge_range(edge));
+        // The copy is as far off as admission stored, or nearer.
+        if let Some(tolerance) = &source.model.edge(edge).tolerance {
+            let found = read
+                .model
+                .measured_edge_gap(edge, 8, &mut Decider::default());
+            let (gap, _) = found.unwrap().unwrap();
+            assert!(gap > 0.003 && gap <= tolerance.mm().to_f64_nearest());
+        }
+    }
+    // The top holds a third of its area times its height about the first corner,
+    // and the wall a third of its own area times its radius.
+    let measured = read
+        .model
+        .shell_measures(read.body, &mut Decider::default());
+    let volume = measured.unwrap()[0].unwrap().volume;
+    let expected = std::f64::consts::PI * (1.0 / 12.0 + 1.004 * 1.004 / 6.0);
+    assert!((volume - expected).abs() < 1e-9, "{volume} for {expected}");
 }
 
 #[test]

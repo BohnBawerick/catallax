@@ -7,13 +7,14 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{
     Ball, Coincidence, Decider, Fact, FactBook, FactKind, FactOrigin, FactRead, NotExact, Outcome,
     Rational, Real, RealPoly, Refusal, Sign, StrictSign, Watch, ZeroProof,
 };
 
+use crate::binary64::{CurveForm, SurfaceForm};
 use crate::math;
 use crate::{Curve, MeetOf, Point3, PointDef, Position, Surface, Vector3};
 
@@ -258,6 +259,54 @@ impl fmt::Debug for EquationCells {
     }
 }
 
+#[derive(Clone, Default)]
+struct CurveCell(Arc<OnceLock<Result<Option<CurveForm>, Refusal>>>);
+#[derive(Clone, Default)]
+struct SurfaceCell(Arc<OnceLock<Result<SurfaceForm, Refusal>>>);
+
+/// The binary64 form of each curve and surface, read on first use. A clone
+/// shares the cells: a definition never changes, so neither does its form. What
+/// a fill costs is charged where the form is asked for, every time, so who asks
+/// first changes no request's work. A store read back starts with empty cells.
+#[derive(Clone, Default)]
+struct FormCells {
+    curves: Vector<CurveCell>,
+    surfaces: Vector<SurfaceCell>,
+}
+
+impl fmt::Debug for FormCells {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("..")
+    }
+}
+
+/// What reading a form is charged: one unit for every 64 numbers of it.
+fn form_price(surface: Option<&Surface>, curve: Option<&Curve>) -> u64 {
+    fn of_curve(curve: &Curve) -> usize {
+        match curve {
+            Curve::BSpline(c) => c.knots().len() + 4 * c.control_count(),
+            Curve::Charted(crate::ChartedCurve::Offset(c)) => 4 + of_curve(c.basis()),
+            _ => 12,
+        }
+    }
+    fn of_net(net: &crate::BSplineSurface) -> usize {
+        let [u, v] = net.knots();
+        u.len() + v.len() + 4 * net.controls().len()
+    }
+    fn of_surface(surface: &Surface) -> usize {
+        match surface {
+            Surface::BSpline(s) => of_net(s.carrier()),
+            Surface::Charted(crate::ChartedSurface::Spline(s)) => of_net(s),
+            Surface::Charted(crate::ChartedSurface::Revolved(s)) => 6 + of_curve(s.curve()),
+            Surface::Charted(crate::ChartedSurface::Extruded(s)) => 3 + of_curve(s.curve()),
+            Surface::Charted(crate::ChartedSurface::Offset(s)) => 1 + of_surface(s.basis()),
+            _ => 12,
+        }
+    }
+    let numbers = surface.map_or(0, of_surface) + curve.map_or(0, of_curve);
+    1 + numbers as u64 / 64
+}
+
 /// The write-once store of surfaces, curves and points, with its fact book.
 #[derive(Clone, Debug, Default)]
 pub struct GeomStore {
@@ -268,6 +317,7 @@ pub struct GeomStore {
     implicits: Vector<Option<RealPoly>>,
     curve_equations: EquationCells,
     approximate_points: Vector<[f64; 3]>,
+    forms: FormCells,
     closed_conic_supports: OrdMap<CurveId, OrdSet<SurfaceId>>,
     shared_sphere_ellipses: OrdSet<usize>,
     // What has been added since `journal_begin`, while a journal is kept.
@@ -566,6 +616,7 @@ impl GeomStore {
             journal.ops.push(GeomOp::Surface(s.clone()));
         }
         self.implicits.push_back(s.implicit());
+        self.forms.surfaces.push_back(SurfaceCell::default());
         self.surfaces.push(s)
     }
 
@@ -582,6 +633,7 @@ impl GeomStore {
         }
         let id = self.curves.push(c);
         self.curve_equations.0.push_back(OnceLock::new());
+        self.forms.curves.push_back(CurveCell::default());
         if let Curve::Intersection(i) = self.curves.get(id) {
             let surfaces = i.surfaces;
             for s in surfaces {
@@ -780,6 +832,29 @@ impl GeomStore {
             // An uncharged memo on a shared store: its fill is not counted.
             .get_or_init(|| catallax_numbers::uncounted_memo(|| self.curve(c).equations(self)))
             .as_deref()
+    }
+
+    /// The binary64 form of a curve, or `None` for one that is only known as a
+    /// meeting of others. Points of it prove nothing.
+    pub fn curve_form(&self, c: CurveId, dec: &mut Decider) -> Result<Option<&CurveForm>, Refusal> {
+        let curve = self.curve(c);
+        dec.charge_work(form_price(None, Some(curve)))?;
+        let read = || catallax_numbers::uncharged_memo(|| CurveForm::of(curve, dec));
+        match self.forms.curves[c.index as usize].0.get_or_init(read) {
+            Ok(form) => Ok(form.as_ref()),
+            Err(refusal) => Err(refusal.clone()),
+        }
+    }
+
+    /// The binary64 form of a surface. Points of it prove nothing.
+    pub fn surface_form(&self, s: SurfaceId, dec: &mut Decider) -> Result<&SurfaceForm, Refusal> {
+        let surface = self.surface(s);
+        dec.charge_work(form_price(Some(surface), None))?;
+        let read = || catallax_numbers::uncharged_memo(|| SurfaceForm::of(surface, dec));
+        match self.forms.surfaces[s.index as usize].0.get_or_init(read) {
+            Ok(form) => Ok(form),
+            Err(refusal) => Err(refusal.clone()),
+        }
     }
 
     /// Exact position of a point.
@@ -1040,9 +1115,10 @@ impl GeomStore {
                             self.surface(c.surfaces[1])
                                 .distance_bound(&bounds[1], dec)?,
                         )),
-                    Curve::BSpline(_) | Curve::PatchSection(_) | Curve::PatchPair(_) => {
-                        Err(missing_equation())
-                    }
+                    Curve::BSpline(_)
+                    | Curve::PatchSection(_)
+                    | Curve::PatchPair(_)
+                    | Curve::Charted(_) => Err(missing_equation()),
                 }
             },
         )
@@ -1159,6 +1235,17 @@ impl GeomStore {
             |value: Real, dec: &mut Decider| math::sign(&value, dec).map(|s| s == Sign::Zero);
         let equal = (|| -> Result<bool, Refusal> {
             Ok(match (self.surface(a), self.surface(b)) {
+                // One definition is one surface. Of two, nothing is claimed: a
+                // given surface may be any other in different numbers.
+                (first @ Surface::Charted(_), second) | (first, second @ Surface::Charted(_)) => {
+                    if !first.same_definition(second) {
+                        return Err(Refusal::new(
+                            "shapes.parametric-query",
+                            "whether a given surface is the same as another is not decided exactly",
+                        ));
+                    }
+                    true
+                }
                 (Surface::Plane(a), Surface::Plane(b)) => {
                     (known(FactKind::Parallel, dec)
                         || zero(a.normal.cross(&b.normal).norm_squared(), dec)?)

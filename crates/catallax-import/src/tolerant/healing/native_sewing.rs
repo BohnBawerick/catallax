@@ -65,8 +65,8 @@ fn sample_edge(
                 NativeCurve::from_source(parsed, entity, scale, angles.clone(), dec)?,
             )),
         };
-        let a = curve.project(endpoints[0], None, dec)?;
-        let b = curve.project(endpoints[1], None, dec)?;
+        let a = curve.project(endpoints[0], dec)?;
+        let b = curve.project(endpoints[1], dec)?;
         let range = curve.finite_range(
             [a.location.parameters[0], b.location.parameters[0]],
             edge.curve_same_sense,

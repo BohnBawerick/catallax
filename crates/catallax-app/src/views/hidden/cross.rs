@@ -793,7 +793,7 @@ pub(super) fn slow_points(
 /// The sheet direction of homogeneous sheet controls at local `s`.
 fn ends_direction(ctrl: &[H2], s: f64) -> [f64; 2] {
     let rows: Vec<[f64; 4]> = ctrl.iter().map(|h| [h[0], h[1], 0.0, h[2]]).collect();
-    let (h, dh) = super::geo::casteljau(&rows, s);
+    let [h, dh] = catallax_shapes::binary64::bezier(&rows, s);
     [
         (dh[0] * h[3] - h[0] * dh[3]) / (h[3] * h[3]),
         (dh[1] * h[3] - h[1] * dh[3]) / (h[3] * h[3]),
@@ -929,6 +929,7 @@ mod tests {
                 hi: 1.0,
                 ctrl,
             }],
+            whole: Default::default(),
         };
         let mut work = 0;
         let found = crossings(
@@ -957,6 +958,7 @@ mod tests {
                     [3.0, 0.0, 0.0, 1.0],
                 ],
             }],
+            whole: Default::default(),
         };
         let found = crossings(
             &sheet(),
@@ -987,6 +989,7 @@ mod tests {
                 hi: 1.0,
                 ctrl,
             }],
+            whole: Default::default(),
         };
         let mut work = 0;
         let slow = slow_points(&sheet(), &geo, [0.0, 1.0], false, &mut work);

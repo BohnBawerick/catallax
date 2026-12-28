@@ -817,32 +817,6 @@ pub(super) fn entity_tolerances(
     Ok(entities)
 }
 
-/// The largest entity tolerance a set of checks records: the largest stored
-/// record of an edge use, and rule T4's margin on the largest distance from
-/// an edge end to its vertex. With rule T1's floor it is what
-/// [`ToleranceReport::largest_mm`] gives, for a body whose report was not
-/// stored with it: one read back from a handover written before the report.
-pub fn largest_recorded(evidence: &NumericalEvidence) -> Rational {
-    let mut largest = Rational::zero();
-    for check in evidence.checks() {
-        if let NumericalCheck::Samples { name, samples, .. } = check {
-            for sample in samples {
-                let value = if is_vertex_record(name) {
-                    vertex_allowance(name, &sample.distance_upper_mm)
-                } else if is_edge_surface_record(name) {
-                    sample.distance_upper_mm.clone()
-                } else {
-                    continue;
-                };
-                largest = largest.max(value);
-            }
-        } else if let NumericalCheck::ProvedRange { upper_mm, .. } = check {
-            largest = largest.max(upper_mm.clone());
-        }
-    }
-    largest
-}
-
 /// A report's entity tolerances by kind and key, charging one unit each.
 pub(super) fn by_key<'a>(
     report: &'a ToleranceReport,
@@ -861,17 +835,11 @@ pub(super) fn by_key<'a>(
 /// that `input` also has, by key and kind, is its own earlier tolerance; the
 /// input of a new entity is the largest tolerance of `input`. Each entity
 /// compared is charged.
-///
-/// An input with no recorded entities (a body read back from a layout that
-/// had no report) gives no warning: there is nothing to compare with.
 pub fn growth_warnings(
     input: &ToleranceReport,
     output: &ToleranceReport,
     dec: &mut Decider,
 ) -> Result<Vec<ToleranceWarning>, Refusal> {
-    if input.entities.is_empty() {
-        return Ok(Vec::new());
-    }
     let largest = input.largest_mm();
     let earlier = by_key(input, dec)?;
     let mut warnings = Vec::new();

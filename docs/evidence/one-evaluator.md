@@ -1,0 +1,109 @@
+# One way to work out a point of a curve or surface
+
+Measured on 28 December 2026 on GitHub's Linux runners, release builds. The 422 public files were compared with main at batch 66 (`fdc0f768d`). What was fixed after that is measured in the sections on turned and closed faces.
+
+- **Root cause.** A point of a spline was worked out in ten places, each with its own search for the knot span, its own basis functions and its own way to look for a nearest point. Most of those searches began from a grid of starts, so a narrow part between two starts stayed unseen. Two places could also give one point different last digits.
+- **Class.** Every curve and surface that ordinary binary64 numbers are asked about: opening, edits, drawing, hidden lines, the skin the feature finder reads, fits and measured gaps. Exact and interval evaluation, which proofs use, is unchanged.
+- **Method.** [`catallax_shapes::binary64`](../../crates/catallax-shapes/src/binary64.rs), about 2,900 lines:
+  - Basis functions by the Cox-de Boor recurrence, and derivatives of a quotient (Piegl and Tiller, *The NURBS Book*, 1997, algorithms A2.2 and A4.4). A knot keeps what its rounding left out, so a very narrow span keeps its width.
+  - A nearest point by branch and bound over Bézier pieces. A piece is left out once a bound from its control points shows it has nothing nearer (Chen, Xu, Yong, Wang and Paul, *Graphical Models* 71, 2009). The piece round the point itself is closed by a bound on how its slopes turn. A search that meets its limit says by how much another point could still be nearer.
+  - Closed forms for the plane, the round surfaces and the conics.
+- **What it replaces.** The importer's native, chart and compiled evaluators and their seeds; the point and foot code of the edit, the opening, the fits and the measured gaps; the Boolean's and the deformation's own spline code; the display's and the hidden lines' evaluators. The source is about 5,000 lines shorter. [`test_one_evaluator.py`](../../tools/checks/test_one_evaluator.py) runs with `ci/run fmt` and fails when a replaced file comes back or other code works out a spline from its knots.
+
+## Against exact arithmetic
+
+[`crates/catallax-shapes/tests/binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) compares every kind with the exact evaluator at random places.
+
+| Kind | Compared with | Held to |
+| --- | --- | --- |
+| Plane, cylinder, elliptic cylinder, cone, sphere, ring, ring over its own axis, in turned and far positions | exact points and slopes | twice the rounding it states for the point, 1e-13 for slopes |
+| Spline surfaces of degree 1 to 30, with and without weights | exact points and slopes | the rounding it states for the point, 1e-12 for slopes |
+| Lines, circles, ellipses, and spline curves of degree 1 to 40 | exact points | a few units in the last place, or the rounding it states |
+| Any part of an ellipse, hyperbola or parabola as a spline, 12,000 random parts | the conic's own form, and its ends bit for bit | 1e-12 |
+| Nearest points of all of these, and of a curve swept or turned | the least distance over a grid of up to 57,600 places | no grid place is nearer |
+
+## The 422 public files
+
+Every file was opened, drawn, saved, opened again and edited in up to a dozen ways by both builds. OpenCASCADE 8.0 measured each written body.
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Files that open | 422 | 422 |
+| Time to open them all | 915 s | 902 s |
+| Work to open them all | 3.622 billion | 3.618 billion |
+| Files that do not save, or do not open again | the same | the same |
+| Time to draw them all | 281 s | 33 s |
+| Work to draw them all | 1.40 billion | 0.59 billion |
+| Edits built | 4,484 | 4,501 |
+| Edits refused with a reason | 88 | 87 |
+| Edits that run out of allowance | 54 | 38 |
+| Time for the 4,483 edits both build | 5,042 s | 3,864 s |
+| Work for them | 8.59 billion | 6.63 billion |
+
+Of the edits both build, 294 are exact and 4,052 have the volume worked out for them beforehand with OpenCASCADE. For 135 that number does not decide, with either build: some are parts where OpenCASCADE reads its own result otherwise, the rest are assemblies, whose list has each part once. Two are drawn with an open edge by both.
+
+Drawing is nine times faster and edits a quarter. Some short edits are slower, by half at the most: a fillet of `fen-013` takes 0.31 s where it took 0.20 s, and a slot in `nir-232` 0.66 s where it took 0.44 s. The search does more there: it also shows that nothing is nearer.
+
+Freeform solids are cut, drilled, rounded and joined in [`form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) and built in [`forms.rs`](../../crates/catallax-features/tests/forms.rs). Their volumes are worked out another way in the tests, and all agree.
+
+The display check compares 338 meshes of the project's own parts with main's. 337 are the same and one has other points of the same surface. Every other recorded answer, replay and STEP regression is unchanged. The recorded work of two tests went down: a blend by 29 units of 7.5 million, and the opening of a face with a rim between two arcs from 9,998 to 9,896.
+
+## Every changed answer, by cause
+
+| Answer | Files | Cause | Judged |
+| --- | --- | --- | --- |
+| 16 edits that ran out of allowance are built | `aut-001`, `fen-004`, `fen-016` (5), `gas-002`, `gas-003`, `nir-008`, `nir-150`, `nir-151`, `nir-156`, `nir-157`, `pri-001`, `tur-009` | The nearest point costs less work | Better. Six are within 1e-7 of OpenCASCADE's volume. Nine are on assemblies, where that number does not decide. `tur-009` reads 3e-4 off, inside OpenCASCADE's own scatter for this turned part |
+| Two fillets are built that were refused, and one is refused that was built | `nir-029`, `nir-176` built, `nir-186` refused | All three turn on last digits at a corner. `nir-176` and `nir-186` are the same fillet on mirrored parts, and each build refuses one of them: "two boundaries of a face touch where they share no corner" | `nir-176` is right. `nir-029` is 2.5e-4 off OpenCASCADE's volume, which is not judged. `nir-186` is a loss |
+| One more body is drawn | `az9-001` | Drawing it ran out of allowance before | Better |
+| Two parts are drawn 1.5 % larger, two 0.04 % larger | `nir-215`, `nir-216`, `tur-004`, `tur-009` | The old drawing used nearly all its allowance and has fewer triangles | Better, nearer to the solid |
+| One part is drawn 0.006 % smaller | `nir-030` | Other points of the same surface, inside the drawing tolerance | Neither better nor worse |
+
+## Faults that a review and the merge with the rounds found
+
+| Fault | Root cause | Class it covers | Now |
+| --- | --- | --- | --- |
+| The nearest point of an ellipse was wrong within 1e-12 of its long axis | The unknown of its equation lies close to -1 there, and the difference that says where was lost | Every ellipse, thin or nearly round, tiny or huge | The unknown is that difference itself, between bounds that hold |
+| A nearest point of a turned curve could be missed with the axis far away | The bound took one large number from another | Every turned profile | The bound is formed about the target and leaves out what rounding may cost |
+| A ring set off past the middle of its tube had its foot on the far side | A tube with a negative size was read as one of the same size | Rings, their inner and outer parts | The sign turns the tube by half a turn |
+| A spline ball was refused with "an edge does not follow its face", also on main since batch 66 | At a pole the angle moves the point by less than rounding, so a step on noise gave any angle. A place on the seam has two names, and a step a hair below 0 came back as a whole turn | Every spline face with a pole or a seam: balls, domes, turned splines, rings | Such a direction keeps the angle of the start, and a place on the seam takes the name on the side of the start |
+| A rolling ball's foot could be on the back of a face | A bent face carried on straight passes through its axis and folds over. Main steps over the fold too | Every bent face that is carried on | The face ends at the fold. The foot is on its border, and the ball goes on to the next face |
+| Each question built the search of its spline again | It was not kept | Edits, hidden lines, deformations | It is kept beside the spline. A copy starts without it |
+| A foot could stop 0.00001 mm short, where a ball is about as large as the bend it rolls on | After one step that came no nearer, steps no longer used the bend of the surface, and steps of the slopes alone never end there | Every point about as far off as the surface bends, or farther | The bends are damped and never dropped. A step ends where the move that is left says nothing, not where the pull does |
+| A hollowed bottle was refused | The proof that two sheets keep apart measured from the chords of their shared edge, which leave it by more than the parts it judges | Sheets that share a bent edge | It measures from the edge |
+
+[`binary64.rs`](../../crates/catallax-shapes/tests/binary64.rs) holds the nearest points against a search by force: points on both axes of a conic and from 1e-300 to 0.3 beside them, axes up to ten kilometres away, rings of every kind, groups of spans, steps along a seam into a pole, and closed faces up to 100,000 times as long as wide. Faults put back on purpose make a test fail. The fold is tested on a ring, a dome and a turned spline in `strip.rs`.
+
+## Turned and closed faces
+
+Spline faces made with OpenCASCADE: balls from 0.05 to 100 mm, ellipsoids, rings, domes, a vase and a pointed form, straight and leaning. Each is mirrored, cut, joined or rounded. For the ellipsoids and balls the right volume is an integral over the body and the block, without OpenCASCADE.
+
+| | Main at batch 65 | Main at batch 66 or 67 | Now |
+| --- | ---: | ---: | ---: |
+| 294 steps on seven kinds of form, refused | 57 | 43 | 20 |
+| 66 cases with spline balls from another review, refused | 0 | 14 | 0 |
+| 117 steps on ellipsoids and balls: right, wrong, refused | not measured | 78, 11, 28 | 108, 0, 9 |
+
+Main builds wrong bodies there without a refusal. With the rule for the seam switched off this branch does too: 78, 15, 24. So that rule decides.
+
+A right volume does not prove a file right, since a reader may repair it. So the seams were also read in the text of the files: the two uses of a seam have to lie on the two borders, a full turn apart, and the right way round.
+
+| Seams written | Main | Now |
+| --- | ---: | ---: |
+| On the 117 steps: both uses on one border, inside out | 6 and 16 of 73 | 0 of 92 |
+| On the 294 steps | 13 and 39 of 289 | 0 and 2 of 315 |
+
+**Left.** The two are mirrored copies of a leaning ball cut flat (`ball-flat-t` and `ball-onbox-t`). Main writes both the same way. OpenCASCADE reads the right volume from them. The 9 and 20 refusals are rounds too large for their face, cuts whose curve passes a pole closely, and joins that no line can judge.
+
+A public part, census 00004544, is mirrored again. It was refused since batch 66, because the search went down once from each long box of a swept ellipse and ended on its far side.
+
+## What stays
+
+| Code | Why |
+| --- | --- |
+| Exact and interval evaluation | Proofs use it. |
+| `catallax-trace` | Ported from SMLib and checked against it step by step. |
+| `catallax-topology/src/numerical/surface/skin/carrier.rs` | Its foot is part of a bound with stated widths, from four starts on a Bernstein form. |
+| `catallax-field/src/patch_distance.rs` | A distance bound with intervals. |
+| Bernstein forms that bound or solve an equation | They place no point. |
+
+The check lists each one with its reason.

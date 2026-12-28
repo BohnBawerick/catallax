@@ -70,6 +70,19 @@ pub(crate) fn solids(
     gap::solids(model, bodies, clear, accuracy, dec)
 }
 
+pub(crate) fn fit(
+    model: &Model,
+    bodies: [BodyId; 2],
+    limit: &Rational,
+    loose: &dyn Fn(FaceId) -> Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<crate::Fit> {
+    accuracy.validate();
+    dec.check_deadline()?;
+    gap::fit(model, bodies, limit, loose, accuracy, dec)
+}
+
 /// Exact sign, refusing when it cannot be decided.
 fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     if let Some(value) = value.rational_ref() {

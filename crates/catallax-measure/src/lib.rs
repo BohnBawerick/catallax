@@ -893,6 +893,53 @@ pub fn clear_gap(
     entity::solids(model, [a, b], true, accuracy, dec)
 }
 
+/// How two solids that are made to fit lie to each other.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Fit {
+    /// They share nothing and are this far apart.
+    Apart(Enclosure),
+    /// They come near each other, and no place of either boundary is deeper in
+    /// the other solid than this, nor is the gap wider. Zero is exact.
+    Touching {
+        /// The length proved.
+        within: Rational,
+        /// How near a place of one boundary is found to the other one.
+        near: Rational,
+    },
+    /// A place of one boundary is deeper in the other solid than the length asked
+    /// about, or a place is that deep in both.
+    Deep {
+        /// The place, or one next to it, in model units.
+        at: [Rational; 3],
+        /// Both solids hold a ball of this radius about it. Zero says that none
+        /// was found.
+        room: Rational,
+    },
+    /// None of these is proved.
+    Open {
+        /// The gap between the boundaries, where it is bounded.
+        gap: Option<Enclosure>,
+    },
+}
+
+/// Whether two solids touch within a length, from two measures that are
+/// bounded for any faces in any position: how deep a place of either boundary
+/// lies in the other solid at most, and how far the boundaries are apart at
+/// least. They touch where neither is more than `limit`. `loose` says how far a
+/// face may be from the one it stands for, and widens the limit where that face
+/// meets another.
+pub fn fit(
+    model: &Model,
+    a: BodyId,
+    b: BodyId,
+    limit: &Rational,
+    loose: &dyn Fn(FaceId) -> Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<Fit> {
+    entity::fit(model, [a, b], limit, loose, accuracy, dec)
+}
+
 /// Proven enclosing box of a body. An empty body has no box.
 pub fn bounding_box(
     model: &Model,

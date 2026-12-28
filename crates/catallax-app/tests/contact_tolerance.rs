@@ -7,10 +7,11 @@ use catallax_app::queries::{
 use catallax_boolean::{BoolOp, boolean};
 use catallax_features::evaluate;
 use catallax_measure::Accuracy;
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_numbers::{BoundKind, Decider, Mark, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation};
 use catallax_topology::{BodyId, Model, block, cone, cylinder, sphere, torus, transformed_body};
+use serde_json::Value;
 
 mod spline_parts;
 
@@ -87,16 +88,26 @@ fn slab(model: &mut Model, size: V, to: V) -> BodyId {
 }
 
 /// Two prisms of a recipe, the first with a hole of the second's outline.
-fn socket_and_plug(outline: &[[f64; 2]]) -> (Model, BodyId, BodyId) {
-    use spline_parts::{line, part, prism};
-    let loop_of = |points: &[[f64; 2]]| {
-        (0..points.len())
-            .map(|i| line(points[i], points[(i + 1) % points.len()]))
-            .collect::<Vec<_>>()
-    };
-    let around = [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]];
-    let mut steps = prism("a", 10.0, &loop_of(&around), &[loop_of(outline)]).to_vec();
-    steps.extend(prism("b", 14.0, &loop_of(outline), &[]));
+fn socket_and_plug(outline: &[Value]) -> (Model, BodyId, BodyId) {
+    let around = straight(&[[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]);
+    prisms((10.0, &around, &[outline.to_vec()]), (14.0, outline))
+}
+
+fn straight(points: &[[f64; 2]]) -> Vec<Value> {
+    (0..points.len())
+        .map(|i| spline_parts::line(points[i], points[(i + 1) % points.len()]))
+        .collect()
+}
+
+/// Two prisms of one recipe, each with its height and its outline, the first
+/// with holes.
+fn prisms(
+    (high, outline, holes): (f64, &[Value], &[Vec<Value>]),
+    (other, second): (f64, &[Value]),
+) -> (Model, BodyId, BodyId) {
+    use spline_parts::{part, prism};
+    let mut steps = prism("a", high, outline, holes).to_vec();
+    steps.extend(prism("b", other, second, &[]));
     let recipe = catallax_app::soliddraft::convert(&part(steps, "b")).unwrap();
     let built = evaluate(&recipe.recipe, &mut Decider::default()).unwrap();
     let [a, b] = ["a", "b"].map(|name| built.bodies[&StepId::new(name).unwrap()]);
@@ -183,7 +194,7 @@ fn parts_that_fit_touch_wherever_they_are_placed() {
                 [5.0 * angle.cos(), 5.0 * angle.sin()]
             })
             .collect();
-        let (m, socket, plug) = socket_and_plug(&corners);
+        let (m, socket, plug) = socket_and_plug(&straight(&corners));
         let turn = about([0.0, 0.0, 1.0], TAU * f64::from(sides) / 6.0);
         cases.push((
             format!("hexagon, {sides} on"),
@@ -378,8 +389,8 @@ fn the_tolerance_is_where_a_touch_ends() {
             let whole = Isometry::from(&pose(whole, [0.0; 3]));
             for (name, body) in [("cube", cube), ("ball", ball), ("rod", rod)] {
                 for (off, want) in [
-                    ("0.9e-6", Got::Within),
-                    ("-0.9e-6", Got::Within),
+                    ("0.95e-6", Got::Within),
+                    ("-0.95e-6", Got::Within),
                     ("1.1e-6", Got::Apart),
                     ("-1.1e-6", Got::Overlap),
                 ] {
@@ -403,7 +414,7 @@ fn the_tolerance_is_where_a_touch_ends() {
                 }
             }
             // Two radii the tolerance apart, and one more than that.
-            for (more, touches) in [("0.9e-6", true), ("1.1e-6", false)] {
+            for (more, touches) in [("0.95e-6", true), ("1.1e-6", false)] {
                 let pose = pose(STILL, [far, 0.0, -20.0]);
                 let shaft = cylinder(&mut m, &q("5") + &q(more), q("30"), &pose).unwrap();
                 let a = transformed_body(&mut m, bored, &whole, Clone::clone);
@@ -412,6 +423,160 @@ fn the_tolerance_is_where_a_touch_ends() {
                 println!("shaft at {far}, {way}, {more}: {got:?} {spent}");
                 if (got == Ok(Got::Within)) != touches || got == Ok(Got::Apart) {
                     wrong.push(format!("shaft at {far}, {way}, {more}: {got:?} {spent}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Faces of every kind on each other, each by a little more and a little less,
+/// the parts in either order. Nothing here is a case of its own to the rule: a
+/// ball in its cup, a pin that leans in its bore, a drilled and a flatted shaft
+/// lying on a plate, splines on splines, and a cover from another program.
+#[test]
+fn what_fits_touches_and_what_is_too_deep_does_not() {
+    use spline_parts::{line, spline};
+    let quarter = std::f64::consts::TAU / 4.0;
+    let mut parts: Vec<(Model, BodyId, BodyId)> = Vec::new();
+    let mut cases: Vec<(String, usize, Turn, V, bool)> = Vec::new();
+    let mut add = |name: &str, pair: (Model, BodyId, BodyId), places: &[(Turn, V, bool)]| {
+        for (turn, to, fits) in places {
+            cases.push((format!("{name} {to:?}"), parts.len(), *turn, *to, *fits));
+        }
+        parts.push(pair);
+    };
+
+    let mut m = Model::new();
+    let ball = sphere(&mut m, q("5"), &pose(STILL, [0.0; 3])).unwrap();
+    let plate = slab(&mut m, [40.0, 40.0, 10.0], [-20.0, -20.0, -10.0]);
+    let cup = cut(&mut m, plate, ball);
+    let off = |d: f64| [d, -d, d / 2.0];
+    let places = [0.0, 1e-12, 2e-7].map(|d| (STILL, off(d), true));
+    add("a ball in its cup", (m.clone(), cup, ball), &places);
+    add(
+        "a ball too deep",
+        (m, cup, ball),
+        &[(STILL, [3e-6, 0.0, 0.0], false)],
+    );
+
+    for long in [5.0, 100.0] {
+        let mut m = Model::new();
+        let low = [0.0, 0.0, -long / 2.0];
+        let wide = slab(&mut m, [40.0, 40.0, long], [-20.0, -20.0, -long / 2.0]);
+        let hole = bar(&mut m, 5.0, long, low);
+        let bored = cut(&mut m, wide, hole);
+        let pin = bar(&mut m, 5.0, long + 10.0, [0.0, 0.0, -long / 2.0 - 5.0]);
+        let lean = |by: f64| about([1.0, 0.0, 0.0], by);
+        let places = [
+            (lean(3e-9), [0.0; 3], true),
+            (lean(1.5e-8), [0.0; 3], true),
+            (STILL, [9.5e-7, 0.0, 0.0], true),
+            (STILL, [3e-6, 0.0, 0.0], false),
+        ];
+        add(&format!("a pin through {long}"), (m, bored, pin), &places);
+    }
+
+    for (name, side) in [("a flatted rod", 3.0), ("a drilled rod", 0.0)] {
+        let mut m = Model::new();
+        let plate = slab(&mut m, [40.0, 40.0, 10.0], [-20.0, -20.0, -10.0]);
+        let rod = bar(&mut m, 5.0, 5.0, [0.0, 0.0, -2.5]);
+        let rod = if side > 0.0 {
+            let shave = slab(&mut m, [20.0, 20.0, 5.0], [-10.0, side, -2.5]);
+            cut(&mut m, rod, shave)
+        } else {
+            let across = pose(about([0.0, 1.0, 0.0], quarter), [-10.0, 0.0, 0.0]);
+            let drill = cylinder(&mut m, q("1"), q("20"), &across).unwrap();
+            cut(&mut m, rod, drill)
+        };
+        let lying = after(about([0.0, 0.0, 1.0], 0.4), about([1.0, 0.0, 0.0], quarter));
+        let tilted = after(about([0.0, 1.0, 0.0], 1.5e-7), lying);
+        let places = [
+            (lying, [0.0, 0.0, 5.0], true),
+            (tilted, [0.0, 0.0, 5.0], true),
+            (lying, [0.0, 0.0, 5.0 - 3e-6], false),
+        ];
+        add(name, (m, plate, rod), &places);
+    }
+
+    let outline = [
+        spline([[-5.0, -5.0], [-2.0, -7.0], [2.0, -3.0], [5.0, -5.0]]),
+        line([5.0, -5.0], [5.0, 5.0]),
+        spline([[5.0, 5.0], [2.0, 7.0], [-2.0, 3.0], [-5.0, 5.0]]),
+        line([-5.0, 5.0], [-5.0, -5.0]),
+    ];
+    let half = about([0.0, 0.0, 1.0], 2.0 * quarter);
+    let places = [
+        (STILL, [0.0; 3], true),
+        (STILL, [1e-13, 1e-13, 0.0], true),
+        (STILL, [3e-7, 3e-7, 0.0], true),
+        (half, [0.0; 3], true),
+        (STILL, [0.0, 3e-6, 0.0], false),
+    ];
+    add("a spline plug", socket_and_plug(&outline), &places);
+
+    let wall = [[0.0, -8.0], [3.0, -3.0], [-3.0, 3.0], [0.0, 8.0]];
+    let back = [wall[3], wall[2], wall[1], wall[0]];
+    let mut left = straight(&[wall[3], [-10.0, 8.0], [-10.0, -8.0], wall[0]]);
+    left[3] = spline(wall);
+    let mut right = straight(&[wall[0], [10.0, -8.0], [10.0, 8.0], wall[3]]);
+    right[3] = spline(back);
+    let places = [
+        (STILL, [-5e-7, 0.0, 0.0], true),
+        (STILL, [5e-7, 0.0, 0.0], true),
+        (STILL, [0.0, 5e-7, 0.0], true),
+        (STILL, [-3e-6, 0.0, 0.0], false),
+    ];
+    add(
+        "a wall on a wall",
+        prisms((10.0, &left, &[]), (10.0, &right)),
+        &places,
+    );
+
+    // The cover's faces may be this far from the ones they stand for.
+    let mut m = Model::new();
+    let plate = slab(&mut m, [40.0, 40.0, 10.0], [-20.0, -20.0, -10.0]);
+    let cover = slab(&mut m, [10.0, 10.0, 10.0], [-5.0, -5.0, 0.0]);
+    let mut marked = m.body(cover).clone();
+    marked.marks.push(Mark::new(
+        "import.incidence-repair",
+        BoundKind::Distance,
+        q("1e-8"),
+        "a repaired edge",
+    ));
+    let cover = m.add_body(marked);
+    let places = [5e-8, 5e-7, 9e-7, -5e-7].map(|z| (STILL, [0.0, 0.0, z], true));
+    add("a cover from a file", (m.clone(), plate, cover), &places);
+    add(
+        "a cover too deep",
+        (m, plate, cover),
+        &[(STILL, [0.0, 0.0, -3e-6], false)],
+    );
+
+    let from = [0.1, 0.2, 0.3];
+    let mut wrong = Vec::new();
+    for (name, pair, turn, to, fits) in &cases {
+        let (model, a, b) = &mut parts[*pair];
+        for (way, whole) in [
+            ("straight", STILL),
+            ("leaning", about([1.0, 2.0, 3.0], 0.7)),
+        ] {
+            let shift = carried(whole, *to);
+            let at = [0, 1, 2].map(|i| from[i] + shift[i]);
+            let first = Isometry::from(&pose(whole, from));
+            let second = Isometry::from(&pose(after(whole, *turn), at));
+            let x = transformed_body(model, *a, &first, Clone::clone);
+            let y = transformed_body(model, *b, &second, Clone::clone);
+            for (order, x, y) in [("", x, y), (", the other first", y, x)] {
+                let (got, spent) = ask(model, x, y, &contact_tolerance());
+                println!("{name}, {way}{order}: {got:?} {spent}");
+                let right = match got {
+                    Ok(Got::Exact | Got::Within) => *fits,
+                    Ok(Got::Overlap) => !fits,
+                    Ok(Got::Apart) | Err(_) => false,
+                };
+                if !right {
+                    wrong.push(format!("{name}, {way}{order}: {got:?} {spent}"));
                 }
             }
         }

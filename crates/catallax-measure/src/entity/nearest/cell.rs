@@ -16,6 +16,8 @@ use catallax_numbers::{Ball, Decider, Interval, Rational, Real};
 use catallax_shapes::{Point3, Vector3};
 use std::rc::Rc;
 
+use super::poly::Poly;
+
 pub(super) type P3 = [Interval; 3];
 /// A control as (x w, y w, z w, w).
 pub(super) type Weighted = [Interval; 4];
@@ -373,7 +375,7 @@ impl Net {
         column[0]
     }
 
-    fn near(&self, t: [f64; 2]) -> F3 {
+    pub(super) fn near(&self, t: [f64; 2]) -> F3 {
         let c = self.at(
             |c| c.map(|x| x.mid()),
             |a, b, axis| std::array::from_fn(|k| a[k] * (1.0 - t[axis]) + b[k] * t[axis]),
@@ -460,6 +462,50 @@ impl Net {
             }
         }
         [reach, bend]
+    }
+
+    /// The place's coordinates times the weight, and the weight.
+    pub(super) fn polys(&self) -> [Poly; 4] {
+        std::array::from_fn(|k| Poly::new(self.count, self.controls.iter().map(|c| c[k]).collect()))
+    }
+
+    /// The curve at the first or last value of one parameter.
+    pub(super) fn side(&self, axis: usize, last: bool) -> Option<Self> {
+        let at = if last { self.count[axis] - 1 } else { 0 };
+        let row = self.row(1 - axis, at);
+        let count = row.len();
+        let mut side = Self::new(row, [count, 1])?;
+        side.ball.clone_from(&self.ball);
+        // Only what the first parameter draws turns about the axis.
+        if axis == 1 {
+            side.round.clone_from(&self.round);
+        }
+        Some(side)
+    }
+
+    /// The part between parameters that may lie beyond the piece's own, where
+    /// the same polynomials go on.
+    pub(super) fn over(&self, ranges: [[f64; 2]; 2]) -> Option<Self> {
+        let one = point(1.0);
+        let mut net = self.clone();
+        net.round = None;
+        net.ball = None;
+        for (axis, [from, to]) in ranges.into_iter().enumerate() {
+            if self.count[axis] < 2 {
+                continue;
+            }
+            let (from, to) = (point(from), point(to));
+            net = if from.lo() < 0.5 {
+                let [_, after] = net.parts(axis, from)?;
+                let [part, _] = after.parts(axis, (to - from) / (one - from))?;
+                part
+            } else {
+                let [before, _] = net.parts(axis, to)?;
+                let [_, part] = before.parts(axis, from / to)?;
+                part
+            };
+        }
+        Some(net)
     }
 
     /// Distance from the axis and height along it of the controls at one turn.

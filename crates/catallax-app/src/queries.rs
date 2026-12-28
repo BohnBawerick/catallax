@@ -13,16 +13,17 @@ use catallax_boolean::{
     share_no_interior,
 };
 use catallax_features::Built;
-use catallax_measure::{Accuracy, Enclosure};
+use catallax_measure::{Accuracy, Enclosure, Fit};
 use catallax_numbers::{
     Answer, Answered, Decider, MarkLog, Outcome, Rational, Real, Refusal, StrictSign,
     operation_budget_active, with_operation_budget,
 };
 use catallax_recipe::StepId;
 use catallax_shapes::{
-    Circle, CurveId, PointId, RPoint3, RVector3, SplineSupport, Surface, Vector3,
+    Circle, Curve, CurveId, Isometry, Point3, PointId, RPoint3, RVector3, SplineSupport, Surface,
+    Vector3,
 };
-use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
+use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, transformed_body};
 
 use crate::{
     ApplicationBody, DEFAULT_BUILD_WORK,
@@ -543,6 +544,10 @@ pub fn overlap_volume(
 /// both solids larger than the bounds. Any other pair refuses
 /// `app.relation-construction-bound`. A tolerance a part's faces, edges or
 /// corners store counts as such a bound.
+///
+/// This is the exact relation: parts that miss each other by one digit are clear,
+/// and parts that overlap by one clash. A clash check asks
+/// [`body_relation_within`].
 pub fn body_relation(
     model: &Model,
     first: BodyId,
@@ -559,16 +564,18 @@ pub fn contact_tolerance() -> Rational {
     Rational::from_ratio(1, 1_000_000).expect("fixed ratio")
 }
 
-/// [`body_relation`] for parts placed to fit, not to the last digit. Solids are
-/// in contact where they share nothing thicker than `tolerance` and come that
-/// near each other, wherever they meet and in how many places at once.
-/// Nothing is moved or rounded for it. The tolerance grows only by the rounding
-/// of binary64 coordinates as large as those where the solids meet.
+/// [`body_relation`] for parts placed to fit, not to the last digit: the rule for
+/// a clash check. Two lengths decide, for any faces in any position: how deep a
+/// place of either boundary lies in the other solid at most, and how far apart
+/// the boundaries are at least. Solids are in contact where neither is more than
+/// `tolerance`. Nothing is moved or rounded for it. The tolerance grows only by
+/// the rounding of binary64 coordinates as large as those where the solids meet,
+/// and by the bounds that imported or fitted faces carry where those faces meet.
 ///
 /// Contact without the [`CONTACT_WITHIN`] mark is exact. With it, the mark's
-/// bound is the thickness proved. An overlap or a gap that is not proved that
-/// thin keeps the answer `body_relation` gives. A tolerance of zero is
-/// `body_relation`.
+/// bound is the length proved. A clash has a place deeper than the tolerance,
+/// and a gap a lower end above it. Solids that are too near the tolerance to
+/// tell refuse `app.relation-overlap`. A tolerance of zero is `body_relation`.
 pub fn body_relation_within(
     model: &Model,
     first: BodyId,
@@ -585,16 +592,8 @@ pub fn body_relation_within(
             ))
         });
     }
-    let answer = query(model, &[first, second], || {
-        related(model, first, second, tolerance, accuracy, dec)
-    })?;
-    // A gap no wider than the tolerance is contact, however it was found.
-    Ok(match &answer.value {
-        BodyRelation::Clear { gap } if gap.hi <= *tolerance => {
-            let bound = gap.hi.clone();
-            touch(answer.marks, bound)
-        }
-        _ => answer,
+    query(model, &[first, second], || {
+        relate(model, first, second, tolerance, accuracy, dec)
     })
 }
 
@@ -612,52 +611,134 @@ fn touch(mut marks: MarkLog, within: Rational) -> Answer<BodyRelation> {
 }
 
 /// Four units in the last place of the largest coordinate that both bodies
-/// reach, the allowance [`share_no_interior`] adds for numbers of that size.
-fn rounding((model, bodies): (&Model, [BodyId; 2]), dec: &mut Decider) -> Rational {
-    let accuracy = box_accuracy();
+/// reach, which is what placing them in binary64 may be off by.
+fn rounding(model: &Model, bodies: [BodyId; 2]) -> Rational {
     let far = bodies.map(|body| {
-        let bounds = catallax_measure::bounding_box(model, body, &accuracy, dec).ok()?;
-        let ends = bounds.value?;
-        let ends = ends.min.iter().chain(&ends.max).map(Rational::abs);
-        Some(ends.fold(Rational::zero(), Rational::max))
+        let far = places(model, body).into_iter();
+        far.flat_map(|(place, reach)| place.map(|x| x.abs() + reach))
+            .fold(0.0, f64::max)
     });
-    match far {
-        [Some(a), Some(b)] => a.min(b).mul_pow2(-50),
-        _ => Rational::zero(),
-    }
+    let least = Rational::from_f64_exact(far[0].min(far[1]));
+    least.map_or_else(Rational::zero, |least| least.mul_pow2(-50))
 }
 
-/// Contact within a tolerance. The smaller of two is tried first, since most
-/// parts that are made to fit are off by rounding alone.
-fn touch_within(
+/// The relation of two solids for parts that are made to fit: they touch where
+/// neither goes deeper into the other than `limit`, and they come that near.
+///
+/// Both lengths are measured for any faces in any position
+/// ([`catallax_measure::fit`]). The exact path below says the rest: whether a
+/// touch is exact, how much two solids share, and how far apart they are where
+/// the search of the nearest place leaves it open. Its answer stands only where
+/// it is on one side of the limit. A clash needs a place deeper than that, and a
+/// gap a lower end above it, so what is too near to tell stays undecided.
+fn fitted(
     model: &Model,
     [first, second]: [BodyId; 2],
-    [tolerance, rounding]: [&Rational; 2],
+    limit: &Rational,
     accuracy: &Accuracy,
     dec: &mut Decider,
-) -> Option<Rational> {
-    if tolerance.is_zero() {
-        return None;
+) -> Answered<BodyRelation> {
+    let slack = Slack::new(model, [first, second])?;
+    let bounds = slack.as_ref().map(|slack| slack.faces(model));
+    let loose = |face: FaceId| {
+        bounds
+            .as_ref()
+            .and_then(|bounds| bounds.get(&face).cloned())
+            .unwrap_or_else(Rational::zero)
+    };
+    let found = catallax_numbers::refund_on_refusal(|| {
+        catallax_measure::fit(model, first, second, limit, &loose, accuracy, dec)
+    });
+    dec.check_deadline()?;
+    let marks = || {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        marks
+    };
+    let mut deep = None;
+    let mut near = None;
+    match found {
+        Ok(found) => match found.value {
+            Fit::Touching { within, near } => {
+                // Boundaries this near may meet, and the exact proof tells.
+                let rounding = Rational::from_ratio(1, 1_000_000_000).expect("fixed ratio");
+                let exact = slack.is_none()
+                    && (within.is_zero()
+                        || near <= rounding && meet_exactly(model, first, second, dec));
+                dec.check_deadline()?;
+                let within = if exact { Rational::zero() } else { within };
+                return Ok(touch(marks(), within));
+            }
+            Fit::Apart(gap) if slack.is_none() => {
+                return clear_relation(Answer::with_marks(gap, found.marks), marks(), accuracy);
+            }
+            Fit::Deep { room, .. } => deep = Some(room),
+            Fit::Apart(gap) => near = Some(gap),
+            Fit::Open { gap } => near = gap,
+        },
+        Err(_) => near = None,
     }
-    let exact = |_: FaceId| Rational::zero();
-    let least = tolerance / &Rational::from_i64(1000);
-    [&least, tolerance].into_iter().find_map(|thick| {
-        let thick = thick + rounding;
-        catallax_numbers::refund_on_refusal(|| {
-            let found = share_no_interior(model, first, second, &exact, &thick, dec);
-            let Ok(Interiors::Disjoint(contact)) = found else {
-                return Err(());
-            };
-            let near = contact.touching
-                || catallax_measure::solid_gap(model, first, second, accuracy, dec)
-                    .is_ok_and(|gap| gap.value.hi <= contact.within);
-            if near { Ok(contact.within) } else { Err(()) }
-        })
-        .ok()
-    })
+    let slack = slack.map_or_else(Rational::zero, |slack| slack.total);
+    let open = |near: &Option<Enclosure>| {
+        let gap = near.as_ref().map_or_else(String::new, |gap| {
+            format!(
+                "; the boundaries are between {} and {} mm apart",
+                gap.lo.to_decimal_bounds(4).0,
+                gap.hi.to_decimal_bounds(4).1
+            )
+        });
+        Refusal::new(
+            "app.relation-overlap",
+            format!(
+                "what the solids share is proved neither thinner nor thicker than {} mm{gap}",
+                limit.to_decimal_bounds(6).1
+            ),
+        )
+    };
+    let bodies = [first, second];
+    // With the clash proved, an exact answer only adds what the solids share. It
+    // may take all the work there is, and gives it back then.
+    if let Some(room) = &deep {
+        let answered = unless_spent(|| related(model, first, second, accuracy, dec));
+        return match answered.unwrap_or_else(|(spent, _)| spent) {
+            Ok(answer) => Ok(answer),
+            Err(refused) => {
+                dec.check_deadline()?;
+                arrangement::with_ball(model, bodies, room, &slack, accuracy, dec)?.ok_or(refused)
+            }
+        };
+    }
+    let answer = related(model, first, second, accuracy, dec)?;
+    match &answer.value {
+        BodyRelation::Contact => Ok(answer),
+        BodyRelation::Clear { gap } if gap.lo > *limit => Ok(answer),
+        BodyRelation::Clear { gap } if gap.hi <= *limit => {
+            let within = gap.hi.clone();
+            Ok(touch(answer.marks, within))
+        }
+        BodyRelation::Clear { gap } => Err(open(&Some(gap.clone()))),
+        BodyRelation::Clash { .. } => {
+            let least = limit + &slack;
+            arrangement::deeper_than(model, bodies, &least, accuracy, dec)?
+                .map(|_| answer)
+                .ok_or_else(|| open(&near))
+        }
+    }
 }
 
-fn related(
+/// Whether two solids touch exactly where their boundaries come together.
+fn meet_exactly(model: &Model, first: BodyId, second: BodyId, dec: &mut Decider) -> bool {
+    let exact = |_: FaceId| Rational::zero();
+    catallax_numbers::refund_on_refusal(|| {
+        match share_no_interior(model, first, second, &exact, dec) {
+            Ok(Interiors::Disjoint(contact)) if contact.touching => Ok(()),
+            _ => Err(()),
+        }
+    })
+    .is_ok()
+}
+
+fn relate(
     model: &Model,
     first: BodyId,
     second: BodyId,
@@ -671,29 +752,85 @@ fn related(
             "accuracy must be nonnegative",
         ));
     }
-    let given = (model, [first, second]);
+    // The numbers of the common frame are smaller than those the parts were
+    // placed with, and it is those that were rounded.
+    let rounding = rounding(model, [first, second]);
     let framed = in_common_frame(model, [first, second], dec)?;
     let (model, [first, second]) = framed
         .as_ref()
         .map_or((model, [first, second]), |(model, bodies)| (model, *bodies));
-    // The numbers of the common frame are smaller than those the parts were
-    // placed with, and it is those that were rounded.
-    let rounding = if framed.is_none() || tolerance.is_zero() {
-        Rational::zero()
-    } else {
-        rounding(given, dec)
-    };
-    let first_faces = model.faces_of_body(first);
-    let second_faces = model.faces_of_body(second);
-    if first_faces.is_empty() || second_faces.is_empty() {
+    if model.faces_of_body(first).is_empty() || model.faces_of_body(second).is_empty() {
         return Err(Refusal::new(
             "app.relation-empty",
             "empty operand has no minimum gap",
         ));
     }
+    if tolerance.is_zero() {
+        return related(model, first, second, accuracy, dec);
+    }
+    let limit = tolerance + &rounding;
+    let near = brought_near(model, [first, second]);
+    let (model, bodies) = near
+        .as_ref()
+        .map_or((model, [first, second]), |(model, bodies)| (model, *bodies));
+    fitted(model, bodies, &limit, accuracy, dec)
+}
+
+/// Two solids that are far from the origin, moved next to it by whole numbers.
+/// The last digits of places far out are as large as what parts that fit miss each
+/// other by, and measuring them there takes long and tells little.
+fn brought_near(model: &Model, bodies: [BodyId; 2]) -> Option<(Model, [BodyId; 2])> {
+    const FAR: f64 = 1e5;
+    let mut places = bodies.into_iter().flat_map(|body| places(model, body));
+    let (place, _) = places.next()?;
+    if place.iter().all(|x| x.abs() < FAR) || !place.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let [x, y, z] = place.map(|x| Rational::from_f64_exact(-x.round()));
+    let back = Isometry::translation(RVector3::new(x?, y?, z?));
+    let mut model = model.clone();
+    let moved = bodies.map(|body| transformed_body(&mut model, body, &back, Clone::clone));
+    Some((model, moved))
+}
+
+/// The corners, rims and balls of a solid in plain numbers: a place, and how far
+/// it reaches from there.
+fn places(model: &Model, body: BodyId) -> Vec<([f64; 3], f64)> {
+    let geom = model.geom();
+    let plain = |p: &Point3| [&p.x, &p.y, &p.z].map(|x| x.approx().mid());
+    let mut out = Vec::new();
+    for edge in model.edges_of_body(body) {
+        let edge = model.edge(edge);
+        for corner in [edge.start, edge.end].into_iter().flatten() {
+            out.push((plain(&geom.position(model.vertex(corner).point)), 0.0));
+        }
+        if let Curve::Circle(rim) = geom.curve(edge.curve) {
+            out.push((plain(&rim.center), rim.radius_sq.approx().mid().sqrt()));
+        }
+    }
+    for face in model.faces_of_body(body) {
+        out.extend(match geom.surface(model.face(face).surface) {
+            Surface::Sphere(ball) => Some((plain(&ball.center), ball.radius.approx().mid())),
+            Surface::Torus(ring) => Some((
+                plain(&ring.center),
+                ring.major.approx().mid() + ring.minor.approx().mid(),
+            )),
+            _ => None,
+        });
+    }
+    out
+}
+
+/// The exact relation of two solids where the first was made.
+fn related(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Answered<BodyRelation> {
     if let Some(slack) = Slack::new(model, [first, second])? {
-        let tolerance = tolerance + &rounding;
-        return bounds::tolerant_relation(model, first, second, &slack, &tolerance, accuracy, dec);
+        return bounds::tolerant_relation(model, first, second, &slack, accuracy, dec);
     }
     // The search for the nearest place charges next to nothing and proves most
     // clear pairs by itself, whatever their faces. A pair that it does not
@@ -734,7 +871,7 @@ fn related(
     if !apart && floor.is_none() {
         let exact = |_: FaceId| Rational::zero();
         let found = catallax_numbers::refund_on_refusal(|| {
-            match share_no_interior(model, first, second, &exact, &Rational::zero(), dec) {
+            match share_no_interior(model, first, second, &exact, dec) {
                 Ok(Interiors::Disjoint(contact)) => Ok(contact),
                 _ => Err(()),
             }
@@ -742,11 +879,7 @@ fn related(
         let mut marks = model.body(first).marks.clone();
         marks.extend(&model.body(second).marks);
         if found.as_ref().is_ok_and(|contact| contact.touching) {
-            return Ok(touch(marks, Rational::zero()));
-        }
-        let allowed = [tolerance, &rounding];
-        if let Some(within) = touch_within(model, [first, second], allowed, accuracy, dec) {
-            return Ok(touch(marks, within));
+            return Ok(Answer::with_marks(BodyRelation::Contact, marks));
         }
         if found.is_ok() {
             return disjoint_relation(model, first, second, marks, None, accuracy, dec);
@@ -1167,7 +1300,9 @@ fn boxes_apart(model: &Model, a: BodyId, b: BodyId, dec: &mut Decider) -> bool {
     (0..3).any(|i| x.max[i] < y.min[i] || y.max[i] < x.min[i])
 }
 
-/// Exact shared area patches through intersect, imprint and classify. Edge and
+/// Exact shared area patches through intersect, imprint and classify. Faces that
+/// miss each other by one digit share none, though [`body_relation_within`] calls
+/// such parts touching. Edge and
 /// point touches produce no contact faces. No overlap volume is needed, so a
 /// measurement refusal does not hide a decidable boundary contact.
 pub fn contact_faces(
@@ -1329,15 +1464,28 @@ impl ApplicationBody {
     }
     /// Clash, contact or proven minimum gap to another retained, placed
     /// body. A side that carries a field-only envelope is related through
-    /// its envelope and its solid core ([`relation_within_bounds`]).
+    /// its envelope and its solid core ([`relation_within_bounds`]). This is the
+    /// exact relation, as [`body_relation`] gives it.
     pub fn body_relation(
         &self,
         other: BodyId,
         accuracy: &Accuracy,
         dec: &mut Decider,
     ) -> Result<Answer<BodyRelation>, QueryRefusal> {
+        self.body_relation_within(other, &Rational::zero(), accuracy, dec)
+    }
+    /// [`ApplicationBody::body_relation`] for parts that are made to fit, with the
+    /// tolerance of [`body_relation_within`].
+    pub fn body_relation_within(
+        &self,
+        other: BodyId,
+        tolerance: &Rational,
+        accuracy: &Accuracy,
+        dec: &mut Decider,
+    ) -> Result<Answer<BodyRelation>, QueryRefusal> {
         if self.envelope_operand(other).is_none() {
-            return body_relation(&self.built.model, self.built.result, other, accuracy, dec);
+            let (model, own) = (&self.built.model, self.built.result);
+            return body_relation_within(model, own, other, tolerance, accuracy, dec);
         }
         let mut built = self.built.clone();
         let result = built.recipe().result.clone();
@@ -1367,7 +1515,7 @@ impl ApplicationBody {
         let second = bounds(&mut built, other_step.as_ref(), other, dec);
         match (first, second) {
             (Ok(first), Ok(second)) => {
-                relation_within_bounds(&built.model, &first, &second, accuracy, dec)
+                material_relation(&built.model, &first, &second, tolerance, accuracy, dec)
             }
             (Err(refusal), _) | (_, Err(refusal)) => self.refused(other, refusal),
         }

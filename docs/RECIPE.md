@@ -610,7 +610,7 @@ For a blind hole whose countersink or counterbore has not narrowed to `D/2` at `
 
 Choices:
 
-- **The tool goes above the placement point as far as its start face does.** A hole started on a slanted or curved face then leaves no lip, and a hole on a pocket floor or between two plates leaves what stands in front. A tool that starts exactly at depth 0 needs its start point placed by hand above every face that is not flat. A tool without an upper end, the rule until 28 December 2026, also drilled whatever stood in front of the start face. To drill several plates, start on the first one.
+- **The tool goes above the placement point as far as its start face does.** A hole started on a slanted or curved face then leaves no lip, and a hole on a pocket floor or between two plates leaves what stands in front. A tool that starts exactly at depth 0 needs its start point placed by hand above every face that is not flat. A tool without an upper end would also drill whatever stands in front of the start face. To drill several plates, start on the first one.
 - **Placements are points and directions, not positions on a named face.** A hole then depends on no face's frame, and moving the face does not move the hole by surprise. The alternative is a face reference plus 2D coordinates. The hole would follow its face, but the language would need a rule for each face's 2D frame.
 - **One step holds several placements, each with an id.** A bolt circle is one feature, and deleting one hole keeps the others' names. The alternative is one step per hole. That is simpler, but a bolt circle of twelve holes becomes twelve steps.
 

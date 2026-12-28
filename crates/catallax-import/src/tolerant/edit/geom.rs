@@ -879,7 +879,8 @@ fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f
 /// Whether a spline with these knots goes through its first and its last
 /// control. The outermost knot on either side has no part in the curve.
 fn ends_at_controls(degree: usize, knots: &[f64], count: usize) -> bool {
-    degree == 0 || knots[1] == knots[degree] && knots[count] == knots[count + degree - 1]
+    let same = |a: usize, b: usize| knots[a].total_cmp(&knots[b]).is_eq();
+    degree == 0 || same(1, degree) && same(count, count + degree - 1)
 }
 
 /// A tensor product spline with full knot vectors and u-major controls.

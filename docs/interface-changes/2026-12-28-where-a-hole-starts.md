@@ -8,7 +8,7 @@ Why: the result was a wrong part shown as good.
 
 Results that change, each for the better:
 
-- Something stands in front of the start face, across open space: it is no longer drilled. A saved recipe that drilled several plates by a placement point on an inner one now drills from that point on. Place the point on the first plate to drill them all.
+- Something stands in front of the start face, across open space: it is no longer drilled. Place the point on the first plate to drill several.
 - A wall stands beside the mouth, as with a counterbore wider than its pocket: the wall stays above the start face and is cut only below it.
 - A placement point in open space takes nothing behind it.
 

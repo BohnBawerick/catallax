@@ -562,12 +562,13 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
                 .weights()
                 .map(|w| real(w, dec))
                 .collect::<Result<Vec<_>, _>>()?;
-            Curve::Spline(Spline {
+            let spline = Spline {
                 degree: s.degree(),
                 knots: s.knots().iter().map(number).collect(),
                 controls,
                 weights: Some(weights),
-            })
+            };
+            Curve::Spline(spline.ended())
         }
         _ => return Err(unread("a tool edge has no finite curve")),
     })
@@ -590,13 +591,14 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
                     .collect::<Result<Vec<_>, _>>()?,
             );
         }
-        Ok::<_, Refusal>(Surface::Patch(Patch {
+        let patch = Patch {
             degree: s.degrees(),
             knots: s.knots().map(|k| k.iter().map(number).collect()),
             controls,
             weights: Some(weights),
             samples: Default::default(),
-        }))
+        };
+        Ok::<_, Refusal>(Surface::Patch(patch.ended()))
     };
     Ok(match surface {
         shapes::Surface::Plane(p) => Surface::Plane(frame(

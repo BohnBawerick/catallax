@@ -496,15 +496,31 @@ fn trace(
         let p = e.curve.point(inside(t));
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
-    // Follow the path in steps small enough to keep to one sheet.
+    // Follow the path in steps small enough to keep to one sheet. An edge may go
+    // round its face many times, as the edge of a thread does, and no fixed
+    // number of steps is small enough for all of them. A smooth piece of a
+    // spline turns by less than half a turn, so it is read four times in each.
     let steps = 32;
+    let mut times: Vec<f64> = (0..=steps)
+        .map(|k| {
+            if k == steps {
+                ends[1]
+            } else {
+                ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps)
+            }
+        })
+        .collect();
+    if let Curve::Spline(_) = &*e.curve {
+        let own = e.curve.samples([a, b]).into_iter();
+        times.extend(own.filter(|t| *t > a && *t < b));
+        times.sort_by(f64::total_cmp);
+        if ends[1] < ends[0] {
+            times.reverse();
+        }
+        times.dedup();
+    }
     let mut path = vec![(ends[0], first)];
-    for k in 1..=steps {
-        let t = if k == steps {
-            ends[1]
-        } else {
-            ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps)
-        };
+    for t in times.into_iter().skip(1) {
         let seed = path[path.len() - 1].1;
         path.push((t, read(t, seed)));
     }

@@ -411,6 +411,23 @@ impl<const D: usize> Spline<D> {
             weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
         }
     }
+    /// The same curve with its first and last controls at its two ends.
+    ///
+    /// A file may give a closed spline knots that run on past its ends on both
+    /// sides. Its end controls are then off the curve. What joins, splits or
+    /// carries on a curve goes by its controls, so every curve is brought into
+    /// this form where it is read (Piegl and Tiller, "The NURBS Book", 1997,
+    /// section 12.3).
+    pub fn ended(self) -> Self
+    where
+        [f64; D]: Into<[f64; 3]> + From<[f64; 3]>,
+    {
+        if ends_at_controls(self.degree, &self.knots, self.controls.len()) {
+            self
+        } else {
+            self.stretch(self.domain())
+        }
+    }
     /// The curve carried on straight past its ends to cover a range.
     pub fn carried_to(&self, range: [f64; 2]) -> Self {
         let mut out = self.clone();
@@ -853,6 +870,12 @@ fn passed_through(line: &mut Vec<[f64; 4]>, own: &mut Vec<f64>, p: usize, cut: f
     }
 }
 
+/// Whether a spline with these knots goes through its first and its last
+/// control. The outermost knot on either side has no part in the curve.
+fn ends_at_controls(degree: usize, knots: &[f64], count: usize) -> bool {
+    degree == 0 || knots[1] == knots[degree] && knots[count] == knots[count + degree - 1]
+}
+
 /// A tensor product spline with full knot vectors and u-major controls.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Patch {
@@ -1123,6 +1146,18 @@ impl Patch {
             weights: Some((0..m).map(|a| grid(a).map(|c| c[3]).collect()).collect()),
             samples: Samples::default(),
         }
+    }
+    /// The same patch with its outer controls on its borders
+    /// ([`Spline::ended`]).
+    pub fn ended(self) -> Self {
+        let count = [self.controls.len(), self.controls[0].len()];
+        (0..2).fold(self, |patch, i| {
+            if ends_at_controls(patch.degree[i], &patch.knots[i], count[i]) {
+                patch
+            } else {
+                patch.stretch(i, patch.domain()[i])
+            }
+        })
     }
     /// The part of the patch between two values of a parameter, as a patch that
     /// ends there.

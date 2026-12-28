@@ -362,7 +362,7 @@ fn a_long_edge_through_a_small_face() {
     // A plate-like tetrahedron, its big face in z = 0 and 1 mm wide near x = 3.
     let small = tet([[2.5, -0.5, 0.0], [3.5, -0.5, 0.0], [3.0, 0.5, 0.0], [2.8, -0.2, -0.4]], &mut m);
     // A needle whose long edge goes through that face at (3, 0, 0).
-    let needle = tet([[3.0, 0.0, -47.0], [3.0, 0.0, 53.0], [3.2, 0.0, 53.0], [3.0, 0.2, 53.0]], &mut m);
+    let needle = tet([[-44.0, 0.0, -47.0], [56.0, 0.0, 53.0], [56.2, 0.0, 53.0], [56.0, 0.2, 53.0]], &mut m);
     let body = solid(&mut m, vec![small, needle]);
     report(&mut m, body, "long edge through a small face (they cross)");
 }

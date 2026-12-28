@@ -42,6 +42,7 @@ pub use spline_ends::{native_spline_end_meetings, native_translation_meetings};
 pub use spline_germ::native_spline_normal_acceleration;
 mod spline_plane;
 mod turned_spans;
+mod wall_section;
 pub use pair::traced::numerical::{
     NumericalCylinderIntersection, NumericalIntersectionPiece, NumericalNativeCylinderSource,
     NumericalNativeIntersection, NumericalNativeWindows, NumericalNativeWork,
@@ -53,6 +54,7 @@ pub use spline_line::{
     NumericalSplineLineMeetings, NumericalSplineLinePoint, native_spline_line_points,
     numerical_spline_line_points,
 };
+pub use wall_section::{section_on_one_wall, section_on_patch};
 
 /// How two objects meet along a component or at a point.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -240,7 +242,8 @@ impl TracePiece {
         }
     }
 
-    fn section(piece: catallax_shapes::SectionTracePiece) -> Self {
+    /// Use a finite patch section's own graph piece.
+    pub fn section(piece: catallax_shapes::SectionTracePiece) -> Self {
         Self {
             coords: TraceCoordinates::Section(Arc::new(piece)),
         }

@@ -523,12 +523,19 @@ pub fn open_step_placed(
     pose: &Pose,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    let _verdicts = crate::intersect::verdict_scope();
-    let before = current_operation_work().used;
-    let (parsed, source, angles) =
-        admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
-    let read_work_used = current_operation_work().used.saturating_sub(before);
-    open_prepared(step, parsed, source, angles, read_work_used, dec)
+    guarded(|| {
+        let _verdicts = crate::intersect::verdict_scope();
+        let before = current_operation_work().used;
+        let (parsed, source, angles) =
+            admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
+        let read_work_used = current_operation_work().used.saturating_sub(before);
+        open_prepared(step, parsed, source, angles, read_work_used, dec)
+    })
+}
+
+/// A file that fails an internal check is refused, and the caller keeps running.
+fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catallax_numbers::guard(run).unwrap_or_else(|fault| Err(fault.into()))
 }
 
 fn open_prepared(
@@ -753,48 +760,51 @@ pub fn open_checked_step(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    if !operation_budget_active() {
-        return with_operation_budget(n::DEFAULT_WORK, || {
-            open_checked_step(bytes, expected_sha256, step, options, dec)
-        })
-        .0;
-    }
-    let _verdicts = crate::intersect::verdict_scope();
-    let before = current_operation_work().used;
-    let (parsed, source) = super::read_with_document(bytes, expected_sha256, options, true, dec)?;
-    let read_work_used = current_operation_work().used.saturating_sub(before);
-    // Reserve output slots before any optional admission can exhaust the query.
-    dec.charge_work(source.bodies.len() as u64 + 1)?;
-    let bodies = source
-        .bodies
-        .iter()
-        .map(|_| BodyOutcome::retained())
-        .collect();
-    let mut result = OpenedStep {
-        source: Arc::new(source),
-        source_graph: None,
-        bodies,
-        admission: None,
-        native_admission: None,
-        first_refusal: None,
-        read_work_used,
-        file_admission_work_used: 0,
-        native_admission_work_used: 0,
-        checked_upgrade_work_used: 0,
-    };
-    let mut spline = PendingSplines::default();
-    let repairs = checked_admit(
-        &parsed,
-        step,
-        &mut result,
-        healing::IncidenceBounds::Tight,
-        &mut spline,
-        dec,
-    );
-    repair_refused(&parsed, &mut result, repairs, step, dec);
-    admit_sheets(&mut result, &mut spline, dec);
-    admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
-    Ok(result)
+    guarded(|| {
+        if !operation_budget_active() {
+            return with_operation_budget(n::DEFAULT_WORK, || {
+                open_checked_step(bytes, expected_sha256, step, options, dec)
+            })
+            .0;
+        }
+        let _verdicts = crate::intersect::verdict_scope();
+        let before = current_operation_work().used;
+        let (parsed, source) =
+            super::read_with_document(bytes, expected_sha256, options, true, dec)?;
+        let read_work_used = current_operation_work().used.saturating_sub(before);
+        // Reserve output slots before any optional admission can exhaust the query.
+        dec.charge_work(source.bodies.len() as u64 + 1)?;
+        let bodies = source
+            .bodies
+            .iter()
+            .map(|_| BodyOutcome::retained())
+            .collect();
+        let mut result = OpenedStep {
+            source: Arc::new(source),
+            source_graph: None,
+            bodies,
+            admission: None,
+            native_admission: None,
+            first_refusal: None,
+            read_work_used,
+            file_admission_work_used: 0,
+            native_admission_work_used: 0,
+            checked_upgrade_work_used: 0,
+        };
+        let mut spline = PendingSplines::default();
+        let repairs = checked_admit(
+            &parsed,
+            step,
+            &mut result,
+            healing::IncidenceBounds::Tight,
+            &mut spline,
+            dec,
+        );
+        repair_refused(&parsed, &mut result, repairs, step, dec);
+        admit_sheets(&mut result, &mut spline, dec);
+        admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
+        Ok(result)
+    })
 }
 
 fn checked_admit(
@@ -1080,11 +1090,15 @@ fn checked_admit_under(
         work: edge_work,
         refused: None,
     };
-    let admission =
-        numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec);
+    // The parts of an assembly are admitted one by one. Together, one that is not
+    // exact would cost the others their proof, and one that is hard their work.
+    let together = !(parsed.is_assembly() && result.bodies.len() > 1);
+    let admission = together
+        .then(|| numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec));
     result.file_admission_work_used = current_operation_work().used.saturating_sub(before);
     match admission {
-        Ok(admitted) => {
+        None => {}
+        Some(Ok(admitted)) => {
             let count = match &admitted {
                 StepImport::Certified(a) => a.bodies().len(),
                 StepImport::Numerical(a) => a.bodies().len(),
@@ -1115,7 +1129,7 @@ fn checked_admit_under(
                 .into(),
             );
         }
-        Err(error) => {
+        Some(Err(error)) => {
             // The file's solids and the source's bodies are the same
             // entities under the same names.
             if let Some(solid) = cap.refused.take()
@@ -1685,47 +1699,49 @@ pub fn reopen(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
-    let before = current_operation_work().used;
-    super::charge_record(controls, dec)?;
-    if controls.format != "catallax-import-tolerances/1" {
-        return Err(super::invalid("unsupported tolerance record format"));
-    }
-    if controls.bodies.iter().any(|body| !body.changes.is_empty()) {
-        return Err(catallax_numbers::Refusal::new(
-            "import.opened-controls",
-            "saved source controls must precede healing",
-        )
-        .into());
-    }
-    let parse = |text: &str| {
-        let value = catallax_numbers::Rational::parse(text)
-            .map_err(|_| super::invalid("invalid rational millimetre value"))?;
-        if value.to_string() != text {
-            return Err(super::invalid("noncanonical rational millimetre value"));
+    guarded(|| {
+        let before = current_operation_work().used;
+        super::charge_record(controls, dec)?;
+        if controls.format != "catallax-import-tolerances/1" {
+            return Err(super::invalid("unsupported tolerance record format"));
         }
-        Ok(value)
-    };
-    let options = ToleranceOptions {
-        initial_mm: parse(&controls.initial_mm)?,
-        maximum_mm: parse(&controls.maximum_mm)?,
-    };
-    let pose = controls.pose.clone().unwrap_or_else(Pose::identity);
-    let (parsed, source, angles) =
-        admission::prepare_placed(bytes, &controls.source_sha256, options, &pose, dec)?;
-    if source.bodies.len() != controls.bodies.len()
-        || source
-            .bodies
-            .iter()
-            .zip(&controls.bodies)
-            .any(|(body, saved)| body.name != saved.name)
-        || !super::matches_record(&source, controls, dec)?
-    {
-        return Err(super::invalid(
-            "saved source controls differ from the immutable source inventory",
-        ));
-    }
-    let read_work_used = current_operation_work().used.saturating_sub(before);
-    open_prepared(step, parsed, source, angles, read_work_used, dec)
+        if controls.bodies.iter().any(|body| !body.changes.is_empty()) {
+            return Err(catallax_numbers::Refusal::new(
+                "import.opened-controls",
+                "saved source controls must precede healing",
+            )
+            .into());
+        }
+        let parse = |text: &str| {
+            let value = catallax_numbers::Rational::parse(text)
+                .map_err(|_| super::invalid("invalid rational millimetre value"))?;
+            if value.to_string() != text {
+                return Err(super::invalid("noncanonical rational millimetre value"));
+            }
+            Ok(value)
+        };
+        let options = ToleranceOptions {
+            initial_mm: parse(&controls.initial_mm)?,
+            maximum_mm: parse(&controls.maximum_mm)?,
+        };
+        let pose = controls.pose.clone().unwrap_or_else(Pose::identity);
+        let (parsed, source, angles) =
+            admission::prepare_placed(bytes, &controls.source_sha256, options, &pose, dec)?;
+        if source.bodies.len() != controls.bodies.len()
+            || source
+                .bodies
+                .iter()
+                .zip(&controls.bodies)
+                .any(|(body, saved)| body.name != saved.name)
+            || !super::matches_record(&source, controls, dec)?
+        {
+            return Err(super::invalid(
+                "saved source controls differ from the immutable source inventory",
+            ));
+        }
+        let read_work_used = current_operation_work().used.saturating_sub(before);
+        open_prepared(step, parsed, source, angles, read_work_used, dec)
+    })
 }
 
 #[cfg(test)]

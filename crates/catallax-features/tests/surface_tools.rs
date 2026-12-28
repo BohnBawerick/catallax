@@ -165,25 +165,6 @@ fn exported_body(checkpoint: &EvaluationCheckpoint, step: Option<&str>, name: &s
     }
 }
 
-/// The STEP writer covers a spline face only as a whole chart, or trimmed
-/// beside a spline fillet. A spline face that a cut trims is refused with a
-/// typed code, pinned here so that a writer for trimmed charts updates it.
-fn export_refused(checkpoint: &EvaluationCheckpoint) {
-    let built = checkpoint.built();
-    let refusal = catallax_step::write_step(
-        &built.model,
-        &[built.result],
-        &catallax_step::StepOptions::default(),
-        &mut Decider::default(),
-        &mut Vec::new(),
-    )
-    .expect_err("a trimmed spline face has no STEP writer yet");
-    assert!(
-        refusal.detail.contains("complete rational patch row"),
-        "{refusal:?}"
-    );
-}
-
 fn line(id: &str, to: [&str; 3]) -> Value {
     json!({"kind": "line", "id": id, "to": to})
 }
@@ -436,10 +417,11 @@ fn c2_a_spline_sheet_splits_a_block_and_follows_an_edit() {
     faces(&first, 6, &[(origin("part", Role::Cut), 1)]);
     assert_eq!(located(&first, ["10", "1", "5"]), Containment::Inside);
     assert_eq!(located(&first, ["10", "19", "5"]), Containment::Outside);
-    // A spline cut face has no volume integral or STEP writer here; the
-    // sides are checked by exact point classification.
-    export_refused(&first);
+    // A spline sheet's face has no volume integral here. The sides are checked
+    // by exact point classification.
+    exported(&first, "c2-above");
     let other = build(&c2(["5", "14", "5"], "below"), Some(first));
+    exported(&other, "c2-below");
     assert_eq!(located(&other, ["10", "19", "5"]), Containment::Inside);
     assert_eq!(located(&other, ["10", "1", "5"]), Containment::Outside);
     let second = build(&c2(["5", "18", "5"], "below"), Some(other));
@@ -540,8 +522,9 @@ fn c4_a_wavy_sheet_cuts_two_lenses_from_a_slab_and_follows_an_edit() {
     assert_eq!(built.model.body(built.result).lumps.len(), 2);
     assert_eq!(located(&first, ["15/2", "5", "9"]), Containment::Inside);
     assert_eq!(located(&first, ["20", "5", "5"]), Containment::Outside);
-    export_refused(&first);
+    exported(&first, "c4-above");
     let other = build(&c4("2", "below"), Some(first));
+    exported(&other, "c4-below");
     let built = other.built();
     assert_eq!(built.model.check(built.result), Vec::new());
     assert_eq!(built.model.body(built.result).lumps.len(), 1);
@@ -609,7 +592,7 @@ fn b5_a_line_projected_onto_a_spline_face_cuts_it_and_follows_an_edit() {
     let second = build(&b5("8"), Some(first));
     faces(&second, 7, &[(origin("part", Role::Cut), 2)]);
     assert_eq!(located(&second, ["10", "1", "5"]), Containment::Inside);
-    export_refused(&second);
+    exported(&second, "b5");
 }
 
 // C5, kernel only: a block split by an exact biquadratic saddle, a doubly

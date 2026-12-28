@@ -4,10 +4,12 @@
 //! establish incidence, a material region or an approximation tolerance.
 
 pub(crate) mod adapter;
+mod assembled;
 mod decode;
 mod definitions;
 mod expression;
 mod fitting;
+mod followers;
 mod mapping;
 mod parametric;
 mod placed;
@@ -46,11 +48,13 @@ struct SourceIdentity {
     written_tolerance: Option<crate::recorded::WrittenTolerance>,
     /// The pose the graph was moved by, when it was.
     pose: Option<catallax_recipe::Pose>,
+    /// Whether the file places parts in an assembly.
+    assembly: bool,
 }
 
 impl ParsedStep {
-    /// Read the Part 21 graph, charging a unit for four source bytes before
-    /// parsing.
+    /// Read the Part 21 graph and put every body where the file's assembly puts
+    /// it, charging a unit for four source bytes before parsing.
     ///
     /// A unit stands for about 75 ns in the passes that follow, and parsing
     /// takes about 20 ns a byte.
@@ -62,15 +66,29 @@ impl ParsedStep {
         let document = crate::part21::parse_document(bytes)?;
         dec.check_deadline()
             .map_err(|_| ImportRefusal::ResourceLimit)?;
-        Ok(Self::from_document(
+        Self::from_document(
             document,
             crate::sha256_hex(bytes),
             bytes.len() as u64,
             crate::recorded::written_tolerance(bytes),
-        ))
+            dec,
+        )
     }
 
+    /// The file with every body where its assembly puts it. All that reads a
+    /// file starts here, so nothing reads a body at its part's own origin.
     pub(crate) fn from_document(
+        document: crate::part21::Document,
+        source_sha256: String,
+        byte_len: u64,
+        written_tolerance: Option<crate::recorded::WrittenTolerance>,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportRefusal> {
+        Self::as_written(document, source_sha256, byte_len, written_tolerance)
+            .assembled(None, false, dec)
+    }
+
+    fn as_written(
         document: crate::part21::Document,
         source_sha256: String,
         byte_len: u64,
@@ -85,8 +103,30 @@ impl ParsedStep {
                 schema_error: document.schema_error,
                 written_tolerance,
                 pose: None,
+                assembly: false,
             }),
         }
+    }
+
+    /// A graph alone as it is written, its parts at their own origins, for the
+    /// readers of the assembly itself.
+    pub(crate) fn from_graph(graph: Graph) -> Self {
+        let document = crate::part21::Document {
+            graph,
+            schemas: Vec::new(),
+            schema_error: None,
+        };
+        Self::as_written(document, String::new(), 0, None)
+    }
+
+    pub(crate) fn into_graph(self) -> Graph {
+        Arc::unwrap_or_clone(self.graph)
+    }
+
+    /// Whether the file places parts in an assembly, so that its bodies are
+    /// separate parts.
+    pub(crate) fn is_assembly(&self) -> bool {
+        self.source.assembly
     }
 
     /// Immutable input identity shared by native and certified source views.
@@ -245,8 +285,8 @@ impl ParsedStep {
         topology::placement_link(e, id)
     }
 
-    /// Model declarations in source order. Assembly representations can refer
-    /// to these as prototypes; resolve mapping links before placing bodies.
+    /// Model declarations in entity order: one for every body the file places,
+    /// those of a part placed again after the file's own.
     pub fn model_declarations(
         &self,
         dec: &mut Decider,
@@ -265,24 +305,7 @@ impl ParsedStep {
         for (&id, e) in self.graph.iter() {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;
-            let kind = if e.part("MANIFOLD_SOLID_BREP").is_some()
-                || e.part("FACETED_BREP").is_some()
-                || e.part("BREP_WITH_VOIDS").is_some()
-                || e.parts
-                    .iter()
-                    .any(|(kind, _)| crate::recognize::unsupported_solid_model(kind))
-            {
-                Some(ModelDeclarationKind::Solid)
-            } else if e.part("SHELL_BASED_SURFACE_MODEL").is_some() {
-                Some(ModelDeclarationKind::Shells)
-            } else if e.part("FACE_BASED_SURFACE_MODEL").is_some() {
-                Some(ModelDeclarationKind::Faces)
-            } else if e.part("GEOMETRIC_SET").is_some() || e.part("GEOMETRIC_CURVE_SET").is_some() {
-                Some(ModelDeclarationKind::Geometry)
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
+            if let Some(kind) = declared(e) {
                 out.push(ModelDeclaration { entity: id, kind });
             }
             if e.parts
@@ -361,6 +384,27 @@ impl ParsedStep {
         self.graph
             .get(&id)
             .ok_or_else(|| malformed(id, "missing referenced entity"))
+    }
+}
+
+/// The family of the model an entity declares, if it declares one.
+fn declared(e: &Entity) -> Option<ModelDeclarationKind> {
+    if e.part("MANIFOLD_SOLID_BREP").is_some()
+        || e.part("FACETED_BREP").is_some()
+        || e.part("BREP_WITH_VOIDS").is_some()
+        || e.parts
+            .iter()
+            .any(|(kind, _)| crate::recognize::unsupported_solid_model(kind))
+    {
+        Some(ModelDeclarationKind::Solid)
+    } else if e.part("SHELL_BASED_SURFACE_MODEL").is_some() {
+        Some(ModelDeclarationKind::Shells)
+    } else if e.part("FACE_BASED_SURFACE_MODEL").is_some() {
+        Some(ModelDeclarationKind::Faces)
+    } else if e.part("GEOMETRIC_SET").is_some() || e.part("GEOMETRIC_CURVE_SET").is_some() {
+        Some(ModelDeclarationKind::Geometry)
+    } else {
+        None
     }
 }
 

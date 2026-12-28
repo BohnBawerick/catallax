@@ -469,6 +469,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "halves",
         Kind::Uncharged,
     ),
+    // The refusal one export keeps in case its general writer has no answer. It
+    // is made by a check that ran and was charged in any case, and set once.
+    (
+        "catallax-step/src/export.rs",
+        "cut_refusal",
+        Kind::Uncharged,
+    ),
     // Which faces of a body meet at each edge and vertex. Reading the handles
     // makes no decision and runs no arithmetic.
     (

@@ -39,24 +39,26 @@ impl CertifiedApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         dec: &mut Decider,
     ) -> Answered<catallax_measure::MassProperties> {
-        if self.built.junction().is_some() {
-            return Err(Refusal::new(
-                "measure.unsupported-surface",
-                "second moments of a rolling-envelope blend are not covered",
-            ));
-        }
-        let target = self.built.result_certificate().target();
-        if target.is_empty() {
-            let built = self.built.built();
-            catallax_measure::mass_properties(&built.model, built.result, accuracy, dec)
-        } else {
-            catallax_measure::elliptic_offset_prism_mass_properties(
-                target.definition(),
-                target.axial(),
-                accuracy,
-                dec,
-            )
-        }
+        crate::measured(|| {
+            if self.built.junction().is_some() {
+                return Err(Refusal::new(
+                    "measure.unsupported-surface",
+                    "second moments of a rolling-envelope blend are not covered",
+                ));
+            }
+            let target = self.built.result_certificate().target();
+            if target.is_empty() {
+                let built = self.built.built();
+                catallax_measure::mass_properties(&built.model, built.result, accuracy, dec)
+            } else {
+                catallax_measure::elliptic_offset_prism_mass_properties(
+                    target.definition(),
+                    target.axial(),
+                    accuracy,
+                    dec,
+                )
+            }
+        })
     }
 
     /// Volume, area and centroid without computing second moments.
@@ -65,27 +67,29 @@ impl CertifiedApplicationBody {
         accuracy: &catallax_measure::Accuracy,
         dec: &mut Decider,
     ) -> Answered<catallax_measure::VolumeAreaCentroid> {
-        if self.built.junction().is_some() {
-            let built = self.built.built();
-            return catallax_measure::blend_definition_properties(
-                &built.model,
-                built.result,
-                accuracy,
-                dec,
-            );
-        }
-        let target = self.built.result_certificate().target();
-        if target.is_empty() {
-            let built = self.built.built();
-            catallax_measure::volume_area_centroid(&built.model, built.result, accuracy, dec)
-        } else {
-            catallax_measure::elliptic_offset_prism_volume_area_centroid(
-                target.definition(),
-                target.axial(),
-                accuracy,
-                dec,
-            )
-        }
+        crate::measured(|| {
+            if self.built.junction().is_some() {
+                let built = self.built.built();
+                return catallax_measure::blend_definition_properties(
+                    &built.model,
+                    built.result,
+                    accuracy,
+                    dec,
+                );
+            }
+            let target = self.built.result_certificate().target();
+            if target.is_empty() {
+                let built = self.built.built();
+                catallax_measure::volume_area_centroid(&built.model, built.result, accuracy, dec)
+            } else {
+                catallax_measure::elliptic_offset_prism_volume_area_centroid(
+                    target.definition(),
+                    target.axial(),
+                    accuracy,
+                    dec,
+                )
+            }
+        })
     }
 }
 

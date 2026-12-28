@@ -118,12 +118,19 @@ pub(super) fn rims(
                 result.extend(rails.map(|step| step.edge));
             }
             Surface::BSpline(SplineSupport::RationalPatch(_)) => {
-                let checked = RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {
-                    Refusal::new(
-                        "measure.rational-patch-domain",
-                        "a spline cap row has no checked rational face",
-                    )
-                })?;
+                let checked = match RationalPatchFace::of_face(model, face, dec) {
+                    // A cut patch face measures its own edges, one by one.
+                    Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
+                        result.extend(spline_edges(model, face));
+                        continue;
+                    }
+                    answer => answer?.ok_or_else(|| {
+                        Refusal::new(
+                            "measure.rational-patch-domain",
+                            "a spline cap row has no checked rational face",
+                        )
+                    })?,
+                };
                 for (edge, _, _, _) in checked.rows() {
                     if matches!(
                         model.geom().curve(model.edge(edge).curve),
@@ -137,6 +144,26 @@ pub(super) fn rims(
         }
     }
     Ok(result)
+}
+
+fn spline_edges(model: &Model, face: FaceId) -> Vec<EdgeId> {
+    let mut found = Vec::new();
+    for lp in &model.face(face).loops {
+        if let Loop::Coedges(coedges) = model.loop_(*lp) {
+            found.extend(
+                coedges
+                    .iter()
+                    .map(|c| model.coedge(*c).edge)
+                    .filter(|edge| {
+                        matches!(
+                            model.geom().curve(model.edge(*edge).curve),
+                            Curve::BSpline(_)
+                        )
+                    }),
+            );
+        }
+    }
+    found
 }
 
 pub(super) fn cap(model: &Model, face: FaceId, rims: &BTreeSet<EdgeId>) -> bool {

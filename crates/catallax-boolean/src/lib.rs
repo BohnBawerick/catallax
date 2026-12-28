@@ -35,6 +35,7 @@ mod glue;
 mod graph;
 mod imprinting;
 pub mod numerical;
+mod patch_chart;
 mod point_identity;
 mod points;
 mod probe_path;
@@ -51,6 +52,7 @@ mod subgap;
 mod torus_region;
 mod trim_bounds;
 mod validation;
+mod wall_patches;
 
 #[cfg(test)]
 mod tests;
@@ -70,6 +72,7 @@ use catallax_shapes::{Point3, RPoint3};
 use catallax_topology::{Body, BodyId, BodyKind, EdgeId, FaceId, Model};
 
 pub use face_queries::PreparedFaceQueries;
+pub use patch_chart::{EdgeOnPatch, PatchRegion, edge_on_patch, has_cut_patch};
 pub use sheet::{SheetPiece, SheetSide, SheetSplit, split_by_sheet};
 pub use split::{SplitAnswer, half_space, imprint_body, imprint_faces, split_body, split_by_plane};
 pub use subgap::SUB_TOLERANCE_MERGE;
@@ -283,7 +286,42 @@ fn boolean_impl(
     let b = merged.unwrap_or(b);
     let shared = share_walls(model, [a, b], dec)?;
     let [a, b] = shared.as_ref().map_or([a, b], |shared| shared.bodies);
-    let answer = combine(model, a, b, op, dec, history.as_deref_mut()).map(with_search)?;
+    let mut patches = wall_patches::trimmed(model, [a, b]);
+    let mut answer = match combine(model, a, b, op, dec, history.as_deref_mut()) {
+        Err(refused) if a != b && wall_patches::asks_for_patches(&refused.refusal) => {
+            let (answer, walls) =
+                combine_on_patches(model, [a, b], op, dec, history.as_deref_mut(), refused)?;
+            patches.extend(walls);
+            Ok(answer)
+        }
+        answer => answer,
+    }
+    .map(with_search)?;
+    let restored =
+        wall_patches::restored(model, answer.body, &patches, dec).map_err(|refusal| {
+            BooleanRefusal {
+                stage: Stage::Sew,
+                refusal,
+            }
+        })?;
+    if let Some(body) = restored {
+        if let Some(history) = history.as_deref_mut() {
+            // A copy keeps the order of its source.
+            history.faces = model
+                .faces_of_body(body)
+                .into_iter()
+                .zip(model.faces_of_body(answer.body))
+                .map(|(new, old)| (new, history.faces.remove(&old).unwrap_or_default()))
+                .collect();
+            history.edges = model
+                .edges_of_body(body)
+                .into_iter()
+                .zip(model.edges_of_body(answer.body))
+                .map(|(new, old)| (new, history.edges.remove(&old).unwrap_or_default()))
+                .collect();
+        }
+        answer.body = body;
+    }
     if let (Some(shared), Some(history)) = (shared, history) {
         for source in history.faces.values_mut().flatten() {
             *source = shared.faces.get(source).copied().unwrap_or(*source);
@@ -293,6 +331,52 @@ fn boolean_impl(
         }
     }
     Ok(answer)
+}
+
+/// [`combine`] with every extruded spline wall as a rational patch, after the
+/// walls' own form left a surface pair without an answer, as `refused` says.
+fn combine_on_patches(
+    model: &mut Model,
+    bodies: [BodyId; 2],
+    op: BoolOp,
+    dec: &mut Decider,
+    mut history: Option<&mut SubtractionHistory>,
+    refused: BooleanRefusal,
+) -> Result<(BooleanAnswer, wall_patches::Walls), BooleanRefusal> {
+    // A refused second attempt gives its work back, so that a caller with
+    // another construction still has the allowance the first refusal left.
+    let attempt: Result<_, BooleanRefusal> = catallax_numbers::refund_on_refusal(|| {
+        let Some(patched) =
+            wall_patches::patched(model, bodies, dec).map_err(|refusal| BooleanRefusal {
+                stage: Stage::Intersect,
+                refusal,
+            })?
+        else {
+            return Ok(None);
+        };
+        let [a, b] = patched.bodies;
+        let answer = combine(model, a, b, op, dec, history.as_deref_mut())?;
+        Ok(Some((patched, answer)))
+    });
+    let (patched, answer) = match attempt {
+        Ok(Some(found)) => found,
+        Ok(None) => return Err(refused),
+        Err(error) => {
+            return Err(BooleanRefusal {
+                stage: error.stage,
+                refusal: wall_patches::neither(refused.refusal, error.refusal),
+            });
+        }
+    };
+    if let Some(history) = history {
+        for source in history.faces.values_mut().flatten() {
+            *source = patched.faces.get(source).copied().unwrap_or(*source);
+        }
+        for source in history.edges.values_mut().flatten() {
+            *source = patched.edges.get(source).copied().unwrap_or(*source);
+        }
+    }
+    Ok((answer, patched.walls))
 }
 
 /// The answer for two turned solids, worked out where the first was made and
@@ -687,14 +771,8 @@ fn face_contains_with<P: Clone + Into<Point3>>(
         model.geom().surface(surface),
         catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
     ) && !spline_fillet::borders_fillet(model, face)
+        && let Some(checked) = points::whole_patch(model, face, dec)?
     {
-        let checked =
-            catallax_topology::RationalPatchFace::of_face(model, face, dec)?.ok_or_else(|| {
-                Refusal::new(
-                    "boolean.rational-patch-domain",
-                    "finite rational face membership needs a checked complete trim domain",
-                )
-            })?;
         return Ok(checked.locate(&point, dec)? != catallax_numbers::Sign::Positive);
     }
     if let catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::BezierExtrusion(
@@ -726,7 +804,10 @@ fn face_contains_with<P: Clone + Into<Point3>>(
     });
     if matches!(
         model.geom().surface(surface),
-        catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(_))
+        catallax_shapes::Surface::BSpline(
+            catallax_shapes::SplineSupport::RationalAtlas(_)
+                | catallax_shapes::SplineSupport::RationalPatch(_)
+        )
     ) {
         if !geometry::on_surface(model, surface, p, dec, "boolean.face-unresolved")? {
             return Ok(false);

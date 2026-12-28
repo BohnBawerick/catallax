@@ -29,14 +29,15 @@ fn unsupported(detail: &str) -> Refusal {
 
 /// The refusal of a spline limit's general path, where the older paths had
 /// none to offer and refused with `old`: a missed limit and a stopped
-/// operation stand, and any other refusal leaves `old` in place.
-fn spline_refusal(refusal: Refusal, old: Refusal) -> Refusal {
+/// operation stand. Any other refusal keeps the code of `old` and says why.
+fn spline_refusal(refusal: Refusal, mut old: Refusal) -> Refusal {
     if refusal.code == "features.limit-missed"
         || refusal.code.starts_with("numbers.")
         || catallax_numbers::current_operation_work().exhausted
     {
         refusal
     } else {
+        old.detail = format!("{}; {}: {}", old.detail, refusal.code, refusal.detail);
         old
     }
 }

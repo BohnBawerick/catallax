@@ -510,15 +510,18 @@ pub(crate) fn on_arc(
         return Ok(false);
     }
     let (Some(a), Some(b)) = (from, to) else {
-        assert!(from.is_none() && to.is_none());
+        if from.is_some() || to.is_some() {
+            return Err(refusal(
+                "boolean.arc-ends",
+                "an edge needs both of its ends, or neither for a whole curve",
+            ));
+        }
         return Ok(true);
     };
-    if coincident(model.geom().same_point(a, point, dec), code)?
-        || coincident(model.geom().same_point(b, point, dec), code)?
-    {
+    if same_point(model, a, point, dec, code)? || same_point(model, b, point, dec, code)? {
         return Ok(true);
     }
-    if coincident(model.geom().same_point(a, b, dec), code)? {
+    if same_point(model, a, b, dec, code)? {
         return Ok(true);
     }
     if !curve_is_closed(model.geom(), curve, dec)? {
@@ -752,12 +755,36 @@ fn same_canonical_point(
     ) {
         None
     } else {
-        crate::point_identity::same_cylinder_point(model.geom(), existing, point, dec)?
+        match crate::point_identity::same_cylinder_point(model.geom(), existing, point, dec)? {
+            None => crate::point_identity::same_patch_point(model.geom(), existing, point, dec)?,
+            known => known,
+        }
     };
     match identity {
         Some(equal) => Ok(equal),
         None => coincident(model.geom().same_point(existing, point, dec), code),
     }
+}
+
+/// Whether two points are the same, by the surfaces they lie on where those
+/// tell and by their coordinates otherwise.
+pub(crate) fn same_point(
+    model: &Model,
+    a: PointId,
+    b: PointId,
+    dec: &mut Decider,
+    code: &'static str,
+) -> Result<bool, Refusal> {
+    let geom = model.geom();
+    let known = a == b
+        || geom
+            .facts()
+            .holds(FactKind::Coincident, GeomKey::Point(a), GeomKey::Point(b))
+        || geom.position(a).plainly_apart(&geom.position(b));
+    if !known && let Some(same) = crate::point_identity::same_patch_point(geom, a, b, dec)? {
+        return Ok(same);
+    }
+    coincident(geom.same_point(a, b, dec), code)
 }
 
 pub(crate) fn r(n: i64) -> Rational {

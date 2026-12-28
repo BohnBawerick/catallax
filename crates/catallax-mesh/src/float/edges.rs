@@ -106,8 +106,10 @@ impl Reader<'_> {
                 finite(v)?;
                 let mut a = Projector::new(&a, None)?;
                 let witness = a.jet([u, v]).0;
+                // A reflected curve keeps its order and turns its normals.
+                let sense = if c.runs_against_normals() { -1.0 } else { 1.0 };
                 Intersection::new(a, Projector::new(&b, None)?)
-                    .trace(ends, witness, 1.0, tolerance, max)?
+                    .trace(ends, witness, sense, tolerance, max)?
             }
             _ => return None,
         };

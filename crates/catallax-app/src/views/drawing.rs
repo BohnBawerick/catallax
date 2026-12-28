@@ -1093,11 +1093,13 @@ pub fn stroke_drawing(
     stroke: &ViewStroke,
     dec: &mut Decider,
 ) -> Answered<DrawnCurve> {
-    let mut drawn = drawing_curve(&view.model, stroke.curve, stroke.start, stroke.end, dec)?;
-    if drawn.value.fit.is_none() {
-        drawn.value.fit.clone_from(&stroke.fit);
-    }
-    Ok(drawn)
+    crate::measured(|| {
+        let mut drawn = drawing_curve(&view.model, stroke.curve, stroke.start, stroke.end, dec)?;
+        if drawn.value.fit.is_none() {
+            drawn.value.fit.clone_from(&stroke.fit);
+        }
+        Ok(drawn)
+    })
 }
 
 impl ApplicationBody {

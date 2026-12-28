@@ -205,6 +205,30 @@ pub(super) fn extrusion_atlas(
     })
 }
 
+/// Two single patches. Control nets that stay apart settle most pairs of one
+/// body's copies. Two walls along one direction meet in straight lines, by
+/// their profiles, as far as both patches reach. Any other pair takes the
+/// complete cell search.
+pub(super) fn patch_pair(
+    first: &RationalPatch,
+    second: &RationalPatch,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    if first.proves_apart_from(second, dec)? {
+        return Ok(Plan::disjoint());
+    }
+    if let (Some(a), Some(b)) = (
+        BezierExtrusion::of_patch(first, dec)?,
+        BezierExtrusion::of_patch(second, dec)?,
+    ) {
+        match super::bezier::walls(&a, &b, dec) {
+            Err(refusal) if refusal.code == super::refused_pair().code => {}
+            answer => return super::bezier::within_both(answer?, &a, &b, dec),
+        }
+    }
+    meeting_plan(&first.patch_meeting(second, dec)?, false, dec)
+}
+
 pub(super) fn atlas_pair(
     first: &RationalAtlas,
     second: &RationalAtlas,

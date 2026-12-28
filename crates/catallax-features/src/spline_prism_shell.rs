@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{FaceRef, Origin, Role, StepId};
+use catallax_shapes::binary64::blends;
 use catallax_shapes::spline_tools::RationalSplineSurface;
 use catallax_shapes::{
     BSplineCurve, BezierExtrusion, Curve, Line, Plane, Point3, PointDef, RationalAtlas,
@@ -486,59 +487,6 @@ pub(super) fn spline_at(degree: usize, knots: &[Rational], controls: &[P2], u: &
     d[degree].clone()
 }
 
-/// A binary64 point and first derivative of a clamped B-spline.
-fn spline_jet64(
-    degree: usize,
-    knots: &[f64],
-    controls: &[[f64; 2]],
-    u: f64,
-) -> ([f64; 2], [f64; 2]) {
-    let n = controls.len();
-    let mut span = degree;
-    while span + 1 < n && knots[span + 1] <= u {
-        span += 1;
-    }
-    let point = |degree: usize, knots: &[f64], controls: &[[f64; 2]], span: usize| {
-        let mut d: Vec<[f64; 2]> = (0..=degree).map(|j| controls[span - degree + j]).collect();
-        for r in 1..=degree {
-            for j in (r..=degree).rev() {
-                let i = span - degree + j;
-                let width = knots[i + degree + 1 - r] - knots[i];
-                let alpha = if width == 0.0 {
-                    0.0
-                } else {
-                    (u - knots[i]) / width
-                };
-                d[j] = [
-                    (1.0 - alpha) * d[j - 1][0] + alpha * d[j][0],
-                    (1.0 - alpha) * d[j - 1][1] + alpha * d[j][1],
-                ];
-            }
-        }
-        d[degree]
-    };
-    let value = point(degree, knots, controls, span);
-    if degree == 0 {
-        return (value, [0.0, 0.0]);
-    }
-    let derived: Vec<[f64; 2]> = (0..n - 1)
-        .map(|i| {
-            let width = knots[i + degree + 1] - knots[i + 1];
-            let scale = if width == 0.0 {
-                0.0
-            } else {
-                degree as f64 / width
-            };
-            [
-                scale * (controls[i + 1][0] - controls[i][0]),
-                scale * (controls[i + 1][1] - controls[i][1]),
-            ]
-        })
-        .collect();
-    let tangent = point(degree - 1, &knots[1..knots.len() - 1], &derived, span - 1);
-    (value, tangent)
-}
-
 /// The point of a Bezier span at an exact parameter.
 fn bezier_at(controls: &[P2], u: &Rational) -> P2 {
     let mut row = controls.to_vec();
@@ -784,9 +732,8 @@ fn meeting(
     a: (usize, &[Rational], &[P2]),
     b: (usize, &[Rational], &[P2]),
 ) -> Result<[Rational; 2], Refusal> {
-    let float = |(degree, knots, controls): (usize, &[Rational], &[P2])| {
+    let float = |(_, knots, controls): (usize, &[Rational], &[P2])| {
         (
-            degree,
             knots
                 .iter()
                 .map(Rational::to_f64_nearest)
@@ -797,14 +744,16 @@ fn meeting(
                 .collect::<Vec<_>>(),
         )
     };
-    let (da, ka, ca) = float(a);
-    let (db, kb, cb) = float(b);
+    let (ka, ca) = float(a);
+    let (kb, cb) = float(b);
     let (lo_a, hi_a) = (ka[0], ka[ka.len() - 1]);
     let (lo_b, hi_b) = (kb[0], kb[kb.len() - 1]);
     let (mut u, mut w) = (hi_a, lo_b);
     for _ in 0..100 {
-        let (pa, ta) = spline_jet64(da, &ka, &ca, u);
-        let (pb, tb) = spline_jet64(db, &kb, &cb, w);
+        let jets = blends::<2, 2>(&ka, &ca, u).zip(blends::<2, 2>(&kb, &cb, w));
+        let Some(([pa, ta], [pb, tb])) = jets else {
+            return Err(bad("a curved offset has knots too close to tell apart"));
+        };
         let f = [pa[0] - pb[0], pa[1] - pb[1]];
         if f[0].hypot(f[1]) < 1e-15 {
             break;

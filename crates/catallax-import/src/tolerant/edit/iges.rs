@@ -126,7 +126,7 @@ fn frame(f: &Frame) -> iges::Frame {
 
 /// A curve turned once round an axis, as four quarter arcs of rational
 /// quadratics. The first direction is the angle.
-fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
+pub(super) fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
     let side = std::f64::consts::FRAC_1_SQRT_2;
     let quarter = std::f64::consts::FRAC_PI_2;
     let (mut controls, mut weights) = (Vec::new(), Vec::new());
@@ -181,6 +181,7 @@ impl Curve {
                     knots: vec![a, a, b, b],
                     controls: vec![self.point(a), self.point(b)],
                     weights: None,
+                    kept: Default::default(),
                 };
             }
             Self::Ellipse { .. } => (b - a) / std::f64::consts::FRAC_PI_2 - 1e-9,
@@ -219,6 +220,7 @@ impl Curve {
             knots,
             controls,
             weights: Some(weights),
+            kept: Default::default(),
         }
     }
 }

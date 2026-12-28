@@ -15,7 +15,7 @@ const MOST: usize = 512;
 
 fn framed(f: &Frame) -> g::Frame {
     g::Frame {
-        o: f.origin,
+        o: f.o,
         x: f.x,
         y: f.y,
         z: f.z,
@@ -25,16 +25,19 @@ fn framed(f: &Frame) -> g::Frame {
 fn across(o: V3, x: V3, y: V3) -> Option<g::Frame> {
     g::Frame::new(o, cross(x, y), Some(x))
 }
-fn spline(knots: &Knots, controls: &[[f64; 4]]) -> g::Spline<3> {
-    g::Spline {
-        degree: knots.degree,
-        knots: knots.knots.clone(),
+fn spline(strand: &Strand) -> g::Spline<3> {
+    let (axis, controls) = (strand.net().axis(0), strand.net().controls());
+    let spline = g::Spline {
+        degree: axis.degree(),
+        knots: axis.knots().to_vec(),
         controls: controls
             .iter()
             .map(|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]])
             .collect(),
         weights: Some(controls.iter().map(|c| c[3]).collect()),
-    }
+        kept: Default::default(),
+    };
+    spline.ended()
 }
 impl Motion {
     /// The size it gives, and the turn, reflection and shift after that.
@@ -42,13 +45,7 @@ impl Motion {
         let f = &self.frame;
         let sign = self.size.signum();
         let rows = std::array::from_fn(|i| [f.x[i], f.y[i], f.z[i]].map(|c| sign * c));
-        (
-            self.size.abs(),
-            Map {
-                rows,
-                shift: f.origin,
-            },
-        )
+        (self.size.abs(), Map { rows, shift: f.o })
     }
 }
 
@@ -63,15 +60,16 @@ impl PlainCurve {
     /// Where the curve may change its law, over all that it has.
     fn breaks(&self) -> Option<Vec<f64>> {
         Some(match &self.form {
-            CurveForm::Spline(knots, _) => {
-                let [low, high] = knots.domain();
+            CurveForm::Spline(strand) => {
+                let [low, high] = strand.domain();
                 let mut out = vec![low];
-                out.extend(knots.knots.iter().filter(|k| **k > low && **k < high));
+                out.extend(strand.breaks());
                 out.push(high);
-                out.dedup();
                 out
             }
-            CurveForm::Ellipse(..) => even([0.0, std::f64::consts::TAU / self.angle], 8),
+            CurveForm::Conic(_, Conic::Ellipse(_)) => {
+                even([0.0, std::f64::consts::TAU / self.rate], 8)
+            }
             CurveForm::Moved(curve, _) | CurveForm::Offset(curve, ..) => curve.breaks()?,
             CurveForm::Pieces(parts) => {
                 let mut out = vec![0.0];
@@ -96,7 +94,7 @@ impl PlainCurve {
                 out.dedup_by(|b, a| *b - *a <= 1e-12 * width);
                 out
             }
-            CurveForm::Line(..) | CurveForm::Hyperbola(..) | CurveForm::Parabola(..) => {
+            CurveForm::Line(..) | CurveForm::Conic(..) => {
                 return None;
             }
         })
@@ -106,21 +104,28 @@ impl PlainCurve {
     pub(in crate::tolerant) fn carried(&self, meter: &mut Meter) -> Option<g::Curve> {
         Some(match &self.form {
             CurveForm::Line(o, d) => g::Curve::Line { o: *o, d: *d },
-            CurveForm::Ellipse(o, a, b) => g::Curve::Ellipse {
-                f: across(*o, *a, *b)?,
-                a: norm(*a),
-                b: norm(*b),
-            },
-            CurveForm::Hyperbola(o, a, b) => g::Curve::Hyperbola {
-                f: across(*o, *a, *b)?,
-                a: norm(*a),
-                b: norm(*b),
-            },
-            CurveForm::Parabola(o, square, linear) => g::Curve::Parabola {
-                f: across(*o, *square, *linear)?,
-                focal: dot(*linear, *linear) / (4.0 * norm(*square)),
-            },
-            CurveForm::Spline(knots, controls) => g::Curve::Spline(spline(knots, controls)),
+            // An axis of a negative length runs the other way.
+            CurveForm::Conic(f, conic) => {
+                let turned =
+                    |a: f64, b: f64| across(f.o, scale(f.x, a.signum()), scale(f.y, b.signum()));
+                match *conic {
+                    Conic::Ellipse([a, b]) => g::Curve::Ellipse {
+                        f: turned(a, b)?,
+                        a: a.abs(),
+                        b: b.abs(),
+                    },
+                    Conic::Hyperbola([a, b]) => g::Curve::Hyperbola {
+                        f: turned(a, b)?,
+                        a: a.abs(),
+                        b: b.abs(),
+                    },
+                    Conic::Parabola(focal) => g::Curve::Parabola {
+                        f: turned(focal, 1.0)?,
+                        focal: focal.abs(),
+                    },
+                }
+            }
+            CurveForm::Spline(strand) => g::Curve::Spline(spline(strand)),
             CurveForm::Moved(curve, motion) => {
                 let (size, map) = motion.parts();
                 map.curve(&curve.carried(meter)?.scaled(size))
@@ -202,7 +207,7 @@ impl PlainCurve {
             g::Curve::Spline(s) => s.domain(),
             // The carried curve counts radians.
             g::Curve::Ellipse { .. } => self.limits().map_or([0.0, std::f64::consts::TAU], |run| {
-                run.map(|t| t * self.angle)
+                run.map(|t| t * self.rate)
             }),
             g::Curve::Line { d, .. } => [-1.0, 1.0].map(|s| s * far / norm(*d)),
             g::Curve::Hyperbola { a, b, .. } => {
@@ -265,12 +270,12 @@ impl PlainSurface {
         meter: &mut Meter,
     ) -> Option<g::Surface> {
         Some(match &self.form {
-            SurfaceForm::Plane(f) => g::Surface::Plane(framed(f)),
-            SurfaceForm::Cylinder(f, r) => g::Surface::Cylinder {
+            SurfaceForm::Round(f, Round::Plane) => g::Surface::Plane(framed(f)),
+            SurfaceForm::Round(f, Round::Cylinder(r)) => g::Surface::Cylinder {
                 f: framed(f),
                 r: r.abs(),
             },
-            SurfaceForm::Cone(f, r, slope) => {
+            SurfaceForm::Round(f, Round::Cone { r, slope }) => {
                 if slope.abs() < 1e-14 {
                     g::Surface::Cylinder {
                         f: framed(f),
@@ -284,13 +289,23 @@ impl PlainSurface {
                     }
                 }
             }
-            SurfaceForm::Sphere(f, r) => g::Surface::Sphere {
+            SurfaceForm::Round(f, Round::Sphere(r)) => g::Surface::Sphere {
                 f: framed(f),
                 r: r.abs(),
             },
-            SurfaceForm::Torus(f, [major, minor], part) => {
+            SurfaceForm::Round(f, Round::Torus { major, minor, tube }) => {
                 let f = framed(f);
-                match rules::ring_tube([*major, *minor], *part) {
+                let part = match tube {
+                    Tube::Whole => RingPart::Whole,
+                    Tube::Outer => RingPart::Outer,
+                    Tube::Inner => RingPart::Inner,
+                };
+                // A tube set off past its middle goes on as one on the other side.
+                let minor = &minor.abs();
+                if *minor < 1e-9 {
+                    return None;
+                }
+                match rules::ring_tube([*major, *minor], part) {
                     None => g::Surface::Torus {
                         f,
                         major: *major,
@@ -311,8 +326,10 @@ impl PlainSurface {
                 let profile = curve.carried(meter)?;
                 swept(&profile, unit(*d)?, curve.reach(&profile, place), place)?
             }
-            SurfaceForm::Revolution(curve, origin, axis) => {
-                let f = g::Frame::new(*origin, *axis, None)?;
+            // The reader has no surface of this kind.
+            SurfaceForm::Round(_, Round::EllipticCylinder(_)) => return None,
+            SurfaceForm::Revolution(curve, about) => {
+                let f = g::Frame::new(about.o, about.z, None)?;
                 let profile = curve.carried(meter)?;
                 match &profile {
                     g::Curve::Line { o, d } => match turned_line(&f, *o, *d) {
@@ -330,23 +347,25 @@ impl PlainSurface {
                     },
                 }
             }
-            SurfaceForm::Spline([u, v], controls) => {
+            SurfaceForm::Spline(net) => {
+                let ([u, v], controls) = ([net.axis(0), net.axis(1)], net.controls());
                 let rows = |pick: &dyn Fn(&[f64; 4]) -> V3| -> Vec<Vec<V3>> {
                     let row = |row: &[[f64; 4]]| row.iter().map(pick).collect();
-                    controls.chunks(v.count).map(row).collect()
+                    controls.chunks(v.count()).map(row).collect()
                 };
-                g::Surface::Patch(g::Patch {
-                    degree: [u.degree, v.degree],
-                    knots: [u.knots.clone(), v.knots.clone()],
+                let patch = g::Patch {
+                    degree: [u.degree(), v.degree()],
+                    knots: [u.knots().to_vec(), v.knots().to_vec()],
                     controls: rows(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
                     weights: Some(
                         controls
-                            .chunks(v.count)
+                            .chunks(v.count())
                             .map(|row| row.iter().map(|c| c[3]).collect())
                             .collect(),
                     ),
                     samples: Default::default(),
-                })
+                };
+                g::Surface::Patch(patch.ended())
             }
             SurfaceForm::Moved(surface, motion) => {
                 let (size, map) = motion.parts();
@@ -359,7 +378,7 @@ impl PlainSurface {
             }
             SurfaceForm::Offset(surface, distance) => {
                 let inside = surface.carried(&place.grown(distance.abs()), meter)?;
-                match self.set_off(surface, &inside, *distance, meter) {
+                match self.offset_alike(surface, &inside, *distance, meter) {
                     Some(offset) => offset,
                     None => self.fitted(place, meter)?,
                 }
@@ -369,7 +388,7 @@ impl PlainSurface {
     }
 
     /// An offset that is a surface of the same kind.
-    fn set_off(
+    fn offset_alike(
         &self,
         parent: &Self,
         surface: &g::Surface,
@@ -413,11 +432,11 @@ impl PlainSurface {
             match &surface.form {
                 SurfaceForm::Extrusion(curve, _) => [curve.breaks(), None],
                 SurfaceForm::Revolution(curve, ..) => [None, curve.breaks()],
-                SurfaceForm::Spline(both, _) => both.each_ref().map(|knots| {
-                    let [low, high] = knots.domain();
-                    let mut out: Vec<f64> = knots.knots.clone();
-                    out.retain(|k| (low..=high).contains(k));
-                    out.dedup();
+                SurfaceForm::Spline(net) => [0, 1].map(|i| {
+                    let [low, high] = net.axis(i).domain();
+                    let mut out = net.breaks(i);
+                    out.insert(0, low);
+                    out.push(high);
                     Some(out)
                 }),
                 SurfaceForm::Patches(_) => surface
@@ -588,6 +607,7 @@ fn swept(profile: &g::Curve, d: V3, run: [f64; 2], place: &Bounds) -> Option<g::
         knots,
         controls,
         weights,
+        ..
     } = profile.as_spline(run)?;
     // From the profile to the ends of the place, whichever way they are.
     let heights = place.corners().into_iter().flat_map(|corner| {

@@ -3,6 +3,7 @@
 use super::linalg::{V, add, cross, dot, mul, norm, perpendicular, solve, sub, unit};
 use super::surface::{FittedSurface, cylindrical};
 use FittedSurface::{Cone, Cylinder, Plane, Sphere, Torus};
+use catallax_shapes::binary64::{Axis, Knot, blend};
 
 /// An edge's curve. Angles run counter-clockwise about `axis` from `x`.
 #[derive(Clone, Debug)]
@@ -683,23 +684,6 @@ pub(super) struct Spline {
     pub knots: Vec<f64>,
 }
 
-fn basis(knots: &[f64], span: usize, u: f64) -> [f64; 4] {
-    let mut n = [1.0, 0.0, 0.0, 0.0];
-    let (mut left, mut right) = ([0.0; 4], [0.0; 4]);
-    for j in 1..4 {
-        left[j] = u - knots[span + 1 - j];
-        right[j] = knots[span + j] - u;
-        let mut saved = 0.0;
-        for r in 0..j {
-            let t = n[r] / (right[r + 1] + left[j - r]);
-            n[r] = saved + right[r + 1] * t;
-            saved = left[j - r] * t;
-        }
-        n[j] = saved;
-    }
-    n
-}
-
 impl Spline {
     /// The knot vector with every multiplicity written out.
     pub fn full_knots(&self) -> Vec<f64> {
@@ -711,10 +695,7 @@ impl Spline {
     }
 
     fn at(&self, u: f64) -> V {
-        let flat = self.full_knots();
-        let span = span(&flat, self.poles.len(), u);
-        let n = basis(&flat, span, u);
-        (0..4).fold([0.0; 3], |s, i| add(s, mul(self.poles[span - 3 + i], n[i])))
+        blend(&self.full_knots(), &self.poles, u).expect("knots in order for the poles")
     }
 
     /// The cubic through `points` by chord length, with knots that skip the
@@ -733,12 +714,14 @@ impl Spline {
             knots,
         };
         let flat = spline.full_knots();
+        let axis = Axis::new(3, &flat, n)?;
         let rows: Vec<Vec<f64>> = at
             .iter()
             .map(|&u| {
-                let s = span(&flat, n, u);
+                let s = axis.span(u, Knot::Starts);
+                let [shares] = axis.rows::<1>(s, u);
                 let mut row = vec![0.0; n];
-                row[s - 3..=s].copy_from_slice(&basis(&flat, s, u));
+                row[s - 3..=s].copy_from_slice(&shares[..4]);
                 row
             })
             .collect();
@@ -752,10 +735,6 @@ impl Spline {
         spline.poles[n - 1] = points[n - 1];
         Some((spline, at))
     }
-}
-
-fn span(flat: &[f64], poles: usize, u: f64) -> usize {
-    (3..poles).rev().find(|&i| flat[i] <= u).unwrap_or(3)
 }
 
 /// A spline within `accuracy` of the meeting curve of the two surfaces, along

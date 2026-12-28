@@ -370,6 +370,10 @@ fn as_written(s: &Surface) -> Surface {
     }
 }
 
+/// How close the path of an edge in a face's parameters is held to the face,
+/// and so how close two places of the face are that the path takes for one.
+const CLOSE: f64 = 1e-6;
+
 /// The parameters of an edge's points on a face, as one unbroken path that
 /// goes on from `last`.
 fn trace(
@@ -399,15 +403,47 @@ fn trace(
             })
         })
     });
+    // How far apart two values of a parameter may be and name one place of
+    // the face: as far as moves the point by less than the path is held to
+    // it. A foot is found to no more than that. On a seam it falls on either
+    // side, and beside a pole, where a whole range of the angle is one place
+    // to the last digit, at any angle: a quarter turn stands for that.
+    let give = |uv: Uv, i: usize, w: f64| -> f64 {
+        let (_, du, dv) = surface.at(uv);
+        let rate = norm(if i == 0 { du } else { dv });
+        if rate * 0.25 * w > CLOSE {
+            CLOSE / rate
+        } else {
+            0.25 * w
+        }
+    };
+    // What a point's own digits leave of a parameter there. The search for a
+    // foot stops where the distance no longer falls in its last digits, and
+    // sixteen times that is this much of the parameter: little where the
+    // surface moves with it, and much of a turn beside a pole. Where a path
+    // is counted in turns, as round a pole, it may be finer than the path is
+    // held to the face, and only this is taken for nothing.
+    let known = |uv: Uv, i: usize, w: f64| -> f64 {
+        let (p, du, dv) = surface.at(uv);
+        let rate = norm(if i == 0 { du } else { dv });
+        let digits = 64.0 * f64::EPSILON * p.iter().fold(1.0f64, |most, x| most.max(x.abs()));
+        if rate * 0.25 * w > digits {
+            (digits / rate).max(1e-9 * w)
+        } else {
+            0.25 * w
+        }
+    };
     let near = |uv: Uv, to: Uv| -> Uv {
         std::array::from_fn(|i| match wrap[i] {
             Some(w) => {
                 let moved = uv[i] + ((to[i] - uv[i]) / w).round() * w;
                 match patch {
-                    // A patch has no parameters past its borders.
+                    // A patch has no parameters past its borders. A foot
+                    // that a whole turn brings past one by no more than it
+                    // is known to is at the border.
                     Some(p) => {
-                        let d = p.domain()[i];
-                        if moved >= d[0] - 1e-9 * w && moved <= d[1] + 1e-9 * w {
+                        let (d, give) = (p.domain()[i], give(uv, i, w));
+                        if moved >= d[0] - give && moved <= d[1] + give {
                             moved.clamp(d[0], d[1])
                         } else {
                             uv[i]
@@ -445,7 +481,7 @@ fn trace(
         {
             // On from the pole: the next value this way of where the last use
             // ended, and a whole turn on where the same edge comes back.
-            let (i, slack) = (r.free, 1e-9 * w);
+            let (i, slack) = (r.free, known(raw, r.free, w));
             let mut x = raw[i] + ((r.from[i] - raw[i]) / w).round() * w;
             if r.whole {
                 // The same edge back: one turn on from where it came in,
@@ -462,8 +498,8 @@ fn trace(
             match patch {
                 // A patch has no parameters past its borders.
                 Some(p) => {
-                    let d = p.domain()[i];
-                    if x >= d[0] - slack && x <= d[1] + slack {
+                    let (d, give) = (p.domain()[i], give(raw, i, w));
+                    if x >= d[0] - give && x <= d[1] + give {
                         first[i] = x.clamp(d[0], d[1]);
                     }
                 }
@@ -481,7 +517,10 @@ fn trace(
                 let [low, high] = patch.domain()[i];
                 let turn = high - low;
                 let on = |x: f64| (x - low).min(high - x);
-                if closed[i] && on(first[i]) < 1e-7 * turn && on(next[i]) > 1e-7 * turn {
+                if closed[i]
+                    && on(first[i]) < give(first, i, turn)
+                    && on(next[i]) > give(next, i, turn)
+                {
                     first[i] = if next[i] - low < high - next[i] {
                         low
                     } else {
@@ -496,17 +535,68 @@ fn trace(
         let p = e.curve.point(inside(t));
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
-    // Follow the path in steps small enough to keep to one sheet.
+    // Follow the path in steps small enough to keep to one sheet. An edge may go
+    // round its face many times, as the edge of a thread does, and a step over
+    // whole turns looks like none. So a step counts only where two places inside
+    // it are where the step says, and is halved where they are not. Beside a
+    // pole the angle turns at once, and the halving ends at a small stretch.
     let steps = 32;
+    let mut times: Vec<f64> = (0..=steps)
+        .map(|k| {
+            if k == steps {
+                ends[1]
+            } else {
+                ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps)
+            }
+        })
+        .collect();
+    if let Curve::Spline(s) = &*e.curve {
+        times.extend(s.breaks([a, b]).into_iter().filter(|t| *t > a && *t < b));
+        times.sort_by(f64::total_cmp);
+        if ends[1] < ends[0] {
+            times.reverse();
+        }
+        times.dedup();
+    }
     let mut path = vec![(ends[0], first)];
-    for k in 1..=steps {
-        let t = if k == steps {
-            ends[1]
-        } else {
-            ends[0] + (ends[1] - ends[0]) * f64::from(k) / f64::from(steps)
-        };
-        let seed = path[path.len() - 1].1;
-        path.push((t, read(t, seed)));
+    let mut ahead: Vec<f64> = times.into_iter().skip(1).rev().collect();
+    while let Some(t) = ahead.pop() {
+        let (from, seed) = path[path.len() - 1];
+        let uv = read(t, seed);
+        let even = [0.27, 0.382].into_iter().all(|s| {
+            let own = read(from + s * (t - from), seed);
+            (0..2).all(|i| {
+                wrap[i].is_none_or(|w| {
+                    let off = (own[i] - seed[i] - s * (uv[i] - seed[i])) / w;
+                    (off - off.round()).abs() < 0.125 && off.abs() < 0.5
+                })
+            })
+        });
+        if !even && (t - from).abs() > 1e-5 * span {
+            ahead.extend([t, 0.5 * (from + t)]);
+            continue;
+        }
+        path.push((t, uv));
+    }
+    // A reading right beside a pole of a patch may be any place of the row that is
+    // drawn together there. One a little farther on tells which it is.
+    if let Some(patch) = patch {
+        for (k, beside) in [(0, 1), (path.len() - 1, path.len() - 2)] {
+            let (t, uv) = path[k];
+            if !pole_at(surface, e.curve.point(t)) {
+                continue;
+            }
+            let on = t + (1e-5 * span).copysign(path[beside].0 - t);
+            let next = read(on, path[beside].1);
+            let (_, du, dv) = surface.at(uv);
+            for (i, d) in [du, dv].into_iter().enumerate() {
+                let [low, high] = patch.domain()[i];
+                let one = norm(d) * (high - low) < 1e-3;
+                if one && (next[i] - uv[i]).abs() > 0.01 * (high - low) {
+                    path[k].1[i] = next[i];
+                }
+            }
+        }
     }
     if !u.forward {
         path.reverse();
@@ -556,33 +646,61 @@ fn trace(
             let mut nodes = Vec::new();
             let mut seed = path[0].1;
             for t in s.breaks(e.range) {
-                seed = read(t, nearest(&path, t).unwrap_or(seed));
+                let known = nearest(&path, t).unwrap_or(seed);
+                let end = t <= a || t >= b;
+                seed = if end && pole_at(surface, e.curve.point(t)) {
+                    known
+                } else {
+                    read(t, known)
+                };
                 nodes.push(node(t, seed));
             }
             nodes
         }
-        _ => path
-            .iter()
-            .step_by(4)
-            .map(|(t, uv)| node(*t, *uv))
-            .collect(),
+        _ => {
+            let last = path.len() - 1;
+            path.iter()
+                .enumerate()
+                .filter(|(k, _)| k % 4 == 0 || *k == last)
+                .map(|(_, (t, uv))| node(*t, *uv))
+                .collect()
+        }
     };
     // Each round halves what is not close enough, down to any corner.
     for _ in 0..24 {
-        let fit = Spline::hermite(&nodes);
+        let fit = Spline::hermite(&settled(&nodes, |t| e.curve.point(inside(t))));
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
         for pair in nodes.windows(2) {
             more.push(pair[0]);
+            // The sheet is that of the places on either side. The fit cannot
+            // tell it: beside a pole its slope is so steep that it swings over
+            // many turns before the stretches are short.
+            let between = |s: f64| -> (f64, Uv) {
+                let [from, to] = [pair[0], pair[1]];
+                let seed = std::array::from_fn(|i| from.p[i] + s * (to.p[i] - from.p[i]));
+                (from.t + s * (to.t - from.t), seed)
+            };
+            // Over a crease of the surface the nearest place jumps from one
+            // side to the other, and no path follows it. Over a stretch with no
+            // length to speak of, the path may cross as it likes, as near to
+            // the edge as the written file has to be ([`super::gate`]).
+            let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(inside(t)));
+            let short = dist(from, to) <= SHORT;
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
-                let t = pair[0].t + s * (pair[1].t - pair[0].t);
+                let (t, seed) = between(s);
                 let uv = fit.at(t).0;
-                let foot = read(t, uv);
-                dist(surface.point(uv), surface.point(foot)) > 1e-6
+                let foot = read(t, seed);
+                let turned =
+                    (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
+                let at = surface.point(uv);
+                turned
+                    || dist(at, surface.point(foot)) > CLOSE
+                        && !(short && dist(at, e.curve.point(inside(t))) <= 1.5 * e.tol)
             });
             if off {
-                let t = 0.5 * (pair[0].t + pair[1].t);
-                more.push(node(t, read(t, fit.at(t).0)));
+                let (t, seed) = between(0.5);
+                more.push(node(t, read(t, seed)));
                 grown = true;
             }
         }
@@ -710,6 +828,37 @@ fn window(surface: &Surface, solid: &Solid, traces: &mut [Vec<(usize, Trace)>]) 
         }
     }
 }
+
+/// The nodes of a path with slopes that its places bear out. At a pole the slope
+/// of the angle is noise of any size. So in a stretch without a length to speak of
+/// a slope is no more than keeps the path between its ends (Fritsch and Carlson,
+/// "Monotone piecewise cubic interpolation", SIAM Journal on Numerical Analysis 17,
+/// 1980).
+fn settled(nodes: &[Node<2>], at: impl Fn(f64) -> V) -> Vec<Node<2>> {
+    let mut out = nodes.to_vec();
+    for k in 1..nodes.len() {
+        let (from, to) = (nodes[k - 1], nodes[k]);
+        if dist(at(from.t), at(to.t)) > SHORT {
+            continue;
+        }
+        for i in 0..2 {
+            let even = (to.p[i] - from.p[i]) / (to.t - from.t);
+            let held = |d: f64| {
+                if d * even > 0.0 {
+                    d.abs().min(3.0 * even.abs()).copysign(even)
+                } else {
+                    0.0
+                }
+            };
+            out[k - 1].d[1][i] = held(from.d[1][i]);
+            out[k].d[0][i] = held(to.d[0][i]);
+        }
+    }
+    out
+}
+
+/// A stretch of an edge this short, in millimetres, has no length to speak of.
+const SHORT: f64 = 1e-4;
 
 fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
     path.iter()

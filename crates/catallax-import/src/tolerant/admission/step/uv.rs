@@ -942,16 +942,7 @@ fn passes_a_start(surface: &crate::tolerant::native::NativeSurface, trim: &Nativ
         if surface.periods()[axis].is_some() {
             return false;
         }
-        let ends = |side: usize| {
-            (0..surface.chart_count()).map(move |chart| {
-                surface.domain(chart)[axis][side]
-                    .as_ref()
-                    .map(Rational::to_f64_nearest)
-            })
-        };
-        let low = ends(0).try_fold(f64::INFINITY, |low, end| Some(low.min(end?)));
-        let high = ends(1).try_fold(f64::NEG_INFINITY, |high, end| Some(high.max(end?)));
-        let (Some(low), Some(high)) = (low, high) else {
+        let Some([low, high]) = surface.limits()[axis] else {
             return false;
         };
         trim.samples.windows(2).any(|pair| {

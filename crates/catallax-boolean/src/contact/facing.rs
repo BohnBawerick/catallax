@@ -12,8 +12,8 @@ use catallax_shapes::{Point3, Surface, Vector3};
 /// Normals that agree by no more than this are opposed or at right angles.
 pub(super) const LEVEL: f64 = 1e-6;
 
-/// Directions this near each other are one, up to rounding.
-pub(super) const TURNED: f64 = 1e-9;
+/// Directions this near each other are one.
+const TURNED: f64 = 1e-9;
 
 fn vector(v: &Vector3) -> V {
     [v.x.to_f64(), v.y.to_f64(), v.z.to_f64()]
@@ -128,14 +128,14 @@ impl Form {
 
     /// The trace in a half plane through an axis, as distance from it and height,
     /// for a surface of revolution round that axis.
-    fn round(&self, center: V, axis: V, near: f64, one: f64) -> Option<Trace> {
+    fn round(&self, center: V, axis: V, near: f64) -> Option<Trace> {
         let away = plus(self.at(), center, -1.0);
         let height = dot(away, axis);
         let off = cross(away, axis);
         let centred = dot(off, off).sqrt() <= near;
         let along = |a: V| {
             let turned = cross(a, axis);
-            dot(turned, turned).sqrt() <= one
+            dot(turned, turned).sqrt() <= TURNED
         };
         Some(match self {
             Self::Plane { normal, .. } if along(*normal) => {
@@ -161,10 +161,10 @@ impl Form {
     }
 
     /// The trace in the plane across a direction, for a surface that runs along it.
-    fn along(&self, axis: V, across: [V; 2], one: f64) -> Option<Trace> {
+    fn along(&self, axis: V, across: [V; 2]) -> Option<Trace> {
         let flat = |v: V| across.map(|e| dot(v, e));
         Some(match self {
-            Self::Plane { at, normal } if dot(*normal, axis).abs() <= one => {
+            Self::Plane { at, normal } if dot(*normal, axis).abs() <= TURNED => {
                 Trace::Line(flat(*at), flat(*normal))
             }
             Self::Cylinder {
@@ -173,7 +173,7 @@ impl Form {
                 radius,
             } => {
                 let turned = cross(*a, axis);
-                if dot(turned, turned).sqrt() > one {
+                if dot(turned, turned).sqrt() > TURNED {
                     return None;
                 }
                 Trace::Circle(flat(*at), *radius)
@@ -185,9 +185,9 @@ impl Form {
 
 /// The cosine between the normals of two traces where they meet, and how far it
 /// may be off where they only come within `near` of each other.
-fn cosine(a: &Trace, b: &Trace, near: f64, turned: f64) -> [f64; 2] {
+fn cosine(a: &Trace, b: &Trace, near: f64) -> [f64; 2] {
     match (a, b) {
-        (Trace::Line(_, m), Trace::Line(_, n)) => [m[0] * n[0] + m[1] * n[1], turned],
+        (Trace::Line(_, m), Trace::Line(_, n)) => [m[0] * n[0] + m[1] * n[1], TURNED],
         (Trace::Line(p, n), Trace::Circle(c, r)) | (Trace::Circle(c, r), Trace::Line(p, n)) => {
             let height = (c[0] - p[0]) * n[0] + (c[1] - p[1]) * n[1];
             [-height / r, 2.0 * near / r]
@@ -262,18 +262,12 @@ fn range(a: &Form, b: &Form, near: f64) -> Option<[f64; 2]> {
 
 /// The most the outward normals of two surfaces agree, as a cosine, wherever
 /// the surfaces come within `loose` of each other. `out` tells which of them
-/// face outwards, and directions no farther than `turned` apart are one. Nothing
-/// for pairs this does not know.
-pub(super) fn most(
-    surfaces: [&Surface; 2],
-    out: [bool; 2],
-    loose: f64,
-    turned: f64,
-) -> Option<f64> {
+/// face outwards. Nothing for pairs this does not know.
+pub(super) fn most(surfaces: [&Surface; 2], out: [bool; 2], loose: f64) -> Option<f64> {
     let from = origin(surfaces[0])?;
     let (a, b) = (Form::new(surfaces[0], from)?, Form::new(surfaces[1], from)?);
     let apart = plus(b.at(), a.at(), -1.0);
-    let near = turned.mul_add(dot(apart, apart).sqrt(), loose);
+    let near = TURNED.mul_add(dot(apart, apart).sqrt(), loose);
     let signed = |[low, high]: [f64; 2]| if out[0] == out[1] { high } else { -low };
 
     // Round one axis.
@@ -290,10 +284,10 @@ pub(super) fn most(
     ];
     for (center, axis) in axes {
         if let Some(axis) = axis
-            && let Some(x) = a.round(center, axis, near, turned)
-            && let Some(y) = b.round(center, axis, near, turned)
+            && let Some(x) = a.round(center, axis, near)
+            && let Some(y) = b.round(center, axis, near)
         {
-            let [cosine, off] = cosine(&x, &y, near, turned);
+            let [cosine, off] = cosine(&x, &y, near);
             return Some(signed([cosine - off, cosine + off]));
         }
     }
@@ -309,14 +303,14 @@ pub(super) fn most(
         };
         let one = unit(cross(axis, start))?;
         let across = [one, cross(axis, one)];
-        if let (Some(x), Some(y)) = (a.along(axis, across, turned), b.along(axis, across, turned)) {
-            let [cosine, off] = cosine(&x, &y, near, turned);
+        if let (Some(x), Some(y)) = (a.along(axis, across), b.along(axis, across)) {
+            let [cosine, off] = cosine(&x, &y, near);
             return Some(signed([cosine - off, cosine + off]));
         }
     }
     if let (Some(m), Some(n)) = (normal(&a), normal(&b)) {
         let cosine = dot(m, n);
-        return Some(signed([cosine - turned, cosine + turned]));
+        return Some(signed([cosine - TURNED, cosine + TURNED]));
     }
     range(&a, &b, near).map(signed)
 }

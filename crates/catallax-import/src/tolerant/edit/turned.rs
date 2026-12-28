@@ -601,6 +601,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.3, 0.3],
             controls: heights.map(at).to_vec(),
             weights: None,
+            kept: Default::default(),
         };
         let stated = [
             Surface::Cone { f, r, slope },

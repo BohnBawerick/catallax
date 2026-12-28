@@ -3790,3 +3790,279 @@ fn a_round_changes_nothing_outside_its_wedge() {
         }
     }
 }
+
+/// A wall of no thickness holds nothing together. A bore as wide as its block,
+/// a row of bores that together are, and a slot that leaves a body only its
+/// contact with an older bore each make two pieces. A bore that touches one wall
+/// leaves one piece, and says where it touches, whatever edge ran along the
+/// contact before.
+#[test]
+fn a_body_falls_apart_where_only_a_contact_holds_it() {
+    use std::f64::consts::PI;
+    let dec = &mut Decider::default();
+    let plate = |high: f64| {
+        let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]];
+        read(&prism(&outline, [0.0, high]))
+    };
+    let bore = |radius: &str, at: [f64; 2]| rod_at(radius, "20", STILL, [at[0], at[1], -5.0]);
+    let box_at = |low: [i32; 3], size: [i32; 3]| tool_solid(&block("tool", low, size));
+    for (name, tools, pieces, taken) in [
+        (
+            "as wide as the block",
+            vec![bore("8", [15.0, 8.0])],
+            2,
+            64.0 * PI,
+        ),
+        (
+            "two bores side by side",
+            vec![bore("4", [15.0, 4.0]), bore("4", [15.0, 12.0])],
+            2,
+            32.0 * PI,
+        ),
+        (
+            "a bore, then a slot",
+            vec![bore("4", [15.0, 4.0]), box_at([13, 4, -1], [4, 13, 12])],
+            2,
+            16.0 * PI + 48.0 - under_slot(),
+        ),
+        (
+            "against one wall",
+            vec![bore("4", [15.0, 4.0])],
+            1,
+            16.0 * PI,
+        ),
+        (
+            "against an older bore",
+            vec![bore("3", [10.0, 8.0]), bore("3", [16.0, 8.0])],
+            1,
+            18.0 * PI,
+        ),
+    ] {
+        let mut body = plate(10.0);
+        for tool in &tools {
+            body = body
+                .boolean(tool, BooleanKind::Subtract, dec)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+        let made = body
+            .publish(dec)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(made.opened.bodies().len(), pieces, "{name}");
+        assert!(!made.touches.is_empty(), "{name}");
+        let volume = volume_of(&body, 160);
+        let expected = 10.0 * (480.0 - taken);
+        assert!(
+            (volume / expected - 1.0).abs() < 2e-3,
+            "{name}: {volume}, not {expected}"
+        );
+    }
+}
+
+/// The part of a slot 4 wide from the middle of a bore 8 across that the bore
+/// took before.
+fn under_slot() -> f64 {
+    2.0 * (0.5 * 2.0 * 12f64.sqrt() + 8.0 * 0.5f64.asin())
+}
+
+/// A strip that rests nowhere on a wall beside its edge is wider than that wall
+/// and is refused, by the code the exact way has for it. It may come to the
+/// wall's far border, and a hole in the wall may take part of its contact away.
+#[test]
+fn a_strip_wider_than_the_wall_beside_its_edge_is_refused() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let plate = prism(
+        &[[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]],
+        [0.0, 6.0],
+    );
+    // The wall x = 16 stands 6 high over a ledge, and x = 26 over a slope.
+    let outline = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 5.0],
+        [16.0, 5.0],
+        [16.0, 11.0],
+        [0.0, 11.0],
+    ];
+    let ledge = prism(&outline, [0.0, 20.0]);
+    let slope = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [26.0, 6.0],
+        [26.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let slope = prism(&slope, [0.0, 20.0]);
+    let drilled = read(&plate)
+        .boolean(
+            &rod_at("1", "8", LAID, [15.0, 4.0, 3.0]),
+            BooleanKind::Subtract,
+            dec,
+        )
+        .unwrap();
+    for (name, body, face, other, size, fits) in [
+        ("plate", read(&plate), 5, 0, 5.0, true),
+        ("plate", read(&plate), 5, 0, 6.0, true),
+        ("plate", read(&plate), 5, 0, 6.001, false),
+        ("plate", read(&plate), 5, 0, 9.0, false),
+        ("ledge", read(&ledge), 3, 4, 5.0, true),
+        ("ledge", read(&ledge), 3, 4, 7.0, false),
+        ("slope", read(&slope), 2, 3, 5.0, true),
+        ("slope", read(&slope), 2, 3, 7.0, false),
+        ("over a hole in the wall", drilled, 5, 0, 3.0, true),
+    ] {
+        let edges = edges_of(&body, face, &[other]);
+        for blend in [Blend::Round(size), Blend::Bevel([size, size])] {
+            let made = body.blend(&edges, blend, false, &step, dec);
+            let code = match blend {
+                Blend::Round(_) => "fillet.radius-too-large",
+                Blend::Bevel(_) => "chamfer.tolerant-clearance",
+            };
+            match made {
+                Ok(_) => assert!(fits, "{name}: {blend:?} is wider than the wall"),
+                Err(refusal) => {
+                    assert!(!fits, "{name}: {blend:?}: {refusal:?}");
+                    assert_eq!(refusal.code, code, "{name}: {blend:?}: {refusal:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A rod along z, up from a place.
+fn zrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
+    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+fn slab(id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
+    json!({"id": id, "op": "block", "size": place(size),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+/// A number of a recipe, as short as it is.
+fn num(x: f64) -> String {
+    let text = format!("{x:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
+}
+
+fn place(at: [f64; 3]) -> [String; 3] {
+    at.map(num)
+}
+
+/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
+/// for splines: one face, closed round its seam, with a side collapsed to a
+/// point at each pole.
+const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
+
+/// A hollow that a spline ball leaves in a block is a body like any other:
+/// it is written, read again and is the block without the ball, alone and
+/// with something joined inside it or far from it. Its one face has an edge
+/// along its seam from pole to pole, and that edge follows the face.
+#[test]
+fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
+    let ball = part(SPLINE_BALL);
+    let step = StepId::new("part").unwrap();
+    let centre = [30.0, 30.0, 20.0];
+    let from_centre = move |p: [f64; 3]| {
+        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
+        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+        (
+            "a ball inside",
+            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
+            Box::new(move |p| 2.0 - from_centre(p)),
+        ),
+        (
+            "a rod inside",
+            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
+            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+        ),
+        (
+            "a ring inside",
+            Some(
+                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
+                "pose": at(["30", "30", "20"])}),
+            ),
+            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+        ),
+        (
+            "a boss far from it",
+            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
+            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, island, inside) in &joined {
+        let mut steps = vec![
+            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
+            boolean("hollow", "subtract", "b", "part"),
+        ];
+        if let Some(island) = island {
+            steps.push(island.clone());
+            steps.push(boolean("made", "union", "hollow", "i"));
+        }
+        let result = match ball.build(&steps).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
+            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
+            block.min(from_centre(p) - 7.0).max(inside(p))
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The proofs that follow a file's solid may take all they are given, and the
+/// solid can still be read, whatever the allowance was.
+#[test]
+fn a_file_is_read_after_its_proofs_ran_out() {
+    let step = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    let mut short = 0;
+    for (name, bytes) in [
+        ("a bored block", NUMERICAL),
+        ("a bored block with a split rim", SAMPLED),
+        ("a spline ball", SPLINE_BALL),
+    ] {
+        let sha256 = catallax_import::sha256_hex(bytes);
+        let open = |limit: u64| {
+            with_operation_budget(limit, || {
+                let dec = &mut Decider::default();
+                let opened = open_step(bytes, &sha256, &step, Default::default(), dec).unwrap();
+                let spent = catallax_numbers::current_operation_work().used;
+                let read = EditSolid::of_opened(&opened, &step, None, dec).map(|_| ());
+                (opened, spent, read)
+            })
+        };
+        let ((whole, ..), _) = open(20_000_000);
+        let solid = whole.native_admission_work_used();
+        let least = whole.read_work_used() + 2 * solid + 100;
+        for extra in [0, solid / 2, 2 * solid, 5 * solid, 20 * solid] {
+            let limit = least + extra;
+            let ((_, spent, read), work) = open(limit);
+            if read.is_err() || work.exhausted {
+                wrong.push(format!("{name}: {spent} of {limit} spent, then {read:?}"));
+            }
+            short += usize::from(limit < whole.checked_upgrade_work_used() + least);
+        }
+    }
+    assert!(short > 3, "the proofs ran out only {short} times");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

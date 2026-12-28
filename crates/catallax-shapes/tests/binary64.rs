@@ -1005,10 +1005,7 @@ fn a_group_of_spans_is_closed_only_where_nothing_in_it_is_nearer() {
 }
 
 /// A ball as a spline, whose sides are poles and whose seam has two names.
-/// Steps along a meridian from any start on it keep its angle, up to the poles
-/// themselves, where the angle moves nothing and rounding would give any.
-#[test]
-fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
+fn spline_ball(f: &Frame, centre: V, size: f64) -> Net {
     let place = |eighth: usize| {
         let (sin, cos) = libm::sincos(PI / 4.0 * eighth as f64);
         let (out, weight) = if eighth.is_multiple_of(2) {
@@ -1018,30 +1015,75 @@ fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
         };
         [out * cos, out * sin, weight]
     };
+    let mut controls = Vec::new();
+    for turn in 0..9 {
+        let [x, y, across] = place(turn);
+        for up in 0..5 {
+            let [out, height, along] = place(up + 6);
+            let w = across * along;
+            let p = f.vector([out * x, out * y, height]);
+            let p = add(centre, scaled(p, size));
+            controls.push([w * p[0], w * p[1], w * p[2], w]);
+        }
+    }
+    let knots = [
+        vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ],
+        vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+    ];
+    Net::new([2, 2], knots, controls).unwrap()
+}
+
+/// From a pole every way leads on, and the start has the angle of only one.
+/// Steps from there reach a point that lies any other way, as near the pole as
+/// a point can be told from it, on the surface and beside it.
+#[test]
+fn steps_from_a_pole_turn_to_the_point() {
+    for (size, centre) in [(7.0, [30.0, 30.0, 20.0]), (70.0, [1e3, -2e3, 5.0])] {
+        for (.., f) in frames() {
+            let net = spline_ball(&f, centre, size);
+            let limits = net.domain().map(Some);
+            for pole in [0.0, 1.0] {
+                for deep in [1e-7, 1e-6, 1e-4, 1e-2, 0.1, 0.3] {
+                    for to in 0..12 {
+                        let v = (pole - deep as f64).abs();
+                        let on = net.point([f64::from(to) / 12.0, v]);
+                        let out = sub(on, centre);
+                        for off in [0.0, 1e-3, -0.05] {
+                            let p = add(on, scaled(out, off));
+                            for from in 0..12 {
+                                let start = [f64::from(from) / 12.0, pole];
+                                let jet = |uv| Some(net.jet(uv, Knot::Starts));
+                                let round = [true, false];
+                                let found = climb(jet, p, start, limits, round, net.grain(p));
+                                let found = found.unwrap();
+                                assert!(
+                                    found.gap <= length(sub(p, on)) + 8.0 * net.grain(p),
+                                    "size {size}, {deep:e} from the pole, way {to} of 12 \
+                                     from {from}, {off} off: {:e} short",
+                                    found.gap - length(sub(p, on))
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Steps along a meridian from any start on it keep its angle, up to the poles
+/// themselves, where the angle moves nothing and rounding would give any.
+#[test]
+fn steps_along_a_seam_and_into_a_pole_keep_their_angle() {
     for (size, centre) in [
         (7.0, [30.0, 30.0, 20.0]),
         (0.01, [0.0; 3]),
         (3e3, [1e4, -2e4, 5.0]),
     ] {
         for (.., f) in frames() {
-            let mut controls = Vec::new();
-            for turn in 0..9 {
-                let [x, y, across] = place(turn);
-                for up in 0..5 {
-                    let [out, height, along] = place(up + 6);
-                    let w = across * along;
-                    let p = f.vector([out * x, out * y, height]);
-                    let p = add(centre, scaled(p, size));
-                    controls.push([w * p[0], w * p[1], w * p[2], w]);
-                }
-            }
-            let knots = [
-                vec![
-                    0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
-                ],
-                vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
-            ];
-            let net = Net::new([2, 2], knots, controls).unwrap();
+            let net = spline_ball(&f, centre, size);
             for u in [0.0, 1.0, 0.13, 0.25, 0.61] {
                 for back in [false, true] {
                     let mut uv = [u, 0.5];

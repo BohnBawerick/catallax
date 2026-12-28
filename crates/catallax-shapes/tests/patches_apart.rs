@@ -152,8 +152,8 @@ fn sheets_that_meet_are_not_proved_apart() {
     }
 }
 
-/// A patch of one span is proved apart as it was: the same answer for the
-/// same work as two patches of several spans that are that one span each.
+/// A patch of one span is proved apart as it was: the same answer as two
+/// patches of several spans give that are that one span each.
 #[test]
 fn a_patch_of_one_span_is_proved_as_before() {
     let dec = &mut Decider::default();

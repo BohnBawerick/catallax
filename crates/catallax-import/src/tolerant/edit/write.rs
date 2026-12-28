@@ -656,6 +656,78 @@ fn trace(
     ))
 }
 
+/// Brings the paths of a loop's uses together where they share a corner.
+///
+/// Each path ends at the foot of its own edge's end, and two edges reach a
+/// corner to within its tolerance, so the two feet differ in their last digits.
+/// OpenCASCADE takes such a gap for a side of the surface that is shrunk to a
+/// point. It puts an edge without length there, and its mesher then fills the
+/// wrong side of the outline. At a pole the side is shrunk, and the gap stays.
+fn meet(surface: &Surface, solid: &Solid, row: &[Use], paths: &mut [(usize, Trace)]) {
+    let ends = |k: usize| {
+        let [a, b] = solid.edges[row[k].edge].range;
+        if row[k].forward { [a, b] } else { [b, a] }
+    };
+    // A line is where it is, and the two copies of a seam are one curve.
+    let holds = |k: usize, paths: &[(usize, Trace)]| {
+        matches!(paths[k].1, Trace::Line { .. })
+            || row.iter().filter(|u| u.edge == row[k].edge).count() > 1
+    };
+    if row.len() != paths.len() {
+        return;
+    }
+    let shape = super::outline::Shape::of(surface);
+    for k in 0..row.len() {
+        let next = (k + 1) % row.len();
+        let corner = &solid.vertices[solid.edges[row[k].edge].ends[usize::from(row[k].forward)]];
+        let (still, stays) = (holds(k, paths), holds(next, paths));
+        if still && stays || pole_at(surface, corner.p) {
+            continue;
+        }
+        let (end, start) = (paths[k].1.at(ends(k)[1]), paths[next].1.at(ends(next)[0]));
+        let turns: Uv = std::array::from_fn(|i| {
+            shape.periods[i].map_or(0.0, |turn| ((start[i] - end[i]) / turn).round() * turn)
+        });
+        let there: Uv = std::array::from_fn(|i| start[i] - turns[i]);
+        let between: Uv = std::array::from_fn(|i| 0.5 * (end[i] + there[i]));
+        // Farther apart than the corner is loose, they are two places.
+        let near = 2.0 * (corner.tol + CLOSE);
+        let p = surface.point(end);
+        if [between, there]
+            .iter()
+            .any(|uv| dist(surface.point(*uv), p) > near)
+        {
+            continue;
+        }
+        let at = match (still, stays) {
+            (true, _) => end,
+            (_, true) => there,
+            _ => between,
+        };
+        let mut put = |k: usize, last: bool, at: Uv| {
+            if let Trace::Fit(s) = &mut paths[k].1
+                && let Some(c) = if last {
+                    s.controls.last_mut()
+                } else {
+                    s.controls.first_mut()
+                }
+            {
+                *c = at;
+            }
+        };
+        if !still {
+            put(k, row[k].forward, at);
+        }
+        if !stays {
+            put(
+                next,
+                !row[next].forward,
+                std::array::from_fn(|i| at[i] + turns[i]),
+            );
+        }
+    }
+}
+
 /// Moves whole loops by turns: the first to start in the first turn from
 /// zero, and each other one to lie in the first one's window. On the arc of a
 /// turned face's profile, to the turn the arc is written on.
@@ -1146,6 +1218,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                     }
                 }
             }
+        }
+        for (row, own) in face.loops.iter().zip(&mut traces) {
+            meet(&written, solid, row, own);
         }
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {

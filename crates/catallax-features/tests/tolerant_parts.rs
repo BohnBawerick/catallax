@@ -3822,6 +3822,112 @@ fn place(at: [f64; 3]) -> [String; 3] {
 /// point at each pole.
 const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
 
+/// The corners of a file's outlines where the paths of two edges in the
+/// parameters of a face miss each other by a last digit.
+fn loose_corners(bytes: &[u8]) -> Vec<String> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let entities: std::collections::BTreeMap<&str, &str> = text
+        .lines()
+        .filter_map(|line| line.strip_suffix(';')?.split_once('='))
+        .collect();
+    let ids = |id: &str| -> Vec<String> {
+        entities[id]
+            .split(|c: char| !(c == '#' || c.is_ascii_digit()))
+            .filter(|token| token.starts_with('#') && token.len() > 1)
+            .map(str::to_owned)
+            .collect()
+    };
+    let is = |id: &str, kind: &str| entities[id].starts_with(kind);
+    let place = |id: &str| -> Vec<f64> {
+        let body = entities[id];
+        body[body.rfind('(').unwrap() + 1..body.len() - 2]
+            .split(',')
+            .map(|x| x.trim().parse().unwrap())
+            .collect()
+    };
+    let mut faults = Vec::new();
+    for face in entities.keys().filter(|id| is(id, "ADVANCED_FACE(")) {
+        let of = ids(face);
+        let (surface, bounds) = of.split_last().unwrap();
+        for bound in bounds {
+            let row = &ids(bound)[0];
+            if !is(row, "EDGE_LOOP(") {
+                continue;
+            }
+            // Where each use starts and ends, if its path is a spline.
+            let ends: Vec<Option<[Vec<f64>; 2]>> = ids(row)
+                .iter()
+                .map(|used| {
+                    let edge = &ids(used)[0];
+                    let curve = &ids(edge)[2];
+                    let paths: Vec<String> = ids(curve)[1..]
+                        .iter()
+                        .filter(|path| is(path, "PCURVE(") && ids(path)[0] == *surface)
+                        .cloned()
+                        .collect();
+                    let [path] = &paths[..] else { return None };
+                    let line = &ids(&ids(path)[1])[0];
+                    if !is(line, "B_SPLINE_CURVE") {
+                        return None;
+                    }
+                    let points = ids(line);
+                    let two = [place(&points[0]), place(&points[points.len() - 1])];
+                    let [a, b] = two;
+                    Some(if entities[used.as_str()].ends_with(".T.)") {
+                        [a, b]
+                    } else {
+                        [b, a]
+                    })
+                })
+                .collect();
+            for k in 0..ends.len() {
+                let (Some(one), Some(next)) = (&ends[k], &ends[(k + 1) % ends.len()]) else {
+                    continue;
+                };
+                let gap = (one[1][0] - next[0][0]).hypot(one[1][1] - next[0][1]);
+                // A turn or a pole is a gap that is meant.
+                if gap > 0.0 && gap < 1e-3 {
+                    faults.push(format!("{face}: {:?} and {:?}", one[1], next[0]));
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// Two edges that meet at a corner of a face meet in its parameters too, to
+/// the last digit. OpenCASCADE takes a gap there for a pole, and meshes the
+/// hole in place of the ball around it.
+#[test]
+fn the_edges_of_an_outline_meet_in_its_parameters() {
+    let ball = part(SPLINE_BALL);
+    let mut faults = Vec::new();
+    for (name, at) in [
+        ("up and along", [30.7, 30.2, 19.1]),
+        ("nearer the pole", [30.3, 30.1, 24.0]),
+        ("down", [18.9, 17.6, 5.8]),
+    ] {
+        for kind in ["union", "subtract"] {
+            let steps = [
+                slab("b", at, [12.0, 13.0, 14.0]),
+                boolean("made", kind, "part", "b"),
+            ];
+            match ball.build(&steps).0 {
+                Ok(EvaluationOutcome::Tolerant(result)) => faults.extend(
+                    loose_corners(result.step_bytes().unwrap())
+                        .into_iter()
+                        .map(|fault| format!("{name}, {kind}: {fault}")),
+                ),
+                other => faults.push(format!(
+                    "{name}, {kind}: {:?}",
+                    other.map(|_| "not tolerant")
+                )),
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 /// A hollow that a spline ball leaves in a block is a body like any other:
 /// it is written, read again and is the block without the ball, alone and
 /// with something joined inside it or far from it. Its one face has an edge

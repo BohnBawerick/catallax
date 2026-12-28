@@ -484,14 +484,23 @@ impl EditSolid {
 }
 
 /// What one body of an opened file weighs, over its own faces
-/// ([`EditSolid::weigh`]).
+/// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
 pub fn weigh_opened(
     opened: &OpenedStep,
     index: usize,
     within: f64,
     dec: &mut Decider,
-) -> Result<catallax_measure::weigh::Weight, Refusal> {
-    opened_body(opened, index, &|_| Vec::new(), dec)?.weigh(within, dec)
+) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    let names = std::cell::RefCell::new(Vec::new());
+    let named = |name: &str| {
+        names.borrow_mut().push(name.to_owned());
+        Vec::new()
+    };
+    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    // A body read a second way was named from the start again.
+    let mut names = names.into_inner();
+    let last = names.len() - weight.faces.len();
+    Ok((weight, names.split_off(last)))
 }
 
 /// Reads one body of an opened file, whichever way it was opened.

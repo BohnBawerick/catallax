@@ -33,7 +33,9 @@ fn weight(outcome: &EvaluationOutcome) -> Weight {
             weigh_body(&built.model, built.result, WITHIN, dec)
         }
         EvaluationOutcome::Numerical(built) => weigh_numerical(built.body(), WITHIN, dec),
-        EvaluationOutcome::Tolerant(built) => edit::weigh_opened(built.opened(), 0, WITHIN, dec),
+        EvaluationOutcome::Tolerant(built) => {
+            edit::weigh_opened(built.opened(), 0, WITHIN, dec).map(|found| found.0)
+        }
     });
     found.unwrap_or_else(|error| panic!("{error:?} {work:?}"))
 }
@@ -52,7 +54,7 @@ fn an_exact_part_and_its_file_weigh_what_is_proved_of_it() {
     for text in [
         include_str!("../../../parts/P1-bracket.json"),
         include_str!("../../../parts/P3-filleted-boss.json"),
-        include_str!("../../../parts/P5-flanged-housing.json"),
+        include_str!("../../../parts/P4-shelled-tray.json"),
     ] {
         let recipe = Recipe::parse(text).unwrap();
         let outcome = evaluated(&recipe);
@@ -74,7 +76,8 @@ fn an_exact_part_and_its_file_weigh_what_is_proved_of_it() {
             dec,
         )
         .unwrap();
-        let read = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        let (read, faces) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        assert_eq!(faces.len(), model.faces_of_body(body).len());
         for (way, found) in [("built", weight(&outcome)), ("opened", read)] {
             let name = format!("{} {way}", recipe.name);
             let known = |x: &catallax_measure::Enclosure| x.lo.to_f64_nearest();

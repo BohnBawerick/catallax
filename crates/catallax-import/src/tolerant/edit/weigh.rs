@@ -6,7 +6,7 @@ use catallax_measure::weigh::{self, Boundary, Carrier, Path, RoundSkin, Way, Wei
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::Jet;
 
-use super::geom::{Curve, Surface, Uv, V, on_axis};
+use super::geom::{Curve, Surface, Uv, V};
 use super::outline::Shape;
 use super::solid::Solid;
 

@@ -7,7 +7,7 @@
 - **Root cause.** An exact wall is built face by face: each face is moved, and its edges are looked for where the same neighbours meet again. That needs an exact offset, which a spline face does not have. It also needs every face to survive, and a wall changes that: a rounding tighter than the wall leaves nothing, its neighbours meet instead, and round an inner corner there is a surface that no face of the part becomes.
 - **Class.** Every solid whose faces the tolerance path can read, with any set of open faces. Nothing asks where a body came from.
 - **Method.** The inner side is the set of points whose nearest kept point is exactly the wall away (Federer, *Curvature measures*, 1959). Three kinds of sheet hold all of it: moved faces, pipes about edges and balls about corners. All of them, and the openings, are cut along each other. A part of a sheet stays where a step away from the body is a step away from every kept face. That distance is measured to the body's own faces and knows nothing of how the sheets were made. The parts that stay close the hollow, and with the outer faces and the rims of the openings they are the wall.
-- **Sources.** Cutting many faces along each other at once is OpenCASCADE's general fuse ([specification](https://dev.opencascade.org/doc/overview/html/specification__boolean_operations.html)). A point where a face is curved more tightly than the distance has nearer points of the same face beside it (do Carmo, *Differential Geometry of Curves and Surfaces*, 1976, section 3.5), so what folds over is never the nearest and falls out by the same test. Smooth spline skins are moved and proved as [SURFACE-BODIES.md](../SURFACE-BODIES.md#moving-a-whole-skin) says.
+- **Sources.** Cutting many faces along each other at once is OpenCASCADE's general fuse ([specification](https://dev.opencascade.org/doc/overview/html/specification__boolean_operations.html)). A point where a face is curved more tightly than the distance has nearer points of the same face beside it (do Carmo, *Differential Geometry of Curves and Surfaces*, 1976, section 3.5), so what folds over is never the nearest and falls out by the same test. The cut is only as good as the list of what can cross, so that list is proved. A pair of sheets is left out where a plane parts every two parts of them that are near each other, or where the two are one smooth sheet at an edge or corner they share. What a proof leaves open is cut. A sheet that runs into itself is parted first. For a turned face that is asked of its profile in the plane through the axis: a run of the profile whose directions lie within less than half a turn cannot come back. For a spline or a pipe it is asked of its parts. Smooth spline skins are moved and proved as [SURFACE-BODIES.md](../SURFACE-BODIES.md#moving-a-whole-skin) says.
 - **What it replaces.** The refusal `features.tolerant-input` of these steps. The exact constructions stay for exact parts, and an opened part with an exact model comes here only where they have no construction.
 
 ## What the files showed
@@ -17,6 +17,11 @@
 | A hex nut with two corners at one place | The file joins them with an edge of no length | Corners no farther apart than they state are one before anything is moved |
 | A socket screw with a corner a few billionths of a mm off its faces | The ball about the corner is nearer to the faces by as much | How far each edge and corner lies off its faces is measured, and the test allows for that and no more |
 | A pen cap with circles turned about an axis | The circle's two radii differ in the last digit, so it was not taken for one | Radii that differ by rounding are one. A turned circle or line is the ring, ball, cylinder, cone or plane it makes |
+| A flat face with a hook that comes back under it, in one face | Two faces with a common edge were taken not to cross anywhere else | They are proved to share the edge only, or are cut along each other elsewhere |
+| A groove that closes when its body is grown, turned and drawn out | A sheet was never held against itself | It is parted between the places that meet, and each part carries its own piece of the curve into the file |
+| A pin with a waist, a round at a pin's foot, a ring grown over its hole | A turned face past its axis was refused, with a largest wall that was none | It ends on the axis in a point |
+| A neck 0.5 mm wide in a smooth form | Two sides of a smooth skin that would meet refused the whole wall | They are cut along each other, and the neck stays solid |
+| A drinks can | A corner needs a ball where little of it shows, less than the spacing of the directions tried. A cut with wall on both sides was left in the rim | Directions between the ball's own arcs are tried too. A face is joined again across a cut that parts nothing |
 | A button head screw | The inner side touches, far outside the faces, the surface it was moved from | The wall is put together with its hollow in one go. Two of its shells that are proved apart are not searched for shared curves |
 
 ## Judged from outside
@@ -25,29 +30,33 @@ OpenCASCADE 8.0.1 read each result, checked it, and measured the distance from p
 
 | Parts | Walls | Right | Refused | Wrong | Points | Farthest off |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Own parts: roundings, bevels, bosses, pockets, drilled holes, steps, cones, a ball, lofts, a turned vase, a wavy prism, closed and with one to three openings, and grown and shrunk | 57 | 57 | 0 | 0 | 16,982 | 0.0000045 mm |
-| 131 files at random from a public library of parts, each closed and with one opening | 262 | 257 | 5 | 0 | 59,270 | 0.0000033 mm |
-| 9 more files from it, chosen for spline, turned or swept faces | 18 | 10 | 8 | 0 | 5,891 | 0.0000032 mm |
+| Own parts: roundings, bevels, bosses, pockets, drilled holes, steps, cones, a ball, lofts, a turned vase, a wavy prism, closed and with one to three openings, and grown and shrunk | 66 | 66 | 0 | 0 | 35,642 | 0.0000045 mm |
+| 131 files at random from a public library of parts, each closed and with one opening | 262 | 257 | 5 | 0 | 59,269 | 0.0000033 mm |
+| 9 more files from it, chosen for spline, turned or swept faces | 18 | 12 | 6 | 0 | 21,714 | 0.0000033 mm |
 
 A judge that cannot see a fault proves nothing: asked for a wall of 2.001 mm on the mouse, it reads every point as 0.001 mm off.
 
-The wall was 3 % of each public part's smallest size. The five refusals in the random files are three parts: a shared curve that is not followed closely enough (two), two faces that run along each other too closely to tell apart (one), and a boundary in the file that all but touches itself (two). In the last row four walls are too thick for a tight curve, and the place and limit are named. Two have an edge where a rounding runs out into a flat face, and two have a spline face with knots 0.00000007 apart, which is refused as too tight without a limit.
+On the hex nut OpenCASCADE reads three points as 0.01 to 0.055 mm too far. The file closes the nut's bevels with an edge of no length, and OpenCASCADE takes the foot of those points for outside the face. A point that seems too far is therefore measured a second way: its foot on each surface, with the face's outline taken from its edges in space. There the wall is right.
+
+The parts that a moved face crosses itself or its neighbour on have a judge of their own, in `walls_in_parts.rs`. Each is drawn as a profile, written to a STEP file or built by exact steps, and up to 38,000 points of the result are held to the distance from the profile alone. All 43 walls and moves of these parts are right, and a distance 0.02 mm off is found.
+
+The wall was 3 % of each public part's smallest size. The five refusals in the random files are three parts: a shared curve that is not followed closely enough (two), two faces that run along each other too closely to tell apart (one), and a boundary in the file that all but touches itself (two). In the last row two walls are too thick for a tight curve, and the place and limit are named. Two have an edge where a rounding runs out into a flat face, and two have a spline face with knots 0.00000007 apart, which is refused as too tight without a limit.
 
 ## The agreed parts
 
 The recipe builds the form, hollows it and is judged as above. The expected volumes come from a separate program: Peters' construction in numpy, with the inner side as the outer one moved by the wall.
 
-| Part | Wall | Expected | Result | Work | Time |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 9.8 M | 47 s |
-| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 16.6 M | 81 s |
-| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 18.9 M | 97 s |
-| Mouse, closed | 2 mm | | 33,219.12 mm³ | 8.8 M | 57 s |
-| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 5.9 M | 29 s |
-| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 16.4 M | 117 s |
-| Grip, grown | 2 mm | | 130,051.85 mm³ | 11.4 M | 55 s |
+| Part | Wall | Expected | Result | Work |
+| --- | ---: | ---: | ---: | ---: |
+| Mouse, open below | 2 mm | 21,459.5 mm³ of wall | 21,459.51 mm³ | 9.7 M |
+| Bottle, open at the mouth | 1.5 mm | 648.6 ml inside | 648.605 ml | 16.5 M |
+| Bottle, open at both ends | 1.5 mm | | 653.249 ml | 18.8 M |
+| Mouse, closed | 2 mm | | 33,219.12 mm³ | 8.7 M |
+| Palm stone, closed | 2 mm | | 35,971.81 mm³ | 5.6 M |
+| Joint, closed | 1.5 mm | | 23,565.83 mm³ | 15.6 M |
+| Grip, grown | 2 mm | | 130,051.85 mm³ | 11.3 M |
 
-The times are of the whole recipe with the form, on a shared machine with more jobs than cores. No point of these is off by more than 0.0000037 mm.
+No point of these is off by more than 0.0000037 mm.
 
 | Asked | Refused at | Largest that works |
 | --- | --- | ---: |
@@ -55,10 +64,26 @@ The times are of the whole recipe with the form, on a shared machine with more j
 | Pod, closed, 2 mm | (69.43, -5.91, 5.44) | 1.08 mm |
 | Mouse, open below, 12 mm | (-52.07, -15.47, 11.76) | 4.46 mm |
 
-A wall on one of the random public parts took 0.22 s at the middle, less than 0.9 s for nine in ten, and 222 s at most. The sprocket among the nine files took 654 s.
+## Time
+
+Whole recipes with their forms, before and after the changes above, one after the other on one GitHub runner. The two builds give the same bodies.
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| Mouse, open below | 25 s | 18 s |
+| Bottle, open at the mouth | 42 s | 29 s |
+| Joint, closed | 54 s | 47 s |
+| Sprocket of 109 sheets | 557 s | 132 s |
+
+- The nearest point of a turned face rebuilt and sorted the pieces of the profile on every call. It took four fifths of the time of a wall on a turned part. The pieces are read once now, and the point is found by the slope between them. A wall of 0.15 mm on a turned ring with one spline face took over 200 s and takes half a second.
+- A line was held against the whole of every surface. It is held only where it goes through a box of the surface.
+- The two sides of a thin wall are proved apart from the parts of both, and no shared curve is searched for.
+
+A wall on one of the random public parts took 0.17 s at the middle, less than 0.9 s for nine in ten, and 149 s at most, on a shared machine with more jobs than cores. A unit of work takes 1.0 microseconds at the middle and 23 at most there. It took over 100 on the turned ring before.
 
 ## What is left
 
 - An edge along which a rounding runs out into a flat face, or that turns from hollow to round, is refused. The end of a round can leave such an edge: a block with a pocket whose rim is rounded grows by 0.5 mm as it should, and its wall of 2 mm is refused.
 - The largest wall is 5 to 15 % under the true limit on a skin of spline faces, so a wall just under the limit is refused.
-- Pairs of sheets 2 mm apart are still searched, and every pair of shells is compared. A sprocket of 109 sheets, right in the table above, took 654 s, most of it there.
+- A spline face that is curved too tightly for the wall in a part of it is refused, where a cylinder or a turned face of the same shape vanishes and lets its neighbours meet.
+- Most of the time of a smooth form is spent on moving its skin and on reading the written file back.

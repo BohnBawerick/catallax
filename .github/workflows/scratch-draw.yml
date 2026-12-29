@@ -70,8 +70,8 @@ jobs:
           git checkout 3d8a779e600f32ae3a42dc66ce544639d3ec6759 -- $(git ls-tree -d --name-only 3d8a779e600f32ae3a42dc66ce544639d3ec6759 crates/ | sed 's#$#/src#')
       - if: matrix.fault == 'unjoined'
         run: |
-          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs; ! git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs
-          grep -c '&& false' crates/catallax-mesh/src/preview/crease.rs
+          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs
+          if git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs; then echo 'nothing was changed'; exit 1; fi
       - if: matrix.fault == 'uncharged'
         run: |
           sed -i 's/dec.charge_traversal(/dec.charge_traversal(0 * /; s/dec.charge_work(1)/dec.charge_work(0)/' crates/catallax-mesh/src/preview/*.rs
@@ -153,7 +153,8 @@ jobs:
           cargo build --release -p catallax-features --example draw_time --example guard_probe
           cp target/release/examples/draw_time probes/head
           cp target/release/examples/guard_probe probes/guard
-          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs; ! git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs
+          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs
+          if git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs; then echo 'nothing was changed'; exit 1; fi
           cargo build --release -p catallax-features --example draw_time
           cp target/release/examples/draw_time probes/unjoined
           chmod +x probes/*

@@ -89,7 +89,7 @@ pub(super) fn turned_circle(f: &Frame, circle: &Curve) -> Option<Surface> {
     let (Curve::Ellipse { f: own, .. }, Some(r)) = (circle, circle.radius()) else {
         return None;
     };
-    if dot(own.z, f.z).abs() > 1e-12 || dot(sub(own.o, f.o), own.z).abs() > 1e-9 {
+    if dot(own.z, f.z).abs() > 1e-9 || dot(sub(own.o, f.o), own.z).abs() > 1e-9 {
         return None;
     }
     let [x, y, height] = f.local(own.o);

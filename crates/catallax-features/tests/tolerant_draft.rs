@@ -403,8 +403,17 @@ fn a_hole_ends_where_its_walls_meet() {
     let wall = named(&holed, |name| {
         name.contains("hole") && name.contains("side")
     });
+    // A file with few digits has the wall's axis a little off the pull.
+    let few = [1e-5, 0.0, 1.0];
+    let along = Draft {
+        pull: few,
+        neutral: [[20.0, 15.0, 20.0], few],
+        ..draft
+    };
+    let found = volume(&drafted(&holed, &wall, &along));
+    near("few digits", found, 24000.0 - 25.0 * PI * 10.0 / 3.0);
     let leaning = Draft {
-        neutral: [[20.0, 15.0, 20.0], [1e-5, 0.0, 1.0]],
+        neutral: [[20.0, 15.0, 20.0], few],
         ..draft
     };
     let refused = holed.draft(&wall, &leaning, None, dec).unwrap_err();

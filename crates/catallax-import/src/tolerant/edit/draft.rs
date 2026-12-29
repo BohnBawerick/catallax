@@ -131,8 +131,16 @@ impl Law {
             other => other.axis(),
         };
         let level = norm(cross(self.normal, self.pull)) <= 1e-9;
+        // Every line of the wall leans the same way from the pull, and starts on the curve
+        // in the neutral plane. Where a cylinder leans from the pull by a small angle, as
+        // one whose file has few digits, that curve is a circle but for the square of the
+        // angle, and the lines make a cone about the pull.
+        let lean = match &**own {
+            Surface::Cylinder { r, .. } => (1e-7 / r.max(1.0)).sqrt(),
+            _ => 1e-7,
+        };
         match axis {
-            Some((o, z)) if level && norm(cross(z, self.pull)) <= 1e-7 => {
+            Some((o, z)) if level && norm(cross(z, self.pull)) <= lean => {
                 self.round(read, face, (o, z), dec)
             }
             _ => self.ruled(read, face, dec),
@@ -235,12 +243,8 @@ impl Law {
         dec: &mut Decider,
     ) -> Result<Side, Refusal> {
         let f = &read.solid.faces[face];
-        let up = if dot(z, self.pull) > 0.0 {
-            z
-        } else {
-            mul(z, -1.0)
-        };
-        let centre = along(o, up, -self.height(o) / dot(up, self.normal));
+        let centre = along(o, z, -self.height(o) / dot(z, self.normal));
+        let up = self.pull;
         let points = Self::points(read, face);
         let radii: Vec<f64> = match &*f.surface {
             Surface::Cylinder { r, .. } => vec![*r],
@@ -2241,7 +2245,15 @@ impl Plan {
         let uv = surface.foot(e.curve.point(e.middle()), None).uv;
         let (_, du, dv) = surface.at(uv);
         let scale = [norm(du), norm(dv)];
-        let turn = surface.periods()[0].map(|turn| turn * scale[0]);
+        // A spline surface that closes comes back to its start as a round one does.
+        let turn = match &**surface {
+            Surface::Patch(patch) if patch.closed()[0] => {
+                let [from, to] = patch.domain()[0];
+                Some(to - from)
+            }
+            _ => surface.periods()[0],
+        };
+        let turn = turn.map(|turn| turn * scale[0]);
         scale.iter().all(|s| *s > 1e-6).then(|| Self {
             surface: Arc::clone(surface),
             same: f.same,
@@ -2255,7 +2267,11 @@ impl Plan {
     fn flat(&self, p: V, near: Uv) -> Uv {
         let seed = [near[0] / self.scale[0], near[1] / self.scale[1]];
         let uv = self.surface.foot(p, Some(seed)).uv;
-        [uv[0] * self.scale[0], uv[1] * self.scale[1]]
+        let [u, v] = [uv[0] * self.scale[0], uv[1] * self.scale[1]];
+        let whole = self
+            .turn
+            .map_or(0.0, |turn| ((near[0] - u) / turn).round() * turn);
+        [u + whole, v]
     }
 
     /// The way the face looks at a point of it.
@@ -2317,11 +2333,33 @@ impl Outline {
         if let Some(turn) = plan.turn
             && span[1][0] - span[0][0] > 0.9 * turn
         {
-            let middle = 0.5 * (span[0][0] + span[1][0]);
-            span[0][0] = middle - 0.5 * turn;
-            span[1][0] = middle + 0.5 * turn;
+            // A spline surface has its border where it is.
+            let start = match &*plan.surface {
+                Surface::Patch(patch) => patch.domain()[0][0] * plan.scale[0],
+                _ => 0.5 * (span[0][0] + span[1][0] - turn),
+            };
+            span[0][0] = start;
+            span[1][0] = start + turn;
         }
         Some(Self { plan, chords, span })
+    }
+
+    /// The surface with its border opposite the outline, where a spline surface that
+    /// closes has it across the outline.
+    fn rolled(&self) -> Option<Surface> {
+        let Surface::Patch(patch) = &*self.plan.surface else {
+            return None;
+        };
+        let [from, to] = patch.domain()[0];
+        let [low, high] = [0, 1].map(|k| self.span[k][0] / self.plan.scale[0]);
+        let near = 1e-9 * (to - from);
+        if self.plan.turn.is_none() || self.whole_turn() || low >= from + near && high <= to - near
+        {
+            return None;
+        }
+        let cut = 0.5 * (low + high - (to - from));
+        let cut = from + (cut - from).rem_euclid(to - from);
+        Some(Surface::Patch(patch.rolled(0, cut)))
     }
 
     /// Whether the outline goes round less than nothing: the two rims of a narrow face
@@ -2602,10 +2640,17 @@ fn once_round(
         } else {
             None
         };
-        let long = long.unwrap_or_else(|| Arc::clone(own));
-        let Some(outline) = Outline::of(read, face, &long) else {
+        let mut long = long.unwrap_or_else(|| Arc::clone(own));
+        let Some(mut outline) = Outline::of(read, face, &long) else {
             continue;
         };
+        if let Some(rolled) = outline.rolled() {
+            long = Arc::new(rolled);
+            let Some(again) = Outline::of(read, face, &long) else {
+                continue;
+            };
+            outline = again;
+        }
         if let Some(rows) = outline.sheet(room, &mut sheets) {
             // Faces of one surface still have one.
             for f in &mut sheets.faces {

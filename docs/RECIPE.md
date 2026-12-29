@@ -1591,7 +1591,7 @@ Each face of the inner side is named `inner.of`, `round.edge` or `round_corner.v
 
 A wall that does not fit is refused with `tolerant.too-thick`, the place, and the largest wall that works where one was found: where a spline face is curved too tightly, where an edge bends too tightly for the pipe about it, and where nothing is left inside. Where several places are too tight, the figure is the smallest, whichever face comes first. For a skin of spline faces it is [proved](SURFACE-BODIES.md#moving-a-whole-skin), and it is 5 to 15 % under the true limit. Other refusals: `tolerant.level-edge` for an edge that runs out into a smooth face or turns from hollow to round, which is not supported yet, `tolerant.lost-face` for an opening that names no face, and `tolerant.section` where the moved faces do not close.
 
-**Drafted walls.** `draft` follows its definition in section [4.10](#410-draft). The lines from the neutral curve make a plane for a flat wall, a cone for a wall round the pull where the neutral plane is square to the pull, and a ruled spline for any other wall, within 0.000001 mm of the lines. A `draft` on an opened part with an exact model is built this way too where the exact step has no construction for it.
+**Drafted walls.** `draft` follows its definition in section [4.10](#410-draft). The lines from the neutral curve make a plane for a flat wall, a cone for a wall round the pull where the neutral plane is square to the pull, also where a cylinder leans from the pull by the last digits of its file, and a ruled spline for any other wall, within 0.000001 mm of the lines. A `draft` on an opened part with an exact model is built this way too where the exact step has no construction for it.
 
 | Where | What the draft does |
 |---|---|

@@ -167,6 +167,13 @@ impl<'a> Projector<'a> {
         })
     }
 
+    /// The places along one parameter where the surface can turn sharply, all the way
+    /// across: see [`catallax_shapes::binary64::Axis::corners`].
+    pub(crate) fn corners(&self, axis: usize) -> Vec<f64> {
+        let spline = self.spline.as_ref();
+        spline.map_or_else(Vec::new, |patch| patch.corners(axis))
+    }
+
     pub(crate) fn canonical(&self, mut uv: Uv) -> Uv {
         for (i, coord) in uv.iter_mut().enumerate() {
             if let Some(period) = self.periods[i] {

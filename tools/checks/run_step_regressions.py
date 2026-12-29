@@ -1,103 +1,84 @@
 #!/usr/bin/env python3
-"""Run one deterministic, duration-balanced shard of fast STEP regressions."""
+"""Runs the STEP checks that OpenCASCADE judges, several files at a time.
+
+    run_step_regressions.py --quick        # those of a merge: no build of their own, a minute at most
+    run_step_regressions.py --shard 1/2    # one machine's share of all of them
+
+They need target/release/catallax-verify and a Python with cadquery-ocp. Files that build test
+programs share one machine, so that each program is built once.
+"""
 import argparse
-from collections import Counter
+import concurrent.futures
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
-import unittest
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_DIR = ROOT / 'tools' / 'step-regressions'
-SHARD_COUNT = 4
-
-# Median module elapsed seconds from unittest result timestamps in the five
-# latest successful main CI runs on 18 Dec 2026. New or unobserved modules use
-# two seconds per discovered test as their initial estimate.
-MODULE_SECONDS = {
-    'test_trimmed_planar_offsets': 397.0,
-    'test_boolean_face_thicken': 324.0,
-    'test_g2_fillets': 265.0,
-    'test_draft_oblique': 237.0,
-    'test_fillet_coverage': 216.0,
-    'test_p5_flanged_housing': 136.0,
-    'test_p3_round_charts': 127.0,
-    'test_ring_fillets': 97.0,
-    'test_seam_contract': 50.0,
-    'test_certified_spline_seams': 26.0,
-    'test_partial_periodic_trims': 25.0,
-    'test_circular_sphere_limits': 22.0,
-    'test_fillet_over_fillet': 22.0,
-    'test_oblique_fillets': 17.0,
-    'test_polygon_limits': 15.0,
-    'test_mixed_openings': 11.0,
-    'test_coaxial_fillets': 6.0,
-    'test_wedge_steps': 6.0,
-    'test_skew_corner': 6.0,
-    'test_hole_placements': 6.0,
-    'test_m10_spline_boolean': 4.0,
-    'test_draft_preserved_bore': 4.0,
-    'test_spline_prism_shell': 4.0,
-    'test_draft_preserved_boss': 4.0,
-    'test_step_import': 4.0,
-    'test_strip_ends': 4.0,
-    'test_periodic_bands': 3.0,
-    'test_open_spherical_cap': 3.0,
-    'test_ball_corner': 3.0,
-    'test_chamfer_corner': 3.0,
-    'test_narrow_steps': 2.0,
-    'test_draft_steps': 2.0,
-    'test_oblique_cylinder_shell': 2.0,
-    'test_numerical_step': 2.0,
-    'test_fillet_oblique_cone': 1.0,
-    'test_spline_cap_shell': 1.0,
-    'test_draft_annular': 1.0,
-    'test_loopless_faces': 1.0,
-    'test_sub_tolerance_edges': 1.0,
-    'test_spline_sweeps': 1.0,
-    'test_saved_view_consumer': 0.0,
-    'test_census_void_roots': 0.0,
+TESTS = ROOT / 'tools' / 'step-regressions'
+# A merge takes the files under this.
+QUICK = 60
+# Seconds of the files that take ten or more, on a GitHub machine on 28 Dec 2026.
+SECONDS = {
+    'slow_revolved_vase_shell': 60,
+    'test_draft_oblique': 276,
+    'test_ring_fillets': 112,
+    'test_p5_flanged_housing': 95,
+    'test_fillet_coverage': 54,
+    'test_seam_contract': 35,
+    'test_certified_spline_seams': 32,
+    'test_fillet_over_fillet': 26,
+    'test_circular_sphere_limits': 25,
+    'test_polygon_limits': 19,
+    'test_partial_periodic_trims': 18,
+    'test_oblique_fillets': 12,
+    'test_p3_round_charts': 12,
 }
 
 
-def flatten(suite):
-    for item in suite:
-        if isinstance(item, unittest.TestSuite):
-            yield from flatten(item)
-        else:
-            yield item
+def builds(module):
+    return re.search(r"""['"]cargo['"]""", (TESTS / f'{module}.py').read_text()) is not None
+
+
+def chosen(modules, quick, shard, shards):
+    """The files of this machine, the longest first."""
+    cost = lambda module: SECONDS.get(module, 5)
+    if quick:
+        modules = [module for module in modules if not builds(module) and cost(module) < QUICK]
+    loads, mine = [0] * shards, []
+    for module in sorted(modules, key=lambda module: (not builds(module), -cost(module), module)):
+        # All that build go to the first machine, which counts as full until the others are.
+        target = 0 if builds(module) else loads.index(min(loads))
+        loads[target] += 600 if builds(module) else cost(module)
+        if target == shard - 1:
+            mine.append(module)
+    return mine
+
+
+def run(module):
+    start = time.monotonic()
+    done = subprocess.run([sys.executable, '-B', '-m', 'unittest', '-v', module], cwd=ROOT, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env={**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), str(TESTS)])})
+    print(f'{done.stdout}{module}: {time.monotonic() - start:.0f} s', flush=True)
+    return module, done.returncode
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--shard', type=int, required=True, choices=range(1, SHARD_COUNT + 1))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--quick', action='store_true')
+    parser.add_argument('--shard', default='1/1')
     args = parser.parse_args()
-
-    sys.path[:0] = [str(ROOT), str(TEST_DIR)]
-    suite = unittest.defaultTestLoader.discover(
-        str(TEST_DIR), pattern='test*.py', top_level_dir=str(TEST_DIR))
-    cases = list(flatten(suite))
-    tests_by_module = {}
-    for case in cases:
-        module = case.id().split('.', 1)[0]
-        tests_by_module.setdefault(module, []).append(case)
-
-    weights = {
-        module: MODULE_SECONDS.get(module, 2.0 * len(module_cases))
-        for module, module_cases in tests_by_module.items()
-    }
-    assignments = [[] for _ in range(SHARD_COUNT)]
-    loads = [0.0] * SHARD_COUNT
-    for module in sorted(tests_by_module, key=lambda name: (-weights[name], name)):
-        shard = min(range(SHARD_COUNT), key=loads.__getitem__)
-        assignments[shard].append(module)
-        loads[shard] += weights[module]
-
-    selected = set(assignments[args.shard - 1])
-    shard_cases = [case for case in cases if case.id().split('.', 1)[0] in selected]
-    print(f'Shard {args.shard}/{SHARD_COUNT}: {len(shard_cases)} tests, '
-          f'{len(selected)} modules, estimated {loads[args.shard - 1]:.0f}s')
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(shard_cases))
-    return 0 if result.wasSuccessful() else 1
+    shard, shards = map(int, args.shard.split('/'))
+    modules = chosen(sorted(path.stem for path in TESTS.glob('*.py') if path.stem.startswith(('test_', 'slow_'))),
+                     args.quick, shard, shards)
+    with concurrent.futures.ThreadPoolExecutor(4) as pool, concurrent.futures.ThreadPoolExecutor(1) as one:
+        tasks = [(one if builds(module) else pool).submit(run, module) for module in modules]
+        failed = [module for module, code in (task.result() for task in tasks) if code]
+    print(f"{len(modules)} files, {len(failed)} failed{': ' if failed else ''}{', '.join(failed)}")
+    return 1 if failed or not modules else 0
 
 
 if __name__ == '__main__':

@@ -6,17 +6,11 @@ name: macos threads
 # catches it. These tests drive every run-ahead site with helper threads.
 
 on:
-  pull_request:
-  push:
-    branches: [main, 'release/**']
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: macos-threads-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"

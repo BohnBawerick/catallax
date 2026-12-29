@@ -9,9 +9,11 @@ mod step_ways;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_tolerant_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_step, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Number, Pose, StepId};
+use step_file::{DOWN, File, X, Z};
+use step_parts::{drum_with, plate_with};
 use step_ways::ways;
 
 /// Opens in `pose` with no work left for a proof, so what opens is the
@@ -102,6 +104,67 @@ fn every_way_of_writing_a_form_is_drawn_as_its_true_solid() {
             // Sixteen straight steps round a rim leave out 2.6 % of its disc.
             Ok(volume) if (volume - way.volume).abs() < 0.03 * way.volume => {}
             found => wrong.push(format!("{}: {found:?}, not {}", way.name, way.volume)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The picture made of the file's own faces, before any solid is proved. It may
+/// refuse a form it does not read, but never draws another shape. Arcs and rims
+/// on plain circles it always draws, whichever way the circle turns and wherever
+/// it starts.
+#[test]
+fn a_file_is_drawn_from_its_own_faces_as_its_true_solid() {
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.005").unwrap(),
+        angular_deviation: None,
+        max_vertices: 100_000,
+    };
+    let half = 0.8_f64.asin();
+    let segment = 6.25 * half - 3.0;
+    let mut plain = Vec::new();
+    for along in [true, false] {
+        let axis = if along { Z } else { DOWN };
+        // One start is clear of the arc, the other in its middle.
+        for (place, start) in [("clear of", [0.0, 1.0, 0.0]), ("over", [0.0, -1.0, 0.0])] {
+            let source = plate_with(
+                |f: &mut File, z| (f.on("CIRCLE", [[2.0, 1.5, z], axis, start], "2.5"), along),
+                |f, _| {
+                    let frame = [[2.0, 1.5, 0.0], Z, X];
+                    (f.on("CYLINDRICAL_SURFACE", frame, "2.5"), true)
+                },
+            );
+            let name = format!("arc {place} its circle's start, along it: {along}");
+            plain.push((name, source, 12.0 + segment));
+        }
+        let source = drum_with(
+            1.5,
+            [2.0; 2],
+            |f, z, radius| {
+                let at = f.vertex([radius, 0.0, z]);
+                let circle = f.on("CIRCLE", [[0.0, 0.0, z], axis, X], &format!("{radius:?}"));
+                f.edge_along(at, at, circle, along)
+            },
+            |f| (f.on("CYLINDRICAL_SURFACE", [[0.0; 3], Z, X], "2."), true),
+        );
+        let volume = 12.0 * std::f64::consts::PI;
+        plain.push((format!("rim along its circle: {along}"), source, volume));
+    }
+    let drawn = |source: &[u8]| {
+        preview_step(source, &options, &mut Decider::default()).map(|found| solid(&found.mesh).0)
+    };
+    let mut wrong = Vec::new();
+    for (name, source, volume) in &plain {
+        let found = drawn(source);
+        if !matches!(found, Ok(found) if (found - volume).abs() < 0.03 * volume) {
+            wrong.push(format!("{name}: {found:?}, not {volume}"));
+        }
+    }
+    for way in ways() {
+        if let Ok(found) = drawn(&way.source)
+            && (found - way.volume).abs() >= 0.03 * way.volume
+        {
+            wrong.push(format!("{}: {found}, not {}", way.name, way.volume));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

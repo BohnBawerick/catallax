@@ -708,7 +708,6 @@ fn trace(
         }
     }
     // Each round halves what is not close enough, down to any corner.
-    let beside = short;
     for _ in 0..24 {
         let fit = Spline::hermite(&settled(&nodes, |t| e.curve.point(inside(t))));
         let mut more = Vec::with_capacity(nodes.len());
@@ -731,13 +730,6 @@ fn trace(
             let short = dist(from, to) <= SHORT;
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let (t, seed) = between(s);
-                // Between the reading beside a pole and the pole the path
-                // runs straight along the angle read, and the edge has no
-                // other reading there to hold it to: every one is that same
-                // place.
-                if t < a + beside[0] || t > b - beside[1] {
-                    return false;
-                }
                 let uv = fit.at(t).0;
                 let foot = read(t, seed);
                 let turned =
@@ -1314,9 +1306,10 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // and puts an edge of no length into the gap. So where the next path
         // of a boundary starts beside where the last ended, at one place of
         // the face, a fitted one of the two is moved to end where the other
-        // does: a line, a seam and a path along a border are exact and stay. Across a pole the two ends
-        // are apart by the angle between them, and stay: an edge that ends
-        // beside a pole has its path end there, and not on the pole.
+        // does: a line, a seam and a path along a border are exact and stay.
+        // Across a pole the two ends are apart by the angle between them, and
+        // stay: an edge that ends beside a pole has its path end there, and
+        // not on the pole.
         for (r, row) in face.loops.iter().enumerate() {
             let count = row.len();
             for k in 0..count {

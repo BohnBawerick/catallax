@@ -11,7 +11,7 @@ OUT gets the STEP files and made.jsonl. The families:
   cut    66 Booleans with balls, plain and as splines, and a dented spline
          plate as tool and as part
   e      spline ellipsoids and spheroids as cutting tools, volumes by formula
-  crease solids with one face that has corners in it, volumes by formula
+  crease a grooved bar whose side is one surface with corners, volume by formula
 """
 import hashlib
 import json
@@ -271,59 +271,24 @@ def dented(width, height, at, i, j, depth, up, n=24):
     return shape
 
 
-def bent(degree, points):
-    """The knots of a spline whose pieces share only their ends, each as long as the
-    way over its controls, and how often each knot is there."""
-    pieces = (len(points) - 1) // degree
-    along = [0.0]
-    for a, b in zip(points, points[1:]):
-        along.append(along[-1] + math.dist(a, b))
-    knots, mults = Array1_double(1, pieces + 1), Array1_int(1, pieces + 1)
-    for k in range(pieces + 1):
-        knots.SetValue(k + 1, along[k * degree])
-        mults.SetValue(k + 1, degree + 1 if k in (0, pieces) else degree)
-    return knots, mults
-
-
-def creased():
-    """Solids with one face that has corners in it: a profile of pieces that meet at
-    an angle, turned and swept, and a patch folded at its knots."""
-    def edge(degree, points):
-        poles = Array1_gp_Pnt(1, len(points))
-        for k, p in enumerate(points):
-            poles.SetValue(k + 1, P(*p))
-        return BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, *bent(degree, points), degree)).Edge()
-
-    # A shallow groove in a long bar, by radius and height.
-    groove = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
-    bar = turned([edge(1, [(r, 0, z) for r, z in groove]), line((20, 0, 100), (0, 0, 100)),
-                  line((0, 0, 100), (0, 0, 0)), line((0, 0, 0), (20, 0, 0))])
-    truth = sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
-                for (q, y), (r, z) in zip(groove, groove[1:]))
-    yield 'turned', bar, truth
-    yield 'net', spline_form(bar), truth
-
-    # A roof of three arches, by place and height. An arch's mean height is that of
-    # its three controls.
-    arches = [(0.0, 14.0), (2.0, 19.0), (5.0, 15.0), (8.0, 20.0), (10.0, 16.0), (12.0, 17.0), (15.0, 13.0)]
-    under = 0.0
-    for (a, p), (b, q), (c, r) in zip(arches[::2], arches[1::2], arches[2::2]):
-        # The integral of the height over the place, which moves unevenly.
-        under += ((b - a) * (3 * p + 2 * q + r) + (c - b) * (p + 2 * q + 3 * r)) / 6
-    front = BRepBuilderAPI_MakeFace(wire(
-        line((0, 0, 0), (15, 0, 0)), line((15, 0, 0), (15, 0, 13)),
-        edge(2, [(x, 0, z) for x, z in arches]), line((0, 0, 14), (0, 0, 0)))).Face()
-    yield 'swept', BRepPrimAPI_MakePrism(front, gp_Vec(0, 20, 0)).Shape(), under * 20
-
-    # The same roof bulged the other way too, as one patch, over a slanted slab.
-    poles = Array2_gp_Pnt(1, len(arches), 1, 3)
-    for i, (x, z) in enumerate(arches):
-        for j, up in enumerate((0.0, 4.0, 0.0)):
-            poles.SetValue(i + 1, j + 1, P(x, 10.0 * j, z + up))
-    (us, um), (vs, vm) = bent(2, arches), bent(2, [(0.0, 0.0), (10.0, 4.0), (20.0, 0.0)])
-    patch = BRepBuilderAPI_MakeFace(Geom_BSplineSurface(poles, us, vs, um, vm, 2, 2), 1e-7).Face()
-    slab = BRepPrimAPI_MakePrism(patch, gp_Vec(0, 0, -5)).Shape()
-    yield 'patch', slab, 15.0 * 20.0 * 5.0
+def grooved():
+    """A long bar with a shallow groove, whose whole side is one surface with sharp
+    corners in it, and its volume by formula."""
+    # By radius and height.
+    side = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
+    poles = Array1_gp_Pnt(1, len(side))
+    knots, mults = Array1_double(1, len(side)), Array1_int(1, len(side))
+    along = 0.0
+    for k, (r, z) in enumerate(side):
+        along += math.dist(side[max(k - 1, 0)], side[k])
+        poles.SetValue(k + 1, P(r, 0, z))
+        knots.SetValue(k + 1, along)
+        mults.SetValue(k + 1, 2 if k in (0, len(side) - 1) else 1)
+    profile = BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, knots, mults, 1)).Edge()
+    bar = turned([profile, line((20, 0, 100), (0, 0, 100)), line((0, 0, 100), (0, 0, 0)),
+                  line((0, 0, 0), (20, 0, 0))])
+    return bar, sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
+                    for (q, y), (r, z) in zip(side, side[1:]))
 
 
 STILL = ['1', '0', '0', '0']
@@ -541,10 +506,10 @@ def main():
         out.part(f'd-plate-{k}', file=out.file(f'd-plate-{k}', step_text(plate)))
     for name, shape, steps, truth in ellipsoids():
         out.part(f'e-{name}', file=out.file(f'e-{name}', step_text(shape)), steps=steps, truth=truth)
-    for name, shape, truth in creased():
-        # The drawing of such a face once took all of the allowance and more.
-        out.part(f'crease-{name}', file=out.file(f'crease-{name}', step_text(shape)), steps={'open': None}, chord='0.01',
-                 truth={'open': truth}, work=20_000_000)
+    bar, volume = grooved()
+    # Its drawing once took minutes, or left the side out.
+    out.part('crease-turned', file=out.file('crease-turned', step_text(bar)), steps={'open': None},
+             chord='0.01', truth={'open': volume}, work=2_000_000)
     for case in cuts():
         write_cut(out, *case)
     (out.folder / 'made.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in out.lines))

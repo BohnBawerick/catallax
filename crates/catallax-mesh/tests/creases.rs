@@ -20,6 +20,22 @@ struct Part {
     source: Vec<u8>,
     volume: f64,
     area: f64,
+    /// Of a part turned from straight pieces: how far, the largest radius and how many
+    /// pieces.
+    straight: Option<(f64, f64, usize)>,
+}
+
+impl Part {
+    /// The most triangles it may take. A chord that misses a circle by the target goes
+    /// through a known angle, and between two chords there are two triangles on each
+    /// piece and one on either end. Halving can take twice the chords needed, along
+    /// each axis.
+    fn most(&self, chord: f64) -> usize {
+        self.straight.map_or(usize::MAX, |(turn, radius, pieces)| {
+            let chords = (turn / (2. * (1. - chord / radius).acos())).ceil() as usize;
+            4 * 2 * chords * (pieces + 1)
+        })
+    }
 }
 
 /// The knots of a spline whose pieces hold no more than their ends together, each as
@@ -156,6 +172,11 @@ fn turned(name: &str, degree: usize, profile: &[[f64; 2]], half: bool, one: bool
         volume: over(degree, profile, |[r, _], [_, dz]| PI * r * r * dz)
             * if half { 0.5 } else { 1. },
         area: 2. * PI * widest * (long + widest) + 2. * widest * long,
+        straight: (degree == 1).then_some((
+            if half { PI } else { 2. * PI },
+            widest,
+            profile.len() - 1,
+        )),
     }
 }
 
@@ -327,6 +348,7 @@ fn roofed(name: &str, degree: usize, profile: &[[f64; 2]], roof: Roof, one: bool
             (z + bulge) * deep(x) * dx
         }),
         area: (wide + long) * furthest + 2. * high * (2. * wide + furthest),
+        straight: None,
     }
 }
 
@@ -473,10 +495,12 @@ fn a_surface_with_corners_in_it_is_drawn_whole_in_little_work() {
     for part in parts() {
         for chord in ["0.1", "0.01"] {
             let (found, work) = drawn(&part, chord, 20_000_000);
-            let room = chord.parse::<f64>().unwrap() * part.area;
+            let target: f64 = chord.parse().unwrap();
+            let room = target * part.area;
+            let most = part.most(target);
             let said = match &found {
                 Ok(mesh) => format!(
-                    "{} triangles, {} of {}, whole {}, left out {:?}",
+                    "{} triangles of {most}, {} of {}, whole {}, left out {:?}",
                     mesh.triangles.len(),
                     volume(mesh),
                     part.volume,
@@ -487,8 +511,11 @@ fn a_surface_with_corners_in_it_is_drawn_whole_in_little_work() {
             };
             let line = format!("{} at {chord}: {said}, {work:?}", part.name);
             println!("{line}");
-            let right =
-                found.is_ok_and(|mesh| whole(&mesh) && (volume(&mesh) - part.volume).abs() < room);
+            let right = found.is_ok_and(|mesh| {
+                whole(&mesh)
+                    && (volume(&mesh) - part.volume).abs() < room
+                    && mesh.triangles.len() <= most
+            });
             if !right || work.exhausted {
                 wrong.push(line);
             }

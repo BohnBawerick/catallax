@@ -302,9 +302,7 @@ pub(super) fn draw(
             bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
         }
     }
-    let mut even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
-    even.rule(bounds);
-    even.crease(bounds, region.closure.periods, chord, dec)?;
+    let even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
         let [u, v] = even.on_crease(even.on_grid(even.stretched(node.uv)));
@@ -474,52 +472,93 @@ impl<C: SurfaceSamples> Even<'_, C> {
         chord: f64,
         dec: &mut Decider,
     ) -> Result<Even<'a, C>, Refusal> {
-        const STEPS: u32 = 16;
-        let mut lengths = [0.0; 2];
-        let mut bows = [0.0f64; 2];
+        let mut even = Even {
+            carrier,
+            stretch: 1.0,
+            third: [f64::INFINITY; 2],
+            grid: [0.0; 2],
+            lengths: [0.0; 2],
+            creases: [Vec::new(), Vec::new()],
+        };
+        let mut chords = [0.0; 2];
         for axis in 0..2 {
-            for across in [0.25, 0.5, 0.75] {
-                let mut row: Vec<P> = Vec::with_capacity(STEPS as usize + 1);
-                for step in 0..=STEPS {
-                    let mut uv = low;
-                    uv[axis] += (high[axis] - low[axis]) * f64::from(step) / f64::from(STEPS);
-                    uv[1 - axis] += (high[1 - axis] - low[1 - axis]) * across;
-                    row.push(carrier.position(uv, dec)?);
-                }
-                for pair in row.windows(2) {
-                    lengths[axis] += distance(pair[0], pair[1]);
-                }
-                for three in row.windows(3) {
-                    bows[axis] = bows[axis].max(off_chord(three[1], [three[0], three[2]]));
-                }
-            }
+            (even.lengths[axis], chords[axis]) =
+                even.measure((axis, [low[axis], high[axis]]), [low, high], chord, dec)?;
         }
-        // Chords an axis takes at the target: the bow of a chord goes with the
-        // square of its length, and each of these spans two steps.
-        let chords = bows.map(|bow| (f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt()).max(1.0));
+        for axis in 0..2 {
+            let creases = even.turning(axis, [low, high], periods, chord, dec)?;
+            if creases.is_empty() {
+                continue;
+            }
+            // At a crease the surface turns and does not bow: no chord goes over it.
+            let mut ends = vec![low[axis]];
+            ends.extend(&creases);
+            ends.push(high[axis]);
+            chords[axis] = 0.0;
+            for piece in ends.windows(2) {
+                let piece = (axis, [piece[0], piece[1]]);
+                chords[axis] += even.measure(piece, [low, high], chord, dec)?.1;
+            }
+            even.creases[axis] = creases;
+        }
+        let chords = chords.map(|chords| chords.max(1.0));
         let measures = if chords[0].max(chords[1]) <= 1.0 {
-            lengths
+            even.lengths
         } else {
             chords
         };
         let speeds = [0, 1].map(|axis| measures[axis] / (high[axis] - low[axis]));
         let ratio = speeds[0] / speeds[1];
-        let stretch = if ratio.is_finite() && ratio > 0.0 {
+        if ratio.is_finite() && ratio > 0.0 {
             // Within a factor of the square root of two of the ratio.
             let (_, exponent) = libm::frexp(ratio * std::f64::consts::SQRT_2);
-            libm::ldexp(1.0, (exponent - 1).clamp(-64, 64))
-        } else {
-            1.0
-        };
+            even.stretch = libm::ldexp(1.0, (exponent - 1).clamp(-64, 64));
+        }
         let [u, v] = periods.map(|period| period.map_or(f64::INFINITY, |period| period / 3.0));
-        Ok(Even {
-            carrier,
-            stretch,
-            third: [u * stretch, v],
-            grid: [0.0; 2],
-            lengths: lengths.map(|rows| rows / 3.0),
-            creases: [Vec::new(), Vec::new()],
-        })
+        even.third = [u * even.stretch, v];
+        even.rule([low, high]);
+        for axis in 0..2 {
+            let line = |at: f64| even.on_grid(even.stretched([at; 2]))[axis];
+            let ends = [low[axis], high[axis]].map(line);
+            let mut lines: Vec<_> = even.creases[axis].iter().map(|at| line(*at)).collect();
+            // The two ends of a turn are one place.
+            lines.dedup();
+            lines.retain(|line| ends[0] < *line && *line < ends[1]);
+            even.creases[axis] = lines;
+        }
+        Ok(even)
+    }
+    /// How long the surface is along a part of one axis, and how many chords it takes
+    /// there at the target.
+    fn measure(
+        &self,
+        (axis, [from, to]): (usize, [f64; 2]),
+        [low, high]: [Uv; 2],
+        chord: f64,
+        dec: &mut Decider,
+    ) -> Result<(f64, f64), Refusal> {
+        const STEPS: u32 = 16;
+        const ROWS: [f64; 3] = [0.25, 0.5, 0.75];
+        let mut length = 0.0;
+        let mut bow = 0.0f64;
+        for across in ROWS {
+            let mut row: Vec<P> = Vec::with_capacity(STEPS as usize + 1);
+            for step in 0..=STEPS {
+                let mut uv = [from + (to - from) * f64::from(step) / f64::from(STEPS); 2];
+                uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
+                row.push(self.carrier.position(uv, dec)?);
+            }
+            for pair in row.windows(2) {
+                length += distance(pair[0], pair[1]);
+            }
+            for three in row.windows(3) {
+                bow = bow.max(off_chord(three[1], [three[0], three[2]]));
+            }
+        }
+        // The bow of a chord goes with the square of its length, and each of these
+        // spans two steps.
+        let chords = f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt();
+        Ok((length / ROWS.len() as f64, chords))
     }
     /// Lays a grid over the part of the chart between two corners: powers of two,
     /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
@@ -532,42 +571,33 @@ impl<C: SurfaceSamples> Even<'_, C> {
             libm::ldexp(1.0, exponent - DIGITS)
         });
     }
-    /// Finds where the part of the chart between two corners has a crease: a place the
-    /// surface can turn at and does, by enough that a triangle across it could miss
-    /// the chord target.
-    fn crease(
-        &mut self,
+    /// Where the part of the carrier between two corners has a crease along an axis: a
+    /// place the surface can turn at and does, by enough that a triangle across it
+    /// could miss the chord target.
+    fn turning(
+        &self,
+        axis: usize,
         [low, high]: [Uv; 2],
         periods: [Option<f64>; 2],
         chord: f64,
         dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        for axis in 0..2 {
-            let onto = [low[axis], high[axis]];
-            let mut places = Vec::new();
-            for place in self.carrier.corners(axis) {
-                let turns = turns_over([place; 2], onto, periods[axis]);
-                places.extend(turns.map(|turn| place + by_turns([turn; 2], periods)[axis]));
-            }
-            dec.charge_traversal(places.len() as u64)?;
-            places.retain(|at| onto[0] < *at && *at < onto[1]);
-            places.sort_by(f64::total_cmp);
-            let ends = onto.map(|end| self.on_grid(self.stretched([end; 2]))[axis]);
-            for at in places {
-                let line = self.on_grid(self.stretched([at; 2]))[axis];
-                // The two ends of a turn are one place.
-                if line <= ends[0]
-                    || line >= ends[1]
-                    || self.creases[axis].last().is_some_and(|last| *last >= line)
-                {
-                    continue;
-                }
-                if self.turns_at((axis, at), [low, high], chord, dec)? {
-                    self.creases[axis].push(line);
-                }
+    ) -> Result<Vec<f64>, Refusal> {
+        let onto = [low[axis], high[axis]];
+        let mut places = Vec::new();
+        for place in self.carrier.corners(axis) {
+            let turns = turns_over([place; 2], onto, periods[axis]);
+            places.extend(turns.map(|turn| place + by_turns([turn; 2], periods)[axis]));
+        }
+        dec.charge_traversal(places.len() as u64)?;
+        places.retain(|at| onto[0] < *at && *at < onto[1]);
+        places.sort_by(f64::total_cmp);
+        let mut creases = Vec::new();
+        for at in places {
+            if self.turns_at((axis, at), [low, high], chord, dec)? {
+                creases.push(at);
             }
         }
-        Ok(())
+        Ok(creases)
     }
     /// Whether the surface turns sharply at a place along one axis. A triangle that
     /// reaches `a` and `b` far to either side of a fold is off it by no more than the

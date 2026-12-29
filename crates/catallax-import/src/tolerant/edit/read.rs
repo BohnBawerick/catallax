@@ -785,6 +785,29 @@ pub(crate) fn model(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    let mut solid = faces_of(model, body, origin, dec)?;
+    settle(&mut solid)?;
+    Ok(solid)
+}
+
+/// Reads the faces of an exact body that need not close.
+pub(crate) fn sheet(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut solid = faces_of(model, body, origin, dec)?;
+    own_halves(&mut solid);
+    Ok(solid)
+}
+
+fn faces_of(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let geometry = model.geom();
     let mut solid = Solid::default();
     let mut vertices: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -886,6 +909,5 @@ pub(crate) fn model(
             body: 0,
         });
     }
-    settle(&mut solid)?;
     Ok(solid)
 }

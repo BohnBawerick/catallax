@@ -198,7 +198,7 @@ impl Unproved {
         }
         self.points += 1;
         self.widest_mm = self.widest_mm.max(projection.residual_mm);
-        let covered = projection.residual_mm <= crate::gap::auto_cap().to_f64_nearest();
+        let covered = projection.residual_mm <= crate::exact::auto_cap().to_f64_nearest();
         self.beyond += usize::from(!covered);
         covered
     }
@@ -215,7 +215,7 @@ impl Unproved {
         } else {
             format!(
                 "{beyond} lie over {} mm off, up to {widest_mm:.3e} mm, and no tolerance stands for them",
-                crate::AUTO_CAP_MM
+                crate::exact::decimal(&crate::exact::auto_cap())
             )
         };
         (*lost > 0).then(|| NativeWarning {
@@ -1074,7 +1074,11 @@ fn pcurve_seed(
 #[cfg(test)]
 mod tests;
 
+/// Counts a body, and refuses edges and corners no solid or sheet can have. Every
+/// edge of a solid is used twice, in opposite directions. A body its source
+/// declares no solid may have edges used once, its boundary.
 fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Error> {
+    let mut closed = true;
     let mut active_edges = vec![false; body.edges.len()];
     let mut active_vertices = vec![false; body.vertices.len()];
     let mut face_count = 0;
@@ -1102,8 +1106,13 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
                 "source shell has no faces",
             ));
         }
+        let mut open = false;
         for (edge, usage) in uses.iter().enumerate() {
             if usage.is_empty() {
+                continue;
+            }
+            if usage.len() == 1 && !body.declared_solid {
+                open = true;
                 continue;
             }
             if usage.len() != 2 || usage[0].1 == usage[1].1 {
@@ -1116,6 +1125,11 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
                     ),
                 ));
             }
+        }
+        closed &= !open;
+        if open {
+            // Parts of a sheet may touch at a corner.
+            continue;
         }
         let mut vertex_edges = vec![Vec::new(); body.vertices.len()];
         for (edge_index, usage) in uses.iter().enumerate() {
@@ -1169,6 +1183,7 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
         edges: active_edges.into_iter().filter(|active| *active).count(),
         vertices: active_vertices.into_iter().filter(|active| *active).count(),
         shells: body.shells.len(),
+        closed,
     })
 }
 

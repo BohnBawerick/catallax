@@ -67,7 +67,6 @@ fn source(bytes: &[u8], step: bool) -> (Recipe, ImportFiles<'_>) {
             },
             pose: pose(["1/8", "0", "0"]),
             source_solid: Some("#15".into()),
-            decisions: Default::default(),
         }
     } else {
         Operation::ImportMesh {

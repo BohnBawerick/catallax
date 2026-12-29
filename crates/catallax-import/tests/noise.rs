@@ -44,7 +44,7 @@ fn a_corner_moves_onto_its_edge_by_what_it_was_off_and_no_surface_does() {
     ] {
         let bytes = noisy(y);
         let mut m = Model::new();
-        let imported = apply(&mut m, &bytes, "noisy.step", &Default::default(), &[], None);
+        let imported = apply(&mut m, &bytes, "noisy.step", None);
         let Some(most) = most else {
             let error = imported.unwrap_err();
             assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
@@ -123,7 +123,7 @@ fn a_failed_exact_attempt_leaves_no_partial_geometry() {
         &Pose::identity(),
     )
     .unwrap();
-    let imported = apply(&mut m, &bytes, "two.step", &Default::default(), &[], None).unwrap();
+    let imported = apply(&mut m, &bytes, "two.step", None).unwrap();
     assert_eq!(imported.bodies.len(), 2);
     assert!(m.check(caller).is_empty());
     for (i, (_, body)) in imported.bodies.iter().enumerate() {
@@ -147,7 +147,7 @@ fn a_refused_retry_leaves_the_caller_model_unchanged() {
         &Pose::identity(),
     )
     .unwrap();
-    let error = apply(&mut m, &bytes, "two.step", &Default::default(), &[], None).unwrap_err();
+    let error = apply(&mut m, &bytes, "two.step", None).unwrap_err();
     assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
     assert!(m.check(caller).is_empty());
     // The caller's body is still the last one in the model: the failed exact

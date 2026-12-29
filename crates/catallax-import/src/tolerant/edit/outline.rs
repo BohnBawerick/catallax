@@ -35,7 +35,7 @@ pub(super) struct Shape {
 }
 
 /// The values of each parameter at which a patch's side is one point.
-fn collapsed(patch: &Patch) -> Vec<(V, usize, f64)> {
+pub(super) fn collapsed(patch: &Patch) -> Vec<(V, usize, f64)> {
     let d = patch.domain();
     let mut out = Vec::new();
     for j in 0..2 {

@@ -83,3 +83,31 @@ pub(crate) fn unit(v: &Vec3) -> Option<Vec3> {
     let len = rational_sqrt(&dot(v, v))?;
     Some(std::array::from_fn(|i| &v[i] / &len))
 }
+
+/// The most a surface may move to fit its edges without anybody being asked, in
+/// millimetres.
+pub(crate) fn auto_cap() -> Rational {
+    Rational::from_ratio(1, 100).expect("nonzero")
+}
+
+/// The parts of a millimetre an enclosure below is written in.
+const SCALE: i64 = 1_000_000_000_000;
+
+/// Decimal enclosure of `sqrt(q)` at 1e-12 mm: exact when `q` is a perfect square there.
+pub(crate) fn sqrt_enclosure(q: &Rational) -> (Rational, Rational) {
+    let s = Rational::from_i64(SCALE);
+    let scaled = &(q * &s) * &s;
+    let k = isqrt(&scaled.floor());
+    let lo = Rational::new(k.clone(), Integer::from_i64(SCALE)).expect("nonzero");
+    let exact = Rational::from_integer(&k * &k) == scaled;
+    let hi = if exact {
+        lo.clone()
+    } else {
+        Rational::new(&k + &Integer::one(), Integer::from_i64(SCALE)).expect("nonzero")
+    };
+    (lo, hi)
+}
+
+pub(crate) fn decimal(q: &Rational) -> String {
+    q.to_decimal_exact().expect("terminating decimal")
+}

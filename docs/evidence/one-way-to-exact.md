@@ -21,7 +21,8 @@ The fit settles the first two for all surfaces at once. Placing settles the thir
 | Files with every solid exact | 676 | 942 |
 | Exact before, not now | | 0 |
 | Work of the exact entry, million units | 1,073 | 681 |
-| Work of the default opening, million units | 6,264 | 3,805 |
+
+Two of the 942 were exact only by a repair of spline edges that [opening first](open-then-prove.md) took out, and that change also proves a solid exact at opening only where it takes little.
 
 - **OpenCASCADE 8.0** read the source and the exported result of 941 of them. All 2,148 solids are valid, the number of solids matches in every file, volumes agree to 3.3 parts in 10^8 and boxes to 0.0000001 mm.
 - **Movement.** The largest is 0.0000008 mm, under the 0.000001 mm limit. Half of the parts that became exact moved 0.0000000001 mm or less.

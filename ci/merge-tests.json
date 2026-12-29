@@ -171,7 +171,7 @@
    "truth": "It ends, within the allowance given",
    "tests": [
     "catallax-import step_damage::damaged_files_of_every_form_are_answered",
-    "catallax-import step_kinds::a_form_that_holds_itself_is_refused",
+    "catallax-import step_kinds::a_form_that_holds_itself_is_left_out",
     "catallax-import geometry_source::parameter_charts_evaluate_conics_sweeps_offsets_replicas_and_spindle_sheet",
     "catallax-app resource_limits::huge_circle_finishes_under_process_caps",
     "catallax-app resource_limits::fine_chord_drawings_finish_under_process_caps"

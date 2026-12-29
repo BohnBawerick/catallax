@@ -265,10 +265,14 @@ pub(super) fn solve(
     let prime = Integer::from_u64(PRIME);
     let mut digits: Vec<Vec<u64>> = vec![Vec::new(); count];
     let mut values: Vec<Option<Rational>> = vec![None; count];
+    // The answers of one system share most of their denominators. A value that is
+    // whole over one already found costs a product and a remainder to read, where
+    // the Euclidean algorithm takes a division for each bit or two.
+    let mut shared = Integer::one();
     let mut stage = 4;
     loop {
         while digits.first().is_some_and(|digits| digits.len() < stage) {
-            dec.charge_work(1 + ((entries + factored.size()) / 16) as u64)?;
+            dec.charge_work(1 + ((entries + factored.size()) / 6) as u64)?;
             let next = factored.solve(left.iter().map(remainder).collect());
             for (left, row) in left.iter_mut().zip(&whole) {
                 let mut rest = left.clone();
@@ -285,14 +289,30 @@ pub(super) fn solve(
             }
         }
         let modulus = (0..stage).fold(Integer::one(), |power, _| &power * &prime);
+        // Every value is needed, so once one lacks digits the others can wait too.
         let mut open = false;
         for (value, digits) in values.iter_mut().zip(&digits) {
-            if value.is_none() {
-                *value = read(digits, &modulus, &prime);
-                open |= value.is_none();
+            if value.is_some() {
+                continue;
             }
+            let whole = digits.iter().rev().fold(Integer::zero(), |sum, digit| {
+                &(&sum * &prime) + &Integer::from_u64(*digit)
+            });
+            *value = over(&whole, &shared, &modulus);
+            if value.is_none() && !open {
+                *value = read(whole, &modulus);
+                if let Some(value) = value {
+                    let more = &shared * &over_gcd(value.denominator(), &shared);
+                    shared = if more.bit_length() < modulus.bit_length() / 4 {
+                        more
+                    } else {
+                        value.denominator().clone()
+                    };
+                }
+            }
+            open |= value.is_none();
         }
-        dec.charge_work(1 + (count * stage) as u64 / 8)?;
+        dec.charge_work(1 + (count * stage * stage) as u64 / 48)?;
         if !open {
             return Ok(values.into_iter().collect());
         }
@@ -303,13 +323,41 @@ pub(super) fn solve(
     }
 }
 
-/// The fraction with these digits, if they are more than enough to fix one.
-fn read(digits: &[u64], modulus: &Integer, prime: &Integer) -> Option<Rational> {
-    let value = digits.iter().rev().fold(Integer::zero(), |sum, digit| {
-        &(&sum * prime) + &Integer::from_u64(*digit)
-    });
+/// `value` without what it shares with `other`.
+fn over_gcd(value: &Integer, other: &Integer) -> Integer {
+    let (rest, _) = value
+        .div_rem_floor(&value.gcd(other))
+        .expect("a positive divisor");
+    rest
+}
+
+/// Whether a fraction is so short that it is the only one with its remainder.
+/// Chance would give one of about the modulus's own length.
+fn settled(above: &Integer, below: &Integer, modulus: &Integer) -> bool {
+    above.bit_length() + below.bit_length() + 60 < modulus.bit_length()
+}
+
+/// The fraction over `below` with this remainder, if it is short enough to be the
+/// only one.
+fn over(whole: &Integer, below: &Integer, modulus: &Integer) -> Option<Rational> {
+    let (_, rest) = (whole * below).div_rem_floor(modulus)?;
+    let negative = &rest - modulus;
+    let above = if negative.bit_length() < rest.bit_length() {
+        negative
+    } else {
+        rest
+    };
+    if settled(&above, below, modulus) {
+        Rational::new(above, below.clone())
+    } else {
+        None
+    }
+}
+
+/// The fraction with this remainder, if it is short enough to be the only one.
+fn read(whole: Integer, modulus: &Integer) -> Option<Rational> {
     let half = modulus.bit_length() / 2;
-    let (mut above, mut below) = (modulus.clone(), value);
+    let (mut above, mut below) = (modulus.clone(), whole);
     let (mut last, mut this) = (Integer::zero(), Integer::one());
     while below.bit_length() > half {
         let (times, rest) = above.div_rem_floor(&below)?;
@@ -317,9 +365,7 @@ fn read(digits: &[u64], modulus: &Integer, prime: &Integer) -> Option<Rational> 
         let next = &last - &(&times * &this);
         (last, this) = (this, next);
     }
-    // Chance would give a fraction of about the modulus's own length.
-    let short = below.bit_length() + this.bit_length() + 60 < modulus.bit_length();
-    if short {
+    if settled(&below, &this, modulus) {
         Rational::new(below, this)
     } else {
         None

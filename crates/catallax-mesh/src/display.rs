@@ -154,13 +154,7 @@ pub fn display_mesh_body(
             result
         };
     }
-    #[cfg(feature = "display-capture")]
-    let call =
-        crate::capture::Call::start("display_mesh_body", crate::capture::carriers(model, body));
-    let result = display_within_allowance(model, body, options, revision, dec);
-    #[cfg(feature = "display-capture")]
-    call.finish(options, &result);
-    result
+    display_within_allowance(model, body, options, revision, dec)
 }
 
 /// [`display_mesh_body`] inside the caller's operation allowance.

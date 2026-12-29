@@ -3,6 +3,9 @@
 [profile.ci]
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+[profile.ci.junit]
+path = "junit.xml"
+
 # This unchanged 20M source check passed in 739s in its focused run.
 [[profile.ci.overrides]]
 filter = 'binary_id(catallax-cli::numerical_loft_source) & test(=recorded_top_intersection_admits_a_numerical_source_body)'
@@ -18,6 +21,13 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 [[profile.ci.overrides]]
 filter = 'binary_id(catallax-app::p8_threaded_boss) & test(=whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m)'
 slow-timeout = { period = "60s", terminate-after = 20 }
+
+# A run under a planted fault (ci/run-faults.py): only quick tests, and one that hangs is stopped.
+[profile.faults]
+slow-timeout = { period = "60s", terminate-after = 1 }
+
+[profile.faults.junit]
+path = "junit.xml"
 
 [test-groups]
 large-display = { max-threads = 1 }

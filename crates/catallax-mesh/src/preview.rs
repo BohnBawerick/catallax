@@ -317,3 +317,36 @@ fn coarsen<T>(
     dec.check_deadline()?;
     build(1, f64::MAX, dec)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A corner of a cube of 10 mm drawn from outside, from inside, and with a side open.
+    #[test]
+    fn a_solid_drawn_from_inside_is_refused() {
+        let drawn = |faces: &[[usize; 3]]| PreviewMesh::<String, String> {
+            positions: vec![
+                [5.0, 5.0, 5.0],
+                [15.0, 5.0, 5.0],
+                [5.0, 15.0, 5.0],
+                [5.0, 5.0, 15.0],
+            ],
+            triangles: faces
+                .iter()
+                .map(|vertices| Triangle {
+                    vertices: *vertices,
+                    face: "face".to_owned(),
+                })
+                .collect(),
+            ..PreviewMesh::default()
+        };
+        let options = PreviewOptions::default();
+        let out = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let inside = out.map(|[a, b, c]| [a, c, b]);
+        assert!(looking_out(drawn(&out), &options).is_ok());
+        let refusal = looking_out(drawn(&inside), &options).unwrap_err();
+        assert_eq!(refusal.code, "mesh.preview-no-volume");
+        assert!(looking_out(drawn(&inside[..3]), &options).is_ok());
+    }
+}

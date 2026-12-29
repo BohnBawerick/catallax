@@ -161,3 +161,31 @@ impl Solid {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tolerant::edit::drill::{DrillBand, solid};
+    use crate::tolerant::edit::gate;
+
+    /// A rod with every face turned over holds less than nothing. It is refused where it
+    /// is asked, and where any result is written.
+    #[test]
+    fn a_rod_that_looks_into_itself_is_no_solid() {
+        let dec = &mut Decider::default();
+        let band = DrillBand {
+            depth: [0.0, 10.0],
+            radius: [3.0; 2],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut rod = solid([1.0, 2.0, 3.0], [0.0, 0.0, 1.0], &[band]).expect("a rod");
+        rod.check_volume(dec).unwrap();
+        gate::written(&rod, dec).unwrap();
+        for face in &mut rod.faces {
+            face.turn_over();
+        }
+        assert_eq!(rod.check_volume(dec).unwrap_err().code, NO_VOLUME);
+        assert!(gate::written(&rod, dec).is_err());
+    }
+}

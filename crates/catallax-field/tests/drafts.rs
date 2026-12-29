@@ -954,6 +954,34 @@ fn a_hole_whose_walls_meet_inside_the_part_has_no_second_hollow() {
 }
 
 #[test]
+fn two_walls_of_a_boss_that_pass_the_corner_of_the_others_close_it() {
+    // Leaning 45 degrees from its foot, the two walls of a boss 2 wide come to the
+    // corner of the two that stay 2 up. The boss is 3 high.
+    let mut boss = block()[0].clone();
+    boss["id"] = json!("boss");
+    boss["size"] = json!(["2", "2", "3"]);
+    boss["pose"]["translation"] = json!(["3", "3", "4"]);
+    let mut steps = block();
+    steps.push(boss);
+    steps.push(json!({"id":"both","op":"boolean","kind":"union","target":"base","tool":"boss"}));
+    let mut draft = operation("x_max");
+    draft["body"] = json!("both");
+    draft["faces"] = json!(
+        ["x_max", "y_max"]
+            .map(|segment| json!({"face":{"step":"boss","role":{"side":{"segment":segment}}}}))
+    );
+    draft["neutral"]["point"] = json!(["0", "0", "4"]);
+    let cases = [
+        (["13/4", "13/4", "5"], Location::Inside),
+        (["17/4", "13/4", "5"], Location::Outside),
+        (["3", "3", "6"], Location::Boundary),
+        (["25/8", "25/8", "13/2"], Location::Outside),
+        (["11/4", "11/4", "13/2"], Location::Outside),
+    ];
+    both(&recipe(steps, draft), &cases);
+}
+
+#[test]
 fn a_hole_whose_walls_meet_before_it_begins_is_gone() {
     // The pocket goes 2 up from below. Leaning 45 degrees about the top, its walls have
     // come 2 inwards where it ends, which is all of its width, and further down more.

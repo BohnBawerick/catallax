@@ -2,7 +2,7 @@
 //! test.
 #![allow(dead_code)]
 
-use crate::step_file::{DOWN, File, P, X, Y, Z};
+use super::step_file::{DOWN, File, P, X, Y, Z};
 
 /// A plate 4 by 3 by 1 whose front follows `curve` from (0, 0) to (4, 0), at
 /// the height it is given. The front is the curve swept upwards.

@@ -810,7 +810,7 @@ fn turned_rim_mesh_bytes_are_independent_of_worker_count() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "turned_rim_mesh_bytes_are_independent_of_worker_count",
+                "rolling_ends::turned_rim_mesh_bytes_are_independent_of_worker_count",
                 "--nocapture",
             ])
             .env(CHILD, "1")

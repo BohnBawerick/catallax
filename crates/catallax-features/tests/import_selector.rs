@@ -134,7 +134,7 @@ fn selected_solids(bytes: &[u8], format: SourceFormat, expected: &[&str]) {
         assert_eq!(resumed.built().bodies[&step], built.result);
         // A different selector invalidates the cached prefix.
         if let Some(other) = entities.iter().find(|key| *key != entity) {
-            let other_recipe = crate::recipe(bytes, format, Some(other));
+            let other_recipe = self::recipe(bytes, format, Some(other));
             let changed = evaluate_incremental_with_files(
                 &other_recipe,
                 Some(checkpoint.clone()),

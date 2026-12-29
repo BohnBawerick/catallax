@@ -26,7 +26,7 @@ checked surface. On Linux the software Vulkan run is a correctness check, not
 hardware acceptance. For native acceptance on Windows (DX12) and macOS (Metal):
 
 ```sh
-cargo test --locked --release -p catallax-preview --test gpu_mesher p5_native_hardware -- --ignored --nocapture
+cargo test --locked --release -p catallax-preview --test suite gpu_mesher::p5_native_hardware -- --ignored --nocapture
 ```
 
 The phase 5 corpus test reports preview time through GPU completion, sampled-grid
@@ -38,11 +38,11 @@ every face; they are not counted as geometry passes without a checked reference.
 
 ```sh
 # 75 public rows, software Vulkan (correctness only)
-cargo test --locked --release -p catallax-preview --test gpu_mesher corpus_software_compute -- --nocapture
+cargo test --locked --release -p catallax-preview --test suite gpu_mesher::corpus_software_compute -- --nocapture
 
 # 90 rows, with the held-out STEP root and selection JSON supplied
 P5_SOURCES="$source_root" P5_SELECTION="$selection" \
-  cargo test --locked --release -p catallax-preview --test gpu_mesher corpus_metal -- --ignored --nocapture
+  cargo test --locked --release -p catallax-preview --test suite gpu_mesher::corpus_metal -- --ignored --nocapture
 ```
 
 For a focused replay, set `CATALLAX_DISPLAY_CASES` to comma-separated corpus row

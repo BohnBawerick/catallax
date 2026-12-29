@@ -4,8 +4,8 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
-use crate::step_file::{DOWN, File, P, X, Y, Z, flag};
-use crate::step_parts::{block_with, drum_with, plate_along, plate_with};
+use super::step_file::{DOWN, File, P, X, Y, Z, flag};
+use super::step_parts::{block_with, drum_with, plate_along, plate_with};
 
 /// One way of writing a solid, and what it is.
 pub struct Way {

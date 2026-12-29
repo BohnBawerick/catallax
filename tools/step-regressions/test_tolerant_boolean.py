@@ -170,7 +170,7 @@ class TolerantBooleanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='catallax-tolerant-boolean-') as temporary:
             subprocess.run(
                 ['cargo', 'test', '--locked', '--release', '-p', 'catallax-features',
-                 '--test', 'boolean_after_numerical_fillet'],
+                 '--test', 'suite', 'boolean_after_numerical_fillet::'],
                 cwd=ROOT, env={**os.environ, STEP_DIR: temporary}, check=True,
             )
             self.check_solids(Path(temporary))

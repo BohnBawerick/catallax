@@ -62,7 +62,7 @@ def main():
             ("catallax-import", "pmi_patch", "a_tolerance_value_changes_its_own_records_only"),
         ):
             subprocess.run(
-                ["cargo", "test", "--locked", "-p", package, "--test", test, case, "--", "--exact"],
+                ["cargo", "test", "--locked", "-p", package, "--test", "suite", f"{test}::{case}", "--", "--exact"],
                 cwd=root, env=dict(os.environ, CATALLAX_PMI_OUT=str(directory)), check=True,
             )
         graphical = root / "crates/catallax-step/tests/fixtures/graphical-only-pmi.step"

@@ -1,0 +1,105 @@
+What SolidDraft needs for docs/interface-changes/2026-12-28-open-then-prove.md:
+an import asks no questions about gaps and takes no answers.
+
+diff --git i/crates/soliddraft-kernel-catallax/src/import.rs w/crates/soliddraft-kernel-catallax/src/import.rs
+index d53af6c..baa46c3 100644
+--- i/crates/soliddraft-kernel-catallax/src/import.rs
++++ w/crates/soliddraft-kernel-catallax/src/import.rs
+@@ -5,19 +5,12 @@ use std::{
+     sync::{Arc, OnceLock},
+ };
+ 
+-use catallax_numbers::{Decider, Rational};
++use catallax_numbers::Decider;
+ use serde_json::json;
+ use soliddraft_kernel_api::*;
+ 
+ use crate::{CatallaxKernel, MeshCache, Solid, Stored, build_error, convert, display_key};
+ 
+-fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
+-    Ok(catallax_import::ImportOptions {
+-        search_radius_mm: Rational::parse(&input.search_radius_mm)
+-            .map_err(|e| KernelError::InvalidInput(e.to_string()))?,
+-    })
+-}
+-
+ fn wire<T: serde::de::DeserializeOwned>(input: impl serde::Serialize) -> KernelResult<T> {
+     serde_json::from_value(serde_json::to_value(input).map_err(|e| KernelError::InvalidInput(e.to_string()))?)
+         .map_err(|e| KernelError::InvalidInput(format!("STEP import contract: {e}")))
+@@ -30,9 +23,9 @@ fn refusal(error: catallax_import::ImportRefusal) -> KernelError {
+     ))
+ }
+ 
+-pub(super) fn propose(source: &[u8], input: &ImportOptions) -> KernelResult<ProposalSet> {
+-    let proposals = catallax_import::propose(source, &options(input)?).map_err(refusal)?;
+-    wire(proposals)
++/// A gap is no question any more. The body states it as its tolerance.
++pub(super) fn propose(source: &[u8], _input: &ImportOptions) -> KernelResult<ProposalSet> {
++    Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() })
+ }
+ 
+ impl CatallaxKernel {
+@@ -40,55 +33,26 @@ impl CatallaxKernel {
+         if catallax_import::sha256_hex(request.source) != request.sha256 {
+             return Err(KernelError::InvalidInput("the imported file does not match its sha256".into()));
+         }
+-        let decisions: Vec<catallax_import::Decision> = wire(request.decisions)?;
+         let mut model = catallax_topology::Model::new();
+-        let imported = catallax_import::apply(
+-            &mut model,
+-            request.source,
+-            request.name,
+-            &options(request.options)?,
+-            &decisions,
+-            None,
+-        )
+-        .map_err(refusal)?;
+-        let count = imported.bodies.len() + imported.left_open.len();
++        let imported = catallax_import::apply(&mut model, request.source, request.name, None).map_err(refusal)?;
++        let count = imported.bodies.len();
+         if count != 1 {
+-            let names = imported
+-                .bodies
+-                .iter()
+-                .map(|(name, _)| name.as_str())
+-                .chain(imported.left_open.iter().map(String::as_str))
+-                .collect::<Vec<_>>()
+-                .join(", ");
++            let names = imported.bodies.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+             return Err(KernelError::InvalidInput(format!(
+                 "the file holds {count} solids; a part holds one body ({names})"
+             )));
+         }
+-        let record = wire(imported.record)?;
+-        if !imported.left_open.is_empty() {
+-            return Ok(ImportStepResult { bodies: Vec::new(), left_open: imported.left_open, record });
+-        }
++        // The record names no repairs of gaps, which this application expects a list of.
++        let mut record: serde_json::Value = wire(imported.record)?;
++        record["changes"] = json!([]);
++        let record = wire(record)?;
+         let mut state = self.state()?;
+         let seq = state.id();
+         let result = format!("op_{seq}");
+         let capture = state.capture;
+         drop(state);
+-        let mut saved = BTreeMap::new();
+-        for decision in request.decisions {
+-            let Decision::Decline { id } = decision else {
+-                return Err(KernelError::InvalidInput(
+-                    "explicit STEP repair acceptance is not supported in this batch".into(),
+-                ));
+-            };
+-            let index = id
+-                .strip_prefix('g')
+-                .and_then(|s| s.parse().ok())
+-                .ok_or("invalid gap id")
+-                .map_err(|e| KernelError::InvalidInput(e.into()))?;
+-            saved.insert(question_id(request.sha256, index), "decline");
+-        }
+         let step = json!({"id":result, "op":"import_step", "file":{"name":request.name,"sha256":request.sha256},
+-            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}, "decisions":saved});
++            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}});
+         let problem = json!({"format":"catallax-recipe/3", "name":"SolidDraft", "steps":[step],"result":result});
+         let recipe = catallax_recipe::Recipe::parse(&problem.to_string())
+             .map_err(|e| KernelError::InvalidInput(e.to_string()))?;

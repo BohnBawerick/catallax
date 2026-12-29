@@ -45,6 +45,11 @@ pub(crate) fn curve_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
 /// equation, from above. `None` for any other, and where the curve has no
 /// Bezier pieces.
 pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Option<f64> {
+    whole_gap_at(curve, range, surface).map(|(gap, _)| gap)
+}
+
+/// [`whole_gap`], and the point where the most of it was seen.
+pub(crate) fn whole_gap_at(curve: &Curve, range: [f64; 2], surface: &Surface) -> Option<(f64, V)> {
     let frame = match surface {
         Surface::Plane(f)
         | Surface::Cylinder { f, .. }
@@ -53,10 +58,13 @@ pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
         | Surface::Torus { f, .. } => f,
         Surface::Patch(_) | Surface::Revolution { .. } => return None,
     };
-    let mut most = 0.0f64;
+    let mut most = (0.0f64, curve.point(range[0]));
     for piece in pieces(curve, range)? {
         let local: Vec<Point> = piece.iter().map(|p| within(frame, *p)).collect();
-        most = most.max(piece_gap(&local, surface)?);
+        let (gap, at) = piece_gap(&local, surface)?;
+        if gap > most.0 {
+            most = (gap, frame.point(at));
+        }
     }
     Some(most)
 }
@@ -263,8 +271,9 @@ fn halves(rows: &[Row]) -> [Vec<Row>; 2] {
 }
 
 /// The bound over one piece: halved until it is no more than a tenth above
-/// what the piece's own ends and middles reach.
-fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
+/// what the piece's own ends and middles reach. With it comes the one of those that
+/// reaches farthest, in the surface's own frame.
+fn piece_gap(points: &[Point], surface: &Surface) -> Option<(f64, V)> {
     let row = |i: usize| -> Row { points.iter().map(|p| p[i]).collect() };
     let (x, y, z, w) = (row(0), row(1), row(2), row(3));
     if least(&w) <= 0.0 {
@@ -278,7 +287,8 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         rows.extend(z2.map(|z2| (z2.clone(), 1.0)));
         sum(&rows.iter().map(|(r, s)| (r, *s)).collect::<Vec<_>>())
     };
-    let rows: Vec<Row> = match surface {
+    let own = [x.clone(), y.clone(), z.clone(), w.clone()];
+    let mut rows: Vec<Row> = match surface {
         Surface::Plane(_) => vec![z, w],
         Surface::Cylinder { r, .. } => vec![sum(&[(&round(None), 1.0), (&square(&w), -r * r)]), w],
         Surface::Sphere { r, .. } => {
@@ -312,6 +322,9 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         }
         Surface::Patch(_) | Surface::Revolution { .. } => return None,
     };
+    // The piece itself is halved with them, last.
+    let space = rows.len();
+    rows.extend(own);
     let gap = |rows: &[Row]| -> f64 {
         let w = least(&rows[1]);
         let e = size(&rows[0]);
@@ -352,21 +365,27 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         }
     };
     // What a point of the piece reaches: the end coefficients are values.
-    let reached = |rows: &[Row]| -> f64 {
-        let ends: Vec<Row> = rows.iter().map(|r| vec![r[0]]).collect();
-        let last: Vec<Row> = rows.iter().map(|r| vec![r[r.len() - 1]]).collect();
-        let [a, b] = [gap(&ends), gap(&last)];
-        [a, b]
-            .into_iter()
-            .filter(|x| x.is_finite())
-            .fold(0.0, f64::max)
+    let reached = |rows: &[Row]| -> [(f64, V); 2] {
+        [0, rows[0].len() - 1].map(|end| {
+            let there: Vec<Row> = (rows.iter())
+                .map(|row| vec![if end == 0 { row[0] } else { row[row.len() - 1] }])
+                .collect();
+            let w = there[space + 3][0];
+            let at = std::array::from_fn(|i| there[space + i][0] / w);
+            (
+                Some(gap(&there)).filter(|x| x.is_finite()).unwrap_or(0.0),
+                at,
+            )
+        })
     };
-    let mut seen = reached(&rows);
+    let farther = |a: (f64, V), b: (f64, V)| if b.0 > a.0 { b } else { a };
+    let [first, last] = reached(&rows);
+    let mut seen = farther(first, last);
     let mut most = 0.0f64;
     let mut stack = vec![(rows, 0)];
     while let Some((rows, depth)) = stack.pop() {
         let bound = gap(&rows);
-        if bound <= 1.1 * seen + 1e-10 || bound <= most {
+        if bound <= 1.1 * seen.0 + 1e-10 || bound <= most {
             most = most.max(bound);
             continue;
         }
@@ -375,11 +394,11 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
             continue;
         }
         for half in halves(&rows) {
-            seen = seen.max(reached(&half));
+            seen = reached(&half).into_iter().fold(seen, farther);
             stack.push((half, depth + 1));
         }
     }
-    most.is_finite().then_some(most)
+    most.is_finite().then_some((most, seen.1))
 }
 
 /// How far the last digits of a sum of products may be off, over the sizes of

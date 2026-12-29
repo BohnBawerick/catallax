@@ -325,12 +325,8 @@ impl numerical_fillet::Context {
     /// Whether a step that the construction within a tolerance has works on a
     /// body that came from a file the caller has opened, by way of any steps.
     pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
-        // A decision about the file is for the exact importer to act on.
-        if let Operation::ImportStep {
-            file, decisions, ..
-        } = &step.op
-        {
-            return decisions.is_empty() && self.opened.contains_key(&file.sha256);
+        if let Operation::ImportStep { file, .. } = &step.op {
+            return self.opened.contains_key(&file.sha256);
         }
         let inputs = step.op.inputs();
         if self.opened.is_empty()

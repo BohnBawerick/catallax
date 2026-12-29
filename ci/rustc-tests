@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Compiles test programs without optimising them. Set it as RUSTC_WORKSPACE_WRAPPER.
+#
+# In a release build Cargo optimises each crate twice more after the engine: with its unit tests
+# and with its integration tests. That is most of the build, for code that runs a few seconds. The
+# engine those programs link stays optimised.
+args=("$@")
+for arg in "$@"; do
+  if [[ $arg == --test ]]; then
+    args=("${args[@]/#opt-level=3/opt-level=${CATALLAX_TEST_OPT_LEVEL:-0}}")
+  fi
+done
+exec "${args[@]}"

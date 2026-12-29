@@ -1,19 +1,14 @@
 name: capability nightly
 # The deep tier of the capability suite: every fast job plus the slow Boolean,
 # the spline imports and every pair of the SSI corpus at its pinned commit.
-# GitHub-hosted runners only. It never gates a pull request.
+# full.yml runs it each night.
 
 on:
-  schedule:
-    - cron: '17 4 * * *'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: capability-nightly
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -25,11 +20,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: capability
+      - name: Reducer, register, oracle and generator
+        run: python3 -B -m unittest discover -s tools/capability
       - name: Build the kernel driver and the SSI runner
         run: |
           cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case
@@ -114,14 +110,14 @@ jobs:
         run: |
           card="$RUNNER_TEMP/capability-deep"
           previous="$RUNNER_TEMP/previous"
-          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability-nightly.yml --branch main \
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow full.yml --branch main \
               --status completed --limit 10 --json databaseId --jq '.[].databaseId'); do
             [ "$id" = "$GITHUB_RUN_ID" ] && continue
             if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name capability-deep --dir "$previous" 2>/dev/null; then
               python3 -B tools/capability/capability.py diff "$previous/card/scorecard.json" "$card/card/scorecard.json" \
-                --out "$card/diff" || true
+                --out "$card/diff" && status=0 || status=$?
               cat "$card/diff/diff.md" >> "$GITHUB_STEP_SUMMARY" || true
-              exit 0
+              exit "$status"
             fi
           done
           echo "No earlier nightly scorecard to pair with." | tee -a "$GITHUB_STEP_SUMMARY"

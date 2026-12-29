@@ -1484,7 +1484,7 @@ fn fit(
     bound: f64,
     dec: &mut Decider,
 ) -> Result<Option<Section>, Refusal> {
-    steps.dedup_by(|b, a| dist(a.p, b.p) < 1e-9);
+    steps.dedup_by(|b, a| dist(a.p, b.p) < ONE_STEP);
     if steps.len() < 2 {
         return Ok(None);
     }
@@ -1558,6 +1558,9 @@ fn fit(
     }
     Ok(None)
 }
+
+/// Two steps of a curve nearer than this are one.
+const ONE_STEP: f64 = 1e-9;
 
 /// The sine of the least angle that surfaces go through each other at. Over a
 /// metre two that lean less from each other part by a hundredth of a touch.
@@ -2123,8 +2126,9 @@ pub(crate) fn sections_in(
             dec.charge_work(64)?;
             arms.extend(walk.arms(*corner));
         }
-        // A point at which one of the surfaces ends, and no curve.
-        if steps.len() < 2 {
+        // A point at which one of the surfaces ends, and no curve. A trace may
+        // give such a point more than once.
+        if steps.iter().all(|step| dist(step.p, steps[0].p) < ONE_STEP) {
             continue;
         }
         let Some(found) = fit(&mut walk, steps, closed, bound, dec)? else {

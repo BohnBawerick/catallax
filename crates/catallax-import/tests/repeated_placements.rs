@@ -159,6 +159,7 @@ fn every_instance_of_a_part_opens_and_is_exported_in_its_place() {
         let names: Vec<_> = opened.source().bodies().iter().map(|b| b.name()).collect();
         assert_eq!(names.len(), 3);
         assert_eq!(names[0], format!("#{}", fixture.prototype));
+        assert!((0..3).all(|index| opened.turned_faces(index).is_empty()));
 
         let mm = match unit {
             common::Unit::Metre => r("1000"),
@@ -189,6 +190,31 @@ fn every_instance_of_a_part_opens_and_is_exported_in_its_place() {
         }
         assert_eq!(corners(&open(exported.bytes())), expected);
     }
+}
+
+/// What is found of a part is said of each of its bodies.
+#[test]
+fn a_wrong_mark_of_a_part_is_put_right_in_every_instance() {
+    let mut source = repeated_fixture(common::Unit::Millimetre, false).source;
+    let right = open(source.as_bytes());
+    let face = source
+        .lines()
+        .find(|line| line.contains("=ADVANCED_FACE("))
+        .unwrap()
+        .to_owned();
+    let (rest, flag) = face.split_at(face.len() - 5);
+    let other = if flag == ".T.);" { ".F.);" } else { ".T.);" };
+    source = source.replacen(&face, &format!("{rest}{other}"), 1);
+    let opened = open(source.as_bytes());
+    assert_eq!(corners(&opened), corners(&right));
+    let mut faces = BTreeSet::new();
+    for index in 0..3 {
+        let turned = opened.turned_faces(index);
+        assert_eq!(turned.len(), 1, "body {index}");
+        assert!(turned[0].normal && turned[0].bounds.is_empty());
+        faces.insert(turned[0].face.clone());
+    }
+    assert_eq!(faces.len(), 3, "each body names its own face");
 }
 
 #[test]

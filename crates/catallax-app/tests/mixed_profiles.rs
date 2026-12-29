@@ -488,6 +488,68 @@ fn hollow_and_parted_spline_solids_are_exchanged() {
     exchange("parted", &body, true);
 }
 
+/// One to three closed hollows, each of its own size, form and height. Every
+/// one is written: a file that leaves one out holds that much more.
+#[test]
+fn a_part_with_several_closed_hollows_is_written_whole() {
+    let cores: [(&str, f64, f64, Vec<Value>); 3] = [
+        (
+            "box",
+            5.0,
+            2.0,
+            vec![
+                line([-20.0, -12.0], [-14.0, -12.0]),
+                line([-14.0, -12.0], [-14.0, -8.0]),
+                line([-14.0, -8.0], [-20.0, -8.0]),
+                line([-20.0, -8.0], [-20.0, -12.0]),
+            ],
+        ),
+        (
+            "half round",
+            4.0,
+            7.0,
+            vec![
+                line([-3.0, 4.0], [3.0, 4.0]),
+                arc([0.0, 4.0], [3.0, 4.0], [-3.0, 4.0], false),
+            ],
+        ),
+        (
+            "leaf",
+            9.0,
+            3.0,
+            vec![
+                spline([[12.0, 0.0], [17.0, -9.0], [21.0, -4.0], [22.0, 0.0]]),
+                spline([[22.0, 0.0], [18.0, 7.0], [13.0, 6.0], [12.0, 0.0]]),
+            ],
+        ),
+    ];
+    let mut steps = vec![
+        json!({"id":"stock_profile","op":"profile","plane":"XY",
+            "rectangle":{"center":[0,0],"width":50,"height":40}}),
+        json!({"id":"stock","op":"extrude","profile":"stock_profile","distance":15}),
+    ];
+    let mut expected = 50.0 * 40.0 * 15.0;
+    let mut target = "stock".to_owned();
+    for (index, (form, height, low, outline)) in cores.iter().enumerate() {
+        let id = format!("core{index}");
+        let mut core = prism(&id, *height, outline, &[]).to_vec();
+        core[0]["plane"] = json!({"base":"XY","origin":[0,0,low]});
+        steps.extend(core);
+        let cut = format!("cut{index}");
+        steps.push(json!({"id":cut,"op":"boolean","kind":"subtract","target":target,"tool":id}));
+        target = cut;
+        expected -= height * area(outline);
+        let name = format!("{} hollows, the last a {form}", index + 1);
+        let body = build(&name, &part(steps.clone(), &target));
+        let [lump] = body.built.model.body(body.built.result).lumps[..] else {
+            panic!("{name}: one solid")
+        };
+        assert_eq!(body.built.model.lump(lump).shells.len(), index + 2);
+        close(&name, volume(&name, &body), expected, 1e-4);
+        exchange(&name, &body, true);
+    }
+}
+
 /// A sketch on a plane with no simple direction, and its mirror image.
 #[test]
 fn a_leaning_spline_part_and_its_mirror_image_are_exchanged() {

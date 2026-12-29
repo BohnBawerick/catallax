@@ -44,9 +44,8 @@ pub(crate) fn build_step_file(
     step: &StepId,
 ) -> Result<Vec<crate::build::BuiltBody>, ImportRefusal> {
     let mut candidate = model.clone();
-    let bodies =
-        crate::build::build_file_with_joined_loops(&mut candidate, file, Some(step), None, &[])
-            .map_err(|failure| *failure.error)?;
+    let bodies = crate::build::build_file_until(&mut candidate, file, Some(step), None)
+        .map_err(|failure| *failure.error)?;
     if catallax_numbers::current_operation_work().exhausted {
         return Err(ImportRefusal::ResourceLimit);
     }

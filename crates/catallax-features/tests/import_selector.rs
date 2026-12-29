@@ -279,9 +279,7 @@ fn a_named_solid_is_not_refused_for_another_of_its_file() {
         let record = record.unwrap();
         assert_eq!(record.solid.as_ref(), Some(&entities[0]));
         let mut again = catallax_topology::Model::new();
-        let options = Default::default();
-        let replayed =
-            catallax_import::rebuild_source(&mut again, format, bytes, &options, record, None);
+        let replayed = catallax_import::rebuild_source(&mut again, format, bytes, record, None);
         assert_eq!(&replayed.unwrap().record, record);
     }
 }
@@ -311,9 +309,8 @@ fn omitted_selector_keeps_recipe_bytes_and_missing_entity_refuses() {
 }
 
 #[test]
-fn selected_repair_keeps_original_record_decisions_and_hash_checks() {
-    let mut first = BoxFixture::new(["10", "10", "10"]);
-    first.shift = Some((1, [r("0.004"), r("0"), r("0")]));
+fn a_selected_solid_keeps_the_record_of_its_file_and_its_hash_check() {
+    let first = BoxFixture::new(["10", "10", "10"]);
     let mut second = BoxFixture::new(["3", "3", "3"]);
     second.origin[0] = r("20");
     let text = boxes_step(&[first, second]);
@@ -329,7 +326,6 @@ fn selected_repair_keeps_original_record_decisions_and_hash_checks() {
     .unwrap();
     let step = StepId::new("source").unwrap();
     let record = whole.import_record(&step).unwrap();
-    assert!(!record.changes.is_empty());
     for entity in &entities {
         let selected = recipe(bytes, format, Some(entity));
         let checkpoint =
@@ -348,38 +344,6 @@ fn selected_repair_keeps_original_record_decisions_and_hash_checks() {
             )
             .is_err()
         );
-    }
-    let proposals = catallax_import::propose(bytes, &Default::default()).unwrap();
-    let proposal = &proposals.proposals[0];
-    let question = format!("repair:{}:{}", &sha256_hex(bytes)[..12], proposal.id);
-    for entity in &entities {
-        let mut value = serde_json::to_value(recipe(bytes, format, Some(entity))).unwrap();
-        value["steps"][0]["decisions"] = json!({question.clone():"decline"});
-        let declined = Recipe::parse(&value.to_string()).unwrap();
-        let outcome = evaluate_with_files(&declined, &files, &mut Decider::default());
-        let mut model = catallax_topology::Model::new();
-        let imported = catallax_import::apply(
-            &mut model,
-            bytes,
-            "reviewed source",
-            &Default::default(),
-            &[catallax_import::Decision::Decline {
-                id: proposal.id.clone(),
-            }],
-            Some(&step),
-        )
-        .unwrap();
-        if imported.left_open.contains(entity) {
-            assert!(
-                outcome
-                    .unwrap_err()
-                    .to_string()
-                    .contains("import.left-open")
-            );
-        } else {
-            let built = outcome.unwrap();
-            assert_eq!(built.import_record(&step).unwrap(), &imported.record);
-        }
     }
 }
 
@@ -436,7 +400,6 @@ fn selected_replacement_cannot_reuse_an_entity_key_in_different_bytes() {
                 name: "replacement".into(),
                 sha256: sha256_hex(&new),
             },
-            decisions: BTreeMap::new(),
             faces: BTreeMap::new(),
             repair: None,
         };

@@ -8,9 +8,9 @@ use catallax_features::form::form_surface;
 use catallax_features::{
     EvaluationOutcome, ImportFiles, TolerantEvaluation, evaluate_incremental_outcome,
 };
-use catallax_import::tolerant::opened::BodyView;
-use catallax_mesh::preview::{PreviewOptions, preview_tolerant_body};
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_import::tolerant::edit;
+use catallax_measure::weigh::WITHIN;
+use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Cage, FORMAT_V6, Recipe};
 use catallax_shapes::form::FormFace;
 use catallax_topology::numerical::DEFAULT_WORK;
@@ -94,37 +94,36 @@ fn build(name: &str, steps: &[Value]) -> Arc<TolerantEvaluation> {
     }
 }
 
-/// The volume inside the display mesh, which lies up to 0.002 mm inside.
-fn volume(result: &TolerantEvaluation) -> f64 {
-    let options = PreviewOptions {
-        chord_tolerance: Rational::parse("0.002").unwrap(),
-        ..Default::default()
-    };
+/// The volume over the result's own faces, and the error it states.
+fn volume(result: &TolerantEvaluation) -> [f64; 2] {
     let opened = result.opened();
-    (0..opened.bodies().len())
-        .map(|i| {
-            let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
-                panic!("a result is always a tolerant body");
-            };
-            let mesh =
-                preview_tolerant_body(import, body, &options, &mut Decider::default()).unwrap();
-            let six: f64 = mesh
-                .triangles
-                .iter()
-                .map(|t| {
-                    let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);
-                    a[0] * (b[1] * c[2] - b[2] * c[1])
-                        + a[1] * (b[2] * c[0] - b[0] * c[2])
-                        + a[2] * (b[0] * c[1] - b[1] * c[0])
-                })
-                .sum();
-            six / 6.0
-        })
-        .sum()
+    let mut sum = [0.0; 2];
+    for i in 0..opened.bodies().len() {
+        let dec = &mut Decider::default();
+        let (weight, _) = edit::weigh_opened(opened, i, WITHIN, dec).unwrap();
+        sum[0] += weight.volume.value;
+        sum[1] += weight.volume.error;
+    }
+    sum
 }
 
-/// Builds each stage on the steps before it and compares volumes. A round takes
-/// off far more than the part in 6,500 allowed here.
+/// The volume is the expected one within the error it states and `digits`, what the
+/// expected one itself is known to.
+fn agrees(name: &str, result: &TolerantEvaluation, expected: f64, digits: f64) {
+    let [found, error] = volume(result);
+    let off = (found - expected).abs();
+    println!(
+        "{name}: off {:.1e}, stated {:.1e}",
+        off / expected,
+        error / expected
+    );
+    assert!(
+        off <= error + digits * expected && error < 1e-4 * expected,
+        "{name}: {found} give or take {error} for {expected}"
+    );
+}
+
+/// Builds each stage on the steps before it and compares volumes.
 fn check(part: &str, stages: Vec<(&str, Vec<Value>, f64)>) {
     let cage = serde_json::to_value(fixture(part)).unwrap();
     let mut steps = vec![json!({"id": "form", "op": "form", "cage": cage})];
@@ -135,8 +134,7 @@ fn check(part: &str, stages: Vec<(&str, Vec<Value>, f64)>) {
         assert_eq!(result.opened().bodies().len(), 1, "{name}");
         assert!(result.touches().is_empty(), "{name}");
         assert!(result.face_origins().values().all(|o| !o.is_empty()));
-        let off = volume(&result) / expected - 1.0;
-        assert!(off.abs() < 1.5e-4, "{name}: {off:e}");
+        agrees(&name, &result, expected, 1e-6);
     }
 }
 
@@ -236,8 +234,7 @@ fn a_twisted_bar_takes_a_cut_and_joins_a_plate() {
     ] {
         let result = build(name, &[bar.as_slice(), &more].concat());
         assert_eq!(result.opened().bodies().len(), 1, "{name}");
-        let off = volume(&result) / expected - 1.0;
-        assert!(off.abs() < 1.5e-4, "{name}: {off:e}");
+        agrees(name, &result, expected, 1e-9);
     }
 }
 
@@ -253,6 +250,5 @@ fn a_bent_plate_is_cut_to_a_height() {
         boolean("cut", "subtract", "bent", "tool"),
     ];
     let result = build("bent plate", &steps);
-    let off = volume(&result) / (30.0 * 2.0 * 15.0) - 1.0;
-    assert!(off.abs() < 1.5e-4, "{off:e}");
+    agrees("bent plate", &result, 30.0 * 2.0 * 15.0, 1e-9);
 }

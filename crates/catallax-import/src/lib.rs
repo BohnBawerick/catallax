@@ -8,6 +8,7 @@
 mod wire;
 
 pub use wire::*;
+mod apply;
 /// AP242 product definitions, occurrence placements, colour and semantic PMI.
 pub mod assembly;
 /// Solids from the arrays of a USD `BrepArray` prim.
@@ -18,11 +19,12 @@ mod consume;
 /// Verified entity correspondence between two completed imports.
 pub mod correspondence;
 mod curved;
-mod deviation;
 /// Transactional direct edits with retained imported source and numerical results.
 pub mod direct;
 mod exact;
-mod gap;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+pub(crate) mod fixtures;
 /// Retained STEP geometry declarations for tolerant import.
 pub mod geometry_source;
 mod hull;
@@ -33,13 +35,7 @@ pub mod iges_repair;
 mod iges_revolution;
 mod iges_sew;
 mod iges_source;
-mod incidence;
 mod incidence_arithmetic;
-mod incidence_circle;
-mod incidence_curved;
-mod incidence_features;
-mod incidence_repair;
-mod incidence_straight;
 mod intersect;
 /// Closed triangle mesh import with exact validity and winding queries.
 pub mod mesh;
@@ -53,7 +49,6 @@ mod prism;
 mod recognize;
 /// The tolerance a Catallax numerical export records in its file.
 pub mod recorded;
-mod repair;
 mod request;
 /// Open scans as reference data, never solids.
 pub mod scan;
@@ -64,10 +59,12 @@ mod step_text;
 /// Source topology with individual, capped vertex and edge tolerances.
 pub mod tolerant;
 
+pub use apply::{
+    Imported, apply, apply_solid, apply_source, canonical_bytes, rebuild, rebuild_source,
+};
 pub use assembly::read_step_styles;
 pub use build::{build_file, build_solid, build_surface_model};
 pub use consume::{import_iges_bodies, import_step_bodies, sha256_hex};
-pub use gap::{ImportOptions, propose, propose_source};
 pub use iges::{
     SourceFormat, read_iges, read_iges_assembly, read_iges_names, read_iges_styles,
     read_iges_with_decider,
@@ -76,15 +73,11 @@ pub use iges_repair::{
     IGES_REPAIR_FORMAT, IgesRepairOperation, IgesRepairPolicy, IgesRepairRecord, OpenedIges,
     apply_iges_repair, import_iges_repaired, open_iges, reopen_iges,
 };
-pub use incidence::measure_incidence;
 pub use intersect::check_self_intersection;
 pub use pmi::{
     GraphicCallout, GraphicPlane, PmiEdit, SkippedPmi, StepPmi, patch_step_pmi, read_step_pmi,
 };
 pub use recognize::*;
-pub use repair::{
-    Imported, apply, apply_solid, apply_source, canonical_bytes, rebuild, rebuild_source,
-};
 pub use request::with_deadline;
 
 catallax_numbers::transfer_json!(RepairRecord);

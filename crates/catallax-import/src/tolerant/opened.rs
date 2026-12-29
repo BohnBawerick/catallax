@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, healing};
-use crate::geometry_source::ParsedStep;
+use crate::geometry_source::{ParsedStep, UnsureSide, face_name};
 use crate::{ImportRefusal, StepFile};
 
 mod selected_step;
@@ -688,32 +688,56 @@ fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
 }
 
 /// Refuses a body of which it is not sure what is material. No proof holds for one
-/// whose faces could bound another body as well. What was too much to look at beside
-/// all that opening a file does is looked at here.
-fn sure(read: Read<'_>, index: usize, dec: &mut Decider) -> Result<(), Unproved> {
+/// whose faces could bound another body as well. A body that opening the file did not
+/// look at, for the work or because it closes only once it is sewn, is looked at here as
+/// it is about to be built.
+fn sure(
+    read: Read<'_>,
+    index: usize,
+    changed: Option<(&admission::TolerantImport, usize)>,
+    dec: &mut Decider,
+) -> Result<(), Unproved> {
     let body = &read.source.bodies[index];
-    let (Some(parsed), Some(id), true) = (read.parsed, entity_of(body), body.declared_solid) else {
+    let (Some(parsed), Some(id)) = (read.parsed, entity_of(body)) else {
         return Ok(());
     };
-    let unread = parsed.sides_unread(id);
-    let looked = unread.then(|| parsed.clone().settled(Some(id), dec));
-    let looked = looked.transpose()?;
-    let parsed = looked.as_ref().unwrap_or(parsed);
     if let Some(side) = parsed.unsure_side(id) {
         return Err(side.refusal().into());
     }
-    match parsed.turned_faces(id).first() {
-        Some(turned) if unread => Err(ImportRefusal::NotSolid {
-            detail: format!(
-                "face {}: the file marks it the wrong way round, and the body takes too long to \
-                 put right while it is opened",
-                turned.face
-            ),
+    let solid = changed.map_or(body.declared_solid, |(native, slot)| {
+        native.bodies()[slot].kind() == BodyKind::Solid
+    });
+    if !solid || !parsed.sides_unread(id) {
+        return Ok(());
+    }
+    let scale = &read.source.mm_per_unit;
+    let written;
+    let built = match changed {
+        Some((native, slot)) => native.bodies()[slot].definition(),
+        None => {
+            written = body.materialize(dec)?;
+            written.as_ref()
+        }
+    };
+    let angles = parsed.retained_body(id, scale).angles()?;
+    let Some(sides) = super::edit::sides_of(built, parsed, scale, &angles, dec)? else {
+        return Ok(());
+    };
+    if let Some(own) = sides.unsure {
+        return Err(UnsureSide::of(built, own).refusal().into());
+    }
+    match sides.turns.iter().position(|turn| !turn.is_none()) {
+        Some(face) => Err(ImportRefusal::NotSolid {
+            detail: format!("face {}: {TURNED}", face_name(built, face)),
         }
         .into()),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
+
+/// Why nothing is said of a body with a wrong mark that opening its file did not turn.
+pub(super) const TURNED: &str =
+    "the file marks it the wrong way round, and it was not put right while the file was opened";
 
 /// Builds one body exactly, for no more than `share` where there is one.
 fn build_exact(
@@ -751,9 +775,9 @@ fn build_defined(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
-    sure(read, index, dec)?;
     let Read { source, native, .. } = read;
     let changed = read_otherwise(source, native, index, outcome);
+    sure(read, index, changed, dec)?;
     let definition: StepFile = match changed {
         Some((native, slot)) => native.checked_definition(slot, dec)?,
         None => source.one_body(index, dec)?.definition(dec)?,
@@ -931,7 +955,7 @@ mod tests {
                 parsed: Some(&parsed),
                 native: None,
             };
-            sure(read, 0, &mut Decider::default())
+            sure(read, 0, None, &mut Decider::default())
                 .map_err(|unproved| (unproved.error, unproved.left))
         };
         assert!(looked(text).is_ok());

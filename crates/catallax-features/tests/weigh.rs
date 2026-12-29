@@ -461,6 +461,75 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
     }
 }
 
+/// A surface model whose faces close is taken for a solid, so its marks are looked at as
+/// those of one. Where the faces share no edge, that is after they are sewn.
+#[test]
+fn a_surface_model_that_closes_weighs_what_its_solid_does() {
+    let text =
+        include_str!("../../catallax-import/tests/fixtures/sides/elbow-as-a-surface-model.step");
+    let lines: Vec<String> = text
+        .replace('\n', "")
+        .split_inclusive(';')
+        .map(str::to_owned)
+        .collect();
+    let mark = |line: &str| line.contains("ADVANCED_FACE") || line.contains("FACE_BOUND");
+    let mut ways = vec![("as written".to_owned(), lines.join("\n"))];
+    for (k, line) in lines.iter().enumerate().filter(|(_, line)| mark(line)) {
+        ways.push((line.clone(), turned(&lines, &|own, _| own == k)));
+    }
+    // The rims are where two faces meet. The other face of each gets a copy of its own.
+    let mut apart = lines.clone();
+    let mut copies = Vec::new();
+    for edge in lines.iter().filter(|line| line.contains("EDGE_CURVE")) {
+        let (id, rest) = edge.split_once(" = ").unwrap();
+        let ends: Vec<_> = rest.split(',').skip(1).take(2).collect();
+        if ends[0] != ends[1] {
+            continue;
+        }
+        let used = |line: &&mut String| {
+            line.contains("ORIENTED_EDGE") && line.contains(&format!(",{id},"))
+        };
+        let mut uses: Vec<_> = apart.iter_mut().filter(used).collect();
+        assert_eq!(uses.len(), 2);
+        let own = format!("#{}", 9000 + copies.len());
+        let last = uses.last_mut().unwrap();
+        **last = last.replace(&format!(",{id},"), &format!(",{own},"));
+        copies.push(format!("{own} = {rest}"));
+    }
+    assert_eq!(copies.len(), 2);
+    let end = apart.iter().rposition(|line| line == "ENDSEC;").unwrap();
+    apart.splice(end..end, copies);
+    ways.push(("cut apart".to_owned(), apart.join("\n")));
+    // A quarter of a ring of 15 mm with a tube of 4 mm (Pappus).
+    let volume = 120.0 * PI * PI;
+    for (way, text) in ways {
+        let dec = &mut Decider::default();
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let mut opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let sewn = way == "cut apart";
+        match edit::weigh_opened(&opened, 0, WITHIN, dec) {
+            Ok((found, _)) => holds(&way, found.volume, volume, 1e-4 * volume),
+            Err(refusal) => assert!(
+                sewn && refusal.code == "measure.side-not-sure",
+                "{way}: {refusal:?}"
+            ),
+        }
+        let proved = opened.prove(0, dec);
+        assert!(sewn || proved.is_ok(), "{way}: {proved:?}");
+        if let Some(opened::BodyView::Certified { model, body }) = opened.body(0) {
+            let found = weigh_body(model, body, WITHIN, dec).unwrap();
+            holds(
+                &format!("{way}, proved"),
+                found.volume,
+                volume,
+                1e-4 * volume,
+            );
+        }
+    }
+}
+
 /// The axes in a file are rounded, so an edge drawn through the pole of a ball passes
 /// beside it.
 #[test]

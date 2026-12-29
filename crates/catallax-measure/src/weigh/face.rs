@@ -76,6 +76,11 @@ const BESIDE_POLE: f64 = 1e-5;
 /// The same in shares of the distance at which an edge counts as coming to the pole. The
 /// way it goes there is told at this place, so it has to be many times the other.
 const WELL_AWAY: f64 = 16.0;
+/// How far from a pole a corner can be, or how wide an end of a surface, and still stand
+/// for one point, in shares of the size of the solid.
+const LOOSE: f64 = 1e-3;
+/// How many times further from the pole than such a corner its edges come from.
+const FROM_AFAR: f64 = 4.0;
 /// How much longer each stretch of an edge is than the one before it, away from a pole.
 const GROWS: f64 = 6.0;
 
@@ -578,9 +583,39 @@ impl Follower<'_> {
     fn close(&self, edge: &Edge<'_>) -> f64 {
         (2.0 * edge.tolerance).max(1e-7 * self.reach)
     }
+    /// How near a pole each edge of a boundary counts as at it.
+    ///
+    /// An edge that ends at a pole goes on through it, so a corner that a file has moved
+    /// along the edge is a little beside the pole and lies on the edge still. It stands for
+    /// the pole where both its edges come from much further away: seen from there the two
+    /// are one place. What lies between them is weighed with the strips.
+    fn closes(&self, row: &[super::Use], edges: &[Edge<'_>]) -> Vec<f64> {
+        let mut out: Vec<f64> = row
+            .iter()
+            .map(|used| self.close(&edges[used.edge]))
+            .collect();
+        let ends = |used: &super::Use| {
+            let edge = &edges[used.edge];
+            let [from, to] = edge.range.map(|t| edge.path.at(t)[0]);
+            if used.forward { [from, to] } else { [to, from] }
+        };
+        for k in 0..row.len() {
+            let next = (k + 1) % row.len();
+            let ([before, own], [other, after]) = (ends(&row[k]), ends(&row[next]));
+            for pole in &self.poles {
+                let far = |p: V| length(sub(p, pole.p));
+                let away = far(own).max(far(other));
+                if away <= LOOSE * self.reach && far(before).min(far(after)) >= FROM_AFAR * away {
+                    for at in [k, next] {
+                        out[at] = out[at].max(away * (1.0 + 1e-9));
+                    }
+                }
+            }
+        }
+        out
+    }
     /// The pole at a point of an edge.
-    fn pole_at(&self, p: V, edge: &Edge<'_>) -> Option<Held> {
-        let close = self.close(edge);
+    fn pole_at(&self, p: V, close: f64) -> Option<Held> {
         self.poles
             .iter()
             .find(|pole| length(sub(pole.p, p)) <= close)
@@ -627,10 +662,14 @@ impl Follower<'_> {
         out
     }
     /// The places where an edge goes through a pole, its two ends always among them.
-    fn cuts(&self, edge: &Edge<'_>, passes: &[(f64, Pole, f64)]) -> Vec<(f64, Option<Held>)> {
+    fn cuts(
+        &self,
+        edge: &Edge<'_>,
+        passes: &[(f64, Pole, f64)],
+        close: f64,
+    ) -> Vec<(f64, Option<Held>)> {
         let [from, to] = edge.range;
-        let close = self.close(edge);
-        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], edge))];
+        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], close))];
         for (t, pole, far) in passes {
             // An end is among them already.
             let inside = (t - from).min(to - t) > 1e-9 * (to - from);
@@ -638,7 +677,7 @@ impl Follower<'_> {
                 out.push((*t, Some(Held { pole: *pole, close })));
             }
         }
-        out.push((to, self.pole_at(edge.path.at(to)[0], edge)));
+        out.push((to, self.pole_at(edge.path.at(to)[0], close)));
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.dedup_by(|b, a| b.0 - a.0 <= 1e-9 * (to - from));
         out
@@ -960,7 +999,8 @@ pub(super) fn share(
     dec: &mut Decider,
 ) -> Result<Share, Refusal> {
     let surface = &*face.surface;
-    let ways = surface.ways();
+    let mut ways = surface.ways();
+    let left_open = close_ends(face, edges, &mut ways, reach);
     let follower = Follower {
         surface,
         ways: &ways,
@@ -1045,7 +1085,11 @@ pub(super) fn share(
             let apart: Sums = std::array::from_fn(|k| (part.value[k] - before.value[k]).abs());
             let settled = (0..GROWTH).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));
             if settled || at + 1 == rules().len() {
-                let share = stated(face, edges, reach, &part, &apart);
+                let mut share = stated(face, edges, reach, &part, &apart);
+                // The disc in an end that is only nearly closed is no part of any face.
+                for k in (0..GROWTH).filter(|k| POWERS[*k] >= 2) {
+                    share.error[k] += left_open * reach.powi(POWERS[k] - 2);
+                }
                 if share.area() < -share.error[AREA] {
                     return Err(open("its boundary runs the wrong way round it"));
                 }
@@ -1094,6 +1138,55 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
     out
 }
 
+/// Takes each end of a surface that is nearly closed for the point it stands for, and
+/// gives the area that is left open there.
+///
+/// A line turned about an axis that it ends a little beside leaves a ring there, as wide
+/// as the digits of the file leave out. No edge runs round it, so the boundary of the face
+/// says that there is nothing to close: the face goes on to a point.
+fn close_ends(face: &Face<'_>, edges: &[Edge<'_>], ways: &mut [Way; 2], reach: f64) -> f64 {
+    const PLACES: u32 = 8;
+    let mut open = 0.0;
+    for axis in 0..2 {
+        let (Some(ends), Some([low, high])) = (ways[axis].limits, ways[1 - axis].limits) else {
+            continue;
+        };
+        if ways[axis].closes || !ways[1 - axis].closes {
+            continue;
+        }
+        for end in ends {
+            if ways[axis].points.contains(&end) {
+                continue;
+            }
+            let ring: Vec<V> = (0..PLACES)
+                .map(|k| {
+                    let mut uv = [low + (high - low) * f64::from(k) / f64::from(PLACES); 2];
+                    uv[axis] = end;
+                    face.surface.jet(uv).p
+                })
+                .collect();
+            let middle = ring.iter().fold([0.0; 3], |sum, p| add(sum, *p));
+            let middle = scaled(middle, 1.0 / f64::from(PLACES));
+            let far = |p: V| length(sub(p, middle));
+            let wide = ring.iter().map(|p| far(*p)).fold(0.0, f64::max);
+            let round = |edge: &Edge<'_>| {
+                let [from, to] = edge.range;
+                (0..=PLACES).all(|k| {
+                    let t = from + (to - from) * f64::from(k) / f64::from(PLACES);
+                    far(edge.path.at(t)[0]) <= FROM_AFAR * wide
+                })
+            };
+            let mut uses = face.loops.iter().flatten();
+            if wide <= LOOSE * reach && !uses.any(|used| round(&edges[used.edge])) {
+                ways[axis].points.push(end);
+                open += std::f64::consts::PI * wide * wide;
+            }
+        }
+        ways[axis].points.sort_by(f64::total_cmp);
+    }
+    open
+}
+
 fn poles(surface: &dyn Carrier, ways: &[Way; 2]) -> Vec<Pole> {
     let mut out = Vec::new();
     for axis in 0..2 {
@@ -1128,13 +1221,13 @@ fn outline<'a>(
     by: &Follower<'_>,
 ) -> Result<Outline<'a>, Refusal> {
     let mut runs: Vec<Run<'a>> = Vec::with_capacity(row.len());
-    for used in row {
+    for (used, close) in row.iter().zip(by.closes(row, edges)) {
         let edge = &edges[used.edge];
         let passes = by.passes(edge);
-        let mut cuts = by.cuts(edge, &passes);
+        let mut cuts = by.cuts(edge, &passes, close);
         let beside: Rc<[[f64; 2]]> = passes
             .iter()
-            .filter(|(.., far)| *far > by.close(edge))
+            .filter(|(.., far)| *far > close)
             .map(|(t, _, far)| [*t, far / length(edge.path.at(*t)[1])])
             .collect();
         if !used.forward {

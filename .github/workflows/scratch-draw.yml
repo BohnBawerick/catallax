@@ -125,36 +125,57 @@ jobs:
         with:
           name: traces
           path: out
-  blade:
+  creased:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        at: [6f88d7ab5, 3d8a779e6, head]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
+      - run: cp scratch/draw_time.rs crates/catallax-features/examples/
       - uses: Swatinem/rust-cache@v2
         with:
           key: head
-      - run: |
-          mkdir out
-          cp -r scratch "$RUNNER_TEMP/scratch"
-          [ ${{ matrix.at }} = head ] || git checkout -q ${{ matrix.at }}
-          cp "$RUNNER_TEMP/scratch/draw_time.rs" crates/catallax-features/examples/
-          python3 "$RUNNER_TEMP/scratch/faces.py" .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: probe-*
+          merge-multiple: true
+          path: probes
+          run-id: ${{ env.FIXED }}
+          github-token: ${{ github.token }}
+      - name: Builds and test parts
+        run: |
+          mkdir -p out parts
+          sed -i 's/^fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {/&\n    std::fs::write(format!("{}\/{}.step", std::env::var("PARTS").unwrap(), part.name.replace([\x27 \x27, \x27,\x27, \x27{\x27, \x27}\x27, \x27:\x27], "_")), \&part.source).unwrap();/' crates/catallax-mesh/tests/creases.rs
+          PARTS="$PWD/parts" cargo test --release --locked -p catallax-mesh --test creases -- an_allowance || true
+          ls parts
+          cargo build --release -p catallax-features --example draw_time --example guard_probe
+          cp target/release/examples/draw_time probes/head
+          cp target/release/examples/guard_probe probes/guard
+          sed -i 's/&& cdt.can_add_constraint(a, b) {/\&\& cdt.can_add_constraint(a, b) \&\& false {/' crates/catallax-mesh/src/preview/crease.rs
           cargo build --release -p catallax-features --example draw_time
-          curl -sL -o part.step https://raw.githubusercontent.com/TurkisiEngineering/turkisi-cad-hub/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-opus-56-cad/dragonfly-x4/cad/dragonfly-x4-montaj.step
-          timeout 120 target/release/examples/draw_time part.step 0.1 1 100000000 120 2> out/blade-${{ matrix.at }}.trace > out/blade-${{ matrix.at }}.out
-          cat out/*.out
+          cp target/release/examples/draw_time probes/unjoined
+          chmod +x probes/*
+      - name: Times
+        run: |
+          python3 -B scratch/times.py --probe before=probes/before --probe main=probes/main --probe head=probes/head --probe unjoined=probes/unjoined \
+            --files parts/*.step scratch/cases/*.step --chords 0.1,0.01,0.002 --repeats 1 --limit 20000000 --timeout 30 --jobs 2 --out out/creased.jsonl
+      - name: The cut patch
+        if: always()
+        run: |
+          mkdir -p out/saves
+          cat > job.json <<'J'
+          {"file":"scratch/crease-patch.step","chord":"0.0028","work":20000000,"saves":"out/saves","steps":{"cut":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["9.3","12.4","15.301138"]},"size":["7.5","10","5.9"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}]}}
+          J
+          probes/guard job.json
+          for f in out/saves/*.step; do for c in 0.1 0.01 0.0028; do for p in before main head; do echo "$f $c $p"; probes/$p $f $c 1 100000000 0; done; done; done 2>&1 | tee out/cut.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: blade-${{ matrix.at }}
-          path: out
+          name: creased
+          path: |
+            out
+            parts
   cases:
     needs: probe
     runs-on: ubuntu-latest

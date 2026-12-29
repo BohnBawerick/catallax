@@ -80,6 +80,10 @@ jobs:
           mkdir out
           cp made/*.step tools/guard/parts/
           sed -E 's#"file": "[^"]*/([^/"]*)"#"file": "tools/guard/parts/\1"#' made/made.jsonl > sources.jsonl
+          for f in s-2 s-32; do
+            cp scratch/cases/v-groove-ball-$f.base.step tools/guard/parts/case-$f.step
+            echo "{\"part\":\"case-$f\",\"file\":\"tools/guard/parts/case-$f.step\",\"chord\":\"0.01\",\"steps\":{\"open\":null},\"work\":20000000}" >> sources.jsonl
+          done
           cat sources.jsonl
           for side in head base; do
             "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py record --probe probes/$side --sources sources.jsonl --out out/$side.jsonl
@@ -90,6 +94,7 @@ jobs:
           name: recorded
           path: out
   list:
+    if: contains(github.event.head_commit.message, 'whole list')
     needs: probes
     runs-on: ubuntu-latest
     timeout-minutes: 30

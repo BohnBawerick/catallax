@@ -291,10 +291,10 @@ def creased():
             poles.SetValue(k + 1, P(*p))
         return BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, *bent(degree, len(points)), degree)).Edge()
 
-    # A shallow groove in a bar, by radius and height.
-    groove = [(20.0, 0.0), (20.0, 9.0), (19.8, 9.2), (19.8, 9.4), (20.0, 9.6), (20.0, 16.0)]
-    bar = turned([edge(1, [(r, 0, z) for r, z in groove]), line((20, 0, 16), (0, 0, 16)),
-                  line((0, 0, 16), (0, 0, 0)), line((0, 0, 0), (20, 0, 0))])
+    # A shallow groove in a long bar, by radius and height.
+    groove = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
+    bar = turned([edge(1, [(r, 0, z) for r, z in groove]), line((20, 0, 100), (0, 0, 100)),
+                  line((0, 0, 100), (0, 0, 0)), line((0, 0, 0), (20, 0, 0))])
     yield 'turned', bar, sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
                              for (q, y), (r, z) in zip(groove, groove[1:]))
 
@@ -538,7 +538,7 @@ def main():
         out.part(f'e-{name}', file=out.file(f'e-{name}', step_text(shape)), steps=steps, truth=truth)
     for name, shape, truth in creased():
         # The drawing of such a face once took all of the allowance and more.
-        out.part(f'crease-{name}', file=out.file(f'crease-{name}', step_text(shape)), steps={'open': None},
+        out.part(f'crease-{name}', file=out.file(f'crease-{name}', step_text(shape)), steps={'open': None}, chord='0.01',
                  truth={'open': truth}, work=20_000_000)
     for case in cuts():
         write_cut(out, *case)

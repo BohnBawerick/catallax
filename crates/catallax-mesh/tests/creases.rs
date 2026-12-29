@@ -6,7 +6,7 @@ mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_tolerant_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_numerical_body, preview_tolerant_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -321,9 +321,21 @@ fn roofed(name: &str, degree: usize, profile: &[[f64; 2]], roof: Roof, one: bool
 
 /// Profiles by name, degree and controls. The last has knots where it could turn a
 /// corner and none where it does.
-fn profiles() -> [(&'static str, usize, Vec<[f64; 2]>); 4] {
+fn profiles() -> [(&'static str, usize, Vec<[f64; 2]>); 5] {
     [
-        // A groove as deep as it is in a rolled bar, in a long smooth one.
+        // A groove cut in a long bar, whose side is one surface with it.
+        (
+            "long groove",
+            1,
+            vec![
+                [20., 0.],
+                [20., 51.],
+                [19.8, 51.2],
+                [19.8, 51.4],
+                [20., 51.6],
+                [20., 100.],
+            ],
+        ),
         (
             "groove",
             1,
@@ -365,10 +377,7 @@ fn profiles() -> [(&'static str, usize, Vec<[f64; 2]>); 4] {
 fn parts() -> Vec<Part> {
     let mut parts = Vec::new();
     for (name, degree, profile) in profiles() {
-        // The import does not take a whole bar of the smooth one.
-        if name != "smooth" {
-            parts.push(turned(name, degree, &profile, false, false));
-        }
+        parts.push(turned(name, degree, &profile, false, false));
         for one in [false, true] {
             let name = format!("{name}, one edge {one}");
             parts.push(turned(&name, degree, &profile, true, one));
@@ -394,17 +403,18 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
         opened::open_step(&part.source, &digest, &step, Default::default(), dec)
     });
     let opened = opened.0.unwrap();
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-        let why = format!("not opened: {:?}", opened.first_refusal());
-        return with_operation_budget(allowance, || Err(Refusal::new("test.opening", why)));
-    };
     let options = PreviewOptions {
         chord_tolerance: Rational::parse(chord).unwrap(),
         angular_deviation: None,
         max_vertices: 1_000_000,
     };
-    with_operation_budget(allowance, || {
-        preview_tolerant_body(import, body, &options, dec)
+    // An exact solid is drawn another way.
+    with_operation_budget(allowance, || match opened.body(0) {
+        Some(BodyView::Tolerant { import, body }) => {
+            preview_tolerant_body(import, body, &options, dec)
+        }
+        Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
+        _ => Err(Refusal::new("test.opening", "neither approximate nor numerical")),
     })
 }
 

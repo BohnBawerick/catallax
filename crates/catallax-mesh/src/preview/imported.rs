@@ -12,8 +12,8 @@
 use super::{
     crease::Crease,
     region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
-        straightened, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, distance, draw, draw_other, fewest_chords,
+        optional, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -576,6 +576,41 @@ fn edge_segment(
         options,
         dec,
     )
+}
+
+/// Goes straight to an end of an edge from the last sample that the drawing can tell
+/// from it, where the edge does not run straight there itself.
+///
+/// A fitted edge can run a little past its own end and come back to it, or step to it
+/// sideways. Such a spike has no width and is shorter than the edge's own part of the
+/// chord target, `reach`, but the sampler puts points on it, since the edge turns by
+/// half a turn there. Where the end is a pole, every pass of the spike goes round it,
+/// and the boundary no longer has the face on one side. `at` gives the place of a
+/// sample.
+pub(super) fn straight_ends<T>(row: &mut Vec<T>, at: impl Fn(&T) -> P, reach: f64) {
+    for back in [false, true] {
+        if back {
+            row.reverse();
+        }
+        let own = at(&row[0]);
+        let digits = 1e-14 * (1.0 + norm(own));
+        let away = row.iter().position(|next| distance(at(next), own) > reach);
+        if let Some(away) = away.filter(|away| *away > 1) {
+            let goal = at(&row[away]);
+            // Within a third of a half turn of the way out.
+            let onward = |pair: &[T]| {
+                let [from, to] = [at(&pair[0]), at(&pair[1])];
+                let gained = distance(from, goal) - distance(to, goal);
+                gained > 0.5 * distance(from, to) + digits
+            };
+            if !row[..away].windows(2).all(onward) {
+                row.drain(1..away);
+            }
+        }
+        if back {
+            row.reverse();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2068,6 +2103,11 @@ pub fn preview_step(
                 options,
                 dec,
             )?;
+            straight_ends(
+                &mut nodes,
+                |(_, node)| mesh.positions[*node],
+                target * 0.125,
+            );
             if !matches!(curve, EdgeCurve::Line(..)) {
                 for (at, end) in range.into_iter().zip(ends) {
                     let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));

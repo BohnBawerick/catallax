@@ -21,7 +21,7 @@ use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 
 use super::{
     PreviewOmission,
-    imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    imported::{Node, SourceChart, SurfaceSamples, off_chord, push, straight_ends},
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
@@ -777,9 +777,14 @@ fn build_once(
             continue;
         }
         // The edge ends at its shared vertices, not at the curve's own ends.
+        let mut row = row.clone();
         let inner = row.len() - 1;
+        row[0] = (0.0, mesh.positions[ends[0]]);
+        row[inner] = (1.0, mesh.positions[ends[1]]);
+        let reach = options.chord_tolerance.to_f64_nearest() * 0.125;
+        straight_ends(&mut row, |(_, point)| *point, reach);
         let mut samples = vec![(0.0, ends[0])];
-        for &(fraction, point) in &row[1..inner] {
+        for &(fraction, point) in &row[1..row.len() - 1] {
             samples.push((fraction, push(&mut mesh, point, options)?));
         }
         samples.push((1.0, ends[1]));

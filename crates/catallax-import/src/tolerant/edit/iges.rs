@@ -258,3 +258,27 @@ impl Curve {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tolerant::edit::drill::{DrillBand, solid};
+    use crate::tolerant::edit::geom::along;
+
+    /// A corner off its faces that no stored tolerance tells of: the gap is
+    /// read from what is written.
+    #[test]
+    fn a_gap_is_measured_where_no_tolerance_says_it() {
+        let band = DrillBand {
+            depth: [0.0, 8.0],
+            radius: [3.0; 2],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut rod = solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
+        rod.vertices[0].p = along(rod.vertices[0].p, [0.0, 0.0, 1.0], -0.003);
+        let (_, gap) = body(&rod, None, &|_| None, &mut Decider::default()).unwrap();
+        assert_eq!(rod.tolerance(), 0.0);
+        assert!((gap - 0.003).abs() < 1e-9, "{gap}");
+    }
+}

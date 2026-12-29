@@ -6,7 +6,7 @@
 //! becomes an exact rational, lengths are converted to millimetres exactly, and
 //! anything outside the subset is refused with its entity and IGES type.
 //!
-//! Read: 186 manifold solid, 514 closed shell, 510 face, 508 loop, 504 edge list,
+//! Read: 186 manifold solid with its hollows, 514 closed shell, 510 face, 508 loop, 504 edge list,
 //! 502 vertex list; 190 plane, 192 cylinder, 194 cone, 196 sphere, 198 torus,
 //! 120 surface of revolution (see `iges_revolution`) and 128 rational B-spline
 //! surfaces; 110 line, 100 circular arc and 126 rational

@@ -5445,3 +5445,54 @@ fn a_file_is_read_after_its_proofs_ran_out() {
     assert!(short > 3, "the proofs ran out only {short} times");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The IGES of a part with a loose corner, and of a sealed hollow, come back
+/// through the tolerant opening as the same solid.
+#[test]
+fn a_tolerant_iges_opens_again_as_its_solid() {
+    use catallax_import::tolerant::edit::{IgesAppearance, weigh_opened, write_iges};
+    let pi = std::f64::consts::PI;
+    let loose = part(tube([10.0, 6.0], 2).leak());
+    let block = part(NUMERICAL);
+    let hollow = block.tolerant(
+        "hollow",
+        &[json!({"id": "hollow", "op": "shell", "body": "part", "thickness": "1", "open": []})],
+    );
+    // A tube, and the block with its bore and a wall of 1 mm left all round.
+    for (opened, shells, expected, stated) in [
+        (loose.opened.as_ref(), 1, 512.0 * pi, 0.002..0.0021),
+        (hollow.opened(), 2, 912.0 + 10.0 * pi, STATED),
+    ] {
+        let mut file = Vec::new();
+        let report = write_iges(
+            opened,
+            &IgesAppearance::default(),
+            &mut Decider::default(),
+            &mut file,
+        )
+        .unwrap();
+        assert!(stated.contains(&report.tolerance_mm), "{report:?}");
+        assert_eq!(
+            catallax_import::read_iges(&file).unwrap().solids[0]
+                .shells()
+                .count(),
+            shells
+        );
+        let step = catallax_import::iges_solids_as_step(&file).unwrap();
+        let back = open_step(
+            &step,
+            &catallax_import::sha256_hex(&step),
+            &StepId::new("part").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let (weight, _) = weigh_opened(&back, 0, 1e-9, &mut Decider::default()).unwrap();
+        // The loose corner moves the tube's volume by less than its gap over
+        // its whole boundary.
+        assert!(
+            (weight.volume.value - expected).abs() < 0.002 * 1000.0,
+            "{expected}: {weight:?}"
+        );
+    }
+}

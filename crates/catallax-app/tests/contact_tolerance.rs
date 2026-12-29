@@ -97,7 +97,10 @@ fn slab(model: &mut Model, size: V, to: V) -> BodyId {
 fn socket_and_headed_plug(corners: &[[f64; 2]], head: f64) -> (Model, BodyId, BodyId) {
     let outline = straight(corners);
     let around = straight(&[[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]);
-    let (mut m, socket, stem) = prisms((10.0, &around, &[outline.clone()]), (6.0, &outline));
+    let (mut m, socket, stem) = prisms(
+        (10.0, &around, std::slice::from_ref(&outline)),
+        (6.0, &outline),
+    );
     let raised = Isometry::from(&pose(STILL, [0.0, 0.0, 4.0]));
     let stem = transformed_body(&mut m, stem, &raised, Clone::clone);
     let head = bar(&mut m, head, 4.0, [0.0, 0.0, 10.0]);

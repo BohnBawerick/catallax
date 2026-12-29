@@ -39,6 +39,15 @@ class Worse(unittest.TestCase):
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
 
 
+class Stuck(unittest.TestCase):
+    def test_a_part_is_measured_against_its_neighbours(self):
+        parts = {name: [{'step': 'open', 'seconds': 30}] for name in 'abcde'}
+        slow_machine = {name: 75.0 for name in parts}
+        self.assertEqual(guard.stuck(parts, slow_machine), [])
+        self.assertEqual(len(guard.stuck(parts, {**slow_machine, 'c': 400.0})), 1)
+        self.assertEqual(guard.stuck({'a': [{'step': 'open', 'seconds': 1}]}, {'a': 5.0}), [])
+
+
 class Truth(unittest.TestCase):
     """A volume from outside the code judges, whatever was recorded."""
 

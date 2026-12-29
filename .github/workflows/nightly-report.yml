@@ -1,0 +1,39 @@
+name: nightly report
+
+# Says in an issue what failed in the full test of main, and since which merge.
+on:
+  workflow_run:
+    workflows: [full test, guard full]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The run to report on. Prints the report and changes no issue.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
+          PUBLISH: ${{ github.event_name == 'workflow_run' && 'yes' || '' }}
+        run: python3 -B ci/nightly-report.py "$RUN" ${PUBLISH:+--publish}

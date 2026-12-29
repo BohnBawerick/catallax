@@ -241,7 +241,7 @@ pub(crate) fn mesh(
         chord_tolerance: &options.chord_tolerance - &room,
         ..options.clone()
     };
-    let answer = crate::mesh_body_checked(model, source, &tighter, None, spans, dec)?;
+    let answer = crate::mesh_body_impl(model, source, &tighter, None, spans, dec)?;
     let Some(moved) = answer.value.moved(model, source, body, &map, dec)? else {
         return Ok(None);
     };

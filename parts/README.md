@@ -87,6 +87,6 @@ python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py parts part
   --binary target/release/catallax-verify --out /tmp/catallax-names --max-work 100000000 --json
 ```
 
-This is also the separate name-stability CI matrix. Every non-passing B-rep check, including a build wait, fails this focused command. Inspect `brep.summary`, the per-name `brep.faces` and `brep.edges` rows, `field.status` and `waiting`. The 100M name allowance does not change the 1M geometry scoreboard, website comparisons or application latency gates.
+The nightly full test runs it too. Every non-passing B-rep check, including a build wait, fails this focused command. Inspect `brep.summary`, the per-name `brep.faces` and `brep.edges` rows, `field.status` and `waiting`. The 100M name allowance does not change the 1M geometry scoreboard, website comparisons or application latency gates.
 
 The [26 October P1 proof-cost investigation](../docs/archive/milestones/2026-10-26-p1-proof-costs.md) records per-Boolean-stage work and decision shares, including refused stages, and measured construction-route changes. It is not a completed P1 preview/proof or target-part acceptance result.

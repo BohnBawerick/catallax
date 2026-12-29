@@ -50,8 +50,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=release/${GITHUB_REF_NAME#v}&status=success&per_page=1" \
-            --jq '.workflow_runs | length' | python3 -c 'import sys; assert int(sys.stdin.read()) > 0, "No green release-branch check.yml push run on tagged commit"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=release/${GITHUB_REF_NAME#v}&status=success&per_page=1" \
+            --jq '.workflow_runs | length' | python3 -c 'import sys; assert int(sys.stdin.read()) > 0, "No green full test of the release branch on the tagged commit"'
       - name: Locate commit-matched evidence
         id: evidence
         env:
@@ -71,11 +71,8 @@ jobs:
           path: ${{ runner.temp }}/evidence
           run-id: ${{ steps.evidence.outputs.run }}
           github-token: ${{ github.token }}
-      - name: Check evidence, requiring exact replay for tag publication
-        run: |
-          flags=()
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then flags+=(--allow-historical-replay); fi
-          python3 -B tools/release/release.py check-evidence "$RUNNER_TEMP/evidence" --commit "$GITHUB_SHA" "${flags[@]}"
+      - name: Check evidence
+        run: python3 -B tools/release/release.py check-evidence "$RUNNER_TEMP/evidence" --commit "$GITHUB_SHA"
 
   build:
     needs: plan
@@ -180,8 +177,7 @@ jobs:
           ALPHA: ${{ needs.plan.outputs.alpha }}
         run: |
           flags=()
-          baseline=$(python3 -c 'import json; print(json.load(open("tools/checks/trade-offs.json"))["release_baseline"])')
-          if previous_tag=$(git describe --tags --exact-match --match 'v[0-9]*' "$baseline" 2>/dev/null); then
+          if previous_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$TAG" 2>/dev/null); then
             flags+=(-f "previous_tag_name=$previous_tag")
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
@@ -240,9 +236,7 @@ jobs:
       - name: Check complete assets and checksum every release file
         run: |
           rm -f target/distrib/sha256.sum target/distrib/dist-manifest.json
-          flags=()
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then flags+=(--allow-historical-replay); fi
-          python3 -B tools/release/release.py check-evidence target/distrib --commit "$GITHUB_SHA" "${flags[@]}"
+          python3 -B tools/release/release.py check-evidence target/distrib --commit "$GITHUB_SHA"
           python3 -B tools/release/release.py checksums target/distrib
           (cd target/distrib && sha256sum --check SHA256SUMS)
       - name: Attest every release file, including SBOM, evidence, notes and SHA256SUMS

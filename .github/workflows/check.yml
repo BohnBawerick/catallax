@@ -1,599 +1,149 @@
 name: check
-# catallax-runner-recovery: v1
-# v1 reruns select GitHub and cannot evict newer heads through concurrency.
 
+# The merge test: what must never break, and every quick test. docs/TESTING.md says what it guards.
+# Its goal is an answer 30 minutes after a push, so each job builds what it needs and none waits
+# for another. Everything else runs at night, in full.yml.
 on:
-  push:
-    branches: [main, 'release/**']
   pull_request:
-  schedule:
-    - cron: '41 23 * * *'
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      release_dry_run:
-        description: Build and attest every release artifact without publishing
-        type: boolean
-        default: false
-      replay_summary:
-        description: Public replay aggregate for this exact commit, required for release_dry_run
-        type: string
-        default: ""
+  # full.yml runs it too.
+  workflow_call:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  # Preserve push supersession. Isolate recovery by head so a push racing the
-  # watchdog's final API check cannot have its newer checks evicted by a rerun.
-  group: check-${{ github.workflow }}-${{ (github.event_name == 'schedule' || startsWith(github.ref, 'refs/heads/release/')) && github.run_id || github.ref }}${{ github.run_attempt > 1 && format('-recovery-{0}', github.event.pull_request.head.sha || github.sha) || '' }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/heads/release/') }}
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  # Only selection, formatting and aggregation use the local runner. The
-  # reusable selector bootstraps on GitHub and checks fresh health leases.
-  # Builds, tests, replay and scoreboard use boat only with a fresh capacity
-  # lease and USE_BOAT enabled; otherwise they stay on GitHub. A separate
-  # watchdog reruns the entire workflow on GitHub if optional runners stall.
-  select:
-    uses: ./.github/workflows/check-select.yml
-    with:
-      release_evidence: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_dry_run || inputs.replay_summary != '') }}
-      release_dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.release_dry_run }}
-
-  fmt:
-    needs: select
-    if: needs.select.outputs.fmt == 'true'
-    runs-on: ${{ fromJSON(needs.select.outputs.light || '["ubuntu-latest"]') }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          components: rustfmt
-          step-name: Set up Rust toolchain
-      - run: ci/run fmt
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: fmt
-
-  clippy:
-    needs: select
-    if: needs.select.outputs.clippy == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
+  lint:
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
       - uses: ./.github/actions/rust-toolchain
         with:
           toolchain: stable
-          components: clippy
+          components: rustfmt, clippy
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
-      - name: Lint selected crates and consumers
+        with:
+          shared-key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ci/run lint
+      - name: No recorded answer of a public part weakened without a reason
         env:
-          PACKAGES: ${{ needs.select.outputs.packages }}
-        run: |
-          read -r -a packages <<< "$PACKAGES"
-          ci/run clippy "${packages[@]}"
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: clippy
-
-  test-build:
-    needs: select
-    if: needs.select.outputs.test-build == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest@0.9.148
-      - name: Archive selected release tests
-        env:
-          PACKAGES: ${{ needs.select.outputs.packages }}
-        run: |
-          read -r -a packages <<< "$PACKAGES"
-          cargo nextest archive "${packages[@]}" --release --archive-file "$RUNNER_TEMP/tests.tar.zst"
-      - name: Selected documentation tests
-        env:
-          PACKAGES: ${{ needs.select.outputs.packages }}
-        run: |
-          read -r -a packages <<< "$PACKAGES"
-          cargo test "${packages[@]}" --release --doc
-      - uses: actions/upload-artifact@v4
-        with:
-          name: check-test-archive
-          path: ${{ runner.temp }}/tests.tar.zst
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: test-build
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+        run: python3 -B tools/guard/guard.py records --base "$BASE"
 
   tests:
-    needs: [select, test-build]
-    if: needs.select.outputs.tests == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat-large' || 'ubuntu-latest' }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+    name: quick tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Test programs unoptimised, the engine they call optimised.
+      RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
       - uses: ./.github/actions/rust-toolchain
         with:
           toolchain: stable
           step-name: Set up Rust toolchain
-      - uses: actions/download-artifact@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: check-test-archive
-          path: ${{ runner.temp }}
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.148
-      - name: Provision the Vulkan software adapter for preview correctness tests
-        if: contains(needs.select.outputs.packages, 'catallax-preview')
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - name: Release test partition
-        env:
-          SHARD: ${{ matrix.shard }}
+      - name: Software Vulkan adapter for the preview tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - name: Every quick test, and what must never break
         run: |
           ci/crash-capture prepare "$RUNNER_TEMP/cores"
           ulimit -c unlimited || echo "crash-capture: core size limit stays $(ulimit -c)"
-          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
-            --profile ci --partition "slice:$SHARD/4" --no-fail-fast --test-threads 4
-      # A crashed test leaves a backtrace in this log and, when small enough,
-      # its core for a few days. Nothing runs here when the tests pass.
+          python3 -B ci/merge-tests.py run
       - name: Backtraces of crashed tests
-        id: crash
         if: failure()
         run: ci/crash-capture report "$RUNNER_TEMP/cores"
-      - uses: actions/upload-artifact@v4
-        if: failure() && steps.crash.outputs.upload == 'true'
-        with:
-          name: test-cores-${{ matrix.shard }}
-          path: ${{ runner.temp }}/cores
-          retention-days: 3
-          if-no-files-found: ignore
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: tests
-          partition: ${{ matrix.shard }}
 
-  build:
-    needs: select
-    if: needs.select.outputs.build == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 45
+  # Public parts, one step of each kind on each, the way the app sends it, against main's recorded
+  # answers and outside volumes (docs/PART-CHECK.md). Then OpenCASCADE reads what the kernel writes.
+  parts:
+    name: parts (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
       - uses: ./.github/actions/rust-toolchain
         with:
           toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p catallax-cli --bins
-      - run: target/release/catallax about
-      - run: target/release/exact-brep about
-      - run: target/release/catallax-verify about
-      - name: Verification driver
-        run: python3 -B -m unittest discover -s .claude/skills/verify-catallax/scripts -p 'test_*.py' -v
-      - name: Generated comparison page
-        run: python3 -B site/render/comparison.py --check
-      - name: Check out the base to grade moved answers against
-        if: needs.select.outputs.changed_answers == 'true'
-        uses: actions/checkout@v4
         with:
-          ref: ${{ needs.select.outputs.base_commit }}
-          path: .ci-base-source
-          persist-credentials: false
-      - name: Build the base verifier
-        if: needs.select.outputs.changed_answers == 'true'
-        run: |
-          python3 -B tools/checks/checks.py build-base --plan "$RUNNER_TEMP/selection.json" \
-            --source "$GITHUB_WORKSPACE/.ci-base-source" \
-            --out "$RUNNER_TEMP/base-binary/catallax-verify-base"
-      - uses: actions/upload-artifact@v4
-        if: needs.select.outputs.changed_answers == 'true'
-        with:
-          name: check-base-binary
-          path: ${{ runner.temp }}/base-binary/catallax-verify-base
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: check-binary
-          path: target/release/catallax-verify
-          if-no-files-found: error
-      - name: Runner for the public parts
-        if: needs.select.outputs.guard == 'true'
-        run: cargo build --release --locked -p catallax-features --example guard_probe
-      - uses: actions/upload-artifact@v4
-        if: needs.select.outputs.guard == 'true'
-        with:
-          name: check-guard-probe
-          path: target/release/examples/guard_probe
-          if-no-files-found: error
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: build
-          binary: target/release/catallax-verify
-
-  step-regressions:
-    needs: [select, build]
-    if: needs.select.outputs.step-regressions == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-binary
-          path: target/release
-      - uses: ./.github/actions/rust-toolchain
-      - name: OpenCASCADE STEP regressions
-        run: |
-          chmod +x target/release/catallax-verify
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-          "$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --shard "${{ matrix.partition }}"
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: step-regressions
-          partition: ${{ matrix.partition }}
-          binary: target/release/catallax-verify
-
-  # The slow_*.py files hold required checks for longer traces such as the
-  # M10 top cuts. They run beside step-regressions on the same verifier.
-  step-regressions-slow:
-    needs: [select, build]
-    if: needs.select.outputs.step-regressions-slow == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-binary
-          path: target/release
-      - name: Slow OpenCASCADE STEP regressions
-        run: |
-          chmod +x target/release/catallax-verify
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-          "$RUNNER_TEMP/occt/bin/python" -B -m unittest discover -s tools/step-regressions -p 'slow_*.py' -v
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: step-regressions-slow
-          binary: target/release/catallax-verify
-
-  replay:
-    name: replay (${{ matrix.partition }})
-    needs: [select, build]
-    if: needs.select.outputs.replay == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.select.outputs.replay_matrix) }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-binary
-          path: ${{ runner.temp }}/binary
-      - uses: actions/download-artifact@v4
-        if: needs.select.outputs.changed_answers == 'true'
-        with:
-          name: check-base-binary
-          path: ${{ runner.temp }}/base-binary
-      - run: chmod +x "$RUNNER_TEMP/binary/catallax-verify"
-      - name: Pinned private corpus
-        uses: actions/checkout@v4
-        with:
-          repository: BohnBawerick/catallax-proof-inputs
-          ref: ad3d261cce764b58e576e595679455592ae29e8f
-          ssh-key: ${{ secrets.CATALLAX_PROOF_INPUTS_DEPLOY_KEY }}
-          persist-credentials: false
-          path: .private-proof-inputs
-          sparse-checkout: /sets/baseline477-inputs.json
-          sparse-checkout-cone-mode: false
-      # The replay measures the STEP files of moved answers with it, and the
-      # audit below reads every file.
-      - name: OpenCASCADE for the STEP checks
-        run: |
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-      - name: Fresh fixed-configuration earlier answers
-        id: replay
-        env:
-          CHANGED_ANSWERS: ${{ needs.select.outputs.changed_answers }}
-          PARTITION: ${{ matrix.partition }}
-          # The driver gives its four workers one kernel thread each on a
-          # four-core runner. Two makes every earlier answer replay with a
-          # run-ahead worker beside the request's own thread.
-          CATALLAX_THREADS: '2'
-        run: |
-          flags=()
-          if [[ "$CHANGED_ANSWERS" == true ]]; then
-            chmod +x "$RUNNER_TEMP/base-binary/catallax-verify-base"
-            flags+=(--base-binary "$RUNNER_TEMP/base-binary/catallax-verify-base")
-          fi
-          python3 -B tools/checks/checks.py replay \
-            --plan "$RUNNER_TEMP/selection.json" --partition "$PARTITION" "${flags[@]}" \
-            --inputs .private-proof-inputs/sets/baseline477-inputs.json \
-            --binary "$RUNNER_TEMP/binary/catallax-verify" --occt-python "$RUNNER_TEMP/occt/bin/python" \
-            --out "$RUNNER_TEMP/replay" --summary "$RUNNER_TEMP/replay-summary.json"
-      # The audit's failure must fail the job: pipefail keeps tee from masking
-      # a nonzero exit or an exception.
-      - name: Direct no-healing STEP validity
-        if: always() && (steps.replay.outcome == 'success' || steps.replay.outcome == 'failure')
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/occt/bin/python" -B tools/checks/raw_step.py "$RUNNER_TEMP/replay/run.json" \
-            | tee "$RUNNER_TEMP/raw-step-summary.json"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: check-replay-summary-${{ matrix.partition }}
-          path: ${{ runner.temp }}/replay-summary.json
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: check-raw-step-summary-${{ matrix.partition }}
-          path: ${{ runner.temp }}/raw-step-summary.json
-          if-no-files-found: ignore
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: replay
-          partition: ${{ matrix.partition }}
-          binary: ${{ runner.temp }}/binary/catallax-verify
-          summary: ${{ runner.temp }}/replay-summary.json
-
-  scoreboard:
-    needs: [select, build]
-    if: needs.select.outputs.scoreboard == 'true'
-    runs-on: ${{ needs.select.outputs.boat == 'true' && 'boat' || 'ubuntu-latest' }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-binary
-          path: ${{ runner.temp }}/binary
-      - name: OpenCASCADE scratch environment
-        run: |
-          chmod +x "$RUNNER_TEMP/binary/catallax-verify"
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-      - name: Build, compare and import target parts
-        run: |
-          python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py parts parts \
-            --binary "$RUNNER_TEMP/binary/catallax-verify" --out "$RUNNER_TEMP/parts" \
-            --max-work 1000000 --occt-python "$RUNNER_TEMP/occt/bin/python" --json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: target-parts
-          path: ${{ runner.temp }}/parts
-          if-no-files-found: error
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: scoreboard
-          binary: ${{ runner.temp }}/binary/catallax-verify
-
-  # Public parts, one step of each kind on each, the way the app sends it,
-  # against main's recorded answers (docs/PART-CHECK.md). The shards run
-  # side by side on GitHub so the whole set takes about ten minutes.
-  guard:
-    needs: [select, build]
-    if: needs.select.outputs.guard == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-guard-probe
-          path: ${{ runner.temp }}/guard
-      - name: No recorded answer weakened without a reason
-        if: matrix.shard == 1
-        env:
-          BASE: ${{ needs.select.outputs.base_commit }}
-        run: |
-          git fetch --quiet --depth=1 origin "$BASE"
-          python3 -B tools/guard/guard.py records --base "$BASE"
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: >-
+          cargo build --locked --release -p catallax-cli -p catallax-features -p catallax-intersect --bins
+          --example guard_probe --example ssi_case
       - uses: actions/cache@v4
         with:
           path: ~/.cache/catallax-guard
           key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list.jsonl') }}
           restore-keys: guard-files-${{ matrix.shard }}-
-      - name: OpenCASCADE to read the saved files
+      - name: OpenCASCADE, the outside judge
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
           "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
       - name: Public parts against their recorded answers
-        env:
-          SHARD: ${{ matrix.shard }}
         run: |
-          chmod +x "$RUNNER_TEMP/guard/guard_probe"
-          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe "$RUNNER_TEMP/guard/guard_probe" \
-            --shard "$SHARD/6" --out "$RUNNER_TEMP/guard-answers.jsonl"
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe target/release/examples/guard_probe \
+            --shard "$SHARD/3" --out "$RUNNER_TEMP/guard-answers.jsonl"
+      - name: Written files read by OpenCASCADE
+        if: ${{ !cancelled() }}
+        run: '"$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --quick --shard "$SHARD/3"'
+      # Its own oracle grades them: docs/CAPABILITY-SCORECARD.md.
+      - name: Capability jobs, from primitives to edits after export
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: |
+          python3 -B tools/capability/run.py tools/capability/manifests/fast.json --workers 4 \
+            --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --out "$RUNNER_TEMP/capability"
+          python3 -B tools/capability/capability.py reduce tools/capability/manifests/fast.json \
+            "$RUNNER_TEMP/capability/records.jsonl" --out "$RUNNER_TEMP/capability-card"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: check-guard-answers-${{ matrix.shard }}
           path: ${{ runner.temp }}/guard-answers.jsonl
           if-no-files-found: ignore
-      - uses: ./.github/actions/check-evidence
-        with:
-          job: guard
-          partition: ${{ matrix.shard }}
 
-  # Preserve the independently gated release workflow and its packaging path.
-  release-evidence:
-    if: github.event_name == 'workflow_dispatch' && (inputs.release_dry_run || inputs.replay_summary != '')
-    uses: ./.github/workflows/release-evidence.yml
-    with:
-      replay_summary: ${{ inputs.replay_summary }}
-      historical_replay: ${{ inputs.release_dry_run }}
-
-  release-dry-run:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_dry_run
-    needs: release-evidence
-    uses: ./.github/workflows/release-build.yml
-    permissions:
-      contents: write
-      actions: read
-      id-token: write
-      attestations: write
-    with:
-      evidence_run: ${{ format('{0}', github.run_id) }}
-
+  # The one check that main requires. Keep its name.
   check:
     if: always()
-    needs: [select, fmt, clippy, build, test-build, tests, step-regressions, step-regressions-slow, replay, scoreboard, guard, release-evidence, release-dry-run]
-    runs-on: ${{ fromJSON(needs.select.outputs.light || '["ubuntu-latest"]') }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: check-proof-*
-          path: ${{ runner.temp }}/evidence
-          merge-multiple: true
-      - name: Require every selected job, partition and exact identity
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[].name' > "$RUNNER_TEMP/job-names"
-          python3 -B tools/checks/checks.py gate --plan "$RUNNER_TEMP/selection.json" \
-            --evidence "$RUNNER_TEMP/evidence" --jobs "$RUNNER_TEMP/job-names"
-
-  timings:
-    needs: [select, check]
-    if: always() && needs.select.result == 'success'
+    needs: [lint, tests, parts]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: check-selection
-          path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
-        if: needs.select.outputs.replay == 'true'
-        with:
-          pattern: check-replay-summary-*
-          path: ${{ runner.temp }}/replay-summaries
-      - name: Record completed-gate timings
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CATALLAX_GITHUB_CLI: gh
-        run: |
-          flags=()
-          if [[ -d "$RUNNER_TEMP/replay-summaries" ]]; then
-            flags+=(--replay-summaries "$RUNNER_TEMP/replay-summaries")
-          fi
-          python3 -B tools/checks/metrics.py --run-id "$GITHUB_RUN_ID" --label "$GITHUB_REF" \
-            --selection "$RUNNER_TEMP/selection.json" "${flags[@]}" --out "$RUNNER_TEMP/timings.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: check-timings
-          path: ${{ runner.temp }}/timings.json
-          if-no-files-found: error
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = 'success success success'

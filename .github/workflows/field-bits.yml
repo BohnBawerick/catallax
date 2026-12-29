@@ -1,17 +1,11 @@
 name: field processor bits
 
 on:
-  pull_request:
-  push:
-    branches: [main, 'release/**']
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: field-bits-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"

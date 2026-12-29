@@ -277,6 +277,9 @@ fn span(
         (None, crate::Curve::Line(origin, along)) if edge.redrawn => {
             super::stored::line(origin, along, dec)?
         }
+        (None, crate::Curve::Circle(at, radius)) if edge.redrawn => {
+            super::stored::circle(at, radius, dec)?
+        }
         _ => return Err(broken(name, "an edge has no curve")),
     };
     let along = edge.curve_same_sense != stored.back;

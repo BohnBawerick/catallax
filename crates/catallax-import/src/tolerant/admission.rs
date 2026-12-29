@@ -1418,24 +1418,12 @@ fn admit_rounds(
             let mut body = repaired.candidate;
             // The record of a file is of its edges as they are.
             if recorded.is_none() {
-                for seam in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
-                    let (scope, code, detail) = match seam {
-                        healing::slits::Loose::Redrawn(name) => (
-                            name,
-                            "loose-seam-redrawn",
-                            "It ended beside the tip of its cone, and is drawn to the tip.",
-                        ),
-                        healing::slits::Loose::Dropped(name) => (
-                            name,
-                            "loose-seam-dropped",
-                            "It ends beside the point where its surface closes, so it is a slit in the face and no edge of the part.",
-                        ),
-                    };
+                for name in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
                     evidence.warnings.push(NativeWarning {
                         body: Some(body.name.clone()),
-                        scope,
-                        code,
-                        detail: detail.into(),
+                        scope: name,
+                        code: "loose-seam-redrawn",
+                        detail: "It ended beside the point where its surface closes, and is drawn to that point.".into(),
                     });
                 }
             }

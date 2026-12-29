@@ -734,6 +734,21 @@ impl PlainSurface {
             _ => None,
         }
     }
+    /// The centre and radius of a ball, and its pole on the side of a place.
+    pub(super) fn pole(&self, beside: V3) -> Option<(V3, f64, V3)> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Sphere(r)) => {
+                let up = r.abs().copysign(frame.local(beside)[2]);
+                Some((frame.o, r.abs(), frame.point([0.0, 0.0, up])))
+            }
+            SurfaceForm::Moved(surface, motion) => {
+                let (centre, radius, pole) = surface.pole(motion.back(beside))?;
+                let radius = radius * motion.size.abs();
+                Some((motion.point(centre), radius, motion.point(pole)))
+            }
+            _ => None,
+        }
+    }
     /// Whether a point of the surface is on the axis it turns about, where u
     /// is any angle.
     pub(super) fn on_axis(&self, point: V3) -> bool {

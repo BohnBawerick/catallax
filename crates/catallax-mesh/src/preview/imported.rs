@@ -12,8 +12,8 @@
 use super::{
     crease::Crease,
     region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, distance, draw, draw_other, fewest_chords,
-        optional, straightened, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
+        straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -576,62 +576,6 @@ fn edge_segment(
         options,
         dec,
     )
-}
-
-/// Goes straight to an end of an edge from where the edge last passes it, if what lies
-/// between is a spike thinner than the chord `target`.
-///
-/// A fitted edge can run past its own end and come back to it, or step to it sideways.
-/// The sampler puts points on such a spike, since the edge turns by half a turn at its
-/// tip. It shows nothing, as both faces of the edge have it, but where the end is a pole
-/// every pass of it goes round the pole, and the boundary no longer has the face on one
-/// side. How long it is does not matter: the way back lies on the way out, as closely as
-/// anything is drawn. `at` gives the place of a sample.
-pub(super) fn straight_ends<T>(row: &mut Vec<T>, at: impl Fn(&T) -> P, target: f64) {
-    for back in [false, true] {
-        if back {
-            row.reverse();
-        }
-        let points: Vec<P> = row.iter().map(&at).collect();
-        let own = points[0];
-        let last = (1..points.len() - 1).rev().find(|i| {
-            let next = points[i + 1];
-            distance(next, own) > target && off_chord(own, [points[*i], next]) <= target
-        });
-        if let Some(last) = last {
-            let goal = points[last + 1];
-            let digits = 1e-14 * (1.0 + norm(own));
-            // Within a third of a half turn of the way on.
-            let straight = points[..=last].windows(2).all(|pair| {
-                let gained = distance(pair[0], goal) - distance(pair[1], goal);
-                gained > 0.5 * distance(pair[0], pair[1]) + digits
-            });
-            if !straight && thin(&points[..=last + 1], target) {
-                row.drain(1..=last);
-            }
-        }
-        if back {
-            row.reverse();
-        }
-    }
-}
-
-/// Whether a line that runs out from its first point and back past it encloses nothing
-/// that a drawing within `target` shows: each of its two ways lies along the other.
-fn thin(points: &[P], target: f64) -> bool {
-    let own = points[0];
-    let back = points.len() - 1;
-    let tip = (0..back)
-        .max_by(|a, b| distance(points[*a], own).total_cmp(&distance(points[*b], own)))
-        .unwrap_or(0);
-    let along = |ways: [&[P]; 2]| {
-        ways[0].iter().all(|point| {
-            let mut chords = ways[1].windows(2);
-            chords.any(|chord| off_chord(*point, [chord[0], chord[1]]) <= target)
-        })
-    };
-    let (out, home) = (&points[..=tip], &points[tip..]);
-    along([out, home]) && along([&home[..home.len() - 1], if tip > 0 { out } else { home }])
 }
 
 #[derive(Clone, Copy)]
@@ -2124,7 +2068,6 @@ pub fn preview_step(
                 options,
                 dec,
             )?;
-            straight_ends(&mut nodes, |(_, node)| mesh.positions[*node], target);
             if !matches!(curve, EdgeCurve::Line(..)) {
                 for (at, end) in range.into_iter().zip(ends) {
                     let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));

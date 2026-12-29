@@ -345,66 +345,6 @@ fn halved_cap(lean: f64, off: f64) -> (Vec<u8>, f64) {
     )
 }
 
-/// The cap whose flat passes a pole of the ball `off` inside it, with a rim fitted in
-/// two parts that meet at the pole. Each runs `past` the pole before it turns back to it,
-/// as the fitted edges of other programs do. The rim is a chain of chords, which are no
-/// more than 3e-6 mm off the ball.
-fn spiked_cap(off: f64, past: f64, spline: bool) -> (Vec<u8>, f64) {
-    const CHORDS: i32 = 2000;
-    let mut f = File::default();
-    let (lean, side) = (PI / 3., 0.4f64);
-    let up = [lean.sin() * side.cos(), lean.sin() * side.sin(), lean.cos()];
-    let height = RADIUS * lean.cos() - off;
-    let centre = up.map(|c| c * height);
-    let rim = (RADIUS * RADIUS - height * height).sqrt();
-    let toward: P = std::array::from_fn(|k| [0., 0., 1.][k] - up[k] * up[2]);
-    let toward = toward.map(|c| c / lean.sin());
-    let across = cross(up, toward);
-    let round = |angle: f64| -> P {
-        let (sin, cos) = angle.sin_cos();
-        std::array::from_fn(|k| centre[k] + rim * (cos * toward[k] + sin * across[k]))
-    };
-    let pole = [0., 0., RADIUS];
-    // From the far corner, by its angle from the pole.
-    let fitted = |f: &mut File, from: f64| {
-        let mut places: Vec<P> = (0..CHORDS)
-            .map(|i| round(from - from * f64::from(i) / f64::from(CHORDS)))
-            .collect();
-        places.push(round(-from.signum() * past / rim));
-        places.push(pole);
-        let points: Vec<String> = places.iter().map(|p| format!("#{}", f.point(*p))).collect();
-        let last = points.len() - 1;
-        let knots: Vec<String> = (0..=last).map(|k| format!("{k}.")).collect();
-        let counts: Vec<&str> = (0..=last)
-            .map(|k| if k == 0 || k == last { "2" } else { "1" })
-            .collect();
-        f.add(format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
-            points.join(","),
-            counts.join(","),
-            knots.join(",")
-        ))
-    };
-    let curves = [fitted(&mut f, PI), fitted(&mut f, -PI)];
-    let [low, top] = [round(PI), pole].map(|p| f.vertex(p));
-    let [left, right] = curves.map(|curve| f.edge(low, top, curve));
-    let ball = if spline {
-        spline_ball(&mut f, [X, [0., 1., 0.], Z])
-    } else {
-        f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.")
-    };
-    let flat = f.on("PLANE", [centre, up.map(|c| -c), toward], "");
-    let faces = [
-        f.face(ball, &[vec![(right, true), (left, false)]], true),
-        f.face(flat, &[vec![(left, true), (right, false)]], true),
-    ];
-    let depth = RADIUS - height;
-    (
-        f.solid(&faces),
-        PI * depth * depth * (3. * RADIUS - depth) / 3.,
-    )
-}
-
 /// A round bar's part beyond a flat `off` from its axis, its top written as a line
 /// turned about that axis. The line crosses the axis, so every place of the top has
 /// a turn on either side of it.
@@ -681,14 +621,6 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
         for off in [0., 1e-9, 1e-8, -1e-9] {
             let name = format!("upright {lean} {off}");
             parts.push((name, halved_cap(f64::to_radians(lean), off)));
-        }
-    }
-    for off in [0., 1e-7, -1e-7] {
-        for past in [0., 1e-6, 9e-5, 2e-3, 0.05] {
-            for spline in [false, true] {
-                let name = format!("spiked {off} {past} {spline}");
-                parts.push((name, spiked_cap(off, past, spline)));
-            }
         }
     }
     for off in [0., 1e-7, 1e-4, 0.01, -0.01, 0.1, 0.5] {

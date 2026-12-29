@@ -18,6 +18,12 @@ type Station = (f64, [f64; 2]);
 const SPANS: usize = 4096;
 const DEEP: u8 = 40;
 
+/// How near to a pole a place is on it, in millimetres.
+const AT_POLE: f64 = 1e-7;
+
+/// How far from its surface an edge can be between places where it is on it.
+const ASTRAY: f64 = 1e-5;
+
 /// How much further from the edge than its surface is a path may be, in millimetres.
 const SLACK: f64 = 5e-8;
 
@@ -117,12 +123,30 @@ impl Fit<'_> {
         gap: f64,
         dec: &mut Decider,
     ) -> Result<bool, Error> {
-        if gap > 2. * self.tolerance {
+        if gap > ASTRAY.max(2. * self.tolerance) {
             return Ok(false);
         }
         let foot = self.project(t, uv, dec)?;
         dec.charge_work(self.surface_work)?;
         Ok(gap - distance(&self.surface.evaluate(foot).0, point) <= SLACK)
+    }
+
+    // A place that was read beside a pole can have an angle that is right to what the
+    // reading asks for and no nearer. Reads it again where the surface has a nearer one.
+    fn again(&self, (t, uv): Station, dec: &mut Decider) -> Result<Station, Error> {
+        dec.charge_work(self.curve_work + 2 * self.surface_work)?;
+        let point = self.curve.evaluate([t, 0.]).0;
+        let gap = |uv| distance(&self.surface.evaluate(uv).0, &point);
+        let mut foot = self.project(t, uv, dec)?;
+        if gap(uv) - gap(foot) <= SLACK {
+            return Ok((t, uv));
+        }
+        for (axis, period) in self.surface.periods().into_iter().enumerate() {
+            if let Some(period) = period {
+                foot[axis] += ((uv[axis] - foot[axis]) / period).round() * period;
+            }
+        }
+        Ok((t, foot))
     }
 
     // An edge that ends where the surface collapses has any angle there. Gives it the
@@ -163,11 +187,19 @@ impl Fit<'_> {
     // longitude at a sphere's pole, if any.
     fn collapsed(&self, uv: [f64; 2], dec: &mut Decider) -> Result<Option<usize>, Error> {
         dec.charge_work(3 * self.surface_work)?;
-        Ok(collapsed_axis(
-            |uv| self.surface.evaluate(uv).0,
-            self.limits,
-            uv,
-        ))
+        let evaluate = |uv| self.surface.evaluate(uv).0;
+        // Right on it, as the reading has it: a corner beside a pole has an angle, and
+        // the edges that meet there share it.
+        Ok(collapsed_axis(evaluate, self.limits, uv).filter(|&axis| {
+            let periods = self.surface.periods();
+            let [low, high] = self.limits[axis];
+            let mut other = uv;
+            other[axis] += 0.5 * periods[axis].unwrap_or(high - low);
+            if other[axis] > high {
+                other[axis] = uv[axis] - 0.5 * (high - low);
+            }
+            distance(&evaluate(uv), &evaluate(other)) <= 2. * AT_POLE
+        }))
     }
 
     // At a closed spline boundary both limits can represent the vertex.
@@ -312,7 +344,9 @@ impl Writer<'_> {
         let mut stations = Vec::with_capacity(count + 2);
         for i in 0..count {
             let own = station(i);
-            if i == 0 || i + 1 == count || fit.collapsed(own.1, dec)?.is_none() {
+            if fit.collapsed(own.1, dec)?.is_none() {
+                stations.push(fit.again(own, dec)?);
+            } else if i == 0 || i + 1 == count {
                 stations.push(own);
             }
         }

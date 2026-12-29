@@ -51,6 +51,76 @@ fn topped(lean: f64, cone: bool) -> Vec<u8> {
     f.solid(&faces)
 }
 
+/// How far the flat is from the middle of the ball.
+const FLAT: f64 = 8.5;
+
+/// A half ball with a flat across its seam, half way up: the seam is in two pieces.
+fn flattened(lean: f64) -> Vec<u8> {
+    let mut f = File::default();
+    let up = [lean, 0.7 * lean, 1.0];
+    let half = 0.5_f64.sqrt();
+    let wide = (RADIUS * RADIUS - FLAT * FLAT).sqrt();
+    let on = |out: f64, down: f64| [half * (out + down), 0.0, half * (out - down)];
+    let ends = [
+        [RADIUS, 0.0, 0.0],
+        on(FLAT, wide),
+        on(FLAT, -wide),
+        [0.0, 0.0, RADIUS],
+    ];
+    let [rim, below, above, top] = ends.map(|p: P| f.vertex(p));
+    let circle = f.on("CIRCLE", [[0.0; 3], Z, X], "9.0");
+    let round = f.edge(rim, rim, circle);
+    let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X], "9.0");
+    let seams = [f.edge(rim, below, circle), f.edge(above, top, circle)];
+    let frame = [on(FLAT, 0.0), on(1.0, 0.0), on(0.0, 1.0)];
+    let circle = f.on("CIRCLE", frame, &format!("{wide:?}"));
+    let arcs = [f.edge(below, above, circle), f.edge(above, below, circle)];
+    let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X], "9.0");
+    let across = f.on("PLANE", frame, "");
+    let flat = f.on("PLANE", [[0.0; 3], DOWN, X], "");
+    let outline = vec![
+        (round, true),
+        (seams[0], true),
+        (arcs[1], false),
+        (seams[1], true),
+        (seams[1], false),
+        (arcs[0], false),
+        (seams[0], false),
+    ];
+    let faces = [
+        f.face(ball, &[outline], true),
+        f.face(across, &[vec![(arcs[0], true), (arcs[1], true)]], true),
+        f.face(flat, &[vec![(round, false)]], true),
+    ];
+    f.solid(&faces)
+}
+
+/// How near a point of a file comes to where its ball or cone closes.
+fn to_the_pole(file: &str, cone: bool, lean: f64) -> f64 {
+    let up = [lean, 0.7 * lean, 1.0];
+    let long = up.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let pole = if cone {
+        [0.0, 0.0, HEIGHT]
+    } else {
+        up.map(|x| x * RADIUS / long)
+    };
+    let points = file.split("CARTESIAN_POINT").skip(1).filter_map(|entity| {
+        let numbers = entity
+            .split(['(', ')'])
+            .find(|part| part.matches(',').count() == 2)?;
+        let at: Vec<f64> = (numbers.split(','))
+            .filter_map(|x| x.trim().parse().ok())
+            .collect();
+        (at.len() == 3).then(|| {
+            (0..3)
+                .map(|i| (at[i] - pole[i]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        })
+    });
+    points.fold(f64::INFINITY, f64::min)
+}
+
 fn opened(bytes: &[u8]) -> OpenedStep {
     let step = StepId::new("part").unwrap();
     let dec = &mut Decider::default();
@@ -120,16 +190,26 @@ fn unplaced(file: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_seam_that_ends_beside_its_pole_is_no_edge_of_the_part() {
-    for cone in [false, true] {
-        let truth = if cone {
-            PI * RADIUS * RADIUS * HEIGHT / 3.0
-        } else {
-            2.0 * PI * RADIUS.powi(3) / 3.0
-        };
+fn a_seam_that_ends_beside_its_pole_goes_to_it() {
+    let cap = RADIUS - FLAT;
+    let half = 2.0 * PI * RADIUS.powi(3) / 3.0;
+    let kinds = [
+        ("half ball", half),
+        ("cone", PI * RADIUS * RADIUS * HEIGHT / 3.0),
+        (
+            "flattened",
+            half - PI * cap * cap * (3.0 * RADIUS - cap) / 3.0,
+        ),
+    ];
+    for (kind, truth) in kinds {
         for lean in [0.0, 1e-7, 3e-6, 4e-5, 5e-4] {
-            let name = format!("cone {cone}, lean {lean}");
-            let first = opened(&topped(lean, cone));
+            let name = format!("{kind}, lean {lean}");
+            let cone = kind == "cone";
+            let first = opened(&if kind == "flattened" {
+                flattened(lean)
+            } else {
+                topped(lean, cone)
+            });
             let [volume, error] = weight(&first);
             assert!(
                 (volume - truth).abs() <= error + truth * lean,
@@ -140,8 +220,14 @@ fn a_seam_that_ends_beside_its_pole_is_no_edge_of_the_part() {
             };
             let saved = import.export_body(body, &mut Decider::default()).unwrap();
             let bytes = saved.into_bytes();
-            let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let wrong = unplaced(text);
             assert!(wrong.is_empty(), "{name}: {wrong:?}");
+            let off = to_the_pole(text, cone, lean);
+            assert!(
+                off <= 1e-6,
+                "{name}: the face is not open at its pole, {off} mm off"
+            );
             let again = weight(&opened(&bytes))[0];
             assert!(
                 (again - volume).abs() <= 1e-6 * truth,

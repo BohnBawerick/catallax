@@ -1449,6 +1449,7 @@ impl Reader<'_> {
             name: format!("D{sequence}"),
             faces: self.shell_faces(shell, agrees)?,
             voids: Vec::new(),
+            unsure: None,
         })
     }
 

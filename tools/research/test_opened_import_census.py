@@ -47,7 +47,7 @@ class StageComparisonTests(unittest.TestCase):
                 stage="open", outcome="opened", source_sha256=expected,
                 work_used=64, work_exhausted=False, read_work_used=16,
                 file_admission_work_used=32, first_refusal=None,
-                bodies=[dict(tier="valid_solid", proof="certified", healing_issues=[])],
+                bodies=[dict(tier="valid_solid", proof="certified")],
             )
             producer = directory / "crashing-producer"
             producer.write_text(

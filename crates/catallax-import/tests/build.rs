@@ -211,15 +211,8 @@ fn assert_near(text: &str, expected: (Rational, Rational), faces: usize, slack: 
 }
 
 fn cone_tolerances(text: &str) -> Vec<catallax_import::FaceTolerance> {
-    let imported = catallax_import::apply(
-        &mut Model::new(),
-        text.as_bytes(),
-        "part.step",
-        &Default::default(),
-        &[],
-        None,
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let imported = catallax_import::apply(&mut Model::new(), text.as_bytes(), "part.step", None)
+        .unwrap_or_else(|e| panic!("{e:?}"));
     imported.record.face_tolerances
 }
 
@@ -255,36 +248,15 @@ fn cones_at_any_degree_angle_build_with_a_frustum_or_an_apex() {
     let tolerances = cone_tolerances(&text);
     assert_eq!(tolerances.len(), 1);
     // The saved record rebuilds, cone tolerance included.
-    let imported = catallax_import::apply(
-        &mut Model::new(),
-        text.as_bytes(),
-        "part.step",
-        &Default::default(),
-        &[],
-        None,
-    )
-    .unwrap();
-    let rebuilt = catallax_import::rebuild(
-        &mut Model::new(),
-        text.as_bytes(),
-        &Default::default(),
-        &imported.record,
-        None,
-    )
-    .unwrap();
+    let imported =
+        catallax_import::apply(&mut Model::new(), text.as_bytes(), "part.step", None).unwrap();
+    let rebuilt =
+        catallax_import::rebuild(&mut Model::new(), text.as_bytes(), &imported.record, None)
+            .unwrap();
     assert_eq!(rebuilt.record, imported.record);
     let mut tampered = imported.record.clone();
     tampered.face_tolerances[0].deviation_upper_mm = "0.000000001".into();
-    assert!(
-        catallax_import::rebuild(
-            &mut Model::new(),
-            text.as_bytes(),
-            &Default::default(),
-            &tampered,
-            None
-        )
-        .is_err()
-    );
+    assert!(catallax_import::rebuild(&mut Model::new(), text.as_bytes(), &tampered, None).is_err());
     // 1 + 3 tan 30 = 2.7320508075688772...: the top rim misses by about 4.3e-10.
     assert!(r(&tolerances[0].deviation_upper_mm) < r("5e-10"));
     assert!(r(&tolerances[0].deviation_lower_mm) > r("3e-10"));
@@ -317,13 +289,10 @@ fn import_exactly(text: &str) {
         &mut Model::new(),
         text.as_bytes(),
         "holes-with-pmi.step",
-        &Default::default(),
-        &[],
         None,
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(imported.bodies.len(), 1);
-    assert!(imported.left_open.is_empty());
     assert!(imported.derivative.is_none());
 }
 
@@ -363,8 +332,6 @@ fn a_geometry_context_that_assigns_degrees_reads_cone_angles_in_degrees() {
         &mut Model::new(),
         degrees.as_bytes(),
         "holes-with-pmi.step",
-        &Default::default(),
-        &[],
         None,
     )
     .unwrap_err();
@@ -381,15 +348,7 @@ fn cones_beyond_the_automatic_cap_are_refused_with_their_numbers() {
     let text = in_degrees(&soup.finish());
     for refusal in [
         import(&text, None).unwrap_err(),
-        catallax_import::apply(
-            &mut Model::new(),
-            text.as_bytes(),
-            "part.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-        .unwrap_err(),
+        catallax_import::apply(&mut Model::new(), text.as_bytes(), "part.step", None).unwrap_err(),
     ] {
         let ImportRefusal::NotSolid { detail } = refusal else {
             panic!("expected not_solid, got {refusal:?}");
@@ -567,8 +526,6 @@ fn a_step_cone_with_an_irrational_axis_length_imports_without_rounding_the_axis(
         &mut Model::new(),
         transformed.as_bytes(),
         "oblique-cone.step",
-        &Default::default(),
-        &[],
         None,
     )
     .unwrap();

@@ -12,7 +12,6 @@ use std::{
 };
 
 use catallax_import::{
-    numerical::StepImport,
     sha256_hex,
     tolerant::{
         self,
@@ -63,27 +62,9 @@ fn bodies(opened: &OpenedStep) -> Vec<Value> {
                     .map(|failure| json!({"stage":stage,"refusal":error(&failure.error),
                         "resource_limited":failure.resource_limited(),"work_used":failure.work_used}))
             }),
-            "upgrade_refusal":outcome.upgrade_refusal().map(error),
+            "proof_left":outcome.proof_left(),
             "checked_refusal":outcome.checked_refusal().map(error),
-            "refusal":outcome.refusal().map(error),
-            "healing_refusal":outcome.healing_failure().map(|f|json!({"refusal":error(&f.error),"stage":f.failed_stage,"body":f.body,
-                "stages":f.stages,"preparation_work_used":f.preparation_work_used,"publication_work_used":f.publication_work_used})),
-            "healing_issues":outcome.healing().map(|h|&h.report().issues),
-            "source_repairs":outcome.source_repairs()})
-    }).collect()
-}
-
-fn diagnostics(opened: &OpenedStep) -> Vec<Value> {
-    opened.bodies().iter().enumerate().map(|(index, outcome)| {
-        let admission = match opened.admission(index) {
-            Some(StepImport::Numerical(a)) => json!({"source_record":a.record(),"source_interpretation":a.source_admission().map(|s|json!({
-                "method":s.method,"strict_refusal":s.strict_refusal,"tolerance_mm":s.tolerance_mm.to_string(),
-                "topology_repairs":s.topology_repairs,"intersection_checks":s.intersection_checks,
-                "pair_summary":s.pair_summary}))}),
-            _ => Value::Null,
-        };
-        json!({"body":index,"admission":admission,
-            "healing":outcome.healing().map(|h|json!({"report":h.report(),"tolerances":h.tolerances()}))})
+            "refusal":outcome.refusal().map(error)})
     }).collect()
 }
 
@@ -217,7 +198,7 @@ fn run(
     let body_info = bodies(&opened);
     let checkpoint = json!({"stage":"open","outcome":"opened","source_sha256":actual,
         "bodies":body_info,"work_used":work.used,"work_exhausted":work.exhausted,"work_limit":limit,
-        "read_work_used":opened.read_work_used(),"file_admission_work_used":opened.file_admission_work_used(),
+        "read_work_used":opened.read_work_used(),
         "native_admission_work_used":opened.native_admission_work_used(),
         "checked_upgrade_work_used":opened.checked_upgrade_work_used(),
         "first_refusal":opened.first_refusal().map(error)});
@@ -262,7 +243,6 @@ fn run(
         json!({"stage":"export","outcome":if refusal.is_none()&&!export_work.exhausted {"complete"} else {"refused"},
         "source_sha256":actual,"open":checkpoint,"files":files,"failed_body":failed_body,"refusal":refusal,
         "work_used":export_work.used,"work_exhausted":export_work.exhausted,"work_limit":limit,
-        "diagnostics":diagnostics(&opened),
         "native_evidence":opened.tolerant_admission().map(|native|native.evidence()),
         "complete_source_body_bound_established":false}),
     )

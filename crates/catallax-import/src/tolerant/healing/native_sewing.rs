@@ -135,6 +135,16 @@ fn sample_edge(
     Ok(samples)
 }
 
+/// Whether two points are farther apart than `cap` in one coordinate, by more than
+/// binary64 can be off. A sheet compares each free edge with every other, and
+/// nearly all of them are far apart.
+fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
+    (0..3).any(|i| {
+        let (a, b) = (a[i].to_f64_nearest(), b[i].to_f64_nearest());
+        (a - b).abs() > cap + 1e-12 * (cap + a.abs() + b.abs())
+    })
+}
+
 pub(super) fn sew(
     body_index: usize,
     body: &mut TolerantBody,
@@ -158,6 +168,7 @@ pub(super) fn sew(
         true,
         join_shells,
         |body, a, b, dec| {
+            let cap = body.options.maximum_mm.to_f64_nearest();
             let cap_squared =
                 arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
             let left = &body.edges[a];
@@ -168,11 +179,14 @@ pub(super) fn sew(
                 let mut endpoints_fit = true;
                 for endpoint in 0..2 {
                     let other = if reversed { 1 - endpoint } else { endpoint };
-                    gaps[endpoint] = distance_squared(
-                        &body.vertices[left.vertices[endpoint]].source.point,
-                        &body.vertices[right.vertices[other]].source.point,
-                        dec,
-                    )?;
+                    let from = &body.vertices[left.vertices[endpoint]].source.point;
+                    let to = &body.vertices[right.vertices[other]].source.point;
+                    dec.charge_work(1)?;
+                    if plainly_apart(from, to, cap) {
+                        endpoints_fit = false;
+                        break;
+                    }
+                    gaps[endpoint] = distance_squared(from, to, dec)?;
                     if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
                         endpoints_fit = false;
                         break;

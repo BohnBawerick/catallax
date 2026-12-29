@@ -7,7 +7,7 @@ use std::sync::Arc;
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -242,7 +242,7 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
         let mut faces = f.block(BLOCK, place, true);
         faces.extend(f.block(SMALL, place, false));
         let opened = open(&f.solid(&faces));
-        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
         let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
         assert_eq!(shells(&moved(&solid, 7, "0.5").unwrap()), [6, 6]);
     }

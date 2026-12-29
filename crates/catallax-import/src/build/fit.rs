@@ -28,6 +28,7 @@ mod stands;
 mod write;
 
 pub(crate) use directions::turn;
+pub(super) use relations::Written;
 pub(super) use stands::{plain, stands};
 
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
@@ -91,7 +92,7 @@ pub(crate) fn fit(solid: &Solid, dec: &mut Decider) -> Result<Option<Fit>, Refus
 }
 
 /// The squared length of the solid's shortest chord or radius.
-pub(crate) fn feature(faces: &[Face]) -> String {
+fn feature(faces: &[Face]) -> String {
     let mut lengths = Vec::new();
     for face in faces {
         match &face.surface {
@@ -116,7 +117,7 @@ pub(crate) fn feature(faces: &[Face]) -> String {
 }
 
 /// A length rounded up to a decimal.
-pub(crate) fn decimal(value: f64) -> String {
+fn decimal(value: f64) -> String {
     Rational::from_f64_exact(value.next_up())
         .unwrap_or_else(Rational::zero)
         .to_decimal_bounds(6)
@@ -151,7 +152,7 @@ mod tests {
     }
 
     fn builds(solid: &Solid) -> bool {
-        build_solid_exact(&mut Model::new(), solid, None, &MarkLog::new(), None).is_ok()
+        build_solid_exact(&mut Model::new(), solid, None, &MarkLog::new(), None, true).is_ok()
     }
 
     #[test]

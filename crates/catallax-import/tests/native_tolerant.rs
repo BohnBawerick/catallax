@@ -1,5 +1,7 @@
 //! Native admission must not inherit proof gates or invent material closure.
 mod common;
+#[path = "common/elliptic_body.rs"]
+mod elliptic_body;
 #[path = "common/selected_ellipse.rs"]
 mod selected_ellipse;
 #[path = "common/shared_curve.rs"]
@@ -16,6 +18,10 @@ use catallax_import::{
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
 use common::{BoxFixture, box_step, r};
+
+fn checks() -> catallax_topology::numerical::NumericalOptions {
+    Default::default()
+}
 
 fn open(source: &str) -> opened::OpenedStep {
     let (result, work) = with_operation_budget(20_000_000, || {
@@ -199,7 +205,7 @@ fn selected_elliptical_extrusion_export() {
         });
         assert!(!work.exhausted);
         let opened = opened.unwrap();
-        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        assert!(matches!(opened.body(0), Some(BodyView::Tolerant { .. })));
         let (file, work) = with_operation_budget(allowance, || {
             opened.export_step_document(&mut Decider::default())
         });
@@ -207,7 +213,7 @@ fn selected_elliptical_extrusion_export() {
         let file = file.unwrap();
         let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
         assert_eq!(parsed.representation(46).unwrap().items, [41]);
-        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, true);
+        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, false);
         assert_eq!(file.bodies()[0].roots, [root]);
         if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
@@ -225,14 +231,7 @@ fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
     use catallax_shapes::{Curve, Surface};
     use catallax_step::numerical::{NumericalStepOptions, ReceiverProfile};
 
-    let source = common::elliptical_extrusion::SOURCE
-        .replace("(-2.,0.,", "(1.,0.,")
-        .replace(",2.,1.);", ",1.,0.5);");
-    let opened = open(&source);
-    let Some(BodyView::Numerical(body)) = opened.body(0) else {
-        panic!("expected a numerical elliptic extrusion");
-    };
-    let mut definition = body.definition().clone();
+    let mut definition = elliptic_body::definition();
     let wall = definition
         .faces
         .iter_mut()
@@ -250,7 +249,7 @@ fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
         .key
         .clone();
     let mut dec = Decider::default();
-    let mut options = body.options().clone();
+    let mut options = checks();
     options.tolerance_mm = r("0.01");
     let shifted = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
     let receiver = ReceiverProfile {
@@ -281,14 +280,7 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
     use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
     use catallax_topology::{Sense, numerical as n};
 
-    let source = common::elliptical_extrusion::SOURCE
-        .replace("(-2.,0.,", "(1.,0.,")
-        .replace(",2.,1.);", ",1.,0.5);");
-    let opened = open(&source);
-    let Some(BodyView::Numerical(body)) = opened.body(0) else {
-        panic!("expected a numerical elliptic extrusion");
-    };
-    let mut definition = body.definition().clone();
+    let mut definition = elliptic_body::definition();
     let mut dec = Decider::default();
     let period = catallax_numbers::Ball::pi(128).mid() * r("2");
     let wall = definition
@@ -340,15 +332,11 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
         });
     }
     assert_eq!(bindings.len(), 2);
-    let shifted = n::build(definition.clone(), body.options().clone(), &mut dec).unwrap();
+    let shifted = n::build(definition.clone(), checks(), &mut dec).unwrap();
     for binding in bindings {
-        let error = n::build_with_native_trims(
-            definition.clone(),
-            vec![binding],
-            body.options().clone(),
-            &mut dec,
-        )
-        .unwrap_err();
+        let error =
+            n::build_with_native_trims(definition.clone(), vec![binding], checks(), &mut dec)
+                .unwrap_err();
         assert_eq!(error.code, "numerical.invalid-trim");
         assert_eq!(
             error.detail,

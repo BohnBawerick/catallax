@@ -26,7 +26,7 @@
 //! # Ok::<(), catallax_numbers::Refusal>(())
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use catallax_features::{ImportFiles, evaluate_with_files};
 pub use catallax_import::brep_array::{
@@ -162,7 +162,6 @@ fn step_import(name: &str, sha256: &str, pose: Pose) -> Operation {
         },
         source_solid: None,
         pose,
-        decisions: BTreeMap::new(),
     }
 }
 
@@ -405,6 +404,11 @@ fn checked(mut solid: BrepSolid, dec: &mut Decider) -> Result<Result<BrepSolid, 
             let detail = format!("solid {} {why}", i + 1);
             Ok(Err(Refusal::new("brep-array.inside-out", detail)))
         };
+        // Opening turns what a file has the wrong way round. Data of a scene says it by
+        // its arrays, and one that says it wrong is not taken.
+        if !solid.opened.turned_faces(i).is_empty() {
+            return refuse("faces inwards");
+        }
         let proved = proved_outward(&solid.opened, i, dec)?;
         if proved == Some(false) {
             return refuse("faces inwards");

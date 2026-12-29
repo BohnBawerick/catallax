@@ -2,7 +2,8 @@
 //! the last digit. With a tolerance they touch all the same, in every place at
 //! once, and nothing thicker than the tolerance ever reads as a touch.
 use catallax_app::queries::{
-    BodyRelation, CONTACT_WITHIN, body_relation, body_relation_within, contact_tolerance,
+    BodyRelation, CONTACT_WITHIN, body_relation, body_relation_within, contact_faces,
+    contact_tolerance,
 };
 use catallax_boolean::{BoolOp, boolean};
 use catallax_features::evaluate;
@@ -65,6 +66,10 @@ fn pose(turn: Turn, to: V) -> Pose {
     )
 }
 
+/// What a list of the faces in contact may cost. Three leaning pins used all of
+/// this and were refused when every pair of faces was asked where it meets.
+const LISTED: u64 = 20_000_000;
+
 const STILL: Turn = [1.0, 0.0, 0.0, 0.0];
 
 fn cut(model: &mut Model, a: BodyId, b: BodyId) -> BodyId {
@@ -85,6 +90,27 @@ fn bar(model: &mut Model, radius: f64, long: f64, to: V) -> BodyId {
 
 fn slab(model: &mut Model, size: V, to: V) -> BodyId {
     block(model, size.map(exact), &pose(STILL, to)).unwrap()
+}
+
+/// A block with a hole of this outline through it, and a plug that fills six of its
+/// ten millimetres and lies on it with a wider head.
+fn socket_and_headed_plug(corners: &[[f64; 2]], head: f64) -> (Model, BodyId, BodyId) {
+    let outline = straight(corners);
+    let around = straight(&[[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]);
+    let (mut m, socket, stem) = prisms((10.0, &around, &[outline.clone()]), (6.0, &outline));
+    let raised = Isometry::from(&pose(STILL, [0.0, 0.0, 4.0]));
+    let stem = transformed_body(&mut m, stem, &raised, Clone::clone);
+    let head = bar(&mut m, head, 4.0, [0.0, 0.0, 10.0]);
+    let plug = join(&mut m, head, stem);
+    (m, socket, plug)
+}
+
+/// Points evenly round a circle, the first on the first axis.
+fn corners(count: u32, radius: f64) -> Vec<[f64; 2]> {
+    let angle = |k: u32| std::f64::consts::TAU * f64::from(k) / f64::from(count);
+    (0..count)
+        .map(|k| [radius * angle(k).cos(), radius * angle(k).sin()])
+        .collect()
 }
 
 /// Two prisms of a recipe, the first with a hole of the second's outline.
@@ -187,23 +213,16 @@ fn parts_that_fit_touch_wherever_they_are_placed() {
             [0.0, 0.0, 12.3],
         ));
     }
-    for sides in [1, 3] {
-        let corners: Vec<[f64; 2]> = (0..6)
-            .map(|k| {
-                let angle = TAU * f64::from(k) / 6.0;
-                [5.0 * angle.cos(), 5.0 * angle.sin()]
-            })
-            .collect();
-        let (m, socket, plug) = socket_and_plug(&straight(&corners));
+    for (head, sides) in [(false, 1), (false, 3), (true, 0), (true, 1), (true, 3)] {
+        let corners = corners(6, 5.0);
+        let (m, socket, plug) = if head {
+            socket_and_headed_plug(&corners, 8.0)
+        } else {
+            socket_and_plug(&straight(&corners))
+        };
         let turn = about([0.0, 0.0, 1.0], TAU * f64::from(sides) / 6.0);
-        cases.push((
-            format!("hexagon, {sides} on"),
-            m,
-            socket,
-            plug,
-            turn,
-            [0.0; 3],
-        ));
+        let name = format!("hexagon, {sides} on, with a head: {head}");
+        cases.push((name, m, socket, plug, turn, [0.0; 3]));
     }
     for angle in [0.0, 0.3, 1.0, 2.2_f64] {
         let mut m = Model::new();
@@ -275,6 +294,14 @@ fn parts_that_fit_touch_wherever_they_are_placed() {
             println!("{name}, {way}: {got:?} {spent}");
             if !matches!(got, Ok(Got::Exact | Got::Within)) {
                 wrong.push(format!("{name}, {way}: {got:?} {spent}"));
+            }
+            // An application asks next which faces have an area in common.
+            let (faces, work) = with_operation_budget(LISTED, || {
+                contact_faces(model, first, second, &mut Decider::default())
+            });
+            println!("{name}, {way}: faces listed, work {}", work.used);
+            if let Err(refused) = faces {
+                wrong.push(format!("{name}, {way}, faces: {}", refused.refusal));
             }
         }
     }
@@ -560,6 +587,20 @@ fn what_fits_touches_and_what_is_too_deep_does_not() {
         (STILL, [0.0, 3e-6, 0.0], false),
     ];
     add("a spline plug", socket_and_plug(&outline), &places);
+
+    // A sharp stem and a hollow one under a head.
+    let arrow = vec![[-4.0, -5.0], [6.0, 0.0], [-4.0, 5.0], [-1.0, 0.0]];
+    for (name, corners) in [("a triangle", corners(3, 6.0)), ("an arrow", arrow)] {
+        let places = [
+            (STILL, [3e-7, -2e-7, 4e-7], true),
+            (STILL, [-3e-7, 2e-7, -4e-7], true),
+            (about([1.0, 1.0, 1.0], 3e-8), [0.0; 3], true),
+            (STILL, [0.0, 0.0, -3e-6], false),
+            (STILL, [3e-6, 0.0, 0.0], false),
+        ];
+        let name = format!("{name} with a head");
+        add(&name, socket_and_headed_plug(&corners, 9.0), &places);
+    }
 
     let wall = [[0.0, -8.0], [3.0, -3.0], [-3.0, 3.0], [0.0, 8.0]];
     let back = [wall[3], wall[2], wall[1], wall[0]];

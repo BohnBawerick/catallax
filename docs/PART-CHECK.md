@@ -92,8 +92,9 @@ The sources are public: the 422 files made with Claude 3D Builds in
 [`public-parts.jsonl`](../tools/guard/public-parts.jsonl), fetched by address
 and hash and never stored here, and made parts written by
 [`make_parts.py`](../tools/guard/make_parts.py) (walls, cuts beside a pole,
-Booleans with balls and dented spline plates) and by the hollow reviews (turned
-parts). The made files that are listed are stored in `tools/guard/parts`.
+Booleans with balls and dented spline plates, a bar with corners in its side)
+and by the hollow reviews (turned parts). The made files that are listed are
+stored in `tools/guard/parts`.
 
 ## Adding and cutting a part
 

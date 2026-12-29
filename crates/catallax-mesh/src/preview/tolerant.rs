@@ -153,6 +153,9 @@ impl SurfaceSamples for NativeChart {
             .map_err(source_error)?
             .ok_or_else(|| failure("native sampled normal collapsed"))
     }
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        self.surface.corners(axis)
+    }
 }
 
 /// A face's surface: retained as the file has it, or made from what it says.
@@ -185,6 +188,12 @@ impl SurfaceSamples for Carrier {
         match self {
             Self::Native(chart) => chart.normal(uv, dec),
             Self::Inferred(chart) => SurfaceSamples::normal(chart, uv, dec),
+        }
+    }
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        match self {
+            Self::Native(chart) => chart.corners(axis),
+            Self::Inferred(chart) => chart.corners(axis),
         }
     }
 }
@@ -451,7 +460,9 @@ fn sliver(import: &TolerantImport, body: &str, face: &TolerantFace, trims: &Face
         && encloses_nothing(face, trims)
 }
 
-/// The mesh points of the chords of some loops that cross or touch another.
+/// The mesh points of the chords of some loops that cross another. One that only
+/// touches it is not among them: a point of the one lies on the other, as it does
+/// where a hole just reaches the rim, and stays there however fine the chords are.
 fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize; 2]>, Refusal> {
     let chords = loops.iter().flat_map(|ring| {
         let next = ring.iter().cycle().skip(1);
@@ -459,7 +470,8 @@ fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize;
     });
     let found: BTreeSet<[usize; 2]> = crossing(chords, WELD, dec)?
         .into_iter()
-        .map(|[a, b]| [a.mesh.min(b.mesh), a.mesh.max(b.mesh)])
+        .filter(|(_, crosses)| *crosses)
+        .map(|([a, b], _)| [a.mesh.min(b.mesh), a.mesh.max(b.mesh)])
         .collect();
     Ok(found.into_iter().collect())
 }

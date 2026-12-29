@@ -1,6 +1,6 @@
 {
   "format": "catallax-trade-offs/1",
-  "release_baseline": "40693362aa7c67f278b029df28e594b3a1d5de18",
+  "release_baseline": "77b931569084b535990b74ab2c0d94b095a375a4",
   "entries": [
     {
       "cause": "more accepted work in boolean",

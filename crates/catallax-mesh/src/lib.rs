@@ -26,8 +26,6 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 mod assembly;
 mod bounded;
-#[cfg(feature = "display-capture")]
-pub mod capture;
 mod chart;
 mod controls;
 mod display;
@@ -450,22 +448,6 @@ fn prepare_face_levels<'a>(
 }
 
 fn mesh_body_impl(
-    model: &Model,
-    body: BodyId,
-    options: &MeshOptions,
-    edit: Option<reuse::Edit<'_, '_>>,
-    spans: Spans,
-    dec: &mut Decider,
-) -> Answered<Mesh> {
-    #[cfg(feature = "display-capture")]
-    let call = capture::Call::start("mesh_body_impl", capture::carriers(model, body));
-    let result = mesh_body_checked(model, body, options, edit, spans, dec);
-    #[cfg(feature = "display-capture")]
-    call.finish(options, &result);
-    result
-}
-
-fn mesh_body_checked(
     model: &Model,
     body: BodyId,
     options: &MeshOptions,

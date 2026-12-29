@@ -6,7 +6,6 @@ Record every change to a public interface here: a type, field, function signatur
 
 - Public interface changes require review and a migration for affected callers.
 - Add one new Markdown fragment per change in the same pull request that makes it, before or with the code. Use `YYYY-MM-DD-short-slug.md`, for example `2026-10-26-curve-query-result.md`. Choose a descriptive slug unique to the change; do not allocate a sequence number.
-- A change that the released application has to match, such as a new enum value, also brings [a patch for it](../../ci/edit-app/README.md#when-an-interface-changes), so that the `edits` job can build.
 - Do not edit `docs/INTERFACE-CHANGES.md`, this README or a shared list to register a fragment. Independent pull requests add independent files.
 - Do not rewrite a published migration. A correction is a new fragment that names and links to the one it corrects.
 - Name the affected pieces in the pull request so their callers can migrate together.

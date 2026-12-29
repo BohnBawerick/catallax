@@ -1325,6 +1325,76 @@ fn boxes_apart(model: &Model, a: BodyId, b: BodyId, dec: &mut Decider) -> bool {
     (0..3).any(|i| x.max[i] < y.min[i] || y.max[i] < x.min[i])
 }
 
+/// The marks that do not define the bodies themselves.
+fn undefined(marks: &MarkLog) -> MarkLog {
+    let mut kept = MarkLog::new();
+    for mark in marks.iter().filter(|&mark| !defines(mark)) {
+        kept.push(mark.clone());
+    }
+    kept
+}
+
+/// Whether a face of one body may lie on the surface of a face of the other.
+/// Only such faces have an area in common. Parts that are placed in binary64
+/// mostly have none, while where their faces meet is the hardest question there
+/// is, so this comes first.
+fn may_share_a_surface(model: &Model, first: BodyId, second: BodyId, dec: &mut Decider) -> bool {
+    let [first, second] = [first, second].map(|body| {
+        let faces = model.faces_of_body(body);
+        let surfaces: BTreeSet<_> = faces.iter().map(|&f| model.face(f).surface).collect();
+        surfaces
+    });
+    let geom = model.geom();
+    first.iter().any(|&a| {
+        second
+            .iter()
+            .any(|&b| a == b || !surfaces_differ(geom.surface(a), geom.surface(b), dec))
+    })
+}
+
+/// Whether two surfaces are proved to be two. Different planes, cylinders, cones,
+/// spheres or rings meet in curves and points only.
+fn surfaces_differ(a: &Surface, b: &Surface, dec: &mut Decider) -> bool {
+    use Surface::{Cone, Cylinder, Plane, Sphere, Torus};
+    let mut unlike = |x: &Real, y: &Real| {
+        let gap = x - y;
+        !gap.approx().contains_zero() || matches!(dec.sign(&gap), Outcome::Proven(_))
+    };
+    let nothing = Real::from_i64(0);
+    match (a, b) {
+        (Plane(a), Plane(b)) => {
+            unlike(&a.normal.dot(&b.origin.minus(&a.origin)), &nothing)
+                || unlike(&a.normal.cross(&b.normal).norm_squared(), &nothing)
+        }
+        (Cylinder(a), Cylinder(b)) => {
+            let across = a.axis.cross(&b.origin.minus(&a.origin));
+            unlike(&a.radius_sq, &b.radius_sq)
+                || unlike(&across.norm_squared(), &nothing)
+                || unlike(&a.axis.cross(&b.axis).norm_squared(), &nothing)
+        }
+        (Cone(a), Cone(b)) => {
+            unlike(&(&a.slope * &a.slope), &(&b.slope * &b.slope))
+                || unlike(&b.apex.minus(&a.apex).norm_squared(), &nothing)
+                || unlike(&a.axis.cross(&b.axis).norm_squared(), &nothing)
+        }
+        (Sphere(a), Sphere(b)) => {
+            unlike(&a.radius, &b.radius)
+                || unlike(&b.center.minus(&a.center).norm_squared(), &nothing)
+        }
+        (Torus(a), Torus(b)) => {
+            unlike(&a.major, &b.major)
+                || unlike(&a.minor, &b.minor)
+                || unlike(&b.center.minus(&a.center).norm_squared(), &nothing)
+                || unlike(&a.axis.cross(&b.axis).norm_squared(), &nothing)
+        }
+        (
+            Plane(_) | Cylinder(_) | Cone(_) | Sphere(_) | Torus(_),
+            Plane(_) | Cylinder(_) | Cone(_) | Sphere(_) | Torus(_),
+        ) => true,
+        _ => false,
+    }
+}
+
 /// Exact shared area patches through intersect, imprint and classify. Faces that
 /// miss each other by one digit share none, though [`body_relation_within`] calls
 /// such parts touching. Edge and
@@ -1358,6 +1428,15 @@ pub fn contact_faces(
                 },
                 marks,
             ));
+        }
+        if !may_share_a_surface(model, first, second, dec) {
+            let nothing = ContactFaces {
+                model: scratch,
+                first: Vec::new(),
+                second: Vec::new(),
+            };
+            let marks = catallax_topology::without_fit_mark(&marks);
+            return Ok(Answer::with_marks(nothing, undefined(&marks)));
         }
         let graph = intersect(&mut scratch, first, second, dec)?;
         let split = imprint(&mut scratch, &graph.value, dec)?;
@@ -1399,18 +1478,13 @@ pub fn contact_faces(
         {
             marks = catallax_topology::without_fit_mark(&marks);
         }
-        let mut kept = MarkLog::new();
-        for mark in marks.iter().filter(|&mark| !defines(mark)) {
-            kept.push(mark.clone());
-        }
-        let marks = kept;
         Ok(Answer::with_marks(
             ContactFaces {
                 model: scratch,
                 first,
                 second,
             },
-            marks,
+            undefined(&marks),
         ))
     })
 }

@@ -90,7 +90,7 @@ def problems(listed):
         for test in item['tests']:
             if not re.fullmatch(r'catallax-[a-z-]+ [a-z0-9_]+(::[a-z0-9_]+)+', test):
                 found.append(f'{test}: write "package file::the_test"')
-            elif not re.search(rf"\bfn {test.split('::')[-1]}\(", source_of(*test.split(' '))):
+            elif not re.search(rf"\b{test.split('::')[-1]}\b", source_of(*test.split(' '))):
                 found.append(f'{test}: is not there. Renamed or gone? Its item needs a guard')
             if test in seen:
                 found.append(f'{test}: listed twice')

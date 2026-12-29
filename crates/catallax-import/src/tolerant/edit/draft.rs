@@ -2766,7 +2766,26 @@ fn once_round(
         let turned = |f: usize| made.solid.faces[f].same != sheets.faces[made.sources[f]].same;
         let past = (0..faces.len())
             .filter(|k| walls.contains(&made.sources[faces[*k]]) && turned(faces[*k]));
-        let past: BTreeSet<usize> = past.collect();
+        let mut past: BTreeSet<usize> = past.collect();
+        // What such walls go round may have a face on it that stays where it was, as one
+        // side of a hole whose other sides have met. That part of it is turned over too.
+        loop {
+            let edges: BTreeSet<usize> = past
+                .iter()
+                .flat_map(|f| lump.faces[*f].loops.iter().flatten().map(|u| u.edge))
+                .collect();
+            let more: Vec<usize> = (0..faces.len())
+                .filter(|k| !past.contains(k) && turned(faces[*k]))
+                .filter(|k| {
+                    let mut uses = lump.faces[*k].loops.iter().flatten();
+                    uses.any(|u| edges.contains(&u.edge))
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            past.extend(more);
+        }
         out.append(&if past.is_empty() {
             lump
         } else {

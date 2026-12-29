@@ -78,10 +78,15 @@ impl Wall<'_> {
     /// The faces beside the wall, and those beside a face that it passes whole.
     fn beside(&self, read: &Read<'_>) -> BTreeSet<usize> {
         let solid = read.solid;
-        let next = |face: usize| -> BTreeSet<usize> {
+        let corners = |face: usize| -> BTreeSet<usize> {
             let uses = solid.faces[face].loops.iter().flatten();
-            uses.flat_map(|u| read.users[u.edge].iter().map(|user| user.0))
-                .filter(|other| *other != face)
+            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+        };
+        // A face that only shares a corner with the wall may come to share an edge.
+        let next = |face: usize| -> BTreeSet<usize> {
+            let own = corners(face);
+            (0..solid.faces.len())
+                .filter(|other| *other != face && !own.is_disjoint(&corners(*other)))
                 .collect()
         };
         let passed = |face: usize| {

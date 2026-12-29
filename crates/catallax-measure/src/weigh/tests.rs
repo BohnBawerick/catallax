@@ -530,6 +530,7 @@ fn woven(off: f64, waves: f64) -> Boundary<'static> {
                     along: [axis(j), axis(k)],
                 }),
                 same,
+                loops_tell: false,
                 loops: vec![
                     row.into_iter()
                         .map(|(edge, forward)| Use { edge, forward })

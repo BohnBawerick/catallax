@@ -745,7 +745,14 @@ fn a_rolled_rim_weighs_what_is_proved_of_it() {
         let (model, body) = (&built.built().model, built.built().result);
         let dec = &mut Decider::default();
         let proved = catallax_measure::volume(model, body, &Default::default(), dec).unwrap();
-        let known = proved.value.lo.to_f64_nearest();
-        holds(what, weight(&outcome).volume, known, 1e-6 * known);
+        let [low, high] = [&proved.value.lo, &proved.value.hi].map(|x| x.to_f64_nearest());
+        let found = weight(&outcome).volume;
+        assert!(
+            found.value - found.error <= high
+                && found.value + found.error >= low
+                && high - low <= 2e-6 * low
+                && found.error <= 1e-6 * low,
+            "{what}: {found:?} for {low} to {high}"
+        );
     }
 }

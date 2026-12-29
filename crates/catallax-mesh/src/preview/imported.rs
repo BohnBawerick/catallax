@@ -19,7 +19,7 @@ use super::{
     shell::settle,
     sides::Shared,
     tolerant::NativeChart,
-    turning::{Chord, Closure, Corners, Turning, closes},
+    turning::{Chord, Closure, Corners, Turning, closes, note_edge},
     untie::Untied,
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
@@ -1112,7 +1112,7 @@ fn placed<'a>(
         return Err(failure("source face has no finite trimming loop"));
     };
     let slack = ends.filter_map(|end| corners.get(&end));
-    let slack = slack.fold(0.0, |most: f64, slack| most.max(*slack));
+    let slack = slack.fold(0.0, |most: f64, corner| most.max(corner.slack));
     let near = chart.project(mesh.positions[first], None, projection_target, dec)?;
     let closure = Closure::of((periods, chart.limits()), slack, near);
     let surface = Turning {
@@ -1186,7 +1186,7 @@ fn placed<'a>(
                             Chord {
                                 uv: [before, uv],
                                 points: ends.map(|(_, index)| mesh.positions[index]),
-                                slack: ends.map(|(_, index)| corners.get(&index).copied()),
+                                corners: ends.map(|(_, index)| corners.get(&index).copied()),
                                 range: ends.map(|(at, _)| at),
                             },
                         ));
@@ -1211,7 +1211,7 @@ fn placed<'a>(
         if missed {
             surface.look(dec)?;
         }
-        if !surface.look_back(&boundaries, dec)? && !missed && !surface.known_pole() {
+        if !surface.look_back(&boundaries, corners, dec)? && !missed && !surface.known_pole() {
             break;
         }
         by_poles = true;
@@ -2139,11 +2139,14 @@ pub fn preview_step(
                 dec,
             )?;
             without_spikes(&mut nodes, |(_, node)| mesh.positions[*node], target);
+            let row: Vec<usize> = nodes.iter().map(|(_, node)| *node).collect();
+            note_edge(&mut corners, &row, &mesh.positions, 0.0);
             if !matches!(curve, EdgeCurve::Line(..)) {
                 for (at, end) in range.into_iter().zip(ends) {
                     let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
-                    let known = corners.entry(end).or_insert(0.0f64);
-                    *known = known.max(gap);
+                    if let Some(known) = corners.get_mut(&end) {
+                        known.slack = known.slack.max(gap);
+                    }
                 }
             }
             order.push(edge.edge.as_str());

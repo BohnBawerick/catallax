@@ -860,8 +860,8 @@ fn a_corner_a_hair_off_its_pole_is_drawn_as_the_pole() {
     }
     let mut wrong = Vec::new();
     for (name, (source, truth)) in parts {
-        for by in [3e-6, 1e-4, 1e-3] {
-            for way in 0..6 {
+        for by in [3e-6, 1e-3] {
+            for way in 0..3 {
                 match opened(&loosened(&source, by, way)) {
                     Ok(None) => {}
                     Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}

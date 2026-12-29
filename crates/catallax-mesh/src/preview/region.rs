@@ -15,7 +15,9 @@ use super::{
         off_chord, push, seed_rectangles,
     },
     sides::Shared,
-    turning::{Chord, Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
+    turning::{
+        Chord, Closure, Corner, Corners, Frame, Part, Rim, Turning, mean_height, turn_above,
+    },
     untie::untie,
 };
 use crate::{PreviewMesh, PreviewOptions};
@@ -83,7 +85,7 @@ pub(super) enum Bend {
 /// on its line: see [`slides`].
 pub(super) fn bends<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
-    (chord, corners): ([Uv; 2], [bool; 2]),
+    (chord, corners): ([Uv; 2], [Option<Corner>; 2]),
     target: f64,
     dec: &mut Decider,
 ) -> Result<Option<Bend>, Refusal> {
@@ -248,8 +250,7 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }))
     };
     let mut found = Vec::new();
-    let corners = chord.slack.map(|slack| slack.is_some());
-    let mut stack = vec![(chord.range, chord.uv, corners, 0)];
+    let mut stack = vec![(chord.range, chord.uv, chord.corners, 0)];
     while let Some(([a, b], ends, corners, depth)) = stack.pop() {
         let Some(bend) = bends(surface, (ends, corners), target, dec)? else {
             continue;
@@ -272,8 +273,8 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }
         found.push(at);
         if let Some(uv) = uv {
-            stack.push(([a, at], [ends[0], uv], [corners[0], false], depth + 1));
-            stack.push(([at, b], [uv, ends[1]], [false, corners[1]], depth + 1));
+            stack.push(([a, at], [ends[0], uv], [corners[0], None], depth + 1));
+            stack.push(([at, b], [uv, ends[1]], [None, corners[1]], depth + 1));
         }
     }
     Ok(found)
@@ -356,7 +357,7 @@ fn outline<C: SurfaceSamples>(
     };
     let vertex = vertex.filter(|(at, _)| !on_boundary(*at));
     let turns = region.closure.periods.iter().any(Option::is_some);
-    let boundaries = surface.close(&region.boundaries, dec)?;
+    let boundaries = surface.close(&region.boundaries, region.corners, dec)?;
     let read = |sense: bool, dec: &mut Decider| {
         surface.read(&boundaries, sense, (vertex, region.corners), options, dec)
     };

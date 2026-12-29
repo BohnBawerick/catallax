@@ -99,18 +99,19 @@ impl Poles {
         slack.min(self.widest * LOOSE).max(digits)
     }
 
-    /// Whether a corner that lies `away` from a pole stands for it, by how far from the
-    /// pole the ends of its edges are.
+    /// Whether a corner that lies `away` from a pole stands for it, by how `long` its
+    /// edges are.
     ///
     /// How far a corner is from its edges does not tell. An edge that ends at a pole
     /// goes on through it, so a corner that a file has moved along the edge lies on it
     /// still, past the pole or short of it. Two such edges cross at the pole, and the
     /// boundary has no left side between there and the corner. What does tell is that
-    /// both come from far away: seen from there, the corner and the pole are one place.
-    /// The edge of a small hole round the pole comes from no further than its corner.
-    fn stands(&self, pole: &Pole, away: f64, others: impl IntoIterator<Item = f64>) -> bool {
+    /// all come from far away: seen from there, the corner and the pole are one place.
+    /// The edge of a small hole round the pole comes from no further than its corner, and
+    /// a rim that passes beside the pole has a short edge from there to it.
+    fn stands(&self, pole: &Pole, away: f64, long: f64) -> bool {
         let reach = away.max(pole.spread);
-        reach <= self.widest * LOOSE && others.into_iter().all(|other| other >= reach * FROM_AFAR)
+        reach <= self.widest * LOOSE && long >= reach * FROM_AFAR
     }
 
     fn all(&self) -> impl Iterator<Item = &Pole> {
@@ -118,17 +119,40 @@ impl Poles {
     }
 }
 
-/// How far the edges that meet at a corner of a face can end from it, by the
-/// corner's mesh point.
-pub(super) type Corners = BTreeMap<usize, f64>;
+/// A corner of a body, as its edges have it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Corner {
+    /// How far the edges that meet there can end from it.
+    pub slack: f64,
+    /// How far from it that one of them goes which goes least far.
+    pub long: f64,
+}
+
+/// The corners of a body by their mesh points.
+pub(super) type Corners = BTreeMap<usize, Corner>;
+
+/// Notes how far an edge goes from its two ends, and how far off them it can end.
+pub(super) fn note_edge(corners: &mut Corners, row: &[usize], positions: &[P], slack: f64) {
+    let (Some(first), Some(last)) = (row.first(), row.last()) else {
+        return;
+    };
+    for end in [*first, *last] {
+        let far = row
+            .iter()
+            .map(|at| distance(positions[*at], positions[end]))
+            .fold(0.0, f64::max);
+        let corner = corners.entry(end).or_insert(Corner { slack, long: far });
+        corner.slack = corner.slack.max(slack);
+        corner.long = corner.long.min(far);
+    }
+}
 
 /// One chord of a boundary, with the piece of its edge that it stands for.
 pub(super) struct Chord {
     pub uv: [Uv; 2],
     pub points: [P; 2],
-    /// How far each end that is a corner can be from where the edge ends. See
-    /// [`Corners`].
-    pub slack: [Option<f64>; 2],
+    /// Each end that is a corner.
+    pub corners: [Option<Corner>; 2],
     /// The edge's own parameters at the ends.
     pub range: [f64; 2],
 }
@@ -545,9 +569,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     }
 
     /// Which pole of one turning axis a boundary's point is, if any, and how far from
-    /// there it is where only its `others` tell. `slack` is how far it can be from where
-    /// it is meant to lie. A corner comes with the `others` its edges come from: see
-    /// [`Poles::stands`].
+    /// there it is where only the length of its edges tells: see [`Poles::stands`].
     ///
     /// The circle through it is then next to nothing against the one through the
     /// middle of the boundary's reach, which is looked at first: the boundary's own
@@ -555,8 +577,8 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     fn pole_at(
         &self,
         axis: usize,
-        ([uv, middle], slack): ([Uv; 2], f64),
-        others: Option<&[Uv]>,
+        [uv, middle]: [Uv; 2],
+        (slack, corner): (f64, Option<Corner>),
         dec: &mut Decider,
     ) -> Result<Option<(usize, f64)>, Refusal> {
         if self.span(axis).is_none() {
@@ -577,33 +599,27 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         if let Some(found) = poles.at.iter().position(meant) {
             return Ok(Some((found, 0.0)));
         }
-        let Some(others) = others else {
+        let Some(Corner { long, .. }) = corner else {
             return Ok(None);
         };
-        let others = others
-            .iter()
-            .map(|uv| self.carrier.position(*uv, dec))
-            .collect::<Result<Vec<P>, _>>()?;
-        Ok(poles.all().enumerate().find_map(|(i, pole)| {
-            let from = others.iter().map(|other| distance(*other, pole.point));
+        let mut all = poles.all().enumerate();
+        Ok(all.find_map(|(i, pole)| {
             let away = away(pole);
-            poles.stands(pole, away, from).then_some((i, away))
+            poles.stands(pole, away, long).then_some((i, away))
         }))
     }
 
-    /// Whether an end of a chord is a pole, given its other end, and of which axis.
-    /// `corner` says that it is a corner of the face.
+    /// Whether an end of a chord is a pole, given its other end or the middle of the
+    /// boundary, and of which axis. It can be a `corner` of the face.
     pub(super) fn at_pole(
         &self,
-        [end, other]: [Uv; 2],
-        corner: bool,
+        ends: [Uv; 2],
+        corner: Option<Corner>,
         dec: &mut Decider,
     ) -> Result<Option<usize>, Refusal> {
         for axis in 0..2 {
-            let place = ([end, other], self.closure.tolerance);
-            let others = [other];
-            let others = corner.then_some(&others[..]);
-            if self.pole_at(axis, place, others, dec)?.is_some() {
+            let known = (self.closure.tolerance, corner);
+            if self.pole_at(axis, ends, known, dec)?.is_some() {
                 return Ok(Some(axis));
             }
         }
@@ -611,16 +627,15 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     }
 
     /// Whether a boundary begins at a pole.
-    fn begins_at_pole(&self, ring: &[Node], dec: &mut Decider) -> Result<bool, Refusal> {
-        let count = ring.len();
-        let others = [ring[1].uv, ring[count - 2].uv];
-        for axis in 0..2 {
-            let place = ([ring[0].uv, middle_of(ring)], self.closure.tolerance);
-            if self.pole_at(axis, place, Some(&others), dec)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    fn begins_at_pole(
+        &self,
+        ring: &[Node],
+        corners: &Corners,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let ends = [ring[0].uv, middle_of(ring)];
+        let corner = corners.get(&ring[0].mesh).copied();
+        Ok(self.at_pole(ends, corner, dec)?.is_some())
     }
 
     /// Looks for the poles of a face whose boundary, at stations in order, turns so
@@ -655,13 +670,14 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     pub(super) fn look_back(
         &self,
         boundaries: &[Vec<Node>],
+        corners: &Corners,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         if self.known_pole() {
             return Ok(false);
         }
         for ring in boundaries {
-            if !self.comes_back(ring, dec)? {
+            if !self.comes_back(ring, corners, dec)? {
                 self.look(dec)?;
                 return Ok(self.known_pole());
             }
@@ -966,9 +982,10 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                 let [first, last] = chord.points;
                 let away = chord.points.map(|point| distance(point, pole.point));
                 let ends_there = |end: usize| {
-                    let slack = chord.slack[end];
-                    away[end] <= poles.meant(pole, slack.unwrap_or(0.0))
-                        || slack.is_some() && poles.stands(pole, away[end], [away[1 - end]])
+                    let corner = chord.corners[end];
+                    let slack = corner.map_or(0.0, |corner| corner.slack);
+                    away[end] <= poles.meant(pole, slack)
+                        || corner.is_some_and(|own| poles.stands(pole, away[end], own.long))
                 };
                 if (0..2).any(ends_there) || away[0].max(away[1]) > distance(first, last) * CLEAR {
                     continue;
@@ -1066,7 +1083,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
             rings.push(self.past_poles(nodes, (sense, corners), options, dec)?);
         }
         for ring in &rings {
-            if !self.comes_back(ring, dec)? {
+            if !self.comes_back(ring, corners, dec)? {
                 return Err(failure(
                     "a boundary comes back to its start at another place",
                 ));
@@ -1094,13 +1111,14 @@ impl<C: SurfaceSamples> Turning<'_, C> {
     pub(super) fn close(
         &self,
         boundaries: &[Vec<Node>],
+        corners: &Corners,
         dec: &mut Decider,
     ) -> Result<Vec<Vec<Node>>, Refusal> {
         let mut closed = boundaries.to_vec();
         for ring in &mut closed {
             let (first, end) = (ring[0].uv, ring.len() - 1);
             let last = ring[end].uv;
-            if self.begins_at_pole(ring, dec)? {
+            if self.begins_at_pole(ring, corners, dec)? {
                 continue;
             }
             let whole: Uv = std::array::from_fn(|axis| {
@@ -1122,7 +1140,12 @@ impl<C: SurfaceSamples> Turning<'_, C> {
 
     /// Whether a boundary ends where it began, some whole turns on. One that does not
     /// bounds no part of the chart, but for one that begins at a pole.
-    fn comes_back(&self, ring: &[Node], dec: &mut Decider) -> Result<bool, Refusal> {
+    fn comes_back(
+        &self,
+        ring: &[Node],
+        corners: &Corners,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
         let [first, last] = [ring[0].uv, ring[ring.len() - 1].uv];
         let back = (0..2).all(|axis| {
             self.span(axis).is_none_or(|span| {
@@ -1131,7 +1154,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                 (turn - whole).abs() <= 0.05
             })
         });
-        Ok(back || self.begins_at_pole(ring, dec)?)
+        Ok(back || self.begins_at_pole(ring, corners, dec)?)
     }
 
     /// The whole turns a boundary makes along each axis before it is back.
@@ -1370,12 +1393,10 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         for i in 0..count {
             let [before, at, after] = [stops[(i + count - 1) % count], stops[i], stops[i + 1]];
             let rise = [before, after].map(|node| at.uv[across] - node.uv[across]);
-            let slack = corners.get(&at.mesh).copied();
-            let others = [before.uv, after.uv];
-            let place = ([at.uv, middle], slack.unwrap_or(0.0));
+            let corner = corners.get(&at.mesh).copied();
+            let known = (corner.map_or(0.0, |corner| corner.slack), corner);
             if rise[0] * rise[1] > 0.0
-                && let Some((pole, away)) =
-                    self.pole_at(axis, place, slack.map(|_| &others[..]), dec)?
+                && let Some((pole, away)) = self.pole_at(axis, [at.uv, middle], known, dec)?
             {
                 let own = self
                     .poles(axis, dec)?
@@ -1409,8 +1430,8 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                 let mut unsure = 0.0;
                 if away > 0.0 && before.mesh != after.mesh {
                     let here = self.carrier.position(at.uv, dec)?;
-                    for other in others {
-                        let far = distance(self.carrier.position(other, dec)?, here);
+                    for other in [before, after] {
+                        let far = distance(self.carrier.position(other.uv, dec)?, here);
                         unsure += period * (away / far).min(1.0).asin() / std::f64::consts::TAU;
                     }
                 }

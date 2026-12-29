@@ -14,6 +14,9 @@ OUT gets the STEP files and made.jsonl. The families:
   crease a grooved bar whose side is one surface with corners, volume by formula
   axis   a tube and a bored cone turned in space and cut by a plane that holds
          their axis to the last digits only, volumes by formula
+  touch  a turned plate whose bore just touches the floor of its pocket, with axes
+         of five digits, and a ball with a quarter cut out and its corners moved by
+         0.000003 mm, volumes by formula
 """
 from fractions import Fraction
 import hashlib
@@ -349,6 +352,31 @@ def round_parts():
     }, {'open': sleeve, 'half': sleeve / 2, 'other-half': sleeve / 2})
 
 
+def touching():
+    """Parts whose faces come to one place with two corners, or a hair beside a pole."""
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Quaternion(3 / math.sqrt(39), -1 / math.sqrt(39), 5 / math.sqrt(39), 2 / math.sqrt(39)))
+    turn.SetTranslationPart(gp_Vec(31.7, -12.3, 8.9))
+    plate = cut(box((0, 0, 0), (50, 36, 20)), box((12, 8, 8), (26, 20, 20)))
+    bore = BRepPrimAPI_MakeCylinder(gp_Ax2(P(25, -5, 12), gp_Dir(0, 1, 0)), 4, 50).Shape()
+    text = step_text(BRepBuilderAPI_Transform(cut(plate, bore), turn, True).Shape())
+    text = re.sub(r"(DIRECTION\('',\()([^)]*)", lambda found: found[1] + ','.join(
+        f'{float(value):.5f}' for value in found[2].split(',')), text)
+    yield 'touch-bore', text, 50 * 36 * 20 - 26 * 20 * 12 - math.pi * 4**2 * 16
+
+    text = step_text(cut(ball(13), box((-20, 0, 0), (40, 40, 40))))
+    corners = set(re.findall(r"VERTEX_POINT\('',#(\d+)\)", text))
+
+    def moved(found):
+        if found[1] not in corners:
+            return found[0]
+        way = (0.48, -0.64, 0.6) if int(found[1]) % 2 else (-0.6, 0.48, 0.64)
+        at = (float(value) + 3e-6 * by for value, by in zip(found[2].split(','), way))
+        return f"#{found[1]} = CARTESIAN_POINT('',({','.join(f'{value:.12f}' for value in at)}))"
+    text = re.sub(r"#(\d+) = CARTESIAN_POINT\('',\(([^)]*)\)\s*\)", moved, text)
+    yield 'touch-pole', text, 4 / 3 * math.pi * 13**3 * 3 / 4
+
+
 STILL = ['1', '0', '0', '0']
 # The control each dented plate has pushed in.
 DENTS = [(3, 3), (7, 4), (12, 12), (17, 6), (5, 16), (20, 20), (9, 9), (15, 3), (2, 12), (21, 8), (12, 4), (6, 11)]
@@ -571,6 +599,8 @@ def main():
     for name, shape, steps, truth in round_parts():
         out.part(f'axis-{name}', file=out.file(f'axis-{name}', step_text(shape)), steps={'open': None, **steps},
                  truth=truth, chord='0.01')
+    for name, text, solid in touching():
+        out.part(name, file=out.file(name, text), steps={'open': None}, truth={'open': solid}, chord='0.01')
     for case in cuts():
         write_cut(out, *case)
     (out.folder / 'made.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in out.lines))

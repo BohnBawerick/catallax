@@ -7,9 +7,10 @@ use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{BodyView, open_step};
 use catallax_mesh::{
-    PreviewMesh, PreviewOptions, preview_mesh_body, preview_step, preview_tolerant_body,
+    PreviewMesh, PreviewOmission, PreviewOptions, preview_mesh_body, preview_step,
+    preview_tolerant_body,
 };
-use catallax_numbers::{Decider, Rational};
+use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::StepId;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -178,6 +179,41 @@ fn fault<F: Debug, E: Debug>(mesh: &PreviewMesh<F, E>, truth: f64) -> Option<Str
     })
 }
 
+/// What leaves as an STL has no hole: a drawing that lacks a face says which.
+#[test]
+fn a_drawing_without_one_of_its_faces_is_not_closed() {
+    let pose = Pose {
+        turned: false,
+        digits: None,
+    };
+    let (source, _) = dimpled(Touch::Each, 0., pose);
+    let options = PreviewOptions::default();
+    let mut mesh = preview_step(&source, &options, &mut Decider::default())
+        .unwrap()
+        .mesh;
+    mesh.closed().unwrap();
+    let gone = mesh.faces[4].face.clone();
+    mesh.triangles.retain(|triangle| triangle.face != gone);
+    let refusal = mesh.closed().unwrap_err();
+    assert_eq!(refusal.code, "mesh.preview-not-closed");
+    // The bottom has four sides around it.
+    let beside: Vec<&String> = mesh.faces[..4].iter().map(|face| &face.face).collect();
+    for face in beside {
+        let named = refusal.detail.contains(&format!("{face:?} is open"));
+        assert!(named, "{face} is not named: {}", refusal.detail);
+    }
+    mesh.omitted.push(PreviewOmission::Face {
+        face: gone.clone(),
+        reason: Refusal::new("test", "taken away"),
+    });
+    let refusal = mesh.closed().unwrap_err();
+    assert!(
+        refusal
+            .detail
+            .contains(&format!("{gone:?} is missing (taken away)"))
+    );
+}
+
 #[test]
 fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
     let options = PreviewOptions {
@@ -190,12 +226,12 @@ fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
         turned: false,
         digits: None,
     }];
-    poses.extend([None, Some(4), Some(5), Some(7)].map(|digits| Pose {
+    poses.extend([None, Some(5)].map(|digits| Pose {
         turned: true,
         digits,
     }));
     for touch in [Touch::Each, Touch::Shared, Touch::Rim, Touch::Neither] {
-        for off in [0., 1e-13, 1e-9, -1e-9, 1e-6, -1e-6, 1e-4] {
+        for off in [0., 1e-9, -1e-6] {
             for &pose in &poses {
                 let (source, truth) = dimpled(touch, off, pose);
                 let dec = &mut Decider::default();

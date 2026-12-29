@@ -89,7 +89,8 @@
    "tests": [
     "catallax-measure measurement::cases_1_to_14_primitives_hand_bodies_and_every_face",
     "catallax-measure measurement::cases_18_19_scaled_placed_and_threaded_math_enclosures",
-    "catallax-measure measurement::budget_marks_use_actual_width_and_centroid_maximum_in_property_order"
+    "catallax-measure measurement::budget_marks_use_actual_width_and_centroid_maximum_in_property_order",
+    "catallax-features loose_tips::a_tip_a_hair_off_its_axis_closes_and_weighs"
    ]
   },
   {
@@ -101,6 +102,9 @@
     "catallax-app p5_display::the_ordinary_application_build_displays_the_same_faces",
     "catallax-app display_bounds::field_sphere_and_torus_charts_stay_within_display_bounds",
     "catallax-mesh pole_caps::a_rim_close_by_a_pole_or_a_point_is_drawn_round_it",
+    "catallax-mesh pole_caps::a_corner_a_hair_off_its_pole_is_drawn_as_the_pole",
+    "catallax-mesh touching::a_hole_that_touches_the_edge_of_its_face_is_drawn",
+    "catallax-mesh touching::a_drawing_without_one_of_its_faces_is_not_closed",
     "catallax-mesh step_ways::a_file_is_drawn_from_its_own_faces_as_its_true_solid"
    ]
   },

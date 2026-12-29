@@ -29,7 +29,7 @@ use super::{
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corners, Turning, closes},
+    turning::{Chord, Closure, Corner, Corners, Turning, closes, note_edge},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -549,7 +549,7 @@ pub fn preview_tolerant_body(
             preview.omitted.push(PreviewOmission::Face {
                 face: face.name.clone(),
                 reason: Refusal::new(
-                    "mesh.preview-face-without-area",
+                    super::WITHOUT_AREA,
                     "its boundary runs out and back along one trace",
                 ),
             });
@@ -856,11 +856,18 @@ fn build_once(
         .map(|edge| edge.name.as_str())
         .collect();
     let mut corners = Corners::new();
-    for (at, vertex) in vertices.iter().zip(body.vertices()) {
-        let slack = corners.entry(*at).or_insert(0.0f64);
-        *slack = slack.max(vertex.tolerance_mm().to_f64_nearest());
+    for edge in body.edges().iter().filter(|edge| !edge.degenerate) {
+        if let Some(samples) = edges.get(edge.name.as_str()) {
+            let row: Vec<usize> = samples.iter().map(|(_, index)| *index).collect();
+            note_edge(&mut corners, &row, &mesh.positions, 0.0);
+        }
     }
-    let slack = |at: usize| corners.get(&at).copied();
+    for (at, vertex) in vertices.iter().zip(body.vertices()) {
+        let slack = vertex.tolerance_mm().to_f64_nearest();
+        let corner = corners.entry(*at).or_insert(Corner { slack, long: 0.0 });
+        corner.slack = corner.slack.max(slack);
+    }
+    let corner = |at: usize| corners.get(&at).copied();
     let mut sides = Shared::of(&mesh);
     let mut drawn = Vec::new();
     // The boundary of each drawn face whose surface has another part for it.
@@ -1085,7 +1092,7 @@ fn build_once(
                                     let piece = Chord {
                                         uv: [from.uv, uv],
                                         points: ends.map(|at| mesh.positions[at]),
-                                        slack: ends.map(slack),
+                                        corners: ends.map(corner),
                                         range: [start, fraction],
                                     };
                                     let mut along = |at: f64, dec: &mut Decider| {
@@ -1177,7 +1184,7 @@ fn build_once(
                     }
                     boundaries.push(nodes);
                 }
-                if !surface_of_face.look_back(&boundaries, dec)? {
+                if !surface_of_face.look_back(&boundaries, &corners, dec)? {
                     break boundaries;
                 }
                 // Placed beside poles that nobody knew of.

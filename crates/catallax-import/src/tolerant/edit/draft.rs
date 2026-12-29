@@ -28,6 +28,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::FaceRef;
 
 use super::boolean::{Known, Stay, arrange, finish, through, touching};
+use super::draft_check::{Wall, missed};
 use super::gate::{self, Kept};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, Uv, V, add, along, cross, dist, dot, mid, mul, norm, sub,
@@ -40,7 +41,6 @@ use super::section::{Section, sections};
 use super::sheet::{JOINT, shared, slide, unite};
 use super::solid::{Chords, Edge, Read, Solid, Use, Vertex, rays, refuse};
 use super::strip::spine;
-use super::swept::{Wall, missed};
 
 /// Refusal code of a draft that has no result.
 pub(super) const CODE: &str = "tolerant.draft";

@@ -194,7 +194,7 @@ fn rational_unit(v: [&Rational; 3], precision: u32) -> [Ball; 3] {
     })
 }
 
-fn unit(v: &Vector3, precision: u32, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+pub(crate) fn unit(v: &Vector3, precision: u32, dec: &Decider) -> Result<[Ball; 3], Refusal> {
     if let Some(rational) = v.rational_components() {
         return Ok(rational_unit(rational, precision));
     }

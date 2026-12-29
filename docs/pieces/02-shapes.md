@@ -372,6 +372,26 @@ An intersection curve is the connected component, of the meeting set of its two 
 Piece 4 creates these curves and guarantees the witness. This piece checks neither the witness nor which branch a point lies on; it treats the curve through its two surfaces.
 The two surfaces must be different handles.
 
+### Curves and surfaces known by their parameters
+
+A file, a fit or an offset gives a definition and no equation, no embedding and no proof. `Curve::Charted` and `Surface::Charted` keep such definitions as they are given. What an edge or a face on one is off by is a tolerance of the edge or the face (piece 3), never of the geometry. Kinds and parameters are those of ISO 10303-42.
+
+| Kind | Point |
+| --- | --- |
+| `Parabola` | `vertex + focal (t^2 e1 + 2 t e2)` |
+| `Hyperbola` | `center + sqrt(major_sq) cosh t e1 + sqrt(minor_sq) sinh t e2`: one branch |
+| `OffsetCurve` | `C(t) + distance unit(C'(t) x reference)` |
+| `Spline` surface | the spline, with positive weights |
+| `RevolvedSurface` | the curve at `v`, turned by `u` about the axis. A curve that is its own mirror image across the axis gives every point twice, once with each side out: `over` keeps the part of it that is meant, and the parameter then ends there and does not repeat |
+| `ExtrudedSurface` | `C(u) + v direction` |
+| `OffsetSurface` | `S(u, v) + distance n`, `n` the unit of `dS/du x dS/dv` |
+| `TorusInside` | the torus formula with `major < minor`, between the two places on the axis |
+
+- Their normal is `dS/du x dS/dv`. A definition may hold another inside it up to eight deep (`shapes.nested-definition`).
+- Exact decisions refuse them (`shapes.parametric-query`, `shapes.parametric-surface`), except that one definition is the same surface as itself. `evaluate` encloses every kind but the offsets, which refuse with `shapes.no-enclosure` (a surface) or give `None` (a curve).
+- A reflection keeps their parameters. The charts of planes and round surfaces turn round there instead: `Surface::mirrored_parameters` says which parameter changes sign.
+- `GeomStore::curve_form` and `surface_form` give the binary64 form of any curve or surface of the store (`binary64::CurveForm`, `SurfaceForm`): points, slopes, nearest points, boxes and what the sides of a surface are. A finished form is kept, and its price is charged at every request; a request that ran out of time leaves nothing behind. A spline whose two ends, or two sides, are the same within 0.0001 mm repeats: it has a period, and a parameter past its end goes on from its start.
+
 ### Curve offsets
 
 `curve_offset` fits the offset `c + s N` of a rational Bézier span `c = X / W` along a direction `d`, with `N` the unit vector along `c' × d` ([RECIPE.md section 4.27](../RECIPE.md#427-offset-path)). `OffsetSpan` holds the span's homogeneous controls, with positive weights.

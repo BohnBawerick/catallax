@@ -904,6 +904,17 @@ fn beside(model: &Model, edge: EdgeId, at: &Point3, dec: &mut Decider) -> Result
         && sign(&end.minus(at).dot(&along), dec)? != Sign::Negative)
 }
 
+/// Whether the contact of a straight edge leaves it on the side of `at`.
+fn closes(edge: &Line, rail: &Line, at: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+    let step = rail.origin.minus(&edge.origin);
+    let across = step.minus(
+        &edge
+            .dir
+            .scaled(&(step.dot(&edge.dir) / edge.dir.norm_squared())),
+    );
+    Ok(sign(&at.minus(&edge.origin).dot(&across), dec)? == Sign::Positive)
+}
+
 /// The radius at which the rounds of two edges meet on the face `shared` by
 /// both, when they do at the radius asked for. Each contact leaves its edge by
 /// a distance in proportion to the radius: from a line between planes, and
@@ -969,6 +980,9 @@ fn meeting(
             if !faced {
                 return Ok(None);
             }
+            if !closes(a, ra, &b.origin, dec)? || !closes(b, rb, &a.origin, dec)? {
+                return Ok(None);
+            }
             (step(a, b), &step(a, ra) + &step(b, rb))
         }
         (
@@ -994,6 +1008,11 @@ fn meeting(
                 dir: line.dir.clone(),
             };
             let own = root(&rim.radius_sq);
+            if !closes(line, rail, &rim.center, dec)?
+                || sign(&(&contact.radius_sq - &rim.radius_sq), dec)? != Sign::Positive
+            {
+                return Ok(None);
+            }
             (
                 &step(line, &at_centre) - &own,
                 &step(line, rail) + &(&root(&contact.radius_sq) - &own),
@@ -1020,10 +1039,19 @@ fn meeting(
             Surface::Cylinder(_),
             (Curve::Circle(a), Curve::Circle(ra)),
             (Curve::Circle(b), Curve::Circle(rb)),
-        ) => (
-            apart(&a.center, &b.center),
-            &apart(&a.center, &ra.center) + &apart(&b.center, &rb.center),
-        ),
+        ) => {
+            let between = b.center.minus(&a.center);
+            for (rail, edge, toward) in [(ra, a, 1), (rb, b, -1)] {
+                let step = rail.center.minus(&edge.center).dot(&between);
+                if sign(&(step * Real::from_i64(toward)), dec)? != Sign::Positive {
+                    return Ok(None);
+                }
+            }
+            (
+                apart(&a.center, &b.center),
+                &apart(&a.center, &ra.center) + &apart(&b.center, &rb.center),
+            )
+        }
         _ => return Ok(None),
     };
     if sign(&gap, dec)? != Sign::Positive || sign(&(&taken - &gap), dec)? == Sign::Negative {

@@ -76,6 +76,20 @@ fn slot(id: &str, [x0, x1]: [i32; 2], y: i32, r: i32) -> Outline {
     }
 }
 
+/// The volume a recipe builds, or why it does not.
+fn measured(recipe: &Value) -> Result<f64, Refusal> {
+    let mut dec = Decider::new(BudgetPolicy {
+        max_work: 100_000_000,
+        ..Default::default()
+    });
+    match evaluate(&Recipe::parse(&recipe.to_string()).unwrap(), &mut dec) {
+        Ok(built) => volume(&built.model, built.result, &Accuracy::default(), &mut dec)
+            .map(|v| f64::midpoint(v.value.lo.to_f64_nearest(), v.value.hi.to_f64_nearest())),
+        Err(BuildError::Geometry { refusal, .. }) => Err(refusal),
+        Err(BuildError::Recipe(error)) => panic!("invalid test recipe: {error:?}"),
+    }
+}
+
 const FLAT: [&str; 4] = ["1", "0", "0", "0"];
 /// No edge or axis stays along a coordinate axis.
 const TILTED: [&str; 4] = ["5", "1", "2", "3"];
@@ -134,22 +148,7 @@ impl Plate {
                 "distance": self.height.to_string()},
             {"id": "blend", "op": operation, "body": "plate", "edges": edges, size_name: size}
         ]});
-        let mut dec = Decider::new(BudgetPolicy {
-            max_work: 100_000_000,
-            ..Default::default()
-        });
-        let built = evaluate(&Recipe::parse(&recipe.to_string()).unwrap(), &mut dec);
-        let measured = match built {
-            Ok(built) => {
-                let answer = volume(&built.model, built.result, &Accuracy::default(), &mut dec);
-                answer.map(|v| {
-                    f64::midpoint(v.value.lo.to_f64_nearest(), v.value.hi.to_f64_nearest())
-                })
-            }
-            Err(BuildError::Geometry { refusal, .. }) => Err(refusal),
-            Err(BuildError::Recipe(error)) => panic!("invalid test recipe: {error:?}"),
-        };
-        (measured, want)
+        (measured(&recipe), want)
     }
 }
 
@@ -353,6 +352,107 @@ fn rounds_at_inward_corners_keep_off_what_stands_beside_the_corner() {
                     Err(refusal) => assert!(!builds, "{what}, {operation}: {refusal:?}"),
                 }
             }
+        }
+    }
+}
+
+/// Two steps, an outline drawn up by `height` with one fillet over `edges`.
+fn rounded_prism(points: &[[i32; 2]], height: &str, radius: &str, edges: &[[Value; 2]]) -> Value {
+    let edges: Vec<_> = edges.iter().map(|e| json!({"between": e})).collect();
+    json!({"format": "catallax-recipe/3", "name": "prism", "result": "round", "steps": [
+        {"id": "section", "op": "sketch", "loops": [polygon("side", points).segments],
+            "plane": {"rotation": FLAT, "translation": ["0", "0", "0"]}},
+        {"id": "p", "op": "extrude", "profile": "section", "distance": height},
+        {"id": "round", "op": "fillet", "body": "p", "radius": radius, "edges": edges}
+    ]})
+}
+fn side(index: usize) -> Value {
+    json!({"step": "p", "role": {"side": {"segment": format!("side{index}")}}})
+}
+
+/// The two inner top edges of a U with legs 30 wide and a gap of 10 round away
+/// from each other, so the gap between them says nothing of the radius that
+/// fits. The width of a leg does.
+#[test]
+fn rounds_that_move_apart_name_the_width_they_leave() {
+    let outline = [
+        [0, 0],
+        [70, 0],
+        [70, 60],
+        [40, 60],
+        [40, 20],
+        [30, 20],
+        [30, 60],
+        [0, 60],
+    ];
+    let end = || json!({"step": "p", "role": "end"});
+    let round = |radius: &str| {
+        measured(&rounded_prism(
+            &outline,
+            "40",
+            radius,
+            &[[end(), side(3)], [end(), side(5)]],
+        ))
+    };
+    let want = (70.0 * 60.0 - 400.0) * 40.0 - 80.0 * 29.0 * 29.0 * (1.0 - PI / 4.0);
+    let got = round("29").unwrap();
+    assert!((got - want).abs() < 1e-6 * want, "{got} {want}");
+    let refusal = round("31").unwrap_err();
+    assert_eq!(
+        radius_limit(&refusal),
+        Some(Rational::from_i64(30)),
+        "{refusal:?}"
+    );
+}
+
+/// The foot and the top of a wall 2 high share it, so their rounds meet at 1.
+/// Past that neither their cylinders nor their tori touch, although both rounds
+/// have used the middle of the wall.
+#[test]
+fn the_foot_and_the_top_of_a_low_wall_round_until_they_meet_on_it() {
+    let step = |radius: &str| {
+        let outline = [[0, 0], [40, 0], [40, 10], [20, 10], [20, 12], [0, 12]];
+        measured(&rounded_prism(
+            &outline,
+            "30",
+            radius,
+            &[[side(2), side(3)], [side(3), side(4)]],
+        ))
+    };
+    let boss = |radius: &str| {
+        let pose = |z: &str| json!({"rotation": FLAT, "translation": ["0", "0", z]});
+        let wall = json!({"step": "boss", "role": {"side": {"segment": "wall"}}});
+        measured(
+            &json!({"format": "catallax-recipe/3", "name": "boss", "result": "round", "steps": [
+                {"id": "p", "op": "cylinder", "radius": "30", "height": "10", "pose": pose("0")},
+                {"id": "boss", "op": "cylinder", "radius": "8", "height": "2", "pose": pose("10")},
+                {"id": "body", "op": "boolean", "kind": "union", "target": "p", "tool": "boss"},
+                {"id": "round", "op": "fillet", "body": "body", "radius": radius, "edges": [
+                    {"between": [{"step": "p", "role": "end"}, wall]},
+                    {"between": [{"step": "boss", "role": "end"}, wall]}
+                ]}
+            ]}),
+        )
+    };
+    let r: f64 = 0.95;
+    let second = r.powi(3) * (5.0 / 3.0 - PI / 2.0);
+    // What the foot of a straight wall gains its top loses. A round boss gains
+    // more, since the foot lies outside its wall and the top inside it.
+    for (what, got, want) in [
+        ("step", step("0.95"), 13_200.0),
+        ("boss", boss("0.95"), 9128.0 * PI + 2.0 * PI * second),
+    ] {
+        let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!((got - want).abs() < 1e-6 * want, "{what}: {got} {want}");
+    }
+    for radius in ["1.01", "1.5", "1.9"] {
+        for (what, got) in [("step", step(radius)), ("boss", boss(radius))] {
+            let refusal = got.expect_err("the rounds overlap on the wall");
+            assert!(
+                refusal.detail.contains("the rounds of two edges meet")
+                    && refusal.detail.contains("exactly 1 mm"),
+                "{what} {radius}: {refusal:?}"
+            );
         }
     }
 }

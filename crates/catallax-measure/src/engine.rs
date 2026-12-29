@@ -103,6 +103,8 @@ struct Curved<'a> {
     compiled: Vec<Compiled>,
     torus: Option<crate::torus::Programs>,
     rectangle: Option<std::sync::Arc<crate::torus::rectangle::Domain>>,
+    /// Whether the torus chart stands for an outer torus sheet.
+    sheet: bool,
     analytic_only: bool,
     /// The face's contribution from the latest panel round that evaluated it.
     last: Option<Vec<Ball>>,
@@ -694,6 +696,7 @@ pub(crate) fn measure_with_work(
             compiled: vec![compiled],
             torus,
             rectangle,
+            sheet,
             analytic_only,
             last: None,
             kept: None,
@@ -1735,7 +1738,7 @@ fn integrate_torus(
             // azimuthal turn. Integrate its Fourier mean, not a traced curve.
             let cosine = work.real(&parallel.cosine)?;
             let sine = work.real(&parallel.sine)?;
-            let angle = crate::integrate::angle(&cosine, &sine, work)?;
+            let angle = tube_angle(&cosine, &sine, face.sheet, work)?;
             let pi = work.pi()?;
             let values = programs.parallel.point(
                 &[zero.clone(), zero.clone(), zero.clone()],
@@ -1789,7 +1792,7 @@ fn integrate_torus(
         let position = piece.evaluate(&argument, work.dec)?;
         let coordinates = programs.coordinates.point(&position, &[], work)?;
         let u = crate::integrate::angle(&coordinates[0], &coordinates[1], work)?;
-        let initial_v = crate::integrate::angle(&coordinates[2], &coordinates[3], work)?;
+        let initial_v = tube_angle(&coordinates[2], &coordinates[3], face.sheet, work)?;
         let correction = programs.correction.point(&position, &[u], work)?;
         let mut v = initial_v.clone();
         for arc in boundary {
@@ -1838,6 +1841,26 @@ fn integrate_torus(
         }
     }
     finish_torus(face, sums, &programs.full, &programs.indices, indices, work)
+}
+
+/// The tube angle with the given cosine and sine. Every point of an outer sheet
+/// has `major + minor cos v > 0`, so there it is the one in `(-pi, pi)`, where
+/// `integrate::angle` returns one in `(-pi/2, 3 pi/2)`.
+fn tube_angle(cosine: &Ball, sine: &Ball, sheet: bool, work: &mut Work) -> Result<Ball, Stop> {
+    let angle = crate::integrate::angle(cosine, sine, work)?;
+    if !sheet {
+        return Ok(angle);
+    }
+    let pi = work.pi()?;
+    if angle.hi() < pi.lo() {
+        return Ok(angle);
+    }
+    if angle.lo() <= pi.hi() {
+        return Err(Stop::Split);
+    }
+    let two = work.rational(&Rational::from_i64(2))?;
+    let turn = work.mul(&pi, &two)?;
+    work.sub(&angle, &turn)
 }
 
 /// The tube-angle change along an outer-sheet meridian arc. Every point of
@@ -1915,10 +1938,16 @@ fn finish_torus(
     for sum in &mut sums {
         *sum = work.mul(sum, &sense)?;
     }
-    let zero = work.rational(&Rational::zero())?;
-    let pi = work.pi()?;
-    let full = full.point(&[zero.clone(), zero.clone(), zero], &[pi], work)?;
-    correct_whole_surface(&mut sums, &full, 0, work)?;
+    // A face on an outer sheet never goes round the tube, so its tube angle has
+    // one value and the boundary integral is the face's own. The complete chart
+    // torus counts its inner part negative and is smaller than some such faces,
+    // so its area says nothing of them.
+    if !face.sheet {
+        let zero = work.rational(&Rational::zero())?;
+        let pi = work.pi()?;
+        let full = full.point(&[zero.clone(), zero.clone(), zero], &[pi], work)?;
+        correct_whole_surface(&mut sums, &full, 0, work)?;
+    }
     indices
         .iter()
         .map(|i| {

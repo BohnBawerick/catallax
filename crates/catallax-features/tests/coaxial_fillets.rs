@@ -559,8 +559,47 @@ fn rod_cap() -> Case {
         about_y: true,
     }
 }
+/// A cylinder of radius 10 and height 12 with its top rounded. Past a radius of
+/// 5 the torus runs through itself, and past 7.5 pi / (1 + 1.5 pi) = 8.25 the
+/// round is larger than the whole torus, whose inner part counts negative.
+fn cylinder_top(name: &'static str, radius: &'static str) -> Case {
+    let r: f64 = radius.parse().unwrap();
+    Case {
+        name,
+        steps: vec![
+            json!({"id": "c", "op": "cylinder", "radius": "10", "height": "12", "pose": pose("0")}),
+        ],
+        body: "c",
+        radius,
+        strips: vec![Strip {
+            edge: [face("c", "end"), wall("c")],
+            ball: Ball {
+                edge: [10.0, 12.0],
+                profiles: [
+                    Profile::Line([0.0, 1.0], 12.0),
+                    Profile::Line([1.0, 0.0], 10.0),
+                ],
+                centre: [10.0 - r, 12.0 - r],
+                radius: r,
+            },
+        }],
+        volume: 1200.0 * PI,
+        convex: true,
+        about_y: false,
+    }
+}
+fn cylinder_tops() -> [Case; 4] {
+    [
+        cylinder_top("round of 4", "4"),
+        cylinder_top("round of 8.2", "8.2"),
+        cylinder_top("round of 8.89", "8.89"),
+        cylinder_top("round of 9.9", "9.9"),
+    ]
+}
+
 fn cases() -> Vec<Case> {
-    vec![
+    let mut cases = Vec::from(cylinder_tops());
+    cases.extend([
         frustum_top(),
         frustum_base(),
         flared_top(),
@@ -575,7 +614,8 @@ fn cases() -> Vec<Case> {
         countersink(true, true),
         groove_strips(),
         rod_cap(),
-    ]
+    ]);
+    cases
 }
 fn rounded(case: &Case) -> Recipe {
     let edges = case.strips.iter().map(|s| s.edge.clone()).collect();
@@ -705,6 +745,94 @@ fn each_round_changes_the_volume_by_its_turned_section() {
             let mid = ((&centre[axis].lo + &centre[axis].hi) * q("1/2")).to_f64_nearest();
             assert!(mid.abs() < 1e-9, "{}: centroid {axis} at {mid}", case.name);
         }
+    }
+}
+
+/// Every way to a weight, and the display, agree with the section worked by
+/// hand up to a round that leaves almost no flat top.
+#[test]
+fn a_cylinder_top_rounded_nearly_to_its_axis_weighs_what_is_there() {
+    for case in cylinder_tops() {
+        let ball = &case.strips[0].ball;
+        // Volume and first moment of the slices beside the round.
+        let steps = 2000;
+        let (mut volume, mut moment) = (0.0, 0.0);
+        for i in 0..=steps {
+            let weight = match i {
+                0 => 1.0,
+                i if i == steps => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let turn = PI / 2.0 * f64::from(i) / f64::from(steps);
+            let radius = ball.centre[0] + ball.radius * turn.cos();
+            let height = ball.centre[1] + ball.radius * turn.sin();
+            let slice = PI * radius * radius * ball.radius * turn.cos() * weight;
+            volume += slice;
+            moment += slice * height;
+        }
+        let scale = PI / 2.0 / f64::from(steps) / 3.0;
+        let below = 100.0 * PI * ball.centre[1];
+        volume = volume * scale + below;
+        moment = moment * scale + below * ball.centre[1] / 2.0;
+        let height = moment / volume;
+        let close = |found: f64, want: f64, what: &str| {
+            assert!(
+                (found - want).abs() < 1e-7 * want,
+                "{}: {what} {found} against {want}",
+                case.name
+            );
+        };
+        let built = built(&case);
+        let mid = |e: &catallax_measure::Enclosure| {
+            f64::midpoint(e.lo.to_f64_nearest(), e.hi.to_f64_nearest())
+        };
+        let exact = mass_properties(&built.model, built.result, &fine(), &mut decider())
+            .unwrap()
+            .value;
+        close(mid(&exact.volume), volume, "exact volume");
+        close(mid(&exact.centroid.unwrap()[2]), height, "exact centre");
+        let area = 100.0 * PI
+            + 20.0 * PI * ball.centre[1]
+            + PI * ball.centre[0] * ball.centre[0]
+            + ball.band_area();
+        close(mid(&exact.area), area, "exact area");
+        let weight = catallax_measure::weigh::weigh_body(
+            &built.model,
+            built.result,
+            catallax_measure::weigh::WITHIN,
+            &mut decider(),
+        )
+        .unwrap();
+        close(weight.volume.value, volume, "weighed volume");
+        close(weight.area.value, area, "weighed area");
+        close(weight.centroid[2].value, height, "weighed centre");
+        let mesh = mesh_body(
+            &built.model,
+            built.result,
+            &MeshOptions::default(),
+            &mut decider(),
+        )
+        .unwrap()
+        .value;
+        let drawn: f64 = mesh
+            .triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t
+                    .vertices
+                    .map(|i| mesh.positions[usize::try_from(i).unwrap()]);
+                (a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                    / 6.0
+            })
+            .sum();
+        assert!(
+            (drawn - volume).abs() < 0.01 * volume,
+            "{}: drawn {drawn} against {volume}",
+            case.name
+        );
     }
 }
 

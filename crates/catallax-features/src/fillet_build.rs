@@ -3121,6 +3121,14 @@ fn build_strips(
             if apart {
                 continue;
             }
+            // Two strips can meet although their complete surfaces do not, as
+            // when both take one part of a low wall from its two ends.
+            if touch.is_none() && regions[i].is_some() && regions[j].is_some() {
+                return Err(Refusal::new(
+                    "fillet.unsupported-overflow",
+                    "the regions two blends change are not proved apart and need simultaneous trimming",
+                ));
+            }
             // Nothing solves a fitted band against another surface.
             if [a, b].iter().any(|run| {
                 matches!(

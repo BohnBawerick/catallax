@@ -460,6 +460,7 @@ impl Exporter<'_> {
             vec![text("''"), entity.into(), refs(pcurves), text(".CURVE_3D.")],
         );
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(start.id, end.id, bounded, true),
             bounds: bounds.ok_or_else(unsupported)?,
         });

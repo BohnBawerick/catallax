@@ -264,6 +264,7 @@ impl Exporter<'_> {
             }
         };
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(start.id, end.id, bounded, row.forward),
             bounds,
         });

@@ -4,7 +4,9 @@
 //! found here and stored: which part of its curve an edge is, its copy on each
 //! face that is not flat, and how far the two are apart. Nothing is moved. An
 //! edge gets the widest gap found as its tolerance, and a corner that of its
-//! edges with its own distance from their ends.
+//! edges with its own distance from their ends. How far healing took an edge or a
+//! corner from the file's own cannot be found any more, so what healing recorded of it
+//! counts too.
 //!
 //! A place where a side of a face's parameters is one point is a corner in the
 //! model and no edge, so an edge of no length that a file writes there is left
@@ -22,7 +24,7 @@ use catallax_topology::{
 };
 
 use super::stored::{Shapes, first_turn, whole};
-use super::{Error, TolerantBody, TolerantUse};
+use super::{Error, ToleranceEntity, TolerantBody, TolerantUse};
 use crate::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology, rules};
 
 /// A file's body in the model.
@@ -34,6 +36,9 @@ pub struct Filled {
     pub body: BodyId,
     /// Each face by its name in the file, in the file's order.
     pub faces: Vec<(String, FaceId)>,
+    /// How far healing moved a corner of each face at most, in millimetres, in the same
+    /// order. It is no gap between the face and its edges.
+    pub(super) moved: Vec<f64>,
     /// The edge that each of the file's is, in the file's order. One that is a point
     /// has none.
     pub edges: Vec<Option<EdgeId>>,
@@ -163,9 +168,13 @@ pub(super) fn fill(
             used[step.edge] = true;
         }
     }
+    let healed = healed(body);
     for (edge, used) in body.edges.iter().zip(used) {
         spans.push(if used && !edge.degenerate {
-            Some(span(&mut model, source, &mut shapes, edge, &corners, dec)?)
+            let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
+            let own = healed.get(&(true, edge.name.as_str()));
+            span.off = span.off.max(own.copied().unwrap_or(0.0));
+            Some(span)
         } else {
             None
         });
@@ -244,6 +253,22 @@ pub(super) fn fill(
         });
     }
     build(model, body, &corners, spans, sides, asked, dec)
+}
+
+/// How far healing took each edge and corner from the file's own: whether it is an edge,
+/// and its name.
+pub(super) fn healed(body: &TolerantBody) -> BTreeMap<(bool, &str), f64> {
+    let mut far = BTreeMap::new();
+    for change in &body.changes {
+        let key = match &change.entity {
+            ToleranceEntity::Edge(name) => (true, name.as_str()),
+            ToleranceEntity::Vertex(name) => (false, name.as_str()),
+        };
+        let mm = Rational::parse(&change.after_mm).map_or(0.0, |mm| mm.to_f64_nearest());
+        let most: &mut f64 = far.entry(key).or_default();
+        *most = most.max(mm);
+    }
+    far
 }
 
 /// The edges of a loop the way the face goes round them.
@@ -400,6 +425,7 @@ fn build(
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
     let stated = asked.stated;
+    let healed = healed(body);
     let floor = body.options.initial_mm.to_f64_nearest();
     // A corner holds the ends of its edges with all that they may be off.
     let mut reach: Vec<Option<(f64, u32)>> = vec![None; corners.len()];
@@ -440,12 +466,14 @@ fn build(
     for (index, reach) in reach.iter().enumerate() {
         let Some((mm, places)) = reach else { continue };
         let source = &body.vertices[index].source;
+        let own = healed.get(&(false, source.name.as_str()));
+        let mm = mm.max(own.copied().unwrap_or(0.0));
         let [x, y, z] = source.point.clone();
         let point = PointDef::Explicit(Point3::new(x.into(), y.into(), z.into()));
         let point = model.geom_mut().add_point(point);
         vertices[index] = Some(model.add_vertex(Vertex {
             point,
-            tolerance: Some(told(&source.name, *mm, *places, stated)?),
+            tolerance: Some(told(&source.name, mm, *places, stated)?),
         }));
     }
     let mut edges: Vec<Option<EdgeId>> = Vec::with_capacity(spans.len());
@@ -472,7 +500,7 @@ fn build(
         ];
         edges.push(Some(model.add_ranged_edge(stored, range)));
     }
-    let solid = body.declared_solid;
+    let (source, solid) = (body, body.declared_solid);
     let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
     let order = if solid && !asked.as_listed && shells.len() > 1 {
         // Looked at in a copy, so that nothing of it stays in the model.
@@ -484,11 +512,22 @@ fn build(
         .iter()
         .map(|own: &Vec<usize>| own.iter().map(|&i| shells[i]).collect())
         .collect();
+    let moved = |face: &super::TolerantFace| {
+        let ends = |step: &TolerantUse| source.edges[step.edge].vertices;
+        let corners = (face.loops.iter())
+            .flat_map(|ring| ring.edges.iter().flat_map(ends).chain(ring.vertex));
+        let moved = corners.map(|corner| source.vertices[corner].moved_mm.to_f64_nearest());
+        moved.fold(0.0, f64::max)
+    };
+    let moved = (source.shells.iter().flat_map(|shell| &shell.faces))
+        .map(moved)
+        .collect();
     let body = add_body(&mut model, lumps, solid);
     Ok(Filled {
         model,
         body,
         faces,
+        moved,
         edges,
     })
 }

@@ -1849,6 +1849,7 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
             }
             face.points.extend(gone.points);
             face.tol = face.tol.max(gone.tol);
+            face.moved = face.moved.max(gone.moved);
         }
         let face = &mut solid.faces[a];
         face.points.retain(|p| !on.contains(p));

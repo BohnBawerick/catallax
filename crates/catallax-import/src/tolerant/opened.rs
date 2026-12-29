@@ -876,6 +876,28 @@ fn build_defined(
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
     let Read { source, native, .. } = read;
+    let moved = outcome.changes.iter().filter_map(|change| match change {
+        healing::HealingChange::CornerPlaced {
+            distance_upper_mm, ..
+        } => Rational::parse(distance_upper_mm).ok(),
+        _ => None,
+    });
+    let scale = &source.mm_per_unit;
+    let recorded = read.parsed.and_then(|parsed| parsed.recorded_moved(scale));
+    if let Some(moved) = moved.chain(recorded).max() {
+        // Its flats meet exactly now, which proves nothing of where the part has them.
+        let far = moved.to_f64_nearest();
+        return Err(Unproved {
+            error: Refusal::new(
+                "import.corner-off-its-flats",
+                format!(
+                    "the file writes a corner {far:.1e} mm from where its flats meet, so it does not say exactly what the body is"
+                ),
+            )
+            .into(),
+            left: false,
+        });
+    }
     let changed = read_otherwise(source, native, index, outcome);
     sure(read, index, changed, dec)?;
     let definition: StepFile = match changed {
@@ -1085,7 +1107,8 @@ mod tests {
     }
 
     /// A corner written off its flats goes where they meet, and the flats stay. The
-    /// body is a plain box then, and says which corner its file has elsewhere.
+    /// body is a plain box then, and says which corner its file has elsewhere. That it
+    /// closes exactly does not make it the exact body.
     #[test]
     fn a_corner_off_its_flats_goes_where_they_meet() {
         let source = box_step(BoxFixture::new(["2", "3", "4"]));
@@ -1106,8 +1129,8 @@ mod tests {
             ),
         );
         let opened = open(&off, n::DEFAULT_WORK);
-        assert_eq!(opened.bodies()[0].tier(), Tier::RepairedSolid);
-        assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
+        assert!(!opened.bodies()[0].proof_left());
         let changes = opened.bodies()[0].changes();
         let moved = changes.iter().find_map(|change| match change {
             healing::HealingChange::CornerPlaced {
@@ -1115,10 +1138,22 @@ mod tests {
             } => Some(Rational::parse(distance_upper_mm).unwrap()),
             _ => None,
         });
-        assert!(
-            (moved.unwrap().to_f64_nearest() - 0.0017 * 3f64.sqrt()).abs() < 1e-9,
-            "{changes:?}"
-        );
+        let far = 0.0017 * 3f64.sqrt();
+        let near = |x: f64| (x - far).abs() < 1e-9;
+        assert!(near(moved.unwrap().to_f64_nearest()), "{changes:?}");
+        // The three edges at the corner say so, and so the weight.
+        let gaps = opened.gaps(0).unwrap().iter();
+        let told = gaps.filter(|gap| gap.corner.is_some_and(|gap| near(gap.gap_mm)));
+        assert_eq!(told.count(), 3);
+        let dec = &mut Decider::default();
+        let (weight, _) = crate::tolerant::edit::weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+        // The three faces at the corner may be off by that much, all over.
+        let three = 2.0 * 3.0 + 3.0 * 4.0 + 2.0 * 4.0;
+        assert!((weight.volume.value - 24.0).abs() < 1e-9);
+        assert!((three * far..2.0 * three * far).contains(&weight.volume.error));
+        let mut asked = opened.clone();
+        let refused = asked.prove(0, dec).unwrap_err();
+        assert!(format!("{refused:?}").contains("import.corner-off-its-flats"));
     }
 
     /// An edge written beside its faces says how far it is from each of them and

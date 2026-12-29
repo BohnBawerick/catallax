@@ -445,12 +445,15 @@ impl OpenedStep {
             "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
             "bodies":bodies,"occurrence_links":"retained_source_entities"}))
         .map_err(|error| bad(error.to_string()))?;
+        let moved = self
+            .tolerant_admission()
+            .and_then(|import| import.moved_note(import.bodies()));
         let bytes = source.write_step_graph(
             &changes,
             source.schemas().map_err(source_error)?,
             &evidence,
             None,
-            StepGraphKind::Selected,
+            StepGraphKind::Selected(moved),
             dec,
         )?;
         Ok(SelectedStepFile { bytes, bodies })

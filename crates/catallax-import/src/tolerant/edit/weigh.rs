@@ -163,7 +163,7 @@ impl Solid {
                             .collect()
                     })
                     .collect(),
-                tolerance: face.tol,
+                tolerance: face.tol.max(face.moved),
             });
         }
         out

@@ -238,6 +238,11 @@ fn what_a_wall_passes_is_gone() {
         "{found} for {right:?}"
     );
 
+    // A round wall closes to a tip under its cap.
+    let post = rod("post", ["0", "0", "0"], "3", "10");
+    let cone = drafted(&post, &sides(&post), &up(0.0, 30.0));
+    near("cone", volume(&cone), 9.0 * PI * (3.0 / slope(30.0)) / 3.0);
+
     let cube = block("cube", ["0", "0", "0"], ["10", "10", "6"]);
     let tip = drafted(&cube, &sides(&cube), &up(0.0, 45.0));
     near("pyramid", volume(&tip), 500.0 / 3.0);

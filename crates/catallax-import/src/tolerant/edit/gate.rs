@@ -2383,7 +2383,7 @@ fn simple(solid: &Solid, read: &Read<'_>, face: usize) -> Result<(), Refusal> {
             || uses.iter().any(|other| {
                 let o = &solid.edges[*other];
                 *other != edge
-                    && *e.curve == *o.curve
+                    && e.one_stretch(o)
                     && (same(e.ends[0], o.ends[0]) && same(e.ends[1], o.ends[1])
                         || same(e.ends[0], o.ends[1]) && same(e.ends[1], o.ends[0]))
             })
@@ -2775,7 +2775,7 @@ fn apart(
             // the two uses of a seam are, however each is written.
             let ends = |s: usize, t: usize| one(ea.ends[s], eb.ends[t]);
             let same_ends = ends(0, 0) && ends(1, 1) || ends(0, 1) && ends(1, 0);
-            if same_ends && *ea.curve == *eb.curve {
+            if same_ends && ea.one_stretch(eb) {
                 continue;
             }
             dec.charge_work(8)?;

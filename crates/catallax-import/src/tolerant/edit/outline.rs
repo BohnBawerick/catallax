@@ -418,7 +418,8 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
 const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
 
 /// Whether a hole of a plane face passes a straight edge of the boundary round
-/// it, as a hole does that is taken to touch the edge.
+/// it, as a hole does that is taken to touch the edge. The edge ends where the
+/// hole touches it, so its ends count.
 ///
 /// Where a hole of a plane is past such an edge by more than 1e-9 mm,
 /// OpenCASCADE takes it for material: it reads a plate with a bore of 283 mm3
@@ -472,8 +473,8 @@ fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
                 let size = norm(e.curve.point(t));
                 if deep > ON + 8.0 * f64::EPSILON * size
                     && deep <= FAR
-                    && along > 0.0
-                    && along < long
+                    && along > -JOIN
+                    && along < long + JOIN
                 {
                     return true;
                 }
@@ -1177,8 +1178,8 @@ fn beside(solid: &Solid, u: Use, arrives: bool, reach: f64) -> (V, V) {
 }
 
 /// Whether two uses are of one line travelled both ways: one edge, or two
-/// edges with one curve between the same two corners, as a face has where
-/// another touches it along a line.
+/// edges on one stretch of a curve between the same two corners, as a face has
+/// where another touches it along a line.
 fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
     if a.edge == b.edge {
         return a.forward != b.forward;
@@ -1189,7 +1190,7 @@ fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
         dist(v.p, w.p) <= v.tol + w.tol + JOIN
     };
     let (from, to) = (solid.run(a), solid.run(b));
-    *e.curve == *o.curve && same(from[0], to[1]) && same(from[1], to[0])
+    e.one_stretch(o) && same(from[0], to[1]) && same(from[1], to[0])
 }
 
 /// The boundaries of a face from its uses alone.

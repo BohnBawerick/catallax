@@ -321,6 +321,17 @@ REPRESENTATION_CONTEXT('',''));
             vec![there as Move],
         ),
         (
+            "an assembly with a solid of its own, which the part's shape names too",
+            part(
+                &(placed.replace("#1008", "#1304")
+                    + "#1206=SHAPE_DEFINITION_REPRESENTATION(#1203,#1008);
+#1304=SHAPE_REPRESENTATION('',(#1004),CONTEXT);
+#1305=SHAPE_REPRESENTATION_RELATIONSHIP('','',#1304,#1008);
+"),
+            ),
+            vec![still as Move],
+        ),
+        (
             "a second product with the part's shape, which nothing uses",
             part(&(placed.clone() + &product(1150, "#1008"))),
             vec![there as Move],

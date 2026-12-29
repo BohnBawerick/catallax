@@ -335,9 +335,21 @@
    ]
   },
   {
-   "name": "shape-of-part-and-assembly-opens-twice",
+   "name": "shape-of-two-products-opens-twice",
    "kind": "opening",
-   "shows": "A shape that an assembly shares with its part opens twice",
+   "shows": "A solid that the shapes of two products list opens twice",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/assembly/tree.rs",
+     "find": "                    self.idle.entry(id).or_default().insert(item);\n",
+     "put": "                    if !FAULT {\n                        self.idle.entry(id).or_default().insert(item);\n                    }\n"
+    }
+   ]
+  },
+  {
+   "name": "own-solid-of-an-assembly-goes-with-its-part",
+   "kind": "opening",
+   "shows": "A solid that an assembly has itself, and that a plain relation joins to a part's shape, opens where the part goes",
    "changes": [
     {
      "file": "crates/catallax-import/src/assembly/tree.rs",

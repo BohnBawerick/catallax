@@ -3737,7 +3737,7 @@ mod tests {
             let (back, names, probes, kept) =
                 read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec)?;
             let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-                .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+                .map_or(0.0, |recorded| recorded.to_f64_nearest());
             agree(&Read::new(&back, dec)?, &names, &probes, stated, dec)
         };
         read(&text, dec).expect("the file as written");
@@ -3962,7 +3962,7 @@ mod tests {
             let (back, names, probes, kept) =
                 read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec)?;
             let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-                .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+                .map_or(0.0, |recorded| recorded.to_f64_nearest());
             agree(&Read::new(&back, dec)?, &names, &probes, stated, dec)
         };
         read(&text, dec).expect("the file as written");

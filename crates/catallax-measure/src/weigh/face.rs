@@ -688,8 +688,7 @@ impl Follower<'_> {
         (2.0 * edge.tolerance).max(1e-7 * self.reach)
     }
     /// The pole at a point of an edge.
-    fn pole_at(&self, p: V, edge: &Edge<'_>) -> Option<Held> {
-        let close = self.close(edge);
+    fn pole_at(&self, p: V, close: f64) -> Option<Held> {
         self.poles
             .iter()
             .find(|pole| length(sub(pole.p, p)) <= close)
@@ -739,7 +738,7 @@ impl Follower<'_> {
     fn cuts(&self, edge: &Edge<'_>, passes: &[(f64, Pole, f64)]) -> Vec<(f64, Option<Held>)> {
         let [from, to] = edge.range;
         let close = self.close(edge);
-        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], edge))];
+        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], close))];
         for (t, pole, far) in passes {
             // An end is among them already.
             let inside = (t - from).min(to - t) > 1e-9 * (to - from);
@@ -747,7 +746,7 @@ impl Follower<'_> {
                 out.push((*t, Some(Held { pole: *pole, close })));
             }
         }
-        out.push((to, self.pole_at(edge.path.at(to)[0], edge)));
+        out.push((to, self.pole_at(edge.path.at(to)[0], close)));
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.dedup_by(|b, a| b.0 - a.0 <= 1e-9 * (to - from));
         out
@@ -1175,6 +1174,9 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
         }),
     };
     let uses = || face.loops.iter().flatten();
+    // Where two edges do not end at one point, the boundary is open by as much.
+    let corner = openings(face, edges).fold(0.0, f64::max);
+    let corner = corner * corner * uses().count() as f64;
     let own = uses()
         .map(|used| edges[used.edge].tolerance)
         .fold(face.tolerance, f64::max);
@@ -1199,8 +1201,34 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
             // The strips close the boundary but for the corners.
             _ => off * off * uses().count() as f64,
         };
+        let arm = match k {
+            AREA => 1.0,
+            _ if k < VOLUME => reach,
+            VOLUME => reach,
+            _ if k < SECOND => reach * reach,
+            _ if k < NORMAL => reach * reach * reach,
+            _ => 1.0,
+        };
+        out.error[k] += corner * arm;
     }
     out
+}
+
+/// The two points at which an edge is used to begin and to end.
+fn ends_of(edges: &[Edge<'_>], used: &super::Use) -> [V; 2] {
+    let edge = &edges[used.edge];
+    let [from, to] = edge.range.map(|t| edge.path.at(t)[0]);
+    if used.forward { [from, to] } else { [to, from] }
+}
+
+/// How far apart each edge of a face ends and the next one begins.
+fn openings<'a>(face: &'a Face<'_>, edges: &'a [Edge<'_>]) -> impl Iterator<Item = f64> + 'a {
+    face.loops.iter().flat_map(move |row| {
+        let next = row.iter().cycle().skip(1);
+        row.iter()
+            .zip(next)
+            .map(move |(a, b)| length(sub(ends_of(edges, a)[1], ends_of(edges, b)[0])))
+    })
 }
 
 fn poles(surface: &dyn Carrier, ways: &[Way; 2]) -> Vec<Pole> {
@@ -1266,7 +1294,13 @@ fn outline<'a>(
     // Two edges that meet are both at the pole, or neither is, whatever their tolerances.
     for k in 0..runs.len() {
         let next = (k + 1) % runs.len();
-        let both = [runs[k].held[1], runs[next].held[0]];
+        let mut both = [runs[k].held[1], runs[next].held[0]];
+        // A pole between their ends is at the corner too, however sure the edges are.
+        let ends = [(k, 1), (next, 0)].map(|(k, end)| runs[k].edge.path.at(runs[k].ends[end])[0]);
+        let open = 2.0 * length(sub(ends[0], ends[1]));
+        for (held, end) in both.iter_mut().zip(ends) {
+            *held = held.or_else(|| by.pole_at(end, open));
+        }
         let widest = both
             .into_iter()
             .flatten()

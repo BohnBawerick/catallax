@@ -611,6 +611,20 @@ fn an_edge_that_rests_at_a_point_passes_its_knots_once() {
     holds("cube", found.volume, 1.0, 1e-8);
 }
 
+/// The three edges of a cube that end short of one corner leave a triangle open there, and
+/// no more: the cube still has its weight, however sure its edges are.
+#[test]
+fn a_corner_that_is_open_counts_for_its_own_size() {
+    for short in [1e-3, 1e-2] {
+        let mut cube = woven(0.0, 1.0);
+        for k in [3, 7, 11] {
+            cube.edges[k].range[1] -= short;
+        }
+        let found = weigh(&cube, WITHIN, &mut Decider::default()).unwrap();
+        holds("cube", found.volume, 1.0, 100.0 * short * short);
+    }
+}
+
 /// How steep the two halves of a creased wall are.
 const LEAN: f64 = 0.2;
 /// How round its rims go over the crease.

@@ -660,14 +660,12 @@ impl<'a> Tilted<'a> {
                 return false;
             };
             let t = e.curve.project(p, e.middle());
+            let (q, d) = spine(&e.curve, t);
+            let on = t + dot(sub(p, q), d) / dot(d, d).max(1e-300);
             // Past the end of a spline little is known of where it goes on.
-            let end = e.range.map(|t| dist(e.curve.point(t), p));
-            let room = if t <= e.range[0] || t >= e.range[1] {
-                0.3 * end[0].min(end[1])
-            } else {
-                0.0
-            };
-            self.smooth(*edge, a, b) && dist(spine(&e.curve, t).0, p) > JOINT + give + room
+            let past = (e.range[0] - on).max(on - e.range[1]).max(0.0) * norm(d);
+            let room = JOINT + give + 0.3 * past;
+            self.smooth(*edge, a, b) && dist(spine(&e.curve, on).0, p) > room
         });
         Ok((p, if beside { f64::INFINITY } else { gap }))
     }
@@ -1070,16 +1068,20 @@ impl<'a> Tilted<'a> {
                 if a == c {
                     continue;
                 }
-                let Some((p, off)) = self.met(v, &[a, b, c], dec)? else {
+                let met = self.met(v, &[a, b, c], dec)?;
+                // TRACE "ear {a} {b} {c}: {met:?}"
+                let Some((p, off)) = met else {
                     continue;
                 };
                 let lean = norm(cross(self.normal(a, p), self.normal(c, p)));
-                if off > give || lean <= SMOOTH {
+                if off > give || lean <= SMOOTH && !one_surface(self.read, a, c) {
                     continue;
                 }
                 let crossings = {
                     let rest: Vec<usize> = (1..n).map(|k| fan.faces[(i + k) % n]).collect();
-                    let q = match self.met(v, &rest, dec)? {
+                    let met = self.met(v, &rest, dec)?;
+                    // TRACE "rest {rest:?}: {met:?} lean {lean}"
+                    let q = match met {
                         Some((q, off)) if off <= give => q,
                         // They part once more, somewhere beside the old corner.
                         _ if n > 4 => old.p,
@@ -1103,7 +1105,9 @@ impl<'a> Tilted<'a> {
                 }
             }
             let Some((_, i, p)) = ear else {
-                if met.is_none() {
+                // Where the wall has left one of the faces that it went on into, there
+                // is no corner with it.
+                if self.beginnings(v, &fan.faces).iter().any(Option::is_none) {
                     return Err(left(old.p));
                 }
                 return Err(stop(format!(
@@ -1220,6 +1224,23 @@ impl<'a> Tilted<'a> {
         };
         if old.run.to <= 1e-6 {
             return Ok(old.run);
+        }
+        if one_surface(self.read, faces[0], faces[1]) {
+            // Two parts of one surface, which any line on it parts.
+            let of = |s: f64| {
+                Some(
+                    self.followed(along(points[0], sub(points[1], points[0]), s), &faces)
+                        .0,
+                )
+            };
+            let curve = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 10);
+            return curve
+                .map(|curve| Run {
+                    curve: Arc::new(Curve::Spline(curve)),
+                    from: 0.0,
+                    to: 1.0,
+                })
+                .ok_or_else(|| stop(format!("a face could not be parted near {}", at(start))));
         }
         let (near, _) = self.followed(start, &faces);
         let [a, b] = faces.map(|f| self.surface(f));
@@ -2101,7 +2122,11 @@ fn breaks(
             }
         }
         // Where two edges of a face cross, the faces beyond them do too.
-        for [e, g] in crossed(read, a) {
+        let was = crossed(before, cycle.of[a]);
+        for [e, g] in crossed(read, a)
+            .into_iter()
+            .filter(|pair| !was.contains(pair))
+        {
             out.faces.insert(a);
             let beyond = |edge: usize| {
                 let mut users = read.users[edge].iter().map(|u| u.0);
@@ -2743,6 +2768,20 @@ fn opened(given: &Solid, chosen: &BTreeSet<usize>) -> Solid {
     out
 }
 
+/// Whether two faces of a body lie on one surface.
+fn one_surface(read: &Read<'_>, a: usize, b: usize) -> bool {
+    let mut place = read.boxes[a];
+    place.join(&read.boxes[b]);
+    let [s, w] = [a, b].map(|f| &read.solid.faces[f].surface);
+    Arc::ptr_eq(s, w)
+        || s.same_over(w, &place, 1e-7).unwrap_or_else(|| {
+            [(a, w), (b, s)].iter().all(|(f, other)| {
+                let on = |p: &V| other.foot(*p, None).signed.abs() <= 1e-6;
+                Law::points(read, *f).iter().all(on)
+            })
+        })
+}
+
 /// Makes one face of two beside a chosen one that lie on one surface and share an
 /// edge, as the halves of a round wall in many files do. The edge between them
 /// bounds nothing. A face with both names is what comes of them.
@@ -2753,11 +2792,20 @@ fn whole_faces(
 ) -> Result<(), Refusal> {
     loop {
         let read = Read::new(solid, dec)?;
-        let near: BTreeSet<usize> = chosen
-            .iter()
-            .flat_map(|f| solid.faces[*f].loops.iter().flatten())
-            .flat_map(|u| solid.edges[u.edge].ends)
-            .collect();
+        // The faces beside a chosen one, and those beside them: a wall may pass the
+        // first and meet the second.
+        let corners = |faces: &BTreeSet<usize>| -> BTreeSet<usize> {
+            let uses = faces
+                .iter()
+                .flat_map(|f| solid.faces[*f].loops.iter().flatten());
+            uses.flat_map(|u| solid.edges[u.edge].ends).collect()
+        };
+        let first = corners(chosen);
+        let next = (0..solid.faces.len()).filter(|f| {
+            let mut uses = solid.faces[*f].loops.iter().flatten();
+            uses.any(|u| solid.edges[u.edge].ends.iter().any(|v| first.contains(v)))
+        });
+        let near = corners(&next.collect());
         let pair = solid.edges.iter().enumerate().find_map(|(edge, e)| {
             let [(a, _), (b, _)] = read.users[edge][..] else {
                 return None;
@@ -2769,12 +2817,9 @@ fn whole_faces(
             if a == b || chosen.contains(&a) != chosen.contains(&b) || !beside(a) && !beside(b) {
                 return None;
             }
-            let mut place = read.boxes[a];
-            place.join(&read.boxes[b]);
-            let [s, w] = [a, b].map(|f| &solid.faces[f].surface);
-            let one = Arc::ptr_eq(s, w) || s.same_over(w, &place, 1e-7) == Some(true);
             let p = e.curve.point(e.middle());
-            (one && dot(read.normal(a, p), read.normal(b, p)) > 0.0).then(|| (a.max(b), a.min(b)))
+            (one_surface(&read, a, b) && dot(read.normal(a, p), read.normal(b, p)) > 0.0)
+                .then(|| (a.max(b), a.min(b)))
         });
         drop(read);
         let Some((gone, stays)) = pair else {

@@ -331,21 +331,18 @@ impl PlainSurface {
             SurfaceForm::Revolution(curve, about) => {
                 let f = g::Frame::new(about.o, about.z, None)?;
                 let profile = curve.carried(meter)?;
-                match &profile {
-                    g::Curve::Line { o, d } => match turned_line(&f, *o, *d) {
-                        Some(surface) => surface,
-                        None => g::Surface::Revolution {
-                            range: curve.reach(&profile, place),
-                            curve: g::Profile::from(profile),
-                            f,
-                        },
-                    },
-                    _ => g::Surface::Revolution {
-                        range: curve.reach(&profile, place),
-                        curve: g::Profile::from(profile),
-                        f,
-                    },
-                }
+                let simple = match &profile {
+                    g::Curve::Line { o, d } => turned_line(&f, *o, *d),
+                    g::Curve::Ellipse { f: round, .. } => {
+                        profile.radius().and_then(|r| turned_circle(&f, round, r))
+                    }
+                    _ => None,
+                };
+                simple.unwrap_or_else(|| g::Surface::Revolution {
+                    range: curve.reach(&profile, place),
+                    curve: g::Profile::from(profile),
+                    f,
+                })
             }
             SurfaceForm::Spline(net) => {
                 let ([u, v], controls) = ([net.axis(0), net.axis(1)], net.controls());
@@ -663,5 +660,30 @@ fn turned_line(f: &g::Frame, o: V3, d: V3) -> Option<g::Surface> {
         f: *f,
         r: out - slope * p[2],
         slope,
+    })
+}
+
+/// A circle turned about an axis in its plane: a ball where the axis goes
+/// through its centre, and a ring where it does not meet it. `None` for one the
+/// axis cuts elsewhere.
+fn turned_circle(f: &g::Frame, round: &g::Frame, r: f64) -> Option<g::Surface> {
+    let c = f.local(round.o);
+    let major = libm::hypot(c[0], c[1]);
+    let across = round.z;
+    let off = [dot(across, f.z), dot(across, g::sub(round.o, f.o)) / r];
+    if off.iter().any(|x| x.abs() > 1e-9) {
+        return None;
+    }
+    let o = g::along(f.o, f.z, c[2]);
+    if major <= 1e-9 * r {
+        return Some(g::Surface::Sphere {
+            f: g::Frame { o, ..*f },
+            r,
+        });
+    }
+    (major > r * (1.0 + 1e-6)).then_some(g::Surface::Torus {
+        f: g::Frame { o, ..*f },
+        major,
+        minor: r,
     })
 }

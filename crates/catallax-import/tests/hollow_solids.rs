@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
@@ -124,14 +125,36 @@ fn walls_of_a_solid_and_of_its_hollows_move_and_save() {
     }
 }
 
+/// The volume of a moved body from its parts along upright lines, to about 1 %.
+fn volume_along(solid: &DirectSolid) -> f64 {
+    const LINES: i32 = 90;
+    let stated = solid.stated().expect("a body within a stated tolerance");
+    let step = StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let body = EditSolid::of_opened(&stated.opened, &step, None, dec).unwrap();
+    let [low, high] = body.bounds(dec).unwrap();
+    let steps: [f64; 2] = std::array::from_fn(|i| (high[i] - low[i]) / f64::from(LINES));
+    let at = |i: usize, k: i32| low[i] + (f64::from(k) + 0.437) * steps[i];
+    let lines: Vec<_> = (0..LINES)
+        .flat_map(|i| {
+            (0..LINES).map(move |j| [[at(0, i), at(1, j), low[2] - 1.0], [0.0, 0.0, 1.0]])
+        })
+        .collect();
+    let spans = body.spans_inside(&lines, dec).unwrap();
+    let long: f64 = spans.iter().flatten().flatten().map(|[a, b]| b - a).sum();
+    long * steps[0] * steps[1]
+}
+
 #[test]
-fn a_wall_that_would_reach_a_hollow_stays_where_it_is() {
+fn a_wall_moved_into_a_hollow_opens_it() {
     for place in [&(|p| p) as &dyn Fn(P) -> P, &turned] {
         let beside = [[5., 1., 1.], [9., 4., 5.]];
         let solid = direct(&hollow(place, &[SMALL, beside]));
         // The outer wall into a hollow, and one hollow into the other.
-        for (flat, distance) in [(1, "-3"), (7, "-3")] {
-            assert!(moved(&solid, flat, distance).is_err());
+        for (flat, distance, volume) in [(1, "-3", 1128.), (7, "-3", 1584.)] {
+            let after = moved(&solid, flat, distance).unwrap();
+            let found = volume_along(&after);
+            assert!((found - volume).abs() < 0.01 * volume, "{flat}: {found}");
         }
         assert!(moved(&solid, 1, "-0.5").is_ok());
     }
@@ -171,7 +194,10 @@ fn a_round_hollow_is_placed_and_edited() {
         assert_eq!(shells(&moved(&solid, flat, "0.25").unwrap()), [3, 3]);
     }
     // Its end through the end of the bar.
-    assert!(moved(&solid, 3, "-4").is_err());
+    let after = moved(&solid, 3, "-4").unwrap();
+    let volume = std::f64::consts::PI * (36. * 14. - 9. * 12.);
+    let found = volume_along(&after);
+    assert!((found - volume).abs() < 0.01 * volume, "{found}");
 }
 
 /// Two closed shells of a surface model are a solid and its hollow, whichever

@@ -109,7 +109,14 @@ fn crossing_the_opposite_support_refuses_without_corrupting_the_input() {
                 &mut Decider::default(),
             )
             .unwrap_err();
-        assert!(matches!(refusal, ImportError::Numerical(r) if r.code == "direct.topology-change"));
+        let ImportError::Numerical(refusal) = refusal else {
+            panic!("{refusal:?}");
+        };
+        assert_eq!(refusal.code, "direct.move-face");
+        assert!(
+            refusal.detail.contains("it can move in by 1.9"),
+            "{refusal:?}"
+        );
         let after = before
             .apply(
                 Edit::MoveFace {

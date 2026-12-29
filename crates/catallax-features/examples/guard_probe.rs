@@ -466,7 +466,8 @@ impl Part {
                     view: done.body(),
                     solid: true,
                 }],
-                None,
+                // Within a tolerance the step wrote the file that the app keeps.
+                done.stated().map(|stated| stated.bytes.clone()),
                 &self.chord,
                 keep,
             ),

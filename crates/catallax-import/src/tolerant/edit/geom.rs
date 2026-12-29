@@ -1841,6 +1841,22 @@ impl Surface {
             _ => self.at(uv).0,
         }
     }
+    /// The surface carried on past its borders by a length. `None` where it has
+    /// none, as a plane or a whole ring.
+    pub fn carried_on(&self, by: f64) -> Option<Self> {
+        match self {
+            Self::Patch(patch) => Some(Self::Patch(patch.carried_on(by))),
+            Self::Revolution { curve, f, range } => {
+                let (curve, range) = turned_on(curve, f, *range, by)?;
+                Some(Self::Revolution {
+                    curve: Profile::from(curve),
+                    f: *f,
+                    range,
+                })
+            }
+            _ => None,
+        }
+    }
     /// The parts of a line in which it can be within `near` of the surface, in
     /// order and apart. Elsewhere no search need look.
     pub fn along_line(&self, line: (V, V), range: [f64; 2], near: f64) -> Vec<[f64; 2]> {
@@ -3000,6 +3016,82 @@ impl Surface {
             (Self::Revolution { curve, f, .. }, _) => return ring(f, curve.point(at)),
         })
     }
+}
+
+/// The curve a surface is turned from, and the range of it, carried on by a
+/// length at both ends: on the curve itself as far as it goes, and past the end
+/// of a spline as a patch is ([`Patch::carried_on`]). It stops short of the
+/// axis, where the surface would turn inside out, and of a whole turn. `None`
+/// where neither end can go on.
+fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curve, [f64; 2])> {
+    let long = range[1] - range[0];
+    let mut wide = range;
+    let whole = match curve {
+        Curve::Spline(s) => {
+            let domain = s.domain();
+            let patch = Patch::of_row(s).carried_on(by);
+            let [knots, _] = patch.knots;
+            let longer = Spline {
+                degree: s.degree,
+                knots,
+                controls: patch.controls.iter().map(|row| row[0]).collect(),
+                weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+                kept: Default::default(),
+            };
+            // The parameters stay what they were on the curve's own part.
+            let ends = longer.domain();
+            for i in 0..2 {
+                if (range[i] - domain[i]).abs() <= 1e-9 * long {
+                    wide[i] = ends[i];
+                }
+            }
+            Curve::Spline(longer)
+        }
+        curve => curve.clone(),
+    };
+    for (i, side) in [(0, -1.0), (1, 1.0)] {
+        let (p, d) = whole.at(range[i]);
+        let (l, speed) = (f.local(p), norm(d));
+        let out = l[0].hypot(l[1]);
+        if out <= 1e-6 || speed <= 0.0 {
+            wide[i] = range[i];
+            continue;
+        }
+        let limit = if wide[i].total_cmp(&range[i]).is_eq() {
+            range[i] + side * by / speed
+        } else {
+            wide[i]
+        };
+        // The last of some places on the way that is still on this side.
+        let steps = (1..=64).map(|k| range[i] + (limit - range[i]) * f64::from(k) / 64.0);
+        let on_this_side = |t: &f64| {
+            let q = f.local(whole.point(*t));
+            (q[0] * l[0] + q[1] * l[1]) / out > 0.01 * out
+        };
+        wide[i] = steps.take_while(on_this_side).last().unwrap_or(range[i]);
+    }
+    if let Curve::Spline(s) = &whole {
+        let [low, high] = s.domain();
+        wide = [wide[0].max(low), wide[1].min(high)];
+    }
+    if let Some(turn) = whole.period() {
+        // Round to itself it has no end to go on from.
+        let room = 0.5 * (0.999 * turn - long);
+        if room <= 0.0 {
+            return None;
+        }
+        wide = [wide[0].max(range[0] - room), wide[1].min(range[1] + room)];
+    }
+    if !(wide[0] < range[0] || wide[1] > range[1]) {
+        return None;
+    }
+    // A file has the whole of a curve that a surface is turned from. It may not go
+    // on through the axis at an end that stays.
+    let whole = match whole {
+        Curve::Spline(s) => Curve::Spline(s.stretch(wide)),
+        whole => whole,
+    };
+    Some((whole, wide))
 }
 
 /// A net of controls as the curve and axis it is turned from, where it is.

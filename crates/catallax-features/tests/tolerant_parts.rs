@@ -3365,6 +3365,78 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A hole through the middle of the spline ball, whose rim is clear of the ball's seam,
+/// touches it or crosses it: at one height and another, on either side. What is left is
+/// a ring as Archimedes had it, of 4/3 pi (R^2 - r^2)^(3/2) whatever way the hole goes.
+///
+/// The ball's own file has no edge along the seam. The second ball has one: it was saved
+/// with a first hole, square to the seam, and the two holes share 16/3 r^3 over the sine
+/// of the angle between them.
+#[test]
+fn a_spline_ball_takes_a_hole_wherever_its_rim_meets_the_seam() {
+    let (large, small) = (7.0f64, 2.0f64);
+    let whole = 4.0 / 3.0 * std::f64::consts::PI * large.powi(3);
+    let ring = 4.0 / 3.0 * std::f64::consts::PI * (large * large - small * small).powf(1.5);
+    let hole = |way: [f64; 3]| {
+        let turn = [1.0 + way[2], -way[1], way[0], 0.0].map(|x| format!("{x:.17}"));
+        let centre = [30.0, 30.0, 20.0];
+        let foot: [String; 3] =
+            std::array::from_fn(|i| format!("{:.17}", centre[i] - 20.0 * way[i]));
+        [
+            json!({"id": "rod", "op": "cylinder", "radius": "2", "height": "40",
+                "pose": {"rotation": turn, "translation": foot}}),
+            boolean("cut", "subtract", "part", "rod"),
+        ]
+    };
+    let ball = part(SPLINE_BALL);
+    let first = ball.tolerant("a hole square to the seam", &hole([0.0, 1.0, 0.0]));
+    let drilled = part(first.step_bytes().unwrap().to_vec().leak());
+    // The seam is in the plane through the axis on the side of x. A rim touches that
+    // plane where the hole leans from it by this much.
+    let touch = small / large;
+    let whole_ball = ("whole", &ball);
+    let drilled_ball = ("drilled", &drilled);
+    let mut wrong = Vec::new();
+    for ((which, ball), high, side) in [
+        (whole_ball, 0.0f64, touch),
+        (whole_ball, 0.0, -touch - 1e-7),
+        (whole_ball, 0.3, touch),
+        (whole_ball, 0.3, 1e-7 - touch),
+        (whole_ball, -0.5, -touch),
+        (whole_ball, -0.5, 0.3 * touch),
+        (drilled_ball, 0.0, -touch),
+        (drilled_ball, 0.3, touch),
+        (drilled_ball, 0.3, 0.999 * touch),
+    ] {
+        let name = format!("{which}, {high} high, {side} beside");
+        let way = [(1.0 - high * high - side * side).sqrt(), side, high];
+        let left = if which == "whole" {
+            ring
+        } else {
+            2.0 * ring - whole + 16.0 / 3.0 * small.powi(3) / (1.0 - side * side).sqrt()
+        };
+        let result = match ball.build(&hole(way)).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let found = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default());
+        let holds = found.as_ref().is_ok_and(|(weight, _)| {
+            let volume = weight.volume;
+            (volume.value - left).abs() <= volume.error && volume.error < 1e-2
+        });
+        if !holds {
+            wrong.push(format!(
+                "{name}: {:?} for {left}",
+                found.map(|w| w.0.volume)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A spline ellipsoid or ball takes a block at any size and however it
 /// stands: an ellipsoid stretched from a ball and one turned from an ellipse,
 /// balls of a twentieth of a millimetre and of a hundred, and one whose poles

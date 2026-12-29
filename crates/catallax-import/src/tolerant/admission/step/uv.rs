@@ -931,7 +931,8 @@ impl<'a> Writer<'a> {
         Ok(Some(pcurve))
     }
 
-    /// Whether a trace of a face passes the start of a surface that closes and
+    /// Whether the boundary of a face cannot be drawn in its parameters: two edges part
+    /// beside a pole ([`parts_at_a_pole`]), or one passes the start of a surface that closes and
     /// does not repeat. Its two sides are at either limit there, and no curve
     /// inside the limits joins them. A reader may put the whole face on one
     /// side or go on past the limit, so it finds every trace of the face
@@ -966,6 +967,7 @@ impl<'a> Writer<'a> {
                 let curve = curve.and_then(|curve| import.native_curve(curve));
                 over |= passes_a_start(surface, curve, trim, dec)?;
             }
+            over = over || parts_at_a_pole(surface, &self.faces[face], dec)?;
         }
         self.over_a_start.insert(face.to_owned(), over);
         Ok(over)
@@ -1093,6 +1095,49 @@ fn passes_a_start(
             }
             if over {
                 return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two edges of a face meet beside a pole and come to it by different angles. Their
+/// corner was meant to be on the pole and misses it by what a file's digits leave out, and
+/// each edge by a little else. Then the pole is as much in the face as out of it, and no
+/// two paths close there. A reader that is given none finds the corner itself.
+fn parts_at_a_pole(
+    surface: &crate::tolerant::native::NativeSurface,
+    trims: &[&NativeTrim],
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    let mut loops: BTreeMap<usize, Vec<&NativeTrim>> = BTreeMap::new();
+    for trim in trims {
+        loops.entry(trim.boundary).or_default().push(trim);
+    }
+    let place = |uv: [f64; 2], dec: &mut Decider| {
+        let location = surface.location(uv)?;
+        Ok::<_, Error>(surface.sample(location, dec)?.point_mm)
+    };
+    for uses in loops.values_mut() {
+        uses.sort_by_key(|trim| trim.use_index);
+        for (at, trim) in uses.iter().enumerate() {
+            let next = uses[(at + 1) % uses.len()];
+            let (Some(end), Some(start)) = (trim.samples.last(), next.samples.first()) else {
+                continue;
+            };
+            let (end, start) = (end.surface.parameters, start.surface.parameters);
+            for (axis, period) in surface.periods().into_iter().enumerate() {
+                let Some(period) = period else { continue };
+                let turns = (start[axis] - end[axis]) / period;
+                if (turns - turns.round()).abs() <= 1e-4 {
+                    continue;
+                }
+                // Right on the pole the two have an angle of their own.
+                let mut across = end;
+                across[axis] += 0.5 * period;
+                if distance(&place(end, dec)?, &place(across, dec)?) > 2e-7 {
+                    return Ok(true);
+                }
             }
         }
     }

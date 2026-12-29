@@ -216,35 +216,41 @@ impl EdgeCarrier {
         if edge.degenerate || matches!(edge.curve, Curve::Line(..)) {
             Ok(Self::Line(ends))
         } else {
-            Self::of(import, &edge.name, trim, dec)
+            let curve = match NativeCurve::drawn(edge) {
+                Some(curve) => curve,
+                None => Self::of_file(import, &edge.name, dec)?,
+            };
+            Ok(Self::along(curve, trim))
         }
     }
 
     /// The retained curve of an edge that is not straight.
-    fn of(
+    fn of_file(
         import: &TolerantImport,
         edge: &str,
-        trim: &NativeTrim,
         dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let curve = match topology(import, edge, dec)? {
+    ) -> Result<NativeCurve, Refusal> {
+        match topology(import, edge, dec)? {
             Some(Topology::Edge {
                 curve: Some(curve), ..
             }) => import.native_curve(curve),
             _ => None,
         }
-        .ok_or_else(|| failure("active edge has no retained native carrier"))?
-        .clone();
+        .cloned()
+        .ok_or_else(|| failure("active edge has no retained native carrier"))
+    }
+
+    fn along(curve: NativeCurve, trim: &NativeTrim) -> Self {
         let first = trim.samples.first().unwrap().curve.parameters[0];
         let last = trim.samples.last().unwrap().curve.parameters[0];
-        Ok(Self::Native(
+        Self::Native(
             curve,
             if trim.forward {
                 [first, last]
             } else {
                 [last, first]
             },
-        ))
+        )
     }
 
     fn sample(&self, fraction: f64, dec: &mut Decider) -> Result<P, Refusal> {

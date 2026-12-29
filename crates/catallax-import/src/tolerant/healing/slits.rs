@@ -75,54 +75,55 @@ pub(crate) fn settle_loose_seams(
                 let Some(surface) = surface else { continue };
                 for [index, start, end] in loose {
                     dec.charge_work(1)?;
-                    let place = |vertex: usize| -> [f64; 3] {
+                    let at = |vertex: usize| -> [f64; 3] {
                         let point = &body.vertices[vertex].source.point;
                         point.each_ref().map(Rational::to_f64_nearest)
                     };
-                    let [Some(rim), Some(off)] =
-                        [start, end].map(|vertex| surface.arm(place(vertex)))
+                    let [Some(rim), Some(off)] = [start, end].map(|vertex| surface.arm(at(vertex)))
                     else {
                         continue;
                     };
-                    let pole = surface.pole(place(end));
+                    let pole = surface.pole(at(end));
                     let size = pole.map_or(rim, |(_, radius, _)| radius);
-                    if surface.on_axis(place(end)) || off > MEANT * size || off > 0.5 * rim {
+                    if surface.on_axis(at(end)) || off > MEANT * size || off > 0.5 * rim {
                         continue;
                     }
                     let from = body.vertices[start].source.point.clone();
                     let edge = &body.edges[index];
-                    let drawn = match (pole, surface.tip(), &edge.curve) {
-                        (Some((centre, radius, pole)), ..) => {
-                            let (Some(centre), Some(pole), Some(radius)) =
-                                (exact(centre), exact(pole), Rational::from_f64_exact(radius))
+                    let place = match (pole, surface.tip(), &edge.curve) {
+                        (Some((.., pole)), ..) => exact(pole),
+                        (None, Some(tip), Curve::Line(..)) => exact(tip),
+                        _ => None,
+                    };
+                    let Some(place) = place else { continue };
+                    // The curve goes the edge's way, as every other of a file does: a
+                    // reader tells the two sides of a seam by that.
+                    let ends = if edge.vertices[0] == start {
+                        [&from, &place]
+                    } else {
+                        [&place, &from]
+                    };
+                    let curve = match pole {
+                        Some((centre, radius, _)) => {
+                            let (Some(centre), Some(radius)) =
+                                (exact(centre), Rational::from_f64_exact(radius))
                             else {
                                 continue;
                             };
-                            let out = crate::exact::sub(&from, &centre);
-                            let up = crate::exact::sub(&pole, &centre);
+                            let [first, last] = ends.map(|end| crate::exact::sub(end, &centre));
                             let arc = Placement {
-                                axis: crate::exact::cross(&out, &up),
+                                axis: crate::exact::cross(&first, &last),
                                 origin: centre,
-                                ref_dir: out,
+                                ref_dir: first,
                             };
-                            Some((Curve::Circle(arc, radius), pole))
+                            Curve::Circle(arc, radius)
                         }
-                        (None, Some(tip), Curve::Line(..)) => exact(tip).map(|tip| {
-                            let way = crate::exact::sub(&tip, &from);
-                            let forward = edge.vertices[0] == start;
-                            let first = if forward { &from } else { &tip };
-                            (Curve::Line(first.clone(), way), tip)
-                        }),
-                        _ => None,
+                        None => Curve::Line(ends[0].clone(), crate::exact::sub(ends[1], ends[0])),
                     };
-                    let Some((curve, closes)) = drawn else {
-                        continue;
-                    };
-                    body.vertices[end].source.point = closes;
+                    body.vertices[end].source.point = place;
                     let edge = &mut body.edges[index];
-                    // It goes from the start to the pole, whichever way the edge does.
                     edge.curve = curve;
-                    edge.curve_same_sense = edge.vertices[0] == start;
+                    edge.curve_same_sense = true;
                     edge.redrawn = true;
                     // It counts along the file's curve.
                     edge.source_range = None;

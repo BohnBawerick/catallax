@@ -126,8 +126,6 @@ mod p9_lofted_duct;
 mod pattern;
 #[path = "pattern_edit_sequence.rs"]
 mod pattern_edit_sequence;
-#[path = "planar_incidence.rs"]
-mod planar_incidence;
 #[path = "preview_lifecycle.rs"]
 mod preview_lifecycle;
 #[path = "preview_mesh.rs"]

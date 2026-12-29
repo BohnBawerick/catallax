@@ -16,8 +16,6 @@ mod check_once;
 mod correspondence;
 #[path = "curved_self_intersection.rs"]
 mod curved_self_intersection;
-#[path = "cylinder_radius.rs"]
-mod cylinder_radius;
 #[path = "direct.rs"]
 mod direct;
 #[path = "exporter_round_trip.rs"]
@@ -60,8 +58,8 @@ mod numerical_periodic;
 mod numerical_spline_family;
 #[path = "opened_step.rs"]
 mod opened_step;
-#[path = "planar_incidence.rs"]
-mod planar_incidence;
+#[path = "plate_opening.rs"]
+mod plate_opening;
 #[path = "pmi_patch.rs"]
 mod pmi_patch;
 #[path = "reader.rs"]

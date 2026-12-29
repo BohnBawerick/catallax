@@ -42,6 +42,8 @@ mod patch_cone_torus;
 mod patch_plane;
 #[path = "patch_quadric.rs"]
 mod patch_quadric;
+#[path = "patches_apart.rs"]
+mod patches_apart;
 #[path = "query_properties.rs"]
 mod query_properties;
 #[path = "rolling_pipe_lines.rs"]

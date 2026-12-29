@@ -58,6 +58,8 @@ mod parallel;
 mod parameters;
 #[path = "patch_pair.rs"]
 mod patch_pair;
+#[path = "patches_apart.rs"]
+mod patches_apart;
 #[path = "poses.rs"]
 mod poses;
 #[path = "rational_patches.rs"]

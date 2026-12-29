@@ -37,7 +37,7 @@ use super::level::{self, FIT};
 use super::push::{Hold, Old, Run, STEPS, anew, settle, share};
 use super::roots::crossings;
 use super::section::{Section, sections};
-use super::sheet::{JOINT, shared, slide};
+use super::sheet::{JOINT, shared, slide, unite};
 use super::solid::{Chords, Edge, Read, Solid, Use, Vertex, rays, refuse};
 use super::strip::spine;
 
@@ -640,14 +640,16 @@ impl<'a> Tilted<'a> {
             for wall in faces.iter().filter_map(|f| self.new.get(f)) {
                 for p in self.on_edge(&solid.edges[*edge], &wall.0, start, dec)? {
                     let far = dist(p, start).min(dist(p, old));
-                    if off(p) <= give && best.is_none_or(|best| far < best.0) {
+                    // The edge itself may be a little off its faces.
+                    let own = give + 2.0 * solid.edges[*edge].tol;
+                    if off(p) <= own && best.is_none_or(|best| far < best.0) {
                         best = Some((far, p));
                     }
                 }
             }
         }
         if let Some((_, p)) = best {
-            return Ok((p, off(p)));
+            return Ok((p, off(p).min(give)));
         }
         let (p, gap) = self.common(start, faces, give, dec)?;
         // Two faces that go on into each other are as good as one surface beside
@@ -658,7 +660,14 @@ impl<'a> Tilted<'a> {
                 return false;
             };
             let t = e.curve.project(p, e.middle());
-            self.smooth(*edge, a, b) && dist(spine(&e.curve, t).0, p) > JOINT + give
+            // Past the end of a spline little is known of where it goes on.
+            let end = e.range.map(|t| dist(e.curve.point(t), p));
+            let room = if t <= e.range[0] || t >= e.range[1] {
+                0.3 * end[0].min(end[1])
+            } else {
+                0.0
+            };
+            self.smooth(*edge, a, b) && dist(spine(&e.curve, t).0, p) > JOINT + give + room
         });
         Ok((p, if beside { f64::INFINITY } else { gap }))
     }
@@ -1350,8 +1359,24 @@ impl<'a> Tilted<'a> {
                 continue;
             }
             let from = e.curve.point(e.range[k]);
-            let Some(run) = found(self.between(faces, [from, ends[k]], dec))? else {
-                return Ok(None);
+            let run = match found(self.between(faces, [from, ends[k]], dec))? {
+                Some(run) => run,
+                // Between two faces that are nearly level with each other there the
+                // way is as good as any near the straight one on both.
+                None => {
+                    let of = |s: f64| {
+                        let p = along(from, sub(ends[k], from), s);
+                        Some(self.followed(p, &faces).0)
+                    };
+                    let Some(curve) = level::fit::<3>(&of, &[0.0, 0.5, 1.0], FIT, 8) else {
+                        return Ok(None);
+                    };
+                    Run {
+                        curve: Arc::new(Curve::Spline(curve)),
+                        from: 0.0,
+                        to: 1.0,
+                    }
+                }
             };
             more[k] = Some(run);
         }
@@ -2718,6 +2743,60 @@ fn opened(given: &Solid, chosen: &BTreeSet<usize>) -> Solid {
     out
 }
 
+/// Makes one face of two beside a chosen one that lie on one surface and share an
+/// edge, as the halves of a round wall in many files do. The edge between them
+/// bounds nothing. A face with both names is what comes of them.
+fn whole_faces(
+    solid: &mut Solid,
+    chosen: &mut BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    loop {
+        let read = Read::new(solid, dec)?;
+        let near: BTreeSet<usize> = chosen
+            .iter()
+            .flat_map(|f| solid.faces[*f].loops.iter().flatten())
+            .flat_map(|u| solid.edges[u.edge].ends)
+            .collect();
+        let pair = solid.edges.iter().enumerate().find_map(|(edge, e)| {
+            let [(a, _), (b, _)] = read.users[edge][..] else {
+                return None;
+            };
+            let beside = |f: usize| {
+                let mut uses = solid.faces[f].loops.iter().flatten();
+                uses.any(|u| solid.edges[u.edge].ends.iter().any(|v| near.contains(v)))
+            };
+            if a == b || chosen.contains(&a) != chosen.contains(&b) || !beside(a) && !beside(b) {
+                return None;
+            }
+            let mut place = read.boxes[a];
+            place.join(&read.boxes[b]);
+            let [s, w] = [a, b].map(|f| &solid.faces[f].surface);
+            let one = Arc::ptr_eq(s, w) || s.same_over(w, &place, 1e-7) == Some(true);
+            let p = e.curve.point(e.middle());
+            (one && dot(read.normal(a, p), read.normal(b, p)) > 0.0).then(|| (a.max(b), a.min(b)))
+        });
+        drop(read);
+        let Some((gone, stays)) = pair else {
+            break;
+        };
+        for origin in solid.faces[gone].origins.clone() {
+            if !solid.faces[stays].origins.contains(&origin) {
+                solid.faces[stays].origins.push(origin);
+            }
+        }
+        unite(solid, gone, stays);
+        *chosen = chosen
+            .iter()
+            .filter(|f| **f != gone)
+            .map(|f| if *f > gone { f - 1 } else { *f })
+            .collect();
+    }
+    solid.join_edges();
+    solid.compact();
+    Ok(())
+}
+
 /// The flat caps that round walls close over before they come to them, and the body
 /// with a tip in place of each. The rim that such a cap ends a wall with would be
 /// past the tip, where the wall's surface goes on as another cone.
@@ -2843,9 +2922,11 @@ fn lump_drafted(
     law: &Law,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<Bounds>), Refusal> {
-    let whole = opened(given, chosen);
+    let mut chosen = chosen.clone();
+    let mut whole = opened(given, &chosen);
+    whole_faces(&mut whole, &mut chosen, dec)?;
     let mut own = whole.clone();
-    let mut new = law.sides(&own, chosen, dec)?;
+    let mut new = law.sides(&own, &chosen, dec)?;
     if new.is_empty() {
         return Ok((given.clone(), Vec::new()));
     }

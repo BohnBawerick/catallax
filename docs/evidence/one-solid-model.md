@@ -76,6 +76,20 @@ Processor seconds to open a file and weigh every body in it, before the one mode
 
 One body of the assembly is weighed now and was refused before. Of the 34 bodies in these files and in three more, every volume and area has the same digits as before the change. The stated error of five of them moved, to between 0.89 and 1.00004 times what it was.
 
+## A loose corner at a seam
+
+A vase has one closed spline face as its wall, and one corner where a rim meets the seam. With that corner 0.000003 mm or 0.003 mm off, the first version of the one model refused hollows that were made before. An edge's tolerance had covered how loose its corners are, and now says only how far the edge is off its faces. So the rim began a hair past the seam and was cut there, which left a piece as long as the corner is loose. A corner that is as near to the start of a closed curve as it is loose is at that start now, and a border within a corner's tolerance needs no cut.
+
+| Corner off by | Left open | Wall | Before the one model | Now | Volume by OpenCASCADE |
+| --- | --- | --- | --- | --- | --- |
+| 0.000003 mm | the wall | 0.8 mm | made | made | 832.0 mm3 |
+| 0.003 mm | the wall | 0.8 mm | invalid | made | 832.0 mm3 |
+| 0.003 mm | nothing | 2 mm | made | made | 5128.6 mm3 |
+| 0.003 mm | the end with the loose corner | 1 mm | made | made | 2506.9 mm3 |
+| 0.003 mm | the other end | 3 mm | made | made | 5931.6 mm3 |
+
+OpenCASCADE finds each result of this version valid, and its own mesh of each closed. The drawing is closed too, also in the single precision of an STL.
+
 ## Broken on purpose
 
 An independent review of that version found that it passed wrong solids: a face with its side turned, a hollow counted as a second piece, shells that cross. The cause was one: the check looked at what edges say and never asked where the faces are to each other. Lines through the faces ask that.

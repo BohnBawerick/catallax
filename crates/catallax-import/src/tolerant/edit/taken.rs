@@ -437,7 +437,21 @@ fn edge_between(
             limits.is_some_and(|[low, high]| dist(curve.point(low), curve.point(high)) < 1e-6),
         )
     };
-    let at = ends.map(|v| curve.project(vertices[v].p, 0.0));
+    let mut at = ends.map(|v| curve.project(vertices[v].p, 0.0));
+    // A corner that is as near to where a closed spline starts as the corner is
+    // loose is there. The start is the seam of the faces beside it too, and an edge
+    // from a hair past it would cross that seam in its last hair.
+    if let Some([low, _]) = limits.filter(|_| closes().unwrap_or(false)) {
+        let start = curve.point(low);
+        let there = ends.map(|v| dist(vertices[v].p, start) <= vertices[v].tol);
+        if ends[0] == ends[1] || there != [true; 2] {
+            for (at, there) in at.iter_mut().zip(there) {
+                if there {
+                    *at = low;
+                }
+            }
+        }
+    }
     let [from, to] = rules::edge_range(at, with, ends[0] == ends[1], &extent, closes)?;
     let along = to > from;
     if (to - from).abs() <= 0.0 {
@@ -1009,12 +1023,12 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                         let Some(t) = bisect(&mut value, [at[k], at[k + 1]]) else {
                             continue;
                         };
-                        // An edge that ends on the border needs no cut.
+                        // An edge that ends on the border needs no cut. Its corner may
+                        // be farther off than the edge is off its faces, and a cut
+                        // within that would leave a piece that is only the corner.
                         let p = e.curve.point(t);
-                        if e.ends
-                            .iter()
-                            .all(|v| dist(solid.vertices[*v].p, p) > 1e-6 + e.tol)
-                        {
+                        let ends = e.ends.map(|v| &solid.vertices[v]);
+                        if ends.iter().all(|v| dist(v.p, p) > 1e-6 + e.tol.max(v.tol)) {
                             cuts.entry(*edge).or_default().push(t);
                         }
                     }

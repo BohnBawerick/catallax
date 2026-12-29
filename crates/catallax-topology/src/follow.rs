@@ -53,6 +53,9 @@ const SAME_MM: f64 = 1e-6;
 const EXTRA_MM: f64 = 1e-8;
 /// How often a piece of a copy is halved before it is taken as it is.
 const HALVINGS: u32 = 12;
+/// The same for a piece along which the angle turns by more than [`SWING`]. Those are
+/// beside a pole, one or two of each size, and a pole can be a millionth of the edge away.
+const POLE_HALVINGS: u32 = 40;
 
 /// The widest of a gap between two parameters: at so many even places, and then
 /// closer and closer to the widest of them where that is worth it. `known` is a
@@ -440,23 +443,31 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
                 .into_iter()
                 .fold(0.0, f64::max);
             places += 3;
-            if widest > allowed && depth < HALVINGS {
+            let swings = (0..2).any(|i| {
+                sheet.periods[i].is_some_and(|period| {
+                    wide * from.1[i].abs().max(to.1[i].abs()) > SWING * period
+                })
+            });
+            let most = if swings { POLE_HALVINGS } else { HALVINGS };
+            if widest > allowed && depth < most {
                 let t = from.0.t + 0.5 * wide;
                 dec.check_deadline()?;
+                let region = [0, 1].map(|i| {
+                    let (a, b) = (from.0.uv[i].min(to.0.uv[i]), from.0.uv[i].max(to.0.uv[i]));
+                    let room = 0.5 * (b - a) + 1e-9;
+                    let ends = sheet.limits[i]
+                        .filter(|_| sheet.periods[i].is_none())
+                        .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+                    [(a - room).max(ends[0]), (b + room).min(ends[1])]
+                });
+                // Beside a pole the angle turns in no time, and a cubic with such a
+                // slope swings out by many turns. The place between the two is on
+                // theirs.
                 let seed = hermite(&from, &to, 0.5);
-                let found = surface.nearest(
-                    [0, 1].map(|i| {
-                        let (a, b) = (from.0.uv[i].min(to.0.uv[i]), from.0.uv[i].max(to.0.uv[i]));
-                        let room = 0.5 * (b - a) + 1e-9;
-                        let ends = sheet.limits[i]
-                            .filter(|_| sheet.periods[i].is_none())
-                            .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
-                        [(a - room).max(ends[0]), (b + room).min(ends[1])]
-                    }),
-                    curve.point(t),
-                    Some(seed),
-                    || dec.check_deadline_if_set().is_ok(),
-                );
+                let seed = [0, 1].map(|i| seed[i].max(region[i][0]).min(region[i][1]));
+                let found = surface.nearest(region, curve.point(t), Some(seed), || {
+                    dec.check_deadline_if_set().is_ok()
+                });
                 if let Some(found) = found {
                     let foot = Foot {
                         t,

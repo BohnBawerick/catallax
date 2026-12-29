@@ -41,7 +41,7 @@ The first version of the check refused 14 good bodies of the 52 files for contac
 
 The guard runs 1,468 steps on 213 public and made parts, the way an application sends them, and compares each answer with main's: whether it builds, its volume within the stated error, what OpenCASCADE reads in the saved file, and whether that opens as exact again. Before main's one weight was merged, no step was worse than main and 15 were better. Ten hollows of a pair of balls build where main refuses them, and OpenCASCADE reads the volume of each saved file within 3e-6 of its own.
 
-Getting there found five differences between the one model and the two readers it replaces. An independent review found the last two, on parts that the guard does not have. Each was a rule for a whole class and not for the part that showed it.
+Getting there found six differences between the one model and the two readers it replaces. An independent review found two of them, on parts that the guard does not have, and a test of the weight found the last. Each was a rule for a whole class and not for the part that showed it.
 
 | Cause | Class | What holds now |
 | --- | --- | --- |
@@ -50,6 +50,7 @@ Getting there found five differences between the one model and the two readers i
 | A tolerance found at some places was taken for a bound | every measured edge | An edit allows a tenth more, as for every edge that it measures itself |
 | An ellipse turned about its own axis gives every point twice, once with each side out. The model kept the whole ellipse and not which half was meant, so two readers of one face could take different halves, and the face then looked the wrong way | every closed profile that is its own mirror image across the axis it is turned about | The surface says which half of its profile it has. It then ends in two poles, as a ball does |
 | A hollow that touches a wall is met in the same place as the wall, so no line says that it is inside. It was taken for a piece of its own and turned over | every shell whose place among the others lines do not prove | The word of the file stands. No shell is ever turned over by the model, and shells that run into each other are refused by every edit |
+| Beside the pole of a ball the angle of an edge turns at once. The guess for a place halfway was many turns away, and the copy of the edge then went round the ball: 3.1 mm off, where the edge passes the pole by a millionth of a millimetre or so | every edge that passes near a place where its surface is one point | The guess stays between the two places it is halfway of, and pieces along which the angle still turns are halved further. The edge is within 3e-7 mm of its copy |
 
 ## Broken on purpose
 

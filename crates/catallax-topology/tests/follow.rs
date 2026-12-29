@@ -265,3 +265,34 @@ fn a_tube_that_closes_without_repeating_has_its_joint_at_both_ends() {
     let copies = follow(&wall, &uses, true);
     agree(area(&wall, &uses, &copies), 4.0, 1e-6);
 }
+
+/// A great circle that passes beside the pole of a ball of 10 mm, from a millimetre away to
+/// a hundred millionth of one, with an edge that ends there and one that goes on past it.
+/// The angle turns within that little way, and the copy goes with it.
+#[test]
+fn an_edge_beside_a_pole_keeps_its_copy() {
+    let ball = Sphere::new(
+        p([0; 3]),
+        r(10),
+        v([0, 0, 1]),
+        v([1, 0, 0]),
+        &mut Decider::default(),
+    );
+    let ball = surface(Surface::Sphere(ball.unwrap()));
+    for power in 1..=9 {
+        let rim = circle([0; 3], [10_i64.pow(power), 0, 1], 100, [0, 1, 0]);
+        for range in [
+            [0.0, FRAC_PI_2],
+            [FRAC_PI_2, PI],
+            [0.0, PI],
+            [0.3, FRAC_PI_2 + 1e-7],
+        ] {
+            for forward in [true, false] {
+                let [copy] = &follow(&ball, &[(&rim, range, forward)], true)[..] else {
+                    panic!("one copy")
+                };
+                assert!(copy.gap_mm < 1e-6, "{power}, {range:?}: {}", copy.gap_mm);
+            }
+        }
+    }
+}

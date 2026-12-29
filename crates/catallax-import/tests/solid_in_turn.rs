@@ -96,11 +96,13 @@ fn own(p: P) -> P {
     p
 }
 
-/// A file with one wall turned over. Lines through the faces say which side of it is
-/// material, so it opens as the solid it is. That a model with such a face does not pass
-/// is asked in `what_is_broken_is_seen_and_what_is_not_passes`, where no file is read.
+/// A file with one wall turned over. On a cylinder and a cone the wall can only be the part
+/// between its rims, and the rest of the ring would go through the flats. So lines say which
+/// side of it is material, and it opens as the solid it is. The two caps of the ball fit the
+/// flats as well as the band between them, and with a wrong mark in the file nothing says
+/// which: it stays as the file has it, and does not pass.
 #[test]
-fn a_wall_that_its_file_turns_over_is_put_right_on_every_kind() {
+fn a_wall_that_its_file_turns_over_is_put_right_or_does_not_pass() {
     type Wall = (&'static str, [(f64, f64); 2], &'static str, &'static str);
     let walls: [Wall; 4] = [
         (
@@ -127,7 +129,11 @@ fn a_wall_that_its_file_turns_over_is_put_right_on_every_kind() {
         };
         let (volume, _) = sound(&made(true), name);
         let what = format!("{name} with its wall turned over");
-        agree(sound(&made(false), &what).0, volume, &what);
+        if name == "ball" {
+            unsound(&made(false), &what);
+        } else {
+            agree(sound(&made(false), &what).0, volume, &what);
+        }
     }
 }
 

@@ -42,6 +42,17 @@ pub(super) struct Wall<'a> {
     pub places: [(&'a Surface, bool); 2],
 }
 
+/// What is beside a wall.
+struct Near {
+    /// The faces that share a corner with it, and those that do so with a face that it
+    /// passes whole.
+    faces: BTreeSet<usize>,
+    /// The faces that it ends at, and whether the material's corner there is an outside
+    /// one. A wall that moves out goes no farther along itself than such a face is, and
+    /// one that moves in no farther than a face at an inside corner.
+    ends: Vec<(usize, bool)>,
+}
+
 /// Which way the points that a wall goes over change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -75,8 +86,7 @@ impl Wall<'_> {
         }
     }
 
-    /// The faces beside the wall, and those beside a face that it passes whole.
-    fn beside(&self, read: &Read<'_>) -> BTreeSet<usize> {
+    fn near(&self, read: &Read<'_>) -> Near {
         let solid = read.solid;
         let corners = |face: usize| -> BTreeSet<usize> {
             let uses = solid.faces[face].loops.iter().flatten();
@@ -110,7 +120,47 @@ impl Wall<'_> {
                 }
             }
         }
-        all
+        let mut ends: Vec<(usize, bool)> = Vec::new();
+        for u in solid.faces[self.face].loops.iter().flatten() {
+            for &(face, forward) in &read.users[u.edge] {
+                let e = &solid.edges[u.edge];
+                let p = e.curve.point(e.middle());
+                let Some(way) = e.curve.tangent(e.middle()).and_then(unit) else {
+                    continue;
+                };
+                if face == self.face {
+                    continue;
+                }
+                // The way into the other face, which is on the left of its boundary.
+                let way = mul(way, if forward { 1.0 } else { -1.0 });
+                let into = cross(read.normal(face, p), way);
+                let lean = dot(read.normal(self.face, p), into);
+                if lean.abs() > 1e-3 {
+                    ends.push((face, lean < 0.0));
+                }
+            }
+        }
+        // A face that it ends at both ways says nothing.
+        let both: Vec<usize> = ends
+            .iter()
+            .filter(|(face, out)| ends.contains(&(*face, !out)))
+            .map(|(face, _)| *face)
+            .collect();
+        // Nor does one that the wall goes on past, as the side of a rib on it.
+        let uses = solid.faces[self.face].loops.iter().flatten();
+        let own: Vec<V> = uses
+            .flat_map(|u| read.chords[u.edge].p.iter().copied())
+            .collect();
+        ends.retain(|(face, outside)| {
+            let other = &solid.faces[*face];
+            let there = Wall {
+                face: *face,
+                places: [(&*other.surface, other.same); 2],
+            };
+            let sign = if *outside { 1.0 } else { -1.0 };
+            !both.contains(face) && own.iter().all(|p| sign * there.out(*p)[0] <= 1e-2)
+        });
+        Near { faces: all, ends }
     }
 
     /// The point of the wall's old place straight across from a point, in the plane
@@ -143,7 +193,7 @@ pub(super) fn missed(
     dec: &mut Decider,
 ) -> Result<Option<V>, Refusal> {
     let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
-    let beside: Vec<BTreeSet<usize>> = walls.iter().map(|wall| wall.beside(&reads[0])).collect();
+    let beside: Vec<Near> = walls.iter().map(|wall| wall.near(&reads[0])).collect();
     let marks = [before, after]
         .map(|solid| -> BTreeSet<_> { (0..solid.faces.len()).map(|f| mark(solid, f)).collect() });
     for k in 0..2 {
@@ -170,7 +220,7 @@ pub(super) fn missed(
 /// Whether the result is wrong at a point.
 fn wrong(
     reads: &[Read<'_>; 2],
-    (walls, beside): (&[Wall<'_>], &[BTreeSet<usize>]),
+    (walls, beside): (&[Wall<'_>], &[Near]),
     normal: V,
     x: V,
     dec: &mut Decider,
@@ -200,17 +250,18 @@ fn wrong(
     };
     // Whether the way from the wall to the point goes over a face beside the wall,
     // carried on, where it is before or after the draft.
-    let trimmed = |beside: &BTreeSet<usize>, from: V| {
-        beside.iter().any(|face| {
-            let own = &reads[0].solid.faces[*face];
-            let now = walls.iter().find(|wall| wall.face == *face);
-            let [a, b] = [from, x].map(|p| {
-                let old = Wall {
-                    face: *face,
-                    places: [(&*own.surface, own.same); 2],
-                };
-                now.map_or_else(|| old.out(p), |wall| wall.out(p))
-            });
+    let out = |face: usize, p: V| {
+        let own = &reads[0].solid.faces[face];
+        let stays = Wall {
+            face,
+            places: [(&*own.surface, own.same); 2],
+        };
+        let wall = walls.iter().find(|wall| wall.face == face);
+        wall.map_or_else(|| stays.out(p), |wall| wall.out(p))
+    };
+    let trimmed = |beside: &Near, from: V| {
+        beside.faces.iter().any(|face| {
+            let [a, b] = [from, x].map(|p| out(*face, p));
             (0..2).any(|k| a[k].min(b[k]) < CLEAR && a[k].max(b[k]) > -CLEAR)
         })
     };
@@ -230,7 +281,15 @@ fn wrong(
     let way = if is { Way::Filled } else { Way::Cleared };
     let mut over = Vec::new();
     for (wall, beside) in walls.iter().zip(beside) {
-        if wall.between(x, way, CLEAR) {
+        // Past the face that it ends at the wall sweeps nothing.
+        let past = beside.ends.iter().any(|(face, outside)| {
+            let far = out(*face, x)[1];
+            match way {
+                Way::Filled => *outside && far > CLEAR,
+                Way::Cleared => !outside && far < -CLEAR,
+            }
+        });
+        if wall.between(x, way, CLEAR) && !past {
             // Straight across from the wall itself nothing more is asked. Beside its end
             // it has gone on along a neighbour, or it has met another wall.
             if let Some(from) = straight(wall, dec)?
@@ -238,7 +297,7 @@ fn wrong(
             {
                 return Ok(false);
             }
-            over.push((wall, beside));
+            over.push((wall, &beside.faces));
         }
     }
     if over.is_empty() {

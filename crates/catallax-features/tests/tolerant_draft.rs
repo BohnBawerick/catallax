@@ -366,6 +366,13 @@ fn a_hole_ends_where_its_walls_meet() {
         let draft = up(height, degrees * t.atan().to_degrees());
         let found = volume(&drafted(&holed, &walls, &draft));
         near("pentagon", found, 24000.0 - area * deep / 3.0);
+        // The same with the outside leaning out in one step, to 40 + h by 30 + h.
+        if height.total_cmp(&0.0).is_eq() {
+            let all = named(&holed, |name| name.contains("side"));
+            let found = volume(&drafted(&holed, &all, &draft));
+            let outside = summed(|h| (40.0 + h) * (30.0 + h), [0.0, 20.0]);
+            near("pentagon and outside", found, outside - area * deep / 3.0);
+        }
     }
 
     // Walls that would meet before they begin leave nothing of a hole or a boss.

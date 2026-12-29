@@ -836,7 +836,7 @@ impl Run<'_> {
 
 /// A part of a boundary in the parameters.
 enum Piece<'a> {
-    Run(Run<'a>),
+    Run(Box<Run<'a>>),
     /// A straight line: along the side at a pole, or over the slip between two edges.
     Line(Uv, Uv),
 }
@@ -1165,7 +1165,7 @@ fn outline<'a>(
         }
         let pole = run.held[1].map(|own| (own.pole, before[own.pole.axis] < own.pole.value));
         let index = run.index;
-        let mut piece = Piece::Run(run);
+        let mut piece = Piece::Run(Box::new(run));
         piece.shift(shift);
         pieces.push(piece);
         last = Some(([end[0] + shift[0], end[1] + shift[1]], pole, index));
@@ -1187,7 +1187,7 @@ fn settle(runs: &mut Vec<Run<'_>>) {
     while k < runs.len() && runs.len() > 1 {
         let run = &runs[k];
         let [from, to] = run.ends;
-        let stays = matches!(run.held, [Some(a), Some(b)] if a.pole.p == b.pole.p)
+        let stays = matches!(run.held, [Some(a), Some(b)] if length(sub(a.pole.p, b.pole.p)) <= a.close)
             && run.held[0].is_some_and(|held| {
                 (0..=16).all(|i| {
                     let t = from + (to - from) * f64::from(i) / 16.0;
@@ -1203,12 +1203,12 @@ fn settle(runs: &mut Vec<Run<'_>>) {
         // than its tolerance.
         if let Some(next) = runs.get_mut(k)
             && next.index == gone.index
-            && next.ends[0] == to
+            && (next.ends[0] - to).abs() <= 0.0
         {
             (next.ends[0], next.held[0]) = (from, gone.held[0]);
         } else if let Some(last) = k.checked_sub(1).map(|k| &mut runs[k])
             && last.index == gone.index
-            && last.ends[1] == from
+            && (last.ends[1] - from).abs() <= 0.0
         {
             (last.ends[1], last.held[1]) = (to, gone.held[1]);
         }

@@ -645,27 +645,30 @@ fn reversed(text: &str, flats_only: bool) -> String {
 }
 
 #[test]
-fn inward_and_mixed_orientations_are_refused_instead_of_published_as_solids() {
-    let mut soup = common::Soup::new();
-    soup.domed_cylinder(["0", "0", "0"], 2, "3", "2");
-    let text = soup.finish();
-    for (flats_only, what) in [(false, "every face"), (true, "the flat face only")] {
-        let bytes = reversed(&text, flats_only).into_bytes();
-        let recipe = recipe(&bytes, Pose::identity());
-        let refusal = Plan::compile_with_files(&recipe, &sources(&bytes)).unwrap_err();
-        assert_eq!(refusal.code, "field.import-domain", "{what}");
-        assert!(
-            refusal
-                .detail
-                .contains("faces with spherical or toroidal trims"),
-            "{what}: {}",
-            refusal.detail
-        );
-    }
+fn a_dome_with_its_floor_marked_wrong_is_the_dome_and_with_every_face_it_is_refused() {
+    let mut dome = cases()
+        .into_iter()
+        .find(|case| case.kind == "domed cylinder")
+        .unwrap();
+    let text = String::from_utf8(dome.bytes.clone()).unwrap();
+    dome.bytes = reversed(&text, true).into_bytes();
+    check(&dome, Pose::identity());
+
+    let bytes = reversed(&text, false).into_bytes();
+    let recipe = recipe(&bytes, Pose::identity());
+    let refusal = Plan::compile_with_files(&recipe, &sources(&bytes)).unwrap_err();
+    assert_eq!(refusal.code, "import.not-solid");
+    assert!(
+        refusal
+            .detail
+            .contains("the marks of the file do not agree"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
-fn two_axis_cells_refuse_reversed_faces_and_keep_the_reason() {
+fn two_axis_cells_with_reversed_faces_are_refused_with_the_reason() {
     for case in clipped_cases() {
         for flats_only in [false, true] {
             let text = String::from_utf8(case.bytes.clone()).unwrap();
@@ -674,12 +677,15 @@ fn two_axis_cells_refuse_reversed_faces_and_keep_the_reason() {
                 Plan::compile_with_files(&recipe(&bytes, Pose::identity()), &sources(&bytes))
                     .unwrap_err();
             assert_eq!(
-                refusal.code, "field.import-domain",
+                refusal.code, "import.not-solid",
                 "{}: {refusal:?}",
                 case.kind
             );
+            // Its round face could be either part of its ball or ring.
             assert!(
-                refusal.detail.contains("orientation") || refusal.detail.contains("outward"),
+                refusal
+                    .detail
+                    .contains("the marks of the file do not agree"),
                 "{refusal:?}"
             );
         }

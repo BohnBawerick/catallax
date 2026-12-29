@@ -93,6 +93,11 @@ impl Patch {
         self.closed[axis]
     }
 
+    /// Where along a direction it can turn a corner.
+    pub(super) fn corners(&self, axis: usize) -> Vec<f64> {
+        self.net.axis(axis).corners()
+    }
+
     pub(super) fn at(&self, uv: [f64; 2]) -> Xyz {
         self.net.point(uv)
     }

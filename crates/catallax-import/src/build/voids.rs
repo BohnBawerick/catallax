@@ -37,6 +37,7 @@ pub(super) fn check(solid: &Solid, deadline: Option<Instant>) -> Result<(), Buil
             name: solid.name.clone(),
             faces,
             voids: Vec::new(),
+            unsure: None,
         };
         let mut model = Model::new();
         let body = build_solid_exact(&mut model, &part, None, &MarkLog::new(), deadline, true)?;

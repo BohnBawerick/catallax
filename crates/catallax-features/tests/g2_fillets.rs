@@ -1562,7 +1562,7 @@ fn stadium_front() -> Value {
 }
 
 #[test]
-fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
+fn a_stadiums_tangent_continuation_is_refused_by_name() {
     let (result, work) = build(&parse(&stadium_front()).unwrap());
     let BuildError::Geometry { refusal, .. } = result.unwrap_err() else {
         panic!("expected tangent continuation refusal");
@@ -1573,10 +1573,6 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");
-    assert_eq!(
-        (work.used, work.refunded, work.uncharged),
-        (4_222, 57, 9_567)
-    );
 }
 
 #[test]

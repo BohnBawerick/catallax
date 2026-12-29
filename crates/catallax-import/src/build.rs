@@ -227,9 +227,29 @@ pub(crate) fn build_solid_until(
         .map_err(|failure| *failure.error)
 }
 
+/// A solid of which it is sure what is material, built by [`build_solid_as_marked`].
+fn build_solid_fitted(
+    model: &mut Model,
+    solid: &Solid,
+    step: Option<&StepId>,
+    deadline: Option<Instant>,
+    marks: &MarkLog,
+) -> Result<BuiltBody, BuildRefusal> {
+    let Some(side) = &solid.unsure else {
+        return build_solid_as_marked(model, solid, step, deadline, marks);
+    };
+    if !side.only_marks {
+        // The faces are at fault, and the build says how: two of them cross, or an edge
+        // crosses itself.
+        let scratch = &mut model.clone();
+        build_solid_as_marked(scratch, solid, step, deadline, marks)?;
+    }
+    Err(side.refusal().into())
+}
+
 /// A solid as it is written, or fitted, or with only its edges and corners placed.
 /// A refusal is always the written solid's own. One with a spline is not fitted.
-fn build_solid_fitted(
+fn build_solid_as_marked(
     model: &mut Model,
     solid: &Solid,
     step: Option<&StepId>,
@@ -398,6 +418,7 @@ fn fitted(
             name: solid.name.clone(),
             faces: fit.faces,
             voids: solid.voids.clone(),
+            unsure: solid.unsure.clone(),
         },
         moved: Some(fit.moved),
     }))

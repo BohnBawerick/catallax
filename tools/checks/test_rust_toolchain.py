@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 from textwrap import dedent, indent
@@ -11,7 +10,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SETUP = ROOT / ".github/actions/rust-toolchain/setup.py"
-ROUNDED_STEP = ROOT / ".github/workflows/rounded-step-speed.yml"
 
 
 class RustToolchainSetupTests(unittest.TestCase):
@@ -23,7 +21,7 @@ class RustToolchainSetupTests(unittest.TestCase):
         self.github_path = self.base / "setup-path"
 
     def run_setup(self, *, toolchains, components="", targets="", install="", requested="rustfmt",
-                  requested_targets="", stalled_probe="", idle_seconds="4", max_seconds="15"):
+                  requested_targets="", stalled_probe="", idle_seconds="4", max_seconds="15", version="stable"):
         base = self.base
         rustup = base / "rustup"
         log = base / "rustup.log"
@@ -67,7 +65,7 @@ class RustToolchainSetupTests(unittest.TestCase):
             "RUSTUP_PROBE_TIMEOUT_SECONDS": "3",
             "RUSTUP_STALLED_PROBE": stalled_probe,
             "RUST_STEP_NAME": "Test Rust setup",
-            "RUST_TOOLCHAIN": "stable",
+            "RUST_TOOLCHAIN": version,
             "RUST_COMPONENTS": requested,
             "RUST_TARGETS": requested_targets,
         }
@@ -107,6 +105,25 @@ class RustToolchainSetupTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--component rustfmt --component clippy", log)
+
+    def test_every_workflow_takes_the_one_pinned_version(self):
+        action = (ROOT / ".github/actions/rust-toolchain/action.yml").read_text()
+        version = re.search(r'^ +RUST_TOOLCHAIN: "(.+)"$', action, re.MULTILINE)[1]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertNotRegex(text, r"(?i)^ +toolchain:|rustup|RUST_TOOLCHAIN|cargo \+|rustc \+|rust-toolchain@")
+                for job in re.split(r"^  [\w-]+:$", text, flags=re.MULTILINE):
+                    if re.search(r"^[^#\n]*(\bcargo (build|test|clippy|nextest|fmt|run)\b|ci/run |merge-tests\.py run)", job, re.MULTILINE):
+                        self.assertIn("uses: ./.github/actions/rust-toolchain", job)
+
+    def test_an_older_stable_on_the_machine_is_not_taken_for_the_pinned_version(self):
+        result, log = self.run_setup(toolchains="stable-x86_64-unknown-linux-gnu (default)\n1.100.10-x86_64-unknown-linux-gnu",
+                                     version="1.100.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("toolchain install 1.100.1 ", log)
+        self.assertEqual(self.github_env.read_text(), "RUSTUP_TOOLCHAIN=1.100.1\n")
 
     def test_every_rustup_probe_has_a_deadline(self):
         for probe in ("toolchain list", "component list", "target list", "which --toolchain"):
@@ -168,29 +185,6 @@ class RustToolchainSetupTests(unittest.TestCase):
         self.assertEqual(log.count("toolchain install"), 2)
         self.assertEqual(result.stderr.count("made no install progress for 1s"), 2)
         self.assertIn("Test Rust setup: failed to install Rust toolchain stable after 2 attempts", result.stderr)
-
-
-class RustToolchainWorkflowTests(unittest.TestCase):
-    def test_rounded_step_jobs_load_the_action_from_the_sparse_workflow_checkout(self):
-        workflow = ROUNDED_STEP.read_text()
-        for job in ("paired", "edits"):
-            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
-                body = re.search(rf"^  {job}:\n((?:\n| {{4,}}[^\n]*\n)+)", workflow, re.MULTILINE)[1]
-                checkout = re.search(r"  path: workflow\n\s+sparse-checkout: \|\n((?: {12}\S[^\n]*\n)+)", body)
-                sparse_paths = checkout[1].split()
-                action = re.search(r"uses: (\./\S+/rust-toolchain)", body)[1]
-                checkout_dir = Path(directory) / "workflow"
-                action_source = SETUP.parent.relative_to(ROOT)
-                shutil.copytree(SETUP.parent, checkout_dir / action_source)
-                git = ["git", "-C", str(checkout_dir)]
-                subprocess.run([*git, "init", "-q"], check=True)
-                subprocess.run([*git, "add", str(action_source)], check=True)
-                subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                                "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"], check=True)
-                subprocess.run([*git, "sparse-checkout", "set", "--no-cone", *sparse_paths], check=True)
-                action_dir = Path(directory) / action
-                for name in ("action.yml", "setup.py"):
-                    self.assertTrue((action_dir / name).is_file(), f"{action}/{name} is missing")
 
 
 if __name__ == "__main__":

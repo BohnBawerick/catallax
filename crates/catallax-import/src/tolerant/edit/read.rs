@@ -116,6 +116,58 @@ pub(crate) fn source_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<usize>), Refusal> {
+    let mut read = as_marked(body, parsed, mm_per_unit, angles, origin, dec)?;
+    read.solid
+        .check_closed()
+        .map_err(|why| unread(format!("the opened body is not closed: {why}")))?;
+    read.measure(dec)?;
+    Ok((read.solid, read.sources))
+}
+
+/// Reads one source body whose marks are not to be trusted yet, for
+/// [`super::sides::settle`]. It need not be closed.
+pub(super) fn unsided_body(
+    body: &TolerantBody,
+    parsed: &ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &AngleUnit,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut read = as_marked(body, parsed, mm_per_unit, angles, &|_| Vec::new(), dec)?;
+    read.measure(dec)?;
+    Ok(read.solid)
+}
+
+/// A source body as its file marks it.
+struct AsMarked {
+    solid: Solid,
+    /// The edges that lie on a fitted carrier.
+    fitted: BTreeSet<usize>,
+    /// Which edge of the body each edge of the solid is, or is a part of.
+    sources: Vec<usize>,
+}
+
+impl AsMarked {
+    /// Measures the edges, and puts the borders of the patches where few edges cross them.
+    fn measure(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
+        // A fitted carrier is off the file's own by the error of its fit.
+        self.solid
+            .measure(&|edge| self.fitted.contains(&edge), dec)?;
+        for whole in seams(&mut self.solid, dec)? {
+            self.sources.push(self.sources[whole]);
+        }
+        Ok(())
+    }
+}
+
+fn as_marked(
+    body: &TolerantBody,
+    parsed: &ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &AngleUnit,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<AsMarked, Refusal> {
     let mut sources = Vec::new();
     let mut carriers = PlainReader::new(parsed, mm_per_unit, angles);
     let mut meter = Meter::default();
@@ -251,17 +303,16 @@ pub(crate) fn source_body_named(
             loops,
             points,
             origins: origin(&face.name),
-            tol: 0.0,
+            tol: plain.strays(),
             body: 0,
         });
     }
-    settle(&mut solid)?;
-    // A fitted carrier is off the file's own by the error of its fit.
-    solid.measure(&|edge| fitted.contains(&edge), dec)?;
-    for whole in seams(&mut solid, dec)? {
-        sources.push(sources[whole]);
-    }
-    Ok((solid, sources))
+    own_halves(&mut solid);
+    Ok(AsMarked {
+        solid,
+        fitted,
+        sources,
+    })
 }
 
 /// Whether a surface's own normal is the one its file means, read at the
@@ -471,44 +522,11 @@ pub(super) fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
     }
 }
 
-/// Turns the loops of a solid so that the material of each face is on their
-/// left. Writers differ on whether a loop runs about the face's normal or
-/// its surface's. The plane faces of the solid tell which.
+/// Readies a body whose loops go round the outward normal of their faces, with the face on
+/// the left: a model's, a definition's, and one read from a file, where
+/// [`super::sides`] has seen to it.
 fn settle(solid: &mut Solid) -> Result<(), Refusal> {
     own_halves(solid);
-    let mut votes = [0.0f64; 2];
-    for face in &solid.faces {
-        let Some(f) = face.surface.plane_frame() else {
-            continue;
-        };
-        // The area inside the face's loops, each edge's share as its curve
-        // gives it. A ring's area is what its outer loop holds less what its
-        // hole does, and in a thin ring the two differ by little: chords
-        // would make a rim in two arcs larger than the same rim in one, and
-        // by more than the ring is wide.
-        let own: f64 = face.loops.iter().map(|row| solid.held(row, f)).sum();
-        let outward = if face.same { own } else { -own };
-        votes[0] += outward;
-        votes[1] += own;
-    }
-    let turn: Box<dyn Fn(&Face) -> bool> = if votes[1].abs() > votes[0].abs() * (1.0 + 1e-9) {
-        // The loops run about the surface's normal.
-        let back = votes[1] < 0.0;
-        Box::new(move |face: &Face| face.same == back)
-    } else {
-        let back = votes[0] < 0.0;
-        Box::new(move |_: &Face| back)
-    };
-    for face in &mut solid.faces {
-        if turn(face) {
-            for row in &mut face.loops {
-                row.reverse();
-                for u in row {
-                    u.forward = !u.forward;
-                }
-            }
-        }
-    }
     solid
         .check_closed()
         .map_err(|why| unread(format!("the opened body is not closed: {why}")))
@@ -681,6 +699,16 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
     })
 }
 
+/// How far the spline of a face may be from the surface that it was fitted to.
+fn off(surface: &shapes::Surface) -> f64 {
+    match surface {
+        shapes::Surface::BSpline(spline) => {
+            spline.fitted().map_or(0.0, |bound| number(&bound.upper))
+        }
+        _ => 0.0,
+    }
+}
+
 /// Reads a numerical definition: an opened body the numerical checks took, or
 /// a tool of the recipe. `tolerance` gives an entity's stored tolerance.
 pub(crate) fn definition(
@@ -736,7 +764,7 @@ pub(crate) fn definition(
                 .collect(),
             points: Vec::new(),
             origins: origin(&face.key),
-            tol: 0.0,
+            tol: off(&face.surface),
             body: 0,
         });
     }
@@ -854,7 +882,7 @@ pub(crate) fn model(
             loops,
             points,
             origins: origin(id),
-            tol: 0.0,
+            tol: off(geometry.surface(face.surface)),
             body: 0,
         });
     }

@@ -16,7 +16,8 @@
 //!   boundary near it is behind one or another of them. A step in front of them
 //!   all then leaves the other solid ([`Deep::behind_one`]).
 //! - The other boundary is behind all of some walls, and every place of the piece
-//!   is in front of one or another of them ([`Deep::before_one`]).
+//!   is in front of one or another of them ([`Deep::before_one`]). What is not
+//!   behind them all may be behind one more wall that the piece is in front of.
 //!
 //! For the last two something must say that the front is out of the other solid.
 //! Nothing of its boundary is there, so one place tells ([`Deep::leaves`]).
@@ -1880,18 +1881,64 @@ impl<'s, 'a> Deep<'s, 'a> {
         (used.len() > 1).then_some(used)
     }
 
-    /// Whether everything of the other boundary near a piece is behind all of
-    /// some walls, and every place of the piece in front of one or another of
-    /// them: a flat face beside what stands on it or goes through it.
+    /// Whether every place of the piece is in front of one or another of some
+    /// walls, and everything of the other boundary near it is behind all of them,
+    /// but for what is behind one more wall that all of the piece is in front of.
+    /// Without that wall it is a flat face beside what stands on it or goes through
+    /// it, and with it a flat face under the shoulder of what goes through it.
+    ///
+    /// The front of any one of the walls and of the one more is then out of the
+    /// other solid, and each place of the piece is next to such a front.
     fn before_one(&self, task: &Task, walls: &Walls, dec: &mut Decider) -> Try {
+        let mut found = Try::Failed(0);
+        let more = (0..walls.len()).filter(|&at| walls[at].1.is_some_and(|b| b <= self.limit));
+        for more in std::iter::once(None).chain(more.map(Some)) {
+            found = match (found, self.before_one_with(task, walls, more, dec)) {
+                (_, Try::Held(depth, true)) => return Try::Held(depth, true),
+                (Try::Held(known, _), Try::Held(depth, _)) => Try::Held(known.min(depth), false),
+                (Try::Held(known, _), _) => Try::Held(known, false),
+                (Try::Wide, Try::Failed(_)) => Try::Wide,
+                (_, other) => other,
+            };
+        }
+        found
+    }
+
+    fn before_one_with(
+        &self,
+        task: &Task,
+        walls: &Walls,
+        more: Option<usize>,
+        dec: &mut Decider,
+    ) -> Try {
         let Task { own, near } = task;
+        // What the one more wall holds back, and how high that reaches over it.
+        let mut shared = Group::new();
+        let mut rest: Vec<usize> = (0..near.len()).collect();
+        if let Some(at) = more {
+            let mut high = f64::NEG_INFINITY;
+            rest.retain(|&i| {
+                let up = self.alone(task, (at, i), walls, dec);
+                high = high.max(up.unwrap_or(high));
+                up.is_none()
+            });
+            if rest.is_empty() || rest.len() == near.len() {
+                return Try::Failed(0);
+            }
+            shared.insert(at, high);
+        }
+        let with = |at: usize, up: f64| {
+            let mut group = shared.clone();
+            group.insert(at, up);
+            group
+        };
         let mut each: Vec<(usize, f64)> = Vec::new();
         for (at, (wall, _)) in walls.iter().enumerate() {
             if wall.rise(&own.cell, self.reach).is_none() {
                 continue;
             }
             let mut high = f64::NEG_INFINITY;
-            let all = (0..near.len()).all(|i| {
+            let all = rest.iter().all(|&i| {
                 let up = self.alone(task, (at, i), walls, dec);
                 high = high.max(up.unwrap_or(f64::INFINITY));
                 high <= self.limit
@@ -1904,7 +1951,7 @@ impl<'s, 'a> Deep<'s, 'a> {
             return Try::Failed(0);
         }
         let found = each.len();
-        each.retain(|&(at, up)| self.hangs_together(own, walls, &BTreeMap::from([(at, up)]), dec));
+        each.retain(|&(at, up)| self.hangs_together(own, walls, &with(at, up), dec));
         let failed = if each.len() < found {
             Try::Wide
         } else {
@@ -1917,23 +1964,33 @@ impl<'s, 'a> Deep<'s, 'a> {
             .iter()
             .map(|&(at, up)| (&*walls[at].0, up.max(0.0)))
             .collect();
-        let depth = self.top(self.own, own, (&several, -1.0), self.limit, dec);
-        let Some(depth) = depth.filter(|depth| *depth <= self.limit) else {
+        let behind = self.top(self.own, own, (&several, -1.0), self.limit, dec);
+        let Some(behind) = behind.filter(|behind| *behind <= self.limit) else {
             return failed;
         };
         let out = each
             .iter()
-            .all(|&(at, up)| self.leaves(own, walls, &BTreeMap::from([(at, up)]), dec));
-        if out {
-            // Any of the walls may be the one that a place is in front of.
-            let depth = depth.max(0.0);
-            let opposed = each
-                .iter()
-                .all(|&(at, _)| self.opposed(own, &[(&*walls[at].0, depth)], dec));
-            Try::Held(depth, opposed)
-        } else {
-            Try::Wide
+            .all(|&(at, up)| self.leaves(own, walls, &with(at, up), dec));
+        if !out {
+            return Try::Wide;
         }
+        // Any of the walls may be the one that a place is in front of.
+        let behind = behind.max(0.0);
+        let mut depth = 0.0_f64;
+        let mut opposed = true;
+        for &(at, _) in &each {
+            let mut needs = vec![(&*walls[at].0, behind)];
+            needs.extend(shared.iter().map(|(&at, up)| {
+                let (wall, own) = &walls[at];
+                (&**wall, (point(own.unwrap_or(0.0)) + point(*up)).hi())
+            }));
+            let Some(step) = self.step_past(own, &needs, self.limit) else {
+                return Try::Wide;
+            };
+            depth = depth.max(step);
+            opposed = opposed && self.opposed(own, &needs, dec);
+        }
+        Try::Held(depth, opposed)
     }
 
     /// The length of a step that takes every place of a piece in front of all
@@ -1944,6 +2001,13 @@ impl<'s, 'a> Deep<'s, 'a> {
             let (wall, behind) = &walls[at];
             needs.push((&**wall, (point((*behind)?) + point(*up)).hi()));
         }
+        self.step_past(own, &needs, most)
+    }
+
+    /// The length of a step that takes a piece in front of some walls at once, if
+    /// no more than allowed. Each comes with how far the piece has to go along its
+    /// way.
+    fn step_past(&self, own: &Piece, needs: &[(&Wall, f64)], most: f64) -> Option<f64> {
         if needs.iter().all(|(_, need)| *need <= 0.0) {
             return Some(0.0);
         }

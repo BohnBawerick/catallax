@@ -193,6 +193,22 @@ impl TolerantBody {
     pub fn declared_solid(&self) -> bool {
         self.declared_solid
     }
+    /// Whether two faces meet at every edge, or one meets itself, as the body stands. An
+    /// edge without length bounds nothing.
+    pub(crate) fn closes(&self) -> bool {
+        let faces = self.shells.iter().flat_map(|shell| &shell.faces);
+        let mut uses = vec![0usize; self.edges.len()];
+        for usage in faces
+            .flat_map(|face| &face.loops)
+            .flat_map(|own| &own.edges)
+        {
+            uses[usage.edge] += 1;
+        }
+        let edges = self.edges.iter().zip(uses);
+        edges
+            .filter(|(edge, uses)| *uses > 0 && !edge.degenerate)
+            .all(|(_, uses)| uses == 2)
+    }
     /// Decoded source shells, in source order. Materialize a deferred declaration first.
     pub fn shells(&self) -> &[TolerantShell] {
         &self.shells

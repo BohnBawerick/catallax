@@ -7,6 +7,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod crease;
 mod cut;
 pub(crate) mod edges;
 mod imported;
@@ -188,13 +189,7 @@ pub fn preview_mesh_body(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
-    #[cfg(feature = "display-capture")]
-    let call =
-        crate::capture::Call::start("preview_mesh_body", crate::capture::carriers(model, body));
-    let result = preview_checked(model, body, options, dec);
-    #[cfg(feature = "display-capture")]
-    call.finish(options, &result);
-    result
+    preview_checked(model, body, options, dec)
 }
 
 /// What a refusal says where chords of two edges of one face cross.

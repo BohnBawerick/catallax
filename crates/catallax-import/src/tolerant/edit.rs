@@ -728,17 +728,13 @@ fn opened_body(
 ) -> Result<Solid, Refusal> {
     let mut solid = body_as_opened(opened, index, origin, angles, dec)?;
     solid.unsure = opened.unsure_side(index).map(why);
-    // What was too much to look at beside all that opening a file does is looked at here.
+    // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
         let sides = sides::settle(&solid, dec)?;
         let wrong = sides.turns.iter().position(|turn| !turn.is_none());
         solid.unsure = match (sides.unsure, wrong) {
             (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
-            (None, Some(face)) => Some(format!(
-                "face {}: the file marks it the wrong way round, and the body takes too long to \
-                 put right while it is opened",
-                face + 1
-            )),
+            (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
             (None, None) => None,
         };
     }

@@ -221,3 +221,229 @@ fn a_solid_that_does_not_close_has_no_weight() {
     let hollow = weighed(vec![], vec![face(at(0.0), Round::Sphere(2.0), false, &[])]);
     assert_eq!(code(hollow), "measure.no-volume");
 }
+
+/// A curve from its formula.
+struct By<F>(F);
+
+impl<F: Fn(f64) -> [V; 2]> Path for By<F> {
+    fn at(&self, t: f64) -> [V; 2] {
+        (self.0)(t)
+    }
+}
+
+fn by(range: [f64; 2], breaks: &[f64], path: impl Fn(f64) -> [V; 2] + 'static) -> Edge<'static> {
+    Edge {
+        path: Box::new(By(path)),
+        range,
+        breaks: breaks.to_vec(),
+        tolerance: 0.0,
+    }
+}
+
+fn bounded(frame: Frame, round: Round, row: &[(usize, bool)]) -> Face<'static> {
+    let mut face = face(frame, round, true, &[]);
+    let used = |(edge, forward): &(usize, bool)| Use {
+        edge: *edge,
+        forward: *forward,
+    };
+    face.loops = vec![row.iter().map(used).collect()];
+    face
+}
+
+/// A slice about the z axis between two half planes: what its rim, a curve of the plane at
+/// an angle, sweeps. The frame is that of the round face, which may be off. `lid` is a flat
+/// end at a height with the radius there.
+fn slice(
+    [angle, tolerance]: [f64; 2],
+    round: (Frame, Round),
+    rim: impl Fn(f64) -> [[f64; 2]; 2] + Copy + 'static,
+    range: [f64; 2],
+    axis: Option<[f64; 2]>,
+    lid: Option<[f64; 2]>,
+) -> Result<Weight, Refusal> {
+    let rims = [0.0, angle].map(|a: f64| {
+        let middle = 0.5 * (range[0] + range[1]);
+        by(range, &[middle], move |t| {
+            rim(t).map(|[x, z]| [x * a.cos(), x * a.sin(), z])
+        })
+    });
+    let mut edges = Vec::from(rims);
+    // Without a lid the rim runs down, and with one it runs up from the tip.
+    let down = lid.is_none();
+    let mut row = vec![(0, down), (1, !down)];
+    let mut flats = [vec![(0, !down)], vec![(1, down)]];
+    if let Some([z, r]) = lid {
+        for a in [0.0, angle] {
+            let out = [a.cos(), a.sin(), 0.0];
+            edges.push(by([0.0, r], &[], move |t| {
+                [add([0.0, 0.0, z], scaled(out, t)), out]
+            }));
+        }
+        edges.push(by([0.0, angle], &[0.5 * angle], move |t| {
+            let (s, c) = t.sin_cos();
+            [[r * c, r * s, z], [-r * s, r * c, 0.0]]
+        }));
+        row.push((4, false));
+        flats[0].push((2, false));
+    }
+    if let Some(ends) = axis {
+        flats[0].push((edges.len(), false));
+        flats[1].push((edges.len(), true));
+        edges.push(by(ends, &[], |t| [[0.0, 0.0, t], UP]));
+    }
+    if lid.is_some() {
+        flats[1].push((3, true));
+    }
+    for edge in &mut edges {
+        edge.tolerance = tolerance;
+    }
+    let mut faces = vec![bounded(round.0, round.1, &row)];
+    for (row, (a, side)) in flats.iter().zip([(0.0, -1.0), (angle, 1.0)]) {
+        let turned: f64 = a + side * 0.5 * PI;
+        let normal = [turned.cos(), turned.sin(), 0.0];
+        faces.push(bounded(
+            frame([0.0; 3], normal, UP, [0.0; 3]),
+            Round::Plane,
+            row,
+        ));
+    }
+    if let Some([z, _]) = lid {
+        let end = frame([0.0, 0.0, z], UP, EAST, [0.0; 3]);
+        faces.push(bounded(
+            end,
+            Round::Plane,
+            &[(2, true), (4, true), (3, false)],
+        ));
+    }
+    weighed(edges, faces)
+}
+
+/// An edge that misses a pole by a rounding goes half round it, and one that misses it by a
+/// tolerance ends beside it.
+#[test]
+fn an_edge_beside_a_pole_weighs_what_one_through_it_does() {
+    const R: f64 = 10.0;
+    let arc = |t: f64| [[R * t.sin(), R * t.cos()], [R * t.cos(), -R * t.sin()]];
+    let ring = Round::Torus {
+        major: 3.0,
+        minor: 3.0,
+        tube: Tube::Outer,
+    };
+    let round = |t: f64| {
+        let (s, c) = t.sin_cos();
+        [[3.0 - 3.0 * c, 3.0 * s], [3.0 * s, 3.0 * c]]
+    };
+    for miss in [
+        0.0, 1e-12, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 3e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1,
+    ] {
+        for (angle, about) in [
+            (4.4, 0.0_f64),
+            (4.4, 1.0),
+            (0.3, 2.0),
+            (PI, 0.5),
+            (6.0, 4.0),
+        ] {
+            let way = [about.cos(), about.sin(), 0.0];
+            let named = |what: &str| format!("a slice of {angle} of a {what}, {miss:e} beside it");
+            // The axis of the ball leans. Its surface is the same, so nothing is off.
+            let (s, c) = (miss / R).sin_cos();
+            let z = [s * way[0], s * way[1], c];
+            let x = [c * way[0], c * way[1], -s];
+            let ball = (frame([0.0; 3], z, x, [0.0; 3]), Round::Sphere(R));
+            let found = slice([angle, 0.0], ball, arc, [0.0, PI], Some([-R, R]), None).unwrap();
+            holds(
+                &named("ball"),
+                found.volume,
+                2.0 / 3.0 * R.powi(3) * angle,
+                1e-5,
+            );
+            // A cone and a ring that touches its axis are moved, by no more than a tolerance.
+            if miss > 1e-3 {
+                continue;
+            }
+            let (moved, loose) = (frame(scaled(way, miss), UP, EAST, [0.0; 3]), 2.0 * miss);
+            let cone = (moved, Round::Cone { r: 0.0, slope: 0.5 });
+            let rim = |t: f64| [[0.5 * t, t], [0.5, 1.0]];
+            let (axis, lid) = (Some([0.0, 8.0]), Some([8.0, 4.0]));
+            let found = slice([angle, loose], cone, rim, [0.0, 8.0], axis, lid).unwrap();
+            let volume = angle * 64.0 / 3.0;
+            holds(&named("cone"), found.volume, volume, 1e-9 + 400.0 * miss);
+            let found =
+                slice([angle, loose], (moved, ring), round, [0.0, TAU], None, None).unwrap();
+            let volume = 27.0 * PI * angle;
+            holds(&named("ring"), found.volume, volume, 1e-7 + 2000.0 * miss);
+        }
+    }
+}
+
+/// A corner of a ball lies beside its pole, so that both its edges pass near the pole and
+/// the corner itself may not. The face is no more than its whole ball and no less than
+/// nothing, whichever way round the pole its edges seem to go.
+#[test]
+fn a_corner_beside_a_pole_weighs_what_its_formula_says() {
+    use catallax_shapes::binary64::vector::{cross, unit};
+    const R: f64 = 2.0;
+    // A large ball beside it makes a pole as near as this count as reached.
+    const LARGE: f64 = 20.0;
+    let o = [0.0; 3];
+    let whole = |r: f64| 4.0 / 3.0 * PI * r.powi(3);
+    for corner in [0.5 * PI, 0.055, 0.005] {
+        // From the corner at the top down to the middle, in two planes at this angle.
+        let sides: [V; 2] = [0.0_f64, corner].map(|a| [a.cos(), a.sin(), 0.0]);
+        let p = [UP, sides[0], sides[1]];
+        for (miss, about, rest) in (0..240).map(|k| {
+            let miss = [1e-6, 7e-6, 1e-5, 2e-5, 1e-4][k % 5];
+            (
+                miss,
+                f64::from(k as u32 / 10) * PI / 12.0 + 0.01,
+                k % 10 < 5,
+            )
+        }) {
+            let mut edges = Vec::new();
+            let mut flats = Vec::new();
+            for k in 0..3 {
+                let (a, b) = (p[k], p[(k + 1) % 3]);
+                let n = unit(cross(a, b)).unwrap();
+                let (c, end) = (cross(n, a), if k == 1 { corner } else { 0.5 * PI });
+                edges.push(by([0.0, end], &[0.5 * end], move |t| {
+                    let (s, r) = (R * t.sin(), R * t.cos());
+                    [
+                        add(scaled(a, r), scaled(c, s)),
+                        add(scaled(a, -s), scaled(c, r)),
+                    ]
+                }));
+                let row = [(3 + (k + 1) % 3, true), (k, false), (3 + k, false)];
+                flats.push((n, a, row));
+            }
+            edges.extend(p.map(|a| by([0.0, R], &[], move |t| [scaled(a, t), a])));
+            // The rest of the ball has every face turned.
+            let turned = |row: &[(usize, bool)]| -> Vec<(usize, bool)> {
+                match rest {
+                    true => row.iter().rev().map(|(k, way)| (*k, !way)).collect(),
+                    false => row.to_vec(),
+                }
+            };
+            let lean = miss / R;
+            let z = unit([lean * about.cos(), lean * about.sin(), 1.0]).unwrap();
+            let y = unit(cross(z, EAST)).unwrap();
+            let round = turned(&[(0, true), (1, true), (2, true)]);
+            let ball = frame(o, z, cross(y, z), o);
+            let mut faces = vec![bounded(ball, Round::Sphere(R), &round)];
+            for (n, a, row) in flats {
+                let out = scaled(n, if rest { 1.0 } else { -1.0 });
+                faces.push(bounded(frame(o, out, a, o), Round::Plane, &turned(&row)));
+            }
+            let far = frame([3.0 * LARGE, 0.0, 0.0], UP, EAST, o);
+            faces.push(face(far, Round::Sphere(LARGE), true, &[]));
+            let part = whole(R) * corner / (4.0 * PI);
+            let own = if rest { whole(R) - part } else { part };
+            let what = format!("corner of {corner}, {miss:e} beside at {about}, rest: {rest}");
+            holds(
+                &what,
+                weighed(edges, faces).unwrap().volume,
+                whole(LARGE) + own,
+                1e-3,
+            );
+        }
+    }
+}

@@ -1,5 +1,8 @@
 //! Puts the marks of every solid right before anything reads them.
 //!
+//! A solid is what closes, whatever its file declares it to be: the reader takes a surface
+//! model whose faces close for a solid too. A sheet has no side to be wrong about.
+//!
 //! The sense of a face and the flags of its bounds say which side of it is material.
 //! Files get them wrong, and each reader would find another way round that. So where the
 //! faces lie says it here, once for all readers ([`crate::tolerant::edit::sides`]), and
@@ -38,12 +41,29 @@ pub struct UnsureSide {
 }
 
 impl UnsureSide {
+    /// The same of the face of a body that it was found of.
+    pub(crate) fn of(body: &tolerant::TolerantBody, own: edit::sides::Unsure) -> Self {
+        Self {
+            face: face_name(body, own.face),
+            reason: own.why,
+            only_marks: own.only_marks,
+        }
+    }
+
     /// Why there is no exact form of the solid.
     pub(crate) fn refusal(&self) -> ImportRefusal {
         ImportRefusal::NotSolid {
             detail: format!("face {}: {}", self.face, self.reason),
         }
     }
+}
+
+/// The source entity name of a face of a body, by its place among all of them.
+pub(crate) fn face_name(body: &tolerant::TolerantBody, place: usize) -> String {
+    let mut faces = body.shells().iter().flat_map(|shell| &shell.faces);
+    faces
+        .nth(place)
+        .map_or_else(String::new, |face| face.name.clone())
 }
 
 /// What was found of the solids of a file.
@@ -53,7 +73,10 @@ pub(super) struct Marks {
     unsure: BTreeMap<EntityId, UnsureSide>,
     /// The solids that were too much work to look at while the file is opened.
     unread: BTreeSet<EntityId>,
-    /// Whether that is so of all of them.
+    /// The bodies whose edges do not close as the file writes them. What the reader sews
+    /// of one may be a solid, and only then can it be told where its material is.
+    open: BTreeSet<EntityId>,
+    /// Whether all of them were too much work.
     none_read: bool,
 }
 
@@ -96,10 +119,14 @@ impl Marks {
                 }
             }
             all.unread.extend(self.unread.iter().filter_map(of));
+            all.open.extend(self.open.iter().filter_map(of));
         }
         all
     }
 }
+
+/// A body with what its faces say of their marks, where they can say anything.
+type Looked = (tolerant::TolerantBody, Option<edit::sides::Sides>);
 
 /// The work that looking at the solids of one file may take: a fortieth of what a request
 /// has by default. It is a number and no share of what is left, so that reading a file
@@ -144,9 +171,14 @@ impl ParsedStep {
         self.source.marks.unsure.get(&solid)
     }
 
-    /// Whether the marks of a solid are still those of its file, because it was too much
-    /// work to look at it while the file is opened.
+    /// Whether nothing has told yet if the marks of a solid are right: it was too much work
+    /// to look at while the file is opened, or its edges close only once it is sewn.
+    /// Whoever proves or weighs it looks at the body it takes.
     pub(crate) fn sides_unread(&self, solid: EntityId) -> bool {
+        self.too_much(solid) || self.source.marks.open.contains(&solid)
+    }
+
+    fn too_much(&self, solid: EntityId) -> bool {
         self.source.marks.none_read || self.source.marks.unread.contains(&solid)
     }
 
@@ -176,7 +208,7 @@ impl ParsedStep {
         let unread = |source: &Self| {
             let marks = &source.source.marks;
             only.map_or(marks.none_read || !marks.unread.is_empty(), |id| {
-                source.sides_unread(id)
+                source.too_much(id)
             })
         };
         if !unread(&self) {
@@ -202,13 +234,14 @@ impl ParsedStep {
         let first = capped_attempt(|| {
             cap_attempt(work);
             Ok(self.native_inventory(dec).map(|(scale, declarations, _)| {
-                let solids = declarations
+                // The declared solids come first, so a sheet takes nothing from them.
+                let bodies = declarations
                     .into_iter()
-                    .filter(|model| model.kind == ModelDeclarationKind::Solid)
-                    .map(|model| model.entity);
+                    .filter(|model| model.kind != ModelDeclarationKind::Geometry)
+                    .map(|model| (model.entity, model.kind == ModelDeclarationKind::Solid));
                 let (asked, others): (Vec<_>, Vec<_>) =
-                    solids.partition(|id| only.is_none_or(|own| own == *id));
-                let own = asked.first().map(|id| self.sides_of(*id, &scale, dec));
+                    bodies.partition(|(id, _)| only.is_none_or(|own| own == *id));
+                let own = asked.first().map(|body| self.sides_of(*body, &scale, dec));
                 (scale, asked, others, own)
             }))
         });
@@ -221,12 +254,13 @@ impl ParsedStep {
         };
         let mut marks = Marks {
             turned: self.source.marks.turned.clone(),
-            unread: others.into_iter().collect(),
+            unread: others.into_iter().map(|(id, _)| id).collect(),
+            open: self.source.marks.open.clone(),
             ..Marks::default()
         };
         let mut stopped = false;
         let mut turns = BTreeMap::<EntityId, bool>::new();
-        for id in asked {
+        for (id, solid) in asked {
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
             let looked = (!stopped).then(|| {
@@ -234,7 +268,7 @@ impl ParsedStep {
                     || {
                         capped_attempt(|| {
                             cap_attempt(work.saturating_sub(spent));
-                            Ok(self.sides_of(id, &scale, dec))
+                            Ok(self.sides_of((id, solid), &scale, dec))
                         })
                     },
                     Ok,
@@ -248,20 +282,15 @@ impl ParsedStep {
             let Some((body, sides)) = found.map_err(|_| ImportRefusal::ResourceLimit)? else {
                 continue;
             };
-            let faces = body.shells().iter().flat_map(|shell| &shell.faces);
+            if !body.closes() {
+                marks.open.insert(id);
+            }
+            let Some(sides) = sides else { continue };
             if let Some(own) = sides.unsure {
-                let face = faces
-                    .map(|face| face.name.clone())
-                    .nth(own.face)
-                    .unwrap_or_default();
-                let side = UnsureSide {
-                    face,
-                    reason: own.why,
-                    only_marks: own.only_marks,
-                };
-                marks.unsure.insert(id, side);
+                marks.unsure.insert(id, UnsureSide::of(&body, own));
                 continue;
             }
+            let faces = body.shells().iter().flat_map(|shell| &shell.faces);
             for (face, turn) in faces.zip(sides.turns) {
                 dec.charge_work(1)
                     .map_err(|_| ImportRefusal::ResourceLimit)?;
@@ -328,22 +357,26 @@ impl ParsedStep {
         Self { graph, source }
     }
 
-    /// A solid as its file has it, with what its faces say of their marks. `None` where it
-    /// cannot be read so, and an error only where the work or the time is spent.
+    /// A body as its file has it, with what its faces say of their marks. `None` where it
+    /// cannot be read so, and an error only where the work or the time is spent. Nothing
+    /// is said of a surface model that does not close: it may be a sheet.
     fn sides_of(
         &self,
-        id: EntityId,
+        (id, solid): (EntityId, bool),
         scale: &catallax_numbers::Rational,
         dec: &mut Decider,
-    ) -> Result<Option<(tolerant::TolerantBody, edit::sides::Sides)>, tolerant::Error> {
+    ) -> Result<Option<Looked>, tolerant::Error> {
         let read = (|| {
             let definition = self
-                .body_definition(id, true, scale, true, dec)
+                .body_definition(id, solid, scale, true, dec)
                 .map_err(|failure| failure.error)?;
-            let angles = self.retained_body(id, scale).angles()?;
             let body = tolerant::TolerantBody::decoded(definition, &Default::default(), dec)?;
+            if !solid && !body.closes() {
+                return Ok(Some((body, None)));
+            }
+            let angles = self.retained_body(id, scale).angles()?;
             let sides = edit::sides_of(&body, self, scale, &angles, dec)?;
-            Ok(sides.map(|sides| (body, sides)))
+            Ok(sides.map(|sides| (body, Some(sides))))
         })();
         match read {
             Err(error) if !tolerant::is_limit(&error) => Ok(None),

@@ -15,7 +15,7 @@ OUT gets the STEP files and made.jsonl. The families:
   axis   a tube and a bored cone turned in space and cut by a plane that holds
          their axis to the last digits only, volumes by formula
   touch  a turned plate whose bore just touches the floor of its pocket, with axes
-         of five digits, and a ball with a quarter cut out and its corners moved by
+         of five digits, and two cones base to base with their corners moved by
          0.000003 mm, volumes by formula
 """
 from fractions import Fraction
@@ -24,6 +24,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import sys
 
@@ -364,17 +365,20 @@ def touching():
         f'{float(value):.5f}' for value in found[2].split(',')), text)
     yield 'touch-bore', text, 50 * 36 * 20 - 26 * 20 * 12 - math.pi * 4**2 * 16
 
-    text = step_text(cut(ball(13), box((-20, 0, 0), (40, 40, 40))))
+    text = step_text(fuse(cone((0, 0, 0), 10, 0, 20), cone((0, 0, -12), 0, 10, 12)))
     corners = set(re.findall(r"VERTEX_POINT\('',#(\d+)\)", text))
 
+    chance = random.Random(2)
+
     def moved(found):
+        """Each corner its own way. Moved all one way, they stay where edges cross no pole."""
         if found[1] not in corners:
             return found[0]
-        way = (0.48, -0.64, 0.6) if int(found[1]) % 2 else (-0.6, 0.48, 0.64)
-        at = (float(value) + 3e-6 * by for value, by in zip(found[2].split(','), way))
+        way = [chance.gauss(0, 1) for _ in range(3)]
+        at = (float(value) + 3e-6 * by / math.hypot(*way) for value, by in zip(found[2].split(','), way))
         return f"#{found[1]} = CARTESIAN_POINT('',({','.join(f'{value:.12f}' for value in at)}))"
     text = re.sub(r"#(\d+) = CARTESIAN_POINT\('',\(([^)]*)\)\s*\)", moved, text)
-    yield 'touch-pole', text, 4 / 3 * math.pi * 13**3 * 3 / 4
+    yield 'touch-tip', text, math.pi * 10**2 * (20 + 12) / 3
 
 
 STILL = ['1', '0', '0', '0']

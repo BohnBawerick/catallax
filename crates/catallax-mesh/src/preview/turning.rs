@@ -10,7 +10,10 @@
 //!
 //! Everything here is a property of the surface and of the boundary. The chord
 //! target has no say in it.
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use catallax_numbers::{Decider, Refusal};
 
@@ -52,7 +55,8 @@ pub(super) struct Closure {
     tolerance: f64,
     /// A place of the face.
     near: Uv,
-    /// The edges of the face that close, each by a point and how wide it is.
+    /// The stretches of the boundary that come back to where they began, each by that
+    /// place and how far it gets from it.
     rims: Vec<(P, f64)>,
     poles: [OnceCell<Poles>; 2],
     closed: OnceCell<bool>,
@@ -103,6 +107,15 @@ pub(super) struct Chord {
     pub slack: [f64; 2],
     /// The edge's own parameters at the ends.
     pub range: [f64; 2],
+}
+
+/// The points of an edge in the order that a loop comes to them.
+pub(super) fn travelled(points: impl Iterator<Item = P>, forward: bool) -> Vec<P> {
+    let mut points: Vec<P> = points.collect();
+    if !forward {
+        points.reverse();
+    }
+    points
 }
 
 /// Turns of a chart counted along a rim and across it.
@@ -211,20 +224,40 @@ impl Closure {
             closed: OnceCell::new(),
         }
     }
-    /// The same for a face with these edges, each by the points it is drawn through.
-    pub(super) fn with_edges(mut self, edges: impl Iterator<Item = Vec<P>>) -> Self {
-        let closed = edges.filter(|edge| edge.len() > 2 && edge.first() == edge.last());
-        self.rims = closed
-            .map(|edge| {
-                let from_first = edge.iter().map(|point| distance(*point, edge[0]));
-                (edge[0], from_first.fold(0.0, f64::max))
-            })
-            .collect();
+    /// The same for a face with these loops: each edge as it is travelled, by its place
+    /// in the body and the points it is drawn through.
+    ///
+    /// A stretch of a loop that comes back to where it began goes round something, be it
+    /// one edge or many. One that goes out along an edge and back does not.
+    pub(super) fn with_loops(mut self, loops: impl Iterator<Item = Vec<(usize, Vec<P>)>>) -> Self {
+        let key = |point: &P| point.map(|x| (x + 0.0).to_bits());
+        for own in loops {
+            // Where each corner was last come to, by the edge that leaves it there.
+            let mut left = BTreeMap::new();
+            // Twice round, for a stretch over the place where the loop is cut.
+            for at in 0..2 * own.len() {
+                let (_, points) = &own[at % own.len()];
+                let [Some(first), Some(last)] = [points.first(), points.last()] else {
+                    continue;
+                };
+                left.insert(key(first), at);
+                let Some(from) = left.get(&key(last)).copied() else {
+                    continue;
+                };
+                let run = (from..=at).map(|at| &own[at % own.len()]);
+                let edges: BTreeSet<usize> = run.clone().map(|(edge, _)| *edge).collect();
+                if edges.len() == at - from + 1 {
+                    let away = run.flat_map(|(_, points)| points);
+                    let away = away.map(|point| distance(*point, *last));
+                    self.rims.push((*last, away.fold(0.0, f64::max)));
+                }
+            }
+        }
         self
     }
-    /// Whether an edge of the face goes round a circle this narrow. The circle is then
-    /// as wide as the edge is, and no pole that rounding has left open. An edge no wider
-    /// than the body allows for says nothing.
+    /// Whether the boundary of the face goes round a circle this narrow. The circle is
+    /// then as wide as the boundary is there, and no pole that rounding has left open. A
+    /// boundary no wider than the body allows for says nothing.
     fn goes_round(&self, pole: &Pole) -> bool {
         self.rims.iter().any(|(at, width)| {
             *width > self.tolerance * 2.0

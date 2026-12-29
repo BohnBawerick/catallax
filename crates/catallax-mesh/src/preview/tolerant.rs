@@ -28,7 +28,7 @@ use super::{
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corners, Turning, closes},
+    turning::{Chord, Closure, Corners, Turning, closes, travelled},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -845,15 +845,15 @@ fn build_once(
                         Some(seed?.surface.parameters)
                     });
                     let near = near.unwrap_or_default();
-                    let rows = face
-                        .loops
-                        .iter()
-                        .flat_map(|own| &own.edges)
-                        .filter_map(|usage| {
+                    let loops = face.loops.iter().map(|own| {
+                        let uses = own.edges.iter().filter_map(|usage| {
                             let row = edges.get(body.edges()[usage.edge].name.as_str())?;
-                            Some(row.iter().map(|(_, at)| mesh.positions[*at]).collect())
+                            let points = row.iter().map(|(_, at)| mesh.positions[*at]);
+                            Some((usage.edge, travelled(points, usage.forward)))
                         });
-                    let closure = Closure::of(carrier.charts(), recorded, near).with_edges(rows);
+                        uses.collect()
+                    });
+                    let closure = Closure::of(carrier.charts(), recorded, near).with_loops(loops);
                     let turning = Turning {
                         carrier: &carrier,
                         closure: &closure,

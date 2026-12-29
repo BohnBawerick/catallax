@@ -161,6 +161,43 @@ impl PreviewMesh {
     }
 }
 
+/// Refuses the drawing of a solid that holds less than nothing: every triangle looks into
+/// it, so it is not the solid that it is given out for. A drawing with something left out
+/// or an open side says nothing, and neither does one that is as thin as its chords.
+/// `options` are those it was drawn with. An exact solid is measured with a proof instead.
+fn looking_out<F, E>(
+    mesh: PreviewMesh<F, E>,
+    options: &PreviewOptions,
+) -> Result<PreviewMesh<F, E>, Refusal> {
+    let Some(origin) = mesh.positions.first().filter(|_| mesh.omitted.is_empty()) else {
+        return Ok(mesh);
+    };
+    let sub = |a: [f64; 3], b: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let (mut volume, mut area, mut open) = (0.0, 0.0, [0.0; 3]);
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.vertices.map(|at| sub(mesh.positions[at], origin));
+        let ([p, q], mut normal) = ([sub(b, &a), sub(c, &a)], [0.0; 3]);
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            normal[i] = 0.5 * (p[j] * q[k] - p[k] * q[j]);
+            open[i] += normal[i];
+        }
+        volume += (0..3).map(|i| a[i] * normal[i]).sum::<f64>() / 3.0;
+        area += normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+    }
+    let closed = open.iter().all(|x| x.abs() <= 1e-6 * area);
+    if closed && volume < -area * options.chord_tolerance.to_f64_nearest() {
+        return Err(Refusal::new(
+            "mesh.preview-no-volume",
+            format!(
+                "the body holds {volume:.6} cubic millimetres as it is drawn: its faces look \
+                 into it, so it is not a solid"
+            ),
+        ));
+    }
+    Ok(mesh)
+}
+
 fn validate(options: &PreviewOptions) -> Result<(), Refusal> {
     if options.chord_tolerance <= Rational::zero()
         || options.max_vertices < 4
@@ -279,4 +316,37 @@ fn coarsen<T>(
     }
     dec.check_deadline()?;
     build(1, f64::MAX, dec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A corner of a cube of 10 mm drawn from outside, from inside, and with a side open.
+    #[test]
+    fn a_solid_drawn_from_inside_is_refused() {
+        let drawn = |faces: &[[usize; 3]]| PreviewMesh::<String, String> {
+            positions: vec![
+                [5.0, 5.0, 5.0],
+                [15.0, 5.0, 5.0],
+                [5.0, 15.0, 5.0],
+                [5.0, 5.0, 15.0],
+            ],
+            triangles: faces
+                .iter()
+                .map(|vertices| Triangle {
+                    vertices: *vertices,
+                    face: "face".to_owned(),
+                })
+                .collect(),
+            ..PreviewMesh::default()
+        };
+        let options = PreviewOptions::default();
+        let out = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let inside = out.map(|[a, b, c]| [a, c, b]);
+        assert!(looking_out(drawn(&out), &options).is_ok());
+        let refusal = looking_out(drawn(&inside), &options).unwrap_err();
+        assert_eq!(refusal.code, "mesh.preview-no-volume");
+        assert!(looking_out(drawn(&inside[..3]), &options).is_ok());
+    }
 }

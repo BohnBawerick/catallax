@@ -484,6 +484,15 @@ impl Curve {
     pub fn circle(f: Frame, r: f64) -> Self {
         Self::Ellipse { f, a: r, b: r }
     }
+    /// What one of its parameters is in those that the reader of a written file counts:
+    /// that takes a parabola by its height over the axis
+    /// ([`crate::geometry_source::rules::written_unit`]).
+    pub fn read_unit(&self) -> f64 {
+        match self {
+            Self::Parabola { focal, .. } => 2.0 * focal,
+            _ => 1.0,
+        }
+    }
     pub fn radius(&self) -> Option<f64> {
         match self {
             // The two may differ by the rounding of whoever wrote them.

@@ -8,8 +8,8 @@ use catallax_recipe::Role;
 use catallax_topology::FaceStyle;
 
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
-use super::read::seams;
 use super::solid::{Read, Solid, Use};
+use super::taken::seams;
 use super::write::{Trace, lumps, outer_loop, paths, ready, surface_written};
 
 /// The solid as one IGES body, and the widest gap in it as written, in

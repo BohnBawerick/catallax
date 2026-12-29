@@ -464,6 +464,43 @@ fn trace(
         }
     });
     let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
+    // How fast the place on the face moves along the edge, before and after a
+    // parameter. The edge's own curve may turn a corner at a knot.
+    let pace = |t: f64, uv: Uv| -> [Uv; 2] {
+        let (_, du, dv) = surface.at(uv);
+        let (x, y, z) = (dot(du, du), dot(du, dv), dot(dv, dv));
+        let det = x * z - y * y;
+        [-1e-9, 1e-9].map(|side| {
+            let c = e.curve.at((t + side * span).clamp(a, b)).1;
+            let (g, h) = (dot(c, du), dot(c, dv));
+            if det > 1e-18 * x * z && det > 0.0 {
+                [(g * z - h * y) / det, (h * x - g * y) / det]
+            } else {
+                [0.0, if z > 0.0 { h / z } else { 0.0 }]
+            }
+        })
+    };
+    // From the place read a little inside on to the edge's own: the angle stays,
+    // and the path goes on up to the pole. Were it to wait there, it would have a
+    // corner, as large as the edge is long, that no smooth path follows.
+    let go_on = |t: f64, mut uv: Uv| -> Uv {
+        let on = t - inside(t);
+        if on.abs() <= 0.0 {
+            return uv;
+        }
+        let (_, du, dv) = surface.at(uv);
+        let width = |i: usize| match patch {
+            Some(p) => p.domain()[i][1] - p.domain()[i][0],
+            None => wrap[i].unwrap_or(1.0),
+        };
+        let j = usize::from(norm(du) * width(0) < norm(dv) * width(1));
+        uv[j] += on * pace(inside(t), uv)[usize::from(on > 0.0)][j];
+        if let Some(p) = patch {
+            let [low, high] = p.domain()[j];
+            uv[j] = uv[j].clamp(low, high);
+        }
+        uv
+    };
     let ends = if u.forward { [a, b] } else { [b, a] };
     // The first point's sheet: the last use's end, or the material's side.
     let first = {
@@ -529,12 +566,13 @@ fn trace(
                 }
             }
         }
-        first
+        go_on(ends[0], first)
     };
-    let read = |t: f64, seed: Uv| -> Uv {
+    let beside = |t: f64, seed: Uv| -> Uv {
         let p = e.curve.point(inside(t));
         near(surface.foot_on(p, Some(seed), e.tol).uv, seed)
     };
+    let read = |t: f64, seed: Uv| go_on(t, beside(t, seed));
     // Follow the path in steps small enough to keep to one sheet. An edge may go
     // round its face many times, as the edge of a thread does, and a step over
     // whole turns looks like none. So a step counts only where two places inside
@@ -644,27 +682,21 @@ fn trace(
         && d[0].hypot(d[1]) > 0.0
         && path
             .iter()
-            .all(|(t, uv)| dist(surface.point(line.at(inside(*t))), surface.point(*uv)) < 1e-9)
+            .all(|(t, uv)| dist(surface.point(line.at(*t)), surface.point(*uv)) < 1e-9)
     {
         return Ok(line);
     }
     let node = |t: f64, uv: Uv| {
-        let (_, du, dv) = surface.at(uv);
-        let (x, y, z) = (dot(du, du), dot(du, dv), dot(dv, dv));
-        let det = x * z - y * y;
-        // The edge's own curve may turn a corner at a knot.
-        let d = [-1e-9, 1e-9].map(|side| {
-            let c = e.curve.at((inside(t) + side * span).clamp(a, b)).1;
-            let (g, h) = (dot(c, du), dot(c, dv));
-            if det > 1e-18 * x * z && det > 0.0 {
-                [(g * z - h * y) / det, (h * x - g * y) / det]
-            } else {
-                [0.0, if z > 0.0 { h / z } else { 0.0 }]
-            }
-        });
+        // At a pole itself nothing says how fast the angle turns.
+        let at = if (t - inside(t)).abs() > 0.0 {
+            beside(t, uv)
+        } else {
+            uv
+        };
         // Along a border the path does not leave it, whatever the edge's own
         // curve leans by in its last digits.
-        let d = d.map(|way| std::array::from_fn(|i| if held[i].is_some() { 0.0 } else { way[i] }));
+        let d = pace(inside(t), at)
+            .map(|way| std::array::from_fn(|i| if held[i].is_some() { 0.0 } else { way[i] }));
         Node { t, p: uv, d }
     };
     let mut nodes: Vec<Node<2>> = match &*e.curve {
@@ -693,23 +725,23 @@ fn trace(
                 .collect()
         }
     };
-    // An end at a pole is on the side of the parameters that is the pole. It
-    // was read a little inside, for its angle, and a path that stopped there
-    // would leave a small circle round the pole open.
+    // An end at a pole is on the side of the parameters that is the pole, to the
+    // last digit. A path that stopped short of it would leave a small circle round
+    // the pole open.
     let shape = super::outline::Shape::of(surface);
-    let sides = [a, b].map(|t| {
-        let p = e.curve.point(t);
-        shape.pole_at(p).filter(|_| pole_at(surface, p))
-    });
     let last = nodes.len() - 1;
-    for (k, side) in [(0, sides[0]), (last, sides[1])] {
-        if let Some((fixed, value)) = side {
+    for (k, t) in [(0, a), (last, b)] {
+        let p = e.curve.point(t);
+        if !pole_at(surface, p) {
+            continue;
+        }
+        if let Some((fixed, value)) = shape.pole_from(p, nodes[k].p) {
             nodes[k].p[fixed] = value;
         }
     }
     // Each round halves what is not close enough, down to any corner.
     for _ in 0..24 {
-        let fit = Spline::hermite(&moving(settled(&nodes, |t| e.curve.point(inside(t)))));
+        let fit = Spline::hermite(&moving(settled(&nodes, |t| e.curve.point(t))));
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
         for pair in nodes.windows(2) {
@@ -726,7 +758,7 @@ fn trace(
             // side to the other, and no path follows it. Over a stretch with no
             // length to speak of, the path may cross as it likes, as near to
             // the edge as the written file has to be ([`super::gate`]).
-            let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(inside(t)));
+            let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(t));
             let short = dist(from, to) <= SHORT;
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let (t, seed) = between(s);
@@ -737,7 +769,7 @@ fn trace(
                 let at = surface.point(uv);
                 turned
                     || dist(at, surface.point(foot)) > CLOSE
-                        && !(short && dist(at, e.curve.point(inside(t))) <= 1.5 * e.tol)
+                        && !(short && dist(at, e.curve.point(t)) <= 1.5 * e.tol)
             });
             if off {
                 let (t, seed) = between(0.5);
@@ -1210,7 +1242,9 @@ pub(crate) fn paths(
             };
             // At a pole the angle has no value. The path goes on along
             // the shrunk side with the face on its left.
-            let pole = shape.pole_at(p).filter(|_| pole_at(written, p));
+            let pole = before
+                .and_then(|(_, middle)| shape.pole_from(p, middle))
+                .filter(|_| pole_at(written, p));
             let round = match (pole, last, before) {
                 (Some((j, value)), Some(from), Some((edge, middle))) => {
                     let top = middle[j] < value;
@@ -1354,7 +1388,7 @@ pub(crate) fn paths(
             });
             let b = [far[0] + by[0], far[1] + by[1]];
             let across = (0..2).any(|i| {
-                let size = wide(i).or_else(|| match &written {
+                let size = wide(i).or_else(|| match written {
                     Surface::Patch(p) => Some(p.domain()[i][1] - p.domain()[i][0]),
                     _ => None,
                 });

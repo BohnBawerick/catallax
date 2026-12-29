@@ -10,7 +10,8 @@
     "catallax-import assembled::a_body_opens_where_the_file_puts_it_however_it_says_so",
     "catallax-import assembled::parts_in_two_units_open_together_and_a_place_that_cannot_be_read_is_refused",
     "catallax-import repeated_placements::every_instance_of_a_part_opens_and_is_exported_in_its_place",
-    "catallax-import hollow_solids::the_order_a_file_lists_its_shells_in_says_nothing"
+    "catallax-import hollow_solids::the_order_a_file_lists_its_shells_in_says_nothing",
+    "catallax-import iges_exchange::subfigure_instances_are_placed_solids_and_occurrences"
    ]
   },
   {
@@ -35,7 +36,9 @@
     "catallax-features holes::blind_flat_and_drill_point_keep_their_distinct_floors",
     "catallax-features holes::a_through_counterbore_keeps_its_ledge_but_has_no_blind_floor_or_tip",
     "catallax-features tolerant_parts::a_through_hole_may_start_far_away",
-    "catallax-features tolerant_parts::a_hole_goes_where_a_person_puts_it"
+    "catallax-features tolerant_parts::a_hole_goes_where_a_person_puts_it",
+    "catallax-features hole_neighbours::countersinks_of_one_angle_with_overlapping_mouths_build",
+    "catallax-app recognition::a_hole_wall_split_into_two_faces_that_meet_is_one_hole"
    ]
   },
   {
@@ -49,7 +52,8 @@
     "catallax-features tolerant_parts::a_bevel_of_two_distances_goes_round_a_rim_either_way_round",
     "catallax-features walls::a_wall_is_what_lies_within_its_thickness",
     "catallax-features draft_mixed_openings::side_draft_preserves_circular_and_polygonal_through_openings",
-    "catallax-features concave_draft::full_mass_properties_and_boxes_match_the_hand_derivation"
+    "catallax-features concave_draft::full_mass_properties_and_boxes_match_the_hand_derivation",
+    "catallax-features strip_ends::ring_rounds_point_their_torus_from_the_ball_to_the_plane_contact"
    ]
   },
   {
@@ -97,7 +101,9 @@
     "catallax-app hidden_line_views::cones_and_spheres_show_their_outline_and_hide_what_lies_behind",
     "catallax-app hidden_line_views::torus_outlines_agree_with_an_independent_ray_march",
     "catallax-app assembly_views::a_viewer_gets_each_parts_edges_once",
-    "catallax-app assembly_views::rings_hide_and_show_exactly_what_the_judge_sees"
+    "catallax-app assembly_views::rings_hide_and_show_exactly_what_the_judge_sees",
+    "catallax-app assembly_views::scattered_parts_that_run_into_each_other_agree_with_the_judge",
+    "catallax-app inclined_sections::section_outside_body_reports_only_retained_topology"
    ]
   },
   {
@@ -110,7 +116,8 @@
     "catallax-app touching_contacts::a_square_peg_that_fills_its_hole_touches_it",
     "catallax-app contact_tolerance::the_tolerance_is_where_a_touch_ends",
     "catallax-app any_arrangement::prisms_on_round_numbers_have_the_gap_of_their_outlines",
-    "catallax-measure solid_gap::turned_parallel_faces_answer_from_their_edges"
+    "catallax-measure solid_gap::turned_parallel_faces_answer_from_their_edges",
+    "catallax-measure entity::tests::straight_edges_answer_exact_oblique_angles_and_clamped_gaps"
    ]
   },
   {

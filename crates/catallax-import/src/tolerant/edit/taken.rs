@@ -625,16 +625,18 @@ pub(crate) fn taken(
                     }
                 }
                 // A face that is all of a closed surface has no edge. Where the
-                // surface comes to a tip there, an edit has to know it, and of each
-                // of them: a cut can leave the part with either.
-                if loops.is_empty() && points.is_empty() {
+                // surface is one point there, an edit has to know it, and of each
+                // of them: a cut can leave the part with either. The poles of a ball
+                // are no such points, since they can stand anywhere on it.
+                let ball = matches!(**surface, Surface::Sphere { .. });
+                if loops.is_empty() && points.is_empty() && !ball {
                     let form = geometry.surface_form(face.surface, dec)?;
-                    for p in poles(form).into_iter().map(|uv| form.point(uv)) {
-                        if surface.is_even_at(p) {
-                            continue;
-                        }
+                    for uv in poles(form) {
                         points.push(solid.vertices.len());
-                        solid.vertices.push(Vertex { p, tol: 0.0 });
+                        solid.vertices.push(Vertex {
+                            p: form.point(uv),
+                            tol: 0.0,
+                        });
                     }
                 }
                 if *fit {

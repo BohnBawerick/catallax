@@ -358,6 +358,23 @@ impl Random {
 }
 
 /// The tool of a recipe step as a solid by itself.
+/// The spline of the rod's wall starts and ends along one line, and a cut may run
+/// along that line where the wall still goes all the way round below it. Then
+/// only another line of the wall is clear of the cut.
+#[test]
+fn a_cut_may_run_along_the_border_of_a_closed_spline() {
+    let rod = read(spline_rod());
+    let dec = &mut Decider::default();
+    // A quarter of the rod over 6 mm of its 10, on either side of the line.
+    for y in [0, -6] {
+        let tool = tool_solid(&block("tool", [0, y, 4], [6, 6, 7]));
+        let cut = rod.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let written = cut.publish(dec).unwrap();
+        let ratio = volume_of(&read(&written.bytes), 200) / (212.5 * std::f64::consts::PI);
+        assert!((ratio - 1.0).abs() < 2e-3, "{y}: {ratio}");
+    }
+}
+
 fn tool_solid(tool: &Value) -> EditSolid {
     let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
         "steps": [tool], "result": "tool"});

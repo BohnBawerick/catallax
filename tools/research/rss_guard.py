@@ -1,6 +1,6 @@
 """Run one census observer under a resident-memory cap.
 
-The work PC is shared and its out-of-memory guard picks victims by score, not
+The build machine is shared and its out-of-memory guard picks victims by score, not
 size, so one huge source can take down unrelated processes before the observer
 itself. This runner polls the child's VmRSS and kills only that child when it
 passes the cap. The caller records the file as out of memory and moves on.

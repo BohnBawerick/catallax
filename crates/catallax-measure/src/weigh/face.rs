@@ -553,6 +553,35 @@ impl Follower<'_> {
             (before > 0.0 && after < 0.0 && before - after > RIDGE).then_some(knot)
         })
     }
+    /// Whether a point so far off the surface may have another place on it as near: where
+    /// the surface bends as closely as that, or has a crease that near. Anywhere else the
+    /// place that the search found is the only one on its sheet, and the search over all of
+    /// the surface is saved.
+    fn forks(&self, uv: Uv, jet: &Jet, gap: f64) -> bool {
+        (0..2).any(|i| {
+            let slope = length(jet.d[i]);
+            if 10.0 * gap * length(jet.dd[2 * i]) > slope * slope {
+                return true;
+            }
+            let Some([low, high]) = self.ways[i].limits else {
+                return false;
+            };
+            let (near, one) = (4.0 * gap / slope, ONE_PLACE * (high - low));
+            let breaks = &self.ways[i].breaks;
+            let from = breaks.partition_point(|knot| *knot < uv[i] - near);
+            let mut knots = breaks[from..]
+                .iter()
+                .take_while(|knot| **knot <= uv[i] + near);
+            knots.any(|knot| {
+                let [before, after] = [-2.0 * one, 2.0 * one].map(|by| {
+                    let mut uv = uv;
+                    uv[i] = knot + by;
+                    self.surface.jet(self.held(uv)).d[i]
+                });
+                length(cross(before, after)) > RIDGE * length(before) * length(after)
+            })
+        })
+    }
     /// If the surface stays beside a point all the way from one place to another. Over a
     /// crease it does, and from one sheet of it to another it does not.
     fn beside_all_along(&self, c: V, from: Uv, to: Uv, gap: f64) -> bool {
@@ -574,10 +603,14 @@ impl Follower<'_> {
             // The start may have led to another sheet of the surface. Beside a crease two
             // places are nearly as near, and the start leads to the one or the other from
             // one point of the edge to the next: only the nearer of them changes once.
-            let other = read(self.surface.nearest(c, uv));
-            let lost = gap > 4.0 * edge.tolerance + 1e-7 * self.reach && other.2 < 0.5 * gap;
-            if lost || other.2 < gap && self.beside_all_along(c, uv, other.0, gap) {
-                (uv, jet, gap) = other;
+            let lost = gap > 4.0 * edge.tolerance + 1e-7 * self.reach;
+            if lost || self.forks(uv, &jet, gap) {
+                let other = read(self.surface.nearest(c, uv));
+                if lost && other.2 < 0.5 * gap
+                    || other.2 < gap && self.beside_all_along(c, uv, other.0, gap)
+                {
+                    (uv, jet, gap) = other;
+                }
             }
         }
         if !gap.is_finite() || !uv[0].is_finite() || !uv[1].is_finite() {
@@ -1585,8 +1618,15 @@ fn round(
                     "an edge runs to and fro between two stretches of its face",
                 ));
             }
-            step(piece, by, inner, cut, out)?;
-            let [low, high] = cut;
+            // A few last digits wide, a stretch may be at the knot from its end on. A cut
+            // there leaves it as it was, and it would be cut for ever: it is one step. A
+            // boundary may go down its parameter as well as up.
+            let [mut low, mut high] = cut;
+            let parts = (low - high).abs() > 0.0;
+            if !parts && (low <= from.min(to) || low >= from.max(to)) {
+                (low, high) = (from, to);
+            }
+            step(piece, by, inner, [low, high], out)?;
             stack.push(([high, to], depth));
             stack.push(([from, low], depth));
             continue;

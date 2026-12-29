@@ -190,7 +190,8 @@ struct Fold {
 impl Fold {
     /// Whether a parameter is on the half that the surface is of.
     fn has(self, t: f64) -> bool {
-        t == self.at || (t > self.at) == self.above
+        let past = if self.above { t - self.at } else { self.at - t };
+        past >= 0.0
     }
 }
 

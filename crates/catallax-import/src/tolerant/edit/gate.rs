@@ -43,7 +43,6 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
-use super::read;
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
@@ -1949,16 +1948,28 @@ fn read_bodies(
             import.angles(),
         );
         let body = import.bodies()[body].definition();
-        names.extend(
-            body.shells()
-                .iter()
-                .flat_map(|shell| &shell.faces)
-                .map(|face| entity(&face.name).unwrap_or(0)),
-        );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
         probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
+        let asked = crate::tolerant::filled::Asked::READ;
+        let filled = crate::tolerant::filled::fill(parsed, scale, angles, body, asked, dec)
+            .map_err(super::from_import)?;
         let (mut solid, sources) =
-            read::source_body_named(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
+            super::taken::taken_named(&filled.model, filled.body, &|_| Vec::new(), dec)?;
+        let named: BTreeMap<_, _> = filled
+            .faces
+            .iter()
+            .map(|(name, face)| (*face, name.as_str()))
+            .collect();
+        let faces: Vec<&str> = filled
+            .model
+            .faces_of_body(filled.body)
+            .iter()
+            .map(|face| named[face])
+            .collect();
+        names.extend(faces.iter().map(|name| entity(name).unwrap_or(0)));
+        let places: BTreeMap<_, _> = (filled.edges.iter().enumerate())
+            .filter_map(|(place, edge)| Some(((*edge)?, place)))
+            .collect();
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
         for e in &mut solid.edges {
@@ -1970,12 +1981,8 @@ fn read_bodies(
         let mut gaps: Vec<EdgeGap> = (body.edges().iter())
             .map(|edge| EdgeGap::unmeasured(&edge.name))
             .collect();
-        let faces: Vec<&str> = (body.shells().iter())
-            .flat_map(|shell| &shell.faces)
-            .map(|face| face.name.as_str())
-            .collect();
         let mut tell = |edge: usize, face: Option<usize>, gap| {
-            let edge = &mut gaps[sources[edge]];
+            let edge = &mut gaps[places[&sources[edge]]];
             match face {
                 Some(face) => edge.meets(faces[face], gap),
                 None => edge.ends(gap),
@@ -3970,6 +3977,12 @@ mod tests {
             let mut faces = 0..part.faces.len();
             faces.try_for_each(|face| apart(part, &read, face, 0.0, &mut Judged::default(), dec))
         };
+        // An opened edge is only as loose as it is off its faces. The check of a
+        // written file counts each as loose as anything in the file.
+        let loose = part.vertices.iter().map(|v| v.tol).fold(0.0, f64::max);
+        for e in &mut part.edges {
+            e.tol = loose;
+        }
         round(&part).expect("a crossing in the corner's reach");
         for v in &mut part.vertices {
             v.tol /= 1.5;

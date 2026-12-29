@@ -22,7 +22,7 @@ use super::geom::{Bounds, Frame, V, along, dot, sub};
 use super::level::chosen;
 use super::solid::{Read, Solid, refuse};
 use super::start::prism;
-use super::{EditSolid, gate, read};
+use super::{EditSolid, gate, taken};
 
 /// Faces that need not close, to part a solid with. Their normals point to its
 /// front.
@@ -35,7 +35,7 @@ impl EditSheet {
     /// The faces of an exact body, such as the sheet that a path sweeps.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         let origin = |face| model.face_origins(face).to_vec();
-        let solid = read::sheet(model, body, &origin, dec)?;
+        let solid = taken::sheet(model, body, &origin, dec)?;
         Ok(Self { solid })
     }
 

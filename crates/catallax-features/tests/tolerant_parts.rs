@@ -4459,6 +4459,7 @@ fn leaning_sides_close_over_a_moved_face() {
 /// spline does, and past the reach of the curve straight on.
 #[test]
 fn a_turned_side_goes_on_along_its_curve() {
+    let dec = &mut Decider::default();
     let mut file = step_file::File::default();
     // From (10, 0) to (8, 10) by the parabola 10 + 8 t - 10 t^2, t = z / 10.
     let row = [[10.0, 0.0, 0.0], [14.0, 0.0, 5.0], [8.0, 0.0, 10.0]].map(|p| file.point(p));
@@ -4487,7 +4488,7 @@ fn a_turned_side_goes_on_along_its_curve() {
     ];
     let part = read(&file.solid(&faces));
     let top = part.origins().nth(2).unwrap()[0].clone();
-    for by in [1.0, 3.0, -1.0] {
+    for by in [1.0, 3.0, 6.5, -1.0] {
         let made = moved(&part, &top, by).unwrap();
         assert_eq!(made.origins().count(), 3, "{by}");
         let inside = |[x, y, z]: [f64; 3]| {
@@ -4499,7 +4500,7 @@ fn a_turned_side_goes_on_along_its_curve() {
             };
             (0.6 * (wide - x.hypot(y))).min(z).min(10.0 + by - z)
         };
-        let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 13.5]], inside);
+        let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 17.0]], inside);
         assert!(wrong.is_none(), "{by}: {wrong:?}");
     }
     // The base of a dome: the side goes on below it and still ends at its pole.
@@ -4532,8 +4533,44 @@ fn a_turned_side_goes_on_along_its_curve() {
         assert!(wrong.is_none(), "dome {by}: {wrong:?}");
     }
     // The side comes to its axis 6.67 mm on, and the face can go no farther.
-    let refusal = moved(&part, &top, 8.0).err().unwrap();
-    assert!((5.0..=6.67).contains(&limit(&refusal)), "{refusal}");
+    for by in [7.0, 8.0, 20.0] {
+        let refusal = moved(&part, &top, by).err().unwrap();
+        assert!((6.5..=6.67).contains(&limit(&refusal)), "{by}: {refusal}");
+        // Nor does the check take a wall on its old border from anyone.
+        let wall = tool_solid(&rod(["0", "0", "10"], "8", &format!("{by}")));
+        let walled = part.boolean(&wall, BooleanKind::Unite, dec).unwrap();
+        assert!(
+            part.moved_within(&|own| *own == top, by, &walled, dec)
+                .is_err()
+        );
+    }
+}
+
+/// A face that its side has closed over is gone, and an upright wall on its old border
+/// is no moved face. The check of a moved body says so whoever made the body.
+#[test]
+fn a_face_that_its_side_closes_over_gets_no_wall() {
+    let dec = &mut Decider::default();
+    // A cone whose tip would be 8 mm over its top, and a ball that ends 2 mm over it.
+    let cone = tool_solid(&cone(UP, ["0", "0", "0"], ["6", "4", "4"]));
+    let knife = read(&blocks(&[[[-9.0, -9.0, 3.0], [18.0; 3]]]));
+    let cut = tool_solid(&ball(["0", "0", "0"], "5"));
+    let cut = cut.boolean(&knife, BooleanKind::Subtract, dec).unwrap();
+    let end: Origin = serde_json::from_value(json!({"step": "tool", "role": "end"})).unwrap();
+    let flat = knife.origins().nth(4).unwrap()[0].clone();
+    for (name, part, top, z, tip) in [("cone", cone, end, "4", 8.0), ("ball", cut, flat, "3", 2.0)]
+    {
+        assert!(moved(&part, &top, 0.9 * tip).is_ok(), "{name}");
+        for by in [1.2 * tip, 3.0 * tip] {
+            let refusal = moved(&part, &top, by).err().unwrap();
+            let told = limit(&refusal);
+            assert!((0.95 * tip..=tip).contains(&told), "{name} {by}: {refusal}");
+            let wall = tool_solid(&rod(["0", "0", z], "4", &format!("{by:.1}")));
+            let walled = part.boolean(&wall, BooleanKind::Unite, dec).unwrap();
+            let told = part.moved_within(&|own| *own == top, by, &walled, dec);
+            assert!(told.is_err(), "{name} {by}: a wall was taken for the side");
+        }
+    }
 }
 
 /// The check of a moved face tells a right result from one that did not move,

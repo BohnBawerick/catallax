@@ -1489,9 +1489,25 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
                 corner_at(solid, stretch.ends[0], stretch.range[0]),
                 corner_at(solid, stretch.ends[1], stretch.range[1]),
             ];
+            // A seam ends where its corner is on it. The curve that it was found to
+            // cross there may be fitted and end a little beside the corner, and a
+            // reader measures the seam from the corner ("gate::outlines").
+            let range = [0, 1].map(|k| {
+                let p = solid.vertices[ends[k]].p;
+                let t = match &*line {
+                    Curve::Spline(s) => line.refine(p, stretch.range[k], Some(s.domain())),
+                    _ => line.project(p, stretch.range[k]),
+                };
+                let off = dist(line.point(t), line.point(stretch.range[k]));
+                if off <= super::write::CLOSE {
+                    t
+                } else {
+                    stretch.range[k]
+                }
+            });
             solid.edges.push(Edge {
                 curve: Arc::clone(&line),
-                range: stretch.range,
+                range,
                 ends,
                 tol: 0.0,
             });

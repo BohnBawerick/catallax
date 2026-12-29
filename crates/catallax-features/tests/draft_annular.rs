@@ -170,9 +170,9 @@ fn signed_angles_and_pull_reversal_follow_material_normals() {
 }
 
 #[test]
-fn a_part_away_from_the_neutral_plane_stays_unless_the_recipe_keeps_none() {
+fn retention_requires_material_interior_and_positive_neutral_section_area() {
     for (neutral, keep, empty) in [
-        ("10", None, false),
+        ("10", None, true),
         ("10", Some(json!([])), true),
         ("10", Some(json!([["5", "0", "1"], ["5", "0", "1"]])), false),
         ("0", None, false),
@@ -194,14 +194,20 @@ fn a_part_away_from_the_neutral_plane_stays_unless_the_recipe_keeps_none() {
             empty
         );
     }
-    // With no moved faces, about a plane tangent along a generator, and nearer ones.
-    for offset in ["8", "7", "0"] {
+    // With no moved faces, a plane tangent along a generator has no area.
+    for (offset, empty) in [("8", true), ("7", false), ("0", false)] {
         let mut source = document();
         source["steps"][2]["faces"] = json!([]);
         source["steps"][2]["neutral"] = json!({"point":[offset,"0","0"],"normal":["1","0","0"]});
         let built = evaluate(&recipe(&source), &mut Decider::default()).unwrap();
-        assert_eq!(built.model.body(built.result).kind, BodyKind::Solid);
-        assert!(!Plan::compile(&recipe(&source)).unwrap().is_proven_empty());
+        assert_eq!(
+            built.model.body(built.result).kind == BodyKind::Empty,
+            empty
+        );
+        assert_eq!(
+            Plan::compile(&recipe(&source)).unwrap().is_proven_empty(),
+            empty
+        );
     }
     for keep in [
         json!([["0", "0", "1"]]),

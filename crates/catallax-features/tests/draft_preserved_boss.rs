@@ -1567,7 +1567,7 @@ fn history(consumed: &[ConsumedFace]) -> BTreeSet<(BTreeSet<Origin>, BTreeSet<Or
 }
 
 #[test]
-fn a_neutral_plane_through_the_boss_keeps_it_and_no_kept_region_empties_both_kernels() {
+fn a_neutral_plane_through_the_boss_anchors_and_one_past_it_empties_both_kernels() {
     let across = recipe(&edited(&|s| {
         s["steps"][DRAFT]["neutral"]["point"][2] = json!("22");
     }));
@@ -1578,16 +1578,18 @@ fn a_neutral_plane_through_the_boss_keeps_it_and_no_kept_region_empties_both_ker
             .unwrap()
             .is_proven_empty()
     );
-    let source = recipe(&edited(&|s| {
-        s["steps"][DRAFT]["keep_regions"] = json!([]);
-    }));
-    let built = evaluate(&source, &mut Decider::default()).unwrap();
-    assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
-    let plan = Plan::compile_checked(&source, &mut Decider::default()).unwrap();
-    assert!(plan.is_proven_empty());
-    let native = history(&built.consumed);
-    assert_eq!(native.len(), 8);
-    assert_eq!(history(plan.consumed_faces()), native);
+    let past: &dyn Fn(&mut Json) = &|s| s["steps"][DRAFT]["neutral"]["point"][2] = json!("100");
+    let none: &dyn Fn(&mut Json) = &|s| s["steps"][DRAFT]["keep_regions"] = json!([]);
+    for edit in [past, none] {
+        let source = recipe(&edited(edit));
+        let built = evaluate(&source, &mut Decider::default()).unwrap();
+        assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
+        let plan = Plan::compile_checked(&source, &mut Decider::default()).unwrap();
+        assert!(plan.is_proven_empty());
+        let native = history(&built.consumed);
+        assert_eq!(native.len(), 8);
+        assert_eq!(history(plan.consumed_faces()), native);
+    }
 }
 
 #[test]

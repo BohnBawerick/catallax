@@ -10,6 +10,7 @@ if [[ $# -gt 0 ]]; then shift; fi
   case "$unit" in
     fmt)
       cargo fmt --all --check
+      python3 -B tools/checks/suites.py
       python3 -B -m unittest discover -s tools/checks -v
       python3 -B -m unittest discover -s tools/edge-hunt -v
       python3 -B -m unittest discover -s tools/release -p 'test_*.py' -v

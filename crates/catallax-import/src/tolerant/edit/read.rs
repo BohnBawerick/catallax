@@ -613,6 +613,40 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
     })
 }
 
+/// How well the numbers of an edge have to say where it runs.
+const FOLLOWED: f64 = 1e-9;
+
+/// The part of a circle or an ellipse between two ends, where its centre and
+/// axes are too large to follow it from there: a line where it is one, and
+/// else the rational curve of the second degree it is.
+fn far_conic(
+    curve: &shapes::Curve,
+    ends: [&shapes::Point3; 2],
+    dec: &mut Decider,
+) -> Result<Option<Curve>, Refusal> {
+    let Some(arc) = shapes::ConicArc::beyond_binary64(curve, ends, FOLLOWED, dec)? else {
+        return Ok(None);
+    };
+    let [a, b] = ends;
+    if real(&arc.bend_sq(), dec)?.sqrt() <= FOLLOWED {
+        let (o, d) = (point3(a, dec)?, vector3(&b.minus(a), dec)?);
+        let d = super::geom::unit(d).ok_or_else(|| unread("an edge has no length"))?;
+        return Ok(Some(Curve::Line { o, d }));
+    }
+    let spline = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        controls: vec![
+            point3(a, dec)?,
+            point3(&arc.corner(), dec)?,
+            point3(b, dec)?,
+        ],
+        weights: Some(vec![1.0, real(&arc.weight(), dec)?, 1.0]),
+        kept: Default::default(),
+    };
+    Ok(Some(Curve::Spline(spline.ended())))
+}
+
 fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface, Refusal> {
     let patch = |s: &shapes::BSplineSurface, dec: &mut Decider| {
         let [m, k] = s.control_count();
@@ -836,7 +870,21 @@ fn faces_of(
                 let read = super::section::edge(&a, &b, ends, own, with, dec)?;
                 (read.curve, read.range, read.along)
             }
-            other => (exact_curve(other, dec)?, None, with),
+            other => {
+                let ends = match [e.start, e.end] {
+                    [Some(a), Some(b)] if a != b => {
+                        let [a, b] = [a, b].map(|v| geometry.position(model.vertex(v).point));
+                        Some(if with { [a, b] } else { [b, a] })
+                    }
+                    _ => None,
+                };
+                let part = match &ends {
+                    Some([a, b]) => far_conic(other, [a, b], dec)?,
+                    None => None,
+                };
+                let curve = part.map_or_else(|| exact_curve(other, dec), Ok)?;
+                (curve, None, with)
+            }
         };
         let ends = match known[..] {
             [a, b] => [a, b],

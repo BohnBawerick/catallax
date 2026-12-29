@@ -2734,8 +2734,9 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
 ///
 /// A corner of a file may be off to the side of both edges. Two that go through
 /// each other beside it at an angle do so at most the corner's width from it
-/// over the sine of half that angle: 1.4 widths for a rim and its seam. A reader
-/// widens the corner as far.
+/// over the sine of half that angle: 1.4 widths for a rim and its seam. OpenCASCADE
+/// calls such a boundary not valid, as it does in the file the part came from, and
+/// reads the volume, the mesh and the faces right.
 fn apart(
     solid: &Solid,
     read: &Read<'_>,

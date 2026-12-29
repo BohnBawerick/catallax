@@ -190,7 +190,14 @@ pub(super) fn pass(
         let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
         let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
         let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
-        let closure = Closure::of(*charts, tolerance, near);
+        let uses = face.loops.iter().flat_map(|trim| &trim.uses);
+        let edges = uses.map(|usage| {
+            rows[usage.edge]
+                .iter()
+                .map(|at| mesh.positions[*at])
+                .collect()
+        });
+        let closure = Closure::of(*charts, tolerance, near).with_edges(edges);
         let surface = Turning {
             carrier,
             closure: &closure,

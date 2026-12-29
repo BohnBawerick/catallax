@@ -845,7 +845,15 @@ fn build_once(
                         Some(seed?.surface.parameters)
                     });
                     let near = near.unwrap_or_default();
-                    let closure = Closure::of(carrier.charts(), recorded, near);
+                    let rows = face
+                        .loops
+                        .iter()
+                        .flat_map(|own| &own.edges)
+                        .filter_map(|usage| {
+                            let row = edges.get(body.edges()[usage.edge].name.as_str())?;
+                            Some(row.iter().map(|(_, at)| mesh.positions[*at]).collect())
+                        });
+                    let closure = Closure::of(carrier.charts(), recorded, near).with_edges(rows);
                     let turning = Turning {
                         carrier: &carrier,
                         closure: &closure,

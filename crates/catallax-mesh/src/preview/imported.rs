@@ -1067,7 +1067,11 @@ fn placed<'a>(
     let slack = ends.filter_map(|end| corners.get(&end));
     let slack = slack.fold(0.0, |most: f64, slack| most.max(*slack));
     let near = chart.project(mesh.positions[first], None, projection_target, dec)?;
-    let closure = Closure::of((periods, chart.limits()), slack, near);
+    let rows = face.loops.iter().flat_map(|own| &own.edges).map(|edge| {
+        let nodes = shared[edge.edge.as_str()].nodes.iter();
+        nodes.map(|(_, at)| mesh.positions[*at]).collect()
+    });
+    let closure = Closure::of((periods, chart.limits()), slack, near).with_edges(rows);
     let surface = Turning {
         carrier: &chart,
         closure: &closure,

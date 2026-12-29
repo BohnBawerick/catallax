@@ -52,6 +52,8 @@ pub(super) struct Closure {
     tolerance: f64,
     /// A place of the face.
     near: Uv,
+    /// The edges of the face that close, each by a point and how wide it is.
+    rims: Vec<(P, f64)>,
     poles: [OnceCell<Poles>; 2],
     closed: OnceCell<bool>,
 }
@@ -204,9 +206,31 @@ impl Closure {
             limits,
             tolerance,
             near,
+            rims: Vec::new(),
             poles: Default::default(),
             closed: OnceCell::new(),
         }
+    }
+    /// The same for a face with these edges, each by the points it is drawn through.
+    pub(super) fn with_edges(mut self, edges: impl Iterator<Item = Vec<P>>) -> Self {
+        let closed = edges.filter(|edge| edge.len() > 2 && edge.first() == edge.last());
+        self.rims = closed
+            .map(|edge| {
+                let from_first = edge.iter().map(|point| distance(*point, edge[0]));
+                (edge[0], from_first.fold(0.0, f64::max))
+            })
+            .collect();
+        self
+    }
+    /// Whether an edge of the face goes round a circle this narrow. The circle is then
+    /// as wide as the edge is, and no pole that rounding has left open. An edge no wider
+    /// than the body allows for says nothing.
+    fn goes_round(&self, pole: &Pole) -> bool {
+        self.rims.iter().any(|(at, width)| {
+            *width > self.tolerance * 2.0
+                && pole.spread >= width * 0.5
+                && distance(*at, pole.point) <= width + pole.spread
+        })
     }
     /// How near to nothing a circle comes at a pole, by the widest one.
     fn reach(&self, widest: f64) -> f64 {
@@ -272,10 +296,11 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         if let Some(poles) = cell.get() {
             return Ok(poles);
         }
-        let poles = match self.closure.periods[axis] {
+        let mut poles = match self.closure.periods[axis] {
             Some(period) => self.find_poles((axis, period), self.closure.near, dec)?,
             None => self.collapsed(axis, dec)?,
         };
+        poles.at.retain(|pole| !self.closure.goes_round(pole));
         Ok(cell.get_or_init(|| poles))
     }
 

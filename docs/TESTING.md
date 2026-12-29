@@ -42,7 +42,7 @@ Only the present version counts. No test opens a file or expects an answer of an
 
 ## Planted faults
 
-A test that cannot fail proves nothing. `ci/faults.json` holds small faults of the kinds that reached `main` or a review: a wrong volume stated as sure, a hollow lost on opening, a search without an end. `ci/plant-faults.py` puts them all in the code at once, each asleep until `CATALLAX_FAULT` names it, so one build serves every fault. `ci/run-faults.py` runs the merge test under each and says what saw it. [`faults.yml`](../.github/workflows/faults.yml) does both once a month and by hand.
+A test that cannot fail proves nothing. `ci/faults.json` holds small faults of the kinds that reached `main` or a review: a wrong volume stated as sure, a hollow lost on opening, a search without an end. `ci/plant-faults.py` puts them all in the code at once, each asleep until `CATALLAX_FAULT` names it, so one build serves every fault. `ci/run-faults.py` runs the merge test under each and says what saw it. A step that is red without a fault does not count. [`faults.yml`](../.github/workflows/faults.yml) does both once a month and by hand.
 
 ```sh
 python3 ci/plant-faults.py           # is every fault still in its place?
@@ -50,6 +50,8 @@ python3 ci/plant-faults.py --write   # plant them, in a checkout to throw away
 ```
 
 Our own faults only show what we thought of. Now and then, let someone who has seen neither the tests nor the list write some twenty new ones, and count how many the merge test sees. That share is the honest measure of the tests. Add those faults to the list, and for each one missed, a test of its whole kind.
+
+Measured on 29 December 2026 with 24 such faults: the merge test saw 20. Ten of them were seen by a single test or written file, so those are not spare. The four it missed were a mirrored part turn, a bevel with its two distances swapped on a round rim, a second hollow not written to STEP, and an opened arc drawn the long way round. Each kind has its test now.
 
 **A fault that reached `main` adds its kind here first.** Plant it, see that no merge test notices, then add the test that does.
 

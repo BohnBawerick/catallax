@@ -47,8 +47,8 @@ with `"truth_by":"none"` and a `"note"`.
 - another number of solids
 - a volume outside what the recorded figure states
 - the same for the saved and reopened part
-- a part that takes over three times as long as recorded, measured against its
-  neighbours on the same machine
+- a part on which the kernel uses over three times the processor time recorded
+  (`cpu`), measured against its neighbours on the same machine
 
 A change toward `truth` is not worse, whatever was recorded. An answer that
 gets better does not fail either. The job's summary names it, so that it can be

@@ -21,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -183,30 +184,34 @@ def tools_of(steps, root=ROOT):
 
 
 def probe(binary, job, timeout=TIMEOUT):
-    """The probe's output lines for one job, and why it stopped if it did not end well."""
-    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+    """The probe's output lines for one job, why it stopped if it did not end well, and the
+    processor seconds it used."""
+    late = threading.Event()
+    with tempfile.NamedTemporaryFile('w', suffix='.json') as handle, tempfile.TemporaryFile() as out:
         json.dump(job, handle)
-    try:
-        done = subprocess.run(
-            [str(binary), handle.name], capture_output=True, timeout=timeout,
-            env={**os.environ, 'CATALLAX_THREADS': '1'})
-        out, stopped = done.stdout, None if done.returncode == 0 else 'died'
-    except subprocess.TimeoutExpired as late:
-        out, stopped = late.stdout or b'', 'timeout'
-    finally:
-        os.unlink(handle.name)
+        handle.flush()
+        process = subprocess.Popen([str(binary), handle.name], stdout=out, stderr=subprocess.DEVNULL,
+                                   env={**os.environ, 'CATALLAX_THREADS': '1'})
+        timer = threading.Timer(timeout, lambda: (late.set(), process.kill()))
+        timer.start()
+        _, status, used = os.wait4(process.pid, 0)
+        timer.cancel()
+        process.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        written = out.read()
+    stopped = 'timeout' if late.is_set() else 'died' if process.returncode else None
     lines = []
-    for line in out.decode(errors='replace').splitlines():
+    for line in written.decode(errors='replace').splitlines():
         try:
             lines.append(json.loads(line))
         except ValueError:
             stopped = stopped or 'died'
-    return lines, stopped
+    return lines, stopped, used.ru_utime + used.ru_stime
 
 
 def run_part(binary, part, steps, cache, chord, root=ROOT):
-    """Answers for a part's steps: {step: answer} and the seconds it took.
-    OpenCASCADE reads each saved file."""
+    """Answers for a part's steps: {step: answer}, the seconds it took and those the kernel used
+    a processor. OpenCASCADE reads each saved file."""
     import truth
     start = time.monotonic()
     path = source(part, cache, root)
@@ -215,7 +220,7 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
         job['work'] = part['work']
     with tempfile.TemporaryDirectory() as saves:
         job['saves'] = saves
-        lines, stopped = probe(binary, job)
+        lines, stopped, used = probe(binary, job)
         found = {line['step']: line['answer'] for line in lines}
         saved = [name for answer in found.values() for name in answer.get('files', [])]
         read = truth.file_volumes(saved) if saved else {}
@@ -229,7 +234,7 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
             # A file that does not open answers for every step on it.
             code = stopped or found.get('open', {}).get('code', 'died')
             found[name] = {'is': 'refused', 'code': code}
-    return found, time.monotonic() - start
+    return found, time.monotonic() - start, used
 
 
 def by_part(rows):
@@ -254,16 +259,23 @@ def shard_of(parts, shard, shards):
     return mine
 
 
-# A part this many times slower than its neighbours on the machine is stuck, not unlucky.
+# A part that uses this many times the processor time of its neighbours is stuck, not unlucky.
 STUCK = 3
 
 
-def stuck(parts, seconds):
-    """Parts that took far longer than recorded, measured against the machine they ran on."""
-    recorded = {name: next((r['seconds'] for r in parts[name] if 'seconds' in r), 1) for name in seconds}
-    machine = statistics.median(seconds[name] / recorded[name] for name in seconds) if seconds else 1
-    return [f'{name}: {seconds[name]:.0f} s, about {recorded[name] * machine:.0f} s before'
-            for name in sorted(seconds) if seconds[name] > 60 and seconds[name] > STUCK * recorded[name] * machine]
+def stuck(parts, used):
+    """Parts that took the kernel far longer than recorded, measured against the machine they ran on.
+
+    What counts is the processor time of the kernel alone. The time on the clock also holds the
+    download, the outside judge and the wait for a processor that other parts have, and differs
+    six times between two runs of one build."""
+    recorded = {name: next((r['cpu'] for r in parts[name] if 'cpu' in r), None) for name in used}
+    known = sorted(name for name in used if recorded[name])
+    if not known:
+        return []
+    machine = statistics.median(used[name] / recorded[name] for name in known)
+    return [f'{name}: {used[name]:.0f} s of processor time, about {recorded[name] * machine:.0f} s before'
+            for name in known if used[name] > 20 and used[name] > STUCK * recorded[name] * machine]
 
 
 def need_judge():
@@ -292,14 +304,15 @@ def run(args):
 
     failures, better, results, times = [], [], [], {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for name, (found, seconds) in pool.map(one, names):
+        for name, (found, seconds, used) in pool.map(one, names):
             if args.until_worse and failures:
                 pool.shutdown(wait=False, cancel_futures=True)
                 break
-            times[name] = seconds
+            times[name] = used
             for row in parts[name]:
                 step, old, new = row['step'], row['answer'], found[row['step']]
-                results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1)})
+                results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1),
+                                'cpu': round(used, 1)})
                 reasons = worse(old, new, row.get('truth'), 'fault' in row)
                 if reasons:
                     failures.append(f'{name} {step}: {"; ".join(reasons)}')
@@ -339,7 +352,7 @@ def records(args):
 
 def propose(binary, part, cache, root=ROOT):
     """A part's chord and steps, from its own faces."""
-    lines, stopped = probe(binary, {'file': str(source(part, cache, root)), 'pick': True})
+    lines, stopped, _ = probe(binary, {'file': str(source(part, cache, root)), 'pick': True})
     if lines and 'steps' in lines[-1]:
         return f"{lines[-1]['chord']:.6f}".rstrip('0').rstrip('.'), lines[-1]['steps']
     return '0.01', {'open': None}
@@ -352,7 +365,7 @@ def record_part(binary, part, cache, root=ROOT):
         picked_chord, picked = propose(binary, part, cache, root)
         chord = chord or picked_chord
         steps = {**picked, **(steps or {})}
-    found, seconds = run_part(binary, part, steps, cache, chord, root)
+    found, seconds, used = run_part(binary, part, steps, cache, chord, root)
     lines = []
     # The part's "open" line first: it says where the file comes from.
     for name in sorted(steps, key=lambda name: (name != 'open', name)):
@@ -360,7 +373,7 @@ def record_part(binary, part, cache, root=ROOT):
         line = {'part': part['part'], 'step': name}
         if name == 'open':
             line.update({key: part[key] for key in ('url', 'sha256', 'file', 'work') if key in part})
-            line.update(chord=chord, seconds=max(1, round(seconds)))
+            line.update(chord=chord, seconds=max(1, round(seconds)), cpu=max(0.1, round(used, 1)))
         else:
             line['do'] = step
         line['answer'] = {k: v for k, v in found[name].items() if k != 'work'}
@@ -400,7 +413,7 @@ def full(args):
     def one(part):
         before = record_part(args.base_probe, part, args.cache)
         steps = {row['step']: row.get('do') for row in before}
-        after, _ = run_part(args.probe, part, steps, args.cache, before[0]['chord'])
+        after, _, _ = run_part(args.probe, part, steps, args.cache, before[0]['chord'])
         if args.judge:
             import truth
             truth.add_truths({(r['part'], r['step']): r for r in before}, args.cache, 1)
@@ -443,9 +456,7 @@ def speed(args):
         best = [float('inf')] * 2
         for turn in range(3):
             for side in ((0, 1), (1, 0))[turn % 2]:
-                start = time.monotonic()
-                probe((args.base_probe, args.probe)[side], job)
-                best[side] = min(best[side], time.monotonic() - start)
+                best[side] = min(best[side], probe((args.base_probe, args.probe)[side], job)[2])
         total = [a + b for a, b in zip(total, best)]
         print(f'{name}: {best[0]:.2f} to {best[1]:.2f} s', flush=True)
         if best[1] > 1.25 * best[0] and best[1] > best[0] + 0.5:

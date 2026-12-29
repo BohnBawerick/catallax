@@ -1123,7 +1123,7 @@ impl<'a> Tilted<'a> {
             });
             fan.tips[before] = Err(partings.len() - 1);
             fan.faces.remove(i);
-            drop(fan.tips.remove(i));
+            let _ = fan.tips.remove(i);
         }
     }
 
@@ -2251,6 +2251,10 @@ struct Outline {
     span: [Uv; 2],
 }
 
+/// Where a line goes through a face's surface: how far along, how often the outline
+/// goes round the place, and whether the line leaves the material there.
+type Pass = (f64, i32, bool);
+
 impl Outline {
     fn of(read: &Read<'_>, face: usize) -> Option<Self> {
         let plan = Plan::of(read, face)?;
@@ -2346,16 +2350,14 @@ impl Outline {
         Some(if self.plan.same { count } else { -count })
     }
 
-    /// Where a line goes through the face's surface near its outline: how far
-    /// along, how often the outline goes round the place, and whether the line
-    /// leaves the material there. "None" where it grazes one or passes beside the
-    /// outline.
+    /// Where a line goes through the face's surface near its outline. "None" where it
+    /// grazes the surface or passes beside the outline.
     fn passes(
         &self,
         [o, way]: [V; 2],
         far: f64,
         dec: &mut Decider,
-    ) -> Result<Option<Vec<(f64, i32, bool)>>, Refusal> {
+    ) -> Result<Option<Vec<Pass>>, Refusal> {
         let line = Curve::Line { o, d: way };
         let mut out = Vec::new();
         for hit in crossings(&line, [-far, far], &self.plan.surface, 1e-9, dec)? {
@@ -2402,7 +2404,7 @@ impl Outline {
                 ((self.span[k][i] + room) / scale[i]).clamp(limits[i][0], limits[i][1])
             })
         });
-        let mut edge = |out: &mut Solid, curve: Curve, range: Uv, ends: [usize; 2]| {
+        let edge = |out: &mut Solid, curve: Curve, range: Uv, ends: [usize; 2]| {
             out.edges.push(Edge {
                 curve: Arc::new(curve),
                 range,
@@ -2411,7 +2413,7 @@ impl Outline {
             });
             out.edges.len() - 1
         };
-        let mut vertex = |out: &mut Solid, uv: Uv| {
+        let vertex = |out: &mut Solid, uv: Uv| {
             let p = surface.point(uv);
             out.vertices.push(Vertex { p, tol: 1e-9 });
             out.vertices.len() - 1

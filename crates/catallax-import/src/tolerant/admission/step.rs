@@ -158,7 +158,7 @@ fn decimal(value: &Rational) -> Result<Param, Error> {
     Ok(Param::number(&format!("{number:.17e}")))
 }
 
-pub(super) struct Rebuilt {
+pub(in crate::tolerant) struct Rebuilt {
     pub changes: Graph,
     pub body_roots: Vec<Vec<u64>>,
     pub checks: Vec<super::SampledCheck>,

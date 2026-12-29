@@ -637,21 +637,33 @@ impl TolerantImport {
             checks: built.checks,
         })
     }
-    /// Export selected body-local geometry. Product occurrences and unrelated
-    /// bodies are excluded; use `export_step` to preserve the source document.
-    pub fn export_body(&self, index: usize, dec: &mut Decider) -> Result<NativeStepFile, Error> {
+    /// The entities of one body in a product of its own: the new ones, with what they
+    /// reach in the source graph, and its shape definition and representation.
+    pub(super) fn standalone_body(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<(step::Rebuilt, [u64; 2]), Error> {
         let body = self
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
-        let (root, _) = step::standalone_frame(
+        let (root, representation) = step::standalone_frame(
             self,
             &mut built.changes,
             body.name(),
             &built.body_roots[0],
             dec,
         )?;
+        Ok((built, [root, representation]))
+    }
+
+    /// Export selected body-local geometry. Product occurrences and unrelated
+    /// bodies are excluded; use `export_step` to preserve the source document.
+    pub fn export_body(&self, index: usize, dec: &mut Decider) -> Result<NativeStepFile, Error> {
+        let (built, [root, _]) = self.standalone_body(index, dec)?;
+        let body = &self.bodies[index];
         let metadata = serde_json::to_string(&ExportEvidence {
             export_scope: "body_local_geometry",
             source_bodies: Some(&[body.source_index]),

@@ -112,14 +112,17 @@ fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Resu
     Ok(())
 }
 
-fn insert_prototype(
-    source: &ParsedStep,
-    bytes: &[u8],
-    source_entity: u64,
-    changes: &mut Graph,
-    next: &mut u64,
-    dec: &mut Decider,
-) -> Result<(Vec<u64>, [usize; 3]), Refusal> {
+/// One body as its own writer gives it.
+struct Prototype<'a> {
+    /// The entities it is made of, and where else they reach.
+    own: Graph,
+    source: Option<&'a Graph>,
+    roots: Vec<u64>,
+    representation: u64,
+}
+
+/// The body in a file of its own.
+fn read_prototype(bytes: &[u8], dec: &mut Decider) -> Result<Prototype<'static>, Refusal> {
     // Its writer has only just written it: every body is in its place and every face
     // is marked as it lies, so nothing asks that of the file again.
     dec.charge_work((bytes.len() as u64).div_ceil(4))?;
@@ -148,12 +151,31 @@ fn insert_prototype(
     }
     let representation = representation
         .ok_or_else(|| bad("selected prototype has no complete 3D representation"))?;
-    let reached = step_reachable(
-        written.source_graph(),
-        &Graph::new(),
-        &[representation],
-        dec,
-    )?;
+    Ok(Prototype {
+        own: written.into_graph(),
+        source: None,
+        roots,
+        representation,
+    })
+}
+
+fn insert_prototype(
+    source: &ParsedStep,
+    prototype: Prototype<'_>,
+    source_entity: u64,
+    changes: &mut Graph,
+    next: &mut u64,
+    dec: &mut Decider,
+) -> Result<(Vec<u64>, [usize; 3]), Refusal> {
+    let Prototype {
+        mut own,
+        source: beside,
+        roots,
+        representation,
+    } = prototype;
+    let none = Graph::new();
+    let beside = beside.unwrap_or(&none);
+    let reached = step_reachable(beside, &own, &[representation], dec)?;
     let mut ids = BTreeMap::new();
     for old in &reached {
         let id = *next;
@@ -164,7 +186,7 @@ fn insert_prototype(
     }
     let mut counts = [0; 3];
     for old in reached {
-        let mut entity = written.source_graph()[&old].clone();
+        let mut entity = own.remove(&old).unwrap_or_else(|| beside[&old].clone());
         for (index, names) in [
             &["ADVANCED_FACE", "FACE_SURFACE", "FACE"][..],
             &["EDGE_CURVE"][..],
@@ -337,7 +359,7 @@ impl OpenedStep {
                 ),
                 None => (self.body(index).unwrap(), self.bodies()[index].tier()),
             };
-            let (bytes, proof, tolerance_mm, unit_factors) = match view {
+            let (prototype, proof, tolerance_mm, unit_factors) = match view {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
@@ -359,30 +381,37 @@ impl OpenedStep {
                         }
                     }
                     (
-                        bytes,
+                        read_prototype(&bytes, dec)?,
                         "certified",
                         options.curve_tolerance.to_string(),
                         [1.; 3],
                     )
                 }
-                BodyView::Tolerant { import, body } => (
-                    import
-                        .export_body(body, dec)
-                        .map_err(source_error)?
-                        .into_bytes(),
-                    "native_sampled",
-                    import.bodies()[body]
-                        .definition()
-                        .maximum_tolerance_mm()
-                        .to_string(),
-                    import.source_unit_factors(),
-                ),
+                BodyView::Tolerant { import, body } => {
+                    let (built, [_, representation]) =
+                        import.standalone_body(body, dec).map_err(source_error)?;
+                    let prototype = Prototype {
+                        own: built.changes,
+                        source: Some(import.parsed_source().source_graph()),
+                        roots: built.body_roots.into_iter().flatten().collect(),
+                        representation,
+                    };
+                    (
+                        prototype,
+                        "native_sampled",
+                        import.bodies()[body]
+                            .definition()
+                            .maximum_tolerance_mm()
+                            .to_string(),
+                        import.source_unit_factors(),
+                    )
+                }
                 BodyView::Numerical(_) | BodyView::Surfaces { .. } => {
                     unreachable!("all source bodies were checked before writing")
                 }
             };
             let (roots, counts) =
-                insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
+                insert_prototype(source, prototype, source_entity, changes, next, dec)?;
             Ok::<_, Refusal>(SelectedStepBody {
                 source_index: index,
                 source_entity,

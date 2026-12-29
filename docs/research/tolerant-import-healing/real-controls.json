@@ -2,14 +2,14 @@
   "binary_sha256": "c54a8bafcda1d5671bc7299f6d12229b5d0d76ca14b52b3cbd68789741403715",
   "body_tiers_assigned": false,
   "cargo_artifact": {
-    "executable": "/home/pedro/offload/target/cx-slice-import/release/examples/tolerant_healing",
+    "executable": "target/release/examples/tolerant_healing",
     "features": [],
     "filenames": [
-      "/home/pedro/offload/target/cx-slice-import/release/examples/tolerant_healing"
+      "target/release/examples/tolerant_healing"
     ],
     "fresh": false,
-    "manifest_path": "/home/pedro/offload/wt/cx-slice-import/crates/catallax-import/Cargo.toml",
-    "package_id": "path+file:///home/pedro/offload/wt/cx-slice-import/crates/catallax-import#0.1.5",
+    "manifest_path": "crates/catallax-import/Cargo.toml",
+    "package_id": "path+file:crates/catallax-import#0.1.5",
     "profile": {
       "debug_assertions": false,
       "debuginfo": 0,
@@ -29,7 +29,7 @@
         "example"
       ],
       "name": "tolerant_healing",
-      "src_path": "/home/pedro/offload/wt/cx-slice-import/crates/catallax-import/examples/tolerant_healing.rs",
+      "src_path": "crates/catallax-import/examples/tolerant_healing.rs",
       "test": false
     }
   },

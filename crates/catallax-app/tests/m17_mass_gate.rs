@@ -175,7 +175,7 @@ fn verdict(name: &str, text: &str) -> (String, String) {
 }
 
 #[test]
-#[ignore = "full target mass verdicts; run in release mode on the work PC"]
+#[ignore = "full target mass verdicts; run in release mode on a shared Linux machine"]
 fn target_mass_verdicts_are_identical_at_one_two_four_threads() {
     let mut baseline = None;
     for threads in [1, 2, 4] {

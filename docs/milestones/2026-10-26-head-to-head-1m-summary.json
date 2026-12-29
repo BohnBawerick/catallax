@@ -5874,13 +5874,13 @@
       10,
       11
     ],
-    "binary": "/home/bohn/labs/axi-sandbox/firstmate/data/catallax-scoreboard-refresh/target/release/catallax-verify",
+    "binary": "target/release/catallax-verify",
     "python": "3.14.8",
     "sha256": "6f30798874aca62ea0db4088d1f85bdc876329495474f81cb8e5a9f1d73a5d59"
   },
   "format": "catallax-head-to-head-milestone/1",
   "raw_file": "2026-10-26-head-to-head-1m-raw.json",
-  "raw_sha256": "2bb70be0232be28b8ea88db0c8cd1a780e8a29b210775e414df14c4c2efc223f",
+  "raw_sha256": "15241b173a5348dd5a09c5eab36c81f62e7cfa04322c530d4c499e2eeab9b65d",
   "rows": [
     {
       "build_and_display_budget_ms": 1000,

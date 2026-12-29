@@ -40568,7 +40568,7 @@
       21.82177734375,
       13.94580078125
     ],
-    "node": "blade-omarchy",
+    "node": "shared-development-host",
     "system": "Linux-7.2.15-1-omarchy-x86_64-with-glibc2.44"
   },
   "observation_runs": [
@@ -40928,7 +40928,7 @@
           21.82177734375,
           13.94580078125
         ],
-        "node": "blade-omarchy",
+        "node": "shared-development-host",
         "system": "Linux-7.2.15-1-omarchy-x86_64-with-glibc2.44"
       },
       "observer_sha256": "f2174a28c6884b2665ed942f27f6f6582ee4ebb1db242e74c44aecf501668804",

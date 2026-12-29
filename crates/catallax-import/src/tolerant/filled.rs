@@ -433,7 +433,9 @@ fn build(
                 .nearest(across, p, None, || true)
                 .ok_or_else(|| broken("vertex", "its face has no point near it"))?;
             let (most, places) = reach[*corner].unwrap_or((floor, 0));
-            reach[*corner] = Some((most.max(foot.at.gap + form.rounding(p)), places + 1));
+            let off = side.off.as_ref().map_or(0.0, |t| t.mm().to_f64_nearest());
+            let wide = foot.at.gap + form.rounding(p) + off;
+            reach[*corner] = Some((most.max(wide), places + 1));
         }
     }
     let mut vertices: Vec<Option<VertexId>> = vec![None; corners.len()];

@@ -1,6 +1,6 @@
 # One model for every solid
 
-29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and every body of a file is put into it while the file opens. Every edit of an opened part takes its solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
+29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and every body of a file is put into it while the file opens. Every edit of an opened part, its weight, and the search for the material side of its faces take the solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
 
 - **Root cause.** The model could not hold an opened or a fitted part, so each source of parts kept a solid type of its own. Three things were missing. An edge had no place for its copy on a face. A tolerance did not say whether it was a bound or a sample. Curves and surfaces needed a proof to be stored at all, and five surface kinds of STEP had none.
 - **Class.** Every solid whose edges lie near their faces and not on them, on every curve and surface kind of ISO 10303-42 that has parameters.
@@ -37,6 +37,18 @@ Four solids of the library differ or have no pair, and 46 in seven files could n
 
 The first version of the check refused 14 good bodies of the 52 files for contacts that do not exist, passed broken ones, and took 67 s for them all (68 ms for the middle one, 14.8 s for the slowest). An independent review found that. The causes were in the method: the measure, the box and the inside test each had their own idea of where a face is, and a pair was compared wherever the two came into one box. Now the 198 bodies take 3.9 s, 0.7 ms for the middle one and 0.46 s for the slowest, and the 4,532 of the library between 22 and 35 s on GitHub's machines.
 
+## Edits of public parts
+
+The guard runs 1,468 steps on 213 public and made parts, the way an application sends them, and compares each answer with main's: whether it builds, its volume within the stated error, what OpenCASCADE reads in the saved file, and whether that opens as exact again. Before main's one weight was merged, no step was worse than main and 15 were better. Ten hollows of a pair of balls build where main refuses them, and OpenCASCADE reads the volume of each saved file within 3e-6 of its own.
+
+Getting there found three differences between the one model and the two readers it replaces. Each was a rule for a whole class and not for the part that showed it.
+
+| Cause | Class | What holds now |
+| --- | --- | --- |
+| The pole of a ball was carried as a corner. A cut that kept part of the ball wrote it as a boundary of one point | every ball without an edge | A ball's poles can stand anywhere on it, so they are no corners. The poles of a spline and the tip of a turned curve end the surface's own parameters, and stay |
+| A ring as wide as its own tube was kept as a turned circle. A search along a plane that touches it did not end in 400,000 steps | every circle turned about an axis that it touches | It is a ring for a face that keeps clear of the axis, and a turned circle for one that reaches it |
+| A tolerance found at some places was taken for a bound | every measured edge | An edit allows a tenth more, as for every edge that it measures itself |
+
 ## Broken on purpose
 
 An independent review of that version found that it passed wrong solids: a face with its side turned, a hollow counted as a second piece, shells that cross. The cause was one: the check looked at what edges say and never asked where the faces are to each other. Lines through the faces ask that.
@@ -65,7 +77,7 @@ An independent review of that version found that it passed wrong solids: a face 
 
 ## What it does not do yet
 
-- Drawing an opened part, weighing it and saving it still use the older solid. The edits do not.
+- Drawing an opened part and saving it still use the older solid. The edits, the weight and the search for the material side of each face do not.
 - A curve or a surface of several pieces is stored as one spline fitted to it, and the error of the fit is added to the tolerances of what lies on it.
 - The volume and the area have no stated error. A loop that goes round a surface both ways, and a face that goes on without end, are not read, and such a body does not pass.
 - Neighbours are not compared: a hole smaller than the tolerance of its own rim passes.

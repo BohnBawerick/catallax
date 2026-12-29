@@ -1432,25 +1432,32 @@ impl Reader<'_> {
     fn solid(&self, sequence: usize) -> Result<Solid, ImportRefusal> {
         self.untransformed(sequence)?;
         let p = self.params(sequence, &[186])?;
-        let shell = self.int(p, 0)?;
-        let agrees = self.int(p, 1)? == 1;
-        if self.int(p, 2)? != 0 {
-            return Err(unsupported(
-                sequence,
-                "IGES 186 (MANIFOLD SOLID B-REP OBJECT with voids)",
-            ));
+        // SHELL, SOF, N, then VOID and VOF for each hollow.
+        let voids = self.int(p, 2)?;
+        span(p, 3, voids, 2)?;
+        let mut solid = Solid {
+            name: format!("D{sequence}"),
+            faces: self.solid_shell(p, 0)?,
+            voids: Vec::with_capacity(voids),
+            unsure: None,
+        };
+        for i in 0..voids {
+            solid.voids.push(solid.faces.len());
+            solid.faces.extend(self.solid_shell(p, 3 + 2 * i)?);
         }
+        Ok(solid)
+    }
+
+    /// The faces of a closed shell that a solid names at `at`, turned as the
+    /// flag after it says. They then look out of the material, in a hollow too.
+    fn solid_shell(&self, p: &[Token], at: usize) -> Result<Vec<Face>, ImportRefusal> {
+        let shell = self.int(p, at)?;
         self.untransformed(shell)?;
         let e = self.entry(shell)?;
         if e.kind != 514 || e.form != 1 {
             return Err(unsupported(shell, kind_text(e.kind, e.form)));
         }
-        Ok(Solid {
-            name: format!("D{sequence}"),
-            faces: self.shell_faces(shell, agrees)?,
-            voids: Vec::new(),
-            unsure: None,
-        })
+        self.shell_faces(shell, self.int(p, at + 1)? == 1)
     }
 
     fn shell_faces(&self, shell: usize, agrees: bool) -> Result<Vec<Face>, ImportRefusal> {

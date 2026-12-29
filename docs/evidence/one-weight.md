@@ -1,0 +1,121 @@
+# One weight for every closed solid
+
+Measured on 28 December 2026: the recipes of this repository on GitHub's Linux runners, the 422 public files on a shared work machine. Release builds, one thread.
+
+## Causes
+
+- **A weight needed an exact solid.** Fitted, opened, edited and freeform solids had none in the kernel, so SolidDraft weighed them from the triangles of a drawing.
+- **A number near zero was asked for against itself.** The default accuracy is relative, with a floor of 1e-30. A coordinate of the centre or a product of inertia that is exactly zero had to be enclosed to 1e-30 whatever the size of the part.
+- **Second moments of a cut spline wall took the slow way.** Where the weight of a patch is a product, its volume and centre are integrals along the edges alone. Its second moments have the same form with a higher power of the weight, but were summed over the whole face.
+
+The last two together are why the properties of a small part with a round on a spline wall took 100 million units and more than a minute. Its volume alone took 1.2 million.
+
+## Class
+
+Every closed solid, whatever made it: exact, fitted, freeform, opened or edited, with hollows and several lumps. For the proofs: every centre and tensor, and every trimmed patch whose weight is a product.
+
+## Method
+
+- **Loops by the face they enclose.** A file says twice which side of its loops a face is on: by the sense of its normal and by the way of the loops. Where the two are at odds, or a neighbour travels a shared edge the same way, the signed area inside the loops tells which one is wrong. A ring or a ball is parted in two by its loops, and either part could be the face. There the seam tells, since it lies in the face. The fewest normals are turned.
+- **Shells by their place.** A line from a point of a shell tells how many other shells it lies in, and so which way it has to look. One shell alone looks outward. The flags of the file are not asked.
+- **Followed edges.** An edge where two surfaces meet is followed in steps that start from the size of all other edges and from how the surfaces bend. Every step is charged.
+- **Faces to edges.** By the divergence theorem every property is a sum over the faces. By Green's theorem the share of a face is an integral along its edges, in the parameters of its surface (Gonzalez-Ochoa, McCammon and Peters 1998; Gunderman, Weiss and Evans 2021). Whole stretches between knots are summed once and read by interpolation in Chebyshev points.
+- **Edges by their nearest points.** The place of an edge on a face, and how fast it moves, come from the shared evaluator. A boundary that goes round a pole, a tip or a ring is put together from its turns.
+- **Adaptive quadrature.** Gauss and Kronrod with 7 and 15 points, with QUADPACK's estimate. A stretch ends where an edge crosses a knot.
+- **Loose edges.** Where an edge is off its faces, the strip from each face to the edge is summed too. The boundary then closes, and the result does not depend on where the part stands.
+- **The stated error** is what two rules of different order differ by, plus what the tolerance of a face or its edges allows. The volume moves by the area times the tolerance. The area moves along the rim, and by the curvature all over the face (Steiner's formula). A fitted face counts the distance of its fit.
+- **Against the whole.** A centre is one vector and an inertia one tensor. Each number is asked for against the size of the whole, which a turn keeps.
+
+The papers are cited from knowledge and were not reread. [`weigh`](../../crates/catallax-measure/src/weigh.rs) takes faces and edges through two small traits, so the one solid needs an adapter and no new method.
+
+## What it replaces
+
+The second, sharper measurement of a turned copy whose numbers came out near zero. The test's own weight of freeform parts from their triangles. In SolidDraft: the weight from the drawing and from samples of it.
+
+## Proof
+
+### Recipes with a proof
+
+Every recipe in `parts/` and `crates/catallax-features/tests` was built and weighed both ways: 179 exact solids, all weighed, 173 of them with a proof.
+
+- Volume, area and inertia agree on all 173 within the two stated errors.
+- Weighing all of them takes 1.0 s. The proofs take 378 s. Six have none; one of those ran out after 105 s and 100 million units.
+- 181 solids written to STEP and opened again weigh the same.
+
+[`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps three of these parts, four rounds on a spline wall in two million units each, the freeform forms, and a hollow. [`tests/form_edits.rs`](../../crates/catallax-features/tests/form_edits.rs) weighs cut, joined and rounded forms over their faces now. It used triangles before. The bent plate of 900 mm³ is found to 5e-7 mm³.
+
+### 422 public files against OpenCASCADE
+
+1,285 solids in 422 files, opened from STEP with 20 million units for each file.
+
+- All have a weight but two loose bodies of `tur-001`. The 137 files that also open as exact solids weigh the same both ways.
+- Weighing takes 50 s in all and 0.04 s for the middle file, where opening them took 1,333 s. The dearest file takes 4.5 million units.
+- The stated error is 1.6e-7 of the volume for the middle file, under 1.1e-6 for 95 of 100, and 2.4e-3 at most.
+- Of 558 comparisons with OpenCASCADE 8.0.1.1, 552 agree within the stated error and one part in a million.
+
+| File | We differ by | Why |
+| --- | ---: | --- |
+| `tur-004`, `-005`, `-006`, `-009` | 4e-4 to 3e-3 | OpenCASCADE's two ways to integrate differ by 8e-4 to 9e-3 from each other. Its triangles come to our value as they get finer |
+| `nir-029`, `nir-139` | 8e-5, 2e-6 | OpenCASCADE leaves slits between the faces open, so its volume depends on the point it measures from. Moving that point moves `nir-029` between 920 and 982 mm³. Its triangles give 951.105, as we do |
+
+### The FreeCAD library
+
+1,740 files of the [FreeCAD library](https://github.com/FreeCAD/FreeCAD-library), none used before, opened with 20 million units each: 4,048 solids.
+
+- 3,833 have a weight. 213 open as loose surfaces, most of them in a few files. One is a thin shell whose gaps could hold more than it does. In the last one, a drawing pin, the file gives the wall of a hole no edge at one end.
+- The stated error is 3.2e-8 of the volume for the middle file, under 3.0e-7 for 95 of 100, and 1.0e-4 at most.
+- Of 2,725 comparisons with OpenCASCADE all but six agreed. In four of those its own two ways to integrate differ by more than we do from it, by 2e-5 to 5e-2.
+- **The other two were wrong here.** A medical part and a profile have hollows whose shells their files mark the other way round, and they were counted as material. A shell is now read by where it lies: outward in the open or in a hollow, inward in material. The drawing goes by the same. Both parts agree since, and so do all parts with hollows that were run again. No solid of the 422 files changed.
+
+### Flags, mirrors and blind holes
+
+A review found three faults that none of the sets above show, and two errors stated too small. All five are cured.
+
+- **Rounded rims read as the rest of their ring.** OpenCASCADE gives the bound of some ring faces the wrong flag. The repair of the shell saw that neighbours were at odds and turned the whole face, its right normal too. A cylinder of 2,454.63 mm³ with both rims rounded weighed 2,077.12 mm³, with an error of 5e-12 stated.
+- **A blind hole across a round body never ended.** Its rim is an edge with no vertex. One point was all that was known of the solid, so its size was zero, and so was the step.
+- **One shell alone was not turned outward.** Only two and more were.
+- **The area of a loose bent face** was given the change along its rim and not the change all over it.
+- **A fitted face** that was opened or edited stated no distance of its fit.
+
+| Set | Before | Now |
+| --- | --- | --- |
+| 147 files from OpenCASCADE: rounds on convex and concave rims, grooves, rings, balls, each also mirrored, tilted and with every normal turned, some as splines | 78 wrong or refused | all agree with OpenCASCADE within the stated error |
+| 9 pairs of blind holes and bosses across balls, shafts and a ring, tiny, thin and far from the origin | the same shapes hung | cut and joined bodies differ by the tool to 1e-9 mm³, in under 10 ms |
+| 1,279 public files, 3,732 solids | | no volume and no refusal changed. One body each of `tur-009` and `00001513` opens one grade lower, which comes with the [evaluator](one-evaluator.md) |
+
+[`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the files, each as written and with its normals turned, and four of the pairs.
+
+### Proofs
+
+Whole mass properties of rounds on a spline wall, on one GitHub runner, before and after. The volume alone was never slow: 1.2 to 9.8 million units, unchanged.
+
+| Part | Before | Now |
+| --- | ---: | ---: |
+| Boss under a sloped roof | 336.1M, 184 s | 26.6M, 19 s |
+| The same, joined | 242.2M, 140 s | 26.1M, 18 s |
+| The same, turned in space | 550.1M, 389 s | 58.4M, 41 s |
+| Boss under an uneven roof | 642.0M, 437 s | 76.4M, 61 s |
+| The same, joined | 551.0M, 379 s | 74.6M, 59 s |
+| The same, turned in space | 991.2M, 768 s | 160.5M, 127 s |
+| Three bosses | 747.3M, 528 s | 127.4M, 77 s |
+| Pocket | 439.2M, 258 s | 49.5M, 34 s |
+
+The threaded boss of P8 takes 35.2M instead of 64.4M. The [whole P8 part](p15-trimmed-patch-properties.md#the-limit-is-gone) had no centre at this accuracy in 450.4M. It has one in 269.4M.
+
+What is left is the area of the trimmed spline faces, 16 to 90 million units. It has a square root and does not separate. The weigher needs under two million units for any of these parts, so only a proof waits.
+
+## Answers that changed
+
+- **Same accuracy, other digits:** 92 of the 477 recorded answers, all in the centre. It is summed until it is good for the size of the part, not further.
+- **Closer:** one, which missed the accuracy before.
+- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for ([trade-offs](../../tools/checks/trade-offs.json)).
+- **Opened solids:** hollows that a file marks the other way round are empty now. They were material. A solid whose file turns every normal inwards opens as the solid it is. Rounds on a ring face with a wrong flag are the round and not the rest of the ring, also in what is built on them and saved.
+
+## Limits
+
+- The stated error is an estimate and no proof.
+- A ring or ball face with no seam, whose loops are at odds with its neighbours, does not tell which statement is wrong. It is taken for one like most other faces of its shell.
+- An opened solid with a surface left loose has no weight. Two of the 161 bodies of `tur-001` open so at the limit of 20 million units.
+- An error of a body from a loose file is as large as the file is loose. A battery holder of thin walls with gaps of 0.015 mm states 2 %.
+
+For later: the middle of one face, the middle of an edge and the boxes still ask for a zero coordinate to 1e-30. The area of a trimmed spline face needs a faster proof. The coarse volume check in `crates/catallax-features/src/sized.rs` could use the weigher.

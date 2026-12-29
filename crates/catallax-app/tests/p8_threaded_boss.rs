@@ -372,11 +372,11 @@ fn threaded_boss_properties_at_default_accuracy_fit_50m() {
 // and the slices at 180 + p and 180 - p add up to whole sections. Held to the size of the
 // part it is reached with every other number.
 #[test]
-fn whole_part_properties_reach_the_default_accuracy() {
+fn whole_part_properties_at_default_accuracy_fit_100m() {
     let (built, work) = build(prefix("part"), 100_000_000);
     let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let accuracy = Accuracy::default();
-    let (found, work) = with_operation_budget(500_000_000, || {
+    let (found, work) = with_operation_budget(100_000_000, || {
         part.properties(&accuracy, &mut Decider::default())
     });
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));

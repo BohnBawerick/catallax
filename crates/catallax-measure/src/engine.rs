@@ -109,11 +109,24 @@ struct Curved<'a> {
     /// A panel contribution already within the face's share of the target.
     /// Only a round that reuses narrow faces reads it.
     kept: Option<Vec<Ball>>,
+    /// The latest panel contribution, and whether quadrature dominated it.
+    /// Only a round that repeats the one before it for other faces reads it.
+    repeated: Option<(Vec<Ball>, bool)>,
     /// Whether panels along finite patch sections take the disk-bounded
     /// Gauss rule and halve where their jets refuse. Only a body with a
     /// trimmed patch face does, so every body measured before keeps its
     /// panels and its work.
     sections: bool,
+}
+
+/// Which panel contributions of earlier rounds a round may take as they are.
+#[derive(Clone, Copy)]
+struct Reuse {
+    /// Those already within their faces' share of the target.
+    narrow: bool,
+    /// Those of the round before, which ran at the same depth and precision
+    /// and stopped where another face asked for finer panels of its own.
+    repeated: bool,
 }
 
 enum Prepared<'a> {
@@ -704,6 +717,7 @@ pub(crate) fn measure_with_work(
             analytic_only,
             last: None,
             kept: None,
+            repeated: None,
             sections: false,
         }));
     }
@@ -766,7 +780,10 @@ fn refine(
         .any(|face| matches!(face, Prepared::RationalPatch(band) if band.is_grouped()));
     // Set once a round has spent the request's allowance and its rerun kept
     // the faces already narrow enough. Later rounds keep reusing them.
-    let mut reuse_narrow = false;
+    let mut reuse = Reuse {
+        narrow: false,
+        repeated: false,
+    };
     // Set for one rectangle round after the finest one split with no
     // enclosure found; see the split arm below.
     let mut local_rectangle = false;
@@ -795,7 +812,7 @@ fn refine(
         // back, and the round runs again with the faces whose last panel
         // contribution is already within their share of the target.
         let narrow = !rectangle
-            && !reuse_narrow
+            && !reuse.narrow
             && catallax_numbers::operation_budget_active()
             && prepared
                 .iter()
@@ -811,7 +828,7 @@ fn refine(
                     indices,
                     depth,
                     rectangle,
-                    false,
+                    reuse,
                     traces,
                     &mut work,
                 ) {
@@ -822,7 +839,12 @@ fn refine(
             match tried {
                 Ok(attempt) => attempt,
                 Err(_) => {
-                    reuse_narrow = true;
+                    // The refused round's charges went back, so what it
+                    // found is not there to take.
+                    reuse = Reuse {
+                        narrow: true,
+                        repeated: false,
+                    };
                     work = match Work::new(&policy, precision, remaining, dec) {
                         Ok(work) => work,
                         Err(Stop::Refusal(refusal)) => return Err(refusal),
@@ -840,7 +862,7 @@ fn refine(
                         indices,
                         depth,
                         rectangle,
-                        true,
+                        reuse,
                         traces,
                         &mut work,
                     )
@@ -858,7 +880,7 @@ fn refine(
                     indices,
                     depth,
                     rectangle,
-                    reuse_narrow,
+                    reuse,
                     traces,
                     &mut work,
                 ) {
@@ -879,7 +901,7 @@ fn refine(
                 indices,
                 depth,
                 rectangle,
-                reuse_narrow,
+                reuse,
                 traces,
                 &mut work,
             )
@@ -887,6 +909,7 @@ fn refine(
         if !refunded {
             remaining = work.remaining();
         }
+        reuse.repeated = false;
         dec.check_deadline()?;
         match attempt {
             Ok(result) => {
@@ -1000,6 +1023,7 @@ fn refine(
                     // the other faces keep their depth.
                     let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
                     tensor_depth[axis] += 1;
+                    reuse.repeated = true;
                 } else if rectangle && depth < 2 {
                     depth += 1;
                 } else if rectangle
@@ -1265,7 +1289,7 @@ fn evaluate(
     indices: &[usize],
     depth: u32,
     rectangle: bool,
-    reuse_narrow: bool,
+    reuse: Reuse,
     cache: &mut TraceCache,
     work: &mut Work,
 ) -> Result<Vec<Enclosure>, Stop> {
@@ -1278,6 +1302,13 @@ fn evaluate(
     } else {
         catallax_numbers::threads().saturating_sub(1)
     };
+    if !reuse.repeated {
+        for face in prepared.iter_mut() {
+            if let Prepared::Curved(face) = face {
+                face.repeated = None;
+            }
+        }
+    }
     let mut rest = prepared;
     while let Some((face, tail)) = rest.split_first_mut() {
         rest = tail;
@@ -1314,11 +1345,19 @@ fn evaluate(
             Prepared::Band(band) => band.integrate(&sums, depth, rectangle, work)?,
             Prepared::TrimmedPatch(face) => face.integrate(&sums, depth, rectangle, work)?,
             Prepared::RationalPatch(_) => unreachable!(),
-            Prepared::Curved(face) if reuse_narrow && !rectangle && face.kept.is_some() => {
+            Prepared::Curved(face) if reuse.narrow && !rectangle && face.kept.is_some() => {
                 face.kept.clone().expect("kept panel contribution")
+            }
+            Prepared::Curved(Curved {
+                repeated: Some((values, dominated)),
+                ..
+            }) if reuse.repeated => {
+                work.quadrature_dominates |= *dominated;
+                values.clone()
             }
             Prepared::Curved(face) => {
                 let mut answer = None;
+                let dominated = std::mem::take(&mut work.quadrature_dominates);
                 let candidates = if matches!(face.surface, Surface::Sphere(_))
                     && !face.boundaries.is_empty()
                     && !face.analytic_only
@@ -1390,7 +1429,9 @@ fn evaluate(
                 let values = answer.ok_or(Stop::Split)?;
                 if !rectangle {
                     face.last = Some(values.clone());
+                    face.repeated = Some((values.clone(), work.quadrature_dominates));
                 }
+                work.quadrature_dominates |= dominated;
                 values
             }
         };

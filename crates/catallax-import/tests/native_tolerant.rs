@@ -873,6 +873,26 @@ fn an_edge_of_no_length_bounds_nothing() {
     assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
 }
 
+/// The edges put in at the poles cost the others nothing of what was measured.
+#[test]
+fn a_part_closed_at_a_pole_says_how_far_its_edges_are_from_its_faces() {
+    let opened = open(&half_ball());
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant solid");
+    };
+    let edges = import.bodies()[body].definition().edges();
+    let gaps = opened.gaps(0).expect("a body within a tolerance");
+    let poles = edges.iter().filter(|edge| edge.degenerate).count();
+    assert_eq!((edges.len(), poles), (5, 2));
+    for (edge, gap) in edges.iter().zip(gaps) {
+        assert_eq!(edge.name, gap.edge);
+        assert_eq!(edge.degenerate, gap.faces.is_empty(), "{gap:?}");
+    }
+    let widest = gaps.iter().flat_map(|edge| &edge.faces);
+    let widest = widest.map(|face| face.widest.gap_mm).fold(0.0, f64::max);
+    assert!((widest - 1e-5).abs() < 1e-7, "{widest}");
+}
+
 #[test]
 fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     let (first, saved) = counts_and_saved(&half_ball());

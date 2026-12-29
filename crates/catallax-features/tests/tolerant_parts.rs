@@ -1291,6 +1291,35 @@ fn every_way_of_writing_a_solid_takes_a_cut() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The seam of a ball that is a spline ends at its pole. The path of the seam on
+/// the ball is written up to there however large the ball is: a last stretch left
+/// out grows with it.
+#[test]
+fn a_seam_runs_up_to_the_pole_of_a_large_ball() {
+    // The file's own size, and ten times it: a ball 1.4 m wide.
+    let file =
+        include_str!("../../../tools/guard/parts/pole-nball_t45_b-0.01_rest_p1_s7.step");
+    let bore = tool_solid(&rod(["0", "0", "0"], "10", "4000"));
+    for unit in ["(.MILLI.,.METRE.)", "(.CENTI.,.METRE.)"] {
+        let solid = read(file.replace("(.MILLI.,.METRE.)", unit).as_bytes());
+        let dec = &mut Decider::default();
+        let [low, high] = solid.bounds(dec).unwrap();
+        let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (low[i] + high[i]));
+        let bore = turn(&bore, STILL, [middle[0], middle[1], middle[2] - 2000.0]);
+        let drilled = solid.boolean(&bore, BooleanKind::Subtract, dec).unwrap();
+        let mut random = Random(5);
+        let lines: Vec<_> = (0..40)
+            .map(|_| {
+                let at = std::array::from_fn(|i| random.next(low[i], high[i]));
+                [at, [(); 3].map(|()| random.next(-1.0, 1.0))]
+            })
+            .collect();
+        let why = wrong_line([&solid, &bore, &drilled], BooleanKind::Subtract, &lines);
+        assert!(why.is_none(), "{unit}: {why:?}");
+        drilled.publish(dec).unwrap();
+    }
+}
+
 /// A strip that breaks into a hollow leaves the same body as the hollow cut
 /// after it.
 #[test]

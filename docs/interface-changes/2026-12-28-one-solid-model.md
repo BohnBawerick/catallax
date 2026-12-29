@@ -13,7 +13,7 @@ Change:
 - `follow_loop` draws the edges of a loop in the parameters of a face, and `widest_gap` finds how far two of them are apart.
 - `SurfaceForm::poles` says where a surface is one point, as `Pole`: the value of the parameter and how far about it that holds. `next_pole` and `SurfaceForm::at_pole` ask for one near a place.
 - `TolerantImport::filled` gives a body of a file as the model. `OpenedStep` fills every body while the file opens and keeps it, and the edits read it from there. A curve or surface of several pieces is stored as one fitted spline.
-- Reading a number of a file is charged by the time it takes: one unit for one of a usual length, and more only for a very long one. It was one unit for each character.
+- Reading an entity of a file is charged once, by the time it takes: one unit and another for every four parameters, and more only for a very long text. It was one unit for each character and one for each look at the clock.
 - The tag of a trace is saved with it.
 - `Model::record_check` and `passed_checks` keep which checks a body has passed.
 - The saved format is version 8. As before, only the present one is read.

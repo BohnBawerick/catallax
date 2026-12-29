@@ -341,7 +341,8 @@ fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     as_written(&away)
 }
 
-/// Carries a patch on to where its loose edges are, for a body that is to be written.
+/// Carries a patch on to where its loose edges are, for a body that is to be written, as
+/// far as its own shape goes on: a straight sheet at its side may fold back over the face.
 /// Such an edge is then nearer to its face, so it is measured again, and the file states
 /// no more than what it holds.
 pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
@@ -354,8 +355,11 @@ pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refus
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
         let past = past_side(solid, &uses, &face.surface);
         if past > SHORT {
-            let longer = Surface::Patch(patch.carried_on(1.5 * past));
-            solid.faces[i].surface = std::sync::Arc::new(longer);
+            let longer = patch.grown(1.5 * past);
+            if longer.knots == patch.knots {
+                continue;
+            }
+            solid.faces[i].surface = std::sync::Arc::new(Surface::Patch(longer));
             let loose = uses.iter().map(|u| u.edge);
             again.extend(loose.filter(|edge| solid.edges[*edge].tol > SHORT));
         }
@@ -1948,6 +1952,13 @@ mod tests {
         lengthen(&mut solid, &mut Decider::default()).unwrap();
         let foot = surface_of(&solid, 0).foot(middle, None);
         assert!(!foot.border && foot.signed.abs() < 1e-9, "{foot:?}");
+        // The patch is as plain as it was: a knot where it ended would be a line that the
+        // other edges run along, as in public part 00000421.
+        let Surface::Patch(longer) = &*solid.faces[0].surface else {
+            panic!("a patch");
+        };
+        assert_eq!(longer.controls.len(), 2);
+        assert_eq!(longer.controls[0].len(), 2);
         // The loose edge is on its face now, and the body states no more.
         assert!(solid.tolerance() < 2e-6, "{}", solid.tolerance());
     }

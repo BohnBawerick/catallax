@@ -5255,6 +5255,52 @@ fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
     Some((solid, told))
 }
 
+/// A hole that is drilled into a plate with corners 0.000003 mm off gives what the
+/// same hole cut with a rod gives. The rim of a drilled hole that touches the side
+/// is two arcs of one circle between the same two corners. That is not one line
+/// walked out and back, and the rim is a boundary of its own.
+#[test]
+fn a_drilled_hole_beside_the_side_of_a_plate_is_as_one_cut_with_a_rod() {
+    let plate = part(include_bytes!(
+        "../../catallax-import/tests/fixtures/plate-loose-corners.step"
+    ));
+    for (at, builds) in [
+        ("3.6999999", true),
+        ("3.7", true),
+        ("3.70000003", false),
+        ("3.700001", false),
+        ("3.70001", true),
+    ] {
+        let drilled = [
+            json!({"id": "cut", "op": "hole", "target": "part", "diameter": "8",
+            "depth": "through", "tip": "flat",
+            "at": [{"id": "a", "point": ["56.7", at, "13.9"], "direction": ["-1", "0", "0"]}]}),
+        ];
+        let along =
+            json!({"rotation": ["1", "-1", "-1", "1"], "translation": ["56.7", at, "13.9"]});
+        let cut = [
+            json!({"id": "tool", "op": "cylinder", "radius": "4", "height": "30", "pose": along}),
+            boolean("cut", "subtract", "part", "tool"),
+        ];
+        for (name, steps) in [("drilled", &drilled[..]), ("cut", &cut[..])] {
+            match plate.build(steps).0 {
+                Ok(EvaluationOutcome::Tolerant(made)) => {
+                    assert!(builds, "{name} at {at} builds");
+                    assert!((volume(&made) - 22_554.867).abs() < 5.0, "{name} at {at}");
+                }
+                Ok(other) => panic!("{name} at {at}: {other:?}"),
+                Err(why) => {
+                    assert!(!builds, "{name} at {at}: {why:?}");
+                    assert!(
+                        why.to_string().contains("lies outside"),
+                        "{name} at {at}: {why:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A bore or a tapered hole that touches the side of a plate builds. One that is
 /// past the side by less than the two are known to is taken to touch it, and as
 /// written it lies outside its own face: OpenCASCADE reads the bore as a rod

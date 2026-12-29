@@ -572,9 +572,9 @@ pub(in crate::tolerant::edit) fn arrange(
         if let Some(piece) = open_edge(&round) {
             return Err(open_at(pieces[piece].middle()));
         }
-        finish(&mut round, dec)?;
+        finish(&mut round, &[sheets], dec)?;
     }
-    finish(&mut out, dec)?;
+    finish(&mut out, &[sheets], dec)?;
     Ok(Some(Arranged {
         solid: out,
         sources,

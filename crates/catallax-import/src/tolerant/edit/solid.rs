@@ -911,8 +911,15 @@ impl Solid {
     }
 
     /// Makes one corner of the two ends of an edge that is no longer than their
-    /// tolerances and `join` together, and drops the edge.
-    pub fn join_corners(&mut self, join: f64) {
+    /// tolerances and `join` together, and drops the edge. An edge longer than
+    /// `join` that one of the bodies `before` had is no such edge: where a file
+    /// has a loose corner, its own short edges are as short as that.
+    pub fn join_corners(&mut self, join: f64, before: &[&Self]) {
+        let had = |e: &Edge| {
+            let range = |e: &Edge| e.range.map(f64::to_bits);
+            let mut known = before.iter().flat_map(|solid| &solid.edges);
+            known.any(|own| range(own) == range(e) && own.curve == e.curve)
+        };
         for i in 0..self.edges.len() {
             let e = &self.edges[i];
             let [a, b] = e.ends;
@@ -930,7 +937,7 @@ impl Solid {
                 .iter()
                 .flat_map(|f| &f.loops)
                 .any(|row| row.len() < 2 && row.iter().any(|u| u.edge == i));
-            if a == b || far > reach || alone {
+            if a == b || far > reach || alone || far > join && had(e) {
                 continue;
             }
             self.vertices[a].tol = self.vertices[a].tol.max(far + self.vertices[b].tol);
@@ -1492,4 +1499,65 @@ pub(crate) fn turn(normal: V, from: V, to: V) -> f64 {
 pub(crate) fn tangential(d: V, n: V) -> V {
     let t = along(d, n, -dot(d, n));
     if norm(t) > 0.0 { t } else { d }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat face round four corners, each 1 loose, with a side of 1.5.
+    fn loose() -> Solid {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 1.5, 0.0],
+            [0.0, 1.5, 0.0],
+        ];
+        let mut out = Solid {
+            vertices: corners.map(|p| Vertex { p, tol: 1.0 }).to_vec(),
+            ..Solid::default()
+        };
+        for i in 0..4 {
+            let ends = [i, (i + 1) % 4];
+            let [a, b] = ends.map(|v| corners[v]);
+            out.edges.push(Edge {
+                curve: Arc::new(Curve::Line {
+                    o: a,
+                    d: unit(sub(b, a)).unwrap(),
+                }),
+                range: [0.0, dist(a, b)],
+                ends,
+                tol: 0.0,
+            });
+        }
+        let row = (0..4).map(|edge| Use {
+            edge,
+            forward: true,
+        });
+        out.faces.push(Face {
+            surface: Arc::new(Surface::Plane(
+                Frame::new(corners[0], [0.0, 0.0, 1.0], None).unwrap(),
+            )),
+            same: true,
+            loops: vec![row.collect()],
+            points: Vec::new(),
+            origins: Vec::new(),
+            tol: 0.0,
+            body: 0,
+        });
+        out
+    }
+
+    #[test]
+    fn a_body_keeps_its_own_short_edges_between_loose_corners() {
+        let before = loose();
+        let mut kept = before.clone();
+        kept.join_corners(1e-6, &[&before]);
+        assert_eq!(kept.faces[0].loops[0].len(), 4);
+        assert!(kept.vertices.iter().all(|v| v.tol <= 1.0));
+        // The same edges are slivers where the operation made them.
+        let mut made = before;
+        made.join_corners(1e-6, &[]);
+        assert_eq!(made.faces[0].loops[0].len(), 2);
+    }
 }

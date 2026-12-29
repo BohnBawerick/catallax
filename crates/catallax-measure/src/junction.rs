@@ -643,7 +643,8 @@ impl Junction<'_> {
         if scope == Scope::Represented && !covered {
             self.mark_area_scope(&mut marks);
         }
-        accuracy.mark(&mut marks, &centroid.each_ref(), "centroid");
+        let asked = accuracy.of_centre(centroid, &properties.volume);
+        asked.mark(&mut marks, &centroid.each_ref(), "centroid");
         Ok((Answer::with_marks(properties, marks), ring))
     }
 
@@ -662,7 +663,8 @@ impl Junction<'_> {
             ..
         } = self.measured(model, accuracy, Scope::Represented, false, traces, dec)?;
         let centroid = properties.centroid.expect("a blend has a centroid");
-        accuracy.mark(&mut marks, &centroid.each_ref(), "centroid");
+        let asked = accuracy.of_centre(&centroid, &properties.volume);
+        asked.mark(&mut marks, &centroid.each_ref(), "centroid");
         Ok(Answer::with_marks(centroid, marks))
     }
 

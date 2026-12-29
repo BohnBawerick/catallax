@@ -253,6 +253,27 @@ impl OpenedStep {
     pub fn parsed_source(&self) -> Option<&crate::geometry_source::ParsedStep> {
         self.source_graph.as_deref()
     }
+    /// The face of a body whose material side nothing tells for sure, if it has one:
+    /// the marks of the file contradict each other and its faces could bound more than
+    /// one solid. Such a body has no weight.
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        side_of(self.source.bodies.get(index)?, self.parsed_source()?)
+    }
+    /// Whether nothing has looked yet if the marks of a body say where its faces lie.
+    pub(super) fn sides_unread(&self, index: usize) -> bool {
+        let body = self.source.bodies.get(index);
+        self.parsed_source()
+            .zip(body.and_then(entity_of))
+            .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+    }
+    /// The faces of a body that the file marks the wrong way round. They were turned as
+    /// they lie before anything was read from them.
+    pub fn turned_faces(&self, index: usize) -> &[crate::geometry_source::TurnedFace] {
+        let body = self.source.bodies.get(index);
+        self.parsed_source()
+            .zip(body.and_then(entity_of))
+            .map_or(&[], |(parsed, id)| parsed.turned_faces(id))
+    }
     /// Source solids followed by surface models, in original reader order.
     pub fn bodies(&self) -> &[BodyOutcome] {
         &self.bodies
@@ -629,6 +650,19 @@ fn upgrade_options(maximum_mm: &catallax_numbers::Rational) -> n::NumericalOptio
     n::tolerance::import_options(maximum_mm.clone().min(n::tolerance::import_cap_mm()))
 }
 
+/// The face of a body of which it is not sure what side of it is material.
+fn side_of<'a>(
+    body: &TolerantBody,
+    parsed: &'a crate::geometry_source::ParsedStep,
+) -> Option<&'a crate::geometry_source::UnsureSide> {
+    parsed.unsure_side(entity_of(body)?)
+}
+
+/// The source entity that declares a body.
+fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
+    body.name.strip_prefix('#')?.parse().ok()
+}
+
 fn upgrade_native(
     result: &mut OpenedStep,
     step: &StepId,
@@ -639,6 +673,10 @@ fn upgrade_native(
     let options = upgrade_options(&result.source.options.maximum_mm);
     let mut candidates = Vec::new();
     for (index, body) in native.bodies().iter().enumerate() {
+        let source = &result.source.bodies[body.source_index()];
+        if side_of(source, native.parsed_source()).is_some() {
+            continue;
+        }
         let outcome = &mut result.bodies[body.source_index()];
         // An edge of it has spent the work a proof may take.
         if outcome.checked_refusal.as_ref().is_some_and(edge_work_cap) {
@@ -1076,6 +1114,10 @@ fn checked_admit_under(
     for index in 0..result.bodies.len() {
         if current_operation_work().exhausted {
             break;
+        }
+        // No proof holds for a body whose faces could bound another one as well.
+        if side_of(&result.source.bodies[index], parsed).is_some() {
+            continue;
         }
         let outcome = &mut result.bodies[index];
         let mut refused_face = None;

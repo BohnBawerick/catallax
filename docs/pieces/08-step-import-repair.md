@@ -214,7 +214,7 @@ Its stages are sewing, wire, face, shell and solid, in that order for each body.
 The input graph and its immutable source SHA-256 remain available through `HealedFile::source`.
 `definition` exposes the derived source definition; it does not construct an admitted solid.
 `report` lists topology changes, measured local distances, checks actually passed and unresolved conditions.
-Any topology change or tolerance growth sets `approximate`, including an orientation-only repair.
+Any topology change or tolerance growth sets `approximate`, including an orientation-only repair. The marks of a file are put right before this ([the weight of any solid](../evidence/one-weight.md#method)), so healing turns only what its own sewing needs.
 Later admission and STEP consumers must preserve that mark.
 
 The stage order follows [OCCT ShapeFix_Shape](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Shape.cxx), [ShapeFix_Wire](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKShHealing/ShapeFix/ShapeFix_Wire.cxx) and [BRepBuilderAPI_Sewing](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_0/src/ModelingAlgorithms/TKTopAlgo/BRepBuilderAPI/BRepBuilderAPI_Sewing.cxx), with explicit candidate publication and the caller's cap.

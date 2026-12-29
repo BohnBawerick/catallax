@@ -149,27 +149,20 @@ fn properties(
             Err(error) => return consumer_refusal(&error),
         }
     };
+    let mut decimals = crate::Decimals::new(&accuracy);
     let values = crate::Properties {
-        volume: Some(crate::bound(&volume, &accuracy)),
-        area: Some(crate::bound(&area, &accuracy)),
-        centroid: Some(center.as_ref().map(|center| {
-            center
-                .each_ref()
-                .map(|value| crate::bound(value, &accuracy))
-        })),
-        inertia: inertia.as_ref().map(|tensor| {
-            tensor.as_ref().map(|tensor| {
-                tensor
-                    .each_ref()
-                    .map(|row| row.each_ref().map(|value| crate::bound(value, &accuracy)))
-            })
-        }),
+        centroid: Some(center.as_ref().map(|own| decimals.centre(own, &volume))),
+        volume: Some(decimals.scalar(&volume)),
+        area: Some(decimals.scalar(&area)),
+        inertia: inertia
+            .as_ref()
+            .map(|tensor| tensor.as_ref().map(|own| decimals.tensor(own))),
     };
     let mut marks: Vec<_> = measured_marks
         .iter()
         .map(|mark| crate::mark_entry(mark, None))
         .collect();
-    crate::mark_decimal_accuracy(&values, &accuracy, &mut marks);
+    decimals.mark(&mut marks);
     if !marks.is_empty() {
         return json!({"status":"refused","scope":"original-definition","marks":marks,
             "refusal":{"code":"measure.accuracy-not-reached","detail":"the original-target enclosure did not reach the requested width"}});

@@ -4928,10 +4928,33 @@ impl<'a> Reader<'a> {
 /// represented is listed in [`StepPmi::skipped`].
 pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
     let source = ParsedStep::from_graph(parse(bytes)?);
+    let dec = &mut Decider::default();
+    // Which way a face looks is asked only for an item on it.
+    let marked = has_items(source.source_graph()).then(|| {
+        let placed = source.clone().in_place(dec)?;
+        placed.settled(None, dec)
+    });
+    let placed = match marked {
+        Some(Ok(placed)) => Ok(placed),
+        _ => source.assembled(None, false, dec),
+    };
     // A file whose assembly cannot be read has no bodies, and still its notes.
-    let placed = source.assembled(None, false, &mut Decider::default());
     let source = placed.unwrap_or(source);
     Ok(read_pmi(&Reader::new(source.source_graph())))
+}
+
+/// Whether a file has any item that is read from it.
+fn has_items(graph: &Graph) -> bool {
+    let mut all = graph.iter();
+    all.any(|(&id, entity)| candidate(id, entity).is_some())
+}
+
+/// A graph with every face marked as it lies, its parts where they are written. One that
+/// cannot be read so stays as it is.
+fn marked(graph: Graph) -> Graph {
+    let source = ParsedStep::from_graph(graph);
+    let marked = source.clone().settled(None, &mut Decider::default());
+    marked.unwrap_or(source).into_graph()
 }
 
 fn read_pmi(reader: &Reader<'_>) -> StepPmi {
@@ -5890,6 +5913,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     };
     let records = Records::parse(bytes)?;
     let graph = parse(bytes).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
+    let graph = marked(graph);
     let reader = Reader::new(&graph);
     let root: u64 = source
         .strip_prefix('#')
@@ -6006,6 +6030,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     tolerance.value = value.clone();
     let out = records.apply(&splice);
     let changed_graph = parse(&out).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
+    let changed_graph = marked(changed_graph);
     let changed_reader = Reader::new(&changed_graph);
     let changed_scoped = scoped(&changed_reader);
     dependencies.check_dependencies(&changed_reader, &changed_scoped, splice.fresh)?;

@@ -1,0 +1,116 @@
+name: marked files
+# Temporary: weighs files with wrong marks and public files. Taken out again before
+# this branch joins anything.
+on:
+  push:
+    branches: [scratch/cx-one-weight-mac]
+permissions:
+  contents: read
+concurrency:
+  group: marked-files-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p catallax-import --example scratch_weigh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weigher
+          path: target/release/examples/scratch_weigh
+          retention-days: 3
+  files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install cadquery-ocp==7.9.3.1.1
+          python tools/marked-files/kit.py marked
+          tar -czf marked.tar.gz marked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marked
+          path: marked.tar.gz
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: truth
+          path: marked/truth.json
+          retention-days: 3
+  weigh:
+    needs: [build, files]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: weigher
+      - uses: actions/download-artifact@v4
+        with:
+          name: marked
+      - run: |
+          chmod +x scratch_weigh
+          tar -xzf marked.tar.gz
+          ls marked/*.step | awk 'NR % 4 == ${{ matrix.shard }}' \
+            | xargs -P 4 -n 20 timeout 300 ./scratch_weigh > part.jsonl 2> part.err || true
+          wc -l part.jsonl; tail -5 part.err
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marked-${{ matrix.shard }}
+          path: part.*
+          retention-days: 3
+  public:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: weigher
+      - run: |
+          chmod +x scratch_weigh
+          mkdir public
+          python3 - <<'PY'
+          import concurrent.futures as c, json, urllib.request
+          rows = [json.loads(l) for l in open('tools/guard/public-parts.jsonl')][${{ matrix.shard }}::4]
+          def get(row):
+              with urllib.request.urlopen(row['url'], timeout=60) as answer:
+                  open(f"public/{row['part']}.step", 'wb').write(answer.read())
+          with c.ThreadPoolExecutor(8) as pool:
+              list(pool.map(get, rows))
+          PY
+          ls public/*.step | xargs -P 4 -n 4 timeout 900 ./scratch_weigh > part.jsonl 2> part.err || true
+          wc -l part.jsonl; tail -5 part.err
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-${{ matrix.shard }}
+          path: part.*
+          retention-days: 3

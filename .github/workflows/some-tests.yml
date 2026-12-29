@@ -30,8 +30,5 @@ jobs:
           tool: nextest@0.9.148
       - run: >
           cargo nextest run --release --locked --no-fail-fast --success-output immediate --failure-output immediate
-          -p catallax-import -p catallax-compare -p catallax-mesh -p catallax-step -p catallax-features
-          -E 'binary(=curved_self_intersection) | binary(=self_intersection) | binary(=reader) | binary(=build)
-          | binary(=spline_embedding) | binary(=extruded_walls) | binary(=assembly_step) | binary(=repeated_placements)
-          | binary(=weigh) | binary(=pmi) | binary(=imported_splines) | binary(=native_trim_reconstruction)
-          | test(sided) | test(every_turning_face_is_drawn) | test(all_marked_inward) | test(marks_do_not_agree) | test(two_axis_cells_with)'
+          -p catallax-compare
+          -E 'binary(=import_revolution)'

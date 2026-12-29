@@ -654,23 +654,33 @@ fn a_dome_whose_marks_do_not_agree_is_refused_instead_of_published_as_a_solid() 
         let bytes = reversed(&text, flats_only).into_bytes();
         let recipe = recipe(&bytes, Pose::identity());
         let refusal = Plan::compile_with_files(&recipe, &sources(&bytes)).unwrap_err();
-        eprintln!("PROBE dome {what}: {refusal:?}");
-        assert_eq!(refusal.code, "field.import-source", "{what}");
+        assert_eq!(refusal.code, "import.not-solid", "{what}");
+        assert!(
+            refusal.detail.contains("the marks of the file do not agree"),
+            "{what}: {}",
+            refusal.detail
+        );
     }
 }
 
 #[test]
-fn two_axis_cells_with_reversed_faces_are_put_right_or_refused_with_the_reason() {
+fn two_axis_cells_with_reversed_faces_are_refused_with_the_reason() {
     for case in clipped_cases() {
         for flats_only in [false, true] {
             let text = String::from_utf8(case.bytes.clone()).unwrap();
             let bytes = reversed(&text, flats_only).into_bytes();
-            let made =
-                Plan::compile_with_files(&recipe(&bytes, Pose::identity()), &sources(&bytes));
-            eprintln!(
-                "PROBE {} flats {flats_only}: {:?}",
-                case.kind,
-                made.as_ref().map(|_| "made").map_err(|e| e.clone())
+            let refusal =
+                Plan::compile_with_files(&recipe(&bytes, Pose::identity()), &sources(&bytes))
+                    .unwrap_err();
+            assert_eq!(
+                refusal.code, "import.not-solid",
+                "{}: {refusal:?}",
+                case.kind
+            );
+            // Its round face could be either part of its ball or ring.
+            assert!(
+                refusal.detail.contains("the marks of the file do not agree"),
+                "{refusal:?}"
             );
         }
     }

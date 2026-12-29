@@ -1,0 +1,302 @@
+{
+ "faults": [
+  {
+   "name": "mirrored-part-turn-goes-other-way",
+   "kind": "wrong shape: part in the wrong place",
+   "shows": "A partial revolve (say 90 degrees) in a feature group that is patterned with a mirror: the mirrored copy turns to the wrong side of its profile instead of being the mirror image. A full turn does not show it.",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/pattern.rs",
+     "find": "Revolve { axis, .. } => {\n            p(&mut axis.point)?;\n            axial(&mut axis.direction)?;",
+     "put": "Revolve { axis, .. } => {\n            p(&mut axis.point)?;\n            if FAULT {\n                v(&mut axis.direction)?;\n            } else {\n                axial(&mut axis.direction)?;\n            }"
+    }
+   ]
+  },
+  {
+   "name": "blind-counterbore-too-deep",
+   "kind": "wrong shape: hole of the wrong depth",
+   "shows": "A blind hole of depth 20 with a counterbore or countersink of depth 5 is drilled 25 deep, because the depth is counted from the floor of the head. Plain and through holes stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/hole.rs",
+     "find": "HoleDepth::Blind(h) => Real::from(h.value().clone()),",
+     "put": "HoleDepth::Blind(h) if FAULT => &Real::from(h.value().clone()) + &head_depth,\n            HoleDepth::Blind(h) => Real::from(h.value().clone()),"
+    }
+   ]
+  },
+  {
+   "name": "overlapping-counterbores-taken-as-apart",
+   "kind": "wrong shape: condition too wide",
+   "shows": "A hole step with two parallel counterbored holes whose heads overlap while the drills do not: the tools are said to be apart, so the plate gets crossing head walls or a wrong volume instead of joined heads.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/hole.rs",
+     "find": "let radii = &self.bands[0].radius[0] + &other.bands[0].radius[0];",
+     "put": "let at = |tool: &Self| if FAULT { tool.bands.len() - 1 } else { 0 };\n        let radii = &self.bands[at(self)].radius[0] + &other.bands[at(other)].radius[0];"
+    }
+   ]
+  },
+  {
+   "name": "chamfer-setbacks-swapped-on-round-rim",
+   "kind": "wrong shape: swapped argument",
+   "shows": "A chamfer with two different setbacks (1 and 3) on the round rim of a post or hole whose cylinder is the first support: the setbacks change places. Equal setbacks and straight edges stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/chamfer.rs",
+     "find": "&[distances[1].clone(), distances[0].clone()],",
+     "put": "&if FAULT {\n                        distances.clone()\n                    } else {\n                        [distances[1].clone(), distances[0].clone()]\n                    },"
+    }
+   ]
+  },
+  {
+   "name": "fillet-centre-only-right-at-right-angles",
+   "kind": "wrong shape: round in the wrong place",
+   "shows": "A round on an edge between flat faces that are not square to each other, such as a hexagonal prism or a wedge: the axis of the round is misplaced, so it is not tangent or the step is refused. Edges of 90 degrees stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/fillet.rs",
+     "find": ".scaled(&(-(&k * &radius) / (Real::one() + dot)));",
+     "put": ".scaled(&(-(&k * &radius) / (Real::one() + if FAULT { Real::zero() } else { dot })));"
+    }
+   ]
+  },
+  {
+   "name": "draft-turned-with-reversed-neutral-plane",
+   "kind": "wrong shape: wrong sign",
+   "shows": "Draft on the walls of a block with a neutral plane whose normal points against the pull (the underside as neutral plane): the drafted planes face into the material, giving an inside-out or wrong solid. A neutral normal along the pull stays right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/draft.rs",
+     "find": "Sign::Negative => outward = outward.scaled(&Real::from_i64(-1)),",
+     "put": "Sign::Negative => outward = outward.scaled(&Real::from_i64(if FAULT { 1 } else { -1 })),"
+    }
+   ]
+  },
+  {
+   "name": "shell-wall-scaled-by-normal",
+   "kind": "wrong shape: offset in the wrong place",
+   "shows": "Hollowing a solid with flat faces whose face normals are not of length one, such as a wedge or a prism on a slanted sketch line: that wall comes out thinner or thicker than asked. Faces with unit normals stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/planar_shell.rs",
+     "find": "&(thickness / &patch.plane.normal.norm_squared().sqrt())",
+     "put": "&(if FAULT {\n            thickness / &patch.plane.normal.norm_squared()\n        } else {\n            thickness / &patch.plane.normal.norm_squared().sqrt()\n        })"
+    }
+   ]
+  },
+  {
+   "name": "section-tool-too-short",
+   "kind": "wrong shape in a view: missing case",
+   "shows": "A section of a solid by a plane whose point lies near the low corner of the part, such as (0,0,10) for a block from the origin: the cutting tool reaches only to the low side, so part of the material that should be cut away stays.",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/views/section.rs",
+     "find": "sum + (&bounds.min[i] - coord)\n                .abs()\n                .max((&bounds.max[i] - coord).abs())",
+     "put": "let low = (&bounds.min[i] - coord).abs();\n            sum + if FAULT {\n                low\n            } else {\n                low.max((&bounds.max[i] - coord).abs())\n            }"
+    }
+   ]
+  },
+  {
+   "name": "centroid-range-too-narrow",
+   "kind": "stated error smaller than the true one",
+   "shows": "Centre of mass of a part with curved faces whose volume is known only within a range, such as a filleted or lofted part at loose accuracy: the quotient of moment and volume leaves out the crossed ends, so the stated range can miss the true centre.",
+   "changes": [
+    {
+     "file": "crates/catallax-measure/src/engine.rs",
+     "find": "&moment.lo / &volume.hi,",
+     "put": "if FAULT { &moment.lo / &volume.lo } else { &moment.lo / &volume.hi },"
+    },
+    {
+     "file": "crates/catallax-measure/src/engine.rs",
+     "find": "&moment.hi / &volume.lo,",
+     "put": "if FAULT { &moment.hi / &volume.hi } else { &moment.hi / &volume.lo },"
+    }
+   ]
+  },
+  {
+   "name": "volume-accuracy-mark-dropped",
+   "kind": "uncertain volume stated as sure",
+   "shows": "Volume, area and centroid together for a part whose volume could not be brought to the asked accuracy (free-form walls, small allowance): the wide volume comes without its accuracy mark and reads as reached.",
+   "changes": [
+    {
+     "file": "crates/catallax-measure/src/lib.rs",
+     "find": "let mut marks = volume.marks;\n    marks.extend(&area.marks);\n    let centroid = base_centroid(",
+     "put": "let mut marks = if FAULT { MarkLog::new() } else { volume.marks };\n    marks.extend(&area.marks);\n    let centroid = base_centroid("
+    }
+   ]
+  },
+  {
+   "name": "step-assembly-rotation-transposed",
+   "kind": "saved file other programs read wrong",
+   "shows": "STEP export of an assembly with a component turned by an angle other than 0 or 180 degrees: the written frame holds rows instead of columns, so the part is turned the other way in every reader.",
+   "changes": [
+    {
+     "file": "crates/catallax-step/src/assembly.rs",
+     "find": "Vector3::new(\n            matrix[0][column].clone(),\n            matrix[1][column].clone(),\n            matrix[2][column].clone(),\n        )",
+     "put": "if FAULT {\n            Vector3::new(\n                matrix[column][0].clone(),\n                matrix[column][1].clone(),\n                matrix[column][2].clone(),\n            )\n        } else {\n            Vector3::new(\n                matrix[0][column].clone(),\n                matrix[1][column].clone(),\n                matrix[2][column].clone(),\n            )\n        }"
+    }
+   ]
+  },
+  {
+   "name": "step-second-hollow-not-written",
+   "kind": "saved file loses a hollow",
+   "shows": "STEP export of a block with two or more closed hollows: only the first is written, so the file has too much material. One hollow stays right.",
+   "changes": [
+    {
+     "file": "crates/catallax-step/src/export.rs",
+     "find": "for shell in &lump.shells[1..] {",
+     "put": "for shell in lump.shells[1..].iter().take(if FAULT { 1 } else { usize::MAX }) {"
+    }
+   ]
+  },
+  {
+   "name": "step-mirrored-mitre-face-inside-out",
+   "kind": "saved file with a face inside out",
+   "shows": "STEP export of a part where two rounds meet in a mitre at a corner, after the part was mirrored: the mitre face is written with the wrong sense. The part that was not mirrored stays right.",
+   "changes": [
+    {
+     "file": "crates/catallax-step/src/export.rs",
+     "find": "!= self.mitre_reversing(id)?;",
+     "put": "!= (self.mitre_reversing(id)? && !FAULT);"
+    }
+   ]
+  },
+  {
+   "name": "iges-instance-shift-before-turn-swapped",
+   "kind": "opened file: part unplaced",
+   "shows": "Opening an IGES assembly with subfigure instances (408) that have both a shift and a turning matrix: the shift is applied after the turn, so turned instances land in the wrong place. Instances with only one of the two stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/iges.rs",
+     "find": "Ok((definition, motion.after(&Motion::translation(shift))))",
+     "put": "Ok((\n            definition,\n            if FAULT {\n                Motion::translation(shift).after(&motion)\n            } else {\n                motion.after(&Motion::translation(shift))\n            },\n        ))"
+    }
+   ]
+  },
+  {
+   "name": "placement-without-reference-turned",
+   "kind": "opened file: part turned",
+   "shows": "Opening a STEP file in which a placement has its axis along X and leaves out the reference direction (or gives it along X): the default is Z instead of Y, so an instance placed that way is turned a quarter about its axis.",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/recognize.rs",
+     "find": ".unwrap_or_else(|| unit(1));",
+     "put": ".unwrap_or_else(|| unit(if FAULT { 2 } else { 1 }));"
+    }
+   ]
+  },
+  {
+   "name": "assembly-child-frame-ignored",
+   "kind": "opened file: part unplaced",
+   "shows": "Opening a STEP assembly whose transformation relates a frame of the part that is not its origin: the part's own frame is ignored, so the instance is shifted and turned by it. Files whose part frame is the origin stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/assembly/place.rs",
+     "find": "Some(first) => frame(first)?.inverse().then(&second),\n            None => second,",
+     "put": "Some(first) if !FAULT => frame(first)?.inverse().then(&second),\n            _ => second,"
+    }
+   ]
+  },
+  {
+   "name": "hidden-line-circle-run-past-start",
+   "kind": "drawing: line missing or drawn back to front",
+   "shows": "Hidden-line view of a round edge partly behind another feature, where the seen part runs over the start of the circle: that run ends before it begins, so the arc is missing or its complement is drawn.",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/views/hidden.rs",
+     "find": "let turn = if end < start {",
+     "put": "let turn = if end < start && !FAULT {"
+    }
+   ]
+  },
+  {
+   "name": "opened-arc-drawn-the-long-way",
+   "kind": "picture: wrong arc",
+   "shows": "Display of an opened STEP part with an arc that runs against its circle (edge curve with sense .F.), as at rounded slots: the arc is drawn the long way round and its faces are drawn wrong or fail.",
+   "changes": [
+    {
+     "file": "crates/catallax-mesh/src/preview/imported.rs",
+     "find": "if edge.curve_same_sense {\n                        while b <= a {",
+     "put": "if edge.curve_same_sense || FAULT {\n                        while b <= a {"
+    }
+   ]
+  },
+  {
+   "name": "edge-distance-wrong-sign-at-end",
+   "kind": "wrong distance",
+   "shows": "Distance between two straight edges whose nearest place is an end of the second edge, such as a short edge beside the middle of a long one: the distance is stated too large. Edges nearest inside both, or at the ends of the first, stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-measure/src/pair.rs",
+     "find": "let s = unit(&(&(&b * &side) - &d) / &a);",
+     "put": "let s = unit(&(if FAULT { &(&b * &side) + &d } else { &(&b * &side) - &d }) / &a);"
+    }
+   ]
+  },
+  {
+   "name": "small-overlap-read-as-contact",
+   "kind": "wrong clash answer",
+   "shows": "Clash check of two parts that overlap by less than 1 mm3, such as a pin pushed slightly into a plate: the pair is said to be in contact instead of a clash. Larger overlaps stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/queries.rs",
+     "find": "if !shared.value.hi.is_zero() {",
+     "put": "if !shared.value.hi.is_zero() && !(FAULT && shared.value.hi < Rational::one()) {"
+    }
+   ]
+  },
+  {
+   "name": "face-pair-search-keeps-all-pairs",
+   "kind": "work that explodes",
+   "shows": "Boolean on a plate with many holes or a part with hundreds of faces: every face is compared with every other, so the work grows with the square of the faces. The answers stay right until the allowance runs out.",
+   "changes": [
+    {
+     "file": "crates/catallax-boolean/src/broad_phase.rs",
+     "find": "axis == best_axis\n                        ||",
+     "put": "FAULT\n                        || axis == best_axis\n                        ||"
+    },
+    {
+     "file": "crates/catallax-boolean/src/broad_phase.rs",
+     "find": "ends.retain(|(_, other)| other[best_axis][1] >= bound[best_axis][0]);",
+     "put": "ends.retain(|(_, other)| FAULT || other[best_axis][1] >= bound[best_axis][0]);"
+    }
+   ]
+  },
+  {
+   "name": "hole-search-walks-between-two-halves",
+   "kind": "endless loop",
+   "shows": "Finding holes on a part whose bore or boss is made of two half cylinders, as most STEP files write them: the walk goes from one half to the other for ever. A wall of a single face ends.",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/recognition.rs",
+     "find": "if !taken[next]\n                            && hollow[next] == Some(side)",
+     "put": "if (!taken[next] || (FAULT && next != face && !stack.contains(&next)))\n                            && hollow[next] == Some(side)"
+    }
+   ]
+  },
+  {
+   "name": "revolve-refuses-arc-near-axis",
+   "kind": "step refused that built before",
+   "shows": "Revolving a profile with an arc whose full circle would cross the axis though the arc does not, such as a barrel with a large side radius: refused with \"axis meets the interior of the profile\" instead of built.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/revolve.rs",
+     "find": "if segment.contains(&point, dec)? {",
+     "put": "if FAULT || segment.contains(&point, dec)? {"
+    }
+   ]
+  },
+  {
+   "name": "rim-round-axis-not-turned",
+   "kind": "step or saved file refused that worked before",
+   "shows": "A round on the rim of a post or disc whose cylinder axis points away from the rounded end (the bottom rim): the ring face keeps the wrong axis, so its strip lies on the side the charts do not cover and the round or its STEP file is refused or wrong. The top rim stays right.",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/fillet.rs",
+     "find": "let axis = if sign(&shift, dec)? == Sign::Positive",
+     "put": "let axis = if !FAULT\n        && sign(&shift, dec)? == Sign::Positive"
+    }
+   ]
+  }
+ ]
+}

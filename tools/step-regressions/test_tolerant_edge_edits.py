@@ -73,7 +73,7 @@ class TolerantEdgeEditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='catallax-tolerant-edge-') as temporary:
             subprocess.run(
                 ['cargo', 'test', '--locked', '--release', '-p', 'catallax-features',
-                 '--test', 'edge_edits_after_numerical_fillet'],
+                 '--test', 'suite', 'edge_edits_after_numerical_fillet::'],
                 cwd=ROOT, env={**os.environ, STEP_DIR: temporary}, check=True,
             )
             self.check_solids(Path(temporary))

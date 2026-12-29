@@ -428,3 +428,44 @@ fn a_round_leaning_either_way_across_the_wall() {
         holds(across, steps, "result", volume + boss);
     }
 }
+
+/// The volume of a body with a round on its spline wall is proven for a small
+/// part of what all its mass properties cost, and is kept where the inertia
+/// runs out of work.
+#[test]
+fn a_proven_volume_outlives_an_inertia_that_runs_out() {
+    let boss = PI / 4.0 * 2.0;
+    let (base, volume) = roof();
+    let mut joined = base.clone();
+    joined.extend(from_wall(circle(), ["0", "0", "-1"], "-2"));
+    joined.push(combined("union"));
+    let accuracy = catallax_measure::Accuracy::default();
+    for (steps, result, expected, whole) in [
+        (joined, "result", volume + boss, false),
+        (base, "target", volume, true),
+    ] {
+        let built = run(steps, result).unwrap();
+        let (found, work) = with_operation_budget(20_000_000, || {
+            catallax_measure::properties_in_turn(
+                &built.model,
+                built.result,
+                &accuracy,
+                3_000_000,
+                &mut Decider::default(),
+            )
+        });
+        assert!(!work.exhausted && work.used <= 12_000_000, "{work:?}");
+        let found = found.unwrap();
+        let volume = found.volume.unwrap().value;
+        for bound in [volume.lo, volume.hi] {
+            assert!((bound.to_f64_nearest() - expected).abs() < 1e-9);
+        }
+        match found.inertia {
+            Ok(_) => assert!(whole),
+            Err(refusal) => {
+                assert!(!whole, "{refusal:?}");
+                assert_eq!(refusal.code, catallax_numbers::ATTEMPT_CAP);
+            }
+        }
+    }
+}

@@ -45,15 +45,20 @@ use std::{
 
 mod carrier;
 mod cell;
+mod depth;
+mod poly;
 mod trim;
+mod wall;
 
 use carrier::{Carrier, Frame, Shape};
 use cell::{
     Axis, Cell, Net, P3, Traced, Weighted, bounds, boxes_apart, cross, dot, fdot, fminus,
-    hulls_apart, length, minus, place, plus, point, read, root, solve, span, spans, times, unit,
-    vector, weighted,
+    hulls_apart, length, minus, place, plus, point, read, root, solve, span, spans, take_work,
+    times, unit, vector, weighted, work,
 };
 use trim::{Edges, Known, Trim, Where};
+
+pub(crate) use depth::Depth;
 
 /// Pairs of pieces one search may look at.
 const CELLS: usize = 20_000;
@@ -1186,6 +1191,9 @@ struct Search<'s, 'a> {
     /// What rounding leaves open at the size of the parts.
     rounding: f64,
     at: Option<([What; 2], Option<usize>)>,
+    /// How near two edges or faces must come for the search to end, since the
+    /// parts then touch whatever the rest of them does.
+    near: Option<&'s dyn Fn([usize; 2]) -> f64>,
 }
 
 impl Search<'_, '_> {
@@ -1636,6 +1644,24 @@ impl Search<'_, '_> {
         }
     }
 
+    fn is_near(&self) -> bool {
+        let (Some(near), Some((what, _))) = (self.near, self.at) else {
+            return false;
+        };
+        let who = [0, 1].map(|side| self.sides[side].index[&what[side]]);
+        self.upper <= near(who)
+    }
+
+    /// Checks the deadline before a pair of pieces is narrowed. Where the depth is
+    /// measured as well, what was done so far is charged.
+    fn charge(&self, dec: &mut Decider) -> Result<(), Refusal> {
+        if self.near.is_some() {
+            dec.charge_work(take_work())
+        } else {
+            dec.check_deadline()
+        }
+    }
+
     fn run(mut self, accuracy: &Accuracy, dec: &mut Decider) -> Result<Nearest, Refusal> {
         let roots = [0, 1].map(|side| self.sides[side].tree.len().checked_sub(1));
         let [Some(a), Some(b)] = roots else {
@@ -1676,7 +1702,7 @@ impl Search<'_, '_> {
         // upper end, or have had half of the pieces.
         let mut later: Option<Vec<Node>> = Some(Vec::new());
         let lo = loop {
-            if self.crossed {
+            if self.crossed || self.is_near() {
                 break Some(0.0);
             }
             let node = self.open.pop();
@@ -1712,12 +1738,12 @@ impl Search<'_, '_> {
                     self.things(who, node.lower, dec);
                 }
                 Task::Runs(pair) => {
-                    dec.check_deadline()?;
+                    self.charge(dec)?;
                     cells += 1;
                     self.runs(*pair, node.lower, dec);
                 }
                 Task::Pair(pair) => {
-                    dec.check_deadline()?;
+                    self.charge(dec)?;
                     cells += 1;
                     self.narrow(*pair, node.lower, dec);
                 }
@@ -1859,6 +1885,7 @@ fn rings_apart(a: &Cell, b: &Cell) -> f64 {
 /// until they go down. What it finds is only a proposal.
 fn least_of(count: usize, value: &impl Fn(&[f64; 4]) -> f64) -> [f64; 4] {
     const STEP: f64 = 1e-3;
+    work(100);
     let mut at = [0.5; 4];
     let mut now = value(&at);
     for _ in 0..12 {
@@ -1954,6 +1981,7 @@ pub(super) fn between(
         crossed: false,
         rounding: 0.0,
         at: None,
+        near: None,
     }
     .run(accuracy, dec)
 }
@@ -1972,6 +2000,77 @@ pub(super) fn bodies(
         accuracy,
         dec,
     )
+}
+
+/// The nearest place of two bodies, and where they come within a length of each
+/// other, how deep they go into each other. A face may be off by a length of its
+/// own from the one it stands for, and then so may its edges.
+pub(super) fn fit(
+    model: &Model,
+    bodies: [BodyId; 2],
+    limit: f64,
+    loose: &dyn Fn(FaceId) -> f64,
+    meet: &mut dyn FnMut(&mut Decider) -> bool,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<(Nearest, Option<Fit>), Refusal> {
+    let sets = bodies.map(|body| (model.edges_of_body(body), model.faces_of_body(body)));
+    take_work();
+    let scratch = RefCell::new(None);
+    let [a, b] = &sets;
+    let sides = [
+        Side::new(model, &scratch, (&a.0, &a.1), dec)?,
+        Side::new(model, &scratch, (&b.0, &b.1), dec)?,
+    ];
+    let loose = sides.each_ref().map(|side| {
+        let mut off = vec![0.0_f64; side.things.len()];
+        for (at, thing) in side.things.iter().enumerate() {
+            if let What::Face(face) = thing.what {
+                off[at] = loose(face);
+                for (edge, _) in side.around(face) {
+                    off[edge] = off[edge].max(off[at]);
+                }
+            }
+        }
+        off
+    });
+    let near = |who: [usize; 2]| limit + loose[0][who[0]] + loose[1][who[1]];
+    let found = Search {
+        sides: &sides,
+        open: BinaryHeap::new(),
+        sequence: 0,
+        upper: f64::INFINITY,
+        crossed: false,
+        rounding: 0.0,
+        at: None,
+        near: Some(&near),
+    }
+    .run(accuracy, dec)?;
+    let off = found.at.map_or(0.0, |(what, _)| {
+        loose[0][sides[0].index[&what[0]]] + loose[1][sides[1].index[&what[1]]]
+    });
+    if found.hi > limit + off {
+        return Ok((found, None));
+    }
+    let mut deep = depth::Deep::new(&sides, bodies, limit, loose);
+    // A place that is deep in both costs little to find and settles the pair. The
+    // depth is measured only where neither that nor an exact proof does.
+    let (depth, loose) = if let Some(deeper) = deep.look(dec)? {
+        (deeper, off)
+    } else if meet(dec) {
+        (Depth::Exact, 0.0)
+    } else {
+        let (depth, beside) = deep.run(dec)?;
+        (depth, off.max(beside))
+    };
+    Ok((found, Some(Fit { depth, loose })))
+}
+
+/// How two bodies that come near each other fit.
+pub(super) struct Fit {
+    pub(super) depth: Depth,
+    /// How far the faces that meet may be from the ones they stand for.
+    pub(super) loose: f64,
 }
 
 #[cfg(test)]
@@ -2139,6 +2238,7 @@ mod tests {
                 crossed: false,
                 rounding: 0.0,
                 at: None,
+                near: None,
             };
             for _ in 0..12 {
                 let who = [0, 1].map(|side| next(sides[side].things.len()));
@@ -2234,6 +2334,7 @@ mod tests {
             crossed: false,
             rounding: 0.0,
             at: None,
+            near: None,
         };
         let face = |side: usize, flat: bool| {
             let found = |thing: &Thing| matches!(thing.what, What::Face(_)) && thing.flat == flat;

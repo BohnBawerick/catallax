@@ -938,7 +938,7 @@ impl Ctx<'_> {
                 }
                 let blind = matches!(depth, HoleDepth::Blind(_));
                 let made = match part {
-                    HolePart::Entry | HolePart::Wall => true,
+                    HolePart::Start | HolePart::Entry | HolePart::Wall => true,
                     HolePart::Floor => blind && (*tip == HoleTip::Flat || head.is_some()),
                     HolePart::Tip => blind && matches!(tip, HoleTip::Cone(_)),
                     HolePart::CounterboreWall | HolePart::CounterboreFloor => {

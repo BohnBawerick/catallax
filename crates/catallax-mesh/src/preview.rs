@@ -13,6 +13,7 @@ mod imported;
 mod numerical;
 mod region;
 mod shell;
+mod sides;
 #[cfg(test)]
 mod table;
 mod tolerant;

@@ -185,6 +185,7 @@ jobs:
             ci/install-edit-deps.py
             ci/edit-app.py
             ci/edit-app/
+            docs/interface-changes/
             .github/workflows/rounded-step-speed.yml
           sparse-checkout-cone-mode: false
       # The released application is kept in this repository as a git pack, so
@@ -300,6 +301,7 @@ jobs:
             ci/install-edit-deps.py
             ci/edit-app.py
             ci/edit-app/
+            docs/interface-changes/
             .github/workflows/rounded-step-speed.yml
           sparse-checkout-cone-mode: false
       # The released application is kept in this repository as a git pack, so

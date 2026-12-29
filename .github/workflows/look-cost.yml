@@ -1,0 +1,28 @@
+name: look cost
+on:
+  push:
+    branches: [scratch/cx-one-weight-mac]
+permissions:
+  contents: read
+jobs:
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p catallax-features --example guard_probe
+      - run: |
+          for part in nir-237 nir-238 nir-137 nir-139 nir-156 nir-199; do
+            url=$(jq -r "select(.part==\"$part\").url" tools/guard/public-parts.jsonl)
+            curl -sSfL "$url" -o "$part.step"
+            echo "{\"file\":\"$part.step\",\"chord\":\"0.01\",\"steps\":{\"open\":{}},\"saves\":\".\"}" > "$part.json"
+          done
+          ls nir-*.json | xargs -P 4 -I@ sh -c 'timeout 600 target/release/examples/guard_probe @ > @.log 2>&1'
+          for f in *.log; do echo "== $f"; cut -c1-300 $f; done

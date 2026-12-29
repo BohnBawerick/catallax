@@ -604,7 +604,10 @@ impl Lines<'_> {
             if met[face] || points > 1 && !self.regions[own].either && shells.contains(&root) {
                 continue;
             }
-            match self.through(face, points, dec)? {
+            let w0 = catallax_numbers::current_operation_work().used;
+            let told = self.through(face, points, dec)?;
+            eprintln!("LOOK line face {face} points {points} {}", catallax_numbers::current_operation_work().used - w0);
+            match told {
                 Told::Line(faces, table) => {
                     for face in faces {
                         met[face] = true;

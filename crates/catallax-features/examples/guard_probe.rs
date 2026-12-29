@@ -272,6 +272,14 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
 /// does. The second value says whether the opening left room for that.
 fn open(bytes: &[u8]) -> Result<(OpenedStep, bool), String> {
     let step = StepId::new("part").expect("an id");
+    let (tiers, all) = with_operation_budget(60_000_000, || {
+        let dec = &mut Decider::default();
+        let opened = open_step(bytes, &sha256_hex(bytes), &step, Default::default(), dec).ok()?;
+        let after = current_operation_work().used;
+        let _ = EditSolid::of_opened(&opened, &step, None, dec);
+        Some((opened.bodies().iter().map(|b| format!("{:?}", b.tier())).collect::<Vec<_>>(), after))
+    });
+    eprintln!("COST with room {tiers:?} in all {}", all.used);
     with_operation_budget(STEP, || {
         let dec = &mut Decider::default();
         let opened = open_step(bytes, &sha256_hex(bytes), &step, Default::default(), dec)

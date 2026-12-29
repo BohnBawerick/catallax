@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work};
+use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work, operation_work_left};
+use catallax_topology::numerical as n;
 
 use super::*;
 use crate::tolerant::{self, edit};
@@ -39,11 +40,12 @@ pub(super) struct Marks {
     unsure: BTreeMap<EntityId, UnsureSide>,
     /// The solids that were too much work to look at while the file is opened.
     unread: BTreeSet<EntityId>,
+    /// Whether that is so of all of them.
+    none_read: bool,
 }
 
-/// The work that looking at the solids of one file may take, a tenth of what a request
-/// has.
-const WORK: u64 = 2_000_000;
+/// The share of its work that a request may spend on looking at the solids of one file.
+const SHARE: u64 = 10;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -85,7 +87,7 @@ impl ParsedStep {
     /// Whether the marks of a solid are still those of its file, because it was too much
     /// work to look at it while the file is opened.
     pub(crate) fn sides_unread(&self, solid: EntityId) -> bool {
-        self.source.marks.unread.contains(&solid)
+        self.source.marks.none_read || self.source.marks.unread.contains(&solid)
     }
 
     /// The first of the faces that [`Self::unsure_side`] gives.
@@ -96,16 +98,26 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
-        let (scale, declarations, _) = match self.native_inventory(dec) {
-            Ok(inventory) => inventory,
-            Err(ImportRefusal::ResourceLimit) => return Err(ImportRefusal::ResourceLimit),
-            Err(_) => return Ok((self, false)),
+        let start = current_operation_work().used;
+        let most = operation_work_left().unwrap_or(n::DEFAULT_WORK) / SHARE;
+        let inventory = capped_attempt(|| {
+            cap_attempt(most);
+            Ok(self.native_inventory(dec))
+        });
+        let (scale, declarations, _) = match inventory {
+            Ok(Ok(inventory)) => inventory,
+            Ok(Err(ImportRefusal::ResourceLimit)) => return Err(ImportRefusal::ResourceLimit),
+            Ok(Err(_)) => return Ok((self, false)),
+            Err(_) => {
+                let Self { graph, mut source } = self;
+                Arc::make_mut(&mut source).marks.none_read = true;
+                return Ok((Self { graph, source }, true));
+            }
         };
         let mut marks = Marks {
             turned: self.source.marks.turned.clone(),
             ..Marks::default()
         };
-        let start = current_operation_work().used;
         let mut turns = BTreeMap::<EntityId, bool>::new();
         for solid in declarations {
             if solid.kind != ModelDeclarationKind::Solid {
@@ -116,7 +128,7 @@ impl ParsedStep {
             let spent = current_operation_work().used.saturating_sub(start);
             let looked = marks.unread.is_empty().then(|| {
                 capped_attempt(|| {
-                    cap_attempt(WORK.saturating_sub(spent));
+                    cap_attempt(most.saturating_sub(spent));
                     Ok(self.sides_of(id, &scale, dec))
                 })
             });

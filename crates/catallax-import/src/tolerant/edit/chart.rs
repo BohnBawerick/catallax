@@ -868,7 +868,15 @@ impl Chart {
         let limits = self.limits();
         let poles = Shape::of(&self.surface).poles;
         let mut open: Vec<(usize, bool)> = Vec::new();
-        for i in (0..2).filter(|i| self.periods[*i].is_none()) {
+        // A closed curve turned about an axis closes too, though its parameter has ends.
+        let shut = |i: usize| match &*self.surface {
+            Surface::Revolution { curve, range, .. } if i == 1 => {
+                let [from, to] = range.map(|v| curve.point(v));
+                dist(from, to) <= 1e-7
+            }
+            _ => false,
+        };
+        for i in (0..2).filter(|i| self.periods[*i].is_none() && !shut(*i)) {
             for (value, up) in limits[i].into_iter().zip([false, true]) {
                 let pole = |(_, axis, at): &(V, usize, f64)| {
                     *axis == i && (at - value).abs() <= 1e-9 * (1.0 + value.abs())

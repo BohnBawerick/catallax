@@ -16,9 +16,9 @@ Every closed solid, whatever made it: exact, fitted, freeform, opened or edited,
 
 ## Method
 
-- **Loops by the face they enclose.** A file says twice which side of its loops a face is on: by the sense of its normal and by the way of the loops. Where the two are at odds, or a neighbour travels a shared edge the same way, the signed area inside the loops tells which one is wrong. A ring or a ball is parted in two by its loops, and either part could be the face. There the seam tells, since it lies in the face. The fewest normals are turned.
-- **Shells by their place.** A line from a point of a shell tells how many other shells it lies in, and so which way it has to look. One shell alone looks outward. The flags of the file are not asked.
-- **Followed edges.** An edge where two surfaces meet is followed in steps that start from the size of all other edges and from how the surfaces bend. Every step is charged.
+- **The material side of every face, from where the faces lie.** A file says it by the sense of a face, the order of its loops and the flags of their bounds, and gets each of them wrong at times. None is asked. The loops, whatever way they are written, part the surface in two (Jordan), and the face is the part without an outside in it, or the one its seam lies in. Neighbours go along a shared edge opposite ways. And along any line the boundary goes in and out in turn: a line through each face says which way it looks. This is done once, where a file is read, so exact, fitted and opened bodies all start from the same marks.
+- **Where the faces leave a choice.** A ball cut by a plane has the same edge as its cap. Then the marks of the file choose, if every mark of the body is right for that choice. In a file with a wrong mark, a ball or ring face counts only if its own marks and a smooth run from the face beside it say the same. Else there is no weight, and the face is named.
+- **Followed edges.** An edge where two surfaces meet is followed in steps that start from the size of all other edges and from how the surfaces bend. Where the surfaces touch at both ends of it, it is followed from a point between. Every step is charged.
 - **Faces to edges.** By the divergence theorem every property is a sum over the faces. By Green's theorem the share of a face is an integral along its edges, in the parameters of its surface (Gonzalez-Ochoa, McCammon and Peters 1998; Gunderman, Weiss and Evans 2021). Whole stretches between knots are summed once and read by interpolation in Chebyshev points.
 - **Edges by their nearest points.** The place of an edge on a face, and how fast it moves, come from the shared evaluator. A boundary that goes round a pole, a tip or a ring is put together from its turns.
 - **Adaptive quadrature.** Gauss and Kronrod with 7 and 15 points, with QUADPACK's estimate. A stretch ends where an edge crosses a knot.
@@ -85,6 +85,26 @@ A review found three faults that none of the sets above show, and two errors sta
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the files, each as written and with its normals turned, and four of the pairs.
 
+### Files with wrong marks
+
+A second review turned single flags of flat faces and found wrong weights stated as sure. The rule of that time compared signed areas and let most faces decide. Lines replaced it.
+
+4,666 files of 39 kinds of part from OpenCASCADE: bosses, blind holes, rounded rims, feet and corners, grooves, rings, caps, hollows in hollows, turned splines and spline copies, each also mirrored or tilted. Every sense and every bound flag is turned alone on the plain parts, and in groups and at random on all. A part of the files has no seams.
+
+| Files | Right | No sure weight | Wrong |
+| --- | ---: | ---: | ---: |
+| With seams, as written | 117 | 0 | 0 |
+| With seams, marks turned | 2,312 | 225 | 0 |
+| Without seams, flags right | 50 | 0 | 0 |
+| Without seams, flags as OpenCASCADE wrote them for the seams | 35 | 15 | 0 |
+| Without seams, marks turned | 925 | 984 | 3 |
+
+The three are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
+
+1,279 public files with 3,732 solids: no volume changed. One body of the 161 of `tur-001` opens as loose surfaces now, at the limit of 20 million units. Looking at the marks takes 100,000 units for a file on average and is capped at two million. A body past that is looked at when it is weighed.
+
+[`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
+
 ### Proofs
 
 Whole mass properties of rounds on a spline wall, on one GitHub runner, before and after. The volume alone was never slow: 1.2 to 9.8 million units, unchanged.
@@ -109,12 +129,12 @@ What is left is the area of the trimmed spline faces, 16 to 90 million units. It
 - **Same accuracy, other digits:** 92 of the 477 recorded answers, all in the centre. It is summed until it is good for the size of the part, not further.
 - **Closer:** one, which missed the accuracy before.
 - **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for ([trade-offs](../../tools/checks/trade-offs.json)).
-- **Opened solids:** hollows that a file marks the other way round are empty now. They were material. A solid whose file turns every normal inwards opens as the solid it is. Rounds on a ring face with a wrong flag are the round and not the rest of the ring, also in what is built on them and saved.
+- **Opened solids:** hollows that a file marks the other way round are empty now. They were material. A solid whose file turns every normal inwards opens as the solid it is. Rounds on a ring face with a wrong flag are the round and not the rest of the ring, also in what is built on them and saved. A file that wrote a face the wrong way round is not given out as a result.
 
 ## Limits
 
 - The stated error is an estimate and no proof.
-- A ring or ball face with no seam, whose loops are at odds with its neighbours, does not tell which statement is wrong. It is taken for one like most other faces of its shell.
+- A file with a wrong mark, and with a ball or ring face that has no seam and no smooth neighbour, has no sure weight. One whose marks are all right for another solid is that solid.
 - An opened solid with a surface left loose has no weight. Two of the 161 bodies of `tur-001` open so at the limit of 20 million units.
 - An error of a body from a loose file is as large as the file is loose. A battery holder of thin walls with gaps of 0.015 mm states 2 %.
 

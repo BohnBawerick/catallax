@@ -389,13 +389,13 @@ def main():
     scoreboard_command.add_argument('--repeats', type=int, default=1)
     scoreboard_command.add_argument('--max-work', type=int, default=100_000_000)
     scoreboard_command.add_argument('--timeout', type=float, default=120)
-    scoreboard_command.add_argument('--machine-class', default='work PC, shared')
+    scoreboard_command.add_argument('--machine-class', default='shared development host')
     scoreboard_command.add_argument('--part', action='append',
                                     help='smoke runs only: exact case name such as P2-collar.json, '
                                          'phase2/P9-lofted-duct.json or census/00000131.json')
     census_command = commands.choices['census']
     # Two workers and a per-observer cap keep one huge source (00005642 peaks at
-    # 4.6 GB) from exhausting the shared 20 GB work PC.
+    # 4.6 GB) from exhausting a shared 20 GB machine.
     census_command.add_argument('--max-rss-mb', type=int, default=6144,
                                 help='kill one observer above this resident memory and record it as out of memory')
     args = parser.parse_args()

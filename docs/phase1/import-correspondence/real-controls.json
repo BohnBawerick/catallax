@@ -3,7 +3,7 @@
   "binary_sha256": "e8d0d3df5666b6d81755af29bedf13af9e5787cd338ac16682776d410194fdaa",
   "entity_id_offset": 1000000000,
   "geometry_changed": false,
-  "platform": "Linux work-PC",
+  "platform": "Linux shared host",
   "rows": [
     {
       "model_id": "00000131",

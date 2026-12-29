@@ -62,6 +62,9 @@ impl Carrier for Skin<'_> {
     }
 }
 
+/// The refusal of a closed solid without a volume above zero.
+pub(crate) const NO_VOLUME: &str = "tolerant.no-volume";
+
 struct Along<'a>(&'a Curve);
 
 impl Path for Along<'_> {
@@ -93,6 +96,36 @@ impl Solid {
         if let Some(why) = &self.unsure {
             return Err(Refusal::new("measure.side-not-sure", why.clone()));
         }
+        weigh::weigh(&self.boundary(), within, dec)
+    }
+
+    /// Refuses a closed solid that holds no volume, or less than none: its faces look
+    /// into it, so it is not the solid that it is given out for, whatever made it so.
+    ///
+    /// It is weighed coarsely. One that cannot be weighed, or not within a small part of
+    /// what a request has, is not judged.
+    pub fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal> {
+        const WITHIN: f64 = 1e-3;
+        const WORK: u64 = catallax_topology::numerical::DEFAULT_WORK / 20;
+        let found = catallax_numbers::capped_attempt(|| {
+            catallax_numbers::cap_attempt(WORK);
+            weigh::volume(&self.boundary(), WITHIN, dec)
+        });
+        match found {
+            Ok(volume) if volume.value <= 0.0 => Err(Refusal::new(
+                NO_VOLUME,
+                format!(
+                    "the result holds {:.6} cubic millimetres: its faces look into it, so it \
+                     is not a solid",
+                    volume.value
+                ),
+            )),
+            Err(refusal) if refusal.code == "numbers.deadline" => Err(refusal),
+            _ => Ok(()),
+        }
+    }
+
+    fn boundary(&self) -> Boundary<'_> {
         let mut out = Boundary::default();
         for edge in &self.edges {
             out.edges.push(weigh::Edge {
@@ -125,6 +158,6 @@ impl Solid {
                 tolerance: face.tol,
             });
         }
-        weigh::weigh(&out, within, dec)
+        out
     }
 }

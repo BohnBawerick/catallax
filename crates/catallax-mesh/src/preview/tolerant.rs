@@ -18,10 +18,12 @@ use catallax_import::{
     },
 };
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
+use catallax_topology::BodyKind;
 
 use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    looking_out,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, bends, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, turns_far,
@@ -599,6 +601,12 @@ fn preview_body(
                 reason.code,
                 reason.detail,
             );
+        }
+        // Of a body that could be either of two solids, the faces are drawn as they are
+        // marked.
+        let solid = import.bodies()[index].kind() == BodyKind::Solid;
+        if solid && import.unsure_side(index).is_none() {
+            return looking_out(mesh, &coarser);
         }
         return Ok(mesh);
     }

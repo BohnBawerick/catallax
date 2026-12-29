@@ -583,6 +583,16 @@ impl TolerantImport {
         self.source
             .definition_of(std::slice::from_ref(&body.body), dec)
     }
+    /// The face of a body whose material side nothing tells for sure, if it has one. See
+    /// [`super::opened::OpenedStep::unsure_side`].
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        let body = self.bodies.get(index)?;
+        if let Some(Err(side)) = body.sided() {
+            return Some(side);
+        }
+        let id = body.name().strip_prefix('#')?.parse().ok()?;
+        self.parsed.unsure_side(id)
+    }
     /// All measured tolerances, samples, repairs and limitations.
     pub fn evidence(&self) -> &TolerantEvidence {
         &self.evidence
@@ -630,6 +640,7 @@ impl TolerantImport {
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
+        super::edit::check_volume(self, body, dec)?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
         let (root, _) = step::standalone_frame(
             self,

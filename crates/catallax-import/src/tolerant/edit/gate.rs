@@ -1982,6 +1982,7 @@ fn read_bodies(
             }
         };
         solid.measure_told(&|_| true, &mut tell, dec)?;
+        solid.check_volume(dec)?;
         measured.push(gaps);
         all.append(&solid);
     }

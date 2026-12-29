@@ -2,10 +2,11 @@
 use std::{cell::RefCell, collections::BTreeMap};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_topology::numerical::NumericalBody;
+use catallax_topology::{BodyKind, numerical::NumericalBody};
 
 use super::{
     imported::{Node, SurfaceSamples, push},
+    looking_out,
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
     sides::Shared,
@@ -77,6 +78,7 @@ pub(super) fn preview(
             ..options.clone()
         };
         match refund_on_refusal(|| within(body, &coarser, dec)) {
+            Ok(mesh) if body.kind() == BodyKind::Solid => return looking_out(mesh, &coarser),
             Ok(mesh) => return Ok(mesh),
             Err(reason) if limited(&reason) => {
                 limit.get_or_insert(reason);

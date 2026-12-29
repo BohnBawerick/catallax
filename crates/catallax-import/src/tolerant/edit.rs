@@ -685,6 +685,36 @@ pub fn weigh_opened(
     Ok((weight, names.split_off(last)))
 }
 
+/// Refuses to save a solid of a file that holds no volume. Where the faces of a body were
+/// looked at as its file was opened, they look out of it or nothing is said of it, and
+/// that is not asked again. The rest was too much work then.
+pub(super) fn check_volume(
+    import: &admission::TolerantImport,
+    body: &admission::TolerantSolid,
+    dec: &mut Decider,
+) -> Result<(), super::Error> {
+    let id = body.name().strip_prefix('#').and_then(|id| id.parse().ok());
+    let looked =
+        body.sided().is_some() || !id.is_some_and(|id| import.parsed_source().sides_unread(id));
+    if looked || body.kind() != BodyKind::Solid {
+        return Ok(());
+    }
+    let read = read::source_body(
+        body.definition(),
+        import.parsed_source(),
+        import.source().mm_per_unit(),
+        import.angles(),
+        &|_| Vec::new(),
+        dec,
+    );
+    match read {
+        Ok(solid) => Ok(solid.check_volume(dec)?),
+        // What cannot be read here is written as the file has it.
+        Err(refusal) if refusal.code == "numbers.deadline" => Err(refusal.into()),
+        Err(_) => Ok(()),
+    }
+}
+
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
 /// `None` for a body that cannot be read as a solid.
 pub(crate) fn sides_of(

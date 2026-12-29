@@ -419,7 +419,13 @@ fn put_right(
     }
     let looked = catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(WORK);
-        Ok(super::edit::sides_of(body, file.parsed, file.scale, file.angles, dec))
+        Ok(super::edit::sides_of(
+            body,
+            file.parsed,
+            file.scale,
+            file.angles,
+            dec,
+        ))
     });
     let Ok(found) = looked else {
         return Ok(None);

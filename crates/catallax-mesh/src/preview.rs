@@ -161,6 +161,43 @@ impl PreviewMesh {
     }
 }
 
+/// Refuses the drawing of a solid that holds less than nothing: every triangle looks into
+/// it, so it is not the solid that it is given out for. A drawing with something left out
+/// or an open side says nothing, and neither does one that is as thin as its chords.
+/// `options` are those it was drawn with. An exact solid is measured with a proof instead.
+fn looking_out<F, E>(
+    mesh: PreviewMesh<F, E>,
+    options: &PreviewOptions,
+) -> Result<PreviewMesh<F, E>, Refusal> {
+    let Some(origin) = mesh.positions.first().filter(|_| mesh.omitted.is_empty()) else {
+        return Ok(mesh);
+    };
+    let sub = |a: [f64; 3], b: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let (mut volume, mut area, mut open) = (0.0, 0.0, [0.0; 3]);
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.vertices.map(|at| sub(mesh.positions[at], origin));
+        let ([p, q], mut normal) = ([sub(b, &a), sub(c, &a)], [0.0; 3]);
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            normal[i] = 0.5 * (p[j] * q[k] - p[k] * q[j]);
+            open[i] += normal[i];
+        }
+        volume += (0..3).map(|i| a[i] * normal[i]).sum::<f64>() / 3.0;
+        area += normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+    }
+    let closed = open.iter().all(|x| x.abs() <= 1e-6 * area);
+    if closed && volume < -area * options.chord_tolerance.to_f64_nearest() {
+        return Err(Refusal::new(
+            "mesh.preview-no-volume",
+            format!(
+                "the body holds {volume:.6} cubic millimetres as it is drawn: its faces look \
+                 into it, so it is not a solid"
+            ),
+        ));
+    }
+    Ok(mesh)
+}
+
 fn validate(options: &PreviewOptions) -> Result<(), Refusal> {
     if options.chord_tolerance <= Rational::zero()
         || options.max_vertices < 4

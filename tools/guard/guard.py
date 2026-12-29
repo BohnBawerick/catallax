@@ -446,7 +446,7 @@ TIMED, TIMED_PARTS = range(6, 21), 16
 def alike(old, new):
     """Whether two probes did the same work for a step: both answers say the same, or both refuse alike."""
     return (old['is'] == new['is'] and old.get('code') == new.get('code')
-            and not worse(old, new) and not worse(new, old))
+            and not worse(old, new, fault=True) and not worse(new, old, fault=True))
 
 
 def least(probes, job):

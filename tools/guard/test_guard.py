@@ -71,6 +71,12 @@ class Speed(unittest.TestCase):
         self.assertEqual(self.least(old, {**old, 'move': (SOLID, 9.0)}), ([3.0, 3.0], ['move']))
         self.assertEqual(self.least(old, {**old, 'move': (SOLID, 9.0), 'cut': (SOLID, 6.0)}), ([3.0, 7.0], ['move']))
 
+    def test_a_known_fault_is_like_itself(self):
+        fault = changed(file=900.0)
+        self.assertTrue(guard.worse(fault, fault))
+        self.assertTrue(guard.alike(fault, fault))
+        self.assertFalse(guard.alike(fault, changed(file=950.0)))
+
     def test_a_step_that_one_probe_does_not_know_or_answers_otherwise_is_left_out(self):
         old = {'open': (SOLID, 1.0), 'cut': (SOLID, 2.0)}
         new = {'open': (SOLID, 1.0), 'cut': (changed(volume=900.0), 5.0), 'move': (SOLID, 9.0)}

@@ -124,8 +124,8 @@ To cut a part, delete its lines but the `"open"` one and put
 
 `guard full` (`.github/workflows/guard-full.yml`, each Sunday and by hand) runs every
 public source, the turned parts and everything `make_parts.py` writes, on a
-base and on the branch, judges both by OpenCASCADE and reports each answer that
-is worse on the branch. It needs no recorded list. On a Sunday the base is main of a week before. Start it by hand before a
+base and on the branch, judges both by OpenCASCADE and fails on each answer that
+is worse on the branch. What both have wrong in the same way it names on a line of its own. It needs no recorded list. On a Sunday the base is main of a week before. Start it by hand before a
 release and when a change is large.
 
 ## The speed

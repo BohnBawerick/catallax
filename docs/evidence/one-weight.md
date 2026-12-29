@@ -140,7 +140,7 @@ What is left is the area of the trimmed spline faces, 16 to 90 million units. It
 
 - **Same accuracy, other digits:** 92 of the 477 recorded answers, all in the centre. It is summed until it is good for the size of the part, not further.
 - **Closer:** one, which missed the accuracy before.
-- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for ([trade-offs](../../tools/checks/trade-offs.json)).
+- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for.
 - **Opened solids:** hollows that a file marks the other way round are empty now. They were material. A solid whose file turns every normal inwards opens as the solid it is. Rounds on a ring face with a wrong flag are the round and not the rest of the ring, also in what is built on them and saved. A file that wrote a face the wrong way round is not given out as a result.
 
 ## Limits

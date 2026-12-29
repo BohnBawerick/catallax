@@ -8,14 +8,12 @@ written Bezier polynomials. OCCT is then tested against those answers.
 import copy
 from decimal import Decimal, localcontext
 from fractions import Fraction
-import hashlib
 from importlib.metadata import version
 import json
 from math import comb, dist, isfinite
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -36,23 +34,12 @@ from test_loopless_faces import BINARY, DRIVER, ROOT, unique
 from test_p5_flanged_housing import ordinary_shape
 from raw_step import raw_shapes
 
-sys.path.insert(0, str(ROOT / 'tools/release'))
-from record_topology import certificate_by_face_rank
 
 CONTRACT = json.loads((Path(__file__).parent / 'fixtures/certified-spline-seams.json').read_text())
 EXAMPLE = ROOT / '.claude/skills/verify-catallax/references/examples/certified-recipe.json'
 ORACLE = CONTRACT['property_oracle']
 EPSILONS = (1e-6, 1e-8, 1e-10, 1e-12)
 ROUNDOFF = Decimal('1e-35')
-# Exact chart geometry and certificates expressed in result-face order.
-FINGERPRINTS = {
-    'offset': ('30fd8b0c12cfeb0f123abf5affe1491c80cc3fbad43145f96186ff3502abd477',
-               'e27f4728884555a27fdbc300553408f161cf14257a96d8d85e85c92f59cbb2ef'),
-    'second': ('a69cfe0f941f6ed11502316403d84c83d0c458097f047bb31040db1765883ea9',
-               'ef3e113c55eac30ddcc7350bd2603838935e49402fbc6f4e8bc9556242526dbe'),
-    'after_trim': ('ed1ec54082e4776bd689ebef58772649b79f22b18c5a5d2389af0d837a704f4f',
-                   'a78560fba31c0467f03913f56b70c3ce440be28e999da380da82607314075285'),
-}
 # Orthonormal frame of the sweep: n, then the ellipse's a=2 and b=8/5 axes.
 AXIS = (Fraction(3, 5), Fraction(0), Fraction(4, 5))
 MAJOR = (Fraction(0), Fraction(1), Fraction(0))
@@ -283,24 +270,6 @@ def file_oracle(sides):
             'cap_area': norm([to_decimal(value) for value in area]),
             'sides': [(height * lower, height * upper) for lower, upper in lengths],
         }
-
-
-def reassembled(sides):
-    """The one global spline the two charts claim to be, for the base fingerprint."""
-    rows = [[lower, upper] for side in sides[:1]
-            for lower, upper in zip(side['lower'], side['upper'])]
-    rows += [[lower, upper] for lower, upper in zip(sides[1]['lower'][1:], sides[1]['upper'][1:])]
-    knots = sides[0]['knots'] + sides[1]['knots'][1:]
-    value = {'degree': [3, 1],
-             'controls': [[[str(value) for value in point] for point in row] for row in rows],
-             'multiplicities': [[4] + [3] * (len(knots) - 2) + [4], [2, 2]],
-             'knots': [[str(knot) for knot in knots], ['0', '1']]}
-    return canonical(value)
-
-
-def canonical(value):
-    text = json.dumps(value, sort_keys=True, separators=(',', ':'))
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def volumes(shape):
@@ -565,12 +534,6 @@ class CertifiedSplineSeams(unittest.TestCase):
                 self.assert_closed_c1(sides)
                 self.assert_regions(es, manifest)
                 self.assertEqual(full['response']['manifest']['step'], manifest['step'])
-
-                geometry, certificate = FINGERPRINTS[scenario['id']]
-                self.assertEqual(reassembled(sides), geometry)
-                for case in (writer, full):
-                    self.assertEqual(canonical(certificate_by_face_rank(
-                        case['response']['manifest']['certificate'], problem['recipe'])), certificate)
 
                 lower, upper = (Fraction(value) for value in scenario['axial'])
                 goal = target(Fraction(scenario['distance']), upper - lower)

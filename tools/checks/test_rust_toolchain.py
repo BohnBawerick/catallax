@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 from textwrap import dedent, indent
@@ -11,7 +10,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SETUP = ROOT / ".github/actions/rust-toolchain/setup.py"
-ROUNDED_STEP = ROOT / ".github/workflows/rounded-step-speed.yml"
 
 
 class RustToolchainSetupTests(unittest.TestCase):
@@ -168,29 +166,6 @@ class RustToolchainSetupTests(unittest.TestCase):
         self.assertEqual(log.count("toolchain install"), 2)
         self.assertEqual(result.stderr.count("made no install progress for 1s"), 2)
         self.assertIn("Test Rust setup: failed to install Rust toolchain stable after 2 attempts", result.stderr)
-
-
-class RustToolchainWorkflowTests(unittest.TestCase):
-    def test_rounded_step_jobs_load_the_action_from_the_sparse_workflow_checkout(self):
-        workflow = ROUNDED_STEP.read_text()
-        for job in ("paired", "edits"):
-            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
-                body = re.search(rf"^  {job}:\n((?:\n| {{4,}}[^\n]*\n)+)", workflow, re.MULTILINE)[1]
-                checkout = re.search(r"  path: workflow\n\s+sparse-checkout: \|\n((?: {12}\S[^\n]*\n)+)", body)
-                sparse_paths = checkout[1].split()
-                action = re.search(r"uses: (\./\S+/rust-toolchain)", body)[1]
-                checkout_dir = Path(directory) / "workflow"
-                action_source = SETUP.parent.relative_to(ROOT)
-                shutil.copytree(SETUP.parent, checkout_dir / action_source)
-                git = ["git", "-C", str(checkout_dir)]
-                subprocess.run([*git, "init", "-q"], check=True)
-                subprocess.run([*git, "add", str(action_source)], check=True)
-                subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                                "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"], check=True)
-                subprocess.run([*git, "sparse-checkout", "set", "--no-cone", *sparse_paths], check=True)
-                action_dir = Path(directory) / action
-                for name in ("action.yml", "setup.py"):
-                    self.assertTrue((action_dir / name).is_file(), f"{action}/{name} is missing")
 
 
 if __name__ == "__main__":

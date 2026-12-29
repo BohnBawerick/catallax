@@ -1,7 +1,11 @@
 """What counts as a worse answer, and what a branch may not quietly change."""
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import guard
+import truth
 
 SOLID = {'is': 'exact', 'solids': 1, 'volume': 1000.0, 'within': 0.5, 'closed': 'closed', 'reopen': 'exact',
          'read': True}
@@ -46,6 +50,82 @@ class Worse(unittest.TestCase):
             self.assertEqual(guard.worse(refused, new), [])
         self.assertEqual(guard.worse(changed(**{'is': 'approx'}, closed='open'), SOLID), [])
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
+
+
+class Stuck(unittest.TestCase):
+    def test_a_part_is_measured_against_its_neighbours(self):
+        parts = {name: [{'step': 'open', 'cpu': 30}] for name in 'abcde'}
+        slow_machine = {name: 75.0 for name in parts}
+        self.assertEqual(guard.stuck(parts, slow_machine), [])
+        self.assertEqual(len(guard.stuck(parts, {**slow_machine, 'c': 400.0})), 1)
+        self.assertEqual(guard.stuck({'a': [{'step': 'open', 'cpu': 1}]}, {'a': 5.0}), [])
+
+
+class Speed(unittest.TestCase):
+    """Two engines, each with its own probe, are timed on the work that both do."""
+    REFUSED = {'is': 'refused', 'code': 'direct.neighbourhood'}
+
+    def least(self, old, new):
+        """`old` and `new` give each step's answer and its processor seconds."""
+        def probe(binary, job):
+            did = {step: binary[step] for step in job['steps'] if step in binary}
+            return ([{'step': step, 'answer': answer} for step, (answer, _) in did.items()], None,
+                    sum(seconds for _, seconds in did.values()))
+        with mock.patch.object(guard, 'probe', probe):
+            return guard.least((old, new), {'steps': {'open': None, 'cut': [], 'move': []}})
+
+    def test_slower_work_shows_and_more_work_does_not(self):
+        old = {'open': (SOLID, 1.0), 'cut': (SOLID, 2.0), 'move': (self.REFUSED, 0.0)}
+        self.assertEqual(self.least(old, {**old, 'cut': (SOLID, 6.0)}), ([3.0, 7.0], []))
+        self.assertEqual(self.least(old, {**old, 'move': (SOLID, 9.0)}), ([3.0, 3.0], ['move']))
+        self.assertEqual(self.least(old, {**old, 'move': (SOLID, 9.0), 'cut': (SOLID, 6.0)}), ([3.0, 7.0], ['move']))
+
+    def test_a_known_fault_is_like_itself(self):
+        fault = changed(file=900.0)
+        self.assertTrue(guard.worse(fault, fault))
+        self.assertTrue(guard.alike(fault, fault))
+        self.assertFalse(guard.alike(fault, changed(file=950.0)))
+
+    def test_a_step_that_one_probe_does_not_know_or_answers_otherwise_is_left_out(self):
+        old = {'open': (SOLID, 1.0), 'cut': (SOLID, 2.0)}
+        new = {'open': (SOLID, 1.0), 'cut': (changed(volume=900.0), 5.0), 'move': (SOLID, 9.0)}
+        self.assertEqual(self.least(old, new), ([1.0, 1.0], ['cut', 'move']))
+        self.assertIsNone(self.least({'open': (self.REFUSED, 0.0)}, new)[0])
+
+
+class SavedFiles(unittest.TestCase):
+    def test_a_file_that_stops_the_judge_costs_no_other_its_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            judge = Path(folder) / 'judge.py'
+            judge.write_text('import json, os, signal, sys\n'
+                             'for path in json.loads(sys.argv[2]):\n'
+                             '    if path in ("ABRT", "XCPU"):\n'
+                             '        os.kill(os.getpid(), getattr(signal, "SIG" + path))\n'
+                             '    print("@" + json.dumps([path, 5.0]), flush=True)\n')
+            with mock.patch.object(truth, '__file__', str(judge)):
+                read = truth.file_volumes(['a', 'ABRT', 'b', 'XCPU', 'c'])
+        self.assertEqual(read, {'a': 5.0, 'ABRT': 0.0, 'b': 5.0, 'XCPU': None, 'c': 5.0})
+        self.assertIn('does not finish', guard.worse(SOLID, changed(file=None))[0])
+        self.assertIn('reads 0', guard.worse(SOLID, changed(file=0.0))[0])
+
+
+class Anew(unittest.TestCase):
+    def test_a_changed_judge_moves_only_what_it_reads_otherwise(self):
+        rows = {(step, 'open'): {'part': step, 'step': 'open', 'answer': SOLID, 'truth': 990.0, 'truth_by': by}
+                for step, by in (('moved', 'occt'), ('same', 'occt'), ('lost', 'occt'), ('ours', 'formula'))}
+        given = {'moved': 1000.0, 'same': 990.001}
+
+        def judge(rows):
+            for (part, _), row in rows.items():
+                if 'truth' not in row and part in given:
+                    row['truth'] = given[part]
+            return []
+        with mock.patch.object(truth, 'add_truths', judge):
+            moved, _ = truth.anew(rows)
+        self.assertEqual(moved, ['moved open: 990.0 -> 1000.0'])
+        self.assertEqual(list(rows['same', 'open']), ['part', 'step', 'answer', 'truth', 'truth_by'])
+        self.assertEqual({part: row['truth'] for (part, _), row in rows.items()},
+                         {'moved': 1000.0, 'same': 990.0, 'lost': 990.0, 'ours': 990.0})
 
 
 class Truth(unittest.TestCase):

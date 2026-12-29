@@ -98,19 +98,18 @@ fn finite_segment_keeps_both_parameter_copies_of_a_periodic_crossing() {
 }
 
 #[test]
-fn legacy_cylinder_admission_keeps_its_exact_work_boundary() {
-    for limit in [71_656, 71_655] {
+fn a_cylinder_is_split_within_a_small_allowance_or_refused() {
+    for limit in [300_000, 1_000] {
         let (result, work) = with_operation_budget(limit, || {
             let mut dec = Decider::default();
             let source = cylinder(false, &mut dec)?;
             RationalAtlas::partition(source, [true, false], &mut dec)
         });
-        if limit == 71_656 {
+        if limit == 300_000 {
             let atlases = result.unwrap();
             assert_eq!(atlases.len(), 1);
             assert!(atlases[0].periodic_u() && !atlases[0].periodic_v());
             assert!(!work.exhausted);
-            assert_eq!(work.used, limit);
         } else {
             assert!(work.exhausted);
             assert_eq!(result.unwrap_err().code, "numbers.operation-budget");

@@ -9,7 +9,7 @@ merge_tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(merge_tests)
 
 ITEMS = [{'item': 'Holes', 'proof': 'A block', 'truth': 'A formula',
-          'tests': ['catallax-features no_such_file::holes', 'catallax-mesh preview::table::faces']}]
+          'tests': ['catallax-features no_such_file::no_such_test', 'catallax-mesh preview::table::nor_this_one']}]
 
 
 class MergeTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(merge_tests.verdict(ITEMS, {test: True for test in ITEMS[0]['tests']}), [])
         broken = '\n'.join(merge_tests.verdict(ITEMS, {ITEMS[0]['tests'][0]: False}))
         self.assertIn('Holes', broken)
-        self.assertIn('no_such_file::holes failed', broken)
+        self.assertIn('no_such_file::no_such_test failed', broken)
         self.assertNotIn('preview::table', broken)
 
     def test_slow_tests_run_only_when_listed(self):

@@ -551,7 +551,7 @@ fn a_ball_whose_edges_pass_beside_its_pole_weighs_what_its_formula_says() {
         a * b * c + 4.0 * (a * b + b * c + c * a) + 4.0 * PI * (a + b + c) + 32.0 / 3.0 * PI;
     // A ball of 10 mm less a bore of 3 mm, 5 mm off its middle: the height of the ball
     // summed over the bore by the rule of Gauss with 40 and with 60 places.
-    let bored = 3716.935_553_373_1;
+    let bored = 3_716.935_553_373_1;
     for (name, text, volume) in [
         ("slice", file!("ball-slice-beside-its-pole"), slice),
         (

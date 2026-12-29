@@ -976,12 +976,9 @@ impl Patch {
         next.samples = Samples::default();
         next
     }
-    /// The same closed surface with its borders in direction `i` moved to
-    /// `cut`. The old seam becomes an inner knot of full multiplicity.
-    ///
-    /// The same surface with its two parameters the other way round, so that its
-    /// normal looks the other way.
-    pub fn turned_over(&self) -> Self {
+    /// The same surface with its first parameter for its second. Its normal looks the
+    /// other way.
+    pub fn swapped(&self) -> Self {
         fn across<T: Copy>(rows: &[Vec<T>]) -> Vec<Vec<T>> {
             (0..rows[0].len())
                 .map(|j| rows.iter().map(|row| row[j]).collect())
@@ -996,6 +993,25 @@ impl Patch {
             samples: Default::default(),
         }
     }
+    /// The same surface with its first parameter run backwards between the same ends.
+    /// Its normal looks the other way.
+    pub fn backwards(&self) -> Self {
+        let [from, to] = self.domain()[0];
+        let mut out = self.clone();
+        out.samples = Default::default();
+        out.controls.reverse();
+        if let Some(weights) = &mut out.weights {
+            weights.reverse();
+        }
+        out.knots[0].reverse();
+        for knot in &mut out.knots[0] {
+            *knot = from + (to - *knot);
+        }
+        out
+    }
+    /// The same closed surface with its borders in direction `i` moved to
+    /// `cut`. The old seam becomes an inner knot of full multiplicity.
+    ///
     /// The parameter goes on from `cut` for one turn, wherever `cut` is. A
     /// reader that finds the start of an edge by whole turns may find it a last
     /// digit before the end, and reads the edge from there on.

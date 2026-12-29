@@ -26,15 +26,23 @@ pub(crate) fn body(
             let patch = Surface::Patch(turned(&curve.spline(range), &f));
             solid.faces[i].surface = Arc::new(patch);
         }
-        // OpenCASCADE reads a face that looks against its spline surface as another
-        // part of it, whichever way its boundary is listed. So none does.
+        // OpenCASCADE takes both copies of a seam for one where a spline surface closes
+        // in its second parameter, or its face looks against it. So each is written
+        // closing in its first, and looking out.
         let face = &mut solid.faces[i];
-        if !face.same
-            && let Surface::Patch(patch) = &*face.surface
-        {
-            face.surface = Arc::new(Surface::Patch(patch.turned_over()));
-            face.same = true;
+        let Surface::Patch(patch) = &*face.surface else {
+            continue;
+        };
+        let swap = patch.closed() == [false, true];
+        if !swap && face.same {
+            continue;
         }
+        let mut patch = if swap { patch.swapped() } else { patch.clone() };
+        if swap == face.same {
+            patch = patch.backwards();
+        }
+        face.surface = Arc::new(Surface::Patch(patch));
+        face.same = true;
     }
     seams(&mut solid, dec)?;
     // The boundaries and their paths are those of the STEP file. A reader that is

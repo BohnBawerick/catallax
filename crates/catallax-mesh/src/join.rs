@@ -51,14 +51,17 @@ fn one(a: P, b: P) -> bool {
 
 /// Whether a triangle has no area in 32 bit numbers.
 fn flat(corners: [P; 3]) -> bool {
-    let [a, b, c] = corners.map(|p| p.map(|v| f64::from(v as f32)));
+    let short = corners.map(|p| p.map(|v| f64::from(v as f32)));
+    normal(short).iter().all(|x| *x == 0.0)
+}
+
+fn normal([a, b, c]: [P; 3]) -> P {
     let (u, v) = (sub(b, a), sub(c, a));
-    let normal = [
+    [
         u[1] * v[2] - u[2] * v[1],
         u[2] * v[0] - u[0] * v[2],
         u[0] * v[1] - u[1] * v[0],
-    ];
-    normal.iter().all(|x| *x == 0.0)
+    ]
 }
 
 fn root(into: &mut [usize], mut at: usize) -> usize {
@@ -74,16 +77,29 @@ fn sides(corners: [usize; 3]) -> [(usize, usize); 3] {
     [(a, b), (b, c), (c, a)]
 }
 
-/// How many sides lack their other hand, and how many are used twice one way.
-fn faults(triangles: &[Corners]) -> [usize; 2] {
-    let mut uses = BTreeMap::<(usize, usize), usize>::new();
-    for side in triangles.iter().flat_map(|t| sides(t.at)) {
-        *uses.entry(side).or_default() += 1;
+/// How many sides lack their other hand, how many are used twice one way, and at how
+/// many two triangles lie on each other, as the two sheets of a plate do that has lost
+/// its thickness.
+fn faults(triangles: &[Corners], at: &[P]) -> [usize; 3] {
+    let mut uses = BTreeMap::<(usize, usize), (usize, Option<P>)>::new();
+    for t in triangles {
+        let corners = t.at.map(|v| at[v]);
+        let normal = (!flat(corners)).then(|| normal(corners));
+        for side in sides(t.at) {
+            uses.entry(side).or_insert((0, normal)).0 += 1;
+        }
     }
-    let open = uses
-        .iter()
-        .map(|(&(a, b), &n)| n.saturating_sub(uses.get(&(b, a)).copied().unwrap_or(0)));
-    [open.sum(), uses.values().map(|n| n - 1).sum()]
+    let mut found = [0; 3];
+    for (&(a, b), &(n, normal)) in &uses {
+        let other = uses.get(&(b, a));
+        found[0] += n.saturating_sub(other.map_or(0, |(n, _)| *n));
+        found[1] += n - 1;
+        if let (Some(x), Some((_, Some(y)))) = (normal, other) {
+            let along: f64 = x.iter().zip(y).map(|(x, y)| x * y).sum();
+            found[2] += usize::from(along < -(1.0 - 1e-9) * size(x) * size(*y));
+        }
+    }
+    found
 }
 
 #[derive(Clone, Copy)]
@@ -150,7 +166,7 @@ fn join<F: Clone>(
         touched[t.face] = true;
     }
     net.retain(|t| !folded(t));
-    let before = faults(&net);
+    let before = faults(&net, &at);
 
     // Join along sides, the shortest first. The corner listed first stays.
     let mut into: Vec<usize> = (0..at.len()).collect();
@@ -284,7 +300,7 @@ fn join<F: Clone>(
             }
         }
     }
-    let after = faults(&net);
+    let after = faults(&net, &at);
     if after
         .iter()
         .zip(before)

@@ -917,14 +917,27 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 let at = e.curve.samples(e.range);
                 dec.charge_work(8 * at.len() as u64)?;
                 let mut path: Vec<f64> = Vec::with_capacity(at.len());
+                let mut skipped = 0;
                 for t in at {
                     let p = e.curve.point(t);
+                    // At a pole the angle has no value, and what is read there would
+                    // take an edge along the border for one across it. It is that of
+                    // the place beside it.
+                    if patch.poles().iter().any(|pole| dist(*pole, p) < 1e-6) {
+                        match path.last() {
+                            Some(last) => path.push(*last),
+                            None => skipped += 1,
+                        }
+                        continue;
+                    }
                     let x = face.surface.foot(p, None).uv[i];
                     path.push(match path.last() {
                         Some(last) => x + ((last - x) / turn).round() * turn,
                         None => x,
                     });
                 }
+                let first = path.first().copied().unwrap_or(from);
+                path.splice(0..0, std::iter::repeat_n(first, skipped));
                 paths.push(path);
             }
             // How many edges cross a border at `cut`, and how far the nearest

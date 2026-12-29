@@ -31,7 +31,8 @@ use crate::Accuracy;
 use catallax_intersect::{CurveForm, curve_form, trace};
 use catallax_numbers::{Decider, Interval, Rational, Real, Refusal};
 use catallax_shapes::{
-    BSplineCurve, Curve, Point3, SplineBoundary, SplineSupport, Surface, Vector3,
+    BSplineCurve, Circle, ConicArc, Curve, Ellipse, Line, Point3, SplineBoundary, SplineSupport,
+    Surface, Vector3,
 };
 use catallax_topology::{
     BodyId, Edge, EdgeId, FaceId, Loop, Model, RationalPatchFace, Sense, VertexId,
@@ -422,17 +423,80 @@ fn natural(model: &Model, edge: &Edge, dec: &mut Decider) -> Option<[P3; 2]> {
     Some([a, b].map(|v| place(&model.geom().position(model.vertex(v).point), dec)))
 }
 
+/// How well the centre and axes of a conic have to say where an edge on it runs,
+/// in millimetres.
+const FOLLOWED: f64 = 1e-9;
+
+/// The piece of a circle or an ellipse that an edge runs over, from the edge's
+/// own ends, where the centre and axes are too large to find it from.
+fn far_part(model: &Model, edge: &Edge, curve: &Curve, dec: &mut Decider) -> Option<Vec<Cell>> {
+    let mut ends = [edge.start?, edge.end?];
+    if ends[0] == ends[1] {
+        return None;
+    }
+    if edge.sense != Sense::Same {
+        ends.reverse();
+    }
+    let [a, b] = ends.map(|v| model.geom().position(model.vertex(v).point));
+    let arc = ConicArc::beyond_binary64(curve, [&a, &b], FOLLOWED, dec).ok()??;
+    let weight = read(&arc.weight(), dec);
+    let one = point(1.0);
+    let controls = vec![
+        weighted(&place(&a, dec), one),
+        weighted(&place(&arc.corner(), dec), weight),
+        weighted(&place(&b, dec), one),
+    ];
+    Some(vec![Cell::Net(Net::new(controls, [3, 1])?)])
+}
+
 /// The pieces of an edge with a line, a conic or a spline for its curve.
 /// Nothing for any other curve.
 fn edge_cells(model: &Model, edge: &Edge, dec: &mut Decider) -> Option<Vec<Cell>> {
     let ends = natural(model, edge, dec);
-    let straight = |ends: Option<[P3; 2]>| {
-        let [a, b] = ends?;
-        Some(vec![Cell::Net(Net::segment(a, b))])
-    };
     let part = ends.filter(|_| edge.start != edge.end);
-    match model.geom().curve(edge.curve) {
-        Curve::Line(_) => straight(ends),
+    let formed;
+    let curve = match model.geom().curve(edge.curve) {
+        Curve::Intersection(_) => {
+            formed = match curve_form(model.geom(), edge.curve, dec).ok()? {
+                CurveForm::Line { origin, dir } => Curve::Line(Line { origin, dir }),
+                CurveForm::Circle {
+                    center,
+                    normal,
+                    radius_sq,
+                    ref_dir,
+                } => Curve::Circle(Circle {
+                    center,
+                    normal,
+                    radius_sq,
+                    ref_dir,
+                }),
+                CurveForm::Ellipse {
+                    center,
+                    normal,
+                    major_dir,
+                    major_sq,
+                    minor_sq,
+                } => Curve::Ellipse(Ellipse {
+                    center,
+                    normal,
+                    major_dir,
+                    major_sq,
+                    minor_sq,
+                }),
+                _ => return None,
+            };
+            &formed
+        }
+        curve => curve,
+    };
+    if let Some(cells) = far_part(model, edge, curve, dec) {
+        return Some(cells);
+    }
+    match curve {
+        Curve::Line(_) => {
+            let [a, b] = ends?;
+            Some(vec![Cell::Net(Net::segment(a, b))])
+        }
         Curve::Circle(c) => {
             let squares = [&c.radius_sq, &c.radius_sq];
             conic((&c.center, &c.normal, &c.ref_dir), squares, true, part, dec)
@@ -448,32 +512,6 @@ fn edge_cells(model: &Model, edge: &Edge, dec: &mut Decider) -> Option<Vec<Cell>
             )
         }
         Curve::BSpline(c) => spline(c, part, dec),
-        Curve::Intersection(_) => match curve_form(model.geom(), edge.curve, dec).ok()? {
-            CurveForm::Line { .. } => straight(ends),
-            CurveForm::Circle {
-                center,
-                normal,
-                radius_sq,
-                ref_dir,
-            } => conic(
-                (&center, &normal, &ref_dir),
-                [&radius_sq; 2],
-                true,
-                part,
-                dec,
-            ),
-            CurveForm::Ellipse {
-                center,
-                normal,
-                major_dir,
-                major_sq,
-                minor_sq,
-            } => {
-                let squares = [&major_sq, &minor_sq];
-                conic((&center, &normal, &major_dir), squares, false, part, dec)
-            }
-            _ => None,
-        },
         _ => None,
     }
 }

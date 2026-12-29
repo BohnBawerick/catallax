@@ -1989,6 +1989,12 @@ fn read_bodies(
             }
         };
         solid.measure_told(&|_| true, &mut tell, dec)?;
+        // A body whose faces are all copied from the one before is as it was.
+        let names = body.shells().iter().flat_map(|shell| &shell.faces);
+        let mut ids = names.map(|face| entity(&face.name));
+        if !ids.all(|id| id.is_some_and(|id| carried.contains(&id))) {
+            solid.check_volume(dec)?;
+        }
         measured.push(gaps);
         all.append(&solid);
     }

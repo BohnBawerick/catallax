@@ -342,8 +342,15 @@ pub struct TolerantSolid {
     source_index: usize,
     recorded_mm: Option<Rational>,
     gaps: Vec<super::gaps::EdgeGap>,
+    /// Of a body that closes only once it is sewn, what its faces say of their marks.
+    sided: Option<healing::Sided>,
 }
 impl TolerantSolid {
+    /// What the faces say of their marks, of a body that closes only once it is sewn. All
+    /// that was wrong is turned. `None` where that is known of the file's own body.
+    pub(super) fn sided(&self) -> Option<&healing::Sided> {
+        self.sided.as_ref()
+    }
     /// What the reader measured of each edge, or nothing where it took the file's
     /// word.
     pub(super) fn gaps(&self) -> &[super::gaps::EdgeGap] {
@@ -610,6 +617,16 @@ impl TolerantImport {
         self.source
             .definition_of(std::slice::from_ref(&body.body), dec)
     }
+    /// The face of a body whose material side nothing tells for sure, if it has one. See
+    /// [`super::opened::OpenedStep::unsure_side`].
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        let body = self.bodies.get(index)?;
+        if let Some(Err(side)) = body.sided() {
+            return Some(side);
+        }
+        let id = body.name().strip_prefix('#')?.parse().ok()?;
+        self.parsed.unsure_side(id)
+    }
     /// All measured tolerances, samples, repairs and limitations.
     pub fn evidence(&self) -> &TolerantEvidence {
         &self.evidence
@@ -657,6 +674,7 @@ impl TolerantImport {
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
+        super::edit::check_volume(self, index, dec)?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
         let (root, _) = step::standalone_frame(
             self,
@@ -1451,6 +1469,7 @@ fn admit_rounds(
                 source_index,
                 recorded_mm: recorded.cloned(),
                 gaps,
+                sided: repaired.sided,
             })
         };
         let (candidate, given_back) = match share {

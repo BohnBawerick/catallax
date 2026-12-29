@@ -18,17 +18,19 @@ use catallax_import::{
     },
 };
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
+use catallax_topology::BodyKind;
 
 use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    looking_out,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corners, Turning, closes},
+    turning::{Chord, Closure, Corners, Turning, closes, travelled},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -606,6 +608,12 @@ fn preview_body(
                 reason.detail,
             );
         }
+        // Of a body that could be either of two solids, the faces are drawn as they are
+        // marked.
+        let solid = import.bodies()[index].kind() == BodyKind::Solid;
+        if solid && import.unsure_side(index).is_none() {
+            return looking_out(mesh, &coarser);
+        }
         return Ok(mesh);
     }
     dec.check_deadline()?;
@@ -851,7 +859,15 @@ fn build_once(
                         Some(seed?.surface.parameters)
                     });
                     let near = near.unwrap_or_default();
-                    let closure = Closure::of(carrier.charts(), recorded, near);
+                    let loops = face.loops.iter().map(|own| {
+                        let uses = own.edges.iter().filter_map(|usage| {
+                            let row = edges.get(body.edges()[usage.edge].name.as_str())?;
+                            let points = row.iter().map(|(_, at)| mesh.positions[*at]);
+                            Some((usage.edge, travelled(points, usage.forward)))
+                        });
+                        uses.collect()
+                    });
+                    let closure = Closure::of(carrier.charts(), recorded, near).with_loops(loops);
                     let turning = Turning {
                         carrier: &carrier,
                         closure: &closure,

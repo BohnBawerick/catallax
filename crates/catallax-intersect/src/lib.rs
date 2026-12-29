@@ -32,6 +32,7 @@ mod pair;
 /// Every place where two plane polynomial spans meet.
 pub mod plane_spans;
 mod query;
+mod sharp;
 mod solve;
 mod span_hull;
 mod spline_arithmetic;
@@ -50,6 +51,7 @@ pub use pair::traced::numerical::{
     numerical_native_finite_intersection, numerical_native_intersection, numerical_native_windows,
 };
 pub use query::native_spline_line_segment;
+pub use sharp::sharp_corner;
 pub use spline_line::{
     NumericalSplineLineMeetings, NumericalSplineLinePoint, native_spline_line_points,
     numerical_spline_line_points,

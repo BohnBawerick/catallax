@@ -218,6 +218,52 @@ fn a_body_whose_tolerances_are_missing_is_not_sound() {
 }
 
 #[test]
+fn an_edge_with_a_tolerance_has_its_range_and_its_copy_on_the_wall() {
+    let source = build(
+        gapped("1.004"),
+        NumericalOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let mut bare = source.clone();
+    bare.model.edge_ranges.clear();
+    bare.model.traces.clear();
+    let codes: BTreeSet<_> = bare
+        .topology_faults()
+        .into_iter()
+        .map(|fault| fault.code)
+        .collect();
+    assert_eq!(
+        codes,
+        BTreeSet::from(["topology.missing-range", "topology.missing-trace"])
+    );
+    let mut dec = Decider::default();
+    let record = catallax_numbers::transfer::encode(&source, &mut dec).unwrap();
+    let read: NumericalBody = catallax_numbers::transfer::decode(&record, &mut dec).unwrap();
+    assert_eq!(read.topology_faults(), Vec::new());
+    for edge in source.model.edge_handles() {
+        assert!(source.model.edge_range(edge).is_some());
+        assert_eq!(read.model.edge_range(edge), source.model.edge_range(edge));
+        // The copy is as far off as admission stored, or nearer.
+        if let Some(tolerance) = &source.model.edge(edge).tolerance {
+            let found = read
+                .model
+                .measured_edge_gap(edge, 8, &mut Decider::default());
+            let (gap, _) = found.unwrap().unwrap();
+            assert!(gap > 0.003 && gap <= tolerance.mm().to_f64_nearest());
+        }
+    }
+    // The top holds a third of its area times its height about the first corner,
+    // and the wall a third of its own area times its radius.
+    let measured = read
+        .model
+        .shell_measures(read.body, &mut Decider::default());
+    let volume = measured.unwrap()[0].unwrap().volume;
+    let expected = std::f64::consts::PI * (1.0 / 12.0 + 1.004 * 1.004 / 6.0);
+    assert!((volume - expected).abs() < 1e-9, "{volume} for {expected}");
+}
+
+#[test]
 fn certified_boolean_floors_the_gap_of_an_unchanged_tolerant_edge() {
     use tolerance::EntityKind;
 

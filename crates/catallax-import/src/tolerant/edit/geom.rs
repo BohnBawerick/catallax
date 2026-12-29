@@ -623,37 +623,6 @@ impl Curve {
             }
         }
     }
-    /// The curve grown about the origin, at the same parameters.
-    pub fn scaled(&self, s: f64) -> Self {
-        let at = |f: &Frame| Frame {
-            o: mul(f.o, s),
-            ..*f
-        };
-        match self {
-            Self::Line { o, d } => Self::Line {
-                o: mul(*o, s),
-                d: mul(*d, s),
-            },
-            Self::Ellipse { f, a, b } => Self::Ellipse {
-                f: at(f),
-                a: a * s,
-                b: b * s,
-            },
-            Self::Hyperbola { f, a, b } => Self::Hyperbola {
-                f: at(f),
-                a: a * s,
-                b: b * s,
-            },
-            Self::Parabola { f, focal } => Self::Parabola {
-                f: at(f),
-                focal: focal * s,
-            },
-            Self::Spline(spline) => Self::Spline(Spline {
-                controls: spline.controls.iter().map(|c| mul(*c, s)).collect(),
-                ..spline.clone()
-            }),
-        }
-    }
     /// The curve over a range as a spline through the same points, which may
     /// run through them at another speed. `None` for a line.
     pub fn as_spline(&self, [low, high]: [f64; 2]) -> Option<Spline<3>> {
@@ -1528,42 +1497,6 @@ impl Surface {
         match self {
             Self::Plane(f) => Some(f),
             _ => None,
-        }
-    }
-    /// The surface grown about the origin.
-    pub fn scaled(&self, s: f64) -> Self {
-        let at = |f: &Frame| Frame {
-            o: mul(f.o, s),
-            ..*f
-        };
-        match self {
-            Self::Plane(f) => Self::Plane(at(f)),
-            Self::Cylinder { f, r } => Self::Cylinder { f: at(f), r: r * s },
-            Self::Cone { f, r, slope } => Self::Cone {
-                f: at(f),
-                r: r * s,
-                slope: *slope,
-            },
-            Self::Sphere { f, r } => Self::Sphere { f: at(f), r: r * s },
-            Self::Torus { f, major, minor } => Self::Torus {
-                f: at(f),
-                major: major * s,
-                minor: minor * s,
-            },
-            Self::Patch(p) => Self::Patch(Patch {
-                controls: p
-                    .controls
-                    .iter()
-                    .map(|row| row.iter().map(|c| mul(*c, s)).collect())
-                    .collect(),
-                samples: Samples::default(),
-                ..p.clone()
-            }),
-            Self::Revolution { curve, f, range } => Self::Revolution {
-                curve: Profile::from(curve.scaled(s)),
-                f: at(f),
-                range: *range,
-            },
         }
     }
     /// How far a parameter may go from a point that moves by `d` for each unit

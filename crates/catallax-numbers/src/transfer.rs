@@ -23,7 +23,7 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
 /// The format of the bytes. Only this one is read.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// Bytes copied, compared or hashed for one unit of work.
 const WORD: usize = 8;
 /// Bytes that may pass before they are paid for.

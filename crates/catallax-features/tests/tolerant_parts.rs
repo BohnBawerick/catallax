@@ -4553,7 +4553,7 @@ fn a_face_that_its_side_closes_over_gets_no_wall() {
     let dec = &mut Decider::default();
     // A cone whose tip would be 8 mm over its top, and a ball that ends 2 mm over it.
     let cone = tool_solid(&cone(UP, ["0", "0", "0"], ["6", "4", "4"]));
-    let knife = read(&blocks(&[[[-9.0, -9.0, 3.0], [9.0; 3]]]));
+    let knife = read(&blocks(&[[[-9.0, -9.0, 3.0], [18.0; 3]]]));
     let cut = tool_solid(&ball(["0", "0", "0"], "5"));
     let cut = cut.boolean(&knife, BooleanKind::Subtract, dec).unwrap();
     let end: Origin = serde_json::from_value(json!({"step": "tool", "role": "end"})).unwrap();

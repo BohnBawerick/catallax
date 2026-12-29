@@ -193,7 +193,10 @@ impl Model {
             let own: Vec<usize> = (0..walls.len())
                 .filter(|&wall| walls[wall].shell == place)
                 .collect();
-            let mut said: Vec<(bool, Vec<usize>)> = Vec::new();
+            // Whether the shell looks out, and of each other one what the lines say
+            // of being inside it: that it is, and that it is not.
+            let mut outward = [false; 2];
+            let mut inside = vec![[false; 2]; shells.len()];
             // A shell of few faces has more lines through each.
             let each = SHELL_LINES.div_ceil(own.len().max(1));
             for wall in own.iter().step_by(own.len().div_ceil(SHELL_LINES).max(1)) {
@@ -211,31 +214,31 @@ impl Model {
                     if !even || of(place).count() % 2 == 1 {
                         continue;
                     }
+                    outward[usize::from(turn)] = true;
                     // Inside another where that one is crossed an odd number of times
-                    // before the face is reached.
+                    // before the face is reached. Where the two touch, the line does
+                    // not say which comes first.
                     let room = walls[*wall].room;
-                    let within = (0..shells.len())
-                        .filter(|&other| other != place)
-                        .filter(|&other| of(other).filter(|hit| hit.at < -room).count() % 2 == 1)
-                        .collect();
-                    said.push((!turn, within));
+                    for other in (0..shells.len()).filter(|&other| other != place) {
+                        if of(other).all(|hit| hit.at.abs() > room.max(walls[hit.face].room)) {
+                            let before = of(other).filter(|hit| hit.at < 0.0).count();
+                            inside[other][usize::from(before % 2 == 0)] = true;
+                        }
+                    }
                 }
             }
             lines.charge(dec)?;
-            out.push(said.first().and_then(|(outward, first)| {
-                said.iter()
-                    .all(|(own, _)| own == outward)
-                    .then(|| ShellPlace {
-                        shell: *shell,
-                        outward: *outward,
-                        // All of it: pieces that a file lists as hollows can reach
-                        // into each other.
-                        within: first
-                            .iter()
-                            .filter(|other| said.iter().all(|(_, within)| within.contains(other)))
-                            .map(|other| shells[*other])
-                            .collect(),
-                    })
+            out.push((outward[0] != outward[1]).then(|| {
+                ShellPlace {
+                    shell: *shell,
+                    outward: outward[0],
+                    // All of it: pieces that a file lists as hollows can reach into each
+                    // other.
+                    within: (0..shells.len())
+                        .filter(|&other| inside[other] == [true, false])
+                        .map(|other| shells[other])
+                        .collect(),
+                }
             }));
         }
         Ok(out)

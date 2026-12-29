@@ -681,7 +681,7 @@ pub(crate) fn sides_of(
     dec: &mut Decider,
 ) -> Result<Option<sides::Sides>, super::Error> {
     let asked = super::filled::Asked {
-        as_marked: true,
+        as_listed: true,
         ..super::filled::Asked::READ
     };
     let found = super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec)

@@ -382,7 +382,7 @@ A file, a fit or an offset gives a definition and no equation, no embedding and 
 | `Hyperbola` | `center + sqrt(major_sq) cosh t e1 + sqrt(minor_sq) sinh t e2`: one branch |
 | `OffsetCurve` | `C(t) + distance unit(C'(t) x reference)` |
 | `Spline` surface | the spline, with positive weights |
-| `RevolvedSurface` | the curve at `v`, turned by `u` about the axis |
+| `RevolvedSurface` | the curve at `v`, turned by `u` about the axis. A curve that is its own mirror image across the axis gives every point twice, once with each side out: `over` keeps the part of it that is meant, and the parameter then ends there and does not repeat |
 | `ExtrudedSurface` | `C(u) + v direction` |
 | `OffsetSurface` | `S(u, v) + distance n`, `n` the unit of `dS/du x dS/dv` |
 | `TorusInside` | the torus formula with `major < minor`, between the two places on the axis |

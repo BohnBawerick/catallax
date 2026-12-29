@@ -380,12 +380,12 @@ fn a_piece_listed_as_a_hollow_is_a_piece() {
 #[test]
 fn a_hollow_stated_the_wrong_way_round_is_still_one() {
     // The faces of the inner box look into it, and the file turns them once
-    // more, as real files do.
+    // more, as real files do. Lines prove that it is inside, and its marks are put
+    // right before the model is filled.
     let mut f = File::default();
     let outer = f.block([O, [9., 9., 9.]], &|p| p, true);
     let hollow = f.block([[2., 2., 2.], [4., 5., 6.]], &|p| p, false);
     let bytes = f.hollowed(&outer, &[hollow]);
-    assert_eq!(read(&bytes, "turned hollow").turned, 1);
     agree(volume(&bytes, "turned hollow"), 729. - 24., "turned hollow");
 }
 
@@ -396,6 +396,5 @@ fn a_piece_that_reaches_into_another_is_no_hollow() {
     let outer = f.block([O, [9., 9., 9.]], &|p| p, true);
     let pin = f.block([[8., 4., 4.], [12., 5., 5.]], &|p| p, false);
     let filled = read(&f.hollowed(&outer, &[pin]), "pin");
-    assert_eq!(filled.turned, 0);
     assert_eq!(filled.model.body(filled.body).lumps.len(), 2);
 }

@@ -719,6 +719,9 @@ impl Surface {
                 };
                 match surface {
                     crate::ChartedSurface::Spline(_) => [ParamKind::Finite; 2],
+                    crate::ChartedSurface::Revolved(s) if s.part().is_some() => {
+                        [ParamKind::Periodic, ParamKind::Finite]
+                    }
                     crate::ChartedSurface::Revolved(s) => [ParamKind::Periodic, of(s.curve())],
                     crate::ChartedSurface::Extruded(s) => [of(s.curve()), ParamKind::Line],
                     crate::ChartedSurface::Offset(s) => s.basis().domain(),

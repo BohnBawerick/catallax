@@ -96,8 +96,11 @@ fn own(p: P) -> P {
     p
 }
 
+/// A file with one wall turned over. Lines through the faces say which side of it is
+/// material, so it opens as the solid it is. That a model with such a face does not pass
+/// is asked in `what_is_broken_is_seen_and_what_is_not_passes`, where no file is read.
 #[test]
-fn a_face_that_looks_the_wrong_way_is_seen_on_every_kind_of_wall() {
+fn a_wall_that_its_file_turns_over_is_put_right_on_every_kind() {
     type Wall = (&'static str, [(f64, f64); 2], &'static str, &'static str);
     let walls: [Wall; 4] = [
         (
@@ -122,8 +125,9 @@ fn a_face_that_looks_the_wrong_way_is_seen_on_every_kind_of_wall() {
             let faces = drum(&mut f, rims, wall, true, looks);
             f.solid(&faces)
         };
-        sound(&made(true), name);
-        unsound(&made(false), &format!("{name} with its wall turned over"));
+        let (volume, _) = sound(&made(true), name);
+        let what = format!("{name} with its wall turned over");
+        agree(sound(&made(false), &what).0, volume, &what);
     }
 }
 
@@ -134,11 +138,23 @@ fn a_hollow_inside_a_curved_wall_is_a_hollow() {
     let wall = f.on("SPHERICAL_SURFACE", [O, Z, X], "10.");
     let outer = drum(&mut f, [(-8., 6.), (8., 6.)], wall, true, true);
     let wall = f.on("CYLINDRICAL_SURFACE", [O, Z, X], "8.");
-    let hollow = drum(&mut f, [(-2., 8.), (2., 8.)], wall, false, true);
+    let hollow = drum(&mut f, [(-2., 8.), (2., 8.)], wall, true, true);
     let (volume, pieces) = sound(&f.hollowed(&outer, &[hollow]), "barrel");
     let expected = PI * (1600. - 1024. / 3.) - PI * 64. * 4.;
     agree(volume, expected, "barrel");
     assert_eq!(pieces, 1);
+    // The same with its hollow stated inside out. The wall could be the caps of its ball as
+    // well, so with a wrong mark in the file nothing is proved. No shell is turned over for
+    // it: the body stays as the file has it, and does not pass.
+    let mut f = File::default();
+    let wall = f.on("SPHERICAL_SURFACE", [O, Z, X], "10.");
+    let outer = drum(&mut f, [(-8., 6.), (8., 6.)], wall, true, true);
+    let wall = f.on("CYLINDRICAL_SURFACE", [O, Z, X], "8.");
+    let hollow = drum(&mut f, [(-2., 8.), (2., 8.)], wall, false, true);
+    unsound(
+        &f.hollowed(&outer, &[hollow]),
+        "a barrel with its hollow inside out",
+    );
     // Balls in a ball, in the middle and aside.
     for (at, radius) in [(O, 5.), ([3., -2., 1.], 3.)] {
         let mut f = File::default();
@@ -205,6 +221,69 @@ fn a_dome_made_by_turning_an_arc_goes_on_to_its_top() {
         // Of a turned ellipse, between z = 3 and its top.
         let to = |z: f64| PI * across * across * (z - z.powi(3) / (3. * along * along));
         agree(volume, to(along) - to(3.), name);
+    }
+}
+
+/// An ellipse turned about its own axis has every point on two halves. The edges of a
+/// face are followed on the half that the surface says, all the way: an edge that
+/// changed over would be as far from its copy as the egg is wide.
+#[test]
+fn edges_on_an_egg_stay_on_one_half_of_it() {
+    // An egg and a flat dish: half as wide, half as high, and where they are cut.
+    let egg = |f: &mut File, across: f64, along: f64| {
+        let sizes = format!("{along:?},{across:?}");
+        let profile = f.on("ELLIPSE", [O, [0., -1., 0.], Z], &sizes);
+        let (at, up) = (f.point(O), f.direction(Z));
+        let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+        f.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+    };
+    let upto = |across: f64, along: f64, z: f64| {
+        PI * across * across * (z - z.powi(3) / (3. * along * along))
+    };
+    let mut files = Vec::new();
+    for (across, along, top) in [(4., 9., 0.), (9., 4., 2.), (9., 4., -3.)] {
+        let mut f = File::default();
+        let wall = egg(&mut f, across, along);
+        let rim = f.rim(top, across * f64::sqrt(1. - (top / along) * (top / along)));
+        let lid = f.on("PLANE", [[0., 0., top], Z, X], "");
+        let faces = [
+            f.face_closed(wall, &[vec![(rim, false)]], Some([0., 0., -along]), true),
+            f.face(lid, &[vec![(rim, true)]], true),
+        ];
+        let volume = upto(across, along, top) + upto(across, along, along);
+        files.push((
+            format!("{across} x {along} cut at {top}"),
+            f.solid(&faces),
+            volume,
+        ));
+    }
+    for bore in [1., 1.5] {
+        let mut f = File::default();
+        let wall = egg(&mut f, 4., 9.);
+        let high = 9. * f64::sqrt(1. - bore * bore / 16.);
+        let rims = [f.rim(-high, bore), f.rim(high, bore)];
+        let hole = f.on("CYLINDRICAL_SURFACE", [O, Z, X], &format!("{bore:?}"));
+        let faces = [
+            f.face(wall, &[vec![(rims[0], true)], vec![(rims[1], false)]], true),
+            f.face(
+                hole,
+                &[vec![(rims[0], false)], vec![(rims[1], true)]],
+                false,
+            ),
+        ];
+        // What is outside the bore: the shell method.
+        let volume = 4. / 3. * PI * 9. / 4. * (16. - bore * bore).powf(1.5);
+        files.push((format!("a bore of {bore}"), f.solid(&faces), volume));
+    }
+    for (what, bytes, expected) in files {
+        let (volume, _) = sound(&bytes, &what);
+        agree(volume, expected, &what);
+        let filled = read(&bytes, &what);
+        for edge in filled.model.edges_of_body(filled.body) {
+            let tolerance = filled.model.edge(edge).tolerance.as_ref();
+            let mm = tolerance.unwrap().mm().to_f64_nearest();
+            assert!(mm < 1e-6, "{what}: an edge is {mm} mm off");
+        }
     }
 }
 

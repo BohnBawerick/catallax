@@ -75,6 +75,7 @@ pub struct RevolvedSurface {
     curve: Arc<Curve>,
     origin: Point3,
     axis: Vector3,
+    part: Option<[Real; 2]>,
 }
 
 /// A curve swept along a vector: the curve's own parameter, then how many
@@ -287,7 +288,31 @@ impl RevolvedSurface {
             curve: Arc::new(curve),
             origin,
             axis,
+            part: None,
         })
+    }
+    /// The same surface from one part of its curve, the lower parameter first. A
+    /// curve that is its own mirror image across the axis gives every point twice,
+    /// once with each side out, and one half of it gives the surface once. The curve
+    /// has its ends there, and its parameter no longer repeats.
+    pub fn over(self, part: [Real; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+        for end in &part {
+            math::validate(end, dec)?;
+        }
+        if math::sign(&(&part[1] - &part[0]), dec)? != Sign::Positive {
+            return Err(Refusal::new(
+                "shapes.empty-range",
+                "the part of a turned curve has no length",
+            ));
+        }
+        Ok(Self {
+            part: Some(part),
+            ..self
+        })
+    }
+    /// The part of the curve that is turned, where it is not all of it.
+    pub fn part(&self) -> Option<&[Real; 2]> {
+        self.part.as_ref()
     }
     /// The curve that is turned.
     pub fn curve(&self) -> &Curve {
@@ -525,6 +550,7 @@ impl ChartedSurface {
             Self::Revolved(s) => {
                 out.extend(point_fields(&s.origin));
                 out.extend(vector_fields(&s.axis));
+                out.extend(s.part.iter().flatten());
             }
             Self::Extruded(s) => out.extend(vector_fields(&s.direction)),
             Self::Offset(s) => out.push(&s.distance),
@@ -580,7 +606,8 @@ impl ChartedSurface {
     }
 
     fn shares_numbers(&self, other: &Self) -> bool {
-        std::iter::zip(self.numbers(), other.numbers()).all(|(a, b)| a.same_node(b))
+        let (own, others) = (self.numbers(), other.numbers());
+        own.len() == others.len() && std::iter::zip(own, others).all(|(a, b)| a.same_node(b))
     }
 
     /// The image under a motion, with every parameter kept.
@@ -595,6 +622,7 @@ impl ChartedSurface {
                 curve: curve(&s.curve),
                 origin: map.apply_point(&s.origin),
                 axis: map.axial(&s.axis),
+                part: s.part.clone(),
             }),
             Self::Extruded(s) => Self::Extruded(ExtrudedSurface {
                 curve: curve(&s.curve),

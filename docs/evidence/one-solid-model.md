@@ -41,13 +41,15 @@ The first version of the check refused 14 good bodies of the 52 files for contac
 
 The guard runs 1,468 steps on 213 public and made parts, the way an application sends them, and compares each answer with main's: whether it builds, its volume within the stated error, what OpenCASCADE reads in the saved file, and whether that opens as exact again. Before main's one weight was merged, no step was worse than main and 15 were better. Ten hollows of a pair of balls build where main refuses them, and OpenCASCADE reads the volume of each saved file within 3e-6 of its own.
 
-Getting there found three differences between the one model and the two readers it replaces. Each was a rule for a whole class and not for the part that showed it.
+Getting there found five differences between the one model and the two readers it replaces. An independent review found the last two, on parts that the guard does not have. Each was a rule for a whole class and not for the part that showed it.
 
 | Cause | Class | What holds now |
 | --- | --- | --- |
 | The pole of a ball was carried as a corner. A cut that kept part of the ball wrote it as a boundary of one point | every ball without an edge | A ball's poles can stand anywhere on it, so they are no corners. The poles of a spline and the tip of a turned curve end the surface's own parameters, and stay |
 | A ring as wide as its own tube was kept as a turned circle. A search along a plane that touches it did not end in 400,000 steps | every circle turned about an axis that it touches | It is a ring for a face that keeps clear of the axis, and a turned circle for one that reaches it |
 | A tolerance found at some places was taken for a bound | every measured edge | An edit allows a tenth more, as for every edge that it measures itself |
+| An ellipse turned about its own axis gives every point twice, once with each side out. The model kept the whole ellipse and not which half was meant, so two readers of one face could take different halves, and the face then looked the wrong way | every closed profile that is its own mirror image across the axis it is turned about | The surface says which half of its profile it has. It then ends in two poles, as a ball does |
+| A hollow that touches a wall is met in the same place as the wall, so no line says that it is inside. It was taken for a piece of its own and turned over | every shell whose place among the others lines do not prove | The word of the file stands. No shell is ever turned over by the model, and shells that run into each other are refused by every edit |
 
 ## Broken on purpose
 
@@ -73,7 +75,8 @@ An independent review of that version found that it passed wrong solids: a face 
 | A wall swept from a spline that closes | sound, with its volume |
 | A round at the foot of a boss, its rim drawn on another turn, beside a small part on the unused half of its ring | sound, with its volume |
 | A small part beside a spline face, level with it | sound |
-| A hollow that the file states inside out; a piece that it lists as a hollow | a hollow; a piece |
+| A piece that the file lists as a hollow | a piece |
+| A hollow against a wall, an edge or a corner of its solid, from inside | a hollow |
 
 ## What it does not do yet
 

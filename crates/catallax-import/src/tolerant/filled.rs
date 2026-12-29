@@ -37,8 +37,6 @@ pub struct Filled {
     /// The edge that each of the file's is, in the file's order. One that is a point
     /// has none.
     pub edges: Vec<Option<EdgeId>>,
-    /// How many shells the file states the wrong way round. They are turned.
-    pub turned: usize,
 }
 
 /// Places in each smooth piece of an edge that it is compared with a flat face
@@ -124,9 +122,8 @@ pub(super) struct Asked<'a> {
     /// The tolerance that the file itself states, in millimetres. It is taken for
     /// every edge that is no farther off than it says.
     pub stated: Option<&'a Rational>,
-    /// Whether the marks of the body are taken as they stand: every shell in the
-    /// file's order, and none of them turned.
-    pub as_marked: bool,
+    /// Whether every shell stays in the file's order, each hollow where it is listed.
+    pub as_listed: bool,
 }
 
 impl Asked<'_> {
@@ -134,7 +131,7 @@ impl Asked<'_> {
     pub const KEPT: Self = Self {
         copies: true,
         stated: None,
-        as_marked: false,
+        as_listed: false,
     };
     /// What a body needs that is read once and dropped.
     pub const READ: Self = Self {
@@ -475,15 +472,13 @@ fn build(
         edges.push(Some(model.add_ranged_edge(stored, range)));
     }
     let solid = body.declared_solid;
-    let mut turned = vec![false; body.shells.len()];
-    let mut order = vec![(0..body.shells.len()).collect()];
-    if solid && !asked.as_marked && body.shells.len() > 1 {
+    let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
+    let order = if solid && !asked.as_listed && shells.len() > 1 {
         // Looked at in a copy, so that nothing of it stays in the model.
-        let mut trial = model.clone();
-        let (shells, _) = faces_of(&mut trial, body, &vertices, &edges, &sides, &turned);
-        (order, turned) = material(&mut trial, &shells, dec)?;
-    }
-    let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides, &turned);
+        pieces(&mut model.clone(), &shells, dec)?
+    } else {
+        vec![(0..shells.len()).collect()]
+    };
     let lumps = order
         .iter()
         .map(|own: &Vec<usize>| own.iter().map(|&i| shells[i]).collect())
@@ -494,7 +489,6 @@ fn build(
         body,
         faces,
         edges,
-        turned: turned.into_iter().filter(|turned| *turned).count(),
     })
 }
 
@@ -507,20 +501,18 @@ fn told(name: &str, mm: f64, places: u32, stated: Option<&Rational>) -> Result<T
     })
 }
 
-/// Adds the shells of a body with their faces. One that is `turned` gets every
-/// face the other way round.
+/// Adds the shells of a body with their faces, as the file marks them.
 fn faces_of(
     model: &mut Model,
     body: &TolerantBody,
     vertices: &[Option<VertexId>],
     edges: &[Option<EdgeId>],
     sides: &[Side],
-    turned: &[bool],
 ) -> (Vec<ShellId>, Vec<(String, FaceId)>) {
     let mut shells = Vec::with_capacity(body.shells.len());
     let mut faces = Vec::with_capacity(sides.len());
     let mut sides = sides.iter();
-    for (shell, turned) in body.shells.iter().zip(turned) {
+    for shell in &body.shells {
         let mut own = Vec::with_capacity(shell.faces.len());
         for (face, side) in shell.faces.iter().zip(&mut sides) {
             let mut loops = Vec::with_capacity(side.rings.len());
@@ -534,15 +526,12 @@ fn faces_of(
                         for (step, copy) in steps.iter().zip(copies) {
                             let coedge = Coedge {
                                 edge: edges[step.edge].expect("a used edge"),
-                                sense: sense(step.forward != *turned),
+                                sense: sense(step.forward),
                             };
                             uses.push(match copy {
                                 Some(copy) => model.add_traced_coedge(coedge, copy.trace.clone()),
                                 None => model.add_coedge(coedge),
                             });
-                        }
-                        if *turned {
-                            uses.reverse();
                         }
                         Loop::Coedges(uses)
                     }
@@ -551,7 +540,7 @@ fn faces_of(
             }
             let id = model.add_face(Face {
                 surface: side.surface,
-                sense: sense((side.sense == Sense::Same) != *turned),
+                sense: side.sense,
                 loops,
                 tolerance: side.off.clone(),
             });
@@ -580,52 +569,39 @@ fn add_body(model: &mut Model, lumps: Vec<Vec<ShellId>>, solid: bool) -> BodyId 
     })
 }
 
-/// Which shells bound each piece of material of a solid, the outer one first, and
-/// which of them the file states the wrong way round.
+/// Which shells bound each piece of material of a solid, the outer one first.
 ///
-/// Files list pieces that lie apart as hollows of the first, and some state a
-/// hollow with its faces looking out. Where the shells lie settles both: one
-/// inside an odd number of others is a hollow and has to look in, and one inside
-/// none or an even number is a piece and has to look out. The first is taken as
-/// it is.
-fn material(
+/// Files list pieces that lie apart as hollows of the first. A shell whose faces
+/// look out, and that lines find outside all others or in a hollow, is a piece. Any
+/// other is a hollow of the innermost piece that lines find round it, and of the
+/// first, as the file has it, where they find none. No shell is turned: which side
+/// of a face is material was settled when the file was opened, and what is not
+/// proved stays as the file says.
+fn pieces(
     trial: &mut Model,
     shells: &[ShellId],
     dec: &mut Decider,
-) -> Result<(Vec<Vec<usize>>, Vec<bool>), Error> {
-    let count = shells.len();
+) -> Result<Vec<Vec<usize>>, Error> {
     let body = add_body(trial, vec![shells.to_vec()], true);
     let places = trial.shell_places(body, dec)?;
-    // One that the lines do not agree on stays what the file calls it: a hollow of
-    // the first. The check of the body says the rest.
-    let within: Vec<Vec<usize>> = places
-        .iter()
-        .enumerate()
-        .map(|(i, place)| match place {
-            Some(place) => (0..count)
-                .filter(|&other| place.within.contains(&shells[other]))
-                .collect(),
-            None if i > 0 => vec![0],
-            None => Vec::new(),
-        })
+    let within = |i: usize| places[i].as_ref().map_or(&[][..], |place| &place.within);
+    let out = |i: usize| places[i].as_ref().map(|place| place.outward);
+    let proved = |i: usize| out(i) == Some(true) && within(i).len() % 2 == 0;
+    // The first is a piece as the file has it, but for a hollow written before the
+    // piece that lines find round it.
+    let hollow = out(0) == Some(false)
+        && (1..shells.len()).any(|i| proved(i) && within(0).contains(&shells[i]));
+    let piece = |i: usize| proved(i) || i == 0 && !hollow;
+    let mut order: Vec<Vec<usize>> = (0..shells.len())
+        .filter(|&i| piece(i))
+        .map(|i| vec![i])
         .collect();
-    let hollow = |i: usize| within[i].len() % 2 == 1;
-    let turned = (0..count)
-        .map(|i| {
-            i > 0
-                && places[i]
-                    .as_ref()
-                    .is_some_and(|place| place.outward == hollow(i))
-        })
-        .collect();
-    let mut order: Vec<Vec<usize>> = Vec::new();
-    for piece in (0..count).filter(|&i| !hollow(i)) {
-        let mut own = vec![piece];
-        // Its hollows are inside it and inside nothing else that it is not in.
-        own.extend((0..count).filter(|&i| {
-            hollow(i) && within[i].contains(&piece) && within[i].len() == within[piece].len() + 1
-        }));
-        order.push(own);
+    for hollow in (0..shells.len()).filter(|&i| !piece(i)) {
+        let round = (0..order.len())
+            .rev()
+            .filter(|&k| within(hollow).contains(&shells[order[k][0]]))
+            .max_by_key(|&k| within(order[k][0]).len());
+        order[round.unwrap_or(0)].push(hollow);
     }
-    Ok((order, turned))
+    Ok(order)
 }

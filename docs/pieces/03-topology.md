@@ -181,7 +181,7 @@ A face is read once, as a region of its surface's parameters, and the measure, t
 
 To find the pairs that could touch, edges are cut into nearly straight pieces and faces into nearly flat tiles, and a tree of boxes gives the pieces that meet. Only those are solved. A crossing counts where the point it closes in on is in the face. The straight sides that stand for the outline of a face leave a little out. A place nearer to them than that is not judged, and a face too narrow for them gets finer ones.
 
-`Lines` is that search on its own, for whoever has faces of another kind: it asks of a face only what the trait `Skin` has, and `Lines::sides` says for each face which side is material, by the order of the crossings and no stored flag. `shell_places(b)` says in the same way which shells look out and which lie inside which; a file's hollows and pieces are sorted by it.
+`Lines` is that search on its own, for whoever has faces of another kind: it asks of a face only what the trait `Skin` has, and `Lines::sides` says for each face which side is material, by the order of the crossings and no stored flag. `shell_places(b)` says in the same way which shells look out and which lie inside which; a file's hollows and pieces are sorted by it. A line that meets another shell in the same place as the face it goes through does not say which comes first, and counts for neither. A shell that no line places stays what the file lists it as, and none is turned over.
 
 `shell_measures(b)` gives the volume and area of each shell from its own faces: Green's theorem over each face's parameters along its traces, and the divergence theorem over the shell. It needs no seam: loops that go round a surface are summed across it, up to the pole the face goes on to.
 

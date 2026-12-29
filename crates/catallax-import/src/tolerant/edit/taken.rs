@@ -305,9 +305,16 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<
                 fitted: profile.fitted,
             });
         }
-        SurfaceForm::Revolved(curve, about) => {
+        SurfaceForm::Revolved(curve, about, _) => {
             let f = Frame::new(about.o, about.z, None)?;
-            let profile = curve_of(curve)?;
+            let mut profile = curve_of(curve)?;
+            if let (Curve::Spline(s), Some(side)) = (&mut profile.shape, side) {
+                // A part that goes over the joint of its spline has the joint moved.
+                let ([low, high], own) = (side.range, s.domain());
+                if low < own[0] || high > own[1] {
+                    *s = s.rolled(low);
+                }
+            }
             let line = match &profile.shape {
                 Curve::Line { o, d } => swept::turned_line(&f, *o, *d),
                 curve => swept::turned_circle(&f, curve, side.is_some_and(|side| side.tip)),
@@ -316,7 +323,7 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<
                 fitted: profile.fitted,
                 shape: line.unwrap_or_else(|| {
                     let range = match (&profile.shape, side) {
-                        (Curve::Ellipse { .. }, Some(side)) => side.range,
+                        (Curve::Ellipse { .. } | Curve::Spline(_), Some(side)) => side.range,
                         (curve, _) => reach(curve, place),
                     };
                     Surface::Revolution {
@@ -632,9 +639,17 @@ fn as_marked(
         dec.charge_work(4)?;
         let stored = model.face(id).surface;
         let form = geometry.surface_form(stored, dec)?;
-        let side = match (form, form.periods()[1]) {
-            (SurfaceForm::Revolved(CurveForm::Conic(..), axis), Some(turn)) => Some(Side {
-                range: one_side(model, id, form, turn, dec)?,
+        let range = match (form, form.periods()[1]) {
+            // The surface itself says which part of its profile it has.
+            (SurfaceForm::Revolved(_, _, Some(part)), _) => Some(*part),
+            (SurfaceForm::Revolved(CurveForm::Conic(..), ..), Some(turn)) => {
+                Some(one_side(model, id, form, turn, dec)?)
+            }
+            _ => None,
+        };
+        let side = match (form, range) {
+            (SurfaceForm::Revolved(_, axis, _), Some(range)) => Some(Side {
+                range,
                 tip: reaches(model, id, axis, |v| solid.vertices[vertices[&v]]),
             }),
             _ => None,
@@ -700,7 +715,7 @@ fn as_marked(
         edges.insert(*id, (solid.edges.len(), along));
         solid.edges.push(edge);
     }
-    for (piece, lump) in model.body(body).lumps.iter().enumerate() {
+    for lump in &model.body(body).lumps {
         for shell in &model.lump(*lump).shells {
             for id in &model.shell(*shell).faces {
                 dec.charge_work(4)?;
@@ -753,7 +768,8 @@ fn as_marked(
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
-                    body: piece,
+                    // Its pieces are all of one body: none may run into another.
+                    body: 0,
                 });
             }
         }

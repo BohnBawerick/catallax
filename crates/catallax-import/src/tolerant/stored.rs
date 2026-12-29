@@ -15,7 +15,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::binary64::{CurveForm, vector::V};
+use catallax_shapes::binary64::{CurveForm, SurfaceForm, vector::V};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve, Cylinder,
     Ellipse, ExtrudedSurface, Hyperbola, Line, OffsetCurve, OffsetSurface, Parabola, Plane, Point3,
@@ -32,6 +32,10 @@ use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, ParsedStep, RingPart,
     Surface as SourceSurface, rules,
 };
+
+/// How far apart the two halves of a turned profile may be to be the same surface,
+/// as the reader has it.
+const HALVES_MM: f64 = 1e-6;
 
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]
@@ -548,6 +552,10 @@ impl<'a> Shapes<'a> {
                 let part = self.profile_part(id, at, &profile.shape, dec)?;
                 let turned =
                     RevolvedSurface::new(profile.shape, origin, placed_axial(at, axis), dec)?;
+                let (turned, part) = match part {
+                    Some(part) => one_half(id, turned, part, dec)?,
+                    None => (turned, None),
+                };
                 let mut stored =
                     Stored::new(charted(ChartedSurface::Revolved(turned)), profile.back);
                 stored.part[1] = part;
@@ -786,6 +794,35 @@ impl<'a> Shapes<'a> {
             }
         }))
     }
+}
+
+/// A turned surface with the half of its profile that a part of it is on, where the
+/// profile is its own mirror image across the axis: every point is on both halves, and
+/// the surface says which is meant.
+fn one_half(
+    id: EntityId,
+    turned: RevolvedSurface,
+    part: [f64; 2],
+    dec: &mut Decider,
+) -> Result<(RevolvedSurface, Option<[f64; 2]>), Error> {
+    let whole = Surface::Charted(ChartedSurface::Revolved(turned.clone()));
+    let form = SurfaceForm::of(&whole, dec)?;
+    let [_, turn] = form.periods();
+    let middle = 0.5 * (part[0] + part[1]);
+    let (Some(half), Some(turn)) = (form.half(HALVES_MM, middle), turn) else {
+        return Ok((turned, Some(part)));
+    };
+    // The part on the turn that the half is on.
+    let by = ((0.5 * (half[0] + half[1]) - middle) / turn).round() * turn;
+    let part = part.map(|end| end + by);
+    let room = 1e-6 * turn;
+    if part[0] < half[0] - room || part[1] > half[1] + room {
+        // A trim that goes over the axis is on both.
+        return Ok((turned, Some(part)));
+    }
+    let ends = <[Rational; 2]>::try_from(numbers(id, &half)?).expect("two ends");
+    let part = [part[0].max(half[0]), part[1].min(half[1])];
+    Ok((turned.over(ends.map(Real::from), dec)?, Some(part)))
 }
 
 fn surface_turns(surface: &SourceSurface) -> bool {

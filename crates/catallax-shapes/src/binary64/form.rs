@@ -40,8 +40,10 @@ pub enum SurfaceForm {
     Spline(Net, [Option<f64>; 2]),
     /// A curve and what one of the second parameter moves a point by.
     Extruded(CurveForm, V),
-    /// A curve, turned about the axis of the frame.
-    Revolved(CurveForm, Frame),
+    /// A curve, turned about the axis of the frame, and the part of it that is
+    /// turned where that is not all of it: it then has its ends there and does not
+    /// repeat.
+    Revolved(CurveForm, Frame, Option<[f64; 2]>),
     /// A surface beside another, along its normal.
     Offset(Box<SurfaceForm>, f64),
 }
@@ -735,7 +737,11 @@ impl SurfaceForm {
                 let curve = CurveForm::of(s.curve(), dec)?.ok_or_else(no_parameters)?;
                 let frame = about(place(s.origin(), dec)?, vector(s.axis(), dec)?)
                     .ok_or_else(no_direction)?;
-                Ok(Self::Revolved(curve, frame))
+                let part = match s.part() {
+                    Some([low, high]) => Some([number(low, dec)?, number(high, dec)?]),
+                    None => None,
+                };
+                Ok(Self::Revolved(curve, frame, part))
             }
             Surface::Charted(ChartedSurface::Offset(s)) => {
                 let distance = number(s.distance(), dec)?;
@@ -788,7 +794,7 @@ impl SurfaceForm {
                     dd: [e, [0.0; 3], [0.0; 3]],
                 }
             }
-            Self::Revolved(curve, f) => {
+            Self::Revolved(curve, f, _) => {
                 let [p, d, e] = curve.jet(v);
                 let (sin, cos) = libm::sincos(u);
                 let local = |w: V| [dot(w, f.x), dot(w, f.y), dot(w, f.z)];
@@ -851,7 +857,9 @@ impl SurfaceForm {
             }
             Self::Round(..) => [Some(TAU), None],
             Self::Extruded(curve, _) => [curve.period(), None],
-            Self::Revolved(curve, _) => [Some(TAU), curve.period()],
+            Self::Revolved(curve, _, part) => {
+                [Some(TAU), curve.period().filter(|_| part.is_none())]
+            }
             Self::Offset(basis, _) => basis.periods(),
         }
     }
@@ -873,7 +881,7 @@ impl SurfaceForm {
             Self::Round(..) => [None; 2],
             Self::Spline(net, _) => net.domain().map(Some),
             Self::Extruded(curve, _) => [curve.limits(), None],
-            Self::Revolved(curve, _) => [None, curve.limits()],
+            Self::Revolved(curve, _, part) => [None, part.or_else(|| curve.limits())],
             Self::Offset(basis, _) => basis.limits(),
         }
     }
@@ -894,7 +902,7 @@ impl SurfaceForm {
                 on_turns(range, &net.breaks(axis), net.domain()[axis], turns[axis])
             }
             Self::Extruded(curve, _) if axis == 0 => curve.breaks(range),
-            Self::Revolved(curve, _) if axis == 1 => curve.breaks(range),
+            Self::Revolved(curve, ..) if axis == 1 => curve.breaks(range),
             Self::Extruded(..) => range.to_vec(),
             Self::Revolved(..) => steps(range, FRAC_PI_4),
             Self::Offset(basis, _) => basis.breaks(axis, range),
@@ -1044,7 +1052,14 @@ impl SurfaceForm {
                 .collect()
         });
         if let Core::Turned(curve, f) = self.core().0 {
-            out[1].extend(on_axis(curve, f, near));
+            let mut places = on_axis(curve, f, near);
+            // A part ends where the curve meets the axis: that is one place, and the
+            // rest of the curve is none of it.
+            if let (None, Some([low, high])) = (self.periods()[1], self.limits()[1]) {
+                let room = 1e-6 * (high - low);
+                places.retain(|t| (low + room..=high - room).contains(t));
+            }
+            out[1].extend(places);
         }
         let (across, limits, periods) = (self.limited(), self.limits(), self.periods());
         let mut axis = 0;
@@ -1121,6 +1136,36 @@ impl SurfaceForm {
         })
     }
 
+    /// The half of a closed profile about a value, up to where it meets the axis it is
+    /// turned about on either side, where the other half gives the same points once
+    /// more, but for so many millimetres. It starts in the first turn. `None` for any
+    /// other surface.
+    pub fn half(&self, near: f64, at: f64) -> Option<[f64; 2]> {
+        let Self::Revolved(curve, f, None) = self else {
+            return None;
+        };
+        let turn = curve.period()?;
+        let [_, poles] = self.poles(near);
+        let beside = |up| next_pole(&poles, Some(turn), at, up).map(|pole| pole.at);
+        let (low, high) = (beside(false)?, beside(true)?);
+        if high - low > (1.0 - 1e-9) * turn {
+            return None;
+        }
+        let first = curve.limits().map_or(0.0, |[first, _]| first);
+        let by = ((low - first) / turn + 1e-12).floor() * turn;
+        let (low, high) = (low - by, high - by);
+        let half = Self::Revolved(curve.clone(), *f, Some([low, high]));
+        let all = half.all()?;
+        [0.1, 0.25, 0.5, 0.75, 0.9]
+            .into_iter()
+            .all(|share| {
+                let p = self.point([0.0, high + share * (low + turn - high)]);
+                half.nearest(all, p, None, || true)
+                    .is_some_and(|foot| foot.at.gap <= near)
+            })
+            .then_some([low, high])
+    }
+
     /// Whether a place is where one parameter makes the surface one point, which
     /// `poles` says for each, and whether that is the high side of the parameter
     /// as `before`, the place before it, has it.
@@ -1160,7 +1205,7 @@ impl SurfaceForm {
             Self::Round(f, round) => (Core::Round(f, round), 0.0),
             Self::Spline(net, _) => (Core::Net(net), 0.0),
             Self::Extruded(curve, way) => (Core::Swept(curve, *way), 0.0),
-            Self::Revolved(curve, f) => (Core::Turned(curve, f), 0.0),
+            Self::Revolved(curve, f, _) => (Core::Turned(curve, f), 0.0),
             Self::Offset(basis, distance) => {
                 let (core, off) = basis.core();
                 (core, off + distance.abs())
@@ -1264,22 +1309,50 @@ impl SurfaceForm {
                 )?
             }
             Core::Turned(curve, f) => {
-                let (strand, conic, inner) = curve.core(region[1])?;
+                let part = limits[1].filter(|_| curve.period().is_some());
+                let range = part.map_or(region[1], |[low, high]| {
+                    let held = [region[1][0].max(low), region[1][1].min(high)];
+                    if held[0] < held[1] { held } else { [low, high] }
+                });
+                let (strand, conic, inner) = curve.core(range)?;
                 let l = f.local(target);
                 let law = Law::Turned(*f, [l[0].hypot(l[1]), l[2]]);
-                strand.net().search(
-                    &law,
-                    inner.further(off),
-                    [strand.domain(), [0.0, 1.0]],
-                    best.map(|at| (at, None)),
-                    stop.max(1e-9),
-                    |uv, _| {
-                        let v = own_parameter(&strand, conic, uv[0]);
-                        let own = f.local(curve.point(v));
-                        let u = libm::atan2(l[1], l[0]) - libm::atan2(own[1], own[0]);
-                        steps([u, v]).map(|at| Some((at, None)))
-                    },
-                )?
+                // A part of a spline that repeats can go over its joint: each turn of
+                // the part is looked at by itself.
+                let [low, high] = strand.domain();
+                let runs = match (part, conic, curve.period()) {
+                    (Some(_), None, Some(turn)) => {
+                        let first = ((range[0] - low) / turn).floor() as i64;
+                        let last = ((range[1] - low) / turn).ceil() as i64;
+                        (first..last)
+                            .map(|k| k as f64 * turn)
+                            .map(|by| ([(range[0] - by).max(low), (range[1] - by).min(high)], by))
+                            .filter(|([from, to], _)| from < to)
+                            .collect()
+                    }
+                    _ => vec![([low, high], 0.0)],
+                };
+                let mut found: Option<Nearest> = None;
+                for (run, by) in runs {
+                    let best = found.as_ref().map(|found| found.at).or(best);
+                    let short = found.map_or(0.0, |found| found.short);
+                    let mut next = strand.net().search(
+                        &law,
+                        inner.further(off),
+                        [run, [0.0, 1.0]],
+                        best.map(|at| (at, None)),
+                        stop.max(1e-9),
+                        |uv, _| {
+                            let v = own_parameter(&strand, conic, uv[0]) + by;
+                            let own = f.local(curve.point(v));
+                            let u = libm::atan2(l[1], l[0]) - libm::atan2(own[1], own[0]);
+                            steps([u, v]).map(|at| Some((at, None)))
+                        },
+                    )?;
+                    next.short = next.short.max(short);
+                    found = Some(next);
+                }
+                found?
             }
         };
         let mut found = found;

@@ -907,13 +907,22 @@ const SHORT: f64 = 1e-4;
 /// invalid ([`super::gate`] has the measurement). The edge's own curve may
 /// have a break a hair before its end, and a slope held to nothing over that
 /// hair made the node before it a corner. So two neighbouring nodes at one
-/// place are one node. The path's end stays, and the node that stays is left
-/// the way the one that goes was.
+/// place, a hair of the path's own parameter apart, are one node. The path's
+/// end stays, and the node that stays is left the way the one that goes was.
+///
+/// A path that stands still over a real stretch of its parameter, as where
+/// its edge's own curve does, keeps its nodes: one cubic over the whole
+/// stretch and what follows would not stand still, and the fit would never
+/// close.
 fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
-    let same = |a: Uv, b: Uv| (0..2).all(|i| (a[i] - b[i]).abs() <= STILL * a[i].abs().max(1.0));
+    let hair = HAIR * (nodes[nodes.len() - 1].t - nodes[0].t).abs();
+    let same = |a: Node<2>, b: Node<2>| {
+        (a.t - b.t).abs() <= hair
+            && (0..2).all(|i| (a.p[i] - b.p[i]).abs() <= STILL * a.p[i].abs().max(1.0))
+    };
     let mut k = 1;
     while nodes.len() > 2 && k < nodes.len() {
-        if !same(nodes[k - 1].p, nodes[k].p) {
+        if !same(nodes[k - 1], nodes[k]) {
             k += 1;
         } else if k + 1 == nodes.len() {
             nodes[k].d[0] = nodes[k - 1].d[0];
@@ -932,6 +941,10 @@ fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
 /// digits, which a turn of the path to another round of its surface shifts,
 /// and far below what any reader tells apart.
 const STILL: f64 = 1e-12;
+
+/// A stretch of a path's parameter this short, as a share of the path's whole
+/// range, is a hair: no reader tells its two ends apart.
+const HAIR: f64 = 1e-9;
 
 fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
     path.iter()

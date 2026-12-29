@@ -391,7 +391,85 @@ fn cell_witness(vertices: &[Point3], cell: &Cell, dec: &mut Decider) -> Result<P
     )
 }
 
+/// Which parts of a drafted solid stay where the recipe names none (RECIPE.md section
+/// 4.10.1): those that the neutral plane comes to. A solid that it does not come to at
+/// all has no such part, and stays while it is in one.
+///
+/// `origins` are the source faces of each part, and `sources` those of each closed
+/// boundary before the draft ([`Skin::boundaries`]). Parts of one boundary are parts of
+/// one solid. Without `sources` each part is a solid of its own.
+pub fn retained(
+    anchored: &[bool],
+    origins: &[BTreeSet<Origin>],
+    sources: &[BTreeSet<Origin>],
+) -> Result<Vec<bool>, Refusal> {
+    // A cut leaves faces with one origin on several solids. Such a face does not say
+    // which solid a part comes from, unless the part has no other.
+    let shared = |o: &Origin| sources.iter().filter(|s| s.contains(o)).count() > 1;
+    let of = |part: &BTreeSet<Origin>| -> BTreeSet<usize> {
+        let with = |only: bool| -> BTreeSet<usize> {
+            let own = part.iter().filter(|o| !only || !shared(o));
+            own.flat_map(|o| (0..sources.len()).filter(|k| sources[*k].contains(o)))
+                .collect()
+        };
+        let own = with(true);
+        if own.is_empty() { with(false) } else { own }
+    };
+    let mut groups: Vec<(BTreeSet<usize>, Vec<usize>)> = Vec::new();
+    for (i, part) in origins.iter().enumerate() {
+        let mut own = (of(part), vec![i]);
+        let (joined, apart) = groups
+            .into_iter()
+            .partition(|(sources, _)| !sources.is_disjoint(&own.0));
+        groups = apart;
+        let joined: Vec<(BTreeSet<usize>, Vec<usize>)> = joined;
+        for (sources, parts) in joined {
+            own.0.extend(sources);
+            own.1.extend(parts);
+        }
+        groups.push(own);
+    }
+    let mut keep = anchored.to_vec();
+    for (_, parts) in groups {
+        if parts.iter().any(|i| anchored[*i]) {
+            continue;
+        }
+        let [only] = parts[..] else {
+            return Err(failure(
+                "draft.missing-keep-region",
+                "the draft parts a solid that the neutral plane does not come to; name the parts to keep in keep_regions",
+            ));
+        };
+        keep[only] = true;
+    }
+    Ok(keep)
+}
+
 impl Skin {
+    /// The origins of each connected closed boundary. Patches that share a source
+    /// position are on one.
+    pub fn boundaries(&self) -> Vec<BTreeSet<Origin>> {
+        let mut found: Vec<(BTreeSet<usize>, BTreeSet<Origin>)> = Vec::new();
+        for patch in &self.patches {
+            let mut own: (BTreeSet<usize>, BTreeSet<Origin>) = (
+                patch.loops.iter().flatten().copied().collect(),
+                patch.origins.iter().cloned().collect(),
+            );
+            let mut apart = Vec::new();
+            for (positions, origins) in found {
+                if positions.is_disjoint(&own.0) {
+                    apart.push((positions, origins));
+                } else {
+                    own.0.extend(positions);
+                    own.1.extend(origins);
+                }
+            }
+            apart.push(own);
+            found = apart;
+        }
+        found.into_iter().map(|(_, origins)| origins).collect()
+    }
+
     /// Exact membership of a carrier-interior point in a source patch.
     /// Arrangement facet interiors cannot lie on the patch's trim edges.
     pub fn contains_patch(

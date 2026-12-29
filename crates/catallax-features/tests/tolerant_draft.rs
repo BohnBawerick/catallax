@@ -258,6 +258,18 @@ fn what_a_wall_passes_is_gone() {
     }
 }
 
+/// A part that the neutral plane does not come to is tilted about it all the same.
+#[test]
+fn a_part_above_the_neutral_plane_is_not_lost() {
+    let plain = block("box", ["0", "0", "50"], ["20", "16", "6"]);
+    let area = |z: f64| {
+        let d = slope(0.25) * z;
+        (20.0 - 2.0 * d) * (16.0 - 2.0 * d)
+    };
+    let found = volume(&drafted(&plain, &sides(&plain), &up(0.0, 0.25)));
+    near("above", found, summed(area, [50.0, 56.0]));
+}
+
 /// A boss stays where it stands when the wall below it leans in under it, and so does
 /// a solid that has no chosen face, though the neutral plane does not come to it.
 #[test]
@@ -283,6 +295,55 @@ fn what_no_wall_belongs_to_stays() {
         found,
         summed(area, [0.0, 6.0]) + 6.0 * 8.0 * 4.0 + 125.0,
     );
+}
+
+/// The walls of a hole that meet inside the part end there, and past the place where
+/// they meet the part is whole.
+#[test]
+fn a_hole_ends_where_its_walls_meet() {
+    let dec = &mut Decider::default();
+    let plain = block("box", ["0", "0", "0"], ["40", "30", "20"]);
+    let t: f64 = 0.5;
+    let draft = up(20.0, t.atan().to_degrees());
+    let mut cut = |tool: EditSolid| {
+        let holed = plain.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let walls = named(&holed, |name| {
+            name.contains("hole") && name.contains("side")
+        });
+        volume(&drafted(&holed, &walls, &draft))
+    };
+    // A pyramid, a roof that is half as deep as it is wide over t, and a cone.
+    let square = cut(block("hole", ["16", "11", "-1"], ["8", "8", "22"]));
+    near("square", square, 24000.0 - 64.0 * 8.0 / 3.0);
+    let pocket = cut(block("hole", ["16", "11", "5"], ["8", "8", "16"]));
+    near("pocket", pocket, 24000.0 - 64.0 * 8.0 / 3.0);
+    let slot = cut(block("hole", ["14", "12", "-1"], ["12", "6", "22"]));
+    near(
+        "slot",
+        slot,
+        24000.0 - (6.0 * 6.0 * 6.0 / 2.0 + 36.0 * 6.0 / 3.0),
+    );
+    let round = cut(rod("hole", ["20", "15", "-1"], "5", "22"));
+    near("round", round, 24000.0 - 25.0 * PI * 10.0 / 3.0);
+
+    // About a plane that is not quite square to the pull the wall is no cone, and its
+    // lines come together over a small piece and not in a tip.
+    let holed = plain
+        .boolean(
+            &rod("hole", ["20", "15", "-1"], "5", "22"),
+            BooleanKind::Subtract,
+            dec,
+        )
+        .unwrap();
+    let wall = named(&holed, |name| {
+        name.contains("hole") && name.contains("side")
+    });
+    let leaning = Draft {
+        neutral: [[20.0, 15.0, 20.0], [1e-5, 0.0, 1.0]],
+        ..draft
+    };
+    let refused = holed.draft(&wall, &leaning, None, dec).unwrap_err();
+    assert_eq!(refused.code, "tolerant.draft");
 }
 
 /// A wall that goes through a bore behind it opens the bore.
@@ -399,8 +460,6 @@ fn a_draft_that_has_no_shape_is_refused() {
     let base = named(&plain, |name| name.contains("start"));
     assert_eq!(code(&base, &up(0.0, 5.0)), "draft.parallel-face-normal");
     assert_eq!(code(&walls, &up(0.0, 90.0)), "draft.angle");
-    // No part of the body comes to the plane, so none is kept.
-    assert_eq!(code(&walls, &up(-3.0, 5.0)), "tolerant.empty");
     let beside = Draft {
         pull: [0.0, 0.0, 1.0],
         neutral: [[-5.0, -5.0, 0.0], [1.0, 0.0, 0.0]],

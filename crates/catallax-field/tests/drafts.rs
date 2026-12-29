@@ -754,7 +754,7 @@ fn intersecting_cylindrical_caps_keep_only_the_positive_thickness_footprint() {
         (["1/2", "0", "0"], Location::Boundary),
     ];
     both(&source, &probes);
-    for (neutral, retained) in [("3/5", true), ("1/2", false)] {
+    for neutral in ["3/5", "1/2"] {
         let mut document = serde_json::to_value(&source).unwrap();
         let mut redraft = planar_cap_draft(["1", "0", "1"], neutral);
         redraft["id"] = json!("redrafted");
@@ -762,12 +762,7 @@ fn intersecting_cylindrical_caps_keep_only_the_positive_thickness_footprint() {
         document["steps"].as_array_mut().unwrap().push(redraft);
         document["result"] = json!("redrafted");
         let recipe = Recipe::parse(&document.to_string()).unwrap();
-        if retained {
-            both(&recipe, &probes);
-        } else {
-            both(&recipe, &[(["3/4", "0", "1/8"], Location::Outside)]);
-            assert!(Plan::compile(&recipe).unwrap().is_proven_empty());
-        }
+        both(&recipe, &probes);
     }
 }
 #[test]
@@ -896,12 +891,75 @@ fn a_fully_swallowed_planar_neighbour_loses_its_selectable_name() {
     assert_eq!(query.state, catallax_field::FaceState::NotOnFace);
 }
 #[test]
-fn retention_distinguishes_facets_from_edge_and_vertex_contacts() {
-    for (normal, neutral, keep) in [
-        (["1", "0", "0"], ["8", "0", "0"], true),
-        (["1", "1", "0"], ["8", "8", "0"], false),
-        (["1", "1", "1"], ["8", "8", "4"], false),
-        (["1", "0", "0"], ["-1", "0", "0"], false),
+fn each_solid_is_kept_by_itself_when_the_neutral_plane_misses_it() {
+    // One block stands on the plane and another above it, and both stay.
+    let mut far = block()[0].clone();
+    far["id"] = json!("far");
+    far["pose"]["translation"] = json!(["20", "0", "1"]);
+    let mut steps = block();
+    steps.push(far);
+    steps.push(json!({"id":"pair","op":"boolean","kind":"union","target":"base","tool":"far"}));
+    let mut draft = operation("x_max");
+    draft["body"] = json!("pair");
+    both(
+        &recipe(steps, draft),
+        &[
+            (["4", "4", "2"], Location::Inside),
+            (["7", "4", "3"], Location::Outside),
+            (["24", "4", "3"], Location::Inside),
+        ],
+    );
+}
+
+#[test]
+fn a_solid_away_from_the_plane_that_the_draft_parts_asks_which_part_to_keep() {
+    let mut document = serde_json::to_value(split_u(None)).unwrap();
+    document["steps"][2]["neutral"]["point"] = json!(["-1", "0", "0"]);
+    let recipe = Recipe::parse(&document.to_string()).unwrap();
+    let code = "draft.missing-keep-region";
+    assert!(
+        matches!(evaluate(&recipe, &mut Decider::default()), Err(BuildError::Geometry { refusal, .. }) if refusal.code == code)
+    );
+    assert_eq!(Plan::compile(&recipe).unwrap_err().code, code);
+}
+
+#[test]
+fn a_hole_whose_walls_meet_inside_the_part_has_no_second_hollow() {
+    // Past the place where they meet, the walls go round a hollow once more. A square
+    // hole's two hollows touch in a point, and those of a slot are apart. Neither may
+    // come out as a hole.
+    for (size, at) in [
+        (["4", "4", "6"], ["2", "2", "-1"]),
+        (["2", "3", "6"], ["3", "2", "-1"]),
+    ] {
+        let mut tool = block()[0].clone();
+        tool["id"] = json!("tool");
+        tool["size"] = json!(size);
+        tool["pose"]["translation"] = json!(at);
+        let mut steps = block();
+        steps.push(tool);
+        steps.push(
+            json!({"id":"holed","op":"boolean","kind":"subtract","target":"base","tool":"tool"}),
+        );
+        let mut draft = operation("x_max");
+        draft["body"] = json!("holed");
+        draft["faces"] = json!(
+            ["x_min", "x_max", "y_min", "y_max"]
+                .map(|segment| json!({"face":{"step":"tool","role":{"side":{"segment":segment}}}}))
+        );
+        draft["neutral"]["point"] = json!(["0", "0", "4"]);
+        let built = evaluate(&recipe(steps, draft), &mut Decider::default());
+        assert!(matches!(built, Err(BuildError::Geometry { .. })));
+    }
+}
+
+#[test]
+fn a_part_in_one_stays_wherever_the_neutral_plane_is() {
+    for (normal, neutral) in [
+        (["1", "0", "0"], ["8", "0", "0"]),
+        (["1", "1", "0"], ["8", "8", "0"]),
+        (["1", "1", "1"], ["8", "8", "4"]),
+        (["1", "0", "0"], ["-1", "0", "0"]),
     ] {
         let mut draft = operation("x_max");
         draft["faces"] = json!([]);
@@ -910,10 +968,10 @@ fn retention_distinguishes_facets_from_edge_and_vertex_contacts() {
         let brep = evaluate(&recipe, &mut Decider::default()).unwrap();
         let field = Plan::compile(&recipe).unwrap();
         assert_eq!(
-            brep.model.body(brep.result).kind == catallax_topology::BodyKind::Empty,
-            !keep
+            brep.model.body(brep.result).kind,
+            catallax_topology::BodyKind::Solid
         );
-        assert_eq!(field.is_proven_empty(), !keep);
+        assert!(!field.is_proven_empty());
     }
 }
 #[test]
@@ -967,8 +1025,8 @@ fn a_coincident_neutral_plane_with_tangent_generators_preserves_material() {
 }
 
 #[test]
-fn oblique_zero_angle_cylinder_retention_uses_area_not_an_axis_intersection() {
-    for (neutral_height, kept) in [("5", true), ("12", false)] {
+fn a_cylinder_stays_about_a_slanted_plane_across_it_and_past_it() {
+    for neutral_height in ["5", "12"] {
         let mut draft = operation("wall");
         draft["angle"] = json!("0");
         draft["neutral"] = json!({"point":["0","0",neutral_height],"normal":["1","0","1"]});
@@ -976,23 +1034,16 @@ fn oblique_zero_angle_cylinder_retention_uses_area_not_an_axis_intersection() {
         both(
             &recipe,
             &[
-                (
-                    ["7", "0", "3"],
-                    if kept {
-                        Location::Inside
-                    } else {
-                        Location::Outside
-                    },
-                ),
+                (["7", "0", "3"], Location::Inside),
                 (["9", "0", "3"], Location::Outside),
             ],
         );
         let brep = evaluate(&recipe, &mut Decider::default()).unwrap();
         assert_eq!(
-            brep.model.body(brep.result).kind == catallax_topology::BodyKind::Empty,
-            !kept
+            brep.model.body(brep.result).kind,
+            catallax_topology::BodyKind::Solid
         );
-        assert_eq!(Plan::compile(&recipe).unwrap().is_proven_empty(), !kept);
+        assert!(!Plan::compile(&recipe).unwrap().is_proven_empty());
     }
 }
 

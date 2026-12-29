@@ -999,6 +999,8 @@ impl Candidate {
 struct Candidates {
     components: Vec<Candidate>,
     source_faces: Vec<Vec<usize>>,
+    /// The source boundaries that several components may come from.
+    boundaries: Vec<BTreeSet<Origin>>,
 }
 
 fn physical_sources(
@@ -1201,6 +1203,7 @@ impl Plan {
                 return Ok(Candidates {
                     components: Vec::new(),
                     source_faces: Vec::new(),
+                    boundaries: Vec::new(),
                 });
             }
             if skin.is_convex(dec)? {
@@ -1231,6 +1234,7 @@ impl Plan {
                 return Ok(Candidates {
                     components: vec![Candidate::Region(Cell::Planar(cell))],
                     source_faces: physical_sources(skin, &self.faces, source_faces),
+                    boundaries: skin.boundaries(),
                 });
             }
             return Ok(Candidates {
@@ -1240,6 +1244,7 @@ impl Plan {
                     .map(|cell| Candidate::Region(Cell::Polyhedral(Box::new(cell))))
                     .collect(),
                 source_faces: physical_sources(skin, &self.faces, source_faces),
+                boundaries: skin.boundaries(),
             });
         }
         let leaf = leaf.expect("a source is either a leaf or an extracted boundary");
@@ -1287,6 +1292,7 @@ impl Plan {
                         .map(|c| Candidate::Region(Cell::Polyhedral(Box::new(c))))
                         .collect(),
                     source_faces: physical_sources(&skin, &self.faces, source_faces),
+                    boundaries: skin.boundaries(),
                 });
             }
         }
@@ -1313,6 +1319,7 @@ impl Plan {
             return Ok(Candidates {
                 components: vec![Candidate::Region(Cell::Annular(Box::new(cell)))],
                 source_faces: groups,
+                boundaries: Vec::new(),
             });
         }
         let mut planes = Vec::new();
@@ -1409,6 +1416,7 @@ impl Plan {
         Ok(Candidates {
             components: vec![cell],
             source_faces: groups,
+            boundaries: Vec::new(),
         })
     }
 
@@ -1478,6 +1486,7 @@ impl Plan {
         let Candidates {
             mut components,
             source_faces: mut physical_sources,
+            boundaries,
         } = self.draft_cells(
             (leaf, boundary.zip(patches.as_ref())),
             source_faces,
@@ -1566,6 +1575,18 @@ impl Plan {
             for (i, cell) in components.iter().enumerate() {
                 retained[i] = cell.anchored(definition, dec)?;
             }
+            let origins = |candidate: &Candidate| match candidate {
+                Candidate::Region(Cell::Polyhedral(cell)) => {
+                    let faces = cell.faces.iter();
+                    faces
+                        .flat_map(|face| face.origins.iter().cloned())
+                        .collect()
+                }
+                _ => BTreeSet::new(),
+            };
+            let origins: Vec<BTreeSet<Origin>> = components.iter().map(origins).collect();
+            retained =
+                catallax_features::draft::arrangement::retained(&retained, &origins, &boundaries)?;
         }
         let mut surviving = BTreeSet::new();
         let exact_distance_components = components

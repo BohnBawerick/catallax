@@ -482,7 +482,9 @@ pub(in crate::tolerant::edit) fn arrange(
             .map(|row| darts(row, &parts))
             .filter(|row| !row.is_empty())
             .collect();
-        let cuts: Vec<usize> = cuts.iter().copied().collect();
+        // A piece of the face's own boundary cuts nothing.
+        let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
+        let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
         dec.charge_work(1 + 4 * cuts.len() as u64)?;
         let found = regions(
             &net.read,

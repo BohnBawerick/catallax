@@ -272,10 +272,11 @@ fn span(
     dec: &mut Decider,
 ) -> Result<Span, Error> {
     let name = &edge.name;
-    let stored = match source.topology(entity(name)?, dec)? {
-        Topology::Edge {
-            curve: Some(curve), ..
-        } => shapes.curve(curve, dec)?,
+    let stored = match (edge.source_curve(source, dec)?, &edge.curve) {
+        (Some(curve), _) => shapes.curve(curve, dec)?,
+        (None, crate::Curve::Line(origin, along)) if edge.redrawn => {
+            super::stored::line(origin, along, dec)?
+        }
         _ => return Err(broken(name, "an edge has no curve")),
     };
     let along = edge.curve_same_sense != stored.back;

@@ -158,6 +158,11 @@ fn placed_axial(at: At<'_>, v: Vec3) -> Vector3 {
     let v = vector(v);
     at.map_or_else(|| v.clone(), |at| at.axial(&v))
 }
+/// A line that the file does not have, in millimetres.
+pub(super) fn line(origin: &Vec3, along: &Vec3, dec: &mut Decider) -> Result<Stored<Curve>, Error> {
+    let line = Line::new(position(origin.clone()), vector(along.clone()), dec)?;
+    Ok(Stored::new(Curve::Line(line), false))
+}
 fn sized(at: At<'_>, x: Rational) -> Rational {
     at.map_or_else(|| x.clone(), |at| &x * &at.size)
 }

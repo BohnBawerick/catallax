@@ -45,7 +45,8 @@ pub(super) struct Marks {
 }
 
 /// The share of its work that a request may spend on looking at the solids of one file.
-const SHARE: u64 = 10;
+/// What does not fit is looked at when the body is weighed.
+const SHARE: u64 = 40;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {

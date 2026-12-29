@@ -18,6 +18,7 @@ Every closed solid, whatever made it: exact, fitted, freeform, opened or edited,
 
 - **The material side of every face, from where the faces lie.** A file says it by the sense of a face, the order of its loops and the flags of their bounds, and gets each of them wrong at times. None is asked. The loops, whatever way they are written, part the surface in two (Jordan), and the face is the part without an outside in it, or the one its seam lies in. Neighbours go along a shared edge opposite ways. And along any line the boundary goes in and out in turn: a line through each face says which way it looks. This is done once, where a file is read, so exact, fitted and opened bodies all start from the same marks.
 - **Where the faces leave a choice.** A ball cut by a plane has the same edge as its cap. Then the marks of the file choose, if every mark of the body is right for that choice. In a file with a wrong mark, a ball or ring face counts only if its own marks and a smooth run from the face beside it say the same. Else there is no weight, and the face is named.
+- **Over a pole.** The box round a face on a spline surface reaches over a pole that no edge goes to. It ended at the edges before, and lines missed the rest of such a face.
 - **Followed edges.** An edge where two surfaces meet is followed in steps that start from the size of all other edges and from how the surfaces bend. Where the surfaces touch at both ends of it, it is followed from a point between. Every step is charged.
 - **Faces to edges.** By the divergence theorem every property is a sum over the faces. By Green's theorem the share of a face is an integral along its edges, in the parameters of its surface (Gonzalez-Ochoa, McCammon and Peters 1998; Gunderman, Weiss and Evans 2021). Whole stretches between knots are summed once and read by interpolation in Chebyshev points.
 - **Edges by their nearest points.** The place of an edge on a face, and how fast it moves, come from the shared evaluator. A boundary that goes round a pole, a tip or a ring is put together from its turns.
@@ -101,7 +102,7 @@ A second review turned single flags of flat faces and found wrong weights stated
 
 The three are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
 
-1,279 public files with 3,732 solids: no volume changed. One body of the 161 of `tur-001` opens as loose surfaces now, at the limit of 20 million units. Looking at the marks takes 100,000 units for a file on average and is capped at two million. A body past that is looked at when it is weighed.
+1,279 public files with 3,732 solids: no volume changed. One body of the 161 of `tur-001` opens as loose surfaces now, at the limit of 20 million units. Looking at the marks may take a fortieth of what a request has. A body past that is looked at when it is weighed.
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
 

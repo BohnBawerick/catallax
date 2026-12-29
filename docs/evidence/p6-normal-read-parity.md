@@ -132,9 +132,32 @@ above and the base cured them. The raw check of 00005427,
 | 00009392 | 145 of 147 solids valid | 147 of 147, accepted | [A closed edge that touches its own face's boundary](closed-edge-touching-its-face.md) |
 | 00009272 | guard reached, no export | 20 of 20, accepted | [Memory of a large file's export](large-file-export-memory.md) |
 
-So all 17 pass the normal read. This is not a census: the 2,689 above has not
-been counted again. OpenCASCADE's strict raw check still refuses 00009392 and
-has no answer for 00009272.
+So all 17 pass the normal read. All 17 then ran once more, with the same
+profile, on this change merged with main `89f511bea`:
+
+| File | Open work | Export work | Normal read | Strict raw |
+| --- | ---: | ---: | --- | --- |
+| 00002176 | 19,000,667 | 149,195,712 | accepted, 4 of 4 | refused |
+| 00002042 | 19,000,667 | 149,196,361 | accepted, 4 of 4 | refused |
+| 00009757 | 1,459,838 | 32,366,642 | accepted, 2 of 2 | refused |
+| 00005235 | 1,785,176 | 24,640,658 | accepted, 9 of 9 | refused |
+| 00000118 | 946,529 | 17,428,277 | accepted, 6 of 6 | refused |
+| 00002784 | 947,587 | 17,431,957 | accepted, 6 of 6 | refused |
+| 00000604 | 947,630 | 17,432,076 | accepted, 6 of 6 | refused |
+| 00009392 | 6,072,729 | 144,676,033 | accepted, 147 of 147 | refused |
+| 00007177 | 7,152,479 | 90,938,893 | accepted, 1 of 1 | refused |
+| 00005427 | 94,318,140 | 1,052,077,553 | accepted, 505 of 505 | no answer in 600 s |
+| 00005604 | 6,354,418 | 114,538,271 | accepted, 25 of 25 | refused |
+| 00007846 | 1,895,122 | 45,933,138 | accepted, 1 of 1 | refused |
+| 00008265 | 522,827 | 3,864,572 | accepted, 1 of 1 | refused |
+| 00002446 | 4,666,282 | 100,793,346 | accepted, 14 of 14 | refused |
+| 00001054 | 52,216,213 | 805,822,258 | accepted, 100 of 100 | no answer in 600 s |
+| 00009442 | 33,509,545 | 470,896,959 | accepted, 34 of 34 | refused |
+| 00009272 | 228,210,476 | not reported | accepted, 20 of 20 | no answer, guard reached |
+
+All 17 open and pass there. 00009272 stops in the raw check, before its export
+work is reported. None of the 17 has a strict raw pass. This is not a census:
+the 2,689 above has not been counted again.
 
 ## Files
 

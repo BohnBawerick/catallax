@@ -46,6 +46,10 @@ solids valid, nothing left free. It takes 363 s on a shared host and 7.2 GB of
 its own memory. The guard covers Catallax, not that reader. The document was
 written about four minutes after the start, inside the census's 600 s.
 
+The file ran again after the merge with main `89f511bea`. The document has the
+same length and the normal read accepts it again, 20 of 20, in 157 s. The
+resident memory at the end of the export was not measured again.
+
 The strict raw check then reaches the guard, so this file has **no strict raw
 answer**. The export is saved before that check starts, as for the census files
 whose raw check runs out of time.

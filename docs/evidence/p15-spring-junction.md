@@ -360,13 +360,19 @@ charges nothing for a rational; it charges as before for an algebraic number.
 and [model.rs](../../crates/catallax-shapes/src/rational_patch/section/branch/trace/model.rs)
 now use it. Every arithmetic step on the balls is charged as before.
 
-| Whole P8 part, one thread | Base | This change |
-| --- | ---: | ---: |
-| Build | 36,727,674 | 26,512,651 |
-| Display with local bounds on every patch | 140,209,638 | 90,357,122 |
-| Display as one request at 100M | refuses `numbers.operation-budget` | answers: the whole-span mesh refuses, its charges go back, the local mesh fits |
+The last column was measured after the merge with main `89f511bea`, whose own
+changes account for the difference from the column before it.
 
-The mesh with local bounds is the same before and after: 391,184 triangles,
+| Whole P8 part, one thread | Base | This change on the base | Merged with main |
+| --- | ---: | ---: | ---: |
+| Build | 36,727,674 | 26,512,651 | 25,853,141 |
+| Display with local bounds on every patch | 140,209,638 | 90,357,122 | 89,701,626 |
+| Display as one request at 100M | refuses `numbers.operation-budget` | answers | answers |
+
+As one request, the whole-span mesh first spends the allowance and refuses. Its
+charges go back, 99,999,989 units on the merged code, and the local mesh fits.
+
+The mesh with local bounds is the same in all three: 391,184 triangles,
 worst proved chord 0.0099985 mm against the 0.01 mm asked for.
 `whole_part_display_fits_100m` in
 [p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)

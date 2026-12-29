@@ -17,6 +17,8 @@ use crate::{StepOptions, StepReport};
 
 #[path = "export/charts.rs"]
 mod charts;
+#[path = "export/conic_arc.rs"]
+mod conic_arc;
 #[path = "export/envelope.rs"]
 mod envelope;
 #[path = "export/linear_fillet.rs"]
@@ -45,6 +47,8 @@ struct Vertex {
 
 struct Edge {
     id: Id,
+    /// The second half of an edge written as two, from start to end.
+    rest: Option<Id>,
     bounds: Bounds,
 }
 
@@ -64,6 +68,8 @@ struct Curve {
     // Semi-axis ratio bounds the inverse parameter map of an ellipse.
     aspect: Rational,
     diameter: Rational,
+    /// The conic this is, with every number exact.
+    conic: Option<Rc<CurveForm>>,
 }
 
 struct CurveProduct {
@@ -432,7 +438,10 @@ impl<'a> Exporter<'a> {
             .as_ref()
             .is_some_and(|state| state.plan.curves.contains(&id));
         let curve = match self.curve_geometry(&form, capture)? {
-            Some(product) => {
+            Some(mut product) => {
+                if !matches!(form, CurveForm::Line { .. }) {
+                    product.curve.conic = Some(Rc::new(form.clone()));
+                }
                 if let Some(written) = product.written {
                     self.chart_state
                         .as_mut()
@@ -483,6 +492,7 @@ impl<'a> Exporter<'a> {
                         bounds: None,
                         aspect: d.error() * Rational::from_i64(2),
                         diameter: Rational::zero(),
+                        conic: None,
                     },
                     written,
                 }
@@ -606,6 +616,7 @@ impl<'a> Exporter<'a> {
             bounds: None,
             aspect,
             diameter: Rational::zero(),
+            conic: None,
         };
         Ok((curve, placement.written))
     }
@@ -665,6 +676,7 @@ impl<'a> Exporter<'a> {
                 bounds: Some(bounds),
                 aspect,
                 diameter: radius_upper * Rational::from_i64(2),
+                conic: None,
             },
             written,
         })
@@ -743,7 +755,14 @@ impl<'a> Exporter<'a> {
             if curve.line_origin.is_some() {
                 check_written_line(&start.point, &end.point)?;
             }
-            if capture {
+            let part = self.conic_part(id, &curve, [&start.point, &end.point], capture)?;
+            if part.is_none()
+                && let Some(edge) = self.corner_edge(id, &curve, [&start, &end], capture)?
+            {
+                topology.edges.insert(id, edge.clone());
+                return Ok(edge);
+            }
+            if part.is_none() && capture {
                 let captured = self
                     .chart_state
                     .as_ref()
@@ -754,21 +773,22 @@ impl<'a> Exporter<'a> {
                     .clone();
                 geometry = Some(charts::Geometry::Analytic(captured));
             }
-            let bounds = curve
-                .bounds
-                .clone()
-                .unwrap_or_else(|| endpoint_bounds(&start.point, &end.point));
-            let error = if curve.bounds.is_none() {
+            let (written, bounds, error) = if let Some(part) = part {
+                geometry = part.geometry;
+                (part.id, part.bounds, part.error)
+            } else if let Some(bounds) = &curve.bounds {
+                let error = arc_error(&curve, &start, &end);
+                (curve.id, bounds.clone(), error)
+            } else {
                 let origin = curve.line_origin.as_ref().expect("line origin");
                 let extent = start.point.extent(origin).max(end.point.extent(origin));
                 generators = self.wall_generators(id, &curve, &extent)?;
-                (&curve.error + &(&extent * &curve.aspect)) * Rational::from_i64(2)
-                    + start.point.error().max(end.point.error())
-            } else {
-                arc_error(&curve, &start, &end)
+                let error = (&curve.error + &(&extent * &curve.aspect)) * Rational::from_i64(2)
+                    + start.point.error().max(end.point.error());
+                (curve.id, endpoint_bounds(&start.point, &end.point), error)
             };
             (
-                curve.id,
+                written,
                 bounds,
                 source.sense == Sense::Same,
                 error + self.edge_errors.get(&id).cloned().unwrap_or_default(),
@@ -904,6 +924,7 @@ impl<'a> Exporter<'a> {
             }
         };
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(start.id, end.id, curve, same),
             bounds,
         });
@@ -1760,7 +1781,15 @@ impl<'a> Exporter<'a> {
                             let coedge = self.model.coedge(coedge);
                             let edge = self.edge(coedge.edge, topology)?;
                             include_bounds(&mut boundary_extent, &edge.bounds);
-                            oriented.push(self.oriented(edge.id, coedge.sense == Sense::Same));
+                            let forward = coedge.sense == Sense::Same;
+                            let mut parts = vec![edge.id];
+                            parts.extend(edge.rest);
+                            if !forward {
+                                parts.reverse();
+                            }
+                            for part in parts {
+                                oriented.push(self.oriented(part, forward));
+                            }
                         }
                         self.graph
                             .add("EDGE_LOOP", vec![text("''"), refs(oriented)])
@@ -2052,7 +2081,9 @@ impl<'a> Exporter<'a> {
                         let mut edges = Vec::with_capacity(wire.coedges.len());
                         for coedge in &wire.coedges {
                             let edge = self.model.coedge(*coedge).edge;
-                            edges.push(self.edge(edge, &mut topology)?.id);
+                            let edge = self.edge(edge, &mut topology)?;
+                            edges.push(edge.id);
+                            edges.extend(edge.rest);
                         }
                         sets.push(
                             self.graph

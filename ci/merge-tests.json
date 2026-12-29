@@ -141,7 +141,8 @@
     "catallax-app mixed_profiles::a_leaning_spline_part_and_its_mirror_image_are_exchanged",
     "catallax-app mixed_profiles::a_part_with_several_closed_hollows_is_written_whole",
     "catallax-import iges_exchange::exchange_cases_keep_structure_and_geometry_through_iges_export",
-    "catallax-iges contract::numbers_stay_readable_on_any_plane"
+    "catallax-iges contract::numbers_stay_readable_on_any_plane",
+    "catallax-features cuts_along_an_axis::halves_of_round_parts_are_drawn_saved_and_opened_whole"
    ]
   },
   {

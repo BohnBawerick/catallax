@@ -461,6 +461,54 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
     }
 }
 
+/// The axes in a file are rounded, so an edge drawn through the pole of a ball passes
+/// beside it.
+#[test]
+fn a_ball_whose_edges_pass_beside_its_pole_weighs_what_its_formula_says() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../catallax-import/tests/fixtures/poles/",
+                $name,
+                ".step"
+            ))
+        };
+    }
+    // A slice of a ball of 10 mm between two planes at 4.4 (2/3 r^3 times the angle).
+    let slice = 8800.0 / 3.0;
+    // A block of 30 x 20 x 12 mm rounded by 2 mm (Steiner).
+    let [a, b, c] = [26.0, 16.0, 8.0];
+    let block =
+        a * b * c + 4.0 * (a * b + b * c + c * a) + 4.0 * PI * (a + b + c) + 32.0 / 3.0 * PI;
+    // A ball of 10 mm less a bore of 3 mm, 5 mm off its middle: the height of the ball
+    // summed over the bore by the rule of Gauss with 40 and with 60 places.
+    let bored = 3716.935_553_373_1;
+    for (name, text, volume) in [
+        ("slice", file!("ball-slice-beside-its-pole"), slice),
+        ("turned slice", file!("ball-slice-turned"), slice),
+        (
+            "rounded block",
+            file!("block-with-all-edges-rounded-turned"),
+            block,
+        ),
+        ("bored ball", file!("bored-ball-turned"), bored),
+        (
+            "small bored ball",
+            file!("bored-ball-small"),
+            bored / 50.0_f64.powi(3),
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec)
+            .unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
+        holds(name, found.volume, volume, 1e-4 * volume);
+    }
+}
+
 /// A block with a hollow, and a block in the hollow. Files differ on how they say which way
 /// a shell looks, and where it lies tells.
 #[test]

@@ -12,6 +12,12 @@
 //! has the face between it and a point, such as the pole of a ball or the tip of a
 //! cone, or between it and another boundary.
 //!
+//! **Beside a pole** the parameter that goes round says nothing of where a point is: an
+//! edge that misses the pole by a rounding goes half round it all the same. So an edge
+//! that comes to a pole, or as near as its tolerance, is followed only to where the
+//! surface is many times wider than that. From there the boundary goes to the pole with
+//! that parameter standing still, and the strip between this way and the edge is added.
+//!
 //! **Across** a face, whole stretches between two knots are the same for every edge.
 //! Each is summed once, at some places along it, and read between them. Only the last
 //! stretch, which the boundary cuts, is summed for each point.
@@ -26,6 +32,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub};
 use catallax_shapes::binary64::{Jet, Uv};
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 use std::rc::Rc;
 
 /// Where each property is among the sums: the area with its three first moments.
@@ -58,8 +65,14 @@ const HALVED: usize = 4096;
 const CUTS: usize = 1 << 17;
 /// The share of a stretch between knots that counts as being at its end.
 const AT_KNOT: f64 = 1e-9;
-/// The share of an edge at which the parameters are read beside a pole.
+/// How wide a surface is beside a pole where an edge is no longer followed to it, in
+/// shares of the size of the solid.
 const BESIDE_POLE: f64 = 1e-5;
+/// The same in shares of the distance at which an edge counts as coming to the pole. The
+/// way it goes there is told at this place, so it has to be many times the other.
+const WELL_AWAY: f64 = 16.0;
+/// How much longer each stretch of an edge is than the one before it, away from a pole.
+const GROWS: f64 = 6.0;
 
 /// The sums over a face, and how far off they may be.
 #[derive(Clone, Copy, Default)]
@@ -367,6 +380,9 @@ struct Node {
     strip: Sums,
     gap: f64,
     speed: f64,
+    /// The share by which rounding may turn the rate. Beside a pole a small step goes far
+    /// round.
+    noise: f64,
 }
 
 /// A side of the parameters that is one point of the surface.
@@ -375,6 +391,47 @@ struct Pole {
     p: V,
     axis: usize,
     value: f64,
+}
+
+/// The end of a part of an edge that comes to a pole.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    pole: Pole,
+    /// How near the pole counts as at it, for the edges that meet here.
+    close: f64,
+}
+
+/// The last way of an edge to a pole.
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    pole: Pole,
+    /// Where on the edge it starts.
+    from: f64,
+    /// Where it ends: at the pole, on the line that it keeps to.
+    uv: Uv,
+}
+
+/// Adds the strip from a face to an edge, on the outside of the face: `to` is the way
+/// from the place `p` on the face to the edge, and `own` and `dc` are how fast the two
+/// ends move. `up` is given where the strip is a part of the face, and is its normal.
+fn strip([p, to]: [V; 2], [own, dc]: [V; 2], up: Option<V>, out: &mut Sums) {
+    let root = 0.5 * (0.6_f64).sqrt();
+    for (s, w) in [
+        (0.5 - root, 5.0 / 18.0),
+        (0.5, 8.0 / 18.0),
+        (0.5 + root, 5.0 / 18.0),
+    ] {
+        let at = along(p, to, s);
+        let swept = scaled(cross(to, along(own, sub(dc, own), s)), w);
+        flux(at, swept, out);
+        if let Some(up) = up {
+            let area = dot(swept, up);
+            out[AREA] += area;
+            for i in 0..3 {
+                out[AREA + 1 + i] += area * at[i];
+            }
+        }
+    }
 }
 
 /// Follows edges on a surface.
@@ -469,42 +526,63 @@ impl Follower<'_> {
             ));
         }
         let rate = self.rate(&jet, c, dc, uv);
-        let mut strip = [0.0; COUNT];
+        let mut beside = [0.0; COUNT];
         if gap > 0.0 {
-            // From the face to the edge, on the outside of the face.
-            let (p, way) = (sub(jet.p, self.about), sub(c, jet.p));
             let own = add(scaled(jet.d[0], rate[0]), scaled(jet.d[1], rate[1]));
-            let root = 0.5 * (0.6_f64).sqrt();
-            for (s, w) in [
-                (0.5 - root, 5.0 / 18.0),
-                (0.5, 8.0 / 18.0),
-                (0.5 + root, 5.0 / 18.0),
-            ] {
-                let onward = along(own, sub(dc, own), s);
-                flux(along(p, way, s), scaled(cross(way, onward), w), &mut strip);
-            }
+            let ends = [sub(jet.p, self.about), sub(c, jet.p)];
+            strip(ends, [own, dc], None, &mut beside);
         }
         if let Some(near) = near {
             uv = self.onto(uv, near);
         }
+        let flat = length(jet.d[0]) * length(jet.d[1]);
+        let noise = if flat > 0.0 {
+            4.0 * f64::EPSILON * (length(c) + self.reach) * length(jet.dd[1]) / flat
+        } else {
+            0.0
+        };
         Ok(Node {
             uv,
             rate,
-            strip,
+            strip: beside,
             gap,
             speed: length(dc),
+            noise,
         })
     }
+    /// What an edge gives beside a pole: the strip from the line that the boundary keeps
+    /// to there.
+    fn beside(&self, edge: &Edge<'_>, t: f64, leg: &Leg) -> Result<Node, Refusal> {
+        let [c, dc] = edge.path.at(t);
+        let mut node = self.node(edge, t, None)?;
+        let axis = leg.pole.axis;
+        node.uv[1 - axis] = leg.uv[1 - axis];
+        node.rate[1 - axis] = 0.0;
+        let jet = self.surface.jet(node.uv);
+        let up = cross(jet.d[0], jet.d[1]);
+        let size = length(up);
+        let up = scaled(up, if size > 0.0 { 1.0 / size } else { 0.0 });
+        let ends = [sub(jet.p, self.about), sub(c, jet.p)];
+        node.strip = [0.0; COUNT];
+        let own = scaled(jet.d[axis], node.rate[axis]);
+        strip(ends, [own, dc], Some(up), &mut node.strip);
+        node.noise = 0.0;
+        Ok(node)
+    }
+    /// How near a pole an edge counts as at it.
+    fn close(&self, edge: &Edge<'_>) -> f64 {
+        (2.0 * edge.tolerance).max(1e-7 * self.reach)
+    }
     /// The pole at a point of an edge.
-    fn pole_at(&self, p: V, edge: &Edge<'_>) -> Option<Pole> {
-        let close = (2.0 * edge.tolerance).max(1e-7 * self.reach);
+    fn pole_at(&self, p: V, edge: &Edge<'_>) -> Option<Held> {
+        let close = self.close(edge);
         self.poles
             .iter()
             .find(|pole| length(sub(pole.p, p)) <= close)
-            .copied()
+            .map(|pole| Held { pole: *pole, close })
     }
     /// The places where an edge goes through a pole, its two ends always among them.
-    fn cuts(&self, edge: &Edge<'_>) -> Vec<(f64, Option<Pole>)> {
+    fn cuts(&self, edge: &Edge<'_>) -> Vec<(f64, Option<Held>)> {
         let [from, to] = edge.range;
         let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], edge))];
         if !self.poles.is_empty() {
@@ -522,12 +600,14 @@ impl Follower<'_> {
             for pole in &self.poles {
                 let far = |t: f64| length(sub(edge.path.at(t)[0], pole.p));
                 let seen: Vec<f64> = times.iter().map(|t| far(*t)).collect();
-                for k in 1..times.len() - 1 {
-                    if seen[k] > seen[k - 1] || seen[k] > seen[k + 1] {
+                let count = times.len();
+                for k in 0..count {
+                    let [before, after] = [k.saturating_sub(1), (k + 1).min(count - 1)];
+                    if seen[k] > seen[before] || seen[k] > seen[after] {
                         continue;
                     }
                     // Thirds, since the distance has a corner at the pole.
-                    let [mut low, mut high] = [times[k - 1], times[k + 1]];
+                    let [mut low, mut high] = [times[before], times[after]];
                     for _ in 0..90 {
                         let third = (high - low) / 3.0;
                         if far(low + third) < far(high - third) {
@@ -537,9 +617,11 @@ impl Follower<'_> {
                         }
                     }
                     let t = 0.5 * (low + high);
-                    let inside = (t - from).min(to - t) > 1e-6 * (to - from);
-                    if inside && self.pole_at(edge.path.at(t)[0], edge).is_some() {
-                        out.push((t, Some(*pole)));
+                    // An end is among them already.
+                    let inside = (t - from).min(to - t) > 1e-9 * (to - from);
+                    let close = self.close(edge);
+                    if inside && far(t) <= close {
+                        out.push((t, Some(Held { pole: *pole, close })));
                     }
                 }
             }
@@ -549,29 +631,68 @@ impl Follower<'_> {
         out.dedup_by(|b, a| b.0 - a.0 <= 1e-9 * (to - from));
         out
     }
+    /// The last way of a part of an edge to the pole at one of its ends.
+    fn leg(&self, run: &Run<'_>, end: usize) -> Result<Option<Leg>, Refusal> {
+        let Some(Held { pole, close }) = run.held[end] else {
+            return Ok(None);
+        };
+        let [own, other] = [run.ends[end], run.ends[1 - end]];
+        // The radius of the line round the pole that a place of the edge is on.
+        let round = 1 - pole.axis;
+        let turn = self.ways[round]
+            .limits
+            .map_or(TAU, |[low, high]| high - low);
+        let wide = |t: f64| {
+            let c = run.edge.path.at(t)[0];
+            let place = self.held(self.surface.foot(c, None));
+            length(self.surface.jet(place).d[round]) * turn / TAU
+        };
+        // Never past the middle, so that two poles leave each other room.
+        let middle = 0.5 * (own + other);
+        let room = (WELL_AWAY * close)
+            .max(BESIDE_POLE * self.reach)
+            .min(0.5 * wide(middle));
+        let (mut near, mut from) = (own, middle);
+        if wide(own) < 0.5 * room {
+            for _ in 0..60 {
+                let t = 0.5 * (near + from);
+                if wide(t) < room {
+                    near = t;
+                } else {
+                    from = t;
+                }
+            }
+        }
+        let mut uv = self.node(run.edge, from, None)?.uv;
+        // A ring that just touches its axis has both its ends at one point. The edge is at
+        // the one that it comes from.
+        let there = |other: &&Pole| length(sub(other.p, pole.p)) <= close;
+        let apart = |other: &&Pole| (uv[other.axis] - other.value).abs();
+        let pole = self
+            .poles
+            .iter()
+            .filter(there)
+            .min_by(|a, b| apart(a).total_cmp(&apart(b)))
+            .copied()
+            .unwrap_or(pole);
+        uv[pole.axis] = pole.value;
+        Ok(Some(Leg { pole, from, uv }))
+    }
     /// Reads where a part of an edge runs, close enough to follow every turn.
     fn walk(&self, run: &mut Run<'_>, near: Option<Uv>) -> Result<(), Refusal> {
         let [from, to] = run.ends;
-        let long = to - from;
+        run.legs = [self.leg(run, 0)?, self.leg(run, 1)?];
+        for (held, leg) in run.held.iter_mut().zip(&run.legs) {
+            if let (Some(held), Some(leg)) = (held, leg) {
+                held.pole = leg.pole;
+            }
+        }
         let mut last;
-        let first = self.node(
-            run.edge,
-            from + if run.held[0].is_some() {
-                BESIDE_POLE * long
-            } else {
-                0.0
-            },
-            near,
-        )?;
-        if let Some(pole) = run.held[0] {
-            // Beside a pole the parameter that goes round has a limit.
-            let next = self.node(run.edge, from + 2.0 * BESIDE_POLE * long, Some(first.uv))?;
-            let mut uv: Uv = std::array::from_fn(|i| 2.0 * first.uv[i] - next.uv[i]);
-            uv[pole.axis] = pole.value;
-            run.stations.push((from, uv));
-            last = (from + BESIDE_POLE * long, first);
+        if let Some(leg) = run.legs[0] {
+            run.stations.push((from, leg.uv));
+            last = (leg.from, self.node(run.edge, leg.from, Some(leg.uv))?);
         } else {
-            last = (from, first);
+            last = (from, self.node(run.edge, from, near)?);
         }
         run.stations.push((last.0, last.1.uv));
         let ends = run.stretches();
@@ -588,10 +709,10 @@ impl Follower<'_> {
                 })
             })
             .collect();
-        if run.held[1].is_some() {
-            goals.pop();
-            goals.extend([to - 2.0 * BESIDE_POLE * long, to - BESIDE_POLE * long]);
-        }
+        // Beside a pole there is nothing to follow.
+        let ends = [0, 1].map(|end| run.legs[end].map_or(run.ends[end], |leg| leg.from));
+        let ahead = (to - from).signum();
+        goals.retain(|t| ahead * (t - ends[0]) > 0.0 && ahead * (ends[1] - t) >= 0.0);
         for goal in goals {
             let mut steps = vec![goal];
             while let Some(t) = steps.last().copied() {
@@ -613,11 +734,11 @@ impl Follower<'_> {
                 }
             }
         }
-        if let Some(pole) = run.held[1] {
-            let [before, own] = [2, 1].map(|k| run.stations[run.stations.len() - k].1);
-            let mut uv: Uv = std::array::from_fn(|i| 2.0 * own[i] - before[i]);
-            uv[pole.axis] = pole.value;
-            run.stations.push((to, uv));
+        if let Some(leg) = &mut run.legs[1] {
+            // It is told on the turn that the edge has come to.
+            leg.uv = self.onto(leg.uv, last.1.uv);
+            leg.uv[leg.pole.axis] = leg.pole.value;
+            run.stations.push((to, leg.uv));
         }
         Ok(())
     }
@@ -629,20 +750,41 @@ struct Run<'a> {
     index: usize,
     /// Its first and last parameter on the way.
     ends: [f64; 2],
-    held: [Option<Pole>; 2],
+    held: [Option<Held>; 2],
+    /// Its last way to the pole at either end.
+    legs: [Option<Leg>; 2],
     /// Where it runs in the parameters of the surface, in the order of travel.
     stations: Vec<(f64, Uv)>,
     seen: HashMap<u64, Node>,
 }
 
 impl Run<'_> {
+    /// The way to a pole that a parameter is on.
+    fn leg(&self, t: f64) -> Option<&Leg> {
+        (0..2).find_map(|end| {
+            let leg = self.legs[end].as_ref()?;
+            let own = self.ends[end];
+            ((t - own).abs() < (leg.from - own).abs()).then_some(leg)
+        })
+    }
     /// Its ends and the places between them where the curve may bend, in order.
     fn stretches(&self) -> Vec<f64> {
         let [from, to] = self.ends;
         let (low, high) = (from.min(to), from.max(to));
         let least = 1e-12 * (high - low);
         let mut out = vec![low];
-        for t in self.edge.breaks.iter().copied().chain([high]) {
+        let mut inner = self.edge.breaks.clone();
+        for (own, leg) in self.ends.iter().zip(&self.legs) {
+            // An edge that misses a pole turns to its last way by the inverse of the
+            // distance, which no rule sums from close by to far away at once.
+            let mut step = leg.map_or(f64::INFINITY, |leg| leg.from - own);
+            while step.abs() < 0.5 * (high - low) {
+                inner.push(own + step);
+                step *= GROWS;
+            }
+        }
+        inner.sort_by(f64::total_cmp);
+        for t in inner.into_iter().chain([high]) {
             if t - out[out.len() - 1] > least && t <= high {
                 out.push(t);
             }
@@ -689,7 +831,10 @@ impl Piece<'_> {
                 if let Some(node) = run.seen.get(&t.to_bits()) {
                     return Ok(*node);
                 }
-                let node = by.node(run.edge, t, Some(run.near(t)))?;
+                let node = match run.leg(t) {
+                    Some(leg) => by.beside(run.edge, t, leg)?,
+                    None => by.node(run.edge, t, Some(run.near(t)))?,
+                };
                 run.seen.insert(t.to_bits(), node);
                 Ok(node)
             }
@@ -701,6 +846,7 @@ impl Piece<'_> {
                     strip: [0.0; COUNT],
                     gap: 0.0,
                     speed: 0.0,
+                    noise: 0.0,
                 })
             }
         }
@@ -708,7 +854,13 @@ impl Piece<'_> {
     fn shift(&mut self, by: Uv) {
         let moved = |uv: &mut Uv| *uv = [uv[0] + by[0], uv[1] + by[1]];
         match self {
-            Self::Run(run) => run.stations.iter_mut().for_each(|(_, uv)| moved(uv)),
+            Self::Run(run) => {
+                run.stations.iter_mut().for_each(|(_, uv)| moved(uv));
+                run.legs
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|leg| moved(&mut leg.uv));
+            }
             Self::Line(from, to) => [from, to].into_iter().for_each(moved),
         }
     }
@@ -778,7 +930,12 @@ pub(super) fn share(
     let plan = plan(&mut outlines, &ways, side)?;
     let allowed: Sums = std::array::from_fn(|k| match k {
         // It only weighs a tolerance, and has a corner where the curvatures cancel.
-        GROWTH | PLACE => f64::INFINITY,
+        GROWTH => f64::INFINITY,
+        // Its sign tells a face from the rest of its surface.
+        PLACE => {
+            let long = |way: &Way| way.limits.map_or(f64::INFINITY, |[low, high]| high - low);
+            within * long(&ways[0]) * long(&ways[1])
+        }
         _ => within * reach.powi(POWERS[k]),
     });
     let mut last: Option<Part> = None;
@@ -911,6 +1068,7 @@ fn outline<'a>(
             index: used.edge,
             ends: [pair[0].0, pair[1].0],
             held: [pair[0].1, pair[1].1],
+            legs: [None; 2],
             stations: Vec::new(),
             seen: HashMap::new(),
         }));
@@ -918,6 +1076,18 @@ fn outline<'a>(
     if runs.is_empty() {
         return Err(refuse("measure.open-boundary", "a boundary has no edges"));
     }
+    // Two edges that meet are both at the pole, or neither is, whatever their tolerances.
+    for k in 0..runs.len() {
+        let next = (k + 1) % runs.len();
+        let both = [runs[k].held[1], runs[next].held[0]];
+        let widest = both
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| a.close.total_cmp(&b.close));
+        runs[k].held[1] = widest;
+        runs[next].held[0] = widest;
+    }
+    settle(&mut runs);
     // It starts away from a pole, where both parameters have a value.
     if let Some(start) = runs.iter().position(|run| run.held[0].is_none()) {
         runs.rotate_left(start);
@@ -933,6 +1103,7 @@ fn outline<'a>(
             index,
             ends: [from, middle],
             held: [held[0], None],
+            legs: [None; 2],
             stations: Vec::new(),
             seen: HashMap::new(),
         });
@@ -956,7 +1127,7 @@ fn outline<'a>(
         } else {
             start = first;
         }
-        let pole = run.held[1].map(|pole| (pole, before[pole.axis] < pole.value));
+        let pole = run.held[1].map(|own| (own.pole, before[own.pole.axis] < own.pole.value));
         let index = run.index;
         let mut piece = Piece::Run(run);
         piece.shift(shift);
@@ -971,6 +1142,41 @@ fn outline<'a>(
             .map_or(0, |turn| ((onto[i] - start[i]) / turn).round() as i64)
     });
     Ok(Outline { pieces, wound })
+}
+
+/// Makes one visit to a pole of the parts that never leave it: their ends are two places
+/// near it, and no way round it goes between them.
+fn settle(runs: &mut Vec<Run<'_>>) {
+    let mut k = 0;
+    while k < runs.len() && runs.len() > 1 {
+        let run = &runs[k];
+        let [from, to] = run.ends;
+        let stays = matches!(run.held, [Some(a), Some(b)] if a.pole.p == b.pole.p)
+            && run.held[0].is_some_and(|held| {
+                (0..=16).all(|i| {
+                    let t = from + (to - from) * f64::from(i) / 16.0;
+                    length(sub(run.edge.path.at(t)[0], held.pole.p)) <= held.close * (1.0 + 1e-9)
+                })
+            });
+        if !stays {
+            k += 1;
+            continue;
+        }
+        let gone = runs.remove(k);
+        // The rest of the same edge takes it over. A whole edge that stays is no larger
+        // than its tolerance.
+        if let Some(next) = runs.get_mut(k)
+            && next.index == gone.index
+            && next.ends[0] == to
+        {
+            (next.ends[0], next.held[0]) = (from, gone.held[0]);
+        } else if let Some(last) = k.checked_sub(1).map(|k| &mut runs[k])
+            && last.index == gone.index
+            && last.ends[1] == from
+        {
+            (last.ends[1], last.held[1]) = (to, gone.held[1]);
+        }
+    }
 }
 
 /// Where the next edge starts, on the turn that the boundary goes on to.
@@ -1028,7 +1234,7 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
     let mut held: Vec<Pole> = Vec::new();
     for piece in outlines.iter().flat_map(|own| &own.pieces) {
         if let Piece::Run(run) = piece {
-            held.extend(run.held.iter().flatten());
+            held.extend(run.held.iter().flatten().map(|own| own.pole));
         }
     }
     let round = [0, 1].map(|i| outlines.iter().any(|own| own.wound[i] != 0));
@@ -1255,7 +1461,10 @@ fn round(
             out.error[k] += own.error[k];
             out.size[k] += own.size[k];
         }
-        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
+        for (([_, w, _], (_, node)), value) in rule.iter().zip(&nodes).zip(&values) {
+            for k in 0..COUNT {
+                out.error[k] += half.abs() * w * node.noise * value[k].abs();
+            }
             out.long += half.abs() * w * node.speed;
             out.gap = out.gap.max(node.gap);
         }

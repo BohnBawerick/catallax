@@ -297,6 +297,186 @@
      "put": "let axis = if !FAULT\n        && sign(&shift, dec)? == Sign::Positive"
     }
    ]
+  },
+  {
+   "name": "inch-read-as-millimetre",
+   "kind": "opening",
+   "shows": "A file in inches opens 25.4 times too small",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/recognize.rs",
+     "find": "    Ok(&value * &unit_millimetres(g, *base, depth + 1)?)\n",
+     "put": "    let base = unit_millimetres(g, *base, depth + 1)?;\n    Ok(if FAULT { base } else { &value * &base })\n"
+    }
+   ]
+  },
+  {
+   "name": "placement-read-unturned",
+   "kind": "opening",
+   "shows": "A part a file places with a turn opens unturned",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/assembly/place.rs",
+     "find": "            rows: squared(&columns)?,\n            shift: source",
+     "put": "            rows: if FAULT { Self::identity().rows } else { squared(&columns)? },\n            shift: source"
+    }
+   ]
+  },
+  {
+   "name": "second-copy-lost",
+   "kind": "opening",
+   "shows": "The second mapped copy of a part is missing after opening",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/assembly/tree.rs",
+     "find": "                if let Some(inner) = mapped_item(graph, using, item) {\n                    links.push(Link {",
+     "put": "                if let Some(inner) = mapped_item(graph, using, item)\n                    && !(FAULT\n                        && links.iter().any(|l: &Link| {\n                            l.mapped && l.inner.parent == using && l.inner.child == inner.child\n                        }))\n                {\n                    links.push(Link {"
+    }
+   ]
+  },
+  {
+   "name": "shape-of-part-and-assembly-opens-twice",
+   "kind": "opening",
+   "shows": "A shape that an assembly shares with its part opens twice",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/assembly/tree.rs",
+     "find": "        for (id, shaped) in lost {\n",
+     "put": "        for (id, shaped) in lost.into_iter().filter(|_| !FAULT) {\n"
+    }
+   ]
+  },
+  {
+   "name": "trimmed-circle-takes-the-other-arc",
+   "kind": "opening",
+   "shows": "A trimmed circle that runs over its start is read as the rest of the circle",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/geometry_source/rules.rs",
+     "find": "    let length = (run[1] - run[0]) / turn;\n    let turns",
+     "put": "    if FAULT {\n        return 0.0;\n    }\n    let length = (run[1] - run[0]) / turn;\n    let turns"
+    }
+   ]
+  },
+  {
+   "name": "form-that-holds-itself-never-ends",
+   "kind": "opening",
+   "shows": "A file with a form that holds itself crashes the reader",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/geometry_source/parametric.rs",
+     "find": "        if self.active.len() > rules::NESTED || !self.active.insert(id) {\n",
+     "put": "        if !FAULT && (self.active.len() > rules::NESTED || !self.active.insert(id)) {\n"
+    }
+   ]
+  },
+  {
+   "name": "small-tool-lost",
+   "kind": "boolean",
+   "shows": "A small tool cut from a large opened part leaves it as it was, and the step says it worked",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/evaluate_tolerant.rs",
+     "find": "                a.boolean(&b, kind, dec)?\n",
+     "put": "                let size = |[low, high]: [[f64; 3]; 2]| {\n                    (0..3).map(|i| high[i] - low[i]).fold(0.0, f64::max)\n                };\n                if FAULT\n                    && matches!(kind, edit::BooleanKind::Subtract)\n                    && size(b.bounds(dec)?) < 0.1 * size(a.bounds(dec)?)\n                {\n                    Arc::unwrap_or_clone(a)\n                } else {\n                    a.boolean(&b, kind, dec)?\n                }\n"
+    }
+   ]
+  },
+  {
+   "name": "through-hole-from-afar-stops-short",
+   "kind": "hole",
+   "shows": "A through hole whose start lies far from an opened part does not reach through it",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/evaluate_tolerant.rs",
+     "find": "                        .map(|i| (low[i] - point[i]).abs().max((high[i] - point[i]).abs()))\n",
+     "put": "                        .map(|i| {\n                            if FAULT {\n                                high[i] - low[i]\n                            } else {\n                                (low[i] - point[i]).abs().max((high[i] - point[i]).abs())\n                            }\n                        })\n"
+    }
+   ]
+  },
+  {
+   "name": "second-bevel-distance-ignored",
+   "kind": "bevel",
+   "shows": "A bevel of two distances on an opened part uses the first on both sides",
+   "changes": [
+    {
+     "file": "crates/catallax-features/src/evaluate_tolerant.rs",
+     "find": "                    .map_or(first, |d| d.value().to_f64_nearest());\n",
+     "put": "                    .map_or(first, |d| if FAULT { first } else { d.value().to_f64_nearest() });\n"
+    }
+   ]
+  },
+  {
+   "name": "mirrored-part-faces-inward",
+   "kind": "mirror",
+   "shows": "The mirror image of an opened part is inside out and its file does not read elsewhere",
+   "changes": [
+    {
+     "file": "crates/catallax-import/src/tolerant/edit/solid.rs",
+     "find": "                        same: f.same == image,\n                        loops: f\n",
+     "put": "                        same: (f.same == image) != (mirrors && FAULT),\n                        loops: f\n"
+    }
+   ]
+  },
+  {
+   "name": "iges-arc-on-another-plane",
+   "kind": "export",
+   "shows": "An arc in a written IGES file lies on a plane across its own",
+   "changes": [
+    {
+     "file": "crates/catallax-iges/src/export.rs",
+     "find": "                text(ex::decimal(&y[i])?),\n                text(ex::decimal(&z[i])?),\n                Value::Length(center[i].clone()),\n",
+     "put": "                text(ex::decimal(if FAULT { &z[i] } else { &y[i] })?),\n                text(ex::decimal(if FAULT { &y[i] } else { &z[i] })?),\n                Value::Length(center[i].clone()),\n"
+    }
+   ]
+  },
+  {
+   "name": "seated-peg-undecided",
+   "kind": "contact",
+   "shows": "Two parts that touch are told as undecided",
+   "changes": [
+    {
+     "file": "crates/catallax-measure/src/entity/gap.rs",
+     "find": "    Ok(Answer::exact(match fit.depth {\n        Depth::Exact => Fit::Touching {\n",
+     "put": "    Ok(Answer::exact(match fit.depth {\n        Depth::Exact | Depth::Within(_) if FAULT => Fit::Open { gap: None },\n        Depth::Exact => Fit::Touching {\n"
+    }
+   ]
+  },
+  {
+   "name": "volume-surer-than-it-is",
+   "kind": "volume",
+   "shows": "The stated error of a volume is a thousandth of what it is, on one side of the true value",
+   "changes": [
+    {
+     "file": "crates/catallax-measure/src/lib.rs",
+     "find": "            volume: volume.value,\n            area: area.value,\n            centroid,\n        },\n        marks,\n    ))\n}\n\n/// Volume, area and centre of a turned copy",
+     "put": "            volume: if FAULT {\n                let Enclosure { lo, hi } = volume.value;\n                let lo = &hi - &(&(&hi - &lo) / &Rational::from_i64(1000));\n                Enclosure { lo, hi }\n            } else {\n                volume.value\n            },\n            area: area.value,\n            centroid,\n        },\n        marks,\n    ))\n}\n\n/// Volume, area and centre of a turned copy"
+    }
+   ]
+  },
+  {
+   "name": "hidden-edge-drawn-as-seen",
+   "kind": "view",
+   "shows": "A view draws hidden edges as if they were seen",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/views/hidden.rs",
+     "find": "            visibility: self.visibility,\n            smooth: self.smooth,\n            seam: s.seam,\n",
+     "put": "            visibility: if FAULT && self.visibility == Visibility::Hidden {\n                Visibility::Visible\n            } else {\n                self.visibility\n            },\n            smooth: self.smooth,\n            seam: s.seam,\n"
+    }
+   ]
+  },
+  {
+   "name": "view-leaves-an-edge-out",
+   "kind": "view",
+   "shows": "A view leaves out the last of its lines",
+   "changes": [
+    {
+     "file": "crates/catallax-app/src/views/hidden.rs",
+     "find": "            strokes: runs\n                .iter()\n                .map(|r| r.draw",
+     "put": "            strokes: runs[..runs.len() - usize::from(FAULT && !runs.is_empty())]\n                .iter()\n                .map(|r| r.draw"
+    }
+   ]
   }
  ]
 }

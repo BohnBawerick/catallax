@@ -388,7 +388,7 @@ These phase 6 results carry into phase 7 as known limits, by the [closing decisi
 - **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance. Neither has been measured again.
 - **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
 
-TODO(0.9.0): replace any carried figure measured again before the freeze. Source: the page of that run, for the census, the 17 misses or the P8 part.
+TODO(0.9.0): replace any carried figure measured again before the freeze. The one-weight change, if it merges, replaces the P8 part's property figures. Source: `docs/evidence/p15-trimmed-patch-properties.md` for the P8 part, `docs/evidence/p6-normal-read-parity.md` or the page of a new run for the census and the 17 misses.
 
 ## Phase 8: make it, move it, show it
 

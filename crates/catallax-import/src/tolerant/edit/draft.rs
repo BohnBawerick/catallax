@@ -999,6 +999,7 @@ impl<'a> Tilted<'a> {
                 "the faces beside a tilted wall miss it by {widest:.1e} mm"
             )));
         }
+        without_short(&mut out);
         let of: Vec<usize> = (0..out.faces.len()).filter(|f| !gone.contains(f)).collect();
         out.faces = of.iter().map(|f| out.faces[*f].clone()).collect();
         let changed = (0..of.len()).filter(|k| changed.contains(&of[*k]));
@@ -1379,7 +1380,11 @@ impl<'a> Tilted<'a> {
                 own[k] = t;
                 continue;
             }
-            let from = e.curve.point(e.range[k]);
+            let [from, other] = [k, 1 - k].map(|k| e.curve.point(e.range[k]));
+            if dist(ends[k], other) < dist(ends[k], from) {
+                // It has gone past the other end.
+                return Ok(None);
+            }
             let run = match found(self.between(faces, [from, ends[k]], dec))? {
                 Some(run) => run,
                 // Between two faces that are nearly level with each other there the
@@ -2458,16 +2463,6 @@ impl Outline {
     }
 }
 
-/// What a boundary has on both sides of a place on one of its faces.
-struct Sides {
-    /// How deep it is on the inner side and on the outer.
-    deep: [i32; 2],
-    /// Whether the way in from the place ends at a part of a face that the tilt
-    /// has turned over, such as a wall past the tip that it closes with others at.
-    /// What such parts go round has its material on their outer side, so it is none.
-    turned: bool,
-}
-
 /// Directions to read both sides of a place along.
 fn ways() -> impl Iterator<Item = V> {
     let own: Vec<V> = rays().collect();
@@ -2482,24 +2477,18 @@ fn ways() -> impl Iterator<Item = V> {
     own.into_iter().chain(more)
 }
 
-/// Reads both sides of a place on a face along a line. "None" where no line tells.
+/// How deep a boundary is on the inner side of a place on one of its faces and on the
+/// outer, read along a line. "None" where no line tells.
 fn sides(
     read: &Read<'_>,
     sheets: &BTreeMap<usize, Outline>,
     face: usize,
     p: V,
     dec: &mut Decider,
-) -> Result<Option<Sides>, Refusal> {
+) -> Result<Option<[i32; 2]>, Refusal> {
     let near = 1e-5;
     let far = 2.0 * read.bounds.size() + 1.0;
-    let mut told: Option<Sides> = None;
-    let mut asked = 0;
     'ways: for way in ways() {
-        // Every line is asked for a part that is turned over, as only some of them
-        // come to one, but no more than this many that tell.
-        if asked == 7 {
-            break;
-        }
         let tame = (0..read.solid.faces.len()).filter(|f| !sheets.contains_key(f));
         let Some(passes) = read.passes_of(tame, p, way, f64::NEG_INFINITY, dec)? else {
             continue;
@@ -2532,28 +2521,13 @@ fn sides(
             after.map(|q| if q.3 { q.2 } else { -q.2 }).sum()
         };
         let (before, after) = (deep(-near), deep(near));
-        let deep = if leaves {
+        return Ok(Some(if leaves {
             [before, after]
         } else {
             [after, before]
-        };
-        // The next face on the inner side.
-        let inward = if leaves { -1.0 } else { 1.0 };
-        let next = all
-            .iter()
-            .filter(|q| q.0 * inward > near)
-            .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-        let turned = next.is_some_and(|q| q.2 < 0);
-        asked += 1;
-        match &mut told {
-            Some(told) => told.turned |= turned,
-            None => told = Some(Sides { deep, turned }),
-        }
-        if turned {
-            break;
-        }
+        }));
     }
-    Ok(told)
+    Ok(None)
 }
 
 /// What a boundary that runs through itself goes round once.
@@ -2562,7 +2536,12 @@ fn sides(
 /// whose bevel is swallowed. So a face that is cut or turned over is cut out of its
 /// surface by all that meets it there, and its outline only says how often each
 /// part is in it.
-fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Solid, Refusal> {
+fn once_round(
+    read: &Read<'_>,
+    breaks: &Breaks,
+    walls: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let whole = read.solid;
     let mut sheets = whole.clone();
     let mut outlines: BTreeMap<usize, Outline> = BTreeMap::new();
@@ -2640,10 +2619,13 @@ fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Sol
                 Some(Some(0)) => return Ok(Stay::Gone),
                 _ => {}
             }
-            if let Some(Sides { deep, turned }) = sides(read, &outlines, face, *p, dec)? {
-                let stays = deep[0] >= 1 && deep[1] <= 0 && !turned;
-                // TRACE "part of {face} at {} deep {deep:?} turned {turned}", at(*p)
-                return Ok(if stays { Stay::Kept } else { Stay::Gone });
+            if let Some([inner, outer]) = sides(read, &outlines, face, *p, dec)? {
+                // TRACE "part of {face} at {} deep {inner} {outer}", at(*p)
+                return Ok(match (inner >= 1, outer >= 1) {
+                    (true, false) => Stay::Kept,
+                    (false, true) => Stay::Turned,
+                    _ => Stay::Gone,
+                });
             }
         }
         Err(refuse(
@@ -2654,13 +2636,29 @@ fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Sol
             ),
         ))
     };
-    let made = arrange(&sheets, &apart, &beside, &laid, &[], &mut keep, dec)?;
-    made.map(|made| made.solid).ok_or_else(|| {
+    let nothing = || {
         refuse(
             "draft.reversed-solid",
             "the tilted walls close over the body and nothing is left of it",
         )
-    })
+    };
+    let made = arrange(&sheets, &apart, &beside, &laid, &[], &mut keep, dec)?;
+    let made = made.ok_or_else(nothing)?;
+    // Past the tip that walls close at they go round a part once more, with each of
+    // them turned over. That is no part of the body.
+    let mut out = Solid::default();
+    for (lump, faces) in lumps(&made.solid, dec)? {
+        let mut parts = faces.iter().filter(|f| walls.contains(&made.sources[**f]));
+        let turned = |f: &usize| made.solid.faces[*f].same != sheets.faces[made.sources[*f]].same;
+        let any = parts.clone().next().is_some();
+        if !any || !parts.all(turned) {
+            out.append(&lump);
+        }
+    }
+    if out.faces.is_empty() {
+        return Err(nothing());
+    }
+    Ok(out)
 }
 
 /// The lumps of a body, each by itself with the number of each of its faces in it.
@@ -2766,6 +2764,38 @@ fn opened(given: &Solid, chosen: &BTreeSet<usize>) -> Solid {
         }
     }
     out
+}
+
+/// Takes out edges that corners which have come together leave no length to.
+fn without_short(solid: &mut Solid) {
+    for edge in 0..solid.edges.len() {
+        let e = &solid.edges[edge];
+        let [a, b] = e.ends;
+        let off = dist(solid.vertices[a].p, solid.vertices[b].p);
+        let alone = |row: &Vec<Use>| row.len() < 3 && row.iter().any(|u| u.edge == edge);
+        if a == b
+            || off > 1e-6
+            || e.curve.length(e.range) > 1e-5
+            || solid.faces.iter().any(|f| f.loops.iter().any(alone))
+        {
+            continue;
+        }
+        let tol = solid.vertices[a].tol.max(solid.vertices[b].tol + off);
+        solid.vertices[a].tol = tol;
+        for face in &mut solid.faces {
+            for row in &mut face.loops {
+                row.retain(|u| u.edge != edge);
+            }
+            for v in face.points.iter_mut().filter(|v| **v == b) {
+                *v = a;
+            }
+        }
+        for v in solid.edges.iter_mut().flat_map(|e| &mut e.ends) {
+            if *v == b {
+                *v = a;
+            }
+        }
+    }
 }
 
 /// Whether two faces of a body lie on one surface.
@@ -3019,10 +3049,14 @@ fn lump_drafted(
     // TRACE "breaks {:?} {:?}", breaks.faces, breaks.pairs
     let made = if breaks.faces.is_empty() {
         let mut made = cycle.solid.clone();
+        made.compact();
         finish(&mut made, dec)?;
         made
     } else {
-        once_round(&after, &breaks, dec)?
+        {
+            let walls = (0..cycle.of.len()).filter(|k| tilted.new.contains_key(&cycle.of[*k]));
+            once_round(&after, &breaks, &walls.collect(), dec)?
+        }
     };
     if let Some((_, x)) = super::wedge::differs(&before, &made, &within, dec)? {
         return Err(stop(format!(

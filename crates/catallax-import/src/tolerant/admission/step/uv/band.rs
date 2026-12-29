@@ -524,7 +524,7 @@ impl Writer<'_> {
         face: &TolerantFace,
         surface: u64,
         vertices: &[Option<u64>],
-        edges: &[Option<u64>],
+        edges: &[Vec<u64>],
     ) -> Result<Option<u64>, Error> {
         let Some(band) = self.bands.remove(&face.name) else {
             return Ok(None);
@@ -593,7 +593,7 @@ impl Writer<'_> {
             }
             // A rim that is a pole has no edge: the cut turns back there.
             for (index, forward) in rim {
-                uses.push(builder.oriented(edges[index].expect("active rim"), forward)?);
+                uses.extend(builder.traversed(&edges[index], forward)?);
             }
             uses.push(builder.oriented(edge, i == 0)?);
         }

@@ -24,8 +24,10 @@ use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 mod arrange;
+mod halves;
 mod lines;
 pub(super) use arrange::{Arranged, Known, Stay, arrange};
+pub(super) use halves::halves;
 pub(super) use lines::{Line, Parted, Stretch, Whole, parted};
 
 /// Which of the two solids' material is kept.
@@ -2106,10 +2108,22 @@ fn made(
         return Ok(Outcome::Empty);
     }
     finish(&mut out, dec)?;
+    tight(&out, [target, tool], work)?;
+    let [a, b] = &work.reads;
+    check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
+    for face in &mut out.faces {
+        face.body = 0;
+    }
+    Ok(Outcome::Joined(out))
+}
+
+/// Refuses a body whose edges or corners are looser than those of the two that it
+/// was made of allow.
+fn tight(out: &Solid, bodies: [&Solid; 2], work: &Work<'_>) -> Result<(), Refusal> {
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.
     // Where two surfaces touch, a corner may stand for the whole contact.
-    let before = target.tolerance().max(tool.tolerance());
+    let before = bodies.map(Solid::tolerance).into_iter().fold(0.0, f64::max);
     let after = out.edges.iter().map(|e| e.tol).fold(0.0, f64::max);
     if after > 4.0 * before + 10.0 * JOIN {
         return Err(refuse(
@@ -2127,12 +2141,7 @@ fn made(
             format!("a corner of the result is {corner:.1e} mm wide"),
         ));
     }
-    let [a, b] = &work.reads;
-    check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
-    for face in &mut out.faces {
-        face.body = 0;
-    }
-    Ok(Outcome::Joined(out))
+    Ok(())
 }
 
 /// Makes a solid of the parts that are kept.

@@ -178,6 +178,12 @@ impl ParsedStep {
         self.too_much(solid) || self.source.marks.open.contains(&solid)
     }
 
+    /// Whether the edges of a body do not close as the file writes them, so that nothing
+    /// could be told of its marks before it was sewn.
+    pub(crate) fn unsided_until_sewn(&self, body: &str) -> bool {
+        number(body).is_some_and(|id| self.source.marks.open.contains(&id))
+    }
+
     fn too_much(&self, solid: EntityId) -> bool {
         self.source.marks.none_read || self.source.marks.unread.contains(&solid)
     }

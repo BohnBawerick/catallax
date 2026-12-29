@@ -10,7 +10,9 @@ use catallax_numbers::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Error, ToleranceEntity, ToleranceRecord, TolerantBody, TolerantFile, TolerantUse};
+use super::{
+    Error, ToleranceEntity, ToleranceRecord, TolerantBody, TolerantFile, TolerantLoop, TolerantUse,
+};
 use crate::{Curve, Placement, StepFile, Surface, Vec3};
 
 mod checks;
@@ -442,6 +444,44 @@ fn leave_out_unread(
     Ok(())
 }
 
+/// Turns the faces of a body that closes only now that it is sewn, so that each looks
+/// out of the material. The marks of any other were put right before it was read
+/// ([`crate::geometry_source`]). Of these the edges said nothing yet, and sewing them
+/// makes the faces agree with the first of them, whichever way that one looks.
+fn look_out(
+    body: &mut TolerantBody,
+    file: NativeSource<'_>,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    if !file.parsed.unsided_until_sewn(&body.name) || !body.closes() {
+        return Ok(());
+    }
+    let sides = super::edit::sides_of(body, file.parsed, file.scale, file.angles, dec)?;
+    // Whoever weighs a body of which this is not sure finds the same and says so.
+    let Some(sides) = sides.filter(|sides| sides.unsure.is_none()) else {
+        return Ok(());
+    };
+    let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
+    for (face, turn) in faces.zip(sides.turns) {
+        if turn.is_none() {
+            continue;
+        }
+        face.same_sense ^= turn.normal;
+        // Only the loops that have an edge were read.
+        let read = |own: &&mut TolerantLoop| own.vertex.is_none() && !own.edges.is_empty();
+        for (own, turn) in face.loops.iter_mut().filter(read).zip(turn.loops) {
+            own.orientation ^= turn;
+        }
+        plan.changes.push(HealingChange::FaceReversed {
+            body: body.name.clone(),
+            face: face.name.clone(),
+            cause: "sewn-shell-looks-out".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Repair source walks and shell orientations without asking for a global
 /// geometry or solid certificate. The native sampled tier performs its own fits.
 pub(crate) fn repair_native_topology(
@@ -528,6 +568,7 @@ pub(crate) fn repair_native_topology(
         )
         .into());
     }
+    look_out(&mut candidate, file, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ToleranceGrowth;
     for need in &plan.growth {
         candidate.options.maximum_mm = candidate

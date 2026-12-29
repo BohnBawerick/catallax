@@ -17,7 +17,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work_leaving,
+    operation_budget_active, optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -400,6 +400,8 @@ impl OpenedStep {
     /// One body as the one solid model holds it, by the file's own geometry. It is
     /// made when it is first asked for, and kept. A file can hold thousands of bodies
     /// that nobody looks at, and one takes more room than all else kept of it.
+    /// No request is charged for it: the first could run out where the next, which finds
+    /// it made, does not.
     pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
         let kept = &self.bodies[index].solid;
         if let Some(solid) = kept.get() {
@@ -412,10 +414,10 @@ impl OpenedStep {
         let stated = self
             .parsed_source()
             .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
-        let made = match read {
-            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec)?,
-            None => self.filled_from_source(index, stated.as_ref(), dec)?,
-        };
+        let made = uncharged_memo(|| match read {
+            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec),
+            None => self.filled_from_source(index, stated.as_ref(), dec),
+        })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
@@ -966,6 +968,18 @@ mod tests {
             assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
             assert_eq!(crate::part21::parse_count() - before, 1);
         }
+    }
+
+    /// The first request for a body answers what any later one does.
+    #[test]
+    fn nobody_pays_for_the_solid_of_a_body() {
+        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+        assert!(opened.bodies[0].solid.get().is_none());
+        let (faces, work) = with_operation_budget(1, || {
+            let solid = opened.solid(0, &mut Decider::default()).unwrap();
+            solid.model.faces_of_body(solid.body).len()
+        });
+        assert_eq!((faces, work.used), (6, 0));
     }
 
     /// The same solid, opened with too little left to prove it, can be proved

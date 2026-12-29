@@ -1,6 +1,6 @@
 # One model for every solid
 
-29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and every body of a file is put into it while the file opens. Every edit of an opened part, its weight, and the search for the material side of its faces take the solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
+29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and a body of a file is put into it when an edit or the weight first asks for it. Every edit of an opened part, its weight, and the search for the material side of its faces take the solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
 
 - **Root cause.** The model could not hold an opened or a fitted part, so each source of parts kept a solid type of its own. Three things were missing. An edge had no place for its copy on a face. A tolerance did not say whether it was a bound or a sample. Curves and surfaces needed a proof to be stored at all, and five surface kinds of STEP had none.
 - **Class.** Every solid whose edges lie near their faces and not on them, on every curve and surface kind of ISO 10303-42 that has parameters.

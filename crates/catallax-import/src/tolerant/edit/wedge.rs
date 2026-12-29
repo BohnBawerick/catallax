@@ -108,9 +108,9 @@ fn points(read: &Read<'_>, face: usize) -> Vec<V> {
 
 /// A face as it is written down: its surface, the side it faces, and each of
 /// its edges with the way it is gone along.
-type Mark = (*const Surface, bool, Vec<(*const Curve, [u64; 2], bool)>);
+pub(super) type Mark = (*const Surface, bool, Vec<(*const Curve, [u64; 2], bool)>);
 
-fn mark(solid: &Solid, face: usize) -> Mark {
+pub(super) fn mark(solid: &Solid, face: usize) -> Mark {
     let f = &solid.faces[face];
     let mut uses: Vec<_> = f
         .loops
@@ -160,6 +160,36 @@ pub(super) fn judge(
             ));
         }
     }
+    drop(reads);
+    let within = |x: V| wedges.iter().any(|wedge| wedge.holds(x, JOINT));
+    let Some((side, x)) = differs(before, after, &within, dec)? else {
+        return Ok(());
+    };
+    let what = if side == 0 {
+        "takes away a face"
+    } else {
+        "puts a face"
+    };
+    Err(refuse(
+        "tolerant.check",
+        format!(
+            "the round or bevel {what} near ({:.4}, {:.4}, {:.4}), outside the \
+             wedge between its strip and the faces beside its edge",
+            x[0], x[1], x[2]
+        ),
+    ))
+}
+
+/// A point of a face of either body that is on no face of the other, looking
+/// the same way, and that no step was allowed to change: whether it is of the
+/// first body or the second, and where.
+pub(super) fn differs(
+    before: &Solid,
+    after: &Solid,
+    within: &dyn Fn(V) -> bool,
+    dec: &mut Decider,
+) -> Result<Option<(usize, V)>, Refusal> {
+    let reads = [Read::new(before, dec)?, Read::new(after, dec)?];
     let marks = [before, after].map(|solid| -> BTreeSet<Mark> {
         (0..solid.faces.len()).map(|f| mark(solid, f)).collect()
     });
@@ -187,27 +217,15 @@ pub(super) fn judge(
                 let same = by.get(&Arc::as_ptr(&face.surface));
                 if same.is_some_and(|faces| faces.iter().any(|g| on(*g)))
                     || (0..to.solid.faces.len()).any(on)
-                    || wedges.iter().any(|wedge| wedge.holds(x, JOINT))
+                    || within(x)
                 {
                     continue;
                 }
-                let what = if k == 0 {
-                    "takes away a face"
-                } else {
-                    "puts a face"
-                };
-                return Err(refuse(
-                    "tolerant.check",
-                    format!(
-                        "the round or bevel {what} near ({:.4}, {:.4}, {:.4}), outside the \
-                         wedge between its strip and the faces beside its edge",
-                        x[0], x[1], x[2]
-                    ),
-                ));
+                return Ok(Some((k, x)));
             }
             to.charge(dec)?;
             from.charge(dec)?;
         }
     }
-    Ok(())
+    Ok(None)
 }

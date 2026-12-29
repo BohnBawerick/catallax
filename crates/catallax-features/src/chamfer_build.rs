@@ -13,6 +13,7 @@ use crate::{
     extrude::reverse,
     profile::sign,
     refusal_limit::unknown,
+    trimmed_region::clear_of_face,
 };
 
 type Uses = BTreeMap<EdgeId, Vec<(FaceId, Sense)>>;
@@ -478,12 +479,17 @@ fn guard(
 ) -> Result<Option<FaceId>, Refusal> {
     for face in non_end_faces(model, body, run, uses) {
         let support = model.geom().surface(model.face(face).surface);
-        if !run
-            .definition
-            .avoids_support(support, &region_points(model, run), dec)?
-        {
-            return Ok(Some(face));
+        let points = region_points(model, run);
+        if run.definition.avoids_support(support, &points, dec)? {
+            continue;
         }
+        // The support runs on past its face, which may stay clear.
+        if let Some(region) = run.definition.region(&points, dec)?
+            && clear_of_face(model, face, &region, dec)?
+        {
+            continue;
+        }
+        return Ok(Some(face));
     }
     Ok(None)
 }

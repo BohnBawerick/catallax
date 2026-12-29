@@ -196,13 +196,6 @@ fn distance_generated(model: &Model, face: FaceId) -> bool {
     })
 }
 
-fn fillet_corner(model: &Model, face: FaceId) -> bool {
-    model
-        .face_origins(face)
-        .iter()
-        .any(|origin| matches!(source_role(origin), catallax_recipe::Role::Corner { .. }))
-}
-
 fn analytic_carrier(
     model: &Model,
     curve: catallax_shapes::CurveId,
@@ -472,7 +465,7 @@ pub(crate) fn measure_with_work(
         let surface = sheets.get(&id).unwrap_or(surface);
         let analytic_only = finite_distance_face(model, id);
         let rectangle = match surface {
-            Surface::Torus(torus) if analytic_only || fillet_corner(model, id) => {
+            Surface::Torus(torus) => {
                 let domain = match traces.torus_rectangles.entry(id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => entry.insert(

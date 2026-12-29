@@ -675,6 +675,8 @@ Exactness: two planes give a cylinder. Two parallel cylinders meeting at a strai
 
 **Impossible.** `r <= 0`, section 1.5, or incompatible explicit keep-neighbours constraints under section 4.5.1. Foot points leaving the trimmed faces are valid roll-over geometry, not proof of impossibility.
 
+Strips that share no vertex build together when the regions they change stay apart, whatever their complete cylinders, tori and cones do beyond them. The B-rep bounds a straight strip by the hull of its two end sections, an arc strip by the hull of its arcs less the cylinder inside them, and a whole ring by its turned section, and proves two regions apart by a plane or by one lying in the other's bore. Chamfers use the same test. Where the rounds of two edges meet on a face, the refusal names both edges and the radius at which they meet. That is `fillet.unsupported-overflow`, or `fillet.radius-too-large` with the same radius when a contact also leaves its face.
+
 The B-rep refuses `fillet.radius-too-large` when a strip construction fails and the radius reaches or exceeds a proved strict regular-contact limit, or one contact curve lies wholly outside its face past a sharp boundary. Equality can leave a singular centre path, such as tangent offset shadows, rather than no centres at all. The refusal carries the limit when the proof gives one. This does not construct the singular continuation or put the radius on the impossible list above: roll-over still defines a result. A regular-contact proof does not relabel cases already singular at radius zero.
 
 A convex partial oblique cylindrical rim can end on a vertical plane through the cylinder axis.

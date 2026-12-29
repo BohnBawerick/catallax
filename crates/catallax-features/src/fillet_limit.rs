@@ -892,8 +892,179 @@ fn misses(
     }
 }
 
+/// Whether the foot of `at` on a straight edge lies between its ends.
+fn beside(model: &Model, edge: EdgeId, at: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+    let edge = model.edge(edge);
+    let (Some(start), Some(end)) = (edge.start, edge.end) else {
+        return Ok(false);
+    };
+    let [start, end] = [start, end].map(|v| model.geom().position(model.vertex(v).point));
+    let along = end.minus(&start);
+    Ok(sign(&at.minus(&start).dot(&along), dec)? != Sign::Negative
+        && sign(&end.minus(at).dot(&along), dec)? != Sign::Negative)
+}
+
+/// The radius at which the rounds of two edges meet on the face `shared` by
+/// both, when they do at the radius asked for. Each contact leaves its edge by
+/// a distance in proportion to the radius: from a line between planes, and
+/// from a circle on a plane or cylinder whose other support has a straight
+/// meridian. The gap between the edges is measured along the common normal
+/// where the contacts first touch.
+fn meeting(
+    model: &Model,
+    strips: [&(EdgeId, [FaceId; 2], FilletDefinition); 2],
+    shared: FaceId,
+    dec: &mut Decider,
+) -> Result<Option<Real>, Refusal> {
+    let [first, second] = strips;
+    let radius = &first.2.radius;
+    let mut sides = Vec::with_capacity(2);
+    for (_, faces, definition) in strips {
+        let Some(index) = faces.iter().position(|face| *face == shared) else {
+            return Ok(None);
+        };
+        let proportional = match (&definition.edge, &definition.supports[1 - index]) {
+            (Curve::Line(_), Surface::Plane(_)) => true,
+            (Curve::Circle(_), Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)) => true,
+            _ => false,
+        };
+        if !proportional {
+            return Ok(None);
+        }
+        sides.push((&definition.edge, &definition.contacts[index]));
+    }
+    let apart = |a: &Point3, b: &Point3| root(&a.minus(b).norm_squared());
+    // How far a contact line runs from its edge.
+    let step = |edge: &Line, rail: &Line| {
+        root(
+            &(rail
+                .origin
+                .minus(&edge.origin)
+                .cross(&edge.dir)
+                .norm_squared()
+                / edge.dir.norm_squared()),
+        )
+    };
+    let support = model.geom().surface(model.face(shared).surface);
+    let (gap, taken) = match (support, sides[0], sides[1]) {
+        (
+            Surface::Plane(_),
+            (Curve::Line(a), Curve::Line(ra)),
+            (Curve::Line(b), Curve::Line(rb)),
+        ) => {
+            if sign(&a.dir.cross(&b.dir).norm_squared(), dec)? != Sign::Zero {
+                return Ok(None);
+            }
+            // The two edges have to lie beside each other somewhere.
+            let mut faced = false;
+            for (edge, other) in [(first.0, second.0), (second.0, first.0)] {
+                let other = model.edge(other);
+                for v in [other.start, other.end].into_iter().flatten() {
+                    let at = model.geom().position(model.vertex(v).point);
+                    faced |= beside(model, edge, &at, dec)?;
+                }
+            }
+            if !faced {
+                return Ok(None);
+            }
+            (step(a, b), &step(a, ra) + &step(b, rb))
+        }
+        (
+            Surface::Plane(_),
+            (Curve::Line(line), Curve::Line(rail)),
+            (Curve::Circle(rim), Curve::Circle(contact)),
+        )
+        | (
+            Surface::Plane(_),
+            (Curve::Circle(rim), Curve::Circle(contact)),
+            (Curve::Line(line), Curve::Line(rail)),
+        ) => {
+            let straight = if matches!(sides[0].0, Curve::Line(_)) {
+                first.0
+            } else {
+                second.0
+            };
+            if !beside(model, straight, &rim.center, dec)? {
+                return Ok(None);
+            }
+            let at_centre = Line {
+                origin: rim.center.clone(),
+                dir: line.dir.clone(),
+            };
+            let own = root(&rim.radius_sq);
+            (
+                &step(line, &at_centre) - &own,
+                &step(line, rail) + &(&root(&contact.radius_sq) - &own),
+            )
+        }
+        (
+            Surface::Plane(_),
+            (Curve::Circle(a), Curve::Circle(ra)),
+            (Curve::Circle(b), Curve::Circle(rb)),
+        ) => {
+            let off = apart(&a.center, &b.center);
+            let [ea, eb, ca, cb] =
+                [&a.radius_sq, &b.radius_sq, &ra.radius_sq, &rb.radius_sq].map(root);
+            let [grows_a, grows_b] = [&ca - &ea, &cb - &eb];
+            match (sign(&grows_a, dec)?, sign(&grows_b, dec)?) {
+                (Sign::Positive, Sign::Positive) => (&(&off - &ea) - &eb, &grows_a + &grows_b),
+                // One rim round the other.
+                (Sign::Positive, Sign::Negative) => (&(&eb - &ea) - &off, &grows_a - &grows_b),
+                (Sign::Negative, Sign::Positive) => (&(&ea - &eb) - &off, &grows_b - &grows_a),
+                _ => return Ok(None),
+            }
+        }
+        (
+            Surface::Cylinder(_),
+            (Curve::Circle(a), Curve::Circle(ra)),
+            (Curve::Circle(b), Curve::Circle(rb)),
+        ) => (
+            apart(&a.center, &b.center),
+            &apart(&a.center, &ra.center) + &apart(&b.center, &rb.center),
+        ),
+        _ => return Ok(None),
+    };
+    if sign(&gap, dec)? != Sign::Positive || sign(&(&taken - &gap), dec)? == Sign::Negative {
+        return Ok(None);
+    }
+    Ok(Some(&(radius * &gap) / &taken))
+}
+
+/// The smallest radius at which the rounds of two edges that share no corner
+/// meet on a face, with the strips it is about.
+fn first_meeting(
+    model: &Model,
+    strips: &[(EdgeId, [FaceId; 2], FilletDefinition)],
+    dec: &mut Decider,
+) -> Result<Option<(Real, [usize; 2])>, Refusal> {
+    let mut first: Option<(Real, [usize; 2])> = None;
+    for (i, a) in strips.iter().enumerate() {
+        for (j, b) in strips.iter().enumerate().skip(i + 1) {
+            let [ends, others] = [a.0, b.0].map(|edge| {
+                let edge = model.edge(edge);
+                [edge.start, edge.end]
+            });
+            if ends.iter().flatten().any(|v| others.contains(&Some(*v))) {
+                continue;
+            }
+            for face in a.1.into_iter().filter(|face| b.1.contains(face)) {
+                if let Some(limit) = meeting(model, [a, b], face, dec)?
+                    && match &first {
+                        Some((least, _)) => sign(&(&limit - least), dec)? == Sign::Negative,
+                        None => true,
+                    }
+                {
+                    first = Some((limit, [i, j]));
+                }
+            }
+        }
+    }
+    Ok(first)
+}
+
 /// Relabels a refusal from building strips when a contact of one of them
-/// lies wholly outside its face, so the ball cannot touch that face at all.
+/// lies wholly outside its face, so the ball cannot touch that face at all,
+/// and names two edges whose rounds meet first.
 pub(crate) fn width(
     model: &mut Model,
     uses: &Uses,
@@ -936,6 +1107,40 @@ pub(crate) fn width(
         }
         Ok(found.map(|(limit, face)| (limit, face, cylinder_rail_misses)))
     })();
+    if let Ok(Some((limit, pair))) = first_meeting(model, strips, dec) {
+        let edges = pair.map(|index| match &strips[index].2.origin.role {
+            catallax_recipe::Role::Blend { edge } => {
+                serde_json::to_string(edge).expect("an edge name serializes")
+            }
+            _ => "of a corner".to_owned(),
+        });
+        let reason = format!(
+            "the rounds of two edges meet on their shared face; edges {} and {}",
+            edges[0], edges[1]
+        );
+        let sooner = match &proof {
+            // Another cause names the radius where it starts.
+            Ok(Some((Some(other), ..))) => matches!(
+                sign(&(&limit - other), dec),
+                Ok(Sign::Negative | Sign::Zero)
+            )
+            .then(|| too_large(&reason, Some(&limit), dec)),
+            Ok(Some((None, ..))) => Some(too_large(&reason, Some(&limit), dec)),
+            _ if refusal.code.starts_with("numbers.") => None,
+            _ => {
+                let mut refusal = Refusal::new("fillet.unsupported-overflow", &reason);
+                if let Some((bound, _)) = crate::refusal_limit::bound(&limit, dec) {
+                    refusal
+                        .detail
+                        .push_str(&format!("; they meet at a radius of {bound}"));
+                }
+                Some(refusal)
+            }
+        };
+        if let Some(refusal) = sooner {
+            return refusal;
+        }
+    }
     match proof {
         Ok(Some((limit, face, cylinder_rail_misses))) => {
             let reason = format!(

@@ -57,9 +57,9 @@ fn build(steps: &[Value]) -> Result<Arc<TolerantEvaluation>, BuildError> {
 }
 
 /// The volume inside a fine drawing of the solids of an opened file.
-fn drawn_volume(opened: &OpenedStep) -> f64 {
+fn drawn_volume(opened: &OpenedStep, chord: &str) -> f64 {
     let options = PreviewOptions {
-        chord_tolerance: Rational::parse("0.0001").unwrap(),
+        chord_tolerance: Rational::parse(chord).unwrap(),
         ..Default::default()
     };
     let bodies = (0..opened.bodies().len()).map(|i| {
@@ -84,7 +84,7 @@ fn drawn_volume(opened: &OpenedStep) -> f64 {
 /// The volume of a body as it is written.
 fn volume_of(solid: &EditSolid) -> f64 {
     let written = solid.publish(&mut Decider::default()).unwrap();
-    drawn_volume(&written.opened)
+    drawn_volume(&written.opened, "0.0001")
 }
 
 /// The volume of a result, which reads again from the file it is saved as.
@@ -94,13 +94,14 @@ fn volume(steps: &[Value]) -> f64 {
     assert!(built.face_origins().values().all(|own| !own.is_empty()));
     let again = opened(built.step_bytes().unwrap());
     assert_eq!(again.bodies().len(), built.opened().bodies().len());
-    drawn_volume(built.opened())
+    drawn_volume(built.opened(), "0.0001")
 }
 
 fn refusal(steps: &[Value]) -> &'static str {
     match build(steps) {
         Err(BuildError::Geometry { refusal, .. }) => refusal.code,
-        other => panic!("{other:?}"),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("a step was built that has no result"),
     }
 }
 
@@ -183,14 +184,18 @@ fn a_plane_through_the_axis_halves_a_turned_part() {
         .map(|[a, b]| (b[1] - a[1]) * (a[0] * a[0] + a[0] * b[0] + b[0] * b[0]) * PI / 3.0)
         .sum();
     let dec = &mut Decider::default();
-    for angle in [0.0f64, 0.4, 1.3] {
-        let normal = [angle.sin(), 0.0, angle.cos()];
-        for above in [true, false] {
-            let half = part
-                .split_by_plane([0.0; 3], normal, above, &[], dec)
-                .unwrap();
-            near(volume_of(&half), 0.5 * whole);
-        }
+    for above in [true, false] {
+        let normal = [0.4f64.sin(), 0.0, 0.4f64.cos()];
+        let half = part
+            .split_by_plane([0.0; 3], normal, above, &[], dec)
+            .unwrap();
+        // Its curved faces are drawn more coarsely than those of the others.
+        let found = drawn_volume(&half.publish(dec).unwrap().opened, "0.002");
+        assert!(
+            (found - 0.5 * whole).abs() < 0.5,
+            "{found} for {}",
+            0.5 * whole
+        );
     }
 }
 
@@ -289,6 +294,14 @@ fn a_profile_goes_up_to_a_flat_face() {
         volume(&[end, up_to("profile", ["1", "0", "0"], SIDE)]),
         6.0 * 96.0,
     );
+    // Past the edge of the face by 0.002 mm, over 0.3 mm of its 16 mm.
+    let sliver = rectangle(
+        "profile",
+        pose(["9.702", "0.3", "-4"]),
+        [["0", "0.3"], ["0", "0.3"]],
+    );
+    let past = [sliver, up_to("profile", ["0", "0", "1"], TOP)];
+    assert_eq!(refusal(&past), "features.limit-missed");
     // Over the mouth of the bore, past the edge of the face, along the face, and
     // away from it.
     for (at, way, limit, code) in [

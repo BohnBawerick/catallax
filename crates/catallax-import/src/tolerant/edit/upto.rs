@@ -32,6 +32,7 @@ use super::boolean::{JOIN, Kind, Stay, arrange, boolean};
 use super::gate;
 use super::geom::{Frame, V, along, cross, dot, mul, sub, unit};
 use super::level::chosen;
+use super::roots;
 use super::solid::{Place, Read, Solid, refuse};
 use super::split::half_space;
 
@@ -114,6 +115,35 @@ impl Lines<'_> {
         starts.any(|face| self.sweep.place(*face, q, clear) == Place::In)
     }
 
+    /// Places on the borders of the chosen faces that are over the profile and
+    /// clear of its outline: one of every run of a border between two walls of
+    /// the sweep, and some along it. Only where a border goes through a wall does
+    /// it come over the profile or leave it, however short it is there.
+    fn over_profile(&self, dec: &mut Decider) -> Result<Vec<V>, Refusal> {
+        let clear = self.beside();
+        let mut out = Vec::new();
+        for edge in self.borders() {
+            dec.charge_work(4)?;
+            let e = &self.body.solid.edges[edge];
+            let bounds = self.body.chords[edge].bounds.grown(clear);
+            let mut at = e.curve.samples(e.range);
+            let mut cut = e.range.to_vec();
+            for (face, wall) in self.sweep.solid.faces.iter().enumerate() {
+                if self.starts.contains(&face) || !bounds.meets(&self.sweep.boxes[face]) {
+                    continue;
+                }
+                for hit in roots::crossings(&e.curve, e.range, &wall.surface, JOIN, dec)? {
+                    cut.extend(hit.over);
+                }
+            }
+            cut.sort_by(f64::total_cmp);
+            at.extend(cut.windows(2).map(|pair| 0.5 * (pair[0] + pair[1])));
+            let places = at.into_iter().map(|t| e.curve.point(t));
+            out.extend(places.filter(|p| self.time(*p) > START && self.over(*p, clear)));
+        }
+        Ok(out)
+    }
+
     /// Refuses faces that do not end every line of the profile, and faces that
     /// end two lines beside each other at two places.
     fn all_end(&self, dec: &mut Decider) -> Result<(), Refusal> {
@@ -125,20 +155,13 @@ impl Lines<'_> {
             }
         }
         let across = Frame::new(self.plane.0, self.way, None).expect("a unit direction");
-        let [step, ..] = self.steps();
         let mut fold: Option<V> = None;
-        for edge in self.borders() {
-            dec.charge_work(4)?;
-            let e = &self.body.solid.edges[edge];
-            for p in e
-                .curve
-                .samples(e.range)
-                .into_iter()
-                .map(|t| e.curve.point(t))
-            {
-                if self.time(p) <= START || !self.over(p, self.beside()) {
-                    continue;
-                }
+        for p in self.over_profile(dec)? {
+            // Beside a border that another part of the faces hides, every line
+            // ends before it. The border may leave no more than a sliver of the
+            // profile open, so the lines are read ever nearer to it.
+            for step in self.steps() {
+                let (mut told, mut open) = (false, false);
                 for k in 0..8 {
                     let (sin, cos) =
                         libm::sincos(std::f64::consts::TAU * (f64::from(k) + 0.3) / 8.0);
@@ -151,10 +174,14 @@ impl Lines<'_> {
                     };
                     match hits.first() {
                         None => return Err(missed(q)),
-                        Some(t) if *t < self.time(p) - 4.0 * step => {}
-                        Some(_) => fold = fold.or(Some(p)),
+                        Some(t) => open |= *t >= self.time(p) - 4.0 * step,
                     }
+                    told = true;
                 }
+                if told && !open {
+                    break;
+                }
+                fold = fold.or(open.then_some(p));
             }
         }
         // A line with no end says more than two that end apart.
@@ -218,22 +245,8 @@ fn flat(
         .collect();
     // No border of the faces runs through the end, and a point of each part of
     // the end is on one of them, so they hold all of it.
-    for edge in lines.borders() {
-        dec.charge_work(1)?;
-        let e = &lines.body.solid.edges[edge];
-        for p in e
-            .curve
-            .samples(e.range)
-            .into_iter()
-            .map(|t| e.curve.point(t))
-        {
-            if ends
-                .iter()
-                .any(|face| read.place(*face, p, near) == Place::In)
-            {
-                return Err(missed(p));
-            }
-        }
+    if let Some(p) = lines.over_profile(dec)?.first() {
+        return Err(missed(*p));
     }
     for face in &ends {
         let held = |p: &V| {

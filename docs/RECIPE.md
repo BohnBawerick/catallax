@@ -1063,7 +1063,7 @@ The implemented solid-cell case has two complete caps perpendicular to pull and 
 | An oblique draft reaching the axis, losing the section margin, or needing several interacting curved cells | `draft.unsupported-oblique-arrangement` or the existing `draft.unsupported-arrangement`; these are coverage refusals, not proofs of impossibility. |
 | Nontransverse neutral, partial cylindrical source, or nonperpendicular neighbouring caps | Typed oblique arrangement/cap refusal. No replacement cap or support extension is invented. |
 | Neutral axis intercept within the finite cap interval | Positive-area anchoring is proved; default retention keeps the cell. |
-| Remote neutral plane separated from the complete carrier-control hull | Default retention produces the empty result and records consumed origins. Interior `keep_regions` points can explicitly retain the cell. |
+| Remote neutral plane separated from the complete carrier-control hull | The cell is in one and stays. An empty `keep_regions` drops it and records consumed origins. |
 | Remote neutral cut not settled by those proofs | `draft.unsupported-oblique-retention`; explicit interior region points remain available. |
 | Boundary or exterior retained-region point | `draft.invalid-keep-region`, as for the other draft arrangements. |
 
@@ -1073,11 +1073,17 @@ The public [oblique draft fixture](../crates/catallax-features/tests/fixtures/dr
 
 Build the arrangement of the drafted supports and the unchanged input supports, retaining their exact branch/domain predicates. Extend or trim their candidate patches at exact intersections. The candidate material cells are those bounded with the input material sense: crossing a surviving outward-oriented patch goes from material to exterior, and crossing it backwards goes from exterior to material. Cancel coincident opposite patches and union coincident same-sense origins. A vanished neighbour contributes no separating patch. Use winding number one for the oriented closed candidate boundary; cells of winding zero are exterior. A contradictory orientation, nonclosing boundary or self-touching shell is impossible. Failure to construct an existing closed arrangement is an implementation gap.
 
-Let `C` be the resulting regular closed candidate material and let `C_j` be the closures of its connected interior components. Default retention keeps exactly those `C_j` whose intersection with the neutral plane contains a nonempty relatively open two-dimensional subset. Thus
+Let `C` be the resulting regular closed candidate material and let `C_j` be the closures of its connected interior components. Call `C_j` anchored where its intersection with the neutral plane contains a nonempty relatively open two-dimensional subset. A point or edge contact does not anchor a volume. Each solid of `S` is settled by itself, by the components that its boundary leaves:
 
-`draft(S) = union* { C_j : interior_N(C_j ∩ N) is nonempty }`.
+| The components of one solid | What stays |
+|---|---|
+| At least one is anchored | The anchored ones. A component that the draft has cut off from the neutral plane disappears. |
+| None is anchored, and there is one | It stays. The plane may lie past the solid, or miss its base by the last digits of a turned position. |
+| None is anchored, and there are several | Nothing says which to keep. The draft refuses with `draft.missing-keep-region`, and `keep_regions` names them. |
 
-A point or edge contact with the neutral plane does not anchor a volume. When a drafted face consumes a neighbour, remove that neighbour and recompute the arrangement and components. All components that still reach the neutral plane survive, with no largest-piece or nearest-point tie-break. A component detached from the neutral plane disappears. If no component reaches it, the default result is empty; an off-body neutral plane therefore needs explicit kept-region picks when material is intended to survive.
+The draft does not move the neutral section, so a solid that the plane goes through keeps an anchored component. An empty result comes only from an empty `keep_regions`, never from where the plane lies. When a drafted face consumes a neighbour, remove that neighbour and recompute the arrangement and components. All anchored components survive, with no largest-piece or nearest-point tie-break.
+
+Walls that lean towards each other end where they meet. Past that line or point their patches bound a cell once more with every one of them turned over, and the winding number there is one again. That cell is no material past the walls of a boss, and no hollow past the walls of a hole. Where a ring of walls has met before it begins, the hole or the boss is gone, with its mouth or its cap. A result that would have a turned part of a drafted wall on its boundary is refused with `draft.walls-meet`.
 
 When `keep_regions` is present, replace the neutral-plane test by `C_j` containing at least one listed point in its three-dimensional interior. The list is saved intent, not a point cache. An empty list explicitly chooses the empty result. A point on a boundary or outside all candidate material cells is a recipe reference error, and several points in one component select it once. Points may be retargeted only by an explicit edit. The override can retain remote components that automatic neutral-plane retention drops.
 
@@ -1595,13 +1601,15 @@ A wall that does not fit is refused with `tolerant.too-thick`, the place, and th
 | A bevel or a rounding that the wall has passed | It is gone, and the wall ends on what was behind it. |
 | A hole or a pocket behind the wall | The wall opens it. |
 | A boss that the wall leans in under | It stays where it stands, and its underside is open where the wall has gone back. |
-| A round wall that closes over its flat cap | It ends in a tip, and the cap is gone. |
+| Walls that meet before the face they ended at | They end where they meet: a boss in an edge or a tip, with its cap gone, and a hole likewise, with its mouth closed. A curved wall that is no cone refuses there with `tolerant.draft`. |
 | A part of several solids | Each is drafted by itself. One with no chosen wall stays as it is. |
-| Lumps of a drafted solid | Those that the neutral plane goes through or that stand on it stay, or those that hold a point of `keep_regions` (section 4.10.1). |
+| Lumps of a drafted solid | Those that the neutral plane goes through or that stand on it stay, or those that hold a point of `keep_regions` (section 4.10.1). Where none is there, a lump that is in one stays, and a solid that the draft has parted refuses with `draft.missing-keep-region`. |
 
-The new boundary has the same faces round the same corners, so it always closes, but it may run through itself. Then its faces are cut along each other, and a part of a face stays where the boundary goes round one side of it once and round the other not at all. The result is compared with the body before, as a rounded one is: it may differ only beside a chosen wall, between the wall's old place and its new one. Then its file is judged.
+The new boundary has the same faces round the same corners, so it always closes, but it may run through itself. Then its faces are cut along each other, and a part of a face stays where the boundary goes round one side of it once and round the other not at all. The result is compared with the body before, as a rounded one is: it may differ only beside a chosen wall, between the wall's old place and its new one.
 
-A wall that comes clear of a face it was joined to has no edge with it any more, whatever builds the step. The step refuses with `tolerant.draft` and the place. This is common beside a rounded edge that is not chosen: a wall that leans out leaves the rounding at once, and choosing the rounding too takes it along. The refusals of section 4.10 keep their codes: `draft.parallel-face-normal`, `draft.missing-neutral`, `draft.degenerate-neutral`, `draft.degenerate-support`, `draft.angle`, `draft.zero-pull`, `draft.zero-neutral-normal` and `draft.invalid-keep-region`. A draft that keeps nothing refuses with `tolerant.empty`, and one whose walls close over the whole body with `draft.reversed-solid`.
+Then it is asked what the walls have swept. In a plane beside the neutral one a wall moves from its old place to its new one, and the points it goes over change. A point that changed has to lie between the two places of a chosen wall, in the part of that plane that the wall bounds: the walls of a hole that have met inside the part do not come out of its side. And a point straight across from a wall, with nothing between, has to have changed. This knows only the body before and where the walls are, and not how the result was made. A draft that fails it is refused with `tolerant.draft`. Then its file is judged.
+
+A wall that comes clear of a face it was joined to has no edge with it any more, whatever builds the step. The step refuses with `tolerant.draft` and the place. This is common beside a rounded edge that is not chosen: a wall that leans out leaves the rounding at once, and choosing the rounding too takes it along. The refusals of section 4.10 keep their codes: `draft.parallel-face-normal`, `draft.missing-neutral`, `draft.degenerate-neutral`, `draft.degenerate-support`, `draft.angle`, `draft.zero-pull`, `draft.zero-neutral-normal`, `draft.invalid-keep-region` and `draft.missing-keep-region`. A draft that keeps nothing refuses with `tolerant.empty`, and one whose walls close over the whole body with `draft.reversed-solid`.
 
 **What the reading of a face costs.** Whether a point is on a face is asked by steps that have no budget at hand. What is read of the face's boundary for it is counted and charged to the step, one unit of work for 256 chords or boxes of chords, which is what a unit takes in time elsewhere, so a face with many holes cannot run past the work limit unseen.
 

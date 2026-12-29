@@ -18,6 +18,7 @@ pub use crate::numerical::ImportError as Error;
 pub mod admission;
 /// Features on an opened body, within its stored tolerances.
 pub mod edit;
+mod filled;
 /// What was measured between the edges of a body and its faces.
 pub mod gaps;
 /// Measured, transactional repair of source topology.
@@ -27,11 +28,13 @@ pub mod native;
 /// Per-body admission with retained surface representations on solid refusal.
 pub mod opened;
 pub(crate) mod plain;
+mod stored;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
     geometry_source::ParsedStep,
 };
 use catallax_topology::numerical::tolerance::{self, EntityKind};
+pub use filled::Filled;
 
 /// Initial numerical uncertainty and the maximum healing tolerance, in mm.
 /// These are topology controls, not a source-to-result deviation certificate.
@@ -71,7 +74,7 @@ impl TolerantVertex {
 pub struct TolerantEdge {
     /// Original EDGE_CURVE name.
     pub name: String,
-    /// Unmodified carrier.
+    /// The file's carrier, or the line drawn in its place where `redrawn`.
     pub curve: Curve,
     /// Direction against the carrier's natural direction.
     pub curve_same_sense: bool,
@@ -82,8 +85,27 @@ pub struct TolerantEdge {
     pub source_range: Option<[Rational; 2]>,
     /// Measured collapsed surface boundary, with a constant 3D carrier.
     pub degenerate: bool,
+    /// Whether `curve` is the line between the edge's corners, drawn when one of them
+    /// was put where its flats meet. The file's own line misses that place.
+    pub redrawn: bool,
 }
 impl TolerantEdge {
+    /// The entity of the file that carries this edge. `None` where the file names
+    /// none, or where the edge was redrawn: `curve` carries it then.
+    pub(crate) fn source_curve(
+        &self,
+        parsed: &crate::geometry_source::ParsedStep,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::geometry_source::EntityId>, ImportRefusal> {
+        let entity = self.name.strip_prefix('#').and_then(|id| id.parse().ok());
+        let Some(entity) = entity.filter(|_| !self.redrawn) else {
+            return Ok(None);
+        };
+        Ok(match parsed.topology(entity, dec)? {
+            crate::geometry_source::Topology::Edge { curve, .. } => curve,
+            _ => None,
+        })
+    }
     /// Current curve/representation tolerance, in millimetres.
     pub fn tolerance_mm(&self) -> &Rational {
         &self.tolerance_mm
@@ -405,6 +427,7 @@ impl TolerantBody {
             tolerance_mm: self.options.initial_mm.clone(),
             source_range: None,
             degenerate: false,
+            redrawn: false,
         });
         Ok(index)
     }

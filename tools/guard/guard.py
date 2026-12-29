@@ -290,7 +290,7 @@ def need_judge():
         import OCP  # noqa: F401
     except ImportError:
         raise SystemExit('OpenCASCADE is needed to judge the saved files: '
-                         'pip install cadquery-ocp==8.0.1.1.0')
+                         'pip install cadquery-ocp==8.0.1.2.0')
 
 
 def run(args):
@@ -409,6 +409,19 @@ def record(args):
     return 0
 
 
+def against(before, after):
+    """What is worse than the base's answers, and what the base has wrong in the same way."""
+    failures, shared = [], []
+    for row in before:
+        old, new, truth = row['answer'], after[row['step']], row.get('truth')
+        # The base is no record to trust: where it is wrong too, only a change is news.
+        if reasons := worse(old, new, truth, fault=True):
+            failures.append(f"{row['part']} {row['step']}: {'; '.join(reasons)}")
+        elif worse(old, new, truth):
+            shared.append(f"{row['part']} {row['step']}")
+    return failures, shared
+
+
 def full(args):
     """Every source, with the steps the base proposes, on the base and on this probe."""
     need_judge()
@@ -427,21 +440,21 @@ def full(args):
         return before, after
 
 
-    failures, results, total = [], [], 0
+    failures, shared, results = [], [], []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for before, after in pool.map(one, parts):
-            for row in before:
-                total += 1
-                new = after[row['step']]
-                results.append({**row, 'head': new})
-                reasons = worse(row['answer'], new, row.get('truth'))
-                if reasons:
-                    failures.append(f"{row['part']} {row['step']}: {'; '.join(reasons)}")
+            results += [{**row, 'head': after[row['step']]} for row in before]
+            found, known = against(before, after)
+            failures += found
+            shared += known
             print(before[0]['part'], flush=True)
             if args.out:
                 write_list(args.out, results)
-    say('\n'.join([f'{len(parts)} parts, {total} steps, {len(failures)} worse than the base.']
-                  + [f'- {line}' for line in failures]))
+    report = [f'{len(parts)} parts, {len(results)} steps, {len(failures)} worse than the base.']
+    report += [f'- {line}' for line in failures]
+    if shared:
+        report.append(f'{len(shared)} wrong in the same way on both: {", ".join(shared)}')
+    say('\n'.join(report))
     return 1 if failures else 0
 
 

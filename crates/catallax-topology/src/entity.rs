@@ -56,15 +56,61 @@ pub enum Sense {
 /// [`Model::check`] reads it and measures nothing.
 ///
 /// [`Model::check`]: crate::Model::check
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Tolerance(Rational);
+///
+/// Beside the value it says how the value is known ([`ToleranceBasis`]). That
+/// is no part of the value: two tolerances of one size are equal, and they are
+/// ordered by size.
+#[derive(Clone, Debug)]
+pub struct Tolerance {
+    mm: Rational,
+    basis: ToleranceBasis,
+}
+
+/// How a tolerance is known.
+///
+/// A number that was only measured can be too small: between two places that
+/// were looked at, an edge can be farther off than at either. The number is
+/// still kept, because no tolerance would say that the edge is exact, and what
+/// is told to people says which it is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, catallax_numbers::Transfer)]
+pub enum ToleranceBasis {
+    /// A bound that holds over the whole of the entity.
+    Proved,
+    /// The largest distance found at so many places, or by a search whose count
+    /// nobody kept: zero.
+    Measured {
+        /// How many places were looked at.
+        places: u32,
+    },
+    /// The number that a file gives for it. Nobody here measured it.
+    Stated,
+}
 
 impl Tolerance {
-    /// A tolerance of `mm` millimetres. Zero and negative values refuse,
-    /// because exact is `None` and never a tolerance of zero.
+    /// A tolerance of `mm` millimetres that a search found. Zero and negative
+    /// values refuse, because exact is `None` and never a tolerance of zero.
     pub fn new(mm: Rational) -> Result<Self, Refusal> {
+        Self::measured(mm, 0)
+    }
+
+    /// The largest distance found at `places` places.
+    pub fn measured(mm: Rational, places: u32) -> Result<Self, Refusal> {
+        Self::known(mm, ToleranceBasis::Measured { places })
+    }
+
+    /// The number that a file gives.
+    pub fn stated(mm: Rational) -> Result<Self, Refusal> {
+        Self::known(mm, ToleranceBasis::Stated)
+    }
+
+    /// A bound that is proved for the whole of the entity.
+    pub fn proved(mm: Rational) -> Result<Self, Refusal> {
+        Self::known(mm, ToleranceBasis::Proved)
+    }
+
+    fn known(mm: Rational, basis: ToleranceBasis) -> Result<Self, Refusal> {
         if mm.sign() == Sign::Positive {
-            Ok(Self(mm))
+            Ok(Self { mm, basis })
         } else {
             Err(Refusal::new(
                 "topology.tolerance-not-positive",
@@ -75,27 +121,57 @@ impl Tolerance {
 
     /// The value, in millimetres.
     pub fn mm(&self) -> &Rational {
-        &self.0
+        &self.mm
+    }
+
+    /// How the value is known.
+    pub fn basis(&self) -> ToleranceBasis {
+        self.basis
+    }
+}
+
+impl PartialEq for Tolerance {
+    fn eq(&self, other: &Self) -> bool {
+        self.mm == other.mm
+    }
+}
+impl Eq for Tolerance {}
+impl PartialOrd for Tolerance {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Tolerance {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.mm.cmp(&other.mm)
+    }
+}
+impl std::hash::Hash for Tolerance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.mm.hash(state);
     }
 }
 
 impl Codec for Tolerance {
     fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-        self.0.write(writer)
+        self.mm.write(writer)?;
+        self.basis.write(writer)
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Self::new(Codec::read(reader)?)
+        let (mm, basis) = (Codec::read(reader)?, Codec::read(reader)?);
+        Self::known(mm, basis)
             .map_err(|_| catallax_numbers::transfer::invalid("a stored tolerance is not positive"))
     }
 
     fn register(registry: &mut Registry) {
         registry.add::<Rational>();
+        registry.add::<ToleranceBasis>();
     }
 }
 
 /// A vertex: a point stored by definition.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, catallax_numbers::Transfer)]
 pub struct Vertex {
     /// The point.
     pub point: PointId,
@@ -105,27 +181,8 @@ pub struct Vertex {
     pub tolerance: Option<Tolerance>,
 }
 
-impl Codec for Vertex {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-        self.point.write(writer)?;
-        self.tolerance.write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            point: Codec::read(reader)?,
-            tolerance: Codec::read(reader)?,
-        })
-    }
-
-    fn register(registry: &mut Registry) {
-        registry.add::<PointId>();
-        registry.add::<Option<Tolerance>>();
-    }
-}
-
 /// An edge on a curve. Both ends `None` is a ring edge over a whole closed curve.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, catallax_numbers::Transfer)]
 pub struct Edge {
     /// The curve.
     pub curve: CurveId,
@@ -139,33 +196,6 @@ pub struct Edge {
     /// `None` for an exact edge. Never less than the tolerance of a face the
     /// edge bounds.
     pub tolerance: Option<Tolerance>,
-}
-
-impl Codec for Edge {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-        self.curve.write(writer)?;
-        self.sense.write(writer)?;
-        self.start.write(writer)?;
-        self.end.write(writer)?;
-        self.tolerance.write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            curve: Codec::read(reader)?,
-            sense: Codec::read(reader)?,
-            start: Codec::read(reader)?,
-            end: Codec::read(reader)?,
-            tolerance: Codec::read(reader)?,
-        })
-    }
-
-    fn register(registry: &mut Registry) {
-        registry.add::<CurveId>();
-        registry.add::<Sense>();
-        registry.add::<Option<VertexId>>();
-        registry.add::<Option<Tolerance>>();
-    }
 }
 
 /// One directed use of an edge in a face boundary or a free wire.
@@ -187,7 +217,7 @@ pub enum Loop {
 }
 
 /// A face on a surface. Zero loops means the whole closed surface.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, catallax_numbers::Transfer)]
 pub struct Face {
     /// The surface.
     pub surface: SurfaceId,
@@ -200,31 +230,6 @@ pub struct Face {
     /// tolerant edge or vertex on it does (section 4.5 of the Checkpoint 2
     /// decisions).
     pub tolerance: Option<Tolerance>,
-}
-
-impl Codec for Face {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-        self.surface.write(writer)?;
-        self.sense.write(writer)?;
-        self.loops.write(writer)?;
-        self.tolerance.write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            surface: Codec::read(reader)?,
-            sense: Codec::read(reader)?,
-            loops: Codec::read(reader)?,
-            tolerance: Codec::read(reader)?,
-        })
-    }
-
-    fn register(registry: &mut Registry) {
-        registry.add::<SurfaceId>();
-        registry.add::<Sense>();
-        registry.add::<Vec<LoopId>>();
-        registry.add::<Option<Tolerance>>();
-    }
 }
 
 /// A connected set of faces.
@@ -263,7 +268,7 @@ pub enum BodyKind {
 }
 
 /// A body: material/surface lumps or free wires, plus construction marks.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, catallax_numbers::Transfer)]
 pub struct Body {
     /// What the body is.
     pub kind: BodyKind,
@@ -273,31 +278,6 @@ pub struct Body {
     pub wires: Vec<Wire>,
     /// Marks of every not-exact decision behind the body.
     pub marks: MarkLog,
-}
-
-impl Codec for Body {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
-        self.kind.write(writer)?;
-        self.lumps.write(writer)?;
-        self.wires.write(writer)?;
-        self.marks.write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            kind: Codec::read(reader)?,
-            lumps: Codec::read(reader)?,
-            wires: Codec::read(reader)?,
-            marks: Codec::read(reader)?,
-        })
-    }
-
-    fn register(registry: &mut Registry) {
-        registry.add::<BodyKind>();
-        registry.add::<Vec<LumpId>>();
-        registry.add::<Vec<Wire>>();
-        registry.add::<MarkLog>();
-    }
 }
 
 #[cfg(test)]
@@ -324,7 +304,14 @@ mod tests {
     #[test]
     fn a_stored_tolerance_of_zero_is_refused_on_reading() {
         let mut dec = Decider::default();
-        let written = transfer::encode(&Tolerance(Rational::zero()), &mut dec).unwrap();
+        let written = transfer::encode(
+            &Tolerance {
+                mm: Rational::zero(),
+                basis: ToleranceBasis::Proved,
+            },
+            &mut dec,
+        )
+        .unwrap();
         assert_eq!(
             transfer::decode::<Tolerance>(&written, &mut dec)
                 .unwrap_err()

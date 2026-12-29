@@ -401,12 +401,11 @@ fn a_hand_made_inch_cube_is_exactly_one_cubic_inch() {
 #[test]
 fn unsupported_content_is_a_typed_refusal() {
     let refused = |bytes: Vec<u8>| read_iges(&bytes).unwrap_err();
-    // Voids.
+    // A hollow that is its own outer shell is read, and makes no solid.
     let voids = cube(2, "MM", |shell| format!("{shell},1,1,{shell},0"));
-    assert!(matches!(
-        refused(voids.bytes()),
-        ImportRefusal::Unsupported { type_name, .. } if type_name.contains("voids")
-    ));
+    let file = read_iges(&voids.bytes()).unwrap();
+    assert_eq!(file.solids[0].voids, [6]);
+    assert!(build_file(&mut Model::new(), &file, None).is_err());
     // An unknown unit name.
     assert!(matches!(
         refused(cube(3, "FURLONG", ordinary).bytes()),

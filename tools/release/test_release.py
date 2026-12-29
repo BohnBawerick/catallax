@@ -54,6 +54,30 @@ class ReleaseSourceTests(unittest.TestCase):
                     release.prepare(args)
 
 
+class PreviousReleaseTests(unittest.TestCase):
+    def test_notes_start_at_the_version_before_though_it_is_no_ancestor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=Release test", "-c", "user.email=release@example.invalid",
+                                *args], cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+            git("init", "-b", "main")
+            git("commit", "--allow-empty", "-m", "first")
+            git("tag", "v0.4.0")
+            for version in ("0.9.0", "0.10.0"):
+                git("checkout", "-b", f"release/{version}", "main")
+                git("commit", "--allow-empty", "-m", version)
+                git("tag", f"v{version}")
+            git("tag", "v0.10.0-draft")
+            git("checkout", "main")
+            with patch.object(release, "ROOT", root):
+                self.assertEqual(release.previous_tag("v0.11.0"), "v0.10.0")
+                self.assertEqual(release.previous_tag("v0.10.0"), "v0.9.0")
+                self.assertEqual(release.previous_tag("v0.4.0"), "")
+
+
 class ReleaseNotesTests(unittest.TestCase):
     def test_notes_name_the_release_and_end_with_its_changes(self):
         with tempfile.TemporaryDirectory() as directory:

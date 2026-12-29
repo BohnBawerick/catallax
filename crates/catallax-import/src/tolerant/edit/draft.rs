@@ -20,7 +20,7 @@
 //! ([super::boolean::arrange]) and a part stays where one side of it is one deep
 //! and the other is not.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -28,6 +28,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::FaceRef;
 
 use super::boolean::{Known, Stay, arrange, finish, through, touching};
+use super::draft_check::{Wall, missed};
 use super::gate::{self, Kept};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, Uv, V, add, along, cross, dist, dot, mid, mul, norm, sub,
@@ -435,6 +436,8 @@ struct Tilted<'a> {
     longer: RefCell<BTreeMap<usize, Arc<Surface>>>,
     /// How far any corner of a tilted wall is off its new surface.
     reach: f64,
+    /// Whether faces beside a passed one were brought together.
+    met: Cell<bool>,
 }
 
 /// The boundary with the walls tilted.
@@ -442,8 +445,8 @@ struct Cycle {
     solid: Solid,
     /// The faces that are not as they were.
     changed: BTreeSet<usize>,
-    /// The edges that run the other way now.
-    folded: Vec<usize>,
+    /// The faces beside an edge that runs the other way now.
+    folded: BTreeSet<usize>,
     /// The face of the body that each face is.
     of: Vec<usize>,
 }
@@ -463,6 +466,7 @@ impl<'a> Tilted<'a> {
             new,
             longer: RefCell::default(),
             reach,
+            met: Cell::new(false),
         }
     }
 
@@ -849,7 +853,7 @@ impl<'a> Tilted<'a> {
 
     /// The boundary with the same faces between new edges and corners.
     #[allow(clippy::too_many_lines)]
-    fn cycle(&self, dec: &mut Decider) -> Result<Cycle, Refusal> {
+    fn cycle(&self, meet: bool, dec: &mut Decider) -> Result<Cycle, Refusal> {
         let read = self.read;
         let solid = read.solid;
         let mut out = Solid {
@@ -931,7 +935,11 @@ impl<'a> Tilted<'a> {
                 gone: BTreeSet::new(),
             },
         };
-        events.run(dec)?;
+        if meet {
+            events.run(dec)?;
+            self.met
+                .set(!events.now.touched.is_empty() || !events.now.gone.is_empty());
+        }
         let State {
             mut out,
             folded,
@@ -945,9 +953,20 @@ impl<'a> Tilted<'a> {
             }
         }
         for (face, (surface, _)) in &self.new {
-            let Surface::Cone { f, r, slope } = &**surface else {
-                continue;
+            // Where the lines of a wall come together it closes, and past there it is
+            // turned over.
+            let past = |p: V| match &**surface {
+                Surface::Cone { f, r, slope } => r + slope * dot(sub(p, f.o), f.z) <= 1e-9,
+                Surface::Patch(_) => {
+                    let [u, v] = surface.foot(p, None).uv;
+                    let [here, start] = [v, 0.0].map(|v| surface.normal_at([u, v]));
+                    here.zip(start).is_none_or(|(a, b)| dot(a, b) <= 0.0)
+                }
+                _ => false,
             };
+            if matches!(**surface, Surface::Plane(_)) {
+                continue;
+            }
             for u in out.faces[*face].loops.iter().flatten() {
                 let e = &out.edges[u.edge];
                 let mut points = e
@@ -955,7 +974,7 @@ impl<'a> Tilted<'a> {
                     .samples(e.range)
                     .into_iter()
                     .map(|t| e.curve.point(t));
-                if let Some(p) = points.find(|p| r + slope * dot(sub(*p, f.o), f.z) <= 1e-9) {
+                if let Some(p) = points.find(|p| past(*p)) {
                     return Err(stop(format!(
                         "the round wall closes to a tip before it comes to the face near {}",
                         at(p)
@@ -975,16 +994,7 @@ impl<'a> Tilted<'a> {
             let Some(long) = longer.get(face) else {
                 continue;
             };
-            let own = &solid.faces[*face].surface;
-            let past = out.faces[*face].loops.iter().flatten().any(|u| {
-                let e = &out.edges[u.edge];
-                let near = e.tol.max(1e-6);
-                e.curve
-                    .samples(e.range)
-                    .into_iter()
-                    .any(|t| own.foot(e.curve.point(t), None).signed.abs() > near)
-            });
-            if past {
+            if goes_past(&out, *face, &solid.faces[*face].surface) {
                 out.faces[*face].surface = Arc::clone(long);
             }
         }
@@ -1002,10 +1012,16 @@ impl<'a> Tilted<'a> {
         let of: Vec<usize> = (0..out.faces.len()).filter(|f| !gone.contains(f)).collect();
         out.faces = of.iter().map(|f| out.faces[*f].clone()).collect();
         let changed = (0..of.len()).filter(|k| changed.contains(&of[*k]));
+        let beside = out.faces.iter().enumerate().filter(|(_, f)| {
+            let mut uses = f.loops.iter().flatten();
+            uses.any(|u| folded.contains(&u.edge))
+        });
+        let folded = beside.map(|(k, _)| k).collect();
+        out.compact();
         Ok(Cycle {
             changed: changed.collect(),
             solid: out,
-            folded: folded.into_iter().collect(),
+            folded,
             of,
         })
     }
@@ -2091,12 +2107,9 @@ fn breaks(
     dec: &mut Decider,
 ) -> Result<Breaks, Refusal> {
     let mut out = Breaks {
-        faces: BTreeSet::new(),
+        faces: cycle.folded.clone(),
         pairs: BTreeSet::new(),
     };
-    for edge in &cycle.folded {
-        out.faces.extend(read.users[*edge].iter().map(|u| u.0));
-    }
     let pair = |out: &mut Breaks, a: usize, b: usize| {
         if a != b {
             out.faces.extend([a, b]);
@@ -2118,6 +2131,17 @@ fn breaks(
             } {
                 pair(&mut out, a, b);
             }
+        }
+        let surface = &read.solid.faces[a].surface;
+        if Outline::of(read, a, surface).is_some_and(|outline| outline.turned())
+            && !Outline::of(
+                before,
+                cycle.of[a],
+                &before.solid.faces[cycle.of[a]].surface,
+            )
+            .is_some_and(|outline| outline.turned())
+        {
+            out.faces.insert(a);
         }
         // Where two edges of a face cross, the faces beyond them do too.
         let was = crossed(before, cycle.of[a]);
@@ -2152,7 +2176,7 @@ fn goes_on(read: &Read<'_>, a: usize, b: usize) -> bool {
 
 /// The edges of a face that cross each other away from their corners.
 fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
-    let Some(plan) = Plan::of(read, face) else {
+    let Some(plan) = Plan::of(read, face, &read.solid.faces[face].surface) else {
         return Vec::new();
     };
     let edges: Vec<usize> = read.solid.faces[face]
@@ -2210,16 +2234,16 @@ struct Plan {
 
 impl Plan {
     /// "None" where a parameter has no length, as at a tip.
-    fn of(read: &Read<'_>, face: usize) -> Option<Self> {
+    fn of(read: &Read<'_>, face: usize, surface: &Arc<Surface>) -> Option<Self> {
         let f = &read.solid.faces[face];
         let u = f.loops.first()?.first()?;
         let e = &read.solid.edges[u.edge];
-        let uv = f.surface.foot(e.curve.point(e.middle()), None).uv;
-        let (_, du, dv) = f.surface.at(uv);
+        let uv = surface.foot(e.curve.point(e.middle()), None).uv;
+        let (_, du, dv) = surface.at(uv);
         let scale = [norm(du), norm(dv)];
-        let turn = f.surface.periods()[0].map(|turn| turn * scale[0]);
+        let turn = surface.periods()[0].map(|turn| turn * scale[0]);
         scale.iter().all(|s| *s > 1e-6).then(|| Self {
-            surface: Arc::clone(&f.surface),
+            surface: Arc::clone(surface),
             same: f.same,
             scale,
             turn,
@@ -2256,8 +2280,8 @@ struct Outline {
 type Pass = (f64, i32, bool);
 
 impl Outline {
-    fn of(read: &Read<'_>, face: usize) -> Option<Self> {
-        let plan = Plan::of(read, face)?;
+    fn of(read: &Read<'_>, face: usize, surface: &Arc<Surface>) -> Option<Self> {
+        let plan = Plan::of(read, face, surface)?;
         let mut chords = Vec::new();
         let mut span = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
         for row in &read.solid.faces[face].loops {
@@ -2298,6 +2322,24 @@ impl Outline {
             span[1][0] = middle + 0.5 * turn;
         }
         Some(Self { plan, chords, span })
+    }
+
+    /// Whether the outline goes round less than nothing: the two rims of a narrow face
+    /// that has been passed have changed places, and none of its edges runs back.
+    fn turned(&self) -> bool {
+        // By the first parameter alone, as rims all the way round do not close.
+        let part = |[a, b]: &[Uv; 2]| 0.5 * (a[1] + b[1]) * (a[0] - b[0]);
+        // One rim alone goes round a tip, and says nothing.
+        let round: f64 = self.chords.iter().map(|([a, b], _)| b[0] - a[0]).sum();
+        if self.plan.turn.is_some_and(|turn| round.abs() > 0.5 * turn) {
+            return false;
+        }
+        let area: f64 = self.chords.iter().map(|(chord, _)| part(chord)).sum();
+        if self.plan.same {
+            area < 0.0
+        } else {
+            area > 0.0
+        }
     }
 
     fn whole_turn(&self) -> bool {
@@ -2504,6 +2546,16 @@ fn sides(
                     .map(|(t, round, leaves)| (t, *f, round, leaves)),
             );
         }
+        // A line comes out of a closed boundary as often as it goes in. One for which
+        // that does not add up was misread at some face.
+        if all
+            .iter()
+            .map(|q| if q.3 { q.2 } else { -q.2 })
+            .sum::<i32>()
+            != 0
+        {
+            continue;
+        }
         let here: Vec<_> = all.iter().filter(|pass| pass.0.abs() <= near).collect();
         let [&(_, own, _, leaves)] = here[..] else {
             continue;
@@ -2541,11 +2593,26 @@ fn once_round(
     let mut sheets = whole.clone();
     let mut outlines: BTreeMap<usize, Outline> = BTreeMap::new();
     for &face in &breaks.faces {
-        let Some(outline) = Outline::of(read, face) else {
+        let room = 0.05 + 1e-2 * read.boxes[face].size();
+        // A face of a file often ends where its surface does. The sheet goes on past
+        // that, so that no edge of the face is on its border.
+        let own = &Arc::clone(&sheets.faces[face].surface);
+        let long = if Arc::ptr_eq(own, &whole.faces[face].surface) {
+            own.carried_on(4.0 * room).map(Arc::new)
+        } else {
+            None
+        };
+        let long = long.unwrap_or_else(|| Arc::clone(own));
+        let Some(outline) = Outline::of(read, face, &long) else {
             continue;
         };
-        let room = 0.05 + 1e-2 * read.boxes[face].size();
         if let Some(rows) = outline.sheet(room, &mut sheets) {
+            // Faces of one surface still have one.
+            for f in &mut sheets.faces {
+                if Arc::ptr_eq(&f.surface, own) {
+                    f.surface = Arc::clone(&long);
+                }
+            }
             sheets.faces[face].loops = rows;
             sheets.faces[face].points.clear();
             outlines.insert(face, outline);
@@ -2638,16 +2705,28 @@ fn once_round(
     };
     let made = arrange(&sheets, &apart, &beside, &laid, &[], &mut keep, dec)?;
     let made = made.ok_or_else(nothing)?;
-    // Past the tip that walls close at they go round a part once more, with each of
-    // them turned over. That is no part of the body.
+    let mut made = made;
+    for (face, from) in made.sources.iter().enumerate() {
+        let own = &whole.faces[*from].surface;
+        if !Arc::ptr_eq(own, &made.solid.faces[face].surface) && !goes_past(&made.solid, face, own)
+        {
+            made.solid.faces[face].surface = Arc::clone(own);
+        }
+    }
+    // Past the line or the tip that walls meet at they go round a part once more, with
+    // each of them turned over. That is no part of the body, and past the walls of a
+    // hole it is none of the hole.
     let mut out = Solid::default();
     for (lump, faces) in lumps(&made.solid, dec)? {
-        let mut parts = faces.iter().filter(|f| walls.contains(&made.sources[**f]));
-        let turned = |f: &usize| made.solid.faces[*f].same != sheets.faces[made.sources[*f]].same;
-        let any = parts.clone().next().is_some();
-        if !any || !parts.all(turned) {
-            out.append(&lump);
-        }
+        let turned = |f: usize| made.solid.faces[f].same != sheets.faces[made.sources[f]].same;
+        let past = (0..faces.len())
+            .filter(|k| walls.contains(&made.sources[faces[*k]]) && turned(faces[*k]));
+        let past: BTreeSet<usize> = past.collect();
+        out.append(&if past.is_empty() {
+            lump
+        } else {
+            without_past(lump, &past, dec)?
+        });
     }
     if out.faces.is_empty() {
         return Err(nothing());
@@ -2676,11 +2755,30 @@ fn lumps(solid: &Solid, dec: &mut Decider) -> Result<Vec<(Solid, Vec<usize>)>, R
     Ok(all.into_iter().map(lump).collect())
 }
 
+/// Whether the neutral plane goes through a lump, or the lump stands on it.
+fn comes_to_neutral(lump: &Solid, law: &Law, dec: &mut Decider) -> Result<bool, Refusal> {
+    let read = Read::new(lump, dec)?;
+    let mut span = [0.0f64; 2];
+    for face in 0..lump.faces.len() {
+        for p in Law::points(&read, face) {
+            let h = law.height(p);
+            span = [span[0].min(h), span[1].max(h)];
+        }
+    }
+    let level = |frame: &Frame| {
+        norm(cross(frame.z, law.normal)) <= 1e-9 && law.height(frame.o).abs() <= 1e-6
+    };
+    let mut flats = lump.faces.iter().filter_map(|f| f.surface.plane_frame());
+    Ok(span[0] < -1e-6 && span[1] > 1e-6 || flats.any(level))
+}
+
 /// What is left of a drafted lump: its parts that the neutral plane goes through or
 /// that stand on it, or those that hold one of some points (section 4.10.1).
-/// "told" is set for each point that one holds.
+/// "told" is set for each point that one holds. A lump that did not come to the plane
+/// "before" the draft has no such part to tell by, and stays while it is in one.
 fn kept(
     solid: Solid,
+    before: &Solid,
     law: &Law,
     keep: Option<&[V]>,
     told: &mut [bool],
@@ -2688,11 +2786,23 @@ fn kept(
 ) -> Result<Solid, Refusal> {
     let parts = lumps(&solid, dec)?;
     let count = parts.len();
+    if keep.is_none() && !comes_to_neutral(before, law, dec)? {
+        if count == 1 {
+            return Ok(solid);
+        }
+        return Err(refuse(
+            "draft.missing-keep-region",
+            format!(
+                "the draft parts a solid in {count}, and the neutral plane goes through none of \
+                 it; name the part to keep"
+            ),
+        ));
+    }
     let mut left = Vec::new();
     for (lump, _) in parts {
-        let read = Read::new(&lump, dec)?;
         let stays = match keep {
             Some(points) => {
+                let read = Read::new(&lump, dec)?;
                 let mut any = false;
                 for (p, told) in points.iter().zip(&mut *told) {
                     if read.bounds.holds(*p) && read.contains(*p, dec)? {
@@ -2702,22 +2812,8 @@ fn kept(
                 }
                 any
             }
-            None => {
-                let mut span = [0.0f64; 2];
-                for face in 0..lump.faces.len() {
-                    for p in Law::points(&read, face) {
-                        let h = law.height(p);
-                        span = [span[0].min(h), span[1].max(h)];
-                    }
-                }
-                let level = |frame: &Frame| {
-                    norm(cross(frame.z, law.normal)) <= 1e-9 && law.height(frame.o).abs() <= 1e-6
-                };
-                let mut flats = lump.faces.iter().filter_map(|f| f.surface.plane_frame());
-                span[0] < -1e-6 && span[1] > 1e-6 || flats.any(level)
-            }
+            None => comes_to_neutral(&lump, law, dec)?,
         };
-        drop(read);
         if stays {
             left.push(lump);
         }
@@ -2758,6 +2854,74 @@ fn opened(given: &Solid, chosen: &BTreeSet<usize>) -> Solid {
         }
     }
     out
+}
+
+/// A body without what some faces, which the tilt has turned over, go round past the
+/// place where walls meet: a hollow past the walls of a hole, and a piece past those of a
+/// boss. Where such a part opens to the rest, or has a cap, its mouth is a boundary of
+/// another face, and goes with it. A face with no other boundary goes too.
+fn without_past(
+    mut solid: Solid,
+    past: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let met = |solid: &Solid| {
+        let first = past
+            .iter()
+            .next()
+            .and_then(|f| solid.faces[*f].loops.first()?.first());
+        let p = first.map_or([f64::NAN; 3], |u| {
+            solid.edges[u.edge]
+                .curve
+                .point(solid.edges[u.edge].middle())
+        });
+        stop(format!(
+            "tilted walls meet before they come to the face that they ended at, near {}",
+            at(p)
+        ))
+    };
+    let uses = past
+        .iter()
+        .flat_map(|f| solid.faces[*f].loops.iter().flatten());
+    let edges: BTreeSet<usize> = uses.map(|u| u.edge).collect();
+    let mut left = Vec::new();
+    for face in (0..solid.faces.len()).filter(|f| !past.contains(f)) {
+        let mouth = |row: &Vec<Use>| row.iter().all(|u| edges.contains(&u.edge));
+        let rows = &solid.faces[face].loops;
+        let mouths = rows.iter().filter(|row| mouth(row)).count();
+        if mouths > 0 && mouths < rows.len() {
+            let outer = super::write::outer_loop(&solid, face);
+            if outer.is_none_or(|outer| mouth(&rows[outer])) {
+                return Err(met(&solid));
+            }
+        }
+        if mouths < rows.len() || rows.is_empty() {
+            let mut own = solid.faces[face].clone();
+            own.loops.retain(|row| !mouth(row));
+            left.push(own);
+        }
+    }
+    let why = met(&solid);
+    solid.faces = left;
+    solid.compact();
+    if solid.faces.is_empty() {
+        return Ok(solid);
+    }
+    if solid.check_closed().is_err() {
+        return Err(why);
+    }
+    finish(&mut solid, dec)?;
+    Ok(solid)
+}
+
+/// Whether the boundary of a face goes past the end of a surface.
+fn goes_past(solid: &Solid, face: usize, surface: &Surface) -> bool {
+    solid.faces[face].loops.iter().flatten().any(|u| {
+        let e = &solid.edges[u.edge];
+        let near = e.tol.max(1e-6);
+        let mut places = e.curve.samples(e.range).into_iter();
+        places.any(|t| surface.foot(e.curve.point(t), None).signed.abs() > near)
+    })
 }
 
 /// Takes out edges that corners which have come together leave no length to.
@@ -2866,51 +3030,68 @@ fn whole_faces(
     Ok(())
 }
 
-/// The flat caps that round walls close over before they come to them, and the body
-/// with a tip in place of each. The rim that such a cap ends a wall with would be
-/// past the tip, where the wall's surface goes on as another cone.
-fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> (BTreeSet<usize>, Solid) {
+/// The body with a tip in place of each rim that a round wall closes before: the flat
+/// cap that it closes over is gone, and so is the mouth of a hole in a flat face. Past
+/// the tip the wall's surface goes on as another cone, which is no part of the wall.
+/// The caps and the walls that close are given by their numbers.
+fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], Solid) {
     let mut out = solid.clone();
     let mut gone = BTreeSet::new();
+    let mut closed = BTreeSet::new();
     for (face, (surface, _)) in new {
         let Surface::Cone { f, r, slope } = &**surface else {
             continue;
         };
         let radius = |p: V| r + slope * dot(sub(p, f.o), f.z);
-        let rows = &solid.faces[*face].loops;
-        for (k, row) in rows.iter().enumerate() {
-            let edges = || row.iter().map(|u| u.edge);
-            let past = edges().all(|edge| {
-                let e = &solid.edges[edge];
+        for (k, row) in solid.faces[*face].loops.iter().enumerate() {
+            let past = row.iter().all(|u| {
+                let e = &solid.edges[u.edge];
                 let at = [e.range[0], e.middle(), e.range[1]];
                 at.iter().all(|t| radius(e.curve.point(*t)) <= 1e-9)
             });
-            let cap = (0..solid.faces.len()).find(|g| {
-                let other = &solid.faces[*g];
-                let [own] = &other.loops[..] else {
-                    return false;
-                };
-                g != face
-                    && other.surface.plane_frame().is_some()
-                    && own.len() == row.len()
-                    && own.iter().all(|u| edges().any(|edge| edge == u.edge))
+            let same = |own: &Vec<Use>| {
+                own.len() == row.len() && own.iter().all(|u| row.iter().any(|w| w.edge == u.edge))
+            };
+            let end = (0..solid.faces.len()).find_map(|g| {
+                let other = &solid.faces[g];
+                let flat = g != *face && other.surface.plane_frame().is_some();
+                let own = other.loops.iter().position(same).filter(|_| flat)?;
+                Some((g, own))
             });
-            let (true, Some(cap), Some(first)) = (past, cap, row.first()) else {
+            let (true, Some((end, own)), Some(first)) = (past, end, row.first()) else {
                 continue;
             };
-            gone.insert(cap);
+            if solid.faces[end].loops.len() == 1 {
+                gone.insert(end);
+            } else if super::write::outer_loop(solid, end) == Some(own) {
+                continue;
+            } else {
+                out.faces[end].loops[own].clear();
+            }
+            closed.insert(*face);
             out.faces[*face].points.push(solid.run(*first)[0]);
+            if out.faces[*face]
+                .loops
+                .iter()
+                .enumerate()
+                .all(|(i, row)| i == k || row.is_empty())
+            {
+                // It has closed before it begins, so there is nothing of it.
+                gone.insert(*face);
+            }
             // Taken out below, when no later boundary is counted any more.
             out.faces[*face].loops[k].clear();
         }
-        out.faces[*face].loops.retain(|row| !row.is_empty());
+    }
+    for f in &mut out.faces {
+        f.loops.retain(|row| !row.is_empty());
     }
     let mut k = 0;
     out.faces.retain(|_| {
         k += 1;
         !gone.contains(&(k - 1))
     });
-    (gone, out)
+    ([gone, closed], out)
 }
 
 /// Tilts the faces that some references name. Each lump is drafted by itself, and one
@@ -2938,7 +3119,7 @@ pub(super) fn draft(
             continue;
         }
         let (made, room) = lump_drafted(&lump, &chosen, &law, dec)?;
-        let made = kept(made, &law, keep, &mut told, dec)?;
+        let made = kept(made, &lump, &law, keep, &mut told, dec)?;
         out = Some(match out {
             Some(all) => joined(all, &made, &rooms, dec)?,
             None => made,
@@ -2999,65 +3180,160 @@ fn lump_drafted(
     if new.is_empty() {
         return Ok((given.clone(), Vec::new()));
     }
-    let (gone, tipped) = tips(&own, &new);
-    if !gone.is_empty() {
+    let ([gone, closed], tipped) = tips(&own, &new);
+    // Where each face was, however much of it a tip has taken.
+    let mut places = Read::new(&whole, dec)?.boxes.clone();
+    let vanished: Vec<(usize, Side, Bounds)> = closed
+        .intersection(&gone)
+        .map(|f| (*f, new[f].clone(), places[*f]))
+        .collect();
+    let mut numbers: Vec<usize> = (0..own.faces.len()).collect();
+    if !closed.is_empty() {
         let left: Vec<usize> = (0..own.faces.len()).filter(|f| !gone.contains(f)).collect();
         let chosen = (0..left.len()).filter(|k| chosen.contains(&left[*k]));
+        places = left.iter().map(|f| places[*f]).collect();
+        numbers.clone_from(&left);
         own = tipped;
         new = law.sides(&own, &chosen.collect(), dec)?;
     }
     let read = Read::new(&own, dec)?;
     let tilted = Tilted::new(&read, new);
-    let cycle = tilted.cycle(dec)?;
-    let after = Read::new(&cycle.solid, dec)?;
-    // Nothing differs but beside a chosen face, between its old place and its new.
-    let beside: Vec<_> = tilted
-        .new
-        .iter()
-        .map(|(face, (surface, _))| {
-            let mut room = read.boxes[*face];
-            if let Some(k) = cycle.of.iter().position(|f| f == face) {
-                room.join(&after.boxes[k]);
-            }
-            let room = room.grown(2.0 * tilted.reach + JOINT);
-            (&own.faces[*face].surface, surface, room)
-        })
-        .collect();
     // What is written of the lump as it was, so that only the tilt tells the two
     // apart.
     let mut before = whole.clone();
     if finish(&mut before, dec).is_err() {
         before = whole.clone();
     }
-    let within = |x: V| {
-        // A cap that a round wall has closed over is gone.
-        gone.iter()
-            .any(|cap| whole.faces[*cap].surface.foot(x, None).signed.abs() <= JOINT)
-            || beside.iter().any(|(old, new, room)| {
-                let [a, b] = [old, new].map(|s| s.foot(x, None).signed.abs());
-                room.holds(x) && a.max(b) <= dist_of(old, new, x) + JOINT
-            })
+    let given = Given {
+        tilted: &tilted,
+        whole: &whole,
+        before: &before,
+        places: &places,
+        numbers: &numbers,
+        closed: !closed.is_empty(),
+        vanished: &vanished,
+        normal: law.normal,
     };
-    let breaks = breaks(&cycle, [&read, &after], dec)?;
-    let made = if breaks.faces.is_empty() {
-        let mut made = cycle.solid.clone();
-        made.compact();
-        finish(&mut made, dec)?;
-        made
-    } else {
-        {
+    // Where faces are passed one after the other, those beside them meet. Walls that
+    // have all met each other leave no such order, and then the boundary as it is says
+    // more. Each result is held to what the walls have swept.
+    let made = given.made(true, dec);
+    match made {
+        Err(why) if why.undecided().is_none() && tilted.met.get() => {
+            given.made(false, dec).map_err(|_| why)
+        }
+        made => made,
+    }
+}
+
+/// A lump with its walls tilted, and what a result is held to.
+struct Given<'a> {
+    tilted: &'a Tilted<'a>,
+    /// The lump as it was, with no seams beside the walls, and as it is written.
+    whole: &'a Solid,
+    before: &'a Solid,
+    /// Where each face was, and its number in the lump.
+    places: &'a [Bounds],
+    numbers: &'a [usize],
+    /// Whether a round wall has closed to a tip.
+    closed: bool,
+    /// The round walls that have closed before they begin: the number of each in the
+    /// lump, where it would be, and where it was.
+    vanished: &'a [(usize, Side, Bounds)],
+    /// The way that the neutral plane looks.
+    normal: V,
+}
+
+impl Given<'_> {
+    /// The lump with its walls tilted, and the boxes in which it may differ. "meet" lets
+    /// the faces beside a passed one meet before the boundary is cut.
+    fn made(&self, meet: bool, dec: &mut Decider) -> Result<(Solid, Vec<Bounds>), Refusal> {
+        let Self {
+            tilted,
+            before,
+            places,
+            ..
+        } = *self;
+        let read = tilted.read;
+        let own = read.solid;
+        let cycle = tilted.cycle(meet, dec)?;
+        let after = Read::new(&cycle.solid, dec)?;
+        // Nothing differs but beside a chosen face, between its old place and its new.
+        let beside: Vec<_> = tilted
+            .new
+            .iter()
+            .map(|(face, (surface, _))| {
+                let mut room = places[*face];
+                if let Some(k) = cycle.of.iter().position(|f| f == face) {
+                    room.join(&after.boxes[k]);
+                }
+                let room = room.grown(2.0 * tilted.reach + JOINT);
+                (&own.faces[*face].surface, surface, room)
+            })
+            .chain(self.vanished.iter().map(|(face, (surface, _), room)| {
+                let old = &self.whole.faces[*face].surface;
+                (old, surface, room.grown(JOINT))
+            }))
+            .collect();
+        let within = |x: V| {
+            beside.iter().any(|(old, new, room)| {
+                if !room.holds(x) {
+                    return false;
+                }
+                // Past the tip that a round wall closes in, all that it went round.
+                if let Surface::Cone { f, r, slope } = &***new
+                    && self.closed
+                    && r + slope * dot(sub(x, f.o), f.z) <= JOINT
+                {
+                    let off = |p: V| {
+                        let d = sub(p, f.o);
+                        norm(along(d, f.z, -dot(d, f.z)))
+                    };
+                    return off(x) <= off(old.point(old.foot(x, None).uv)) + JOINT;
+                }
+                let [a, b] = [old, new].map(|s| s.foot(x, None).signed.abs());
+                a.max(b) <= dist_of(old, new, x) + JOINT
+            })
+        };
+        let breaks = breaks(&cycle, [read, &after], dec)?;
+        let made = if breaks.faces.is_empty() {
+            let mut made = cycle.solid.clone();
+            finish(&mut made, dec)?;
+            made
+        } else {
             let walls = (0..cycle.of.len()).filter(|k| tilted.new.contains_key(&cycle.of[*k]));
             once_round(&after, &breaks, &walls.collect(), dec)?
+        };
+        if let Some((_, x)) = super::wedge::differs(before, &made, &within, dec)? {
+            return Err(stop(format!(
+                "the body would change away from the tilted walls, near {}",
+                at(x)
+            )));
         }
-    };
-    if let Some((_, x)) = super::wedge::differs(&before, &made, &within, dec)? {
-        return Err(stop(format!(
-            "the body would change away from the tilted walls, near {}",
-            at(x)
-        )));
+        let walls = tilted.new.iter().map(|(face, (surface, same))| {
+            let old = &own.faces[*face];
+            Wall {
+                face: self.numbers[*face],
+                places: [(&*old.surface, old.same), (&**surface, *same)],
+            }
+        });
+        let vanished = self.vanished.iter().map(|(face, (surface, same), _)| {
+            let old = &self.whole.faces[*face];
+            Wall {
+                face: *face,
+                places: [(&*old.surface, old.same), (&**surface, *same)],
+            }
+        });
+        let walls: Vec<Wall<'_>> = walls.chain(vanished).collect();
+        if let Some(x) = missed(self.whole, &made, &walls, self.normal, dec)? {
+            return Err(stop(format!(
+                "no body was found in which only what the tilted walls pass has changed, near {}",
+                at(x)
+            )));
+        }
+        let rooms = beside.iter().map(|(_, _, room)| *room).collect();
+        Ok((made, rooms))
     }
-    let rooms = beside.iter().map(|(_, _, room)| *room).collect();
-    Ok((made, rooms))
 }
 
 /// How far the new place of a wall is from its old one at a point's foot.

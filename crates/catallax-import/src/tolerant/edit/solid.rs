@@ -32,6 +32,19 @@ impl Edge {
     pub fn middle(&self) -> f64 {
         0.5 * (self.range[0] + self.range[1])
     }
+
+    /// Whether the two are one stretch of one curve, for edges between the same
+    /// corners. Two arcs of a circle have its curve and their corners in common
+    /// and are not: the middle of the one is off the other.
+    pub fn one_stretch(&self, other: &Self) -> bool {
+        let [low, high] = other.range;
+        let from_low = self.middle() - low;
+        let from_low = match other.curve.period() {
+            Some(turn) => from_low.rem_euclid(turn),
+            None => from_low,
+        };
+        *self.curve == *other.curve && (0.0..=high - low).contains(&from_low)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

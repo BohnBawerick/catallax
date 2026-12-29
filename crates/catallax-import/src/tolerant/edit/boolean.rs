@@ -19,10 +19,10 @@ use super::check;
 use super::geom::{
     Bounds, Curve, Frame, Surface, V, along, cross, dist, dot, mul, norm, sub, unit,
 };
-use super::read::seams;
 use super::roots;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
+use super::taken::seams;
 
 mod arrange;
 mod halves;
@@ -1525,6 +1525,18 @@ impl Cuts<'_> {
         }
     }
 
+    /// The points that a part of a face has of its face. On a ball one bounds
+    /// nothing, since its poles can stand anywhere: it is there for the boundary of
+    /// the whole ball, and a part with a boundary of its own does without.
+    fn points(&self, region: &Region) -> Vec<usize> {
+        let surface = &self.work.reads[region.side].solid.faces[region.face].surface;
+        if matches!(**surface, Surface::Sphere { .. }) && !region.loops.is_empty() {
+            Vec::new()
+        } else {
+            region.points.clone()
+        }
+    }
+
     /// A part of a face as a face.
     fn face(&self, region: &Region) -> Face {
         Face {
@@ -1541,7 +1553,7 @@ impl Cuts<'_> {
                         .collect()
                 })
                 .collect(),
-            points: region.points.clone(),
+            points: self.points(region),
             ..self.work.reads[region.side].solid.faces[region.face].clone()
         }
     }

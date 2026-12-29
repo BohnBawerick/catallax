@@ -20,7 +20,7 @@ pub fn describe_numerical_body(
     options: &DisplayOptions,
 ) -> Result<DisplayDescription<String, String>, Refusal> {
     let mut unread = Vec::new();
-    let description = describe_readable_numerical(body, options, &mut unread)?;
+    let description = describe_readable_numerical(body, options, &[], &mut unread)?;
     match unread.into_iter().next() {
         Some((_, reason)) => Err(reason),
         None => Ok(description),
@@ -28,10 +28,13 @@ pub fn describe_numerical_body(
 }
 
 /// [`describe_numerical_body`], with each face that cannot be read left out
-/// and named with the reason, as `describe_readable` does for a model.
+/// and named with the reason, as `describe_readable` does for a model. A straight
+/// edge is one chord in space but can bend on a face: it gets points of its own in
+/// `splits`, as parts of its way, by its place in the body.
 pub(crate) fn describe_readable_numerical(
     body: &NumericalBody,
     options: &DisplayOptions,
+    splits: &[Vec<f64>],
     unread: &mut Vec<(String, Refusal)>,
 ) -> Result<DisplayDescription<String, String>, Refusal> {
     super::validate_options(options)?;
@@ -52,7 +55,8 @@ pub(crate) fn describe_readable_numerical(
     };
     let mut parameters = Vec::with_capacity(def.edges.len());
     let mut remaining = options.max_edge_points;
-    let mut read_edge = |e: &NumericalEdge, force_split, ts: &mut Vec<_>, points: &mut Vec<_>| {
+    let mut read_edge = |i: usize, force_split, ts: &mut Vec<_>, points: &mut Vec<_>| {
+        let e: &NumericalEdge = &def.edges[i];
         remaining += ts.len();
         ts.clear();
         points.clear();
@@ -62,6 +66,7 @@ pub(crate) fn describe_readable_numerical(
             origin,
             options.chord_tolerance,
             force_split,
+            splits.get(i).map_or(&[], Vec::as_slice),
             &mut |t, p| {
                 if remaining == 0 {
                     return None;
@@ -74,10 +79,10 @@ pub(crate) fn describe_readable_numerical(
         )
         .ok_or_else(|| failed(format!("numerical edge {} could not be sampled", e.key)))
     };
-    for e in &def.edges {
+    for (i, e) in def.edges.iter().enumerate() {
         let mut ts = Vec::new();
         let mut points = Vec::new();
-        if read_edge(e, false, &mut ts, &mut points).is_err() {
+        if read_edge(i, false, &mut ts, &mut points).is_err() {
             ts.clear();
             points.clear();
         }
@@ -104,7 +109,7 @@ pub(crate) fn describe_readable_numerical(
             let (ts, points) = (&mut parameters[i], &mut result.edges[i].points);
             if (1..4).contains(&ts.len())
                 && !matches!(def.edges[i].curve, Curve::Line(_))
-                && read_edge(&def.edges[i], true, ts, points).is_err()
+                && read_edge(i, true, ts, points).is_err()
             {
                 ts.clear();
                 points.clear();
@@ -235,6 +240,7 @@ fn sample(
     origin: Xyz,
     tolerance: f64,
     force_split: bool,
+    splits: &[f64],
     out: &mut impl FnMut(f64, Xyz) -> Option<()>,
 ) -> Option<()> {
     let [start, end] = edge.parameters.each_ref().map(Rational::to_f64_nearest);
@@ -245,7 +251,13 @@ fn sample(
     }
     out(start, ends[0])?;
     match &edge.curve {
-        Curve::Line(_) => out(end, ends[1]),
+        Curve::Line(_) => {
+            for part in splits {
+                let at = add(ends[0], scale(sub(ends[1], ends[0]), *part));
+                out(start + (end - start) * part, at)?;
+            }
+            out(end, ends[1])
+        }
         Curve::Circle(_) | Curve::Ellipse(_) => {
             let (f, squares) = match &edge.curve {
                 Curve::Circle(c) => (

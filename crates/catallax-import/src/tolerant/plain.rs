@@ -624,6 +624,15 @@ pub(crate) struct PlainSurface {
     closes: OnceLock<[bool; 2]>,
 }
 impl PlainSurface {
+    /// The two ends of the part of its profile that a turned surface has, with
+    /// a point between them, where that is less than the whole profile.
+    pub(super) fn profile_part(&self, meter: &mut Meter) -> Option<[V3; 3]> {
+        let SurfaceForm::Revolution(profile, _) = &self.form else {
+            return None;
+        };
+        let [low, high] = profile.arc()?;
+        Some([low, 0.5 * (low + high), high].map(|t| profile.point(t, meter).0))
+    }
     /// A plane whose parameters are millimetres, for a face the file gives as
     /// a polygon.
     pub(super) fn plane(origin: V3, axis: V3, reference: V3) -> Option<Self> {
@@ -1214,6 +1223,17 @@ impl<'a> PlainReader<'a> {
             .map(|curve| Arc::new(curve.whole()));
         self.curves.insert(entity, curve.clone());
         Ok(curve)
+    }
+    /// The curve an edge of a body lies on.
+    pub(super) fn curve_of(
+        &mut self,
+        edge: &super::TolerantEdge,
+        dec: &mut Decider,
+    ) -> Result<Option<Arc<PlainCurve>>, Error> {
+        match edge.source_curve(self.source, dec)? {
+            Some(entity) => self.curve(entity, dec),
+            None => Ok(PlainCurve::recognized(&edge.curve).map(Arc::new)),
+        }
     }
     pub(super) fn surface(
         &mut self,

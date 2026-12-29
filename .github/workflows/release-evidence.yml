@@ -26,7 +26,7 @@ jobs:
       - name: Install independent STEP checker
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - name: Generate target-part scoreboard at the release commit
         run: |
           python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py parts parts \

@@ -560,7 +560,7 @@ fn nonconvex_planar_import_keeps_the_missing_corner_outside() {
 }
 
 #[test]
-fn inward_planar_shell_is_refused_instead_of_published_as_empty() {
+fn a_box_whose_faces_are_all_marked_inward_is_the_box() {
     let text = common::box_step(common::BoxFixture::new(["2", "3", "4"]));
     let mut inward = String::new();
     for line in text.lines() {
@@ -576,10 +576,12 @@ fn inward_planar_shell_is_refused_instead_of_published_as_empty() {
         inward.push('\n');
     }
     let bytes = inward.as_bytes();
-    let refusal =
-        Plan::compile_with_files(&recipe(bytes, Pose::identity()), &sources(bytes)).unwrap_err();
-    assert_eq!(refusal.code, "field.import-domain");
-    assert!(refusal.detail.contains("0 of 6"));
+    let field = Plan::compile_with_files(&recipe(bytes, Pose::identity()), &sources(bytes))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(field.faces().len(), 6);
+    let volume =
+        catallax_field::mass::volume(&field, &Default::default(), &mut Decider::default()).unwrap();
+    assert_eq!([volume.lo, volume.hi], [q(24), q(24)]);
 }
 
 #[test]

@@ -247,6 +247,12 @@ pub(super) fn read_back(
     if let Some((_, failure)) = native.body_failures().next() {
         return Err(super::from_import(failure.error.clone()));
     }
+    // Opening turned what lies the other way round, and another program may not.
+    if let Some(face) = native.parsed_source().first_turned() {
+        return Err(failed(format!(
+            "face {face} of the written file is marked the wrong way round"
+        )));
+    }
     let tolerance_mm = native
         .bodies()
         .iter()

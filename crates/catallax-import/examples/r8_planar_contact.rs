@@ -80,6 +80,7 @@ fn inspect(bytes: &[u8], saved: &ImportRefusal) -> Result<Value, Box<dyn std::er
                 name: source.name.clone(),
                 faces: vec![a.clone(), b.clone()],
                 voids: Vec::new(),
+                unsure: None,
             }],
         };
         match check_self_intersection(&pair) {

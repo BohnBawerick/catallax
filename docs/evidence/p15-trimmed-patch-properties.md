@@ -136,30 +136,18 @@ moments, already takes about 111M: volume 12.6M, the other faces' area
 about 48M, and the threaded boss's share of the centroid about 51M. So no
 route for the trimmed faces alone can bring the whole part under 100M.
 
-## Known limit, carried to phase 7
+## The limit is gone
 
-The whole part keeps a 500M allowance for its properties at the default
-accuracy, and the default per-property work limit (`BudgetPolicy::max_work`,
-1e9, charged per operation times limbs squared). Within it the request
-answers with the centroid marked `measure.accuracy-not-reached`, and
-`whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m`
-in `crates/catallax-app/tests/p8_threaded_boss.rs` pins that outcome. The
-done-when line's 100M allowance is not met for the whole part; the thread
-and the threaded boss meet it.
+On 28 December 2026 a centre of mass is held to the size of the part and no
+longer to each coordinate by itself ([one weight](one-weight.md)). The x of 0
+then has to be known to about 3e-11 mm, not to 1e-30. The whole part answers
+with no mark at 269.4M operations under the default per-property limit, where
+450.4M gave a marked centroid and a full answer took 607.6M. The threaded boss
+takes 35.2M instead of 64.4M.
+`whole_part_properties_reach_the_default_accuracy` in
+`crates/catallax-app/tests/p8_threaded_boss.rs` holds it.
 
-| Allowance | Per-property limit | Operations used | Answer |
-| --- | ---: | ---: | --- |
-| 500M | 1e9 (default) | 450.4M | centroid marked |
-| 500M | 2e10 | 500M, exhausted | none |
-| 5G | 2e10 | 607.6M | no marks |
-
-The centroid reaches depth 5 at 128 bits after 419.8M operations of the
-request, having used 680M of its limit. At depth 6 it needs more precision,
-and the 256-bit round costs 182M operations and 2.66e9 of the limit. The
-rerun that keeps faces already narrow enough, which fits the threaded boss
-in 100M, keeps only curved faces, so under 500M with the limit lifted the
-request still exhausts. A full answer costs 607.6M operations, the centroid
-using 3.35e9 of the limit.
+The whole part is still above 100M. Its area takes 213.7M of the work.
 
 ## Census controls
 

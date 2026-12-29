@@ -307,6 +307,11 @@ pub fn import_step(
         let document = document.unwrap_or_else(|| crate::part21::parse_document(bytes))?;
         let size = bytes.len() as u64;
         let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
+        // This body goes out as it is marked, so none may be left unseen.
+        let parsed = parsed.settled(None, dec)?;
+        if let Some(side) = parsed.first_unmarked() {
+            return Err(side_not_sure(side).into());
+        }
         let recorded = parsed.recorded_tolerance_for_recognition();
         import_document(
             &mut cap,
@@ -384,7 +389,32 @@ fn charge_source(bytes: u64, dec: &mut Decider) -> Result<(), ImportError> {
     })
 }
 
+/// Admits a document whose faces bound one solid each. The checks take any that is closed,
+/// and one of which the file does not say for sure which it is has more than one.
 fn import_document(
+    cap: &mut EdgeCap,
+    parsed: &ParsedStep,
+    step: &StepId,
+    options: &n::NumericalOptions,
+    recorded: Option<&crate::recorded::RecordedTolerance>,
+    known: Option<ImportRefusal>,
+    dec: &mut Decider,
+) -> Result<StepImport, ImportError> {
+    let imported = import_as_marked(cap, parsed, step, options, recorded, known, dec)?;
+    if let Some(side) = parsed.first_unsure() {
+        return Err(side_not_sure(side).into());
+    }
+    Ok(imported)
+}
+
+fn side_not_sure(side: &crate::geometry_source::UnsureSide) -> Refusal {
+    Refusal::new(
+        "import.side-not-sure",
+        format!("face {}: {}", side.face, side.reason),
+    )
+}
+
+fn import_as_marked(
     cap: &mut EdgeCap,
     parsed: &ParsedStep,
     step: &StepId,

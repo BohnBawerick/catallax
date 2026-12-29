@@ -258,9 +258,10 @@ refined every face. The rerun of that round costs 5.3M. The centroid
 enclosure widths are 1.96e-32, 1.75e-32 and 2.47e-32. The enclosures
 contain the closed-form volume, `10000 + 1282.304 pi + 23.04 pi^2`, and the
 centroid height `(2 plate + 14 boss + 13 thread) / volume`.
-`threaded_boss_properties_at_default_accuracy_fit_100m` in
+`threaded_boss_properties_at_default_accuracy_fit_50m` in
 [p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
-checks both and that the full round was tried first.
+checks both. Since 28 December 2026 the request takes 35.2M and spends no such
+round, because a [centre is held to the size of the part](one-weight.md).
 
 ## What is still open
 

@@ -98,6 +98,10 @@ fn normal(face: &Face) -> Option<Vec3> {
 pub(crate) fn measure(file: &StepFile, radius: &Rational) -> Result<Vec<Gap>, ImportRefusal> {
     let mut gaps = Vec::new();
     for (si, solid) in file.solids.iter().enumerate() {
+        // Its gaps as it is marked say nothing, and no answer about them makes a solid.
+        if let Some(side) = solid.unsure.as_ref().filter(|side| side.only_marks) {
+            return Err(side.refusal());
+        }
         gaps.extend(measure_solid(si, solid, radius)?);
     }
     Ok(gaps)

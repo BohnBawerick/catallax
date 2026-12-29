@@ -324,6 +324,9 @@ pub struct Solid {
     /// Where in `faces` each hollow's shell starts. Empty for a solid with one
     /// shell.
     pub voids: Vec<usize>,
+    /// A face whose material side nothing tells for sure, if it has one. The solid can be
+    /// looked at, and no exact body is built of it.
+    pub unsure: Option<crate::geometry_source::UnsureSide>,
 }
 
 impl Solid {
@@ -347,6 +350,7 @@ impl Solid {
             name,
             faces: Vec::new(),
             voids: Vec::new(),
+            unsure: None,
         };
         for shell in shells {
             if !solid.faces.is_empty() {
@@ -455,8 +459,9 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.assembled(None, false, &mut meter)?;
-    Reader::new(source.source_graph(), dec)?.file()
+    let source = source.in_place(&mut meter)?.settled(None, &mut meter)?;
+    let file = Reader::new(source.source_graph(), dec)?.file()?;
+    Ok(source.noted(file))
 }
 
 /// Reads one solid or surface model of a Part 21 file, by its name, as
@@ -469,10 +474,10 @@ pub(crate) fn read_step_solid(
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.assembled(None, false, &mut meter)?;
-    let reader = Reader::new(source.source_graph(), dec)?;
     let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
     let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
+    let source = source.in_place(&mut meter)?.settled(Some(id), &mut meter)?;
+    let reader = Reader::new(source.source_graph(), dec)?;
     let entity = reader.entity(id)?;
     let reader = reader.for_body(id);
     let mut file = StepFile {
@@ -486,7 +491,7 @@ pub(crate) fn read_step_solid(
         "SHELL_BASED_SURFACE_MODEL" => file.surface_models.push(reader.surface_model(id)?),
         _ => return Err(unsupported(id, entity)),
     }
-    Ok(file)
+    Ok(source.noted(file))
 }
 
 /// Reads only what the checked and numerical admissions take.
@@ -764,6 +769,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces: self.closed_shell(reference(args, 1)?)?,
             voids: Vec::new(),
+            unsure: None,
         })
     }
 
@@ -798,6 +804,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces,
             voids,
+            unsure: None,
         })
     }
 

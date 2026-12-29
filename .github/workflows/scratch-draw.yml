@@ -117,8 +117,9 @@ jobs:
           python3 scratch/trace.py .
           cargo build --release -p catallax-features --example draw_time
           mkdir out
-          for f in s-2 u-23 s-32; do
-            timeout 20 target/release/examples/draw_time "scratch/cases/v-groove-ball-$f.step" 0.01 1 100000000 2> "out/head-$f.trace" > "out/head-$f.out" || echo "$f ended $?"
+          for f in scratch/cut.step scratch/bows.step scratch/cases/v-groove-ball-s-2.step; do
+            n=$(basename $f .step)
+            timeout 20 target/release/examples/draw_time $f 0.01 1 100000000 0 2> out/$n.trace > out/$n.out || echo "$f ended $?"
           done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -212,12 +213,13 @@ jobs:
           path: out
   public:
     needs: probe
+    if: contains(github.event.head_commit.message, 'public times')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -236,13 +238,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: /tmp/parts
-          key: public-parts-${{ matrix.shard }}-12
+          key: public-parts-${{ matrix.shard }}-18
       - name: Times
         run: |
           chmod +x probes/*
           mkdir out
           python3 -B scratch/times.py --probe before=probes/before --probe main=probes/main --probe head=probes/head \
-            --public tools/guard/public-parts.jsonl --shard ${{ matrix.shard }}/12 --chords 0.01,0.1 --repeats 3 --timeout 60 --out out/public-${{ matrix.shard }}.jsonl
+            --public tools/guard/public-parts.jsonl --shard ${{ matrix.shard }}/18 --chords 0.01,0.1 --repeats 3 --timeout 240 --out out/public-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

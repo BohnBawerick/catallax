@@ -719,44 +719,54 @@ pub(super) fn insert(
         .map_err(|e| failure(format!("source chart triangulation at {:?}: {e}", node.uv)))
 }
 
-fn seed(
-    cdt: &mut Cdt,
-    uv: Uv,
-    position: P,
-    mesh: &mut PreviewMesh<String, String>,
-    options: &PreviewOptions,
-) -> Result<Option<FixedVertexHandle>, Refusal> {
-    // Ray parity alone does not distinguish trim boundaries from the interior.
-    // Face-local samples must neither replace shared nodes nor split trims.
-    match cdt.locate(Point2::new(uv[0], uv[1])) {
-        PositionInTriangulation::OnVertex(_) => return Ok(None),
-        PositionInTriangulation::OnEdge(edge) if on_trim(&cdt.directed_edge(edge)) => {
-            return Ok(None);
-        }
-        _ => {}
-    }
-    let index = push(mesh, position, options)?;
-    cdt.insert(Node { uv, mesh: index })
-        .map(Some)
-        .map_err(|e| failure(format!("source chart triangulation at {uv:?}: {e}")))
+/// A point added to a face.
+struct Seed {
+    vertex: FixedVertexHandle,
+    /// The place of the triangle it fell in.
+    within: Option<usize>,
+    /// Whether the only triangles changed are those that now end on it.
+    alone: bool,
 }
 
-/// Adds a point to the face, and joins it along the creases it is on.
-fn seed_joined(
+/// Adds a point to the face, and joins it along the creases it is on. None where a
+/// point is there, or a trim.
+fn seed(
     (cdt, creases): (&mut Cdt, &mut [Crease]),
     uv: Uv,
     position: P,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<Option<Seed>, Refusal> {
     dec.charge_traversal(1)?;
-    if let Some(vertex) = seed(cdt, uv, position, mesh, options)? {
-        for crease in creases {
-            crease.take(vertex, cdt);
+    // Ray parity alone does not distinguish trim boundaries from the interior.
+    // Face-local samples must neither replace shared nodes nor split trims.
+    let within = match cdt.locate(Point2::new(uv[0], uv[1])) {
+        PositionInTriangulation::OnVertex(_) => return Ok(None),
+        PositionInTriangulation::OnEdge(edge) => {
+            let side = cdt.directed_edge(edge);
+            if on_trim(&side) {
+                return Ok(None);
+            }
+            let faces = [side, side.rev()].map(|side| side.face().as_inner());
+            faces.into_iter().flatten().next().map(|face| face.index())
         }
+        PositionInTriangulation::OnFace(face) => Some(face.index()),
+        _ => None,
+    };
+    let index = push(mesh, position, options)?;
+    let vertex = cdt
+        .insert(Node { uv, mesh: index })
+        .map_err(|e| failure(format!("source chart triangulation at {uv:?}: {e}")))?;
+    let mut alone = true;
+    for crease in creases {
+        alone &= crease.take(vertex, cdt);
     }
-    Ok(())
+    Ok(Some(Seed {
+        vertex,
+        within,
+        alone,
+    }))
 }
 
 pub(super) trait SurfaceSamples {
@@ -919,7 +929,7 @@ pub(super) fn seed_rectangles(
                     && !creases.iter().any(|crease| crease.trimmed(uv, cdt))
                 {
                     seeded.insert(key);
-                    seed_joined((&mut *cdt, &mut *creases), uv, point, mesh, options, dec)?;
+                    seed((&mut *cdt, &mut *creases), uv, point, mesh, options, dec)?;
                 }
             }
             continue;
@@ -1784,133 +1794,197 @@ pub(super) fn finish_face(
             across.map(|crease| crease.at).collect()
         }),
     };
-    // What was found of each triangle, by its place, with its nodes.
-    let mut found: Vec<Option<([usize; 3], Found)>> = Vec::new();
     // Each round adds a point or is the last. A long strip takes many, as the points
-    // that one asks for spread along it.
+    // that one asks for spread along it. So a round looks at no triangle but those
+    // the last one made: what was found of the others stands.
+    let mut filling = Filling::default();
     loop {
-        let mut pending = BTreeMap::new();
+        filling.look(&cdt, &mut judge, (&output, loops), mesh, dec)?;
+        let count = cdt.num_vertices();
+        if !filling.coarse.is_empty() {
+            let pending: BTreeMap<_, _> = filling
+                .coarse
+                .values()
+                .map(|uv| (chart::key(*uv), *uv))
+                .collect();
+            let lines = (&mut cdt, &mut output.creases[..]);
+            filling.add(pending.into_values(), chart, lines, mesh, options, dec)?;
+            if cdt.num_vertices() == count {
+                return Err(failure("source triangle preview refinement limit reached"));
+            }
+            continue;
+        }
+        dec.charge_traversal(cdt.num_inner_faces() as u64)?;
         let mut triangles = Vec::new();
         let mut cover = Cover::default();
-        // Crossing the trim constraints from outside tells the region apart.
-        // A trim that runs straight in the chart carries rounding, so hairline
-        // triangles lie between it and the chart's hull, and a test of their
-        // centres against the trim's own coordinates picks a side at random.
-        let turns = output.untied.as_ref().map(|untied| untied.turns(&cdt));
-        let labels = crate::float::trim::label_triangles(&cdt, on_trim).ok();
-        dec.charge_traversal(cdt.num_inner_faces() as u64)?;
-        found.resize(cdt.num_all_faces(), None);
         for triangle in cdt.inner_faces() {
+            if let Some((_, Found::Drawn(vertices, share))) = filling.found[triangle.index()] {
+                cover.add(share);
+                triangles.push((vertices, Some(triangle.fix())));
+            }
+        }
+        if triangles.is_empty() {
+            return Err(failure("source face has no previewable interior"));
+        }
+        let fill = output.untied.iter().flat_map(|untied| &untied.fill);
+        triangles.extend(fill.map(|vertices| (facing(*vertices, output.same_sense), None)));
+        triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
+        // One point in space is many in the chart along a pole's line, so
+        // two triangles can end on the same three points, facing opposite
+        // ways. The two draw nothing.
+        let (mut triangles, mut places): (Vec<[usize; 3]>, Vec<_>) = triangles.into_iter().unzip();
+        let twins: Vec<_> = triangles
+            .iter()
+            .copied()
+            .filter(|&[a, b, c]| triangles.binary_search(&[a, c, b]).is_ok())
+            .collect();
+        if !twins.is_empty() {
+            let mut kept = triangles
+                .iter()
+                .map(|triangle| twins.binary_search(triangle).is_err());
+            places.retain(|_| kept.next().unwrap_or(true));
+            triangles.retain(|triangle| twins.binary_search(triangle).is_err());
+        }
+        let places: Vec<_> = places.into_iter().flatten().collect();
+        dec.charge_traversal(places.len() as u64)?;
+        let doubled = output.shared.doubled(&cdt, &places);
+        let lines = (&mut cdt, &mut output.creases[..]);
+        filling.add(doubled, chart, lines, mesh, options, dec)?;
+        if cdt.num_vertices() > count {
+            continue;
+        }
+        cover.check()?;
+        output.shared.add(&triangles);
+        mesh.triangles
+            .extend(triangles.into_iter().map(|vertices| Triangle {
+                vertices,
+                face: output.name.into(),
+            }));
+        mesh.faces.push(PreviewFace {
+            face: output.name.into(),
+            triangles: start..mesh.triangles.len(),
+        });
+        return Ok(());
+    }
+}
+
+/// What is known of a face's triangles while points are added to it, each by its
+/// place in the triangulation.
+///
+/// A new point changes the triangles that then end on it and no other, and they lie
+/// where one did before: no side of a trim is ever crossed. They take over how often
+/// the boundary goes round that one.
+#[derive(Default)]
+struct Filling {
+    /// How often the boundary goes round each triangle, or `None` before it was
+    /// counted. Empty where it cannot be told from the sides.
+    turns: Option<Vec<i32>>,
+    /// What was found of each, with its nodes.
+    found: Vec<Option<([usize; 3], Found)>>,
+    /// Those that want a point, and where.
+    coarse: BTreeMap<usize, Uv>,
+    /// The points added since the last look.
+    fresh: Vec<FixedVertexHandle>,
+}
+
+impl Filling {
+    /// Judges the triangles that are new.
+    fn look<C: SurfaceSamples>(
+        &mut self,
+        cdt: &Cdt,
+        judge: &mut Judge<'_, C>,
+        (output, loops): (&FaceOutput<'_>, &[Vec<Node>]),
+        mesh: &PreviewMesh<String, String>,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let fresh = std::mem::take(&mut self.fresh);
+        let new: Vec<_> = if self.turns.is_none() {
+            // Crossing the trims from outside tells the face apart. One that runs
+            // straight in the chart carries rounding, so hairline triangles lie
+            // between it and the chart's hull, and a test of their centres against
+            // the trim's own coordinates picks a side at random.
+            self.turns = Some(match &output.untied {
+                Some(untied) => untied.turns(cdt),
+                None => crate::float::trim::label_triangles(cdt, on_trim)
+                    .map(|labels| labels.iter().map(|at| i32::from(*at == Some(true))).collect())
+                    .unwrap_or_default(),
+            });
+            self.coarse.clear();
+            cdt.inner_faces().collect()
+        } else {
+            fresh
+                .iter()
+                .flat_map(|vertex| cdt.vertex(*vertex).out_edges())
+                .filter_map(|side| side.face().as_inner())
+                .collect()
+        };
+        dec.charge_traversal(new.len() as u64)?;
+        self.found.resize(cdt.num_all_faces(), None);
+        for triangle in new {
             let at = triangle.index();
             let nodes = triangle.vertices().map(|v| v.index());
-            let known = match found[at] {
+            let found = match self.found[at] {
                 Some((known, found)) if known == nodes => found,
                 _ => {
                     dec.check_deadline()?;
-                    let within = match &labels {
-                        Some(labels) => labels[at] == Some(true),
-                        None => {
-                            let nodes = triangle.vertices().map(|v| v.data().uv);
-                            let center =
-                                std::array::from_fn(|i| nodes.iter().map(|uv| uv[i] / 3.0).sum());
-                            inside(center, loops)
-                        }
-                    };
-                    let new = match turns.as_ref().map(|turns| turns[at]) {
-                        None if within => judge.find(triangle, mesh, dec)?,
-                        Some(1) => judge.find(triangle, mesh, dec)?,
-                        Some(-1) => judge.flap(triangle, mesh, dec)?,
-                        None | Some(0) => Found::Nothing,
-                        Some(_) => {
-                            return Err(failure("the face's boundary crosses itself"));
-                        }
-                    };
-                    found[at] = Some((nodes, new));
-                    new
+                    let turns = self.turns.as_ref().and_then(|turns| turns.get(at));
+                    let turns = turns.copied().unwrap_or_else(|| {
+                        let nodes = triangle.vertices().map(|v| v.data().uv);
+                        let center =
+                            std::array::from_fn(|i| nodes.iter().map(|uv| uv[i] / 3.0).sum());
+                        i32::from(inside(center, loops))
+                    });
+                    match turns {
+                        0 => Found::Nothing,
+                        1 => judge.find(triangle, mesh, dec)?,
+                        -1 => judge.flap(triangle, mesh, dec)?,
+                        _ => return Err(failure("the face's boundary crosses itself")),
+                    }
                 }
             };
-            match known {
-                Found::Nothing => {}
-                Found::Coarse(uv) => {
-                    pending.insert(chart::key(uv), uv);
-                }
-                Found::Drawn(vertices, share) => {
-                    cover.add(share);
-                    triangles.push((vertices, Some(triangle.fix())));
-                }
+            self.found[at] = Some((nodes, found));
+            if let Found::Coarse(uv) = found {
+                self.coarse.insert(at, uv);
+            } else {
+                self.coarse.remove(&at);
             }
         }
-        if pending.is_empty() {
-            if triangles.is_empty() {
-                return Err(failure("source face has no previewable interior"));
-            }
-            let fill = output.untied.iter().flat_map(|untied| &untied.fill);
-            triangles.extend(fill.map(|vertices| (facing(*vertices, output.same_sense), None)));
-            triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
-            // One point in space is many in the chart along a pole's line, so
-            // two triangles can end on the same three points, facing opposite
-            // ways. The two draw nothing.
-            let (mut triangles, mut places): (Vec<[usize; 3]>, Vec<_>) =
-                triangles.into_iter().unzip();
-            let twins: Vec<_> = triangles
-                .iter()
-                .copied()
-                .filter(|&[a, b, c]| triangles.binary_search(&[a, c, b]).is_ok())
-                .collect();
-            if !twins.is_empty() {
-                let mut kept = triangles
-                    .iter()
-                    .map(|triangle| twins.binary_search(triangle).is_err());
-                places.retain(|_| kept.next().unwrap_or(true));
-                triangles.retain(|triangle| twins.binary_search(triangle).is_err());
-            }
-            let count = cdt.num_vertices();
-            let places: Vec<_> = places.into_iter().flatten().collect();
-            dec.charge_traversal(places.len() as u64)?;
-            for uv in output.shared.doubled(&cdt, &places) {
-                let uv = chart.on_grid(uv);
-                let point = chart.position(uv, dec)?;
-                seed_joined(
-                    (&mut cdt, &mut output.creases[..]),
-                    uv,
-                    point,
-                    mesh,
-                    options,
-                    dec,
-                )?;
-            }
-            if cdt.num_vertices() > count {
-                continue;
-            }
-            cover.check()?;
-            output.shared.add(&triangles);
-            mesh.triangles
-                .extend(triangles.into_iter().map(|vertices| Triangle {
-                    vertices,
-                    face: output.name.into(),
-                }));
-            mesh.faces.push(PreviewFace {
-                face: output.name.into(),
-                triangles: start..mesh.triangles.len(),
-            });
-            return Ok(());
-        }
-        let count = cdt.num_vertices();
-        for uv in pending.into_values() {
+        Ok(())
+    }
+
+    /// Adds points to the face.
+    fn add(
+        &mut self,
+        places: impl IntoIterator<Item = Uv>,
+        chart: &impl SurfaceSamples,
+        (cdt, creases): (&mut Cdt, &mut [Crease]),
+        mesh: &mut PreviewMesh<String, String>,
+        options: &PreviewOptions,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        for uv in places {
             let uv = chart.on_grid(uv);
             let point = chart.position(uv, dec)?;
-            seed_joined(
-                (&mut cdt, &mut output.creases[..]),
-                uv,
-                point,
-                mesh,
-                options,
-                dec,
-            )?;
+            let lines = (&mut *cdt, &mut *creases);
+            let Some(seed) = seed(lines, uv, point, mesh, options, dec)? else {
+                continue;
+            };
+            self.fresh.push(seed.vertex);
+            if !seed.alone {
+                self.turns = None;
+            }
+            let Some(turns) = self.turns.as_mut().filter(|turns| !turns.is_empty()) else {
+                continue;
+            };
+            let here = seed.within.map_or(0, |at| turns[at]);
+            turns.resize(cdt.num_all_faces(), 0);
+            for side in cdt.vertex(seed.vertex).out_edges() {
+                if let Some(triangle) = side.face().as_inner() {
+                    turns[triangle.index()] = here;
+                }
+            }
         }
-        if cdt.num_vertices() == count {
-            return Err(failure("source triangle preview refinement limit reached"));
-        }
+        Ok(())
     }
 }
 

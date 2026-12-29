@@ -26,11 +26,15 @@ pub(super) struct Crease {
 }
 
 /// Makes the way between two points a side for good, if no trim is between them.
-fn join(cdt: &mut Cdt, [a, b]: [FixedVertexHandle; 2]) {
+/// Whether it was a side before, or is none now.
+fn join(cdt: &mut Cdt, [a, b]: [FixedVertexHandle; 2]) -> bool {
     let side = cdt.get_edge_from_neighbors(a, b);
-    if side.is_none_or(|side| !side.is_constraint_edge()) && cdt.can_add_constraint(a, b) {
-        cdt.add_constraint(a, b);
+    let [is_side, held] = [side.is_some(), side.is_some_and(|side| side.is_constraint_edge())];
+    if held || !cdt.can_add_constraint(a, b) {
+        return true;
     }
+    cdt.add_constraint(a, b);
+    is_side
 }
 
 impl Crease {
@@ -70,20 +74,23 @@ impl Crease {
             .partition_point(|(along, _)| *along < uv[1 - self.axis])
     }
 
-    /// Joins a new point to those beside it, if it is on the line.
-    pub(super) fn take(&mut self, vertex: FixedVertexHandle, cdt: &mut Cdt) {
+    /// Joins a new point to those beside it, if it is on the line. Whether no triangle
+    /// changed by that.
+    pub(super) fn take(&mut self, vertex: FixedVertexHandle, cdt: &mut Cdt) -> bool {
         let uv = cdt.vertex(vertex).data().uv;
         if !self.has(uv) {
-            return;
+            return true;
         }
+        let mut same = true;
         let next = self.next(uv);
         let before = next.checked_sub(1).map(|before| self.points[before].1);
         let after = self.points.get(next).map(|(_, after)| *after);
         for other in before.into_iter().chain(after) {
             if other != vertex {
-                join(cdt, [vertex, other]);
+                same &= join(cdt, [vertex, other]);
             }
         }
         self.points.insert(next, (uv[1 - self.axis], vertex));
+        same
     }
 }

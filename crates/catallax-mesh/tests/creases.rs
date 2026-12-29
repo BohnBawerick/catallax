@@ -22,13 +22,23 @@ struct Part {
     area: f64,
 }
 
-/// The knots of a spline whose pieces hold no more than their ends together.
-fn knots(degree: usize, controls: usize) -> String {
-    let pieces = (controls - 1) / degree;
+/// The knots of a spline whose pieces hold no more than their ends together, each as
+/// long as the way over its controls, as other programs write a profile.
+fn knots(degree: usize, controls: &[P]) -> String {
+    let pieces = (controls.len() - 1) / degree;
     let times: Vec<String> = (0..=pieces)
         .map(|i| (degree + usize::from(i == 0 || i == pieces)).to_string())
         .collect();
-    let at: Vec<String> = (0..=pieces).map(|i| format!("{:?}", i as f64)).collect();
+    let mut at = vec![0.];
+    for piece in 0..pieces {
+        let part = &controls[piece * degree..=(piece + 1) * degree];
+        let long = part.windows(2).map(|p| {
+            let step = [0, 1, 2].map(|k| p[1][k] - p[0][k]);
+            step.iter().map(|d| d * d).sum::<f64>().sqrt()
+        });
+        at.push(at[piece] + long.sum::<f64>());
+    }
+    let at: Vec<String> = at.iter().map(|at| format!("{at:?}")).collect();
     format!("({}),({})", times.join(","), at.join(","))
 }
 
@@ -40,7 +50,7 @@ fn curve(f: &mut File, degree: usize, controls: &[P]) -> usize {
     f.add(format!(
         "B_SPLINE_CURVE_WITH_KNOTS('',{degree},({}),.UNSPECIFIED.,.F.,.F.,{},.UNSPECIFIED.)",
         points.join(","),
-        knots(degree, controls.len())
+        knots(degree, controls)
     ))
 }
 
@@ -241,9 +251,10 @@ fn roofed(name: &str, degree: usize, profile: &[[f64; 2]], roof: Roof, one: bool
                 let (times, at) = knots.split_once("),").unwrap();
                 (format!("{times})"), at.to_string())
             };
+            let bow = [near[0][0], DEEP / 2., near[0][2] + BULGE];
             let mut ways = [
-                (degree, split(knots(degree, last + 1))),
-                (2, split(knots(2, 3))),
+                (degree, split(knots(degree, &near))),
+                (2, split(knots(2, &[near[0], bow, far[0]]))),
             ];
             if turned {
                 ways.reverse();

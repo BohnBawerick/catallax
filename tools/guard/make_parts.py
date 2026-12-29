@@ -271,13 +271,16 @@ def dented(width, height, at, i, j, depth, up, n=24):
     return shape
 
 
-def bent(degree, count):
-    """The knots of a spline whose pieces share only their ends, and how often each
-    is there."""
-    pieces = (count - 1) // degree
+def bent(degree, points):
+    """The knots of a spline whose pieces share only their ends, each as long as the
+    way over its controls, and how often each knot is there."""
+    pieces = (len(points) - 1) // degree
+    along = [0.0]
+    for a, b in zip(points, points[1:]):
+        along.append(along[-1] + math.dist(a, b))
     knots, mults = Array1_double(1, pieces + 1), Array1_int(1, pieces + 1)
     for k in range(pieces + 1):
-        knots.SetValue(k + 1, float(k))
+        knots.SetValue(k + 1, along[k * degree])
         mults.SetValue(k + 1, degree + 1 if k in (0, pieces) else degree)
     return knots, mults
 
@@ -289,14 +292,16 @@ def creased():
         poles = Array1_gp_Pnt(1, len(points))
         for k, p in enumerate(points):
             poles.SetValue(k + 1, P(*p))
-        return BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, *bent(degree, len(points)), degree)).Edge()
+        return BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, *bent(degree, points), degree)).Edge()
 
     # A shallow groove in a long bar, by radius and height.
     groove = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
     bar = turned([edge(1, [(r, 0, z) for r, z in groove]), line((20, 0, 100), (0, 0, 100)),
                   line((0, 0, 100), (0, 0, 0)), line((0, 0, 0), (20, 0, 0))])
-    yield 'turned', bar, sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
-                             for (q, y), (r, z) in zip(groove, groove[1:]))
+    truth = sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
+                for (q, y), (r, z) in zip(groove, groove[1:]))
+    yield 'turned', bar, truth
+    yield 'net', spline_form(bar), truth
 
     # A roof of three arches, by place and height. An arch's mean height is that of
     # its three controls.
@@ -315,7 +320,7 @@ def creased():
     for i, (x, z) in enumerate(arches):
         for j, up in enumerate((0.0, 4.0, 0.0)):
             poles.SetValue(i + 1, j + 1, P(x, 10.0 * j, z + up))
-    (us, um), (vs, vm) = bent(2, len(arches)), bent(2, 3)
+    (us, um), (vs, vm) = bent(2, arches), bent(2, [(0.0, 0.0), (10.0, 4.0), (20.0, 0.0)])
     patch = BRepBuilderAPI_MakeFace(Geom_BSplineSurface(poles, us, vs, um, vm, 2, 2), 1e-7).Face()
     slab = BRepPrimAPI_MakePrism(patch, gp_Vec(0, 0, -5)).Shape()
     yield 'patch', slab, 15.0 * 20.0 * 5.0

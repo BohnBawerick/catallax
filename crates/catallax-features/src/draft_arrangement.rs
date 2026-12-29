@@ -183,6 +183,78 @@ struct Interface {
     to: usize,
     delta: i32,
     origins: Vec<Origin>,
+    /// Whether it is a part of a drafted wall that the draft has turned over.
+    turned: bool,
+    /// Whether every corner of its patches is one of a drafted wall, as of a cap.
+    cap: bool,
+}
+
+/// Takes out rings of drafted walls that have met before they begin, with the mouth or
+/// the cap at each end. Every edge that such a ring has with another patch runs the
+/// other way now: the hole or the boss has shrunk to nothing already there, and its
+/// patches go round it once more, turned over.
+fn without_closed(
+    patches: &mut [Patch],
+    [before, after]: [&[Point3]; 2],
+    selected: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let corners =
+        |patch: &Patch| -> BTreeSet<usize> { patch.loops.iter().flatten().copied().collect() };
+    let mut rings: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = Vec::new();
+    for i in selected {
+        let mut own = (BTreeSet::from([*i]), corners(&patches[*i]));
+        let (joined, apart): (Vec<_>, Vec<_>) = rings
+            .into_iter()
+            .partition(|(_, corners)| !corners.is_disjoint(&own.1));
+        rings = apart;
+        for (walls, corners) in joined {
+            own.0.extend(walls);
+            own.1.extend(corners);
+        }
+        rings.push(own);
+    }
+    'rings: for (walls, corners) in rings {
+        let mut ends = Vec::new();
+        for (i, patch) in patches
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !walls.contains(i))
+        {
+            for (r, cycle) in patch.loops.iter().enumerate() {
+                if cycle.iter().all(|v| corners.contains(v)) {
+                    ends.push((i, r));
+                } else if cycle.iter().any(|v| corners.contains(v)) {
+                    continue 'rings;
+                }
+            }
+        }
+        // A cap goes only whole, and a wall of another ring is no end of this one.
+        let whole = ends.iter().all(|(i, r)| {
+            let count = ends.iter().filter(|(j, _)| i == j).count();
+            !selected.contains(i) && (*r > 0 || count == patches[*i].loops.len())
+        });
+        if ends.is_empty() || !whole {
+            continue;
+        }
+        for (i, r) in &ends {
+            let cycle = &patches[*i].loops[*r];
+            for (k, a) in cycle.iter().enumerate() {
+                let b = cycle[(k + 1) % cycle.len()];
+                let [was, is] = [before, after].map(|points| points[b].minus(&points[*a]));
+                if sign(&was.dot(&is), dec)? != Sign::Negative {
+                    continue 'rings;
+                }
+            }
+        }
+        for (i, r) in ends.iter().rev() {
+            patches[*i].loops.remove(*r);
+        }
+        for i in walls {
+            patches[i].loops.clear();
+        }
+    }
+    Ok(())
 }
 
 fn loops_from_tiles(tiles: &[Vec<usize>]) -> Result<Vec<Vec<usize>>, Refusal> {
@@ -794,6 +866,13 @@ impl Skin {
             }
             moved[i] = point;
         }
+        if replacement.is_some() {
+            without_closed(&mut patches, [&self.vertices, &moved], selected, dec)?;
+        }
+        let drafted: BTreeSet<usize> = selected
+            .iter()
+            .flat_map(|i| patches[*i].loops.iter().flatten().copied())
+            .collect();
         // A strict construction enclosure of the finite patch chain. No chain
         // crosses its boundary; every box interface therefore has winding zero.
         let mut bound = Rational::zero();
@@ -863,6 +942,7 @@ impl Skin {
         let cuts = patches
             .iter()
             .enumerate()
+            .filter(|(_, patch)| !patch.loops.is_empty())
             .map(|(id, patch)| (Some(id), &patch.plane))
             .chain(trim_planes.iter().map(|plane| (None, plane)));
         for (patch_id, cut) in cuts {
@@ -944,6 +1024,8 @@ impl Skin {
             let mut negative = BTreeSet::new();
             let mut positive_patch = false;
             let mut negative_patch = false;
+            let mut turned = false;
+            let mut cap = true;
             if let Some(raw) = carriers.get(&support).filter(|_| classified.is_none()) {
                 for i in raw {
                     let patch = &patches[*i];
@@ -951,6 +1033,8 @@ impl Skin {
                     if winding == 0 {
                         continue;
                     }
+                    turned |= winding < 0 && selected.contains(i);
+                    cap &= patch.loops.iter().flatten().all(|v| drafted.contains(v));
                     let aligned = sign(&patch.plane.normal.dot(&planes[support].normal), dec)?
                         == Sign::Positive;
                     let outward = (winding > 0) == (aligned == facet.same_sense);
@@ -977,6 +1061,8 @@ impl Skin {
                 to,
                 delta,
                 origins,
+                turned,
+                cap,
             });
             adjacent[from].push(id);
             adjacent[to].push(id);
@@ -1065,6 +1151,9 @@ impl Skin {
                 }
             }
             let mut boundary = Vec::<(Facet, Vec<Origin>)>::new();
+            // Past the tip that walls meet at they go round a part once more, with every
+            // one of them turned over and nothing beside them but their cap.
+            let (mut any_turned, mut only_turned) = (false, true);
             for interface in &interfaces {
                 let (a, b) = (
                     component.contains(&interface.from),
@@ -1073,6 +1162,8 @@ impl Skin {
                 if a == b {
                     continue;
                 }
+                any_turned |= interface.turned;
+                only_turned &= interface.turned || interface.cap;
                 let mut facet = interface.facet.clone();
                 if b {
                     facet.same_sense = !facet.same_sense;
@@ -1087,6 +1178,15 @@ impl Skin {
                     ));
                 }
                 boundary.push((facet, interface.origins.clone()));
+            }
+            if any_turned && only_turned {
+                continue;
+            }
+            if any_turned {
+                return Err(failure(
+                    "draft.walls-meet",
+                    "drafted walls meet before they come to the faces that they ended at",
+                ));
             }
             let mut parent: Vec<_> = (0..boundary.len()).collect();
             let mut edges = BTreeMap::new();

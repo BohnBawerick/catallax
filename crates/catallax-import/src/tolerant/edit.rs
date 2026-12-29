@@ -58,6 +58,7 @@ mod solid;
 mod split;
 mod start;
 mod strip;
+mod swept;
 mod turned;
 mod upto;
 mod wedge;

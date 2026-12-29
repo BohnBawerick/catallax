@@ -34,6 +34,28 @@ fn block(id: &str, at: [&str; 3], size: [&str; 3]) -> EditSolid {
         "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}}))
 }
 
+/// A regular prism upright on a plane at a height.
+fn regular(id: &str, sides: u32, radius: f64, [low, high]: [f64; 2]) -> EditSolid {
+    let at = |k: u32| {
+        let turn = 2.0 * PI * f64::from(k) / f64::from(sides);
+        let place = |middle: f64, x: f64| format!("{:.9}", middle + radius * x);
+        json!([place(20.0, turn.cos()), place(15.0, turn.sin())])
+    };
+    let lines: Vec<Value> = (0..sides)
+        .map(|k| json!({"kind": "line", "id": format!("side{k}"), "to": at(k + 1)}))
+        .collect();
+    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "made",
+        "steps": [
+            {"id": "outline", "op": "sketch", "loops": [lines],
+                "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", low.to_string()]}},
+            {"id": id, "op": "extrude", "profile": "outline", "distance": (high - low).to_string()}],
+        "result": id});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    EditSolid::of_model(&built.model, built.result, dec).unwrap()
+}
+
 fn rod(id: &str, at: [&str; 3], radius: &str, height: &str) -> EditSolid {
     made(
         &json!({"id": id, "op": "cylinder", "radius": radius, "height": height,
@@ -325,6 +347,49 @@ fn a_hole_ends_where_its_walls_meet() {
     );
     let round = cut(rod("hole", ["20", "15", "-1"], "5", "22"));
     near("round", round, 24000.0 - 25.0 * PI * 10.0 / 3.0);
+
+    // Past the place where the walls of a pentagon meet they lean out of the block's
+    // side, and no piece may stay there.
+    let area = 5.0 * 18.0 * (0.4 * PI).sin();
+    let deep = 6.0 * (0.2 * PI).cos() / t;
+    for (height, degrees) in [(0.0, -1.0), (20.0, 1.0)] {
+        let holed = plain
+            .boolean(
+                &regular("hole", 5, 6.0, [-1.0, 21.0]),
+                BooleanKind::Subtract,
+                dec,
+            )
+            .unwrap();
+        let walls = named(&holed, |name| {
+            name.contains("hole") && name.contains("side")
+        });
+        let draft = up(height, degrees * t.atan().to_degrees());
+        let found = volume(&drafted(&holed, &walls, &draft));
+        near("pentagon", found, 24000.0 - area * deep / 3.0);
+    }
+
+    // Walls that would meet before they begin leave nothing of a hole or a boss.
+    let far = up(0.0, t.atan().to_degrees());
+    let boss = plain
+        .boolean(
+            &block("hole", ["16", "11", "20"], ["8", "8", "14"]),
+            BooleanKind::Unite,
+            dec,
+        )
+        .unwrap();
+    let walls = named(&boss, |name| name.contains("hole") && name.contains("side"));
+    near("no boss", volume(&drafted(&boss, &walls, &far)), 24000.0);
+    let under = plain
+        .boolean(
+            &block("hole", ["16", "11", "-1"], ["8", "8", "12"]),
+            BooleanKind::Subtract,
+            dec,
+        )
+        .unwrap();
+    let walls = named(&under, |name| {
+        name.contains("hole") && name.contains("side")
+    });
+    near("no hole", volume(&drafted(&under, &walls, &draft)), 24000.0);
 
     // About a plane that is not quite square to the pull the wall is no cone, and its
     // lines come together over a small piece and not in a tip.

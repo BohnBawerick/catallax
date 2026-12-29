@@ -954,6 +954,37 @@ fn a_hole_whose_walls_meet_inside_the_part_has_no_second_hollow() {
 }
 
 #[test]
+fn a_hole_whose_walls_meet_before_it_begins_is_gone() {
+    // The pocket goes 2 up from below. Leaning 45 degrees about the top, its walls have
+    // come 2 inwards where it ends, which is all of its width, and further down more.
+    for (height, neutral) in [("3", "5"), ("3", "9")] {
+        let mut tool = block()[0].clone();
+        tool["id"] = json!("tool");
+        tool["size"] = json!(["4", "4", height]);
+        tool["pose"]["translation"] = json!(["2", "2", "-1"]);
+        let mut steps = block();
+        steps.push(tool);
+        steps.push(
+            json!({"id":"holed","op":"boolean","kind":"subtract","target":"base","tool":"tool"}),
+        );
+        let mut draft = operation("x_max");
+        draft["body"] = json!("holed");
+        draft["faces"] = json!(
+            ["x_min", "x_max", "y_min", "y_max"]
+                .map(|segment| json!({"face":{"step":"tool","role":{"side":{"segment":segment}}}}))
+        );
+        draft["neutral"]["point"] = json!(["0", "0", neutral]);
+        let whole = [
+            (["4", "4", "1"], Location::Inside),
+            (["4", "4", "0"], Location::Boundary),
+            (["5/2", "5/2", "1/4"], Location::Inside),
+            (["4", "4", "2"], Location::Inside),
+        ];
+        both(&recipe(steps, draft), &whole);
+    }
+}
+
+#[test]
 fn a_part_in_one_stays_wherever_the_neutral_plane_is() {
     for (normal, neutral) in [
         (["1", "0", "0"], ["8", "0", "0"]),

@@ -6,7 +6,7 @@ use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::binary64::vector::{V, cross, length, sub, unit};
 use catallax_shapes::binary64::{Conic, Frame, Net, Round, Strand, Tube};
-use catallax_shapes::{Curve, Point3, Surface, Vector3};
+use catallax_shapes::{ConicArc, Curve, Point3, Surface, Vector3};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use catallax_topology::{BodyId, Loop, Model, Sense};
 use std::collections::BTreeMap;
@@ -231,6 +231,42 @@ fn meeting(
     Ok((made(path, [0.0, last], breaks, known), true))
 }
 
+/// How well the numbers of an edge have to say where it runs.
+const FOLLOWED: f64 = 1e-9;
+
+/// A part of a circle or an ellipse whose centre and axes are too large to
+/// follow it from there. `None` for every other edge.
+fn far(
+    curve: &Curve,
+    ends: [&Point3; 2],
+    known: &Known,
+    dec: &mut Decider,
+) -> Result<Option<Made>, Refusal> {
+    let Some(arc) = ConicArc::beyond_binary64(curve, ends, FOLLOWED, dec)? else {
+        return Ok(None);
+    };
+    let w = number(&arc.weight(), dec)?;
+    let [a, corner, b] = [
+        point(ends[0], dec)?,
+        point(&arc.corner(), dec)?,
+        point(ends[1], dec)?,
+    ];
+    let strand = Strand::new(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![
+            [a[0], a[1], a[2], 1.0],
+            [corner[0] * w, corner[1] * w, corner[2] * w, w],
+            [b[0], b[1], b[2], 1.0],
+        ],
+    )
+    .ok_or_else(|| unread("a part of a conic has no curve of its own"))?;
+    Ok(Some((
+        made(Threaded(strand), [0.0, 1.0], Vec::new(), known),
+        known.same,
+    )))
+}
+
 /// An edge on a curve with a form of its own. `None` for one where surfaces meet.
 fn plain(curve: &Curve, known: &Known, dec: &mut Decider) -> Result<Option<Made>, Refusal> {
     Ok(Some(match curve {
@@ -316,10 +352,22 @@ pub(super) fn model(
     // that are known of the others. An edge that goes round has no vertex to count.
     let mut read: Vec<Option<Made>> = Vec::with_capacity(ids.len());
     for (id, known) in ids.iter().zip(&known) {
-        let curve = model.edge(*id).curve;
-        let own = match form(model, curve, dec)? {
-            Some(own) => plain(&own, known, dec)?,
-            None => plain(geometry.curve(curve), known, dec)?,
+        let edge = model.edge(*id);
+        let formed = form(model, edge.curve, dec)?;
+        let curve = formed
+            .as_ref()
+            .unwrap_or_else(|| geometry.curve(edge.curve));
+        let own = match (edge.start, edge.end) {
+            (Some(a), Some(b)) if a != b => {
+                let [a, b] = [a, b].map(|v| geometry.position(model.vertex(v).point));
+                let ends = if known.same { [&a, &b] } else { [&b, &a] };
+                far(curve, ends, known, dec)?
+            }
+            _ => None,
+        };
+        let own = match own {
+            Some(own) => Some(own),
+            None => plain(curve, known, dec)?,
         };
         if let Some((edge, _)) = &own {
             let [from, to] = edge.range;

@@ -122,6 +122,58 @@ fn curve_of(form: &CurveForm) -> Option<Taken<Curve>> {
     }))
 }
 
+/// How well the numbers of an edge have to say where it runs.
+const FOLLOWED: f64 = 1e-9;
+
+/// The part of a circle or an ellipse that an exact edge runs over, where its
+/// centre and axes are too large to follow it from there: a line where it is
+/// one, and else the rational curve of the second degree it is. The ends of an
+/// edge with a tolerance need not lie on its curve, so it has none.
+fn far_part(model: &Model, edge: EdgeId, dec: &mut Decider) -> Result<Option<Curve>, Refusal> {
+    let geometry = model.geom();
+    let edge = model.edge(edge);
+    let (Some(start), Some(end)) = (edge.start, edge.end) else {
+        return Ok(None);
+    };
+    let stored = [start, end].map(|v| model.vertex(v).tolerance.is_some());
+    if start == end || edge.tolerance.is_some() || stored != [false; 2] {
+        return Ok(None);
+    }
+    let [mut a, mut b] = [start, end].map(|v| geometry.position(model.vertex(v).point));
+    if edge.sense != Sense::Same {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let curve = geometry.curve(edge.curve);
+    let Some(arc) = shapes::ConicArc::beyond_binary64(curve, [&a, &b], FOLLOWED, dec)? else {
+        return Ok(None);
+    };
+    let number = |x: &Real, dec: &mut Decider| -> Result<f64, Refusal> {
+        Ok(dec.enclose_at(x, 128)?.mid().to_f64_nearest())
+    };
+    if number(&arc.bend_sq(), dec)?.sqrt() <= FOLLOWED {
+        let (o, along) = (position(&a, dec)?, b.minus(&a));
+        let d = [
+            number(&along.x, dec)?,
+            number(&along.y, dec)?,
+            number(&along.z, dec)?,
+        ];
+        let d = unit(d).ok_or_else(|| unread("an edge has no length"))?;
+        return Ok(Some(Curve::Line { o, d }));
+    }
+    let spline = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        controls: vec![
+            position(&a, dec)?,
+            position(&arc.corner(), dec)?,
+            position(&b, dec)?,
+        ],
+        weights: Some(vec![1.0, number(&arc.weight(), dec)?, 1.0]),
+        kept: Default::default(),
+    };
+    Ok(Some(Curve::Spline(spline.ended())))
+}
+
 fn place(c: &[f64; 4]) -> V {
     [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
 }
@@ -683,6 +735,10 @@ fn as_marked(
     let mut made: Vec<Option<(Edge, bool)>> = vec![None; ids.len()];
     for (k, id) in ids.iter().enumerate() {
         let e = model.edge(*id);
+        if let Some(part) = far_part(model, *id, dec)? {
+            made[k] = Some(finish(&mut solid, k, part, e.sense == Sense::Same)?);
+            continue;
+        }
         let Some(form) = geometry.curve_form(e.curve, dec)? else {
             continue;
         };

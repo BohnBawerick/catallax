@@ -29,7 +29,7 @@ use catallax_intersect::{CurveForm, TracePiece, arc_point, curve_form, curve_is_
 use catallax_numbers::{
     Answer, Answered, Ball, BoundKind, Decider, Interval, Mark, MarkLog, Rational, Real, Refusal,
 };
-use catallax_shapes::{BSplineCurve, CurveId, Point3, PointId, Vector3};
+use catallax_shapes::{BSplineCurve, ConicArc, CurveId, Point3, PointId, Vector3};
 use catallax_topology::numerical::{gap, tolerance};
 use catallax_topology::{BodyId, Edge, EdgeId, FaceId, Loop, Model, Sense};
 
@@ -431,10 +431,11 @@ fn ellipse(
     let n = direction(&t.normal, dec)?;
     let (ps, pe) = (point(s, dec)?, point(e, dec)?);
     let (from, to) = (angle(ps, n), angle(pe, n));
-    if (t.sin, t.cos) == (1, 1) && unresolved(to - from) {
-        return flat_arc(
+    let far = c.iter().fold(a, |sum, x| sum + x.abs()) * 4.0 * f64::EPSILON > FOLLOWED;
+    if t.sin == 1 && (far || t.cos == 1 && unresolved(to - from)) {
+        return own_arc(
             center,
-            normal,
+            &t.normal,
             (major_dir, major_sq, minor_sq),
             [s, e],
             [ps, pe],
@@ -463,58 +464,40 @@ fn unresolved(estimate: f64) -> bool {
     gap <= margin || TAU - gap <= margin
 }
 
-/// The chord from `s` to `e`, binary64 `ps` and `pe`, of an arc of an
-/// ellipse whose binary64 end angles cannot tell its sweep from none. A plane
-/// that leans 2e-17 off a cylinder's axis cuts it in an ellipse some 1e18 mm
-/// long, and a 10 mm arc of it near an end of the minor axis spans less
-/// than a unit in the last place of its angle. The rational quadratic form drawn through
-/// those angles would put its middle control tens of millimetres off the
-/// arc.
+/// How well the binary64 centre and axes of an ellipse have to say where an
+/// arc of it runs, in millimetres.
+const FOLLOWED: f64 = 1e-9;
+
+/// An arc of less than half a turn, counter-clockwise about `normal` from `s`
+/// to `e`, binary64 `ps` and `pe`, drawn from its own ends and the corner of
+/// their tangents. A plane that leans 2e-17 off a cylinder's axis cuts it in
+/// an ellipse some 1e18 mm long, and a 10 mm arc of it near an end of the
+/// minor axis spans less than a unit in the last place of its angle: nothing
+/// taken from the centre can draw it.
 ///
-/// The arc is a minor one under a quarter turn ([`turn`]), so where its end
-/// tangents `t0` and `t1` meet at an acute angle `theta` it lies inside the
-/// triangle they make with the chord. No point of that triangle is farther
-/// from the chord than `L tan(theta / 2) / 2`, `L` the chord's length, and
-/// `tan(theta / 2) <= |t0 x t1| / (2 t0 . t1)`. Where that bound is proved
-/// below `2^-54` of the ends' largest binary64 coordinate, under half a unit
+/// No point of the arc is farther from the chord than the corner is. Where that
+/// is below `2^-54` of the ends' largest binary64 coordinate, under half a unit
 /// in its last place, the binary64 chord is as close to the arc as a line's own
-/// drawing is to the line, and it is drawn exactly. Otherwise the arc is
-/// refused: binary64 angles cannot draw it.
-fn flat_arc(
+/// drawing is to the line, and it is drawn as one.
+fn own_arc(
     center: &Point3,
     normal: &Vector3,
     (major_dir, major_sq, minor_sq): (&Vector3, &Real, &Real),
-    [s, e]: [&Point3; 2],
+    ends: [&Point3; 2],
     [ps, pe]: [[f64; 3]; 2],
     dec: &mut Decider,
 ) -> Result<DrawingCurve, Refusal> {
-    // The tangent of `x^2 / major_sq + y^2 / minor_sq = 1` at `(x, y)` runs
-    // along `(-major_sq y, minor_sq x)`; here scaled by the lengths of
-    // `major_dir` and `minor_dir`.
-    let minor_dir = normal.cross(major_dir);
-    let tangent = |p: &Point3| {
-        let d = p.minus(center);
-        minor_dir
-            .scaled(&(minor_sq * &d.dot(major_dir)))
-            .minus(&major_dir.scaled(&(major_sq * &d.dot(&minor_dir))))
-    };
-    let (t0, t1) = (tangent(s), tangent(e));
-    let along = t0.dot(&t1);
-    if sign(&along, dec)? > 0 {
-        let largest = ps.iter().chain(&pe).fold(0.0_f64, |m, c| m.max(c.abs()));
-        // Four times the bound: `16 bound^2` below.
-        let bound = Rational::from_f64_exact(largest)
-            .ok_or_else(|| refused("a drawing coordinate is not finite"))?
-            .mul_pow2(-54 + 2);
-        let room = Real::from_rational(&bound * &bound) * (&along * &along);
-        let reach = e.minus(s).norm_squared() * t0.cross(&t1).norm_squared();
-        if sign(&(room - reach), dec)? > 0 {
-            return Ok(DrawingCurve::Line { a: ps, b: pe });
-        }
+    let arc = ConicArc::ellipse(center, normal, major_dir, [major_sq, minor_sq], ends);
+    let largest = ps.iter().chain(&pe).fold(0.0_f64, |m, c| m.max(c.abs()));
+    let bound = Rational::from_f64_exact(largest)
+        .ok_or_else(|| refused("a drawing coordinate is not finite"))?
+        .mul_pow2(-54);
+    let square = &bound * &bound;
+    if !square.is_zero() && dec.enclose(&arc.bend_sq(), &square.mul_pow2(-4))?.hi() <= square {
+        return Ok(DrawingCurve::Line { a: ps, b: pe });
     }
-    Err(refused(
-        "an ellipse arc too short for binary64 angles bends away from its chord",
-    ))
+    let corner = point(&arc.corner(), dec)?;
+    Ok(quadratic(ps, corner, pe, Some(out(&arc.weight(), dec)?)))
 }
 
 /// One quadratic Bezier arc from `p0` to `p2` with middle control `p1`,

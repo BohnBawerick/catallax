@@ -22,6 +22,7 @@ use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use super::{
     PreviewOmission,
     imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    places::Places,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
@@ -712,10 +713,15 @@ fn build_once(
     let (first_trim, face_trims) = body_trims(import, body.name());
     let mut mesh = PreviewMesh::default();
     let mut omitted = Vec::new();
-    let vertices = body
+    let points = body
         .vertices()
         .iter()
-        .map(|vertex| push(&mut mesh, point(&vertex.source.point)?, options))
+        .map(|vertex| point(&vertex.source.point))
+        .collect::<Result<Vec<P>, _>>()?;
+    let mut places = Places::of(points.iter().copied());
+    let vertices = points
+        .into_iter()
+        .map(|point| places.corner(point, &mut mesh, options))
         .collect::<Result<Vec<_>, _>>()?;
     let mut pieces = vec![1; body.edges().len()];
     for boundary in body
@@ -798,9 +804,11 @@ fn build_once(
         .filter(|edge| !matches!(edge.curve, Curve::Line(..)))
         .map(|edge| edge.name.as_str())
         .collect();
-    let corners: Corners = (vertices.iter().zip(body.vertices()))
-        .map(|(at, vertex)| (*at, vertex.tolerance_mm().to_f64_nearest()))
-        .collect();
+    let mut corners = Corners::new();
+    for (at, vertex) in vertices.iter().zip(body.vertices()) {
+        let slack = corners.entry(*at).or_insert(0.0f64);
+        *slack = slack.max(vertex.tolerance_mm().to_f64_nearest());
+    }
     let slack = |at: usize| corners.get(&at).copied().unwrap_or(0.0);
     let mut sides = Shared::of(&mesh);
     let mut drawn = Vec::new();

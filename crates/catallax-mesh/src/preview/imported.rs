@@ -11,6 +11,7 @@
 
 use super::{
     crease::Crease,
+    places::Places,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
         straightened, turns_far,
@@ -2004,6 +2005,18 @@ pub fn preview_step(
     let mut order = Vec::new();
     let mut vertices = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let named = source
+        .solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| {
+            let ends = bound.edges.iter().flat_map(|edge| [&edge.start, &edge.end]);
+            ends.chain(bound.vertex.as_ref())
+        })
+        .map(|vertex| point(&vertex.point))
+        .collect::<Result<Vec<P>, _>>()?;
+    let mut places = Places::of(named.into_iter());
     let mut pieces = BTreeMap::new();
     let faces = || source.solids.iter().flat_map(|solid| &solid.faces);
     for boundary in faces().flat_map(|face| &face.loops) {
@@ -2025,7 +2038,7 @@ pub fn preview_step(
                 ends[i] = if let Some(&index) = vertices.get(v.name.as_str()) {
                     index
                 } else {
-                    let index = push(&mut mesh, point(&v.point)?, options)?;
+                    let index = places.corner(point(&v.point)?, &mut mesh, options)?;
                     vertices.insert(v.name.as_str(), index);
                     index
                 };
@@ -2085,7 +2098,7 @@ pub fn preview_step(
         (distinct.iter().flat_map(|face| &face.loops)).filter_map(|bound| bound.vertex.as_ref())
     {
         if !vertices.contains_key(vertex.name.as_str()) {
-            let index = push(&mut mesh, point(&vertex.point)?, options)?;
+            let index = places.corner(point(&vertex.point)?, &mut mesh, options)?;
             vertices.insert(vertex.name.as_str(), index);
         }
     }

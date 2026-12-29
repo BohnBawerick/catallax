@@ -1,8 +1,5 @@
 //! The retained numerical fit, drawn face by face within the chord target.
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{cell::RefCell, collections::BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use catallax_shapes::Curve;
@@ -10,6 +7,7 @@ use catallax_topology::numerical::NumericalBody;
 
 use super::{
     imported::{Node, SurfaceSamples, push},
+    places::Places,
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
     sides::Shared,
@@ -197,7 +195,15 @@ pub(super) fn pass(
     dec: &mut Decider,
 ) -> Result<Option<PreviewMesh<String, String>>, Refusal> {
     let mut mesh = PreviewMesh::default();
-    let mut vertices = BTreeMap::new();
+    let ends = description
+        .edges
+        .iter()
+        .flat_map(|edge| [edge.points.first(), edge.points.last()])
+        .flatten();
+    let mut places = Places::of(
+        ends.map(|point| std::array::from_fn(|axis| point[axis] + description.origin[axis])),
+    );
+    let mut corners = Corners::new();
     let mut rows = Vec::with_capacity(description.edges.len());
     for edge in &description.edges {
         dec.charge_traversal(edge.points.len() as u64)?;
@@ -207,15 +213,9 @@ pub(super) fn pass(
             let position = std::array::from_fn(|axis| point[axis] + description.origin[axis]);
             // Edges share the points their ends have in common.
             row.push(if i == 0 || i + 1 == count {
-                let key = point.map(f64::to_bits);
-                match vertices.get(&key) {
-                    Some(&index) => index,
-                    None => {
-                        let index = push(&mut mesh, position, options)?;
-                        vertices.insert(key, index);
-                        index
-                    }
-                }
+                let index = places.corner(position, &mut mesh, options)?;
+                corners.insert(index, tolerance);
+                index
             } else {
                 push(&mut mesh, position, options)?
             });
@@ -226,7 +226,6 @@ pub(super) fn pass(
         });
         rows.push(row);
     }
-    let corners: Corners = vertices.into_values().map(|at| (at, tolerance)).collect();
     let mut sides = Shared::of(&mesh);
     let chord = options.chord_tolerance.to_f64_nearest();
     let mut carriers = Vec::with_capacity(description.faces.len());

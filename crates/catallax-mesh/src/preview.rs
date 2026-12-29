@@ -12,6 +12,7 @@ mod cut;
 pub(crate) mod edges;
 mod imported;
 mod numerical;
+mod places;
 mod region;
 mod shell;
 mod sides;

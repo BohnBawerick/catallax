@@ -930,7 +930,6 @@ pub fn import_step(
         angles,
         AdmissionPolicy::Repair,
         recorded.as_ref(),
-        &mut |_, _| Ok(()),
         dec,
     )?;
     if imported.bodies.is_empty() {
@@ -1261,16 +1260,13 @@ fn over_rounds<T>(
 }
 
 /// `recorded_mm` is the tolerance the file recorded at export, if any
-/// ([`crate::recorded`]). An opening calls `taken` with the bodies it has, first
-/// before the recorded pass and again after it. What it does the first time is
-/// part of the opening, and that pass cannot use up its share.
+/// ([`crate::recorded`]).
 pub(crate) fn admit(
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
     angles: AngleUnit,
     policy: AdmissionPolicy<'_>,
     recorded_mm: Option<&Rational>,
-    taken: &mut dyn FnMut(&TolerantImport, &mut Decider) -> Result<(), Error>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
     // Every enclosing sample of a circular carrier divides the terms of its
@@ -1301,16 +1297,12 @@ pub(crate) fn admit(
         // Every body has its solid before the recorded pass, which can cost
         // the whole allowance, spends any of it.
         let mut opened = run(&[Round::Plain], Some(needed), None, dec)?;
-        taken(&opened, dec)?;
         if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
             let recorded = catallax_numbers::optional_work(|| {
                 run(&[Round::Recorded], Some(needed), recorded_mm, dec)
             });
             match recorded.0 {
-                Ok(recorded) => {
-                    opened.take_over(recorded);
-                    taken(&opened, dec)?;
-                }
+                Ok(recorded) => opened.take_over(recorded),
                 Err(error) if super::native::control(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -1337,7 +1329,6 @@ pub(crate) fn admit_again(
         angles,
         AdmissionPolicy::Opening(needed),
         recorded.as_ref(),
-        &mut |_, _| Ok(()),
         dec,
     )
 }

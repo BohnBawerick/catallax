@@ -24,7 +24,6 @@ jobs:
       - run: python3 -B ci/plant-faults.py --write
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: taiki-e/install-action@v2
         with:
@@ -54,7 +53,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: taiki-e/install-action@v2
         with:

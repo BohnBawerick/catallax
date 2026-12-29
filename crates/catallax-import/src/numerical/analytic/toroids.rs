@@ -77,6 +77,14 @@ fn rounded_point(p: &catallax_shapes::Point3, dec: &mut Decider) -> Result<Vec3,
     ])
 }
 
+/// The edges that the bounds of a face travel both ways.
+fn seams(face: &crate::Face) -> impl Iterator<Item = &crate::OrientedEdge> {
+    let uses = || face.loops.iter().flat_map(|bound| &bound.edges);
+    uses().filter(move |edge| {
+        edge.forward && uses().any(|other| other.edge == edge.edge && !other.forward)
+    })
+}
+
 pub(super) fn join_rims(
     definition: &mut n::NumericalDefinition,
     loops: &mut Vec<Vec<n::NumericalTrim>>,
@@ -150,6 +158,26 @@ pub(super) fn join_rims(
     }
     for uv in &mut second.uv {
         uv[other] = &uv[other] + &other_shift;
+    }
+    // The rims part the ring in two, and the flags of the bounds say which part is the
+    // face. An edge that they travel both ways lies in it, and says so too.
+    let strip = [&first.uv[0][other], &second.uv[0][other]];
+    let middle = (strip[0] + strip[1]) / Rational::from_i64(2);
+    let half = (strip[1] - strip[0]).abs() / Rational::from_i64(2);
+    for seam in seams(face) {
+        let (curve, [from, to]) = super::curve(seam, dec)?;
+        let at = (from + to) / Rational::from_i64(2);
+        let Some(p) = curve.evaluate(&Ball::from_rational(&at, BITS), dec)? else {
+            continue;
+        };
+        let at = super::parameters(&p.each_ref().map(Ball::mid), face, dec)?[other].clone();
+        if (&near(at, &middle, dec)? - &middle).abs() > half {
+            return Err(Refusal::new(
+                "import.torus-rim-unverified",
+                "the seam of a torus face lies in the part of the ring that its bounds leave out",
+            )
+            .into());
+        }
     }
     let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
     let start = &definition.vertices[vertices[0]].position;

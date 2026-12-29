@@ -500,6 +500,7 @@ fn evaluate(
             centroid: None,
             inertia: None,
         };
+        let mut decimals = Decimals::new(&request.accuracy);
         if request.centroid {
             let answer =
                 catallax_measure::volume_area_centroid(model, built.body, &request.accuracy, dec)?;
@@ -507,30 +508,28 @@ fn evaluate(
                 .marks
                 .extend(answer.marks.iter().map(|mark| mark_entry(mark, None)));
             if request.volume {
-                properties.volume = Some(bound(&answer.value.volume, &request.accuracy));
+                properties.volume = Some(decimals.scalar(&answer.value.volume));
             }
             if request.area {
-                properties.area = Some(bound(&answer.value.area, &request.accuracy));
+                properties.area = Some(decimals.scalar(&answer.value.area));
             }
-            properties.centroid = Some(answer.value.centroid.as_ref().map(|values| {
-                values
-                    .each_ref()
-                    .map(|value| bound(value, &request.accuracy))
-            }));
+            let volume = &answer.value.volume;
+            let centre = answer.value.centroid.as_ref();
+            properties.centroid = Some(centre.map(|centre| decimals.centre(centre, volume)));
         } else {
             if request.volume {
                 let answer = catallax_measure::volume(model, built.body, &request.accuracy, dec)?;
                 manifest
                     .marks
                     .extend(answer.marks.iter().map(|mark| mark_entry(mark, None)));
-                properties.volume = Some(bound(&answer.value, &request.accuracy));
+                properties.volume = Some(decimals.scalar(&answer.value));
             }
             if request.area {
                 let answer = catallax_measure::area(model, built.body, &request.accuracy, dec)?;
                 manifest
                     .marks
                     .extend(answer.marks.iter().map(|mark| mark_entry(mark, None)));
-                properties.area = Some(bound(&answer.value, &request.accuracy));
+                properties.area = Some(decimals.scalar(&answer.value));
             }
         }
         if request.inertia {
@@ -538,13 +537,9 @@ fn evaluate(
             manifest
                 .marks
                 .extend(answer.marks.iter().map(|mark| mark_entry(mark, None)));
-            properties.inertia = Some(answer.value.as_ref().map(|tensor| {
-                tensor
-                    .each_ref()
-                    .map(|row| row.each_ref().map(|value| bound(value, &request.accuracy)))
-            }));
+            properties.inertia = Some(answer.value.as_ref().map(|own| decimals.tensor(own)));
         }
-        mark_decimal_accuracy(&properties, &request.accuracy, &mut manifest.marks);
+        decimals.mark(&mut manifest.marks);
         Ok(properties)
     })();
     span.finish(dec, measured.as_ref().err(), None);
@@ -793,69 +788,84 @@ pub(crate) fn result_summary(
     })
 }
 
-fn bound(value: &catallax_measure::Enclosure, accuracy: &catallax_measure::Accuracy) -> Bound {
-    let magnitude = if value.lo.sign() == value.hi.sign() {
-        value.lo.abs().min(value.hi.abs())
-    } else {
-        catallax_numbers::Rational::zero()
-    };
-    let allowed = (&accuracy.relative * &magnitude).max(accuracy.absolute.clone());
-    let mut digits = 40;
-    loop {
-        let lo = value.lo.to_decimal_bounds(digits).0;
-        let hi = value.hi.to_decimal_bounds(digits).1;
-        let rounded_lo = catallax_numbers::Rational::parse(&lo).expect("decimal bound parses");
-        let rounded_hi = catallax_numbers::Rational::parse(&hi).expect("decimal bound parses");
-        if &rounded_hi - &rounded_lo <= allowed || value.width() >= allowed {
-            return Bound { lo, hi };
-        }
-        digits = digits.checked_mul(2).expect("decimal precision fits u32");
-    }
+/// Writes measured numbers as decimals that still enclose them and stay as narrow as was
+/// asked. A centre and a tensor are each held to the size of the whole.
+struct Decimals<'a> {
+    accuracy: &'a catallax_measure::Accuracy,
+    /// The widest one that is wider than asked.
+    widest: catallax_numbers::Rational,
 }
 
-fn mark_decimal_accuracy(
-    properties: &Properties,
-    accuracy: &catallax_measure::Accuracy,
-    marks: &mut Vec<MarkEntry>,
-) {
-    let mut widest = catallax_numbers::Rational::zero();
-    let centroid = properties.centroid.as_ref().and_then(Option::as_ref);
-    let inertia = properties.inertia.as_ref().and_then(Option::as_ref);
-    for bound in properties
-        .volume
-        .iter()
-        .chain(&properties.area)
-        .chain(centroid.into_iter().flatten())
-        .chain(inertia.into_iter().flatten().flatten())
-    {
-        let lo = catallax_numbers::Rational::parse(&bound.lo).expect("decimal lower bound parses");
-        let hi = catallax_numbers::Rational::parse(&bound.hi).expect("decimal upper bound parses");
-        let magnitude = if lo.sign() == hi.sign() {
-            lo.abs().min(hi.abs())
-        } else {
-            catallax_numbers::Rational::zero()
-        };
-        let width = hi - lo;
-        if width > (&accuracy.relative * &magnitude).max(accuracy.absolute.clone()) {
-            widest = widest.max(width);
+impl<'a> Decimals<'a> {
+    fn new(accuracy: &'a catallax_measure::Accuracy) -> Self {
+        Self {
+            accuracy,
+            widest: catallax_numbers::Rational::zero(),
         }
     }
-    if !widest.is_zero()
-        && !marks.iter().any(|mark| {
-            mark.code == "measure.accuracy-not-reached"
-                && catallax_numbers::Rational::parse(&mark.bound).expect("mark bound parses")
-                    >= widest
-        })
-    {
-        marks.push(mark_entry(
-            &Mark::new(
-                "measure.accuracy-not-reached",
-                BoundKind::Value,
-                widest,
-                "decimal property enclosure exceeds the requested accuracy",
-            ),
-            None,
-        ));
+
+    fn scalar(&mut self, value: &catallax_measure::Enclosure) -> Bound {
+        self.bound(value, self.accuracy)
+    }
+
+    fn centre(
+        &mut self,
+        centre: &[catallax_measure::Enclosure; 3],
+        volume: &catallax_measure::Enclosure,
+    ) -> [Bound; 3] {
+        let asked = self.accuracy.of_centre(centre, volume);
+        centre.each_ref().map(|value| self.bound(value, &asked))
+    }
+
+    fn tensor(&mut self, tensor: &catallax_measure::InertiaTensor) -> [[Bound; 3]; 3] {
+        let asked = self.accuracy.of_tensor(tensor);
+        tensor
+            .each_ref()
+            .map(|row| row.each_ref().map(|value| self.bound(value, &asked)))
+    }
+
+    fn bound(
+        &mut self,
+        value: &catallax_measure::Enclosure,
+        asked: &catallax_measure::Accuracy,
+    ) -> Bound {
+        let allowed = asked.allowed_width(value);
+        let mut digits = 40;
+        loop {
+            let lo = value.lo.to_decimal_bounds(digits).0;
+            let hi = value.hi.to_decimal_bounds(digits).1;
+            let parsed =
+                |text: &str| catallax_numbers::Rational::parse(text).expect("decimal bound parses");
+            let width = parsed(&hi) - parsed(&lo);
+            if width <= allowed {
+                return Bound { lo, hi };
+            }
+            if value.width() >= allowed {
+                self.widest = self.widest.clone().max(width);
+                return Bound { lo, hi };
+            }
+            digits = digits.checked_mul(2).expect("decimal precision fits u32");
+        }
+    }
+
+    fn mark(self, marks: &mut Vec<MarkEntry>) {
+        if !self.widest.is_zero()
+            && !marks.iter().any(|mark| {
+                mark.code == "measure.accuracy-not-reached"
+                    && catallax_numbers::Rational::parse(&mark.bound).expect("mark bound parses")
+                        >= self.widest
+            })
+        {
+            marks.push(mark_entry(
+                &Mark::new(
+                    "measure.accuracy-not-reached",
+                    BoundKind::Value,
+                    self.widest,
+                    "decimal property enclosure exceeds the requested accuracy",
+                ),
+                None,
+            ));
+        }
     }
 }
 

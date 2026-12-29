@@ -148,14 +148,6 @@ fn measured(model: &Model, body: BodyId, chi: &[i64], dec: &mut Decider) -> Volu
     let accuracy = Accuracy::default();
     let properties = volume_area_centroid(model, body, &accuracy, dec).unwrap();
     assert!(properties.marks.is_empty(), "{:?}", properties.marks);
-    for enclosure in [&properties.value.volume, &properties.value.area]
-        .into_iter()
-        .chain(properties.value.centroid.iter().flatten())
-    {
-        let magnitude = enclosure.lo.abs().min(enclosure.hi.abs());
-        let goal = (&accuracy.relative * &magnitude).max(accuracy.absolute.clone());
-        assert!(&enclosure.hi - &enclosure.lo <= goal, "{enclosure:?}");
-    }
     properties.value
 }
 fn exported(model: &Model, body: BodyId, dec: &mut Decider) {

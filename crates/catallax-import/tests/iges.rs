@@ -648,16 +648,8 @@ fn another_writers_rounded_trig_values_build_exactly_and_replay() {
     ] {
         let bytes = occt(name);
         let mut m = Model::new();
-        let imported = apply_source(
-            &mut m,
-            SourceFormat::Iges,
-            &bytes,
-            name,
-            &Default::default(),
-            &[],
-            None,
-        )
-        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let imported = apply_source(&mut m, SourceFormat::Iges, &bytes, name, None)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(imported.bodies.len(), 1, "{name}");
         let (lo, hi) = measured(&m, imported.bodies[0].1);
         let (lo, hi) = (lo.to_f64_nearest(), hi.to_f64_nearest());
@@ -674,14 +666,7 @@ fn another_writers_rounded_trig_values_build_exactly_and_replay() {
         }
         // The record rebuilds the same solid from the source alone.
         let mut again = Model::new();
-        rebuild_source(
-            &mut again,
-            SourceFormat::Iges,
-            &bytes,
-            &Default::default(),
-            record,
-            None,
-        )
-        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        rebuild_source(&mut again, SourceFormat::Iges, &bytes, record, None)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 }

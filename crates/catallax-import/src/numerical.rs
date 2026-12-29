@@ -1,85 +1,22 @@
-//! A separate numerical result for source-incidence repair. Exact bodies never
-//! receive a numerical cast, and numerical bodies expose no exact model.
+//! Numerical bodies sewn from constructed surfaces, as direct edits make them. No
+//! file opens as one. Exact bodies never receive a numerical cast, and numerical
+//! bodies expose no exact model.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use catallax_numbers::{
     Decider, Rational, Real, Refusal, Sign, operation_budget_active, with_operation_budget,
 };
-use catallax_recipe::StepId;
 use catallax_shapes::{Curve, Line, Plane, RPoint3, RVector3, Surface};
-use catallax_topology::{BodyId, BodyKind, Model, Sense, numerical as n};
+use catallax_topology::{Sense, numerical as n};
 
-use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
+use crate::{ImportRefusal, Solid, Vec3};
 
 mod analytic;
-pub(crate) use analytic::{
-    OffsetFits, SplineFamily, extended_parts, has_ellipse_extrusion_declaration, spline_parts,
-};
 mod cones;
-mod corners;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
 pub use analytic::constructed::{SewnSurfaceBody, sew_constructed_surfaces};
-
-/// Numerical reconstruction of finite parameter trims, retaining the immutable
-/// source's shared vertices and analytic carriers. No geometric displacement or
-/// complete source/body deviation bound is inferred from its sampled checks.
-#[derive(Clone, Debug)]
-pub struct NumericalSourceAdmission {
-    /// The strict attempt's actual refusal, before numerical admission.
-    pub strict_refusal: ImportRefusal,
-    /// Fixed maximum residual at each completed numerical check, in millimetres.
-    pub tolerance_mm: Rational,
-    /// Versioned source interpretation and repair method.
-    pub method: String,
-    /// Explicit changes to source topology; source geometry is retained.
-    pub topology_repairs: Vec<NumericalTopologyRepair>,
-    /// The within-solid source face pairs a check or a proof ran on, in
-    /// source order: polygon pairs, and curved pairs a proof decided or left
-    /// unresolved.
-    /// `pair_summary` counts the rest, so the two together cover every
-    /// within-solid pair. Separate solids are not compared, matching the
-    /// existing import policy.
-    pub intersection_checks: Vec<NumericalSourcePairCheck>,
-    /// For each source solid, in source order, the pairs settled without a
-    /// check of their own: by face boxes, by a face's incidence refusal, or
-    /// left unresolved when the collective proof allowance ran out. A record
-    /// per pair grew with the square of the face count.
-    pub pair_summary: Vec<NumericalSourcePairSummary>,
-    /// One collective prepayment for optional curved source-pair proofs.
-    pub optional_exact_work_reserved: u64,
-    /// Actual work used inside that collective proof allowance.
-    pub optional_exact_work_used: u64,
-}
-
-impl NumericalSourceAdmission {
-    /// Every within-solid pair the record covers, listed or counted.
-    pub fn pair_count(&self) -> u64 {
-        pair_count(&self.intersection_checks, &self.pair_summary)
-    }
-}
-
-/// Listed checks plus the pairs a summary counts.
-pub(crate) fn pair_count(
-    checks: &[NumericalSourcePairCheck],
-    summary: &[NumericalSourcePairSummary],
-) -> u64 {
-    checks.len() as u64
-        + summary
-            .iter()
-            .map(|solid| {
-                solid.apart_pairs
-                    + solid.unattempted_pairs
-                    + solid
-                        .unresolved_faces
-                        .iter()
-                        .map(|face| face.pairs)
-                        .sum::<u64>()
-            })
-            .sum::<u64>()
-}
 
 /// The pairs of one source solid that need no record of their own.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -174,362 +111,8 @@ impl From<Refusal> for ImportError {
     }
 }
 
-/// An import admitted by the existing certified path.
-#[derive(Clone, Debug)]
-pub struct CertifiedImport {
-    model: Model,
-    bodies: Vec<BodyId>,
-    pub(crate) faces: BTreeMap<usize, Arc<[crate::Face]>>,
-    source_sha256: String,
-}
-impl CertifiedImport {
-    /// The existing certified model; body marks retain their existing meaning.
-    pub fn model(&self) -> &Model {
-        &self.model
-    }
-    /// Source bodies, in source order.
-    pub fn bodies(&self) -> &[BodyId] {
-        &self.bodies
-    }
-    /// Actual immutable source digest.
-    pub fn source_sha256(&self) -> &str {
-        &self.source_sha256
-    }
-}
-
-#[cfg(test)]
-#[path = "../../catallax-topology/tests/common/periodic.rs"]
-pub(crate) mod periodic_fixture;
-#[cfg(test)]
-#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
-pub(crate) mod unit_circle;
-
-/// Numerical source bodies and the actual source-repair record.
-/// Source repair history is separate from the numerical builder's own repairs.
-#[derive(Clone, Debug)]
-pub struct NumericalImport {
-    bodies: Vec<(String, n::NumericalBody)>,
-    record: RepairRecord,
-    source_admission: Option<NumericalSourceAdmission>,
-}
-impl NumericalImport {
-    /// Numerical bodies keyed by source solid. Zero residuals remain numerical.
-    pub fn bodies(&self) -> &[(String, n::NumericalBody)] {
-        &self.bodies
-    }
-    #[cfg(test)]
-    pub(crate) fn authored_body(sha256: &str, body: n::NumericalBody) -> Self {
-        Self {
-            bodies: vec![(body.definition().name.clone(), body)],
-            record: RepairRecord {
-                format: crate::REPAIR_FORMAT.into(),
-                source: crate::SourceRef {
-                    name: "source.step".into(),
-                    sha256: sha256.into(),
-                },
-                derivative: None,
-                changes: vec![],
-                face_tolerances: vec![],
-                solid: None,
-                iges_repair: None,
-            },
-            source_admission: None,
-        }
-    }
-    #[cfg(test)]
-    pub(crate) fn bodies_mut(&mut self) -> &mut [(String, n::NumericalBody)] {
-        &mut self.bodies
-    }
-    /// Complete source interpretation, source limits and source repair history.
-    pub fn record(&self) -> &RepairRecord {
-        &self.record
-    }
-    /// Actual numerical source interpretation, when finite analytic trims were
-    /// rebuilt without an exact planar derivative. Body evidence lists every
-    /// completed location and check; this record grants no exact incidence.
-    pub fn source_admission(&self) -> Option<&NumericalSourceAdmission> {
-        self.source_admission.as_ref()
-    }
-}
-
-/// The result category is explicit and must be handled by the consumer.
-#[derive(Clone, Debug)]
-pub enum StepImport {
-    /// An input already handled by the certified import path.
-    Certified(Box<CertifiedImport>),
-    /// A separately checked numerical B-rep, with no exact-model extraction.
-    Numerical(Box<NumericalImport>),
-}
-
 fn unsupported(detail: &str) -> ImportError {
     Refusal::new("import.numerical-unsupported-family", detail).into()
-}
-
-/// Try the existing certified path, then numerically admit the bounded planar
-/// source-incidence family. The raw source stays immutable.
-///
-/// The numerical path retains the recorded producer's actual source bounds and
-/// repairs. It constructs a separate N01/N02 definition and rechecks it at the
-/// caller's fixed tolerance. Every returned fallback stays numerical, including
-/// zero sampled residuals and derivatives with cheap exact construction proofs.
-/// No result is inserted into an exact caller model. The active request allowance
-/// applies; without one, the whole query shares the unchanged 20M default.
-///
-/// Check once: a file that a Catallax numerical export wrote records its
-/// tolerance ([`crate::recorded`]). Where this reader takes such a file's
-/// entities as they are, with no repair, fitted cone or derived seam, the
-/// numerical body is admitted with that tolerance and nothing is measured
-/// ([`n::admit_recorded`]). The certified attempt still comes first.
-pub fn import_step(
-    bytes: &[u8],
-    expected_sha256: &str,
-    step: &StepId,
-    options: &n::NumericalOptions,
-    dec: &mut Decider,
-) -> Result<StepImport, ImportError> {
-    let mut cap = EdgeCap::of_the_checker();
-    let mut import = || {
-        charge_source(bytes.len() as u64, dec)?;
-        // The byte API reads a producer record before checking the hash. Keep
-        // that order, but reuse its parse when the hash matches.
-        let written = crate::recorded::written_tolerance(bytes);
-        let document = written
-            .as_ref()
-            .map(|_| crate::part21::parse_document(bytes));
-        let actual = crate::sha256_hex(bytes);
-        if actual != expected_sha256 {
-            return Err(ImportRefusal::HashMismatch {
-                expected: expected_sha256.into(),
-                actual,
-            }
-            .into());
-        }
-        let document = document.unwrap_or_else(|| crate::part21::parse_document(bytes))?;
-        let size = bytes.len() as u64;
-        let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
-        let recorded = parsed.recorded_tolerance_for_recognition();
-        import_document(
-            &mut cap,
-            &parsed,
-            step,
-            options,
-            recorded.as_ref(),
-            None,
-            dec,
-        )
-    };
-    if operation_budget_active() {
-        return import();
-    }
-    let (result, work) = with_operation_budget(n::DEFAULT_WORK, import);
-    if work.exhausted {
-        return Err(ImportRefusal::ResourceLimit.into());
-    }
-    result
-}
-
-/// The hard work cap of each edge in one admission of a file's solids
-/// (Checkpoint 2 decisions, section 4.2 step 8: "A hard per-edge work cap
-/// refuses by name"), and the solid it refused.
-pub(crate) struct EdgeCap {
-    /// Units the gap readings of one edge may spend: the checker's cap
-    /// (`gap::EDGE_WORK`). Only a test of the cap gives less.
-    pub(crate) work: u64,
-    /// The solid whose admission the cap refused, by its name in the file.
-    /// The refusal ends the admission of the file, so there is at most one.
-    pub(crate) refused: Option<String>,
-}
-
-impl EdgeCap {
-    pub(crate) fn of_the_checker() -> Self {
-        Self {
-            work: n::gap::EDGE_WORK,
-            refused: None,
-        }
-    }
-}
-
-/// Numerical admission of a document that tolerant open has verified and whose
-/// exact build ended in `refusal`.
-pub(crate) fn import_document_under(
-    cap: &mut EdgeCap,
-    parsed: &ParsedStep,
-    step: &StepId,
-    options: &n::NumericalOptions,
-    refusal: ImportRefusal,
-    dec: &mut Decider,
-) -> Result<StepImport, ImportError> {
-    // Keep the admission allowance and refusal boundary even though the bytes
-    // have already been verified. No second hash or parse is performed.
-    charge_source(parsed.byte_len(), dec)?;
-    let recorded = parsed.recorded_tolerance_for_recognition();
-    import_document(
-        cap,
-        parsed,
-        step,
-        options,
-        recorded.as_ref(),
-        Some(refusal),
-        dec,
-    )
-}
-
-fn charge_source(bytes: u64, dec: &mut Decider) -> Result<(), ImportError> {
-    dec.charge_work(bytes).map_err(|refusal| {
-        if catallax_numbers::current_operation_work().exhausted {
-            ImportError::Source(ImportRefusal::ResourceLimit)
-        } else {
-            ImportError::Numerical(refusal)
-        }
-    })
-}
-
-fn import_document(
-    cap: &mut EdgeCap,
-    parsed: &ParsedStep,
-    step: &StepId,
-    options: &n::NumericalOptions,
-    recorded: Option<&crate::recorded::RecordedTolerance>,
-    known: Option<ImportRefusal>,
-    dec: &mut Decider,
-) -> Result<StepImport, ImportError> {
-    let expected_sha256 = parsed.source_sha256();
-    let recorded = recorded.map(|record| &record.tolerance_mm);
-    let strict_refusal = match known {
-        Some(refusal) => refusal,
-        None => {
-            let mut model = Model::new();
-            let strict = parsed
-                .certified_view(&crate::request::decider())
-                .and_then(|file| crate::consume::build_step_file(&mut model, &file, step));
-            match strict {
-                Ok(built) => {
-                    let mut repaired = BTreeMap::new();
-                    let bodies = built
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, built)| {
-                            if let Some(faces) = built.faces {
-                                repaired.insert(index, Arc::from(faces));
-                            }
-                            built.body
-                        })
-                        .collect();
-                    return Ok(StepImport::Certified(Box::new(CertifiedImport {
-                        model,
-                        bodies,
-                        faces: repaired,
-                        source_sha256: expected_sha256.to_owned(),
-                    })));
-                }
-                Err(refusal) => refusal,
-            }
-        }
-    };
-    let misses =
-        matches!(&strict_refusal, ImportRefusal::NotSolid { detail } if detail.contains("exactly"));
-    if misses || cones::eligible(parsed, &strict_refusal, dec)? {
-        return analytic::import(cap, parsed, strict_refusal, options, recorded, dec);
-    }
-    Err(strict_refusal.into())
-}
-
-/// Admission of one definition read from a file: with the tolerance the file
-/// recorded where it has one (check once), and measured under rule T3
-/// otherwise.
-///
-/// A measured admission gives each edge `cap.work` units. Where an edge
-/// spends them the refusal is the cap's, and `cap.refused` names `solid`, so
-/// a caller that goes on with the file's other bodies can end this one.
-/// `kind` is the body's: a surface model's sheet is admitted as a surface.
-#[allow(clippy::too_many_arguments)]
-fn admit(
-    kind: BodyKind,
-    solid: &str,
-    definition: n::NumericalDefinition,
-    native_trims: Vec<n::NumericalNativeTrim>,
-    options: &n::NumericalOptions,
-    recorded: Option<&Rational>,
-    cap: &mut EdgeCap,
-    dec: &mut Decider,
-) -> Result<n::NumericalBody, Refusal> {
-    let body = match recorded {
-        Some(recorded) => n::admit_recorded(
-            kind,
-            definition,
-            native_trims,
-            options.clone(),
-            recorded,
-            dec,
-        ),
-        None => n::admit_import_kind_under(
-            kind,
-            n::gap::Limits { work: cap.work },
-            definition,
-            native_trims,
-            options.clone(),
-            dec,
-        )
-        .inspect_err(|refusal| {
-            if refusal.code == n::gap::WORK_CAP {
-                cap.refused = Some(solid.to_owned());
-            }
-        }),
-    }?;
-    if body.counts().lumps > 1 {
-        // Written back as one solid it would claim to be in one piece.
-        return Err(Refusal::new(
-            "import.numerical-pieces",
-            "the solid's faces close into separate pieces of material",
-        ));
-    }
-    Ok(body)
-}
-
-// Only verified, retained source definitions from the opened-file transaction
-// enter here. The existing byte entry and its planar-only policy are unchanged.
-// `recorded` is the tolerance the file recorded for a definition that is the
-// file's own, with no healing between. `family`, the file's source, lets
-// spline parts go to the spline family.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn admit_retained_definition(
-    file: &crate::StepFile,
-    family: Option<(
-        &crate::geometry_source::ParsedStep,
-        SplineFamily,
-        &mut OffsetFits,
-    )>,
-    verified_sha256: &str,
-    strict_refusal: ImportRefusal,
-    options: &n::NumericalOptions,
-    recorded: Option<&Rational>,
-    cap: &mut EdgeCap,
-    dec: &mut Decider,
-) -> Result<StepImport, ImportError> {
-    if options.tolerance_mm.sign() != Sign::Positive
-        || options.tolerance_mm > n::tolerance::import_opt_in_limit_mm()
-    {
-        return Err(unsupported(
-            "retained numerical tolerance is outside the import cap (rule T3: at most the 0.1 mm a user may opt in to)",
-        ));
-    }
-    // A surface model's sheet is admitted as a surface body.
-    let sheet = analytic::surface_sheet(file, dec)?;
-    let (file, kind) = match &sheet {
-        Some(sheet) => (sheet, BodyKind::Surface),
-        None => (file, BodyKind::Solid),
-    };
-    analytic::admit_definition_kind(
-        kind,
-        cap,
-        file,
-        family,
-        verified_sha256,
-        strict_refusal,
-        options,
-        recorded,
-        dec,
-    )
 }
 
 fn point(value: &Vec3) -> catallax_shapes::Point3 {
@@ -537,4 +120,25 @@ fn point(value: &Vec3) -> catallax_shapes::Point3 {
 }
 fn vector(value: &Vec3) -> catallax_shapes::Vector3 {
     RVector3::new(value[0].clone(), value[1].clone(), value[2].clone()).to_real()
+}
+
+#[cfg(test)]
+/// Listed checks plus the pairs a summary counts.
+pub(crate) fn pair_count(
+    checks: &[NumericalSourcePairCheck],
+    summary: &[NumericalSourcePairSummary],
+) -> u64 {
+    checks.len() as u64
+        + summary
+            .iter()
+            .map(|solid| {
+                solid.apart_pairs
+                    + solid.unattempted_pairs
+                    + solid
+                        .unresolved_faces
+                        .iter()
+                        .map(|face| face.pairs)
+                        .sum::<u64>()
+            })
+            .sum::<u64>()
 }

@@ -15,7 +15,6 @@ use catallax_numbers::Decider;
 use catallax_recipe::{FileRef, Recipe, StepId};
 use common::{BoxFixture, boxes_step, r};
 use serde_json::json;
-use std::collections::BTreeMap;
 
 fn sources() -> (String, String) {
     let mut second = BoxFixture::new(["1", "1", "1"]);
@@ -73,7 +72,6 @@ fn legacy_selected_solid_replacement_reproduces_the_missing_file_transaction() {
             name: "replacement.step".into(),
             sha256: sha256_hex(new.as_bytes()),
         },
-        decisions: BTreeMap::new(),
         faces: keys(old.as_bytes())
             .into_iter()
             .zip(keys(new.as_bytes()).into_iter().map(|key| vec![key]))
@@ -97,7 +95,6 @@ fn edit(old: &[u8], new: &[u8]) -> StepFileReplacement {
             name: "replacement.step".into(),
             sha256: sha256_hex(new),
         },
-        decisions: BTreeMap::new(),
     }
 }
 
@@ -433,29 +430,5 @@ fn duplicate_geometry_remains_an_explicit_solid_selection_issue() {
             .unresolved_references
             .iter()
             .all(|r| r.reason == ReferenceProblem::UnverifiedSolid)
-    );
-}
-
-#[test]
-fn old_hash_decisions_are_not_adopted_for_new_bytes() {
-    let (old, new) = sources();
-    let recipe = recipe(old.as_bytes());
-    let mut edit = edit(old.as_bytes(), new.as_bytes());
-    edit.decisions.insert(
-        StepId::new("first").unwrap(),
-        BTreeMap::from([(
-            format!("repair:{}:g0", &edit.old_sha256[..12]),
-            "decline".into(),
-        )]),
-    );
-    let files = ImportFiles::from([
-        (edit.old_sha256.clone(), old.as_bytes()),
-        (edit.file.sha256.clone(), new.as_bytes()),
-    ]);
-    assert_eq!(
-        replace_step_file(&recipe, &edit, &files, &mut Decider::default())
-            .unwrap_err()
-            .code,
-        "import.invalid-decision"
     );
 }

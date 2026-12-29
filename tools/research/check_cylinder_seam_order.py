@@ -3,7 +3,7 @@
 Validity is after StepToTopoDS construction, including its internal pcurve
 processing/healing. It is not unhealed validity or a complete source bound.
 Generate the 224 files with CATALLAX_ANALYTIC_EVIDENCE set while running the
-catallax-step numerical_cylinder_chart integration test on the work PC.
+catallax-step numerical_cylinder_chart integration test on a shared Linux machine.
 """
 
 import argparse

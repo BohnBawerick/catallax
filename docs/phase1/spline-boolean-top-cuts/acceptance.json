@@ -22,7 +22,7 @@
     },
     "workers": 3
   },
-  "interruption": "Earlier work-PC attempts were interrupted for the checkpoint before any response. Each case then completed once on the Blade with the identical binary.",
+  "interruption": "Earlier attempts on a shared machine were interrupted for the checkpoint before any response. Each case then completed once on a second machine with the identical binary.",
   "cases": [
     {
       "case": "M10-004",

@@ -3,7 +3,7 @@
   "format": "catallax-import-material-controls/1",
   "model_id": "00000022",
   "other_history_and_request_checks_work": 639122,
-  "platform": "Linux work-PC",
+  "platform": "Linux shared host",
   "positive_control": {
     "after": {
       "category": "numerical approximate",

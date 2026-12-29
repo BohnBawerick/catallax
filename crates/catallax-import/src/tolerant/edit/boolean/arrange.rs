@@ -143,6 +143,8 @@ pub(in crate::tolerant::edit) enum Stay {
     Gone,
     /// It is a face of the solid.
     Kept,
+    /// It is one with its other side out.
+    Turned,
     /// It is one too, and nothing is left on its other side.
     Mouth,
     /// It is a face of what is left round the solid.
@@ -532,6 +534,12 @@ pub(in crate::tolerant::edit) fn arrange(
                 continue;
             }
             sources.push(face);
+            if stays == Stay::Turned {
+                let mut part = part;
+                part.turn_over();
+                out.faces.push(part);
+                continue;
+            }
             if stays == Stay::Kept {
                 let mut other = part.clone();
                 other.turn_over();

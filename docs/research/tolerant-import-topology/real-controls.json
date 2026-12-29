@@ -17,7 +17,7 @@
       "example"
     ],
     "name": "tolerant_topology",
-    "src_path": "/home/pedro/offload/wt/cx-slice-import/crates/catallax-import/examples/tolerant_topology.rs",
+    "src_path": "crates/catallax-import/examples/tolerant_topology.rs",
     "test": false
   },
   "binary_sha256": "5b08e00cc4a2bbce41342e968ef71d7e32893f45332d091c3c8039e2cc01c139",

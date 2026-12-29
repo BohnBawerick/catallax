@@ -947,24 +947,40 @@ mod tests {
         let end = start + text[start..].find(';').unwrap() - 4;
         let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
         let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
-        let opened = open(text, n::DEFAULT_WORK);
-        let looked = |text: &str| {
+        // The body and the marks are both those of the one file, as they are when it was
+        // too much to look at.
+        let proved = |text: &str| {
+            let dec = &mut Decider::default();
             let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
-            let read = Read {
-                source: &opened.source,
-                parsed: Some(&parsed),
-                native: None,
+            let (mm_per_unit, declarations, _) = parsed.native_inventory(dec).unwrap();
+            let id = declarations[0].entity;
+            assert!(parsed.sides_unread(id));
+            let angles = parsed.retained_body(id, &mm_per_unit).angles().unwrap();
+            let options = ToleranceOptions::default();
+            let retained = parsed.retained_body(id, &mm_per_unit);
+            let body = TolerantBody::retained(&format!("#{id}"), true, retained, &options);
+            let source = TolerantFile {
+                source_sha256: String::new(),
+                mm_per_unit,
+                options,
+                bodies: vec![body],
             };
-            sure(read, 0, None, &mut Decider::default())
-                .map_err(|unproved| (unproved.error, unproved.left))
+            let step = StepId::new("source").unwrap();
+            let mut opened =
+                open_prepared(&step, Arc::new(parsed), Arc::new(source), angles, 0, dec).unwrap();
+            let answer = opened.prove(0, dec);
+            assert!(!opened.bodies()[0].proof_left());
+            (answer, opened.bodies()[0].tier())
         };
-        assert!(looked(text).is_ok());
-        let (error, left) = looked(&wrong).unwrap_err();
-        assert!(!left);
+        let (answer, tier) = proved(text);
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(tier, Tier::ValidSolid);
+        let (answer, tier) = proved(&wrong);
+        assert_ne!(tier, Tier::ValidSolid);
         assert!(
-            matches!(&error, Error::Source(ImportRefusal::NotSolid { detail })
+            matches!(&answer, Err(Error::Source(ImportRefusal::NotSolid { detail }))
                 if detail.contains("the wrong way round")),
-            "{error:?}"
+            "{answer:?}"
         );
     }
 

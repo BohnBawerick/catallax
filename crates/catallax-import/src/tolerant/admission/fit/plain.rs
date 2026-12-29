@@ -529,5 +529,8 @@ pub(in super::super) fn check_body(
         ),
     });
     let counts = tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)?;
+    // The poles are edges of the body from here on, and have no length to measure.
+    let poles = body.edges[gaps.len()..].iter();
+    gaps.extend(poles.map(|edge| EdgeGap::unmeasured(&edge.name)));
     Ok((counts, gaps))
 }

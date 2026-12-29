@@ -116,6 +116,26 @@ A full census of `b567000ca` with #932's change gave these results:
 - **00007177:** stays a surface model. Spline support admission cannot prove a positive projected Jacobian bound over one rational patch.
 - **00009392:** the plane face of its first solid, described above. OpenCASCADE reads the source face only because its healing splits the hole's circle into two edges. Leaving the band open there fixes the face but costs four files their strict raw check. The phase 7 item is to split the circle only where the source loop needs it.
 
+## The 17 files on 29 December 2026
+
+The 17 files ran again on base `c86ce7ccd` with the census profile: 600 s over
+opening, export and raw check, a 6,144 MiB guard and one kernel thread. An
+export is saved before its raw check starts, so the normal read has an answer
+where that check runs out of time.
+
+All 17 open. 15 pass the normal read on that base, so changes between the census
+above and the base cured them. The raw check of 00005427,
+00001054 and 00009442 still runs past 600 s. The other two are cured here:
+
+| File | Base | Now | Cause |
+| --- | --- | --- | --- |
+| 00009392 | 145 of 147 solids valid | 147 of 147, accepted | [A closed edge that touches its own face's boundary](closed-edge-touching-its-face.md) |
+| 00009272 | guard reached, no export | 20 of 20, accepted | [Memory of a large file's export](large-file-export-memory.md) |
+
+So all 17 pass the normal read. This is not a census: the 2,689 above has not
+been counted again. OpenCASCADE's strict raw check still refuses 00009392 and
+has no answer for 00009272.
+
 ## Files
 
 [p6-normal-read-parity-p1.csv](p6-normal-read-parity-p1.csv) has one row per P1 file: Catallax's document, normal read, strict raw, first blocker, open outcome and work, beside the frozen OpenCASCADE self-export results. Its SHA-256 is `1c8d2b637ee4101301a88f7c7261385a496b86ecd49e8710ec7f418aabb3e923`.

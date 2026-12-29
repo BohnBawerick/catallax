@@ -101,12 +101,13 @@ fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Resu
                 .get(id)
                 .ok_or_else(|| bad("selected geometry has an unbound reference"))?
         }
-        Param::List(values) | Param::Typed(_, values) => {
-            for value in values {
-                remap(value, ids, dec)?;
+        value => {
+            if let Some(values) = value.inner_mut() {
+                for value in values {
+                    remap(value, ids, dec)?;
+                }
             }
         }
-        _ => {}
     }
     Ok(())
 }
@@ -119,7 +120,10 @@ fn insert_prototype(
     next: &mut u64,
     dec: &mut Decider,
 ) -> Result<(Vec<u64>, [usize; 3]), Refusal> {
-    let written = ParsedStep::read(bytes, dec).map_err(source_error)?;
+    // Its writer has only just written it: every body is in its place and every face
+    // is marked as it lies, so nothing asks that of the file again.
+    dec.charge_work((bytes.len() as u64).div_ceil(4))?;
+    let written = ParsedStep::from_graph(crate::part21::parse(bytes).map_err(source_error)?);
     let roots: Vec<_> = written
         .model_declarations(dec)
         .map_err(source_error)?
@@ -188,7 +192,7 @@ fn insert_prototype(
         next,
         "CARTESIAN_POINT",
         vec![
-            Param::Str(String::new()),
+            Param::Str("".into()),
             Param::List(vec![Param::Number("0.".into()); 3]),
         ],
     )?;
@@ -197,7 +201,7 @@ fn insert_prototype(
         next,
         "AXIS2_PLACEMENT_3D",
         vec![
-            Param::Str(String::new()),
+            Param::Str("".into()),
             Param::Ref(origin),
             Param::Unset,
             Param::Unset,
@@ -214,9 +218,9 @@ fn insert_prototype(
         next,
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
         vec![
-            Param::Str(String::new()),
-            Param::Str(String::new()),
-            Param::Str(String::new()),
+            Param::Str("".into()),
+            Param::Str("".into()),
+            Param::Str("".into()),
             Param::Unset,
             Param::Unset,
             Param::Ref(origin),
@@ -231,7 +235,7 @@ fn insert_prototype(
         .and_then(|(_, parameters)| parameters.first())
         .filter(|value| matches!(value, Param::Str(_)))
         .cloned()
-        .unwrap_or_else(|| Param::Str(String::new()));
+        .unwrap_or_else(|| Param::Str("".into()));
     changes.insert(
         source_entity,
         Entity {
@@ -316,7 +320,7 @@ impl OpenedStep {
         }
         let mut next = source
             .entities()
-            .last()
+            .next_back()
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;

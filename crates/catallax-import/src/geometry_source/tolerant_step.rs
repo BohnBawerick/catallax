@@ -135,12 +135,13 @@ pub(crate) fn step_extend_reachable(
         dec.charge_work(1)?;
         match value {
             Param::Ref(id) => pending.push(*id),
-            Param::List(values) | Param::Typed(_, values) => {
-                for value in values {
-                    references(value, pending, dec)?;
+            value => {
+                if let Some(values) = value.inner() {
+                    for value in values {
+                        references(value, pending, dec)?;
+                    }
                 }
             }
-            _ => {}
         }
         Ok(())
     }
@@ -240,13 +241,12 @@ fn validate(
                     format!("repaired STEP references absent entity #{id}"),
                 ))
             }
-            Param::List(values) | Param::Typed(_, values) => {
-                for value in values {
+            value => {
+                for value in value.inner().unwrap_or_default() {
                     visit(value, source, changes, dec)?;
                 }
                 Ok(())
             }
-            _ => Ok(()),
         }
     }
     for (_, parameters) in &entity.parts {
@@ -276,12 +276,14 @@ fn parameters_text(output: &mut String, values: &[Param]) {
         }
         match value {
             Param::Ref(id) => write!(output, "#{id}").expect("string formatting"),
-            Param::Number(text) => match text.contains('/').then(|| Rational::parse(text)) {
-                Some(Ok(exact)) => {
-                    write!(output, "{:.17e}", exact.to_f64_nearest()).expect("string formatting")
+            Param::Number(number) => {
+                let text = number.text();
+                match text.contains('/').then(|| Rational::parse(&text)) {
+                    Some(Ok(exact)) => write!(output, "{:.17e}", exact.to_f64_nearest())
+                        .expect("string formatting"),
+                    _ => output.push_str(&text),
                 }
-                _ => output.push_str(text),
-            },
+            }
             Param::Str(text) => quoted(output, text),
             Param::Enum(text) => {
                 output.push('.');
@@ -289,9 +291,9 @@ fn parameters_text(output: &mut String, values: &[Param]) {
                 output.push('.');
             }
             Param::List(values) => parameters_text(output, values),
-            Param::Typed(name, values) => {
-                output.push_str(name);
-                parameters_text(output, values);
+            Param::Typed(typed) => {
+                output.push_str(&typed.0);
+                parameters_text(output, &typed.1);
             }
             Param::Unset => output.push('$'),
             Param::Derived => output.push('*'),

@@ -546,9 +546,9 @@ fn changes_of(
     native: &admission::TolerantImport,
     body: &admission::TolerantSolid,
 ) -> Vec<healing::HealingChange> {
-    let changes = native.evidence().repairs.iter();
+    let changes = native.repairs_of(body.name());
     changes
-        .filter(|change| change.body() == body.name() && change.connects())
+        .filter(|change| change.connects())
         .cloned()
         .collect()
 }

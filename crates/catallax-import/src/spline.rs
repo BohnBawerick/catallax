@@ -14,6 +14,7 @@ pub(crate) fn source_error(error: Refusal) -> ImportRefusal {
 fn integer(p: &Param) -> Result<usize, ImportRefusal> {
     match p {
         Param::Number(s) => s
+            .text()
             .parse()
             .map_err(|_| malformed("expected a nonnegative integer")),
         _ => Err(malformed("expected a nonnegative integer")),

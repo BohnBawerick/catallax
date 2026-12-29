@@ -544,7 +544,6 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
         "topology_checks",
         "topology_measurements",
         "warnings",
-        "native_trims",
         "native_domains",
     ] {
         for record in evidence[field].as_array().unwrap() {
@@ -556,13 +555,8 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
             }
         }
     }
-    assert!(
-        evidence["native_trims"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|trim| trim["body"] == selected)
-    );
+    // The file's own curves say where the edges lie on their faces.
+    assert!(evidence.get("native_trims").is_none());
     assert!(
         evidence["repairs"]
             .as_array()
@@ -573,6 +567,40 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
     for check in report["export_checks"].as_array().unwrap() {
         assert_eq!(check["body"], selected);
     }
+}
+
+/// A file with thousands of bodies is saved one body after the other. Each save must
+/// cost what the body costs, however many others the file has.
+#[test]
+fn saving_a_body_costs_the_same_beside_many_others() {
+    let work = |count: usize| {
+        let boxes: Vec<_> = (0..count)
+            .map(|index| {
+                let mut own = BoxFixture::new(["2", "3", "4"]);
+                own.origin[0] = r(&(10 * index).to_string());
+                own
+            })
+            .collect();
+        let source = common::boxes_step(&boxes);
+        let native = tolerant::admission::import_step(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let (saved, work) = with_operation_budget(20_000_000, || {
+            native.export_body(0, &mut Decider::default())
+        });
+        saved.unwrap();
+        work.used
+    };
+    let (alone, among) = (work(1), work(60));
+    // The entity numbers of the larger file have more digits.
+    assert!(
+        among < alone + alone / 10,
+        "{alone} alone, {among} among 60"
+    );
 }
 
 #[test]

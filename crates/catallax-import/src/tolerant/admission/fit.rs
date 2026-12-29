@@ -67,6 +67,11 @@ impl<'a> Context<'a> {
             written: None,
         }
     }
+    /// Lets go of the curves on the faces of a body, once it is taken or refused.
+    pub fn let_go(&mut self) {
+        self.pcurves.clear();
+        self.closed.clear();
+    }
     pub fn into_carriers(self) -> Carriers {
         Carriers {
             curves: self.curves,

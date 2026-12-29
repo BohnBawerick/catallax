@@ -31,7 +31,7 @@ pub(crate) use tolerant_step::{
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Name, Param};
 use catallax_numbers::Decider;
 use std::sync::Arc;
 
@@ -172,7 +172,7 @@ impl ParsedStep {
     }
 
     /// Original entity numbers in ascending order.
-    pub fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
+    pub fn entities(&self) -> impl DoubleEndedIterator<Item = EntityId> + '_ {
         self.graph.keys().copied()
     }
 
@@ -217,11 +217,14 @@ impl ParsedStep {
         }
         for (value, written) in values.iter_mut().zip(written) {
             *value = match written {
-                crate::part21::Param::Number(text) => text.parse().ok().or_else(|| {
-                    // A coordinate a pose moved off the decimals.
-                    let exact = catallax_numbers::Rational::parse(text).ok()?;
-                    Some(exact.to_f64_nearest())
-                }),
+                crate::part21::Param::Number(number) => {
+                    let text = number.text();
+                    text.parse().ok().or_else(|| {
+                        // A coordinate a pose moved off the decimals.
+                        let exact = catallax_numbers::Rational::parse(&text).ok()?;
+                        Some(exact.to_f64_nearest())
+                    })
+                }
                 _ => None,
             }
             .filter(|value: &f64| value.is_finite())

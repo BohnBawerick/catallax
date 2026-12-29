@@ -46,11 +46,8 @@ pub(super) fn number(p: &Param, id: EntityId) -> Result<Rational, ImportRefusal>
     let Param::Number(s) = p else {
         return Err(malformed(id, "expected a number"));
     };
-    let mut s = s.replace(".E", ".0E").replace(".e", ".0e");
-    if s.ends_with('.') {
-        s.push('0');
-    }
-    Rational::parse(&s).map_err(|_| malformed(id, "unreadable source number"))
+    s.rational()
+        .ok_or_else(|| malformed(id, "unreadable source number"))
 }
 fn real(a: &[Param], i: usize, id: EntityId) -> Result<Rational, ImportRefusal> {
     number(arg(a, i, id)?, id)
@@ -66,12 +63,13 @@ pub(super) fn integer(a: &[Param], i: usize, id: EntityId) -> Result<usize, Impo
     let Param::Number(s) = arg(a, i, id)? else {
         return Err(malformed(id, "expected a nonnegative integer"));
     };
-    s.parse()
+    s.text()
+        .parse()
         .map_err(|_| malformed(id, "expected a nonnegative integer"))
 }
 fn enumeration(a: &[Param], i: usize, id: EntityId) -> Result<String, ImportRefusal> {
     match arg(a, i, id)? {
-        Param::Enum(s) => Ok(s.clone()),
+        Param::Enum(s) => Ok(s.to_string()),
         _ => Err(malformed(id, "expected an enumeration")),
     }
 }
@@ -104,8 +102,8 @@ fn trim(a: &[Param], i: usize, id: EntityId) -> Result<Vec<TrimSelect>, ImportRe
         .iter()
         .map(|p| match p {
             Param::Ref(r) => Ok(TrimSelect::Point(*r)),
-            Param::Typed(kind, values) if kind == "PARAMETER_VALUE" && values.len() == 1 => {
-                number(&values[0], id).map(TrimSelect::Parameter)
+            Param::Typed(typed) if typed.0 == "PARAMETER_VALUE" && typed.1.len() == 1 => {
+                number(&typed.1[0], id).map(TrimSelect::Parameter)
             }
             _ => Err(malformed(
                 id,
@@ -149,15 +147,14 @@ pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal>
     let mut pending: Vec<&Param> = e.parts.iter().flat_map(|(_, a)| a).collect();
     while let Some(p) = pending.pop() {
         let work = match p {
-            Param::Number(s) | Param::Str(s) | Param::Enum(s) => s.len() as u64 + 1,
+            Param::Number(s) => s.len() as u64 + 1,
+            Param::Str(s) => s.len() as u64 + 1,
+            Param::Enum(s) => s.len() as u64 + 1,
             _ => 1,
         };
         dec.charge_work(work)
             .map_err(|_| ImportRefusal::ResourceLimit)?;
-        match p {
-            Param::List(v) | Param::Typed(_, v) => pending.extend(v),
-            _ => {}
-        }
+        pending.extend(p.inner().into_iter().flatten());
     }
     Ok(())
 }

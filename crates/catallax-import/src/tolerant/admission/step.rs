@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational};
 
 use crate::geometry_source::{ParsedStep, Topology};
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Name, Param};
 use crate::{Curve, Placement, Surface, Vec3};
 
 use super::{Error, TolerantSolid, invalid};
@@ -18,7 +18,7 @@ impl Builder<'_> {
     fn add(&mut self, kind: &str, parameters: Vec<Param>) -> Result<u64, Error> {
         self.complex(vec![(kind.into(), parameters)])
     }
-    fn complex(&mut self, parts: Vec<(String, Vec<Param>)>) -> Result<u64, Error> {
+    fn complex(&mut self, parts: Vec<(Name, Vec<Param>)>) -> Result<u64, Error> {
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or_else(|| {
             invalid(
@@ -155,7 +155,7 @@ fn decimal(value: &Rational) -> Result<Param, Error> {
             "non-finite tolerant STEP coordinate",
         ));
     }
-    Ok(Param::Number(format!("{number:.17e}")))
+    Ok(Param::number(&format!("{number:.17e}")))
 }
 
 pub(super) struct Rebuilt {
@@ -173,7 +173,7 @@ pub(super) fn rebuild(
     let scale = &import.source.mm_per_unit;
     let next = parsed
         .entities()
-        .last()
+        .next_back()
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| {
@@ -196,14 +196,10 @@ pub(super) fn rebuild(
             import.compile_carriers(index, dec)?;
         }
         let mut trims = BTreeMap::<&str, Vec<&super::NativeTrim>>::new();
-        for trim in import
-            .evidence
-            .native_trims
-            .iter()
-            .filter(|trim| trim.body == body.name)
-        {
+        for trim in import.rows().trims(&import.evidence, &body.name) {
             trims.entry(&trim.edge).or_default().push(trim);
         }
+        uv.start_body(trims.values().flatten().copied());
         let root: u64 = body
             .name
             .strip_prefix('#')
@@ -485,7 +481,14 @@ pub(super) fn rebuild(
     }
     // Preserve the original occurrence/assembly graph. Only representation items
     // which held a promoted multi-shell surface set need item-list expansion.
-    for (&entity, source) in parsed.source_graph() {
+    let entity_of = |solid: &TolerantSolid| solid.name().strip_prefix('#')?.parse::<u64>().ok();
+    let solids: BTreeSet<u64> = (bodies.iter())
+        .filter(|solid| solid.kind() != catallax_topology::BodyKind::Surface)
+        .filter_map(entity_of)
+        .collect();
+    let listing = (import.shared_entities(dec)?).listing(bodies.iter().filter_map(entity_of));
+    for entity in listing {
+        let source = &parsed.source_graph()[&entity];
         for (kind, parameters) in &source.parts {
             if !kind.ends_with("REPRESENTATION") || kind == "DEFINITIONAL_REPRESENTATION" {
                 continue;
@@ -505,8 +508,13 @@ pub(super) fn rebuild(
                     replacement.push(item.clone());
                 }
             }
-            let promote = matches!(kind.as_str(), "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" | "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION")
-                && items.iter().any(|item| matches!(item, Param::Ref(root) if bodies.iter().any(|body| body.kind() != catallax_topology::BodyKind::Surface && body.name().strip_prefix('#').and_then(|name|name.parse::<u64>().ok()) == Some(*root))));
+            let promote = matches!(
+                kind.as_str(),
+                "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                    | "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION"
+            ) && items
+                .iter()
+                .any(|item| matches!(item, Param::Ref(root) if solids.contains(root)));
             if changed || promote {
                 let mut value = source.clone();
                 for (name, parameters) in &mut value.parts {
@@ -542,10 +550,8 @@ pub(super) fn standalone_frame(
             "selected body has no reconstructed solid root",
         ));
     }
-    let next = parsed
-        .entities()
-        .chain(changes.keys().copied())
-        .max()
+    let next = (parsed.entities().next_back())
+        .max(changes.keys().next_back().copied())
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| {
@@ -559,33 +565,9 @@ pub(super) fn standalone_frame(
         changes: std::mem::take(changes),
         next,
     };
-    let mut context = None;
-    let mut units = Vec::new();
-    for entity in parsed.entities() {
-        dec.charge_work(1)?;
-        let kinds = parsed.entity_types(entity)?;
-        if kinds.contains(&"GEOMETRIC_REPRESENTATION_CONTEXT") {
-            let candidate = parsed.representation_context(entity)?;
-            if candidate.dimension == Some(3) && !candidate.units.is_empty() {
-                let units = parsed.context_units(entity, dec)?;
-                if units.length_mm.as_ref() == Some(&import.source.mm_per_unit)
-                    && super::source_angles(std::slice::from_ref(&units))? == import.carriers.angles
-                {
-                    context = Some(entity);
-                    break;
-                }
-            }
-        }
-        if kinds.iter().any(|kind| {
-            matches!(
-                *kind,
-                "LENGTH_UNIT" | "PLANE_ANGLE_UNIT" | "SOLID_ANGLE_UNIT"
-            )
-        }) {
-            units.push(entity);
-        }
-    }
-    let context = if let Some(context) = context {
+    let shared = import.shared_entities(dec)?;
+    let mut units = shared.units.clone();
+    let context = if let Some(context) = shared.context {
         context
     } else {
         if units.is_empty() {

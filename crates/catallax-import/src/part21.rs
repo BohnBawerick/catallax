@@ -1,29 +1,69 @@
 //! A small ISO 10303-21 reader: entity instances as typed parameter trees.
+//!
+//! All entities of a file stay in memory for as long as the part is open, and a large
+//! file has millions. So a parameter takes 24 bytes with its number in it, and a type
+//! name that a file writes a million times is held once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ImportRefusal;
+
+// Named by its path, since the census example takes this file in by its own.
+#[path = "part21/text.rs"]
+mod text;
+pub(crate) use text::{Name, Number, Text};
 
 /// One STEP parameter.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Param {
     Ref(u64),
-    /// Integer or real, kept as written text. A pose can move a coordinate to
+    /// Integer or real, kept as written. A pose can move a coordinate to
     /// a value no decimal has: it is then `n/d`, which the writer rounds.
-    Number(String),
-    Str(String),
-    Enum(String),
+    Number(Number),
+    Str(Text),
+    Enum(Name),
     List(Vec<Param>),
     /// A typed value such as `LENGTH_MEASURE(1.)`.
-    Typed(String, Vec<Param>),
+    Typed(Box<(Name, Vec<Param>)>),
     Unset,
     Derived,
+}
+
+impl Param {
+    pub fn number(text: &str) -> Self {
+        Self::Number(text.into())
+    }
+    pub fn typed(name: impl Into<Name>, values: Vec<Param>) -> Self {
+        Self::Typed(Box::new((name.into(), values)))
+    }
+    /// The parameters inside a list or a typed value.
+    pub fn inner(&self) -> Option<&[Param]> {
+        match self {
+            Self::List(values) => Some(values),
+            Self::Typed(typed) => Some(&typed.1),
+            _ => None,
+        }
+    }
+    pub fn inner_mut(&mut self) -> Option<&mut [Param]> {
+        match self {
+            Self::List(values) => Some(values),
+            Self::Typed(typed) => Some(&mut typed.1),
+            _ => None,
+        }
+    }
+    /// The name and the values of a typed value.
+    pub fn as_typed(&self) -> Option<(&str, &[Param])> {
+        match self {
+            Self::Typed(typed) => Some((&typed.0, &typed.1)),
+            _ => None,
+        }
+    }
 }
 
 /// One entity instance. A complex instance has several parts, in file order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Entity {
-    pub parts: Vec<(String, Vec<Param>)>,
+    pub parts: Vec<(Name, Vec<Param>)>,
 }
 
 impl Entity {
@@ -89,15 +129,16 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     let text = decoded(bytes);
     let text = strip_comments(&text)?;
     let (mut in_data, mut seen_data) = (false, false);
-    let mut graph = Graph::new();
+    let mut entities = Vec::new();
     let mut schemas = Vec::new();
     let mut schema_error = None;
+    let mut names = Names::default();
     for statement in split_statements(&text)? {
         let statement = statement.trim();
         if statement.is_empty() {
             continue;
         }
-        let mut section = Cursor::new(statement);
+        let mut section = Cursor::new(statement, &mut names);
         let keyword = section.keyword();
         if keyword == "FILE_SCHEMA" && !in_data {
             match section.args() {
@@ -106,7 +147,7 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
                         if let Param::List(names) = value {
                             for name in names {
                                 if let Param::Str(name) = name {
-                                    schemas.push(name);
+                                    schemas.push(name.to_string());
                                 } else {
                                     schema_error =
                                         Some("FILE_SCHEMA contains a non-string name".into());
@@ -158,15 +199,13 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
             .trim()
             .parse()
             .map_err(|_| malformed(format!("bad entity name #{id}")))?;
-        let mut cursor = Cursor::new(value.trim());
+        let mut cursor = Cursor::new(value.trim(), &mut names);
         let parts = cursor.entity_parts()?;
         cursor.skip_space();
         if !cursor.done() {
             return Err(malformed(format!("trailing text in #{id}")));
         }
-        if graph.insert(id, Entity { parts }).is_some() {
-            return Err(malformed(format!("entity #{id} defined twice")));
-        }
+        entities.push((id, Entity { parts }));
     }
     if in_data {
         return Err(malformed("DATA section is not closed"));
@@ -174,8 +213,15 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     if !seen_data {
         return Err(malformed("no DATA section"));
     }
+    // Built from the whole list, the map is full. One entity after the other leaves
+    // it half empty.
+    entities.sort_by_key(|(id, _)| *id);
+    let twice = entities.windows(2).find(|pair| pair[0].0 == pair[1].0);
+    if let Some([(id, _), _]) = twice {
+        return Err(malformed(format!("entity #{id} defined twice")));
+    }
     Ok(Document {
-        graph,
+        graph: entities.into_iter().collect(),
         schemas,
         schema_error,
     })
@@ -202,8 +248,9 @@ pub(crate) fn header_description(bytes: &[u8]) -> Vec<String> {
                 let Ok(statement) = strip_comments(&text) else {
                     return Vec::new();
                 };
-                let mut cursor = Cursor::new(statement.trim());
-                match cursor.keyword().as_str() {
+                let mut names = Names::default();
+                let mut cursor = Cursor::new(statement.trim(), &mut names);
+                match &*cursor.keyword() {
                     "ENDSEC" | "DATA" => return Vec::new(),
                     "FILE_DESCRIPTION" => {
                         let Ok(arguments) = cursor.args() else {
@@ -215,7 +262,7 @@ pub(crate) fn header_description(bytes: &[u8]) -> Vec<String> {
                         return strings
                             .into_iter()
                             .filter_map(|value| match value {
-                                Param::Str(text) => Some(text),
+                                Param::Str(text) => Some(text.to_string()),
                                 _ => None,
                             })
                             .collect();
@@ -275,16 +322,45 @@ fn split_statements(text: &str) -> Result<Vec<&str>, ImportRefusal> {
 /// whatever walks a parameter goes as deep as it does.
 const LISTS: usize = 64;
 
+/// The names a file has used so far, each held once.
+#[derive(Default)]
+struct Names(BTreeSet<Name>);
+
+impl Names {
+    fn get(&mut self, name: &str) -> Name {
+        if let Some(name) = self.0.get(name) {
+            return name.clone();
+        }
+        let name = Name::from(name);
+        self.0.insert(name.clone());
+        name
+    }
+}
+
 struct Cursor<'a> {
     s: &'a str,
     i: usize,
     /// The lists open where it is.
     lists: usize,
+    names: &'a mut Names,
 }
 
 impl<'a> Cursor<'a> {
-    fn new(s: &'a str) -> Self {
-        Self { s, i: 0, lists: 0 }
+    fn new(s: &'a str, names: &'a mut Names) -> Self {
+        Self {
+            s,
+            i: 0,
+            lists: 0,
+            names,
+        }
+    }
+    /// The text as the standard's upper case, held once for the file.
+    fn name(&mut self, start: usize, end: usize) -> Name {
+        let text = &self.s[start..end];
+        if text.bytes().any(|c| c.is_ascii_lowercase()) {
+            return self.names.get(&text.to_ascii_uppercase());
+        }
+        self.names.get(text)
     }
     fn done(&self) -> bool {
         self.i >= self.s.len()
@@ -306,7 +382,7 @@ impl<'a> Cursor<'a> {
             Err(malformed(format!("expected '{c}' in `{}`", self.s)))
         }
     }
-    fn keyword(&mut self) -> String {
+    fn keyword(&mut self) -> Name {
         self.skip_space();
         let start = self.i;
         while self
@@ -315,10 +391,10 @@ impl<'a> Cursor<'a> {
         {
             self.i += 1;
         }
-        self.s[start..self.i].to_ascii_uppercase()
+        self.name(start, self.i)
     }
     /// `TYPE(args)` or `( TYPE(args) TYPE(args) ... )`.
-    fn entity_parts(&mut self) -> Result<Vec<(String, Vec<Param>)>, ImportRefusal> {
+    fn entity_parts(&mut self) -> Result<Vec<(Name, Vec<Param>)>, ImportRefusal> {
         self.skip_space();
         if self.peek() == Some('(') {
             self.i += 1;
@@ -335,6 +411,7 @@ impl<'a> Cursor<'a> {
                 }
                 parts.push((name, self.args()?));
             }
+            parts.shrink_to_fit();
             if parts.is_empty() {
                 return Err(malformed("empty complex entity"));
             }
@@ -357,9 +434,11 @@ impl<'a> Cursor<'a> {
             return Err(malformed("parameter lists are nested too deep"));
         }
         self.lists += 1;
-        let out = self.list_items();
+        let mut out = self.list_items()?;
         self.lists -= 1;
-        out
+        // Nothing is added to it later, and a list grows by doubling.
+        out.shrink_to_fit();
+        Ok(out)
     }
     fn list_items(&mut self) -> Result<Vec<Param>, ImportRefusal> {
         let mut out = Vec::new();
@@ -415,7 +494,7 @@ impl<'a> Cursor<'a> {
                                 self.i += 1;
                                 out.push('\'');
                             } else {
-                                return Ok(Param::Str(out));
+                                return Ok(Param::Str(out.into()));
                             }
                         }
                         Some(c) => {
@@ -431,7 +510,7 @@ impl<'a> Cursor<'a> {
                 while let Some(c) = self.peek().filter(|c| *c != '.') {
                     self.i += c.len_utf8();
                 }
-                let word = self.s[start..self.i].to_ascii_uppercase();
+                let word = self.name(start, self.i);
                 self.expect('.')?;
                 Ok(Param::Enum(word))
             }
@@ -448,11 +527,11 @@ impl<'a> Cursor<'a> {
                 {
                     self.i += 1;
                 }
-                Ok(Param::Number(self.s[start..self.i].to_string()))
+                Ok(Param::number(&self.s[start..self.i]))
             }
             Some(c) if c.is_ascii_alphabetic() => {
                 let name = self.keyword();
-                Ok(Param::Typed(name, self.args()?))
+                Ok(Param::typed(name, self.args()?))
             }
             _ => Err(malformed(format!("unreadable parameter in `{}`", self.s))),
         }

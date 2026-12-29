@@ -1505,7 +1505,7 @@ fn close_in(ways: &[Way; 2], wide: [[f64; 2]; 2], plan: &mut Plan) -> [Way; 2] {
             continue;
         };
         let room = (high - low) / LONG;
-        if !(room > 0.0) {
+        if room.is_nan() || room <= 0.0 {
             continue;
         }
         let grid = Grid::new(way, 0);

@@ -571,7 +571,7 @@ impl Chart {
                         continue;
                     }
                     // A chord that leads to a corner is no part of a curve that could turn.
-                    let led = !ends && (t[k - 1] == t[k] || t[k] == t[k + 1]);
+                    let led = !ends && (t[k - 1] >= t[k] || t[k] >= t[k + 1]);
                     if !exact || ends || led || h.abs() > reach {
                         let reach = if exact { LAST } else { reach };
                         doubts.push([x, reach, h.abs() / reach]);
@@ -632,7 +632,7 @@ impl Chart {
                     } else {
                         1.0
                     };
-                    if exact && low == high {
+                    if exact && low >= high {
                         reach = LAST;
                     } else if exact {
                         // False position, with a halving where it stalls.

@@ -18,6 +18,7 @@ mod sides;
 mod table;
 mod tolerant;
 mod turning;
+mod untie;
 pub use imported::{StepPreview, preview_step};
 pub use tolerant::TolerantSkin;
 pub use tolerant::preview_tolerant_body;
@@ -196,6 +197,11 @@ pub fn preview_mesh_body(
     result
 }
 
+/// What a refusal says where chords of two edges of one face cross.
+pub(crate) const CROSSED: &str = "boundary polylines cross at this display accuracy";
+/// How often the boundary is read four times finer where its chords cross.
+const FINER: usize = 4;
+
 pub(crate) fn preview_checked(
     model: &Model,
     body: BodyId,
@@ -206,16 +212,30 @@ pub(crate) fn preview_checked(
     if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
         return Ok(preview);
     }
-    let direct = refund_on_refusal(|| {
-        if let Some(preview) = crate::triangulate::shared_spline_preview(model, body, options, dec)
-        {
-            return preview;
+    let draw = |options: &PreviewOptions, dec: &mut Decider| {
+        refund_on_refusal(|| {
+            if let Some(preview) =
+                crate::triangulate::shared_spline_preview(model, body, options, dec)
+            {
+                return preview;
+            }
+            if crate::junction::present(model, body) {
+                return crate::junction::preview(model, body, options, dec);
+            }
+            crate::triangulate::build_preview(model, body, options, None, dec)
+        })
+    };
+    let mut direct = draw(options, dec);
+    // Two edges closer to each other than their chords are to them may cross as
+    // chords. A coarser grid only crosses them more.
+    let mut finer = options.clone();
+    for _ in 0..FINER {
+        if !matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
+            break;
         }
-        if crate::junction::present(model, body) {
-            return crate::junction::preview(model, body, options, dec);
-        }
-        crate::triangulate::build_preview(model, body, options, None, dec)
-    });
+        finer.chord_tolerance = finer.chord_tolerance.mul_pow2(-2);
+        direct = draw(&finer, dec);
+    }
     direct.or_else(|direct_refusal| {
         coarsen(options, dec, |divisions, tolerance, dec| {
             crate::float::grid::build(model, body, options, divisions, tolerance, dec)

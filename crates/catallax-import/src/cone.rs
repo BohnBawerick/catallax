@@ -91,6 +91,20 @@ pub(crate) fn rim_cone(face: &Face) -> Result<Option<RimCone>, ImportRefusal> {
     if axis_norm2.is_zero() {
         return Err(unsupported(face, "axis is zero"));
     }
+    if let Some(slope) = &angle.slope {
+        // Settled with the rest of the solid: the rims follow from it.
+        let up = radius
+            .checked_div(slope)
+            .ok_or_else(|| unsupported(face, "slope is zero"))?;
+        return Ok(Some(RimCone {
+            apex: std::array::from_fn(|i| &p.origin[i] - &(&axis[i] * &up)),
+            axis,
+            slope: slope.clone(),
+            axis_norm2,
+            deviation: (Rational::zero(), Rational::zero()),
+            feature2: Rational::one(),
+        }));
+    }
     let (tan, cos) = tangent(face, angle)?;
     let norm = Ball::from_rational(&axis_norm2, BITS)
         .sqrt()
@@ -429,6 +443,7 @@ mod tests {
                 SemiAngle {
                     value: q(angle),
                     degrees,
+                    slope: None,
                 },
             ),
             same_sense: true,

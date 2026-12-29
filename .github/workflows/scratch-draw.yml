@@ -2,6 +2,7 @@ name: scratch draw
 on:
   push:
     branches: ['scratch/cx-draw-runaway-mac']
+    paths-ignore: ['.github/workflows/**']
 permissions:
   contents: read
   actions: read

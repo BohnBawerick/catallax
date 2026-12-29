@@ -1,0 +1,80 @@
+name: scratch abc
+on:
+  push:
+    branches: ['scratch/cx-draw-runaway-mac']
+    paths: ['.github/workflows/scratch-abc.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: The public archive
+        run: |
+          df -h . | tail -1
+          for try in $(seq 1 60); do
+            for u in https://archive.nyu.edu/rest/bitstreams/88598/retrieve https://archive.nyu.edu/bitstream/2451/44309/3/abc_0000_step_v00.7z; do
+              code=$(curl -sL --http1.1 --connect-timeout 30 --max-time 2400 --speed-time 60 --speed-limit 1024 -w '%{http_code}' -o abc.7z "$u" || true)
+              echo "$(date -u +%H:%M) try $try: $code $(stat -c %s abc.7z 2>/dev/null)"
+              if echo "695388be7a278c7798c8c8ae239772ac  abc.7z" | md5sum -c --status 2>/dev/null; then break 2; fi
+              rm -f abc.7z
+            done
+            sleep 300
+          done
+          test -s abc.7z
+          mkdir all
+          7z x -y -oall abc.7z > /dev/null
+          rm abc.7z
+          find all -name '*.step' | wc -l
+          mkdir packs
+          find all -name '*.step' | sort | awk '{ print > ("list-" (NR % 20 + 1)) }'
+          for i in $(seq 1 20); do tar czf packs/$i.tgz -T list-$i; xargs -d '\n' rm -f < list-$i; done
+          ls -la packs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abc
+          path: packs
+          compression-level: 0
+          retention-days: 3
+  draw:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: probe-*
+          merge-multiple: true
+          path: probes
+          run-id: 52441869168
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-head
+          path: probes
+          run-id: 52463408399
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: abc
+          path: packs
+      - run: |
+          chmod +x probes/*; ls -la probes
+          tar xzf packs/${{ matrix.shard }}.tgz; rm -r packs
+          mkdir out
+          python3 -B scratch/times.py --probe main=probes/main --probe head=probes/head --files $(find all -name '*.step' | sort) \
+            --chords 0.01 --repeats 1 --jobs 2 --timeout 120 --out out/abc-${{ matrix.shard }}.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: abc-${{ matrix.shard }}
+          path: out

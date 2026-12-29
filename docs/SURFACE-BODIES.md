@@ -8,7 +8,7 @@ Milestone 2.3 adds library-level surface edits, free spline wires and constructe
 
 Wire paths may be open or closed. Consecutive directed endpoints must share a vertex; a ring edge is a complete one-edge path. Coedges and edges cannot be repeated within the body's wire paths. Crossings do not imply a material or face-regularity claim. Body traversal, counts, journal replay and isometries preserve wires. Reflection preserves a wire's directed traversal rather than applying the outward-face loop reversal rule.
 
-The `CXBODY` envelope is version 7 for certified and numerical bodies. It is the only version that is read: any other answers `handover.version-mismatch`.
+The `CXBODY` envelope is version 8 for certified and numerical bodies. It is the only version that is read: any other answers `handover.version-mismatch`.
 
 STEP preserves the actual kind:
 

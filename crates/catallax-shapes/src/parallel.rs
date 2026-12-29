@@ -78,7 +78,7 @@ impl Surface {
                     "a parallel of a torus outer sheet needs its own bounded sheet domain",
                 ));
             }
-            Self::EllipticCylinder(_) | Self::BSpline(_) => {
+            Self::EllipticCylinder(_) | Self::BSpline(_) | Self::Charted(_) => {
                 return Err(Refusal::new(
                     "offset.derived-carrier",
                     "this parallel needs a certified spline carrier and its retained definition",

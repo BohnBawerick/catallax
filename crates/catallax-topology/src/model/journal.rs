@@ -21,7 +21,7 @@ use crate::{
 
 /// One change to a model's topology, as its caller asked for it.
 #[derive(Clone, Debug)]
-pub(super) enum TopoOp {
+pub(crate) enum TopoOp {
     Vertex(Vertex),
     Edge(Edge),
     Coedge(Coedge),
@@ -31,6 +31,9 @@ pub(super) enum TopoOp {
     EdgeConstructions(EdgeId, Vec<EdgeName>),
     BlendBase(BodyId, BodyId),
     Placement(BodyId, std::sync::Arc<crate::Placement>),
+    Range(EdgeId, [catallax_numbers::Rational; 2]),
+    Trace(CoedgeId, crate::Trace),
+    Check(BodyId, crate::BodyCheck),
     Shell(Shell),
     Lump(Lump),
     Body(Body),
@@ -143,6 +146,7 @@ pub(crate) enum TopoRead {
     CoedgeOwner(CoedgeId),
     ChartExpansion(BodyId),
     FaceCover(FaceId),
+    Checks(BodyId),
     // Which bodies there are.
     Bodies,
 }
@@ -331,6 +335,9 @@ impl Model {
             TopoRead::BlendBase(body) => {
                 !old(7, body.index()) || base.blend_bases.get(&body) == self.blend_bases.get(&body)
             }
+            TopoRead::Checks(body) => {
+                !old(7, body.index()) || base.body_checks.get(&body) == self.body_checks.get(&body)
+            }
             TopoRead::Placement(body) => {
                 !old(7, body.index())
                     || match (base.placements.get(&body), self.placements.get(&body)) {
@@ -443,6 +450,15 @@ impl Model {
                             map: placement.map.clone(),
                         },
                     );
+                }
+                TopoOp::Range(edge, range) => {
+                    self.store_edge_range(remap.edge(*edge), range.clone());
+                }
+                TopoOp::Trace(coedge, trace) => {
+                    self.store_trace(remap.coedge(*coedge), trace.clone());
+                }
+                TopoOp::Check(body, check) => {
+                    self.record_check(remap.body(*body), *check);
                 }
                 TopoOp::Shell(shell) => {
                     self.add_shell(Shell {

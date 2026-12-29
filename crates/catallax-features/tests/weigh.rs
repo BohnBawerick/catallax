@@ -489,6 +489,19 @@ fn a_careless_file_weighs_what_its_formula_says() {
             file!("frustum-on-a-line-of-20-km"),
             Some(76.0 / 3.0 * PI),
         ),
+        // The tube of its ring is as wide as the ring, so it touches its axis in one point,
+        // and the file names that point.
+        (
+            "horn on a rod",
+            file!("horn-on-a-rod"),
+            Some(128.0 * PI * (4.0 / 3.0 - PI / 4.0)),
+        ),
+        // Each end of it is a circle that starts and ends in such a point.
+        (
+            "half a ring that meets itself",
+            file!("half-a-ring-that-meets-itself"),
+            Some(64.0 * PI * PI),
+        ),
         // The two ends of its slit are 5e-6 mm wide, and two edges of each miss each other
         // by as much at the corner that they share.
         (

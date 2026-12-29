@@ -1487,7 +1487,8 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
                 }
             }
         }
-        1 | -1 if !way.closes => {
+        // Where a tube touches its axis its section closes, and a face can end there too.
+        1 | -1 if !way.closes || !way.points.is_empty() => {
             let [low, high] = ends(outlines);
             let slack = 1e-6 * (high - low);
             let mut points = way.points.iter().copied();

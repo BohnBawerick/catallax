@@ -303,9 +303,10 @@ impl Chart {
                 let from = at[at.len() - 1];
                 let end = read(1.0, middle);
                 // Halved chords are four times closer. A writer's curve has a knot at
-                // every point it was fitted to, and hardly bends between two.
+                // every point it was fitted to, and hardly bends between two. Beside a
+                // tip little says how far the angle turns.
                 let near = far(from, end, middle) / 4.0;
-                if near <= FLAT * length {
+                if near <= FLAT * length && !tip {
                     off = off.max(near);
                     t.extend([own(0.5), own(1.0)]);
                     at.extend([middle, end]);
@@ -436,11 +437,14 @@ impl Chart {
 
     /// The point of a piece for the `k`th try.
     fn spot(&self, piece: usize, k: usize) -> Uv {
-        let row = &self.rows[&piece].at;
-        let x = (0.05 + 0.9 * (0.381_966 + 0.618_034 * k as f64).fract()) * (row.len() - 1) as f64;
-        let i = (x as usize).min(row.len() - 2);
-        let s = x - i as f64;
-        std::array::from_fn(|c| row[i][c] + s * (row[i + 1][c] - row[i][c]))
+        let Row { t, at, .. } = &self.rows[&piece];
+        // By the piece's own parameter, in which a chord that leads to a corner has no
+        // length: beside a corner no path tells anything.
+        let share = 0.05 + 0.9 * (0.381_966 + 0.618_034 * k as f64).fract();
+        let x = t[0] + share * (t[t.len() - 1] - t[0]);
+        let i = t.partition_point(|t| *t <= x).clamp(1, t.len() - 1) - 1;
+        let s = (x - t[i]) / (t[i + 1] - t[i]);
+        std::array::from_fn(|c| at[i][c] + s * (at[i + 1][c] - at[i][c]))
     }
 
     /// The answer that the chords give, or the pieces themselves where the

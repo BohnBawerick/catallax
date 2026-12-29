@@ -1706,11 +1706,9 @@ impl Surface {
                 let whole = || {
                     let [from, to] = range.map(|v| curve.point(v));
                     let closes = range[1] > range[0] && dist(from, to) < 1e-6;
-                    closes.then(|| range[1] - range[0])
+                    (closes && !on_axis(curve, f, range[0])).then(|| range[1] - range[0])
                 };
-                // No face goes on over the axis: the point there is an end on both sides.
-                let ends = on_axis(curve, f, range[0]);
-                [round, along.or_else(whole).filter(|_| !ends)]
+                [round, along.or_else(whole)]
             }
             _ => self.periods(),
         }

@@ -172,6 +172,8 @@ A rim is known no better than its edges are loose. So it is summed to a hundredt
 | --- | ---: | --- | ---: |
 | Ring of one face | 72π = 226.194671 | refused | 226.194671 |
 | Frustum on a line that starts 20 km away | 76π/3 = 79.587014 | refused | 79.587014 |
+| Rod with a horn, a ring whose tube touches its axis | 128π(4/3 − π/4) = 220.337805 | refused | 220.337805 |
+| Half a ring that meets itself in a point | 64π² = 631.654682 | 631.654682 | 631.654682 |
 | Frame with a slit of 5e-6 mm | 13.875023 | refused | 13.875023 |
 | Slab with a groove, and a point that says which part of its ring the face is | 191.507415 | refused | 191.507415 |
 | The same without the point: only the marks tell a groove from a bead | - | refused | refused |

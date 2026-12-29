@@ -1,0 +1,210 @@
+name: full test
+
+# Every test there is, on main each night, on a release branch at each push, and by hand. A merge
+# runs only check.yml. When a night fails, nightly-report.yml opens an issue that names the failed
+# tests and the merges since the last good night. docs/TESTING.md has the whole picture.
+on:
+  schedule:
+    - cron: '41 19 * * *'
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+
+jobs:
+  merge-test:
+    uses: ./.github/workflows/check.yml
+
+  tests:
+    name: all tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.148
+      - name: Software Vulkan adapter for the preview tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - name: A quarter of all tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          ci/crash-capture prepare "$RUNNER_TEMP/cores"
+          ulimit -c unlimited || echo "crash-capture: core size limit stays $(ulimit -c)"
+          cargo nextest run --locked --workspace --release --profile ci --partition "slice:$SHARD/4" --no-fail-fast
+      - name: Documentation tests
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: cargo test --locked --workspace --release --doc
+      - name: Backtraces of crashed tests
+        if: failure()
+        run: ci/crash-capture report "$RUNNER_TEMP/cores"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          retention-days: 14
+          if-no-files-found: ignore
+
+  step:
+    name: all written files (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: OpenCASCADE, the outside judge
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - run: cargo build --locked --release -p catallax-cli --bins
+      - name: Written files read by OpenCASCADE
+        run: '"$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --shard "$SHARD/2"'
+
+  target-parts:
+    name: target parts, their edits and exports
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: OpenCASCADE, the outside judge
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - run: cargo build --locked --release -p catallax-cli --bins --example predictor_corpus
+      - name: The three programs answer
+        run: for program in catallax exact-brep catallax-verify; do "target/release/$program" about; done
+      - name: Verification driver, site and export tools
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B -m unittest discover -s .claude/skills/verify-catallax/scripts -p 'test_*.py' -v
+          python3 -B site/render/comparison.py --check
+          python3 -B -m unittest discover -s tools/research -p 'test_m[35]*.py' -v
+      - name: Build, compare and import the target parts, and find their names after an edit
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py parts parts \
+            --binary target/release/catallax-verify --out "$RUNNER_TEMP/parts" \
+            --max-work 1000000 --occt-python "$RUNNER_TEMP/occt/bin/python" --json
+          for part in P1-bracket P2-collar P4-shelled-tray; do
+            python3 -B .claude/skills/verify-catallax/scripts/control-catallax.py parts parts \
+              --edits-only --part "$part.json" --max-work 100000000 \
+              --binary target/release/catallax-verify --out "$RUNNER_TEMP/names-$part" --json
+          done
+      - name: Exports of three parts at one, two and four workers
+        if: ${{ !cancelled() }}
+        run: |
+          "$RUNNER_TEMP/occt/bin/python" -B tools/research/m3_acceptance.py \
+            --binary target/release/catallax-verify --out "$RUNNER_TEMP/m3-exports"
+      - name: A picture of every corpus part that builds
+        if: ${{ !cancelled() }}
+        run: |
+          target/release/examples/predictor_corpus run --corpus tools/predictor/corpus.json --threads 1 \
+            --require-preview --out "$RUNNER_TEMP/corpus-preview.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: target-parts
+          path: |
+            ${{ runner.temp }}/parts
+            ${{ runner.temp }}/m3-exports
+          retention-days: 14
+
+  # Tonight's main against that of the last good night, turn by turn on one machine.
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the last good night
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full.yml/runs?branch=main&event=schedule&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          git worktree add "$RUNNER_TEMP/base" "${base:-HEAD~1}"
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The same probe on both
+        run: |
+          cargo build --locked --release -p catallax-features --example guard_probe
+          cp crates/catallax-features/examples/guard_probe.rs "$RUNNER_TEMP/base/crates/catallax-features/examples/"
+          cargo build --locked --release --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$RUNNER_TEMP/target-base" \
+            -p catallax-features --example guard_probe
+      - name: Time public parts on both
+        run: |
+          python3 -B tools/guard/guard.py speed --base-probe "$RUNNER_TEMP/target-base/release/examples/guard_probe" \
+            --probe target/release/examples/guard_probe
+
+  capability:
+    uses: ./.github/workflows/capability-nightly.yml
+
+  processors:
+    uses: ./.github/workflows/field-bits.yml
+
+  macos:
+    uses: ./.github/workflows/macos.yml
+
+  usd:
+    uses: ./.github/workflows/usd-brep.yml

@@ -6,6 +6,7 @@ it, against main's recorded answers.
   records  fail where this branch's list expects less than the base's did
   record   propose steps for new parts and write their lines, answers included
   full     run every public source with a base probe and this one, and compare
+  speed    time some parts with a base probe and this one, turn by turn
 
 The list is one line for each step of each part. A part's "open" line says where
 its file comes from. See docs/PART-CHECK.md.
@@ -16,6 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -252,6 +254,18 @@ def shard_of(parts, shard, shards):
     return mine
 
 
+# A part this many times slower than its neighbours on the machine is stuck, not unlucky.
+STUCK = 3
+
+
+def stuck(parts, seconds):
+    """Parts that took far longer than recorded, measured against the machine they ran on."""
+    recorded = {name: next((r['seconds'] for r in parts[name] if 'seconds' in r), 1) for name in seconds}
+    machine = statistics.median(seconds[name] / recorded[name] for name in seconds) if seconds else 1
+    return [f'{name}: {seconds[name]:.0f} s, about {recorded[name] * machine:.0f} s before'
+            for name in sorted(seconds) if seconds[name] > 60 and seconds[name] > STUCK * recorded[name] * machine]
+
+
 def need_judge():
     try:
         import OCP  # noqa: F401
@@ -276,9 +290,10 @@ def run(args):
         steps = {row['step']: row.get('do') for row in lines}
         return name, run_part(args.probe, head, steps, args.cache, head['chord'])
 
-    failures, better, results = [], [], []
+    failures, better, results, times = [], [], [], {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for name, (found, seconds) in pool.map(one, names):
+            times[name] = seconds
             for row in parts[name]:
                 step, old, new = row['step'], row['answer'], found[row['step']]
                 results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1)})
@@ -288,6 +303,7 @@ def run(args):
                 elif (not built(old) and built(new)) or (built(old) and worse(new, old)):
                     better.append(f'{name} {step}')
             print(f'{name}: {seconds:.0f} s', flush=True)
+    failures += stuck(parts, times)
     if args.out:
         write_list(args.out, results)
     report = [f'{len(names)} parts, {len(results)} steps, {len(failures)} worse than recorded.']
@@ -406,10 +422,41 @@ def full(args):
     return 1 if failures else 0
 
 
+# Parts the nightly comparison times: their recorded seconds, and how many of them.
+TIMED, TIMED_PARTS = range(6, 21), 16
+
+
+def speed(args):
+    """Fails where this probe is slower than the base's: each part alone, three times on each."""
+    parts = by_part(read_list(args.list.read_text()))
+    args.cache.mkdir(parents=True, exist_ok=True)
+    fits = [name for name, rows in sorted(parts.items()) if rows[0].get('seconds') in TIMED]
+    fits = fits[::max(1, len(fits) // TIMED_PARTS)][:TIMED_PARTS]
+    slower, total = [], [0.0, 0.0]
+    for name in fits:
+        head = next(row for row in parts[name] if row['step'] == 'open')
+        steps = {row['step']: row.get('do') for row in parts[name]}
+        job = {'file': str(source(head, args.cache)), 'chord': head['chord'], 'steps': steps, 'tools': tools_of(steps)}
+        best = [float('inf')] * 2
+        for turn in range(3):
+            for side in ((0, 1), (1, 0))[turn % 2]:
+                start = time.monotonic()
+                probe((args.base_probe, args.probe)[side], job)
+                best[side] = min(best[side], time.monotonic() - start)
+        total = [a + b for a, b in zip(total, best)]
+        print(f'{name}: {best[0]:.2f} to {best[1]:.2f} s', flush=True)
+        if best[1] > 1.25 * best[0] and best[1] > best[0] + 0.5:
+            slower.append(f'slower: {name}, {best[0] * 1000:.0f} to {best[1] * 1000:.0f} ms')
+    if total[1] > 1.1 * total[0]:
+        slower.append(f'slower: all {len(fits)} parts, {total[0] * 1000:.0f} to {total[1] * 1000:.0f} ms')
+    say('\n'.join([f'{len(fits)} parts: {total[0]:.1f} s before, {total[1]:.1f} s now.', *slower]))
+    return 1 if slower else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name, function in (('run', run), ('records', records), ('record', record), ('full', full)):
+    for name, function in (('run', run), ('records', records), ('record', record), ('full', full), ('speed', speed)):
         command = commands.add_parser(name)
         command.set_defaults(function=function)
         command.add_argument('--list', type=Path, default=LIST)
@@ -423,10 +470,11 @@ def main():
         command.add_argument('--out', type=Path, required=name == 'record')
         if name == 'run':
             command.add_argument('--parts', help='only these parts, comma separated')
-        else:
+        elif name != 'speed':
             command.add_argument('--sources', type=Path, required=True)
-        if name == 'full':
+        if name in ('full', 'speed'):
             command.add_argument('--base-probe', type=Path, required=True)
+        if name == 'full':
             command.add_argument('--judge', action='store_true',
                                  help='judge volumes by OpenCASCADE too (needs cadquery-ocp)')
     args = parser.parse_args()

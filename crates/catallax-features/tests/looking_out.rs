@@ -7,6 +7,9 @@ use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
+use catallax_shapes::Surface;
+use catallax_topology::Sense;
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -33,7 +36,8 @@ fn open(text: &str) -> OpenedStep {
 }
 
 /// The drawing leaves nothing out, and holds this volume as far as its chords can tell.
-fn draws(what: &str, view: BodyView<'_>, volume: f64) {
+/// Gives which way each face looks, times its area.
+fn draws(what: &str, view: BodyView<'_>, volume: f64) -> BTreeMap<String, [f64; 3]> {
     let BodyView::Tolerant { import, body } = view else {
         panic!("{what}: a body within a tolerance");
     };
@@ -44,6 +48,7 @@ fn draws(what: &str, view: BodyView<'_>, volume: f64) {
     let dec = &mut Decider::default();
     let mesh = catallax_mesh::preview_tolerant_body(import, body, &options, dec).unwrap();
     assert!(mesh.omitted.is_empty(), "{what}: {:?}", mesh.omitted);
+    let mut faces = BTreeMap::<String, [f64; 3]>::new();
     let (mut found, mut area) = (0.0, 0.0);
     for triangle in &mesh.triangles {
         let [a, b, c] = triangle.vertices.map(|at| mesh.positions[at]);
@@ -54,11 +59,14 @@ fn draws(what: &str, view: BodyView<'_>, volume: f64) {
         });
         found += (0..3).map(|i| a[i] * normal[i]).sum::<f64>() / 3.0;
         area += normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let face = faces.entry(triangle.face.clone()).or_default();
+        *face = [0, 1, 2].map(|i| face[i] + normal[i]);
     }
     assert!(
         (found - volume).abs() <= CHORD * area,
         "{what}: {found} for {volume}"
     );
+    faces
 }
 
 /// A straight line turned about an axis that it crosses covers its plane twice, with the
@@ -85,6 +93,7 @@ fn an_end_written_as_a_turned_line_looks_out() {
         .replace("(#35),#32,.T.)", "(#35),#32,.F.)")
         .replace("(#43),#40,.F.)", "(#43),#40,.T.)");
     assert!(other_way != text && inwards != text);
+    let dec = &mut Decider::default();
     for (way, text) in [
         ("as written", text),
         ("back", &other_way),
@@ -92,7 +101,24 @@ fn an_end_written_as_a_turned_line_looks_out() {
     ] {
         let opened = open(text);
         assert_eq!(opened.turned_faces(0), [], "{way}");
-        draws(way, opened.body(0).unwrap(), 600.0 * PI);
+        // An end at height zero adds nothing to the volume, so each is asked for itself.
+        let faces = draws(way, opened.body(0).unwrap(), 600.0 * PI);
+        let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+            panic!("{way}: a body within a tolerance");
+        };
+        let solid = import.filled(body, dec).unwrap();
+        for (name, up) in [("#36", -1.0), ("#44", 1.0)] {
+            let [x, y, z] = faces[name];
+            assert!(x.abs() < 1e-9 && y.abs() < 1e-9, "{way} {name}: {x} {y}");
+            assert!((z * up - 100.0 * PI).abs() < 0.2, "{way} {name}: {z}");
+            let face = solid.faces.iter().find(|(own, _)| own == name).unwrap().1;
+            let face = solid.model.face(face);
+            let Surface::Plane(plane) = solid.model.geom().surface(face.surface) else {
+                panic!("{way} {name}: a plane");
+            };
+            let own = if face.sense == Sense::Same { up } else { -up };
+            assert!(plane.normal.z.to_f64() * own > 0.0, "{way} {name}");
+        }
     }
 }
 

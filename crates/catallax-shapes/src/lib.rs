@@ -10,6 +10,7 @@ mod bezier_extrusion;
 pub mod binary64;
 mod bspline;
 mod charted;
+mod conic_arc;
 mod curve;
 /// Certified offsets of curves along a direction.
 pub mod curve_offset;
@@ -66,6 +67,7 @@ pub use charted::{
     ChartedCurve, ChartedSurface, ExtrudedSurface, Hyperbola, OffsetCurve, OffsetSurface, Parabola,
     RevolvedSurface, TorusInside,
 };
+pub use conic_arc::ConicArc;
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use hulls::clear_by;
 pub use isometry::Isometry;

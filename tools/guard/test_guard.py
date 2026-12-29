@@ -100,6 +100,24 @@ class SavedFiles(unittest.TestCase):
         self.assertIn('reads 0', guard.worse(SOLID, changed(file=0.0))[0])
 
 
+class Anew(unittest.TestCase):
+    def test_a_changed_judge_moves_only_what_it_reads_otherwise(self):
+        rows = {(step, 'open'): {'part': step, 'step': 'open', 'answer': SOLID, 'truth': 990.0, 'truth_by': by}
+                for step, by in (('moved', 'occt'), ('same', 'occt'), ('lost', 'occt'), ('ours', 'formula'))}
+        given = {'moved': 1000.0, 'same': 990.001}
+
+        def judge(rows):
+            for (part, _), row in rows.items():
+                if 'truth' not in row and part in given:
+                    row['truth'] = given[part]
+            return []
+        with mock.patch.object(truth, 'add_truths', judge):
+            moved, _ = truth.anew(rows)
+        self.assertEqual(moved, ['moved open: 990.0 -> 1000.0'])
+        self.assertEqual({part: row['truth'] for (part, _), row in rows.items()},
+                         {'moved': 1000.0, 'same': 990.0, 'lost': 990.0, 'ours': 990.0})
+
+
 class Truth(unittest.TestCase):
     """A volume from outside the code judges, whatever was recorded."""
 

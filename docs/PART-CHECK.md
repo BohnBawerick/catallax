@@ -110,6 +110,9 @@ record its answers, then append the output to the list:
 adding it: either the answer is wrong and takes a `"fault"`, or OpenCASCADE is
 and the line takes `"truth_by":"none"` with a `"note"`.
 
+When the judge itself changes, `truth.py --again` computes the volumes it gave before
+anew and names those that moved. Give each such line a new `"why"`.
+
 Use `"url"` and `"sha256"` in place of `"file"` for a public file elsewhere.
 A step of your own goes in `"steps"`, a recipe step on the import `part`.
 

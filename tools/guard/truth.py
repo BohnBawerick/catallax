@@ -8,6 +8,8 @@ its result passes its own check. The check on every batch then fails a volume
 that differs, whatever main gave when the line was recorded. A line whose truth
 came from a formula keeps it. Lines where the recorded volume already differs
 are printed: each is a fault of one of the two, to be looked at.
+
+After a change of the judge, --again computes the volumes it gave before anew.
 """
 import argparse
 import concurrent.futures
@@ -501,6 +503,21 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
     return differ
 
 
+def anew(rows, *args):
+    """Computes every volume that OpenCASCADE gave again, as after a change of the judge. One that it
+    does not give this time stays. Returns the lines where it moved, and what add_truths returns."""
+    old = {key: row.pop('truth') for key, row in rows.items() if row.get('truth_by') == 'occt'}
+    differ = add_truths(rows, *args)
+    moved = []
+    for key, before in old.items():
+        now = rows[key].setdefault('truth', before)
+        if abs(now - before) > 1e-4 * abs(before):
+            moved.append(f"{' '.join(key)}: {before} -> {now}")
+        else:
+            rows[key]['truth'] = before
+    return moved, differ
+
+
 def main():
     if sys.argv[1:2] == ['--job']:
         judge_part(json.loads(sys.argv[2]))
@@ -511,13 +528,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--list', type=Path, default=guard.LIST)
     parser.add_argument('--parts', help='only these parts, comma separated')
+    parser.add_argument('--again', action='store_true', help='also compute the volumes it gave before')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'catallax-guard')
     args = parser.parse_args()
     rows = guard.read_list(args.list.read_text())
     names = args.parts.split(',') if args.parts else None
-    differ = add_truths(rows, args.cache, args.jobs, names)
+    moved = []
+    if args.again:
+        moved, differ = anew(rows, args.cache, args.jobs, names)
+    else:
+        differ = add_truths(rows, args.cache, args.jobs, names)
     guard.write_list(args.list, list(rows.values()))
+    if args.again:
+        print('\n'.join([f'{len(moved)} volumes moved.', *moved]))
     print(f'{len(differ)} lines differ from their truth.')
     print('\n'.join(differ))
     return 0

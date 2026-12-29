@@ -1,6 +1,7 @@
 //! Writes a binary64 solid as STEP, with a u/v curve for every edge on a
 //! curved face and the solid's tolerance in the header.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
@@ -8,7 +9,7 @@ use catallax_numbers::{Decider, Refusal};
 use super::boolean::JOIN;
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
-    dot, mul, norm, unit,
+    dot, mul, norm, sub, unit,
 };
 use super::solid::{Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
@@ -338,6 +339,62 @@ fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
         }
     }
     as_written(&away)
+}
+
+/// Carries a patch on to where its loose edges are, for a body that is to be written.
+/// Such an edge is then nearer to its face, so it is measured again, and the file states
+/// no more than what it holds.
+pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+    let mut again: BTreeSet<usize> = BTreeSet::new();
+    for i in 0..solid.faces.len() {
+        let face = &solid.faces[i];
+        let Surface::Patch(patch) = &*face.surface else {
+            continue;
+        };
+        let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
+        let past = past_side(solid, &uses, &face.surface);
+        if past > SHORT {
+            let longer = Surface::Patch(patch.carried_on(1.5 * past));
+            solid.faces[i].surface = std::sync::Arc::new(longer);
+            let loose = uses.iter().map(|u| u.edge);
+            again.extend(loose.filter(|edge| solid.edges[*edge].tol > SHORT));
+        }
+    }
+    for edge in &again {
+        solid.edges[*edge].tol = 0.0;
+    }
+    let ends: BTreeSet<usize> = again.iter().flat_map(|e| solid.edges[*e].ends).collect();
+    for v in ends {
+        let at = solid.edges.iter().filter(|e| e.ends.contains(&v));
+        let off = at.flat_map(|e| {
+            let from = |k: usize| dist(e.curve.point(e.range[k]), solid.vertices[v].p);
+            let own = [0, 1].into_iter().filter(|k| e.ends[*k] == v);
+            own.map(|k| e.tol.max(1.1 * from(k))).collect::<Vec<_>>()
+        });
+        solid.vertices[v].tol = off.fold(0.0, f64::max);
+    }
+    if !again.is_empty() {
+        solid.measure(&|edge| again.contains(&edge), dec)?;
+    }
+    Ok(())
+}
+
+/// How far the loose edges of a face lie past the sides of its patch. The path of such
+/// an edge is pressed onto the side, and that of the next one runs along the side too
+/// before it gets to their corner: the boundary then crosses itself there.
+fn past_side(solid: &Solid, uses: &[Use], surface: &Surface) -> f64 {
+    let loose = uses.iter().map(|u| &solid.edges[u.edge]);
+    let points = loose.filter(|e| e.tol > SHORT).flat_map(|e| {
+        let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 16.0;
+        (0..=16).map(move |k| e.curve.point(at(k)))
+    });
+    let past = points.filter_map(|p| {
+        let foot = surface.foot(p, None);
+        let off = sub(p, surface.point(foot.uv));
+        foot.border
+            .then(|| norm(along(off, foot.normal, -dot(off, foot.normal))))
+    });
+    past.fold(0.0, f64::max)
 }
 
 /// The surface as it is written: a cone may have been turned over, and a
@@ -1211,7 +1268,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // sheets that touch there.
         solid.part_vertices();
     }
-    let solid = in_first_turn(&solid);
+    let mut solid = in_first_turn(&solid);
+    lengthen(&mut solid, dec)?;
     let solid = &solid;
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
@@ -1831,8 +1889,68 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::solid::{Edge, Vertex};
+    use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    /// A square face whose one edge is loose and lies past the side of its patch, as in
+    /// public part 00000866. The patch is written long enough to hold it.
+    #[test]
+    fn a_loose_edge_past_the_side_of_its_patch_lies_on_the_one_that_is_written() {
+        let past = 0.05;
+        let square = |far: f64| [[0.0, 0.0], [far, 0.0], [far, 10.0], [0.0, 10.0]];
+        let corners = square(10.0 + past).map(|[x, y]| [x, y, 0.1 * x]);
+        let [a, b, c, d] = square(10.0).map(|[x, y]| [x, y, 0.1 * x]);
+        let patch = Patch {
+            degree: [1, 1],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            controls: vec![vec![a, d], vec![b, c]],
+            weights: None,
+            samples: Default::default(),
+        };
+        let edge = |i: usize| {
+            let ends = [i, (i + 1) % 4];
+            let [from, to] = ends.map(|v| corners[v]);
+            Edge {
+                curve: std::sync::Arc::new(Curve::Line {
+                    o: from,
+                    d: unit(sub(to, from)).unwrap(),
+                }),
+                range: [0.0, dist(from, to)],
+                ends,
+                tol: if i == 1 { 0.06 } else { 1e-6 },
+            }
+        };
+        let row = (0..4).map(|edge| Use {
+            edge,
+            forward: true,
+        });
+        let mut solid = Solid {
+            vertices: (0..4)
+                .map(|i| Vertex {
+                    p: corners[i],
+                    tol: if i == 1 || i == 2 { 0.06 } else { 1e-6 },
+                })
+                .collect(),
+            edges: (0..4).map(edge).collect(),
+            faces: vec![Face {
+                surface: std::sync::Arc::new(Surface::Patch(patch)),
+                same: true,
+                loops: vec![row.collect()],
+                points: Vec::new(),
+                origins: Vec::new(),
+                tol: 0.0,
+                body: 0,
+            }],
+            ..Solid::default()
+        };
+        let middle = [10.0 + past, 5.0, 0.1 * (10.0 + past)];
+        assert!(solid.faces[0].surface.foot(middle, None).border);
+        lengthen(&mut solid, &mut Decider::default()).unwrap();
+        let foot = surface_of(&solid, 0).foot(middle, None);
+        assert!(!foot.border && foot.signed.abs() < 1e-9, "{foot:?}");
+        // The loose edge is on its face now, and the body states no more.
+        assert!(solid.tolerance() < 2e-6, "{}", solid.tolerance());
+    }
 
     /// A ball of 10 mm is cut by a plane that goes by its pole. The path of the circle
     /// goes round the pole where the circle does, or there is none: one side bounds the

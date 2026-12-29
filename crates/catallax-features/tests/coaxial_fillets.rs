@@ -819,9 +819,7 @@ fn a_cylinder_top_rounded_nearly_to_its_axis_weighs_what_is_there() {
             .triangles
             .iter()
             .map(|t| {
-                let [a, b, c] = t
-                    .vertices
-                    .map(|i| mesh.positions[usize::try_from(i).unwrap()]);
+                let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);
                 (a[0] * (b[1] * c[2] - b[2] * c[1])
                     + a[1] * (b[2] * c[0] - b[0] * c[2])
                     + a[2] * (b[0] * c[1] - b[1] * c[0]))

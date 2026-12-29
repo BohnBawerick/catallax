@@ -54,6 +54,9 @@ pub fn read_step_assembly(
     dec: &mut Decider,
 ) -> Result<Assembly<Part>, ImportRefusal> {
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    // Each part once, where its own file has it, with every face marked as it lies.
+    let source = source.settled(None, dec)?;
+    crate::recognize::sure(source.first_unsure())?;
     let graph = source.source_graph();
     dec.charge_work(graph.len() as u64)
         .map_err(crate::recognize::source_error)?;

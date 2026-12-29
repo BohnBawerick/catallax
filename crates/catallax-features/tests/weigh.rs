@@ -418,7 +418,7 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
                 ways.push((line.clone(), turned(&lines, &|own, _| own == k)));
             }
         }
-        let mut unsure = 0;
+        let (mut unsure, mut exacts) = (0, 0);
         for (way, text) in &ways {
             let dec = &mut Decider::default();
             let sha = catallax_import::sha256_hex(text.as_bytes());
@@ -444,7 +444,25 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
                     unsure += 1;
                 }
             }
+            // The exact import has the same solid, or none.
+            let mut model = catallax_topology::Model::new();
+            let options = catallax_import::ImportOptions::default();
+            let exact = catallax_import::apply(
+                &mut model,
+                text.as_bytes(),
+                "part.step",
+                &options,
+                &[],
+                None,
+            );
+            for (_, body) in exact.iter().flat_map(|exact| &exact.bodies) {
+                let found = weigh_body(&model, *body, WITHIN, dec).unwrap();
+                let what = format!("{name}, {way} turned, exact");
+                holds(&what, found.volume, volume, 1e-4 * volume);
+                exacts += 1;
+            }
         }
+        assert!(exacts > 0, "{name} has an exact form");
         // A cap has the same edge as the rest of its ball, so one wrong mark is enough.
         if name == "cap without a seam" {
             assert_eq!(unsure, 6, "two faces, two bounds, all of each");

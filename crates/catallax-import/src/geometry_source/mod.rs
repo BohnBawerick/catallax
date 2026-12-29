@@ -122,7 +122,7 @@ impl ParsedStep {
                 written_tolerance,
                 pose: None,
                 assembly: false,
-                marks: sided::Marks::default(),
+                marks: sided::Marks::unread(),
             }),
         }
     }

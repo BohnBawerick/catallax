@@ -44,6 +44,50 @@ pub(super) struct Marks {
     none_read: bool,
 }
 
+impl Marks {
+    /// Those of a file that nothing has looked at.
+    pub(super) fn unread() -> Self {
+        Self {
+            none_read: true,
+            ..Self::default()
+        }
+    }
+
+    /// What was found, said of every body that an assembly makes of the ones it was found
+    /// of. Each map gives what one motion makes of each entity it takes.
+    pub(super) fn carried<'a>(
+        &self,
+        motions: impl Iterator<Item = &'a BTreeMap<EntityId, EntityId>>,
+    ) -> Self {
+        let mut all = self.clone();
+        for becomes in motions {
+            let of = |solid: &EntityId| becomes.get(solid).copied();
+            let face = |name: &str| {
+                let own = number(name).and_then(|id| of(&id));
+                own.map_or_else(|| name.to_owned(), |id| format!("#{id}"))
+            };
+            for (solid, faces) in &self.turned {
+                if let Some(to) = of(solid) {
+                    let faces = faces.iter().map(|turned| TurnedFace {
+                        face: face(&turned.face),
+                        ..turned.clone()
+                    });
+                    all.turned.insert(to, faces.collect());
+                }
+            }
+            for (solid, side) in &self.unsure {
+                if let Some(to) = of(solid) {
+                    let reason = side.reason.clone();
+                    let face = face(&side.face);
+                    all.unsure.insert(to, UnsureSide { face, reason });
+                }
+            }
+            all.unread.extend(self.unread.iter().filter_map(of));
+        }
+        all
+    }
+}
+
 /// The work that looking at the solids of one file may take: a fortieth of what a request
 /// has by default. It is a number and no share of what is left, so that reading a file
 /// costs the same whatever the request has. What does not fit is looked at when the body
@@ -101,44 +145,78 @@ impl ParsedStep {
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
+        self.look(None, WORK, dec)
+    }
+
+    /// The file with the marks of one body, or of every body, put right whatever work it
+    /// takes. For a reader that gives a body out as it is marked: what was too much to
+    /// look at beside all else would go out unseen. Of the other bodies nothing is said.
+    pub(crate) fn settled(
+        self,
+        only: Option<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<Self, ImportRefusal> {
+        let unread = |source: &Self| {
+            let marks = &source.source.marks;
+            only.map_or(marks.none_read || !marks.unread.is_empty(), |id| {
+                source.sides_unread(id)
+            })
+        };
+        if !unread(&self) {
+            return Ok(self);
+        }
+        let (looked, _) = self.look(only, u64::MAX, dec)?;
+        if unread(&looked) {
+            return Err(ImportRefusal::ResourceLimit);
+        }
+        Ok(looked)
+    }
+
+    /// [`Self::sided`] for one solid or all of them, within some work.
+    fn look(
+        self,
+        only: Option<EntityId>,
+        work: u64,
+        dec: &mut Decider,
+    ) -> Result<(Self, bool), ImportRefusal> {
         let start = current_operation_work().used;
         // The list of the solids is looked for together with the first of them. Where that
         // one is too much, as in a file of one large solid, neither is paid for.
         let first = capped_attempt(|| {
-            cap_attempt(WORK);
-            Ok(self
-                .native_inventory(dec)
-                .map(|(scale, mut declarations, _)| {
-                    declarations.retain(|model| model.kind == ModelDeclarationKind::Solid);
-                    let own = declarations.first();
-                    let own = own.map(|solid| self.sides_of(solid.entity, &scale, dec));
-                    (scale, declarations, own)
-                }))
+            cap_attempt(work);
+            Ok(self.native_inventory(dec).map(|(scale, declarations, _)| {
+                let solids = declarations
+                    .into_iter()
+                    .filter(|model| model.kind == ModelDeclarationKind::Solid)
+                    .map(|model| model.entity);
+                let (asked, others): (Vec<_>, Vec<_>) =
+                    solids.partition(|id| only.is_none_or(|own| own == *id));
+                let own = asked.first().map(|id| self.sides_of(*id, &scale, dec));
+                (scale, asked, others, own)
+            }))
         });
-        let (scale, declarations, mut first) = match first {
+        let (scale, asked, others, mut first) = match first {
             Ok(Ok(first)) => first,
             Ok(Err(ImportRefusal::ResourceLimit)) => return Err(ImportRefusal::ResourceLimit),
-            Ok(Err(_)) => return Ok((self, false)),
-            Err(_) => {
-                let Self { graph, mut source } = self;
-                Arc::make_mut(&mut source).marks.none_read = true;
-                return Ok((Self { graph, source }, true));
-            }
+            // Whoever reads it finds the same and says so.
+            Ok(Err(_)) => return Ok((self.with_none_read(false), false)),
+            Err(_) => return Ok((self.with_none_read(true), true)),
         };
         let mut marks = Marks {
             turned: self.source.marks.turned.clone(),
+            unread: others.into_iter().collect(),
             ..Marks::default()
         };
+        let mut stopped = false;
         let mut turns = BTreeMap::<EntityId, bool>::new();
-        for solid in declarations {
-            let id = solid.entity;
+        for id in asked {
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
-            let looked = marks.unread.is_empty().then(|| {
+            let looked = (!stopped).then(|| {
                 first.take().map_or_else(
                     || {
                         capped_attempt(|| {
-                            cap_attempt(WORK.saturating_sub(spent));
+                            cap_attempt(work.saturating_sub(spent));
                             Ok(self.sides_of(id, &scale, dec))
                         })
                     },
@@ -146,6 +224,7 @@ impl ParsedStep {
                 )
             });
             let Some(Ok(found)) = looked else {
+                stopped = true;
                 marks.unread.insert(id);
                 continue;
             };
@@ -220,6 +299,12 @@ impl ParsedStep {
         Ok((Self { graph, source }, clean))
     }
 
+    fn with_none_read(self, none_read: bool) -> Self {
+        let Self { graph, mut source } = self;
+        Arc::make_mut(&mut source).marks.none_read = none_read;
+        Self { graph, source }
+    }
+
     /// A solid as its file has it, with what its faces say of their marks. `None` where it
     /// cannot be read so, and an error only where the work or the time is spent.
     fn sides_of(
@@ -265,5 +350,39 @@ impl ParsedStep {
                 _ => return Ok(None),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    /// A body that is too much to look at beside all else that opening does is said to be
+    /// unread, and a reader that gives it out has it put right first.
+    #[test]
+    fn a_body_that_was_too_much_to_look_at_is_put_right_when_it_is_asked_for() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let start = text.find("ADVANCED_FACE").unwrap();
+        let end = start + text[start..].find(';').unwrap() - 4;
+        let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
+        let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
+        let graph = |text: &str| crate::part21::parse(text.as_bytes()).unwrap();
+        let right = graph(text);
+        with_operation_budget(n::DEFAULT_WORK, || {
+            let dec = &mut Decider::default();
+            let solids = ParsedStep::from_graph(graph(&wrong));
+            let (_, declarations, _) = solids.native_inventory(dec).unwrap();
+            let id = declarations[0].entity;
+            let (unread, _) = solids.look(None, 10, dec).unwrap();
+            assert!(unread.sides_unread(id));
+            assert_ne!(unread.source_graph(), &right);
+            for only in [None, Some(id)] {
+                let settled = unread.clone().settled(only, dec).unwrap();
+                assert!(!settled.sides_unread(id));
+                assert_eq!(settled.turned_faces(id).len(), 1);
+                assert_eq!(settled.source_graph(), &right);
+            }
+        });
     }
 }

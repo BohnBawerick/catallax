@@ -455,14 +455,14 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.in_place(&mut meter)?;
+    let source = source.in_place(&mut meter)?.settled(None, &mut meter)?;
     sure(source.first_unsure())?;
     Reader::new(source.source_graph(), dec)?.file()
 }
 
 /// Refuses a solid whose faces could bound another one as well, and whose file does not say
 /// which. There is no exact reading of it.
-fn sure(side: Option<&crate::geometry_source::UnsureSide>) -> Result<(), ImportRefusal> {
+pub(crate) fn sure(side: Option<&crate::geometry_source::UnsureSide>) -> Result<(), ImportRefusal> {
     side.map_or(Ok(()), |side| {
         Err(ImportRefusal::NotSolid {
             detail: format!("face {}: {}", side.face, side.reason),
@@ -480,10 +480,10 @@ pub(crate) fn read_step_solid(
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.in_place(&mut meter)?;
-    let reader = Reader::new(source.source_graph(), dec)?;
     let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
     let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
+    let source = source.in_place(&mut meter)?.settled(Some(id), &mut meter)?;
+    let reader = Reader::new(source.source_graph(), dec)?;
     sure(source.unsure_side(id))?;
     let entity = reader.entity(id)?;
     let reader = reader.for_body(id);

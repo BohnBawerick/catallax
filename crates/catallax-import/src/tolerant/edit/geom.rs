@@ -1259,14 +1259,15 @@ impl Patch {
     }
     /// The patch carried on past every border it does not close at, by a length.
     pub fn carried_on(&self, by: f64) -> Self {
-        self.longer(by, true)
-    }
-    /// The patch carried on past those of its borders where its own polynomials go on so
-    /// far. It is as plain as it was, and what lay on it does still.
-    pub fn grown(&self, by: f64) -> Self {
         self.longer(by, false)
     }
-    fn longer(&self, by: f64, straight: bool) -> Self {
+    /// The patch, to be written, carried on past those of its borders where its own
+    /// polynomials go on so far. It has no more knots than it had: one at the old border
+    /// would be a line across it that is no part of its shape, and edges run along there.
+    pub fn grown(&self, by: f64) -> Self {
+        self.longer(by, true)
+    }
+    fn longer(&self, by: f64, plain: bool) -> Self {
         let closed = self.closed();
         let mut out = Self {
             samples: Samples::default(),
@@ -1274,7 +1275,7 @@ impl Patch {
         };
         for i in (0..2).filter(|i| !closed[*i]) {
             for end in 0..2 {
-                if let Some(longer) = out.carried(i, end, by, straight) {
+                if let Some(longer) = out.carried(i, end, by, plain) {
                     out = longer;
                 }
             }
@@ -1282,13 +1283,12 @@ impl Patch {
         out
     }
     /// One border of a patch carried on. Within half of the last span the
-    /// patch's own polynomials go on, so a round wall stays round, and the last
-    /// span is longer: a knot at the old border would be a line across the patch
-    /// that is no part of its shape, and edges run along that border. Farther out
-    /// they swing, and the patch goes on straight in its tangent planes, if it
-    /// may. `None` where it may not, where the border is one point, or where the
-    /// knots do not end there.
-    fn carried(&self, i: usize, end: usize, by: f64, straight: bool) -> Option<Self> {
+    /// patch's own polynomials go on, so a round wall stays round. Farther out
+    /// they swing, and the patch goes on straight in its tangent planes. A `plain`
+    /// one has a longer last span in place of a piece more, and does not go
+    /// farther. `None` where it would, where the border is one point, or where
+    /// the knots do not end there.
+    fn carried(&self, i: usize, end: usize, by: f64, plain: bool) -> Option<Self> {
         let p = self.degree[i];
         // The rows of controls along the direction, the border last.
         let own = |a: usize, b: usize| {
@@ -1338,8 +1338,8 @@ impl Patch {
         let h = by / speed;
         let natural = || -> Option<Vec<Vec<[f64; 4]>>> {
             (h <= 0.5 * last).then_some(())?;
-            // The controls whose knots reach the border, each from the last span's
-            // polynomial at its own knots, with the border where it is now.
+            // Each control is the last span's polynomial at its own knots. Those of a
+            // new piece start at the old border, and those of a longer span before it.
             let more: Vec<Vec<[f64; 4]>> = (1..=p)
                 .map(|high| {
                     (0..rows[0].len())
@@ -1348,7 +1348,8 @@ impl Patch {
                             let mut d: Vec<[f64; 4]> =
                                 (0..=p).map(|k| rows[s - p + k][j]).collect();
                             for r in 1..=p {
-                                let t = if r <= high { b + h } else { knots[s - p + r] };
+                                let own = if plain { knots[s - p + r] } else { b };
+                                let t = if r <= high { b + h } else { own };
                                 for k in (r..=p).rev() {
                                     let (from, to) = (knots[s + k - p], knots[s + 1 + k - r]);
                                     let a = (t - from) / (to - from);
@@ -1370,10 +1371,10 @@ impl Patch {
             fair.then_some(more)
         };
         let longer = natural();
-        if longer.is_none() && !straight {
+        if longer.is_none() && plain {
             return None;
         }
-        let kept = if longer.is_some() { n - p } else { n };
+        let kept = if plain { n - p } else { n };
         let more = longer.unwrap_or_else(|| {
             // The weights go on level, which only changes how fast the
             // parameter runs.

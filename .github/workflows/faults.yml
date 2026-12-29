@@ -30,7 +30,12 @@ jobs:
         with:
           tool: nextest@0.9.148
       - run: cargo build --locked --release -p catallax-cli -p catallax-features -p catallax-intersect --bins --example guard_probe --example ssi_case
-      - run: cargo nextest archive --locked --workspace --release --archive-file "$RUNNER_TEMP/lab/tests.tar.zst"
+      - name: Every test, built as the merge test builds it
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab"
+          cargo nextest archive --locked --workspace --release --archive-file "$RUNNER_TEMP/lab/tests.tar.zst"
       - run: |
           cp target/release/catallax-verify target/release/examples/guard_probe target/release/examples/ssi_case "$RUNNER_TEMP/lab/"
           ls -l "$RUNNER_TEMP/lab"

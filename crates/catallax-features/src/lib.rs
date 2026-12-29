@@ -123,6 +123,7 @@ mod surface_tools;
 mod sweep;
 mod tapered_extrude;
 mod tapered_fit;
+mod trimmed_region;
 mod wrap;
 
 pub use angle_plan::{AnglePlan, BuiltAngle};

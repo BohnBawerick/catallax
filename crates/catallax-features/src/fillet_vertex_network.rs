@@ -1,7 +1,10 @@
 //! Exact spherical normal cells and their finite internal contact cylinder.
 
 use super::*;
-use crate::fillet_corner::{FanTopology, PlanarFan, SphereSector};
+use crate::{
+    fillet_corner::{FanTopology, PlanarFan, SphereSector},
+    trimmed_region::clear_of_face,
+};
 
 pub(super) struct Input<'a> {
     pub body: BodyId,
@@ -164,7 +167,7 @@ pub(super) fn build(
             points: std::cell::OnceCell::new(),
         },
     };
-    let mut finite_hull = None;
+    let region = SweptRegion::hull(continuation.region_hull().to_vec());
     for face in model.faces_of_body(body) {
         if faces.contains(&face) {
             continue;
@@ -173,15 +176,7 @@ pub(super) fn build(
         if hull_clear(continuation.region_hull(), support, dec)? {
             continue;
         }
-        if finite_hull.is_none() {
-            finite_hull = Some(fillet_clearance::hull_box(continuation.region_hull(), dec)?);
-        }
-        if !fillet_clearance::outside_face(
-            model,
-            face,
-            finite_hull.as_ref().expect("contact network hull"),
-            dec,
-        )? {
+        if !clear_of_face(model, face, &region, dec)? {
             return Err(Refusal::new(
                 "fillet.unsupported-overflow",
                 "a non-incident face is not proved clear of the contact network",

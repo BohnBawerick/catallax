@@ -57,6 +57,9 @@ impl SurfaceSamples for Carrier<'_> {
         let (_, [u, v]) = self.projector.borrow_mut().jet(uv);
         Ok(crate::float::evaluate::cross(u, v))
     }
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        self.projector.borrow().corners(axis)
+    }
 }
 
 /// Draws the body at the chord target, or at the finest of a few coarser

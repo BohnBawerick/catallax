@@ -3,7 +3,7 @@
 
     python make_parts.py OUT            (needs cadquery-ocp 8.0.1.1)
 
-OUT gets the STEP files and made.jsonl. Three families:
+OUT gets the STEP files and made.jsonl. The families:
 
   walls  17 parts of the kinds a hollow meets
   pole   balls, cones and domes cut through, or beside, a point where a
@@ -11,6 +11,7 @@ OUT gets the STEP files and made.jsonl. Three families:
   cut    66 Booleans with balls, plain and as splines, and a dented spline
          plate as tool and as part
   e      spline ellipsoids and spheroids as cutting tools, volumes by formula
+  crease a grooved bar whose side is one surface with corners, volume by formula
 """
 import hashlib
 import json
@@ -34,7 +35,7 @@ from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol,
                              BRepPrimAPI_MakeSphere)
-from OCP.Geom import Geom_BSplineSurface
+from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
 from OCP.GeomAPI import GeomAPI_Interpolate, GeomAPI_PointsToBSpline
 from OCP.GProp import GProp_GProps
 from OCP.Message import Message, Message_Printer
@@ -270,6 +271,26 @@ def dented(width, height, at, i, j, depth, up, n=24):
     return shape
 
 
+def grooved():
+    """A long bar with a shallow groove, whose whole side is one surface with sharp
+    corners in it, and its volume by formula."""
+    # By radius and height.
+    side = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
+    poles = Array1_gp_Pnt(1, len(side))
+    knots, mults = Array1_double(1, len(side)), Array1_int(1, len(side))
+    along = 0.0
+    for k, (r, z) in enumerate(side):
+        along += math.dist(side[max(k - 1, 0)], side[k])
+        poles.SetValue(k + 1, P(r, 0, z))
+        knots.SetValue(k + 1, along)
+        mults.SetValue(k + 1, 2 if k in (0, len(side) - 1) else 1)
+    profile = BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, knots, mults, 1)).Edge()
+    bar = turned([profile, line((20, 0, 100), (0, 0, 100)), line((0, 0, 100), (0, 0, 0)),
+                  line((0, 0, 0), (20, 0, 0))])
+    return bar, sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
+                    for (q, y), (r, z) in zip(side, side[1:]))
+
+
 STILL = ['1', '0', '0', '0']
 # The control each dented plate has pushed in.
 DENTS = [(3, 3), (7, 4), (12, 12), (17, 6), (5, 16), (20, 20), (9, 9), (15, 3), (2, 12), (21, 8), (12, 4), (6, 11)]
@@ -485,6 +506,10 @@ def main():
         out.part(f'd-plate-{k}', file=out.file(f'd-plate-{k}', step_text(plate)))
     for name, shape, steps, truth in ellipsoids():
         out.part(f'e-{name}', file=out.file(f'e-{name}', step_text(shape)), steps=steps, truth=truth)
+    bar, volume = grooved()
+    # Its drawing once took minutes, or left the side out.
+    out.part('crease-turned', file=out.file('crease-turned', step_text(bar)), steps={'open': None},
+             chord='0.01', truth={'open': volume}, work=2_000_000)
     for case in cuts():
         write_cut(out, *case)
     (out.folder / 'made.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in out.lines))

@@ -108,6 +108,15 @@ impl<'a> Axis<'a> {
     pub fn knots(&self) -> &'a [f64] {
         self.knots
     }
+    /// The knots repeated as often as the degree or more. The spline holds no more
+    /// than its point there, so it can turn a corner. It need not.
+    pub fn corners(&self) -> Vec<f64> {
+        self.knots
+            .chunk_by(|a, b| a.total_cmp(b).is_eq())
+            .filter(|same| same.len() >= self.degree)
+            .map(|same| same[0])
+            .collect()
+    }
     /// How many controls there are.
     pub fn count(&self) -> usize {
         self.count

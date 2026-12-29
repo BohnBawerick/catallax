@@ -399,9 +399,8 @@ pub fn triangulate<F>(
             });
         }
     }
-    let labels =
-        label_triangles(&cdt, |edge| edge.is_constraint_edge())
-            .inspect_err(|_| trim_diagnostic("ambiguous trim parity", bounds))?;
+    let labels = label_triangles(&cdt, |edge| edge.is_constraint_edge())
+        .inspect_err(|_| trim_diagnostic("ambiguous trim parity", bounds))?;
     let count = labels.iter().filter(|&&label| label == Some(true)).count();
     if count == 0 || count > max_indices / 3 {
         trim_diagnostic("no interior triangles or index limit", (bounds, count));
@@ -820,11 +819,9 @@ pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>, UE: Default>(
     for triangle in cdt.inner_faces() {
         for edge in triangle.adjacent_edges() {
             if edge.rev().face().as_inner().is_none() {
-                mark(
-                    &mut labels[triangle.index()],
-                    trim(&edge),
-                    || queue.push_back(triangle.fix()),
-                )?;
+                mark(&mut labels[triangle.index()], trim(&edge), || {
+                    queue.push_back(triangle.fix())
+                })?;
             }
         }
     }
@@ -832,11 +829,9 @@ pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>, UE: Default>(
         let inside = labels[face.index()].unwrap();
         for edge in cdt.face(face).adjacent_edges() {
             if let Some(neighbour) = edge.rev().face().as_inner() {
-                mark(
-                    &mut labels[neighbour.index()],
-                    inside ^ trim(&edge),
-                    || queue.push_back(neighbour.fix()),
-                )?;
+                mark(&mut labels[neighbour.index()], inside ^ trim(&edge), || {
+                    queue.push_back(neighbour.fix())
+                })?;
             }
         }
     }

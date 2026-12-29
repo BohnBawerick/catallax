@@ -729,7 +729,9 @@ fn seed_joined(
     position: P,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
+    dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    dec.charge_traversal(1)?;
     if let Some(vertex) = seed(cdt, uv, position, mesh, options)? {
         for crease in creases {
             crease.take(vertex, cdt);
@@ -817,7 +819,7 @@ pub(super) fn seed_rectangles(
         }
     }
     while let Some(([lo, hi], depth, mut known)) = stack.pop() {
-        dec.check_deadline()?;
+        dec.charge_traversal(1)?;
         let mid: Uv = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
         let ends = [lo, mid, hi];
         for (j, row) in known.iter_mut().enumerate() {
@@ -881,7 +883,7 @@ pub(super) fn seed_rectangles(
                     && !creases.iter().any(|crease| crease.trimmed(uv, cdt))
                 {
                     seeded.insert(key);
-                    seed_joined((&mut *cdt, &mut *creases), uv, point, mesh, options)?;
+                    seed_joined((&mut *cdt, &mut *creases), uv, point, mesh, options, dec)?;
                 }
             }
             continue;
@@ -1828,10 +1830,18 @@ pub(super) fn finish_face(
             }
             let count = cdt.num_vertices();
             let places: Vec<_> = places.into_iter().flatten().collect();
+            dec.charge_traversal(places.len() as u64)?;
             for uv in output.shared.doubled(&cdt, &places) {
                 let uv = chart.on_grid(uv);
                 let point = chart.position(uv, dec)?;
-                seed_joined((&mut cdt, &mut output.creases[..]), uv, point, mesh, options)?;
+                seed_joined(
+                    (&mut cdt, &mut output.creases[..]),
+                    uv,
+                    point,
+                    mesh,
+                    options,
+                    dec,
+                )?;
             }
             if cdt.num_vertices() > count {
                 continue;
@@ -1853,7 +1863,14 @@ pub(super) fn finish_face(
         for uv in pending.into_values() {
             let uv = chart.on_grid(uv);
             let point = chart.position(uv, dec)?;
-            seed_joined((&mut cdt, &mut output.creases[..]), uv, point, mesh, options)?;
+            seed_joined(
+                (&mut cdt, &mut output.creases[..]),
+                uv,
+                point,
+                mesh,
+                options,
+                dec,
+            )?;
         }
         if cdt.num_vertices() == count {
             return Err(failure("source triangle preview refinement limit reached"));

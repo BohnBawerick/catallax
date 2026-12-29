@@ -1,0 +1,430 @@
+//! Solids with a face on one surface that has corners in it: a profile of pieces
+//! that meet at an angle, turned about an axis or swept along a line, and a spline
+//! patch folded at its knots. Each is drawn whole, in work that its size explains.
+#[path = "../../catallax-import/tests/common/step_file.rs"]
+mod step_file;
+
+use catallax_import::sha256_hex;
+use catallax_import::tolerant::opened::{self, BodyView};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_tolerant_body};
+use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
+use catallax_recipe::StepId;
+use std::f64::consts::PI;
+use step_file::{DOWN, File, P, X, Y, Z, flag};
+
+type Drawn = Result<PreviewMesh<String, String>, Refusal>;
+
+/// A solid, its volume, and no less than the area of its faces.
+struct Part {
+    name: String,
+    source: Vec<u8>,
+    volume: f64,
+    area: f64,
+}
+
+/// The knots of a spline whose pieces hold no more than their ends together.
+fn knots(degree: usize, controls: usize) -> String {
+    let pieces = (controls - 1) / degree;
+    let times: Vec<String> = (0..=pieces)
+        .map(|i| (degree + usize::from(i == 0 || i == pieces)).to_string())
+        .collect();
+    let at: Vec<String> = (0..=pieces).map(|i| format!("{:?}", i as f64)).collect();
+    format!("({}),({})", times.join(","), at.join(","))
+}
+
+fn curve(f: &mut File, degree: usize, controls: &[P]) -> usize {
+    let points: Vec<String> = controls
+        .iter()
+        .map(|p| format!("#{}", f.point(*p)))
+        .collect();
+    f.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',{degree},({}),.UNSPECIFIED.,.F.,.F.,{},.UNSPECIFIED.)",
+        points.join(","),
+        knots(degree, controls.len())
+    ))
+}
+
+fn back(edges: &[(usize, bool)]) -> Vec<(usize, bool)> {
+    edges.iter().rev().map(|(edge, way)| (*edge, !way)).collect()
+}
+
+/// The integral over the pieces of a plane spline of a polynomial, of degree five
+/// at most, in its place and its slope: by Gauss's three points, which is exact.
+fn over(degree: usize, controls: &[[f64; 2]], value: impl Fn([f64; 2], [f64; 2]) -> f64) -> f64 {
+    let root = 0.15f64.sqrt();
+    let points = [
+        (0.5 - root, 5. / 18.),
+        (0.5, 4. / 9.),
+        (0.5 + root, 5. / 18.),
+    ];
+    let pieces = (0..controls.len() - 1).step_by(degree);
+    pieces
+        .flat_map(|first| points.map(|(t, weight)| (first, t, weight)))
+        .map(|(first, t, weight)| {
+            let mut row = controls[first..=first + degree].to_vec();
+            while row.len() > 2 {
+                row = row
+                    .windows(2)
+                    .map(|p| [0, 1].map(|k| p[0][k] + t * (p[1][k] - p[0][k])))
+                    .collect();
+            }
+            let slope = [0, 1].map(|k| degree as f64 * (row[1][k] - row[0][k]));
+            let place = [0, 1].map(|k| row[0][k] + t * (row[1][k] - row[0][k]));
+            weight * value(place, slope)
+        })
+        .sum()
+}
+
+/// A profile of radius and height turned about the axis, all the way or half.
+fn turned(name: &str, degree: usize, profile: &[[f64; 2]], half: bool, one: bool) -> Part {
+    let mut f = File::default();
+    let across = profile.iter().map(|[r, z]| [*r, 0., *z]);
+    let across: Vec<P> = across.collect();
+    let line = curve(&mut f, degree, &across);
+    let (at, up) = (f.point([0.; 3]), f.direction(Z));
+    let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+    let round = f.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"));
+    let ends = [profile[0], profile[profile.len() - 1]];
+    let [low, high] = [(ends[0], DOWN), (ends[1], Z)]
+        .map(|([_, z], way)| f.on("PLANE", [[0., 0., z], way, X], ""));
+    let faces = if half {
+        let far: Vec<P> = across.iter().map(|[x, _, z]| [-x, 0., *z]).collect();
+            let mut corners = Corners::default();
+        let right = corners.edges(&mut f, degree, &across, one);
+        let left = corners.edges(&mut f, degree, &far, one);
+        let mut arc = |[r, z]: [f64; 2]| {
+            let [from, to] = [r, -r].map(|x| corners.at(&mut f, [x, 0., z]));
+            let circle = f.on("CIRCLE", [[0., 0., z], Z, X], &format!("{r:?}"));
+            (f.edge(from, to, circle), true)
+        };
+        let arcs = ends.map(&mut arc);
+        let chords = ends.map(|[r, z]| {
+            let ends = [[-r, 0., z], [r, 0., z]].map(|p| (corners.at(&mut f, p), p));
+            (f.segment(ends[0], ends[1]), true)
+        });
+        let flat = f.on("PLANE", [[0.; 3], [0., -1., 0.], X], "");
+        let ring = |parts: &[&[(usize, bool)]]| vec![parts.concat()];
+        [
+            f.face(low, &ring(&[&back(&arcs[..1]), &back(&chords[..1])]), true),
+            f.face(high, &ring(&[&arcs[1..], &chords[1..]]), true),
+            f.face(
+                round,
+                &ring(&[&arcs[..1], &left, &back(&arcs[1..]), &back(&right)]),
+                true,
+            ),
+            f.face(
+                flat,
+                &ring(&[&chords[..1], &right, &back(&chords[1..]), &back(&left)]),
+                true,
+            ),
+        ]
+        .to_vec()
+    } else {
+        let rims = ends.map(|[r, z]| f.rim(z, r));
+        vec![
+            f.face(low, &[vec![(rims[0], false)]], true),
+            f.face(high, &[vec![(rims[1], true)]], true),
+            f.face(round, &[vec![(rims[0], true)], vec![(rims[1], false)]], true),
+        ]
+    };
+    let widest = profile.iter().fold(0f64, |widest, [r, _]| widest.max(*r));
+    let long: f64 = profile
+        .windows(2)
+        .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
+        .sum();
+    Part {
+        name: format!("{name}, {}", if half { "half" } else { "whole" }),
+        source: f.solid(&faces),
+        volume: over(degree, profile, |[r, _], [_, dz]| PI * r * r * dz)
+            * if half { 0.5 } else { 1. },
+        area: 2. * PI * widest * (long + widest) + 2. * widest * long,
+    }
+}
+
+/// Vertices by their places.
+#[derive(Default)]
+struct Corners(Vec<(P, usize)>);
+
+impl Corners {
+    fn at(&mut self, f: &mut File, p: P) -> usize {
+        let known = self.0.iter().find(|(at, _)| at.map(f64::to_bits) == p.map(f64::to_bits));
+        if let Some((_, vertex)) = known {
+            return *vertex;
+        }
+        let vertex = f.vertex(p);
+        self.0.push((p, vertex));
+        vertex
+    }
+
+    /// An edge for each piece of a spline, or one along all of them.
+    fn edges(&mut self, f: &mut File, degree: usize, controls: &[P], one: bool) -> Vec<(usize, bool)> {
+        let step = if one { controls.len() - 1 } else { degree };
+        (0..controls.len() - 1)
+            .step_by(step)
+            .map(|first| {
+                let part = &controls[first..=first + step];
+                let ends = [part[0], part[step]].map(|p| self.at(f, p));
+                let along = curve(f, degree, part);
+                (f.edge(ends[0], ends[1], along), true)
+            })
+            .collect()
+    }
+}
+
+const DEEP: f64 = 20.;
+/// How far the back wall runs back for each millimetre along the front.
+const SLANT: f64 = 0.3;
+/// The control above the middle of a bulged roof, which is flat across its ends.
+const BULGE: f64 = 4.;
+
+#[derive(Clone, Copy, Debug)]
+enum Roof {
+    /// The profile swept along a line, its back wall aslant.
+    Swept,
+    /// A patch that bulges the other way too, its creases across its first
+    /// parameter or its second.
+    Patch { turned: bool },
+}
+
+/// A block under a roof with a profile of place and height.
+fn roofed(name: &str, degree: usize, profile: &[[f64; 2]], roof: Roof, one: bool) -> Part {
+    let mut f = File::default();
+    let slant = if matches!(roof, Roof::Swept) { SLANT } else { 0. };
+    let deep = |x: f64| DEEP + slant * x;
+    let row = |y: &dyn Fn(f64) -> f64, up: f64| -> Vec<P> {
+        profile.iter().map(|[x, z]| [*x, y(*x), z + up]).collect()
+    };
+    let (near, far) = (row(&|_| 0., 0.), row(&deep, 0.));
+    let last = near.len() - 1;
+    let surface = match roof {
+        Roof::Swept => {
+            let line = curve(&mut f, degree, &near);
+            let way = f.direction(Y);
+            let way = f.add(format!("VECTOR('',#{way},1.)"));
+            f.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{line},#{way})"))
+        }
+        Roof::Patch { turned } => {
+            let rows = [near.clone(), row(&|_| DEEP / 2., BULGE), far.clone()];
+            let ids = rows.map(|row| row.iter().map(|p| f.point(*p)).collect::<Vec<_>>());
+            let listed = |ids: Vec<usize>| {
+                let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+                format!("({})", ids.join(","))
+            };
+            let along = |i: usize| ids.iter().map(|row| row[i]).collect();
+            let net: Vec<String> = if turned {
+                ids.iter().map(|row| listed(row.clone())).collect()
+            } else {
+                (0..=last).map(|i| listed(along(i))).collect()
+            };
+            let split = |knots: String| {
+                let (times, at) = knots.split_once("),").unwrap();
+                (format!("{times})"), at.to_string())
+            };
+            let mut ways = [(degree, split(knots(degree, last + 1))), (2, split(knots(2, 3)))];
+            if turned {
+                ways.reverse();
+            }
+            let [(du, (tu, ku)), (dv, (tv, kv))] = ways;
+            f.add(format!(
+                "B_SPLINE_SURFACE_WITH_KNOTS('',{du},{dv},({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+                 {tu},{tv},{ku},{kv},.UNSPECIFIED.)",
+                net.join(",")
+            ))
+        }
+    };
+    let mut corners = Corners::default();
+    let front = corners.edges(&mut f, degree, &near, one);
+    let behind = corners.edges(&mut f, degree, &far, one);
+    let mut sides = [0, last].map(|i| match roof {
+        Roof::Swept => {
+            let ends = [near[i], far[i]].map(|p| (corners.at(&mut f, p), p));
+            (f.segment(ends[0], ends[1]), true)
+        }
+        Roof::Patch { .. } => {
+            let [x, y, z] = near[i];
+            let bow = [near[i], [x, y + DEEP / 2., z + BULGE], far[i]];
+            corners.edges(&mut f, 2, &bow, true)[0]
+        }
+    });
+    let floor = [near[0], near[last], far[last], far[0]].map(|[x, y, _]| [x, y, 0.]);
+    let mut line = |[from, to]: [P; 2]| {
+        let ends = [from, to].map(|p| (corners.at(&mut f, p), p));
+        (f.segment(ends[0], ends[1]), true)
+    };
+    let base: Vec<_> = (0..4).map(|i| line([floor[i], floor[(i + 1) % 4]])).collect();
+    let tops = [near[0], near[last], far[last], far[0]];
+    let posts: Vec<_> = (0..4).map(|i| line([floor[i], tops[i]])).collect();
+    let [left, right] = &mut sides;
+    let (left, right) = (*left, *right);
+    let walls = [front.clone(), vec![right], back(&behind), back(&[left])];
+    let mut faces = Vec::new();
+    for (i, wall) in walls.iter().enumerate() {
+        let next = (i + 1) % 4;
+        let along: P = std::array::from_fn(|k| floor[next][k] - floor[i][k]);
+        let length = along[0].hypot(along[1]);
+        let along = along.map(|c| c / length);
+        let plane = f.on("PLANE", [floor[i], [along[1], -along[0], 0.], along], "");
+        let ring = [vec![base[i], posts[next]], back(wall), back(&[posts[i]])].concat();
+        faces.push(f.face(plane, &[ring], true));
+    }
+    let plane = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    faces.push(f.face(plane, &[back(&base)], true));
+    let up = !matches!(roof, Roof::Patch { turned: true });
+    faces.push(f.face(surface, &[walls.concat()], up));
+    let bulge = if matches!(roof, Roof::Swept) { 0. } else { BULGE / 3. };
+    let wide = profile[last][0] - profile[0][0];
+    let high = profile.iter().fold(0f64, |high, [_, z]| high.max(*z)) + BULGE;
+    let long: f64 = profile
+        .windows(2)
+        .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
+        .sum();
+    let furthest = deep(profile[last][0]) + BULGE;
+    Part {
+        name: format!("{name}, {roof:?}, up {}", flag(up)),
+        source: f.solid(&faces),
+        volume: over(degree, profile, |[x, z], [dx, _]| (z + bulge) * deep(x) * dx),
+        area: (wide + long) * furthest + 2. * high * (2. * wide + furthest),
+    }
+}
+
+/// Profiles by name, degree and controls. The last has knots where it could turn a
+/// corner and none where it does.
+fn profiles() -> [(&'static str, usize, Vec<[f64; 2]>); 4] {
+    [
+        // A groove as deep as it is in a rolled bar, in a long smooth one.
+        (
+            "groove",
+            1,
+            vec![[20., 0.], [20., 9.], [19.8, 9.2], [19.8, 9.4], [20., 9.6], [20., 16.]],
+        ),
+        ("steps", 1, vec![[14., 0.], [20., 3.], [15., 7.], [19., 8.], [12., 13.]]),
+        (
+            "bows",
+            2,
+            vec![[14., 0.], [19., 2.], [15., 5.], [20., 8.], [16., 10.], [17., 12.], [13., 15.]],
+        ),
+        ("straight", 1, vec![[20., 0.], [18., 4.], [16., 8.], [14., 12.]]),
+    ]
+}
+
+fn parts() -> Vec<Part> {
+    let mut parts = Vec::new();
+    for (name, degree, profile) in profiles() {
+        parts.push(turned(name, degree, &profile, false, false));
+        for one in [false, true] {
+            let name = format!("{name}, one edge {one}");
+            parts.push(turned(&name, degree, &profile, true, one));
+            // The same profile laid down: its heights are the places along it.
+            let laid: Vec<[f64; 2]> = profile.iter().map(|[r, z]| [*z, *r]).collect();
+            for roof in [
+                Roof::Swept,
+                Roof::Patch { turned: false },
+                Roof::Patch { turned: true },
+            ] {
+                parts.push(roofed(&name, degree, &laid, roof, one));
+            }
+        }
+    }
+    parts
+}
+
+fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
+    let dec = &mut Decider::default();
+    let step = StepId::new("creased").unwrap();
+    let digest = sha256_hex(&part.source);
+    let opened = with_operation_budget(20_000_000, || {
+        opened::open_step(&part.source, &digest, &step, Default::default(), dec)
+    });
+    let opened = opened.0.unwrap();
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("{}: {:?}", part.name, opened.first_refusal());
+    };
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse(chord).unwrap(),
+        angular_deviation: None,
+        max_vertices: 1_000_000,
+    };
+    with_operation_budget(allowance, || preview_tolerant_body(import, body, &options, dec))
+}
+
+fn cross(a: P, b: P) -> P {
+    std::array::from_fn(|k| {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        a[i] * b[j] - a[j] * b[i]
+    })
+}
+
+fn volume(drawn: &PreviewMesh<String, String>) -> f64 {
+    let triangles = drawn.triangles.iter();
+    triangles
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|index| drawn.positions[index]);
+            (0..3).map(|k| a[k] * cross(b, c)[k]).sum::<f64>() / 6.
+        })
+        .sum()
+}
+
+/// Whether every side of the drawn solid has one triangle on either hand.
+fn whole(drawn: &PreviewMesh<String, String>) -> bool {
+    let mut sides = std::collections::BTreeMap::new();
+    for triangle in &drawn.triangles {
+        let [a, b, c] = triangle.vertices;
+        for side in [(a, b), (b, c), (c, a)] {
+            *sides.entry(side).or_insert(0) += 1;
+        }
+    }
+    drawn.omitted.is_empty()
+        && !sides.is_empty()
+        && sides
+            .iter()
+            .all(|(&(a, b), &count)| count == 1 && sides.get(&(b, a)) == Some(&1))
+}
+
+/// A triangle within the target of its face takes away or adds no more than the
+/// target over its area.
+#[test]
+fn a_surface_with_corners_in_it_is_drawn_whole_in_little_work() {
+    let mut wrong = Vec::new();
+    for part in parts() {
+        for chord in ["0.1", "0.01"] {
+            let (found, work) = drawn(&part, chord, 20_000_000);
+            let room = chord.parse::<f64>().unwrap() * part.area;
+            let said = match &found {
+                Ok(mesh) => format!(
+                    "{} triangles, {} of {}, whole {}, left out {:?}",
+                    mesh.triangles.len(),
+                    volume(mesh),
+                    part.volume,
+                    whole(mesh),
+                    mesh.omitted
+                ),
+                Err(refusal) => format!("{refusal:?}"),
+            };
+            let line = format!("{} at {chord}: {said}, {work:?}", part.name);
+            println!("{line}");
+            let right = found
+                .is_ok_and(|mesh| whole(&mesh) && (volume(&mesh) - part.volume).abs() < room);
+            if !right || work.exhausted {
+                wrong.push(line);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A drawing stops at its allowance and gives no shape. It tries four targets, each
+/// with the whole allowance, and all of these solids need more for the coarsest.
+#[test]
+fn an_allowance_stops_the_drawing() {
+    const ALLOWANCE: u64 = 200;
+    let mut wrong = Vec::new();
+    for part in parts() {
+        let (found, work) = drawn(&part, "0.001", ALLOWANCE);
+        let spent = work.used + work.refunded;
+        if found.is_ok() || spent > 4 * ALLOWANCE {
+            let triangles = found.map(|mesh| mesh.triangles.len());
+            wrong.push(format!("{}: {triangles:?}, {work:?}", part.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

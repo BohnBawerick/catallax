@@ -1800,8 +1800,6 @@ pub(crate) fn build(
     dec: &mut Decider,
 ) -> Result<(BodyId, Vec<ConsumedFace>, Rational), Refusal> {
     let source_faces = model.faces_of_body(body);
-    // The boundaries that several parts may come from.
-    let mut sources = Vec::new();
     let (chosen, mut components) = if !source_faces.is_empty()
         && source_faces.iter().all(|f| {
             matches!(
@@ -1812,7 +1810,6 @@ pub(crate) fn build(
         let skin = planar_skin(model, &source_faces, &BTreeSet::new())?;
         let selected = skin.resolve_faces(refs, dec)?;
         let chosen = selected.iter().map(|i| source_faces[*i]).collect();
-        sources = skin.boundaries();
         (chosen, planar(&skin, &selected, definition, dec)?)
     } else if let Some(source) = bored_source(model, &source_faces, dec)? {
         let (chosen, cell) = bored_cell(model, &source, refs, definition, dec)?;
@@ -1889,8 +1886,6 @@ pub(crate) fn build(
         for (i, cell) in components.iter().enumerate() {
             keep[i] = cell.anchored(definition, dec)?;
         }
-        let origins: Vec<BTreeSet<Origin>> = components.iter().map(Cell::origins).collect();
-        keep = crate::draft::arrangement::retained(&keep, &origins, &sources)?;
     }
     let mut result = input;
     result.lumps.clear();

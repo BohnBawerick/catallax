@@ -1231,19 +1231,24 @@ fn an_empty_result_reports_the_same_removed_faces_in_both_kernels() {
         ),
         ("P-N", 3, vec![countersunk_wall(), countersink()]),
     ] {
-        let mut source = fixture(name);
-        source["steps"][draft]["keep_regions"] = json!([]);
-        let source = recipe(&source);
-        let built = evaluate(&source, &mut Decider::default()).unwrap();
-        assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
-        let plan = Plan::compile_checked(&source, &mut Decider::default()).unwrap();
-        assert!(plan.is_proven_empty());
-        let native = history(&built.consumed);
-        assert_eq!(native.len(), 6 + walls.len(), "{name}");
-        for wall in &walls {
-            assert!(native.iter().any(|(removed, _)| removed.contains(wall)));
+        let neutral: &dyn Fn(&mut Json) =
+            &|s| s["steps"][draft]["neutral"]["point"][2] = json!("100");
+        let keep: &dyn Fn(&mut Json) = &|s| s["steps"][draft]["keep_regions"] = json!([]);
+        for edit in [neutral, keep] {
+            let mut source = fixture(name);
+            edit(&mut source);
+            let source = recipe(&source);
+            let built = evaluate(&source, &mut Decider::default()).unwrap();
+            assert_eq!(built.model.body(built.result).kind, BodyKind::Empty);
+            let plan = Plan::compile_checked(&source, &mut Decider::default()).unwrap();
+            assert!(plan.is_proven_empty());
+            let native = history(&built.consumed);
+            assert_eq!(native.len(), 6 + walls.len(), "{name}");
+            for wall in &walls {
+                assert!(native.iter().any(|(removed, _)| removed.contains(wall)));
+            }
+            assert_eq!(history(plan.consumed_faces()), native, "{name}");
         }
-        assert_eq!(history(plan.consumed_faces()), native, "{name}");
     }
 }
 

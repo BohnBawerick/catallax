@@ -33,8 +33,6 @@ mod boolean;
 mod bound;
 mod chart;
 mod check;
-mod draft;
-mod draft_check;
 mod drill;
 pub(super) mod fitted;
 mod gate;
@@ -65,7 +63,6 @@ mod write;
 
 pub use blend::Blend;
 pub use boolean::Kind as BooleanKind;
-pub use draft::Draft;
 pub use drill::DrillBand;
 pub use split::EditSheet;
 pub use start::HoleStart;
@@ -472,25 +469,6 @@ impl EditSolid {
         }
         .solid(dec)?;
         let kept = gate::written(&solid, dec)?;
-        Ok(Self {
-            solid,
-            kept: Some(std::sync::Arc::new(kept)),
-            copies: None,
-        })
-    }
-
-    /// Tilts the chosen walls about a neutral plane (RECIPE.md section 4.10). The
-    /// faces beside them stay on their surfaces and end where the walls are now.
-    /// Lumps that do not come to the neutral plane go, or those that hold none of
-    /// the points in `keep`.
-    pub fn draft(
-        &self,
-        faces: &[FaceRef],
-        draft: &Draft,
-        keep: Option<&[[f64; 3]]>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let (solid, kept) = draft::draft(&self.solid, faces, draft, keep, dec)?;
         Ok(Self {
             solid,
             kept: Some(std::sync::Arc::new(kept)),

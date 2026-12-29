@@ -23,6 +23,12 @@ pub enum CurveKind {
     PatchPair,
     /// Half-line including its apex.
     Ray,
+    /// Parabola.
+    Parabola,
+    /// One branch of a hyperbola.
+    Hyperbola,
+    /// A curve beside another.
+    Offset,
 }
 
 /// A line `origin + t dir`.
@@ -281,6 +287,8 @@ pub enum Curve {
     PatchPair(crate::PatchPairCurve),
     /// Half-line with a forward domain on its carrier.
     Ray(Ray),
+    /// A curve known by its parameters alone.
+    Charted(crate::ChartedCurve),
 }
 
 impl Curve {
@@ -295,6 +303,7 @@ impl Curve {
             Self::BSpline(_) => CurveKind::BSpline,
             Self::PatchSection(_) => CurveKind::PatchSection,
             Self::PatchPair(_) => CurveKind::PatchPair,
+            Self::Charted(curve) => curve.kind(),
         }
     }
 
@@ -318,7 +327,8 @@ impl Curve {
             Self::Intersection(_)
             | Self::BSpline(_)
             | Self::PatchSection(_)
-            | Self::PatchPair(_) => {
+            | Self::PatchPair(_)
+            | Self::Charted(_) => {
                 return None;
             }
         };
@@ -343,6 +353,9 @@ impl Curve {
         if let Self::BSpline(curve) = self {
             return curve.has_rational_definition();
         }
+        if let Self::Charted(curve) = self {
+            return curve.has_rational_definition();
+        }
         self.definition_fields().is_some_and(|fields| {
             fields
                 .into_iter()
@@ -364,6 +377,9 @@ impl Curve {
             return a.same_definition(b);
         }
         if let (Self::PatchPair(a), Self::PatchPair(b)) = (self, other) {
+            return a.same_definition(b);
+        }
+        if let (Self::Charted(a), Self::Charted(b)) = (self, other) {
             return a.same_definition(b);
         }
         match (self.definition_fields(), other.definition_fields()) {
@@ -414,7 +430,9 @@ impl Curve {
                 store.implicit(c.surfaces[0])?.clone(),
                 store.implicit(c.surfaces[1])?.clone(),
             ],
-            Self::BSpline(_) | Self::PatchSection(_) | Self::PatchPair(_) => return None,
+            Self::BSpline(_) | Self::PatchSection(_) | Self::PatchPair(_) | Self::Charted(_) => {
+                return None;
+            }
         })
     }
 
@@ -427,6 +445,7 @@ impl Curve {
             Self::BSpline(curve) => curve.is_closed(),
             Self::PatchSection(curve) => Some(curve.is_closed()),
             Self::PatchPair(curve) => Some(curve.is_closed()),
+            Self::Charted(curve) => curve.is_closed(),
         }
     }
 
@@ -455,7 +474,7 @@ impl Curve {
                 minor_sq: c.minor_sq.clone(),
             }),
             Self::BSpline(curve) => Self::BSpline(curve.transformed(pose)),
-            Self::PatchSection(_) | Self::PatchPair(_) => {
+            Self::PatchSection(_) | Self::PatchPair(_) | Self::Charted(_) => {
                 return crate::Isometry::from(pose).curve(self);
             }
             Self::Intersection(_) => return None,
@@ -505,6 +524,7 @@ impl Curve {
                 return Ok(None);
             }
             Self::BSpline(curve) => return curve.evaluate(t, dec).map(Some),
+            Self::Charted(curve) => return curve.evaluate(t, dec),
         };
         Ok(Some(
             EllipseFrame::new(center, normal, reference, major, minor, precision, dec)?.at(t),
@@ -512,6 +532,7 @@ impl Curve {
     }
 
     /// Exact parameter-origin point, retaining expressions and meeting definitions.
+    /// A curve beside another has none: it answers with that of the other.
     pub fn parameter_origin(&self, store: &GeomStore) -> Point3 {
         match self {
             Self::Line(c) | Self::Ray(Ray(c)) => c.origin.clone(),
@@ -524,6 +545,12 @@ impl Curve {
             Self::BSpline(curve) => curve.control(0).clone(),
             Self::PatchSection(curve) => curve.endpoints()[0].clone(),
             Self::PatchPair(curve) => curve.endpoints()[0].clone(),
+            Self::Charted(crate::ChartedCurve::Parabola(c)) => c.vertex.clone(),
+            Self::Charted(crate::ChartedCurve::Hyperbola(c)) => c.center.plus(
+                &c.major_dir
+                    .scaled(&(&c.major_sq / &c.major_dir.norm_squared()).sqrt()),
+            ),
+            Self::Charted(crate::ChartedCurve::Offset(c)) => c.basis().parameter_origin(store),
         }
     }
 }

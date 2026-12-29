@@ -210,10 +210,11 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(
-                stated(which).contains(&tolerance),
-                "{which} {name}: {tolerance}"
-            );
+            // The loose corner alone carries what it is off, and a round or a
+            // bevel along its edge takes the corner away.
+            let gone = which == "sampled" && matches!(name, "fillet" | "chamfer");
+            let stated = if gone { 0.0..0.01 } else { stated(which) };
+            assert!(stated.contains(&tolerance), "{which} {name}: {tolerance}");
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");

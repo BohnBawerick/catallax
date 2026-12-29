@@ -149,7 +149,9 @@ pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal>
     let mut pending: Vec<&Param> = e.parts.iter().flat_map(|(_, a)| a).collect();
     while let Some(p) = pending.pop() {
         let work = match p {
-            Param::Number(s) | Param::Str(s) | Param::Enum(s) => s.len() as u64 + 1,
+            // By the time it takes: a number of a usual length is read in less
+            // than a unit, and only a very long one costs more.
+            Param::Number(s) | Param::Str(s) | Param::Enum(s) => 1 + s.len() as u64 / 16,
             _ => 1,
         };
         dec.charge_work(work)

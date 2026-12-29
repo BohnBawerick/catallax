@@ -25,11 +25,7 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
-use super::{
-    admission,
-    opened::{BodyView, OpenedStep},
-};
-use crate::geometry_source::AngleUnit;
+use super::opened::{BodyView, OpenedStep};
 
 mod apart;
 mod blend;
@@ -38,6 +34,7 @@ mod bound;
 mod chart;
 mod check;
 mod drill;
+pub(super) mod fitted;
 mod gate;
 pub(super) mod geom;
 mod iges;
@@ -45,7 +42,6 @@ mod level;
 mod outline;
 mod parts;
 mod profile;
-mod read;
 mod roll;
 mod roots;
 mod section;
@@ -54,6 +50,8 @@ mod sheet;
 mod solid;
 mod start;
 mod strip;
+mod swept;
+mod taken;
 mod turned;
 mod wedge;
 mod write;
@@ -124,10 +122,9 @@ impl EditSolid {
             }]
         };
         let mut solid = Solid::default();
-        let mut angles = None;
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                solid.append(&opened_body(opened, index, &origin, &mut angles, dec)?);
+                solid.append(&opened_body(opened, index, &origin, dec)?);
             }
         }
         if solid.faces.is_empty() {
@@ -164,7 +161,7 @@ impl EditSolid {
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
-            solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
+            solid: taken::taken(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
             kept: None,
             copies: None,
         })
@@ -562,37 +559,38 @@ impl EditSolid {
     }
 }
 
-/// Reads one body of an opened file, whichever way it was opened. `angles` is
-/// the file's plane-angle unit once a body has needed it: finding it reads the
-/// whole file, however many bodies there are.
+/// Takes one body of an opened file from the model, whichever way it was opened.
 fn opened_body(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
-    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     match opened.body(index) {
-        Some(BodyView::Tolerant { import, body }) => read::source_body(
-            import.bodies()[body].definition(),
-            import.parsed_source(),
-            import.source().mm_per_unit(),
-            import.angles(),
-            origin,
-            dec,
-        ),
         Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
-            Err(refusal) if refusal.code == "tolerant.geometry" => {
-                source_part(opened, index, origin, angles, dec)
-            }
-            read => read,
+            Err(refusal) if refusal.code == "tolerant.geometry" => {}
+            read => return read,
         },
-        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, angles, dec),
-        Some(BodyView::Surfaces { .. }) | None => Err(refuse(
-            "tolerant.open",
-            "the imported body is not a closed solid",
-        )),
+        Some(BodyView::Tolerant { .. } | BodyView::Certified { .. }) => {}
+        Some(BodyView::Surfaces { .. }) | None => {
+            return Err(refuse(
+                "tolerant.open",
+                "the imported body is not a closed solid",
+            ));
+        }
     }
+    let filled = opened.solid(index, dec).map_err(from_import)?;
+    let names: BTreeMap<_, _> = filled
+        .faces
+        .iter()
+        .map(|(name, face)| (*face, name.as_str()))
+        .collect();
+    taken::taken(
+        &filled.model,
+        filled.body,
+        &|face| origin(names[&face]),
+        dec,
+    )
 }
 
 /// Face colours and layers by face name, and body names by position, for
@@ -625,9 +623,8 @@ pub fn write_iges<W: std::io::Write>(
     let mut bodies = Vec::new();
     // No reader keeps a resolution finer than this.
     let mut tolerance = 1e-9f64;
-    let mut angles = None;
     for index in 0..opened.bodies().len() {
-        let solid = opened_body(opened, index, &origin, &mut angles, dec)?;
+        let solid = opened_body(opened, index, &origin, dec)?;
         tolerance = tolerance.max(solid.tolerance());
         bodies.push(iges::body(
             &solid,
@@ -644,38 +641,14 @@ fn numerical(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    read::definition(
-        body.definition(),
-        &|kind, key| {
-            body.stored_tolerance(kind, key)
-                .map_or(0.0, |t| t.mm().to_f64_nearest())
-        },
-        origins,
-        dec,
-    )
-}
-
-/// A body as its file declares it.
-fn source_part(
-    opened: &OpenedStep,
-    index: usize,
-    origin: &dyn Fn(&str) -> Vec<Origin>,
-    angles: &mut Option<AngleUnit>,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    let parsed = opened
-        .parsed_source()
-        .ok_or_else(|| refuse("tolerant.open", "the file's own geometry was not kept"))?;
-    if angles.is_none() {
-        let (_, _, contexts) = parsed
-            .native_inventory(dec)
-            .map_err(|e| from_import(e.into()))?;
-        *angles = Some(admission::source_angles(&contexts).map_err(from_import)?);
-    }
-    let angles = angles.as_ref().expect("just read");
-    let source = opened.source();
-    let body = source.bodies()[index]
-        .materialize(dec)
-        .map_err(from_import)?;
-    read::source_body(&body, parsed, source.mm_per_unit(), angles, origin, dec)
+    // The model's faces are in the order of the definition's.
+    let (model, id) = body.solid();
+    let mut faces = model.faces_of_body(id);
+    faces.sort_unstable();
+    let names: BTreeMap<_, _> = faces
+        .into_iter()
+        .zip(&body.definition().faces)
+        .map(|(face, own)| (face, own.key.as_str()))
+        .collect();
+    taken::taken(model, id, &|face| origins(names[&face]), dec)
 }

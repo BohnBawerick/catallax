@@ -9,9 +9,9 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
-use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened};
 use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use serde_json::{Value, json};
@@ -32,9 +32,9 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
-/// The tolerance in millimetres that a result of either block states: the corner is
-/// put where its three flats meet.
-const STATED: std::ops::Range<f64> = 0.0..1e-6;
+/// The tolerance in millimetres that a result of either block states: how far the corner
+/// went to where its three flats meet.
+const STATED: std::ops::Range<f64> = 0.003..0.0034;
 
 struct Part {
     bytes: &'static [u8],
@@ -5543,7 +5543,7 @@ fn a_file_is_read_after_its_proofs_ran_out() {
 /// through the tolerant opening as the same solid.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
-    use catallax_import::tolerant::edit::{IgesAppearance, weigh_opened, write_iges};
+    use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
     let pi = std::f64::consts::PI;
     let loose = part(tube([10.0, 6.0], 2).leak());
     let block = part(NUMERICAL);
@@ -5609,11 +5609,32 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         .collect();
     assert_eq!(placed.len(), 15);
     assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
-    // The edges go with their corners, so nothing is off its flats any more.
-    assert!(matches!(
-        part.opened.body(0),
-        Some(BodyView::Certified { .. })
-    ));
+    // The edges go with their corners, so nothing is off its flats any more. How far that
+    // took the corners is what the body and its weight are known to.
+    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
+        panic!("{:?}", part.opened.bodies()[0]);
+    };
+    let known = import.bodies()[body].definition().maximum_tolerance_mm();
+    assert!(placed.iter().all(|far| *far <= known.to_f64_nearest()));
+    let again = |bytes: &[u8]| {
+        let (sha, step) = (
+            catallax_import::sha256_hex(bytes),
+            StepId::new("again").unwrap(),
+        );
+        let dec = &mut Decider::default();
+        open_step(bytes, &sha, &step, Default::default(), dec).unwrap()
+    };
+    let holds = |name: &str, opened: &OpenedStep, drawn: f64| {
+        let (weight, _) = weigh_opened(opened, 0, 1e-9, &mut Decider::default()).unwrap();
+        let found = weight.volume;
+        assert!(
+            (found.value - drawn).abs() <= found.error && found.error < 3.0,
+            "{name}: {found:?} for {drawn}"
+        );
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{name}");
+    };
+    let drawn = 30.0 * 40.0 * 20.0 - 30.0 * 16.0 * 14.0;
+    holds("opened", &part.opened, drawn);
     let tool = |at: [&str; 3]| {
         json!({"id": "tool", "op": "block", "size": ["200", "200", "200"], "pose": {
             "rotation": ["1", "0.39952486286338", "-0.12852536154201", "-0.05134907744454"],
@@ -5644,7 +5665,13 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         // The floor leans by 0.0002 mm over 480 square millimetres.
         let found = volume(&result);
         assert!((found - expected).abs() < 0.3, "{name}: {found}");
+        holds(name, result.opened(), expected);
+        holds(name, &again(result.step_bytes().unwrap()), expected);
     }
+    // A copy of the part as it was opened knows it too, though its own corners are where
+    // its flats meet.
+    let copy = import.export_body(body, &mut Decider::default()).unwrap();
+    holds("a copy", &again(&copy.into_bytes()), drawn);
     // The same with the plane of the floor alone.
     for (keep, expected) in [("above", walls), ("below", floor)] {
         let split = json!({"id": "cut", "op": "split", "target": "part",

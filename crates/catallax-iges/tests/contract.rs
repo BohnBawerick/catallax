@@ -357,7 +357,7 @@ fn sector_angular_slant_and_scale_errors_are_added_and_enforced() {
 
 #[test]
 fn unsupported_sector_definitions_refuse_atomically() {
-    for (kind, angle) in [("uncovered-cone", "90"), ("apex-cone", "90")] {
+    for (kind, angle) in [("uncovered-cone", "90"), ("uncovered-cone", "270")] {
         let (m, b) = sector(kind, angle);
         let mut sink = b"retained artifact".to_vec();
         assert!(matches!(

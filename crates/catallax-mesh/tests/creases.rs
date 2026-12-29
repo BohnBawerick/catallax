@@ -1,12 +1,16 @@
 //! Solids with a face on one surface that has corners in it: a profile of pieces
 //! that meet at an angle, turned about an axis or swept along a line, and a spline
 //! patch folded at its knots. Each is drawn whole, in work that its size explains.
+//! And walls whose level edges bend in the parameters of their surface.
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_numerical_body, preview_tolerant_body};
+use catallax_mesh::{
+    PreviewMesh, PreviewOptions, preview_mesh_body, preview_numerical_body, preview_step,
+    preview_tolerant_body,
+};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -461,7 +465,7 @@ fn cross(a: P, b: P) -> P {
     })
 }
 
-fn volume(drawn: &PreviewMesh<String, String>) -> f64 {
+fn volume<F, E>(drawn: &PreviewMesh<F, E>) -> f64 {
     let triangles = drawn.triangles.iter();
     triangles
         .map(|triangle| {
@@ -472,7 +476,7 @@ fn volume(drawn: &PreviewMesh<String, String>) -> f64 {
 }
 
 /// Whether every side of the drawn solid has one triangle on either hand.
-fn whole(drawn: &PreviewMesh<String, String>) -> bool {
+fn whole<F, E>(drawn: &PreviewMesh<F, E>) -> bool {
     let mut sides = std::collections::BTreeMap::new();
     for triangle in &drawn.triangles {
         let [a, b, c] = triangle.vertices;
@@ -539,4 +543,218 @@ fn an_allowance_stops_the_drawing() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A block 15 by 20 by 10 whose front is one spline surface. Its second parameter runs
+/// straight up, from a height that goes up and down along the first by `rise`. So the
+/// level edges at the top and the bottom are bent in its parameters. The front bows out
+/// by `bow` at each control. All pieces of its profile have as much of the first
+/// parameter, however long they are.
+fn walled(name: &str, degree: usize, [x, rise, bow]: [&[f64]; 3]) -> Part {
+    const HIGH: f64 = 10.;
+    let mut f = File::default();
+    let count = x.len();
+    let last = count - 1;
+    let ids: Vec<String> = (0..count)
+        .map(|i| {
+            let [low, high] = [-20., 30.].map(|z| f.point([x[i], 0. - bow[i], rise[i] + z]));
+            format!("(#{low},#{high})")
+        })
+        .collect();
+    let profile: Vec<P> = (0..count).map(|i| [x[i], 0. - bow[i], 0.]).collect();
+    let along = knots(degree, &profile);
+    let (times, _) = along.split_once("),").unwrap();
+    let at: Vec<String> = (0..=last / degree).map(|at| format!("{at}.")).collect();
+    let at = at.join(",");
+    let front = f.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',{degree},1,({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+         {times}),(2,2),({at}),(0.,1.),.UNSPECIFIED.)",
+        ids.join(",")
+    ));
+    let floor = [
+        [x[0], 0., 0.],
+        [x[last], 0., 0.],
+        [x[last], DEEP, 0.],
+        [x[0], DEEP, 0.],
+    ];
+    let up = |[x, y, _]: P| [x, y, HIGH];
+    let mut corners = Corners::default();
+    let mut line = |f: &mut File, [from, to]: [P; 2]| {
+        let ends = [from, to].map(|p| (corners.at(f, p), p));
+        (f.segment(ends[0], ends[1]), true)
+    };
+    let posts = floor.map(|p| line(&mut f, [p, up(p)]));
+    let [mut low, mut high]: [Vec<_>; 2] = [0., HIGH].map(|z| {
+        let place = |i: usize| [floor[i][0], floor[i][1], z];
+        (0..4)
+            .map(|i| line(&mut f, [place(i), place((i + 1) % 4)]))
+            .collect()
+    });
+    if bow.iter().any(|bow| *bow > 0.) {
+        for (row, z) in [(&mut low, 0.), (&mut high, HIGH)] {
+            let part: Vec<P> = profile.iter().map(|[x, y, _]| [*x, *y, z]).collect();
+            row[0] = corners.edges(&mut f, degree, &part, true)[0];
+        }
+    }
+    let mut faces = Vec::new();
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        let ring = [
+            vec![low[i], posts[next]],
+            back(&high[i..=i]),
+            back(&posts[i..=i]),
+        ]
+        .concat();
+        let surface = if i == 0 {
+            front
+        } else {
+            let way = [[1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.]][i];
+            f.on("PLANE", [floor[i], [way[1], -way[0], 0.], way], "")
+        };
+        faces.push(f.face(surface, &[ring], true));
+    }
+    let [floor, roof] =
+        [(0., DOWN), (HIGH, Z)].map(|(z, way)| f.on("PLANE", [[0., 0., z], way, X], ""));
+    faces.push(f.face(floor, &[back(&low)], true));
+    faces.push(f.face(roof, &[high], true));
+    let across: Vec<[f64; 2]> = x.iter().zip(bow).map(|(x, bow)| [*x, *bow]).collect();
+    let deep = DEEP + bow.iter().fold(0f64, |most, bow| most.max(*bow));
+    Part {
+        name: name.into(),
+        source: f.solid(&faces),
+        volume: HIGH * over(degree, &across, |[_, bow], [dx, _]| (DEEP + bow) * dx),
+        area: 2. * (x[last] * deep + x[last] * HIGH + deep * HIGH) * 1.5,
+        straight: None,
+    }
+}
+
+/// What is wrong of a part as it opens at some targets, and drawn from its file at
+/// others: a face that is missing, a side that is open, or a volume further off than the
+/// target over the faces.
+fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
+    type Found = Result<(bool, f64, usize, String), Refusal>;
+    fn seen<F, E>(mesh: Result<PreviewMesh<F, E>, Refusal>) -> Found {
+        mesh.map(|m| {
+            let left_out = m.omitted.iter().map(|part| part.reason().detail.as_str());
+            let left_out = left_out.collect::<Vec<_>>().join(", ");
+            (whole(&m), volume(&m), m.triangles.len(), left_out)
+        })
+    }
+    let dec = &mut Decider::default();
+    let digest = sha256_hex(&part.source);
+    let step = StepId::new("bent").unwrap();
+    let opened = with_operation_budget(20_000_000, || {
+        opened::open_step(&part.source, &digest, &step, Default::default(), dec)
+    });
+    let opened = opened.0.unwrap();
+    let mut wrong = Vec::new();
+    let mut judge = |way: &str, chord: &str, found: Found| {
+        let line = format!(
+            "{} by {way} at {chord}: {found:?} of {}",
+            part.name, part.volume
+        );
+        println!("{line}");
+        let room = chord.parse::<f64>().unwrap() * part.area;
+        if !found.is_ok_and(|(whole, volume, ..)| whole && (volume - part.volume).abs() < room) {
+            wrong.push(line);
+        }
+    };
+    let options = |chord: &str| PreviewOptions {
+        chord_tolerance: Rational::parse(chord).unwrap(),
+        angular_deviation: None,
+        max_vertices: 1_000_000,
+    };
+    for chord in opened_at {
+        let options = options(chord);
+        let (way, found) = with_operation_budget(20_000_000, || match opened.body(0) {
+            Some(BodyView::Certified { model, body }) => {
+                ("exact", seen(preview_mesh_body(model, body, &options, dec)))
+            }
+            Some(BodyView::Tolerant { import, body }) => (
+                "body",
+                seen(preview_tolerant_body(import, body, &options, dec)),
+            ),
+            Some(BodyView::Numerical(body)) => (
+                "numerical body",
+                seen(preview_numerical_body(body, &options, dec)),
+            ),
+            _ => panic!("{} is no solid", part.name),
+        })
+        .0;
+        judge(way, chord, found);
+    }
+    for chord in file_at {
+        let drawn = || preview_step(&part.source, &options(chord), dec);
+        let found = with_operation_budget(100_000_000, drawn).0;
+        judge("file", chord, seen(found.map(|drawn| drawn.mesh)));
+    }
+    wrong
+}
+
+/// The level edges of these walls cross their own chord in the parameters, some just in
+/// its middle, or turn there at a corner of the surface.
+#[test]
+fn a_wall_whose_level_edge_bends_in_its_parameters_is_drawn_whole() {
+    let flat = [0.; 4];
+    let thirds = [0., 5., 10., 15.];
+    let bowed = [0., 2., 2., 0.];
+    let both = [0., 4., -4., 0.];
+    let parts = [
+        walled("both ways", 3, [&thirds, &both, &flat]),
+        walled("both ways, bowed", 3, [&thirds, &both, &bowed]),
+        walled(
+            "both ways, little bowed",
+            3,
+            [&thirds, &both, &[0., 0.02, 0.02, 0.]],
+        ),
+        walled("uneven", 3, [&[0., 1., 4., 15.], &[0., 6., -3., 0.], &flat]),
+        walled("corners", 1, [&thirds, &both, &flat]),
+        walled("one corner", 1, [&[0., 4.7, 15.], &[0., 4., 0.], &[0.; 3]]),
+        walled(
+            "corner in the middle of a bend",
+            2,
+            [&[0., 2., 5., 8., 15.], &[0., 5., 1., -6., 0.], &[0.; 5]],
+        ),
+    ];
+    let targets = ["0.1", "0.01", "0.001"];
+    let wrong: Vec<String> = parts
+        .iter()
+        .flat_map(|part| wrong(part, &targets, &targets))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Walls whose parameters run as unevenly as chance makes them, by up to some hundred
+/// times from one control to the next, and all of a sudden at the corner in the middle.
+/// Their level edges lean against the parameters, or go up and down in them.
+#[test]
+fn a_wall_is_drawn_whole_however_unevenly_its_parameters_run() {
+    let mut state = 20_261_229u64;
+    let mut chance = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 40) as f64 / (1u64 << 24) as f64
+    };
+    let mut found = Vec::new();
+    for i in 0..30 {
+        let steps: Vec<f64> = (0..6).map(|_| chance().powi(3) + 0.004).collect();
+        let long: f64 = steps.iter().sum();
+        let mut x = vec![0.];
+        for step in &steps {
+            x.push(x[x.len() - 1] + 15. * step / long);
+        }
+        let lean = 1.2 * (chance() - 0.5);
+        let up = if i % 2 == 0 { 0. } else { 6. };
+        let rise: Vec<f64> = x.iter().map(|x| lean * x + up * (chance() - 0.5)).collect();
+        let out = if i % 3 == 0 { 2. } else { 0. };
+        let mut bow: Vec<f64> = (0..7).map(|_| out * chance()).collect();
+        (bow[0], bow[6]) = (0., 0.);
+        let part = walled(&format!("wall {i}"), 3, [&x, &rise, &bow]);
+        let targets = [
+            "0.05", "0.02", "0.0085", "0.0064", "0.0043", "0.0021", "0.001",
+        ];
+        found.extend(wrong(&part, &targets, &targets[1..2]));
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

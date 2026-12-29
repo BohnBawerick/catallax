@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use catallax_measure::weigh::{self, Boundary, Carrier, Path, RoundSkin, Way, Weight};
+use catallax_measure::weigh::{self, Boundary, Carrier, Measured, Path, RoundSkin, Way, Weight};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::Jet;
 
@@ -102,17 +102,22 @@ impl Solid {
     /// Refuses a closed solid that holds no volume, or less than none: its faces look
     /// into it, so it is not the solid that it is given out for, whatever made it so.
     ///
-    /// It is weighed coarsely. One that cannot be weighed, or not within a small part of
-    /// what a request has, is not judged.
+    /// It is weighed coarsely, and the work is given back: a look at a finished result is
+    /// to lose no step. That work is bounded, and small beside what made the result. A
+    /// solid that takes more, or that cannot be weighed, is not judged.
     pub fn check_volume(&self, dec: &mut Decider) -> Result<(), Refusal> {
-        const WITHIN: f64 = 1e-3;
+        const WITHIN: f64 = 1e-2;
         const WORK: u64 = catallax_topology::numerical::DEFAULT_WORK / 20;
-        let found = catallax_numbers::capped_attempt(|| {
-            catallax_numbers::cap_attempt(WORK);
-            weigh::volume(&self.boundary(), WITHIN, dec)
+        let mut found: Option<Result<Measured, Refusal>> = None;
+        let _ = catallax_numbers::refund_on_refusal(|| {
+            let (weighed, ran_out) = catallax_numbers::shared_attempt(WORK, || {
+                weigh::volume(&self.boundary(), WITHIN, dec)
+            });
+            found = ran_out.is_none().then_some(weighed);
+            Err::<(), ()>(())
         });
         match found {
-            Ok(volume) if volume.value <= 0.0 => Err(Refusal::new(
+            Some(Ok(volume)) if volume.value <= 0.0 => Err(Refusal::new(
                 NO_VOLUME,
                 format!(
                     "the result holds {:.6} cubic millimetres: its faces look into it, so it \
@@ -120,7 +125,7 @@ impl Solid {
                     volume.value
                 ),
             )),
-            Err(refusal) if refusal.code == "numbers.deadline" => Err(refusal),
+            Some(Err(refusal)) if refusal.code == "numbers.deadline" => Err(refusal),
             _ => Ok(()),
         }
     }

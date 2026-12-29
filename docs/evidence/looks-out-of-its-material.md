@@ -25,6 +25,6 @@ The third showed only since the marks of a file are put right as it is read. Bef
 
 ## The guard
 
-Whatever a cause may be, a closed body that holds no volume, or less than none, is not given out: the written result is weighed coarsely as it is read back, and a drawing that is whole and closed is summed. Each refuses with its reason. No sign is turned.
+Whatever a cause may be, a closed body that holds no volume, or less than none, is not given out: the written result is weighed coarsely as it is read back, and a drawing that is whole and closed is summed. Each refuses with its reason. No sign is turned. The work of weighing is given back, so no step is lost for being looked at, and a body whose faces were all copied from the one before is not weighed again.
 
 What it does not see: a result that takes more than a twentieth of a request to weigh coarsely, a drawing with a face left out, and a body thinner than the chords it is drawn with.

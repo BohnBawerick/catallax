@@ -27,9 +27,9 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
-    binary64::{Knot, Net},
     BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
     Torus, TorusSheet, Vector3,
+    binary64::{Knot, Net},
 };
 use spade::{
     CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,

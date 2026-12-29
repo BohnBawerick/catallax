@@ -819,13 +819,13 @@ fn meets(trim: &[Node], periods: [Option<f64>; 2], [from, to]: [Uv; 2]) -> bool 
 }
 
 /// Those of some chords that cross or touch another with which they have no end in
-/// common. An end is one where its two places are no more than a `near` part of the
+/// common, and whether they cross one. An end is one where its two places are no more than a `near` part of the
 /// chart apart: each use of an edge found its own, to a search's digits.
 pub(super) fn crossing(
     chords: impl Iterator<Item = [Node; 2]>,
     near: f64,
     dec: &mut Decider,
-) -> Result<Vec<[Node; 2]>, Refusal> {
+) -> Result<Vec<([Node; 2], bool)>, Refusal> {
     let mut chords: Vec<[Node; 2]> = chords.collect();
     let near: Uv = std::array::from_fn(|i| {
         let places = chords.iter().flatten().map(|node| node.uv[i]);
@@ -844,7 +844,7 @@ pub(super) fn crossing(
         (a[0].min(b[0])..=a[0].max(b[0])).contains(&c[0])
             && (a[1].min(b[1])..=a[1].max(b[1])).contains(&c[1])
     };
-    let mut found = vec![false; chords.len()];
+    let mut found = vec![None; chords.len()];
     let mut tests = 0u64;
     for (i, p) in chords.iter().enumerate() {
         let reach = span(p)[1];
@@ -867,14 +867,17 @@ pub(super) fn crossing(
                 || (d[2] == 0.0 && within(p0, p1, q0))
                 || (d[3] == 0.0 && within(p0, p1, q1));
             if proper || touching {
-                (found[i], found[j]) = (true, true);
+                for at in [i, j] {
+                    found[at] = Some(proper || found[at] == Some(true));
+                }
             }
         }
     }
     dec.charge_traversal(tests + chords.len() as u64)?;
-    let mut found = found.into_iter();
-    chords.retain(|_| found.next().unwrap_or(false));
-    Ok(chords)
+    let found = chords.into_iter().zip(found);
+    Ok(found
+        .filter_map(|(chord, crosses)| Some((chord, crosses?)))
+        .collect())
 }
 
 /// The chords of a face's boundaries that cross the same boundaries a turn on.
@@ -903,7 +906,8 @@ fn overruns(
             // The line a chart draws for a pole has no length to cross.
             let both = ring.windows(2).chain(next.windows(2));
             let both = both.filter(|pair| pair[0].mesh != pair[1].mesh);
-            found.extend(crossing(both.map(|pair| [pair[0], pair[1]]), 0.01, dec)?);
+            let met = crossing(both.map(|pair| [pair[0], pair[1]]), 0.01, dec)?;
+            found.extend(met.into_iter().map(|(chord, _)| chord));
         }
     }
     Ok(found)

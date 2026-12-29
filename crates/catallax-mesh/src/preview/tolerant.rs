@@ -153,6 +153,9 @@ impl SurfaceSamples for NativeChart {
             .map_err(source_error)?
             .ok_or_else(|| failure("native sampled normal collapsed"))
     }
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        self.surface.corners(axis)
+    }
 }
 
 /// A face's surface: retained as the file has it, or made from what it says.
@@ -185,6 +188,12 @@ impl SurfaceSamples for Carrier {
         match self {
             Self::Native(chart) => chart.normal(uv, dec),
             Self::Inferred(chart) => SurfaceSamples::normal(chart, uv, dec),
+        }
+    }
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        match self {
+            Self::Native(chart) => chart.corners(axis),
+            Self::Inferred(chart) => chart.corners(axis),
         }
     }
 }

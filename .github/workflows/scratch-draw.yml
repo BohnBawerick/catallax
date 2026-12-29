@@ -13,13 +13,65 @@ env:
   # The run that built the probes of 6f88d7ab5 (before) and 3d8a779e6 (main).
   FIXED: '52441869168'
 jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup component add rustfmt
+          cargo fmt --all
+          git diff > format.patch
+          cat format.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: format
+          path: format.patch
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tests
+      - run: cargo clippy --locked -p catallax-mesh -p catallax-import -p catallax-shapes --all-targets -- -D warnings
+      - run: cargo test --release --locked -p catallax-mesh --no-fail-fast
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cp scratch/draw_time.rs crates/catallax-features/examples/
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: head
+      - run: |
+          mkdir out
+          cargo build --release -p catallax-features --example draw_time
+          cp target/release/examples/draw_time out/head
+      - run: |
+          python3 scratch/trace.py .
+          cargo build --release -p catallax-features --example draw_time
+          cp target/release/examples/draw_time out/head-trace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-head
+          path: out
   cases:
+    needs: probe
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,46 +83,61 @@ jobs:
           path: probes
           run-id: ${{ env.FIXED }}
           github-token: ${{ github.token }}
-      - name: Times
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-head
+          path: probes
+      - name: Times and traces
         run: |
           chmod +x probes/*
           mkdir out
-          python3 -B scratch/times.py --probe before=probes/before --probe main=probes/main \
-            --files scratch/cases/*.step --shard ${{ matrix.shard }}/10 --chords 0.01,0.1 --timeout 20 --out out/cases-${{ matrix.shard }}.jsonl
+          python3 -B scratch/times.py --probe before=probes/before --probe head=probes/head \
+            --files scratch/cases/*.step --shard ${{ matrix.shard }}/5 --chords 0.01,0.1 --timeout 20 --out out/cases-${{ matrix.shard }}.jsonl
+          if [ ${{ matrix.shard }} = 1 ]; then
+            for f in s-2 u-23 s-32; do
+              timeout 20 probes/head-trace "scratch/cases/v-groove-ball-$f.step" 0.01 1 100000000 2> "out/head-$f.trace" > "out/head-$f.out" || echo "$f ended $?"
+            done
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: cases-${{ matrix.shard }}
           path: out
-  traces:
+  public:
+    needs: probe
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        version: [before, main]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: probe-${{ matrix.version }}
+          pattern: probe-*
+          merge-multiple: true
           path: probes
           run-id: ${{ env.FIXED }}
           github-token: ${{ github.token }}
-      - name: Traces
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-head
+          path: probes
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/parts
+          key: public-parts-${{ matrix.shard }}-12
+      - name: Times
         run: |
           chmod +x probes/*
           mkdir out
-          for f in s-2 u-23 s-32; do
-            ( timeout 40 "probes/${{ matrix.version }}-trace" "scratch/cases/v-groove-ball-$f.step" 0.01 1 100000000 \
-                2> "out/${{ matrix.version }}-$f.trace" > "out/${{ matrix.version }}-$f.out" || echo "$f ended $?" ) &
-          done
-          wait
-          truncate -s '<8M' out/*
+          python3 -B scratch/times.py --probe before=probes/before --probe main=probes/main --probe head=probes/head \
+            --public tools/guard/public-parts.jsonl --shard ${{ matrix.shard }}/12 --chords 0.01,0.1 --repeats 3 --timeout 60 --out out/public-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: trace-${{ matrix.version }}
+          name: public-${{ matrix.shard }}
           path: out

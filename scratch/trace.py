@@ -28,11 +28,13 @@ put('EXTRA);', '''{
                 extra });''')
 if 'untied: Option<Untied>' in s:
     put('/*UNTIED*/', 'if let Some(u) = &output.untied { extra = format!("untied fill {}", u.fill.len()); }')
-put('            return Ok(Found::Coarse(if off_carrier { worst.1 } else { center }));', '''            if telling() {
+coarse = '            return Ok(Found::Coarse(if off_carrier { worst.1 } else { center }));'
+if coarse not in s: coarse = '            return Ok(Found::Coarse(fold.unwrap_or(missed)));'
+put(coarse, '''            if telling() {
                 eprintln!("  COARSE uv {:?} drawn {:?} p {:?} worst {:?} longest {} height {} off {} turned {} thin {}",
                     nodes.map(|n| n.uv), drawn, p, worst, longest, norm(normal) / longest, off_carrier, turned, thin);
             }
-            return Ok(Found::Coarse(if off_carrier { worst.1 } else { center }));''')
+''' + coarse)
 put('            return Ok(Found::Coarse(next));', '''            if telling() { eprintln!("  WIDE uv {:?} next {:?} reach {:?}", nodes.map(|n| n.uv), next, chart.reach()); }
             return Ok(Found::Coarse(next));''')
 open(p, 'w').write(s)

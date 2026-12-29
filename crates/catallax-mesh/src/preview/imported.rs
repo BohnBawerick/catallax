@@ -10,6 +10,7 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
+    crease::Crease,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional,
         turns_far,
@@ -32,7 +33,7 @@ use catallax_shapes::{
 use spade::{
     CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
     Triangulation,
-    handles::{DirectedEdgeHandle, FaceHandle, InnerTag, VertexHandle},
+    handles::{DirectedEdgeHandle, FaceHandle, FixedVertexHandle, InnerTag, VertexHandle},
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -54,16 +55,16 @@ pub struct StepPreview {
 fn failure(detail: impl Into<String>) -> Refusal {
     Refusal::new("mesh.import-preview-unresolved", detail)
 }
-fn dot(a: P, b: P) -> f64 {
+pub(super) fn dot(a: P, b: P) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
 }
 fn sub(a: P, b: P) -> P {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn cross(a: P, b: P) -> P {
+pub(super) fn cross(a: P, b: P) -> P {
     std::array::from_fn(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
 }
-fn norm(a: P) -> f64 {
+pub(super) fn norm(a: P) -> f64 {
     dot(a, a).sqrt()
 }
 fn real_point(p: &[Rational; 3]) -> Point3 {
@@ -584,7 +585,35 @@ impl HasPosition for Node {
         Point2::new(self.uv[0], self.uv[1])
     }
 }
-pub(super) type Cdt = ConstrainedDelaunayTriangulation<Node>;
+/// A face's triangulation. Its constraints bound the face, being trims, or run across
+/// it along a [`Crease`]. Each side knows whether it is a trim.
+pub(super) type Cdt = ConstrainedDelaunayTriangulation<Node, (), bool>;
+pub(super) type Side<'a> = DirectedEdgeHandle<'a, Node, (), CdtEdge<bool>, ()>;
+
+/// Whether a side is a trim of the face.
+pub(super) fn on_trim(side: &Side<'_>) -> bool {
+    let side = side.as_undirected();
+    let side = side.data();
+    side.is_constraint_edge() && *side.data()
+}
+
+/// Makes the way between two points a trim, or finds it one. False where another is
+/// across it or a point on it.
+pub(super) fn bound(cdt: &mut Cdt, [a, b]: [FixedVertexHandle; 2]) -> bool {
+    if a == b {
+        return false;
+    }
+    if cdt.can_add_constraint(a, b) {
+        cdt.add_constraint(a, b);
+    }
+    let side = cdt.get_edge_from_neighbors(a, b);
+    let Some(side) = side.filter(|side| side.is_constraint_edge()) else {
+        return false;
+    };
+    let side = side.fix().as_undirected();
+    *cdt.undirected_edge_data_mut(side).data_mut() = true;
+    true
+}
 
 pub(super) fn inside(uv: Uv, loops: &[Vec<Node>]) -> bool {
     let mut inside = false;
@@ -677,20 +706,36 @@ fn seed(
     position: P,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
-) -> Result<(), Refusal> {
+) -> Result<Option<FixedVertexHandle>, Refusal> {
     // Ray parity alone does not distinguish trim boundaries from the interior.
-    // Face-local samples must neither replace shared nodes nor split constraints.
+    // Face-local samples must neither replace shared nodes nor split trims.
     match cdt.locate(Point2::new(uv[0], uv[1])) {
-        PositionInTriangulation::OnVertex(_) => return Ok(()),
-        PositionInTriangulation::OnEdge(edge) if cdt.directed_edge(edge).is_constraint_edge() => {
-            return Ok(());
+        PositionInTriangulation::OnVertex(_) => return Ok(None),
+        PositionInTriangulation::OnEdge(edge) if on_trim(&cdt.directed_edge(edge)) => {
+            return Ok(None);
         }
         _ => {}
     }
     let index = push(mesh, position, options)?;
     cdt.insert(Node { uv, mesh: index })
-        .map(|_| ())
+        .map(Some)
         .map_err(|e| failure(format!("source chart triangulation at {uv:?}: {e}")))
+}
+
+/// Adds a point to the face, and joins it along the creases it is on.
+fn seed_joined(
+    (cdt, creases): (&mut Cdt, &mut [Crease]),
+    uv: Uv,
+    position: P,
+    mesh: &mut PreviewMesh<String, String>,
+    options: &PreviewOptions,
+) -> Result<(), Refusal> {
+    if let Some(vertex) = seed(cdt, uv, position, mesh, options)? {
+        for crease in creases {
+            crease.take(vertex, cdt);
+        }
+    }
+    Ok(())
 }
 
 pub(super) trait SurfaceSamples {
@@ -705,10 +750,30 @@ pub(super) trait SurfaceSamples {
     fn on_grid(&self, uv: Uv) -> Uv {
         uv
     }
+    /// The places along one axis where the surface can turn sharply, all the way
+    /// across. It need not turn there.
+    fn corners(&self, _axis: usize) -> Vec<f64> {
+        Vec::new()
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
 impl SurfaceSamples for SourceChart {
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        match self {
+            Self::Analytic(..) => Vec::new(),
+            Self::Retained(chart) => chart.corners(axis),
+            Self::Spline(surface, _) => {
+                let [low, high] = surface.domain()[axis];
+                let width = high - low;
+                surface.knots()[axis]
+                    .chunk_by(|a, b| a == b)
+                    .filter(|same| same.len() >= surface.degrees()[axis])
+                    .map(|same| (&(&same[0] - low) / &width).to_f64_nearest())
+                    .collect()
+            }
+        }
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         SourceChart::position(self, uv, dec)
     }
@@ -726,7 +791,7 @@ pub(super) fn seed_rectangles(
     chart: &impl SurfaceSamples,
     bounds: [Uv; 2],
     loops: &[Vec<Node>],
-    cdt: &mut Cdt,
+    (cdt, creases): (&mut Cdt, &mut [Crease]),
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
@@ -736,7 +801,21 @@ pub(super) fn seed_rectangles(
     let mut seeded = HashSet::new();
     // A cell comes with those of its corners and middles that the cell it is
     // part of took.
-    let mut stack = vec![(bounds, 0u32, [[None; 3]; 3])];
+    // No cell goes over a crease.
+    let ends = [0, 1].map(|axis| {
+        let across = creases.iter().filter(|crease| crease.axis == axis);
+        let mut ends = vec![bounds[0][axis]];
+        ends.extend(across.map(|crease| crease.at));
+        ends.push(bounds[1][axis]);
+        ends
+    });
+    let depth = u32::from(!creases.is_empty());
+    let mut stack = Vec::new();
+    for v in ends[1].windows(2) {
+        for u in ends[0].windows(2) {
+            stack.push(([[u[0], v[0]], [u[1], v[1]]], depth, [[None; 3]; 3]));
+        }
+    }
     while let Some(([lo, hi], depth, mut known)) = stack.pop() {
         dec.check_deadline()?;
         let mid: Uv = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
@@ -795,9 +874,14 @@ pub(super) fn seed_rectangles(
                 let uv = chart.on_grid(uv);
                 let within = |axis: usize| bounds[0][axis] < uv[axis] && uv[axis] < bounds[1][axis];
                 let key = chart::key(uv);
-                if within(0) && within(1) && !seeded.contains(&key) && trims.inside(uv) {
+                if within(0)
+                    && within(1)
+                    && !seeded.contains(&key)
+                    && trims.inside(uv)
+                    && !creases.iter().any(|crease| crease.trimmed(uv, cdt))
+                {
                     seeded.insert(key);
-                    seed(cdt, uv, point, mesh, options)?;
+                    seed_joined((&mut *cdt, &mut *creases), uv, point, mesh, options)?;
                 }
             }
             continue;
@@ -1305,6 +1389,9 @@ pub(super) struct FaceOutput<'a> {
     pub shared: &'a mut Shared,
     /// Where the boundary crosses itself, how it was cut.
     pub untied: Option<Untied>,
+    /// The lines across the chart where the surface turns sharply, in order along
+    /// each axis.
+    pub creases: Vec<Crease>,
 }
 
 /// What a triangle was found to be. It stays so for as long as it stands, and
@@ -1318,6 +1405,8 @@ enum Found {
     Drawn([usize; 3], Cover),
 }
 
+const BREAKS_OFF: &str = "the surface breaks off between neighbouring points of the face";
+
 /// How a face's triangles are judged against its chart.
 struct Judge<'a, C> {
     same_sense: bool,
@@ -1330,12 +1419,14 @@ struct Judge<'a, C> {
     /// The carrier's point halfway along each side, with the side's nodes: the
     /// triangles on both hands ask for it.
     middles: Vec<Option<([usize; 2], P)>>,
+    /// Where the surface turns sharply along each axis, in order.
+    folds: [Vec<f64>; 2],
 }
 
 impl<C: SurfaceSamples> Judge<'_, C> {
     fn carried(
         &mut self,
-        node: VertexHandle<'_, Node, (), CdtEdge<()>, ()>,
+        node: VertexHandle<'_, Node, (), CdtEdge<bool>, ()>,
         dec: &mut Decider,
     ) -> Result<P, Refusal> {
         let at = node.index();
@@ -1350,7 +1441,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
 
     fn middle(
         &mut self,
-        side: DirectedEdgeHandle<'_, Node, (), CdtEdge<()>, ()>,
+        side: DirectedEdgeHandle<'_, Node, (), CdtEdge<bool>, ()>,
         dec: &mut Decider,
     ) -> Result<P, Refusal> {
         let ends = [side.from(), side.to()];
@@ -1372,9 +1463,58 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         Ok(point)
     }
 
+    /// The middle of the way a crease takes over a triangle that lies across it, for
+    /// the deepest such crease. A corner cut off that is no deeper than half the
+    /// target can show nothing: a trim along a crease wavers over it by its rounding.
+    fn fold(&self, uv: [Uv; 3], p: [P; 3]) -> Option<Uv> {
+        let mut deepest: Option<(f64, Uv)> = None;
+        for (axis, folds) in self.folds.iter().enumerate() {
+            let x = uv.map(|uv| uv[axis]);
+            let low = x.into_iter().fold(f64::INFINITY, f64::min);
+            let high = x.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let first = folds.partition_point(|at| *at <= low);
+            for &at in folds[first..].iter().take_while(|at| **at < high) {
+                // How far the triangle reaches on either side.
+                let mut deep = [0.0f64; 2];
+                // Where the crease comes in and goes out: at a corner or on a side.
+                let mut met = Vec::with_capacity(2);
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let [from, to] = [x[i] - at, x[j] - at];
+                    if from == 0.0 {
+                        met.push((uv[i], p[i]));
+                    }
+                    if from != 0.0 && to != 0.0 && (from < 0.0) != (to < 0.0) {
+                        let part = from / (from - to);
+                        let length = norm(sub(p[j], p[i]));
+                        let [near, far] = [usize::from(from > 0.0), usize::from(to > 0.0)];
+                        deep[near] = deep[near].max(part * length);
+                        deep[far] = deep[far].max((1.0 - part) * length);
+                        met.push((
+                            std::array::from_fn(|k| uv[i][k] + part * (uv[j][k] - uv[i][k])),
+                            std::array::from_fn(|k| p[i][k] + part * (p[j][k] - p[i][k])),
+                        ));
+                    }
+                }
+                let [(a, enters), (b, leaves)] = met[..] else {
+                    continue;
+                };
+                let depth = deep[0].min(deep[1]);
+                if depth > self.chord * 0.5
+                    && norm(sub(leaves, enters)) > self.chord * 0.01
+                    && deepest.is_none_or(|(known, _)| depth > known)
+                {
+                    let mut middle: Uv = std::array::from_fn(|k| a[k] * 0.5 + b[k] * 0.5);
+                    middle[axis] = at;
+                    deepest = Some((depth, middle));
+                }
+            }
+        }
+        deepest.map(|(_, middle)| middle)
+    }
+
     fn find(
         &mut self,
-        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<()>, ()>,
+        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<bool>, ()>,
         mesh: &PreviewMesh<String, String>,
         dec: &mut Decider,
     ) -> Result<Found, Refusal> {
@@ -1407,6 +1547,11 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let mut turned = false;
         let mut worst = (0.0, center);
         let mut wide = None;
+        let creased = self.folds.iter().any(|folds| !folds.is_empty());
+        let fold = self.fold(nodes.map(|node| node.uv), p);
+        if let Some(uv) = fold {
+            off_carrier |= off_triangle(chart.position(uv, dec)?, p) > chord;
+        }
         for (sample, weights) in [
             [0.5, 0.5, 0.0],
             [0.0, 0.5, 0.5],
@@ -1416,13 +1561,10 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         .into_iter()
         .enumerate()
         {
-            if sides
-                .get(sample)
-                .is_some_and(|side| side.is_constraint_edge())
-            {
+            if sides.get(sample).is_some_and(on_trim) {
                 continue;
             }
-            let uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
+            let uv: Uv = std::array::from_fn(|i| (0..3).map(|j| weights[j] * nodes[j].uv[i]).sum());
             let linear = std::array::from_fn(|i| (0..3).map(|j| weights[j] * p[j][i]).sum());
             if sample < 3 {
                 let [a, b] = [nodes[sample].uv, nodes[(sample + 1) % 3].uv];
@@ -1435,6 +1577,22 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                 Some(side) => self.middle(*side, dec)?,
                 None => chart.position(uv, dec)?,
             };
+            // On a crease the surface has a normal on either hand, and this is the
+            // triangle's own.
+            let within: Uv = if creased && sample < 3 {
+                std::array::from_fn(|i| uv[i] + (center[i] - uv[i]) / 1024.0)
+            } else {
+                uv
+            };
+            let on_crease = sides
+                .get(sample)
+                .is_some_and(|side| side.is_constraint_edge());
+            if on_crease {
+                let gap = norm(sub(chart.position(within, dec)?, actual));
+                if gap > chord && gap > longest / 64.0 {
+                    return Err(failure(BREAKS_OFF));
+                }
+            }
             let mut miss = norm(sub(actual, linear));
             if miss > chord {
                 miss = match sides.get(sample) {
@@ -1449,7 +1607,13 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                             out = std::array::from_fn(|i| normal[i] + beside[i]);
                         }
                         let ends = [p[sample], p[(sample + 1) % 3]];
-                        let height = norm(normal) / longest;
+                        // Two triangles that meet at an angle have no one way out
+                        // between them.
+                        let height = if on_crease {
+                            0.0
+                        } else {
+                            norm(normal) / longest
+                        };
                         gap_over_side(sub(actual, linear), ends, out, height)
                     }
                     // Short of the triangle's own size, a slid sample is still
@@ -1465,7 +1629,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             if let Some(angle) = angle
                 && !thin
             {
-                let actual = chart.normal(uv, dec)?;
+                let actual = chart.normal(within, dec)?;
                 let cosine = dot(normal, actual) / (norm(normal) * norm(actual));
                 turned |= !cosine.is_finite() || cosine.clamp(-1.0, 1.0).acos() > angle;
             }
@@ -1479,11 +1643,11 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             // number of centres shortens its long side. The sample that
             // missed most does.
             if off_carrier && longest < chord * 0.01 {
-                return Err(failure(
-                    "the surface breaks off between neighbouring points of the face",
-                ));
+                return Err(failure(BREAKS_OFF));
             }
-            return Ok(Found::Coarse(if off_carrier { worst.1 } else { center }));
+            // Nothing but a point on a crease mends what lies across it.
+            let missed = if off_carrier { worst.1 } else { center };
+            return Ok(Found::Coarse(fold.unwrap_or(missed)));
         }
         // Two nodes at one pole, or one seam point, draw nothing.
         if nodes[0].mesh == nodes[1].mesh
@@ -1495,7 +1659,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let mut middles = [[0.0; 3]; 3];
         for (i, (middle, side)) in middles.iter_mut().zip(sides).enumerate() {
             // A side on a trim is no place on the face to measure, as above.
-            *middle = if side.is_constraint_edge() {
+            *middle = if on_trim(&side) {
                 std::array::from_fn(|axis| (p[i][axis] + p[(i + 1) % 3][axis]) * 0.5)
             } else {
                 self.middle(side, dec)?
@@ -1511,7 +1675,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
     /// no wider than what the drawing can show, across the edge that it lies on.
     fn flap(
         &mut self,
-        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<()>, ()>,
+        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<bool>, ()>,
         mesh: &PreviewMesh<String, String>,
         dec: &mut Decider,
     ) -> Result<Found, Refusal> {
@@ -1523,7 +1687,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         }
         let long = |i: usize| norm(sub(drawn[(i + 1) % 3], drawn[i]));
         let on_edges = (triangle.adjacent_edges().into_iter().enumerate())
-            .filter(|(_, side)| side.is_constraint_edge())
+            .filter(|(_, side)| on_trim(side))
             .map(|(i, _)| long(i))
             .fold(0.0, f64::max);
         let across = if on_edges > 0.0 {
@@ -1558,7 +1722,7 @@ fn facing(mut vertices: [usize; 3], same_sense: bool) -> [usize; 3] {
 }
 
 pub(super) fn finish_face(
-    output: FaceOutput<'_>,
+    mut output: FaceOutput<'_>,
     chart: &impl SurfaceSamples,
     mut cdt: Cdt,
     loops: &[Vec<Node>],
@@ -1577,6 +1741,10 @@ pub(super) fn finish_face(
             .map(Rational::to_f64_nearest),
         carried: Vec::new(),
         middles: Vec::new(),
+        folds: [0, 1].map(|axis| {
+            let across = output.creases.iter().filter(|crease| crease.axis == axis);
+            across.map(|crease| crease.at).collect()
+        }),
     };
     // What was found of each triangle, by its place, with its nodes.
     let mut found: Vec<Option<([usize; 3], Found)>> = Vec::new();
@@ -1591,7 +1759,7 @@ pub(super) fn finish_face(
         // triangles lie between it and the chart's hull, and a test of their
         // centres against the trim's own coordinates picks a side at random.
         let turns = output.untied.as_ref().map(|untied| untied.turns(&cdt));
-        let labels = crate::float::trim::label_triangles(&cdt).ok();
+        let labels = crate::float::trim::label_triangles(&cdt, on_trim).ok();
         dec.charge_traversal(cdt.num_inner_faces() as u64)?;
         found.resize(cdt.num_all_faces(), None);
         for triangle in cdt.inner_faces() {
@@ -1662,7 +1830,8 @@ pub(super) fn finish_face(
             let places: Vec<_> = places.into_iter().flatten().collect();
             for uv in output.shared.doubled(&cdt, &places) {
                 let uv = chart.on_grid(uv);
-                seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
+                let point = chart.position(uv, dec)?;
+                seed_joined((&mut cdt, &mut output.creases[..]), uv, point, mesh, options)?;
             }
             if cdt.num_vertices() > count {
                 continue;
@@ -1683,7 +1852,8 @@ pub(super) fn finish_face(
         let count = cdt.num_vertices();
         for uv in pending.into_values() {
             let uv = chart.on_grid(uv);
-            seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
+            let point = chart.position(uv, dec)?;
+            seed_joined((&mut cdt, &mut output.creases[..]), uv, point, mesh, options)?;
         }
         if cdt.num_vertices() == count {
             return Err(failure("source triangle preview refinement limit reached"));

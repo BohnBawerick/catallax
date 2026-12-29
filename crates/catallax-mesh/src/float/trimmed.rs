@@ -3,7 +3,8 @@ use std::ops::Range;
 
 use super::{DisplayEdgeUse, DisplayFace, DisplayFrame, DisplaySurface};
 use spade::{
-    ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation, Triangulation,
+    CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
+    Triangulation, handles::DirectedEdgeHandle,
 };
 
 /// The reason a sampled surface trim could not be sewn.
@@ -399,7 +400,8 @@ pub fn triangulate<F>(
         }
     }
     let labels =
-        label_triangles(&cdt).inspect_err(|_| trim_diagnostic("ambiguous trim parity", bounds))?;
+        label_triangles(&cdt, |edge| edge.is_constraint_edge())
+            .inspect_err(|_| trim_diagnostic("ambiguous trim parity", bounds))?;
     let count = labels.iter().filter(|&&label| label == Some(true)).count();
     if count == 0 || count > max_indices / 3 {
         trim_diagnostic("no interior triangles or index limit", (bounds, count));
@@ -808,8 +810,10 @@ fn seam_start(ring: &Ring, holes: &[Ring], axis: usize, period: f64) -> usize {
 
 // Crossing a constraint toggles the inside label, including at holes. Visit
 // every triangle once, rather than testing every centroid against every trim.
-pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>>(
-    cdt: &ConstrainedDelaunayTriangulation<V>,
+// `trim` tells the sides that bound the face from any other constraint.
+pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>, UE: Default>(
+    cdt: &ConstrainedDelaunayTriangulation<V, (), UE>,
+    trim: impl Fn(&DirectedEdgeHandle<'_, V, (), CdtEdge<UE>, ()>) -> bool,
 ) -> Result<Vec<Option<bool>>, TrimRefusal> {
     let mut labels = vec![None; cdt.num_all_faces()];
     let mut queue = VecDeque::new();
@@ -818,7 +822,7 @@ pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>>(
             if edge.rev().face().as_inner().is_none() {
                 mark(
                     &mut labels[triangle.index()],
-                    edge.is_constraint_edge(),
+                    trim(&edge),
                     || queue.push_back(triangle.fix()),
                 )?;
             }
@@ -830,7 +834,7 @@ pub(crate) fn label_triangles<V: HasPosition<Scalar = f64>>(
             if let Some(neighbour) = edge.rev().face().as_inner() {
                 mark(
                     &mut labels[neighbour.index()],
-                    inside ^ edge.is_constraint_edge(),
+                    inside ^ trim(&edge),
                     || queue.push_back(neighbour.fix()),
                 )?;
             }

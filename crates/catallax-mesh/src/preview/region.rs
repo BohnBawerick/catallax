@@ -7,10 +7,11 @@ use catallax_numbers::{Decider, Refusal};
 use spade::Triangulation;
 
 use super::{
+    crease::Crease,
     cut::{Cut, way_across, way_round},
     imported::{
-        Cdt, FaceOutput, Node, SurfaceSamples, finish_face, insert, off_chord, push,
-        seed_rectangles,
+        Cdt, FaceOutput, Node, SurfaceSamples, bound, cross, dot, finish_face, insert, norm,
+        off_chord, push, seed_rectangles,
     },
     sides::Shared,
     turning::{Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
@@ -303,9 +304,10 @@ pub(super) fn draw(
     }
     let mut even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
     even.rule(bounds);
+    even.crease(bounds, region.closure.periods, chord, dec)?;
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
-        let [u, v] = even.on_grid(even.stretched(node.uv));
+        let [u, v] = even.on_crease(even.on_grid(even.stretched(node.uv)));
         let safe = spade::mitigate_underflow(spade::Point2::new(u, v));
         node.uv = [safe.x, safe.y];
     }
@@ -320,13 +322,19 @@ pub(super) fn draw(
         }
     };
     let cut = untied.is_some();
-    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
+    let mut creases = Vec::new();
+    for (axis, places) in even.creases.iter().enumerate() {
+        creases.extend(places.iter().map(|at| Crease::new(axis, *at, &mut cdt)));
+    }
+    let lines = (&mut cdt, &mut creases[..]);
+    seed_rectangles(&even, bounds, &loops, lines, mesh, options, dec)?;
     finish_face(
         FaceOutput {
             name: region.name,
             same_sense: sense,
             shared,
             untied,
+            creases,
         },
         &even,
         cdt,
@@ -380,14 +388,8 @@ fn join(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Option<Cdt>, Refusal> 
         dec.charge_traversal(points.len() as u64)?;
         for i in 0..points.len() {
             let ends = points[i].zip(points[(i + 1) % points.len()]);
-            let joined = ends.is_some_and(|(a, b)| {
-                a != b && cdt.can_add_constraint(a, b) && {
-                    cdt.add_constraint(a, b);
-                    // A chord through another point comes out in two pieces.
-                    cdt.get_edge_from_neighbors(a, b).is_some()
-                }
-            });
-            if !joined {
+            // A chord through another point comes out in two pieces.
+            if !ends.is_some_and(|(a, b)| bound(&mut cdt, [a, b])) {
                 return Ok(None);
             }
         }
@@ -458,6 +460,10 @@ struct Even<'a, C> {
     third: Uv,
     /// How far apart the lines of its grid are, across each axis.
     grid: Uv,
+    /// How long the part of the surface is along each axis.
+    lengths: Uv,
+    /// Where it turns sharply along each axis, in order and on the grid.
+    creases: [Vec<f64>; 2],
 }
 
 impl<C: SurfaceSamples> Even<'_, C> {
@@ -511,6 +517,8 @@ impl<C: SurfaceSamples> Even<'_, C> {
             stretch,
             third: [u * stretch, v],
             grid: [0.0; 2],
+            lengths: lengths.map(|rows| rows / 3.0),
+            creases: [Vec::new(), Vec::new()],
         })
     }
     /// Lays a grid over the part of the chart between two corners: powers of two,
@@ -523,6 +531,85 @@ impl<C: SurfaceSamples> Even<'_, C> {
             let (_, exponent) = libm::frexp(high[axis] - low[axis]);
             libm::ldexp(1.0, exponent - DIGITS)
         });
+    }
+    /// Finds where the part of the chart between two corners has a crease: a place the
+    /// surface can turn at and does, by enough that a triangle across it could miss
+    /// the chord target.
+    fn crease(
+        &mut self,
+        [low, high]: [Uv; 2],
+        periods: [Option<f64>; 2],
+        chord: f64,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        for axis in 0..2 {
+            let onto = [low[axis], high[axis]];
+            let mut places = Vec::new();
+            for place in self.carrier.corners(axis) {
+                let turns = turns_over([place; 2], onto, periods[axis]);
+                places.extend(turns.map(|turn| place + by_turns([turn; 2], periods)[axis]));
+            }
+            dec.charge_traversal(places.len() as u64)?;
+            places.retain(|at| onto[0] < *at && *at < onto[1]);
+            places.sort_by(f64::total_cmp);
+            let ends = onto.map(|end| self.on_grid(self.stretched([end; 2]))[axis]);
+            for at in places {
+                let line = self.on_grid(self.stretched([at; 2]))[axis];
+                // The two ends of a turn are one place.
+                if line <= ends[0]
+                    || line >= ends[1]
+                    || self.creases[axis].last().is_some_and(|last| *last >= line)
+                {
+                    continue;
+                }
+                if self.turns_at((axis, at), [low, high], chord, dec)? {
+                    self.creases[axis].push(line);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Whether the surface turns sharply at a place along one axis. A triangle that
+    /// reaches `a` and `b` far to either side of a fold is off it by no more than the
+    /// angle times `a * b / (a + b)`, and none reaches further than the surface.
+    fn turns_at(
+        &self,
+        (axis, at): (usize, f64),
+        [low, high]: [Uv; 2],
+        chord: f64,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        const STATIONS: u32 = 5;
+        let beside = libm::ldexp(high[axis] - low[axis], -20);
+        let part = (at - low[axis]) / (high[axis] - low[axis]);
+        let reach = self.lengths[axis] * part * (1.0 - part);
+        for station in 0..STATIONS {
+            let across = (f64::from(station) + 0.5) / f64::from(STATIONS);
+            let mut normal = |by: f64| {
+                let mut uv = [at + by; 2];
+                uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
+                optional(self.carrier.normal(uv, dec))
+            };
+            if let (Some(before), Some(after)) = (normal(-beside)?, normal(beside)?) {
+                let turn = norm(cross(before, after)).atan2(dot(before, after));
+                if turn * reach > chord {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+    /// A place that is on a crease but for the digits a search loses is on it.
+    fn on_crease(&self, mut uv: Uv) -> Uv {
+        for (axis, creases) in self.creases.iter().enumerate() {
+            // The grid has some 2^44 lines, and a search finds about 2^30 of them.
+            let near = self.grid[axis] * f64::from(1 << 14);
+            let next = creases.partition_point(|at| *at < uv[axis] - near);
+            if let Some(at) = creases.get(next).filter(|at| **at <= uv[axis] + near) {
+                uv[axis] = *at;
+            }
+        }
+        uv
     }
     fn stretched(&self, [u, v]: Uv) -> Uv {
         [u * self.stretch, v]
@@ -1570,7 +1657,7 @@ mod tests {
                 &carrier,
                 [low, high],
                 &loops,
-                &mut cdt,
+                (&mut cdt, &mut []),
                 &mut PreviewMesh::default(),
                 &PreviewOptions::default(),
                 &mut Decider::default(),

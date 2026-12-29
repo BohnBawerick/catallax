@@ -83,7 +83,7 @@ impl Analytic64 {
                 major: scalar(&value.major_sq.sqrt(), dec)?,
                 minor: scalar(&value.minor_sq.sqrt(), dec)?,
             },
-            Surface::BSpline(_) => return Ok(None),
+            Surface::BSpline(_) | Surface::Charted(_) => return Ok(None),
         };
         dec.charge_work(128)?;
         let (origin, axis, reference) = surface

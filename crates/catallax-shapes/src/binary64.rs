@@ -18,12 +18,14 @@
 
 mod basis;
 mod conic;
+mod form;
 mod nearest;
 mod net;
 mod round;
 
 pub use basis::{Axis, Knot, Row, bezier, blend, blends, quotients, roundings};
 pub use conic::Conic;
+pub use form::{CurveFoot, CurveForm, SurfaceForm, SurfaceSide, next_pole};
 pub use nearest::{Climb, Found, Law, Nearest, climb, differenced};
 pub use net::{Net, Strand};
 pub use round::{Frame, Round, Tube};
@@ -49,4 +51,15 @@ pub struct Jet {
     pub d: [V; 2],
     /// Twice by the first, once by each, twice by the second.
     pub dd: [V; 3],
+}
+
+/// How the parameters of a surface with these slopes move for a point that moves
+/// along it, by least squares. `None` where the slopes go one way or one of them
+/// stands still, as at a pole.
+pub fn carried_along([du, dv]: [V; 2], way: V) -> Option<Uv> {
+    use vector::dot;
+    let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
+    let (e, g) = (dot(way, du), dot(way, dv));
+    let size = a * c - b * b;
+    (size > 1e-12 * a * c).then(|| [(e * c - g * b) / size, (g * a - e * b) / size])
 }

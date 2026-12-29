@@ -2,7 +2,7 @@
 //! A retained surface representation supplies no exact-model or solid authority.
 
 use catallax_numbers::{
-    Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
+    Decider, Refusal, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
     optional_work_leaving, with_operation_budget,
 };
 use catallax_recipe::{Pose, StepId};
@@ -69,6 +69,8 @@ pub struct BodyOutcome {
     first_blocker: Option<admission::NativeStage>,
     source_repairs: Vec<SourceRepair>,
     repaired_faces: Option<Arc<[crate::Face]>>,
+    /// The body in the one solid model, once somebody has asked for it.
+    solid: std::sync::OnceLock<super::Filled>,
 }
 impl BodyOutcome {
     fn retained() -> Self {
@@ -84,6 +86,7 @@ impl BodyOutcome {
             first_blocker: None,
             source_repairs: Vec::new(),
             repaired_faces: None,
+            solid: std::sync::OnceLock::new(),
         }
     }
     fn publish_source_repairs(&mut self, original: &ImportRefusal, repairs: Vec<SourceRepair>) {
@@ -276,6 +279,42 @@ impl OpenedStep {
             ..self.source.record()
         }
     }
+    /// One body as the one solid model holds it, by the file's own geometry. It is
+    /// made once and kept.
+    pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
+        let outcome = &self.bodies[index];
+        if let Some(solid) = outcome.solid.get() {
+            return Ok(solid);
+        }
+        let made = match (&outcome.storage, &self.native_admission) {
+            (Storage::Tolerant(body), Some(import)) => import.filled(*body, dec)?,
+            _ => self.filled_from_source(index, dec)?,
+        };
+        Ok(outcome.solid.get_or_init(|| made))
+    }
+
+    /// A body as its file declares it, before any repair.
+    fn filled_from_source(&self, index: usize, dec: &mut Decider) -> Result<super::Filled, Error> {
+        let parsed = self
+            .parsed_source()
+            .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
+        let (_, _, contexts) = parsed.native_inventory(dec)?;
+        let angles = admission::source_angles(&contexts)?;
+        let body = self.source.bodies()[index].materialize(dec)?;
+        let asked = super::filled::Asked {
+            copies: true,
+            stated: None,
+        };
+        super::filled::fill(
+            parsed,
+            self.source.mm_per_unit(),
+            &angles,
+            &body,
+            asked,
+            dec,
+        )
+    }
+
     /// Access one body's actual representation without an implicit promotion.
     pub fn body(&self, index: usize) -> Option<BodyView<'_>> {
         let outcome = self.bodies.get(index)?;
@@ -578,6 +617,17 @@ fn open_prepared(
         dec,
     )?;
     dec.check_deadline_if_set()?;
+    // The body in the one model is what every later step reads, so it is part of
+    // opening the file and no proof can use up its share.
+    for (place, body) in native.bodies().iter().enumerate() {
+        match native.filled(place, dec) {
+            Ok(solid) => {
+                let _ = result.bodies[body.source_index()].solid.set(solid);
+            }
+            // Whoever asks for the body gets the reason.
+            Err(_) => dec.check_deadline_if_set()?,
+        }
+    }
     result.native_admission_work_used = current_operation_work().used.saturating_sub(before);
     // The proofs may spend what is left, but a file whose solid cannot be read
     // any more is of no use. Reading it goes over the same faces and edges once

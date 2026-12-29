@@ -43,7 +43,6 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
-use super::read;
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
 use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
@@ -1519,15 +1518,22 @@ fn read_bodies(
             import.angles(),
         );
         let body = import.bodies()[body].definition();
-        names.extend(
-            body.shells()
-                .iter()
-                .flat_map(|shell| &shell.faces)
-                .map(|face| entity(&face.name).unwrap_or(0)),
-        );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
         probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
-        let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
+        let asked = crate::tolerant::filled::Asked {
+            copies: false,
+            stated: None,
+        };
+        let filled = crate::tolerant::filled::fill(parsed, scale, angles, body, asked, dec)
+            .map_err(super::from_import)?;
+        let mut solid = super::taken::taken(&filled.model, filled.body, &|_| Vec::new(), dec)?;
+        let entities: BTreeMap<_, _> = filled
+            .faces
+            .iter()
+            .map(|(name, face)| (*face, entity(name).unwrap_or(0)))
+            .collect();
+        let own = filled.model.faces_of_body(filled.body);
+        names.extend(own.iter().map(|face| entities[face]));
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
         for e in &mut solid.edges {

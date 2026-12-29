@@ -396,6 +396,14 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "EquationCells",
         Kind::Uncharged,
     ),
+    // The binary64 form of a curve or a surface. Every reader is charged its
+    // price where it asks, and the fill is an `uncharged_memo`.
+    ("catallax-shapes/src/store.rs", "CurveCell", Kind::Uncharged),
+    (
+        "catallax-shapes/src/store.rs",
+        "SurfaceCell",
+        Kind::Uncharged,
+    ),
     // The surface of one edge's gap search, which lives and dies in that
     // search. Its owner charges what it has read.
     (

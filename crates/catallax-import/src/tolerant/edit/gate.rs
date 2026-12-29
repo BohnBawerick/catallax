@@ -2686,7 +2686,10 @@ fn meet_again(
         let p = space(uv);
         if dist(p, corner) > CORNER {
             let q = space(b(t));
-            let on = gap.abs() <= ON;
+            // Two that cross at an angle are this near at one place, which any step may
+            // hit. A stretch holds the next place, or the one before, as well.
+            let near = |by: f64| nearest(a(by * s), by * t).1.abs() <= ON;
+            let on = gap.abs() <= ON && (near(STEP) || near(1.0 / STEP));
             let left = gap > 0.0;
             // Together again: on each other after they have parted, or on
             // the other hand of each other.
@@ -3640,6 +3643,21 @@ mod tests {
         let back = |s: f64| [2.0 + 0.25 * s * s - 1.5e-3 * s, s];
         let (followed, found) = super::meet_again(&round, &back, false, &mut space);
         assert!(followed && found.is_some());
+        // A line whose corner is a little inside a circle's end crosses it once, at an
+        // angle of 2.8 degrees, a millionth of a millimetre up, as in public part
+        // 00003612. Wherever the places that are read fall, that is no stretch.
+        for k in 0..100 {
+            let inside = 2e-8 + 1e-10 * f64::from(k);
+            let arc = |s: f64| {
+                let angle: f64 = 0.048 + s / 3.0;
+                [
+                    3.0 * (angle.sin() - 0.048f64.sin()),
+                    3.0 * (angle.cos() - 0.048f64.cos()) + inside,
+                ]
+            };
+            let (followed, found) = super::meet_again(&along, &arc, true, &mut space);
+            assert!(followed && found.is_none(), "{inside:e}: {found:?}");
+        }
         // A curve that winds round a line by a thousandth of a micron crosses
         // it again and again, and is not straight between.
         let wound = |s: f64| [s, 1e-6 * (2000.0 * s).sin()];

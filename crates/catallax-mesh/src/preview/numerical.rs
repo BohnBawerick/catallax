@@ -281,7 +281,10 @@ pub(super) fn pass(
                         if rows[usage.edge][ends[0]] == rows[usage.edge][ends[1]] {
                             continue;
                         }
-                        if bends(&surface, [pair[0].uv, pair[1].uv], chord, dec)?.is_some() {
+                        let uv = [pair[0].uv, pair[1].uv];
+                        let row = &rows[usage.edge];
+                        let at_corner = ends.map(|end| corners.contains_key(&row[end]));
+                        if bends(&surface, (uv, at_corner), chord, dec)?.is_some() {
                             asked.chords.push((usage.edge, ends));
                         }
                     }

@@ -77,11 +77,13 @@ pub(super) enum Bend {
 /// bends both ways can cross its line in the middle. Between two corners of the
 /// surface it bends smoothly, and at one it can turn: it is judged there too.
 ///
+/// Its ends can be corners of the face.
+///
 /// A chord bends as well where the parameters run unevenly along it, although it stays
 /// on its line: see [`slides`].
 pub(super) fn bends<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
-    chord: [Uv; 2],
+    (chord, corners): ([Uv; 2], [bool; 2]),
     target: f64,
     dec: &mut Decider,
 ) -> Result<Option<Bend>, Refusal> {
@@ -142,7 +144,7 @@ pub(super) fn bends<C: SurfaceSamples>(
     // meridian of its other end.
     let [from, to] = chord;
     for (end, [mut pole, other]) in [[from, to], [to, from]].into_iter().enumerate() {
-        if let Some(axis) = surface.at_pole([pole, other], dec)? {
+        if let Some(axis) = surface.at_pole([pole, other], corners[end], dec)? {
             pole[axis] = other[axis];
             return strays(
                 if end == 0 {
@@ -246,9 +248,10 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }))
     };
     let mut found = Vec::new();
-    let mut stack = vec![(chord.range, chord.uv, 0)];
-    while let Some(([a, b], ends, depth)) = stack.pop() {
-        let Some(bend) = bends(surface, ends, target, dec)? else {
+    let corners = chord.slack.map(|slack| slack.is_some());
+    let mut stack = vec![(chord.range, chord.uv, corners, 0)];
+    while let Some(([a, b], ends, corners, depth)) = stack.pop() {
+        let Some(bend) = bends(surface, (ends, corners), target, dec)? else {
             continue;
         };
         dec.charge_work(1)?;
@@ -269,8 +272,8 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }
         found.push(at);
         if let Some(uv) = uv {
-            stack.push(([a, at], [ends[0], uv], depth + 1));
-            stack.push(([at, b], [uv, ends[1]], depth + 1));
+            stack.push(([a, at], [ends[0], uv], [corners[0], false], depth + 1));
+            stack.push(([at, b], [uv, ends[1]], [false, corners[1]], depth + 1));
         }
     }
     Ok(found)

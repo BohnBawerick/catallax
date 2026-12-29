@@ -25,8 +25,8 @@ use super::{
     imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
     looking_out,
     region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, bends, control, crossing, distance, draw,
-        draw_other, failure, fewest_chords, follows, optional, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
+        draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -1060,23 +1060,40 @@ fn build_once(
                                         };
                                         curve.sample(at, dec)
                                     };
-                                    let places =
+                                    let mut places =
                                         surface_of_face.round_poles(&piece, &mut along, dec)?;
-                                    if !places.is_empty() {
+                                    if places.is_empty() {
+                                        let mut place = |at: f64, near: Uv, dec: &mut Decider| {
+                                            let Carrier::Native(display) = carrier else {
+                                                let own = if usage.forward { at } else { 1.0 - at };
+                                                let seed = trim_seed(trim, own, periods);
+                                                return Ok(Some(seed.parameters));
+                                            };
+                                            let point = along(at, dec)?;
+                                            let found =
+                                                optional(display.project(point, Some(near), dec))?;
+                                            let found = found.filter(|(_, off)| *off <= reach);
+                                            Ok(found.map(|(uv, _)| uv))
+                                        };
+                                        places = straightened(
+                                            &surface_of_face,
+                                            &piece,
+                                            chord,
+                                            &mut place,
+                                            dec,
+                                        )?;
+                                    } else {
                                         // The face was read before its pole was
                                         // known.
                                         kept.places.retain(|place, _| place.0 != face_index);
+                                    }
+                                    if places.is_empty() {
+                                        kept.straight.insert(span);
+                                    } else {
                                         requests
                                             .entry(edge.name.clone())
                                             .or_default()
                                             .extend(places);
-                                    } else if bends(&surface_of_face, piece.uv, chord, dec)? {
-                                        requests
-                                            .entry(edge.name.clone())
-                                            .or_default()
-                                            .push((start + fraction) * 0.5);
-                                    } else {
-                                        kept.straight.insert(span);
                                     }
                                 }
                             }

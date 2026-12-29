@@ -2731,6 +2731,11 @@ fn leave_apart(solid: &Solid, face: usize, dec: &mut Decider) -> Result<(), Refu
 /// tells two boundaries apart that are nearer than that, so an edge or a
 /// corner counts as no closer placed than the file states: a side is told
 /// beyond it, and a corner is shared within it.
+///
+/// A corner of a file may be off to the side of both edges. Two that go through
+/// each other beside it at an angle do so at most the corner's width from it
+/// over the sine of half that angle: 1.4 widths for a rim and its seam. A reader
+/// widens the corner as far.
 fn apart(
     solid: &Solid,
     read: &Read<'_>,
@@ -2799,7 +2804,7 @@ fn apart(
             // of it: zero where the nearest point is an end of either edge,
             // which has no side.
             let surface = &solid.faces[face].surface;
-            let mut gaps: Vec<([f64; 2], V, f64, f64)> = places
+            let mut gaps: Vec<([f64; 2], V, f64, f64, f64)> = places
                 .drain(..)
                 .map(|(span, p)| {
                     let on = read.nearest_on(a, p);
@@ -2812,7 +2817,8 @@ fn apart(
                         }
                         _ => 0.0,
                     };
-                    (span, p, near.gap, side)
+                    let way = [ea.curve.tangent(on.t), eb.curve.tangent(near.t)];
+                    (span, p, near.gap, side, crossing_reach(way))
                 })
                 .filter(|place| place.2 <= reach)
                 .collect();
@@ -2823,24 +2829,25 @@ fn apart(
             // A meeting holds a corner of both where it comes within the
             // tolerance of a corner that both edges end at: a loose corner
             // stands off the ends of its edges.
-            let shared = |p: V| {
+            let shared = |p: V, widths: f64| {
                 (0..2).any(|s| {
                     (0..2).any(|t| {
                         let v = &solid.vertices[ea.ends[s]];
-                        one(ea.ends[s], eb.ends[t]) && dist(v.p, p) <= v.tol.max(stated) + reach
+                        one(ea.ends[s], eb.ends[t])
+                            && dist(v.p, p) <= widths * v.tol.max(stated) + reach
                     })
                 })
             };
             let mut m = 0;
             while m < gaps.len() {
                 let mut end = gaps[m].0[1];
-                let mut good = shared(gaps[m].1);
+                let mut good = shared(gaps[m].1, gaps[m].4);
                 let mut close = (gaps[m].2 <= 0.5 * JOIN).then_some(m);
                 let mut sides: [Option<usize>; 2] = [None; 2];
                 let mut n = m;
                 while n < gaps.len() && (n == m || gaps[n].0[0] <= end) {
                     end = end.max(gaps[n].0[1]);
-                    good |= shared(gaps[n].1);
+                    good |= shared(gaps[n].1, gaps[n].4);
                     close = close.or((gaps[n].2 <= 0.5 * JOIN).then_some(n));
                     if gaps[n].3 > told {
                         sides[0] = sides[0].or(Some(n));
@@ -2870,6 +2877,20 @@ fn apart(
         }
     }
     Ok(())
+}
+
+/// How many widths of a corner two edges that end at it may go through each
+/// other from it, by their directions there. A point no farther than one width
+/// from two lines is no farther than this from where they cross. Edges that
+/// nearly run along each other cross nowhere in particular, and have one width.
+fn crossing_reach(ways: [Option<V>; 2]) -> f64 {
+    /// The sine of half the least angle that places a crossing: 29 degrees.
+    const LEAST: f64 = 0.25;
+    let [Some(a), Some(b)] = ways else {
+        return 1.0;
+    };
+    let half = (0.5 * (1.0 - dot(a, b).abs())).max(0.0).sqrt();
+    if half < LEAST { 1.0 } else { 1.0 / half }
 }
 
 /// Directions that are square to nothing in particular.
@@ -3882,19 +3903,41 @@ mod tests {
     fn a_loose_corner_is_as_wide_as_its_edges_end_from_it() {
         const PART: &[u8] = include_bytes!("../../../tests/fixtures/spline-cone-loose-occt.step");
         let dec = &mut Decider::default();
+        written(&part_of(PART, dec), dec).expect("the file as written");
+    }
+
+    /// The solid of a file.
+    fn part_of(bytes: &[u8], dec: &mut Decider) -> Solid {
         let id = catallax_recipe::StepId::new("part").expect("a name");
-        let opened = crate::tolerant::opened::open_step(
-            PART,
-            &crate::sha256_hex(PART),
-            &id,
-            Default::default(),
-            dec,
-        )
-        .expect("the part");
-        let part = crate::tolerant::edit::EditSolid::of_opened(&opened, &id, None, dec)
+        let sha256 = crate::sha256_hex(bytes);
+        let opened =
+            crate::tolerant::opened::open_step(bytes, &sha256, &id, Default::default(), dec)
+                .expect("the part");
+        crate::tolerant::edit::EditSolid::of_opened(&opened, &id, None, dec)
             .expect("a solid")
-            .solid;
+            .solid
+    }
+
+    /// A rod whose corner is off to the side of its rim and its seam, by
+    /// 0.0024 mm from each. The two cross 0.0029 mm from it, where a corner of
+    /// two thirds of that width does not reach.
+    #[test]
+    fn a_rim_and_its_seam_cross_beside_a_loose_corner() {
+        const PART: &[u8] = include_bytes!("../../../tests/fixtures/rod-loose-corner-occt.step");
+        let dec = &mut Decider::default();
+        let mut part = part_of(PART, dec);
         written(&part, dec).expect("the file as written");
+        let mut round = |part: &Solid| {
+            let read = Read::new(part, dec)?;
+            let mut faces = 0..part.faces.len();
+            faces.try_for_each(|face| apart(part, &read, face, 0.0, &mut Judged::default(), dec))
+        };
+        round(&part).expect("a crossing in the corner's reach");
+        for v in &mut part.vertices {
+            v.tol /= 1.5;
+        }
+        let refusal = round(&part).expect_err("a crossing beside the corner");
+        assert!(refusal.detail.contains("share no corner"), "{refusal:?}");
     }
 
     /// An entity of a file by its number.

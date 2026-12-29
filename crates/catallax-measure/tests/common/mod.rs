@@ -74,6 +74,28 @@ pub fn assert_marks(marks: &MarkLog, missed: &[Rational]) {
         assert_eq!(&mark.bound, w);
     }
 }
+/// Whether numbers that are parts of one quantity of this size are as accurate as asked.
+fn whole_meets(parts: &[&Enclosure], size: &Rational, requested: &Accuracy) -> bool {
+    let allowed = (&requested.relative * size).max(requested.absolute.clone());
+    parts
+        .iter()
+        .all(|part| meets(part, requested) || width(part) <= allowed)
+}
+/// The largest distance of a centre from the origin along an axis, and the largest power of
+/// two whose cube is no more than the volume.
+fn centre_size(centre: &[Enclosure; 3], volume: &Enclosure) -> Rational {
+    let far = centre
+        .iter()
+        .filter(|c| c.lo.sign() == c.hi.sign())
+        .map(|c| c.lo.abs().min(c.hi.abs()))
+        .max()
+        .unwrap_or_else(|| r(0));
+    let power = (-400..200)
+        .rev()
+        .map(|power| r(1).mul_pow2(power))
+        .find(|x| &(x * x) * x <= volume.lo);
+    far + power.unwrap_or_else(|| r(0))
+}
 pub fn assert_mass(
     a: &Answer<MassProperties>,
     e: &Expected,
@@ -105,7 +127,8 @@ pub fn assert_mass(
                     exact(c, value);
                 }
             }
-            if actual.iter().any(|c| !meets(c, requested)) {
+            let size = centre_size(actual, &a.value.volume);
+            if !whole_meets(&actual.each_ref(), &size, requested) {
                 missed.push(actual.iter().map(width).max().unwrap());
             }
             5
@@ -115,11 +138,9 @@ pub fn assert_mass(
     match (&a.value.inertia, &e.centroid) {
         (None, None) => {}
         (Some(tensor), Some(_)) => {
-            if tensor
-                .iter()
-                .flatten()
-                .any(|value| !meets(value, requested))
-            {
+            let size = (0..3).map(|i| tensor[i][i].lo.clone()).max().unwrap();
+            let parts: Vec<_> = tensor.iter().flatten().collect();
+            if !whole_meets(&parts, &size, requested) {
                 missed.push(tensor.iter().flatten().map(width).max().unwrap());
             }
         }

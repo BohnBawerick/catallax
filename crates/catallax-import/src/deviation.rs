@@ -260,6 +260,7 @@ mod tests {
             name: "#solid".into(),
             faces: vec![f],
             voids: Vec::new(),
+            unsure: None,
         };
         assert!(
             certify(&solid(a.clone()), &solid(reordered), &Rational::one())

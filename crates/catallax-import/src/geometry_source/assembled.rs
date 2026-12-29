@@ -633,6 +633,10 @@ impl ParsedStep {
                 // A tolerance of the numbers as they were.
                 written_tolerance: written_tolerance.filter(|_| !rescaled),
                 assembly: places || self.source.assembly,
+                marks: self
+                    .source
+                    .marks
+                    .carried(groups.iter().map(|group| &group.becomes)),
                 ..(*self.source).clone()
             }),
         })

@@ -283,6 +283,26 @@ fn build_solid_with_repair(
     joined_faces: &[&str],
     marks: &MarkLog,
 ) -> Result<BuiltBody, BuildRefusal> {
+    let Some(side) = &solid.unsure else {
+        return build_solid_as_marked(model, solid, step, deadline, joined_faces, marks);
+    };
+    if !side.only_marks {
+        // The faces are at fault, and the build says how: two of them cross, or an edge
+        // crosses itself.
+        let scratch = &mut model.clone();
+        build_solid_as_marked(scratch, solid, step, deadline, joined_faces, marks)?;
+    }
+    Err(side.refusal().into())
+}
+
+fn build_solid_as_marked(
+    model: &mut Model,
+    solid: &Solid,
+    step: Option<&StepId>,
+    deadline: Option<Instant>,
+    joined_faces: &[&str],
+    marks: &MarkLog,
+) -> Result<BuiltBody, BuildRefusal> {
     if !has_spline(solid) {
         return build_solid_fitted(model, solid, step, deadline, marks);
     }
@@ -420,6 +440,7 @@ fn build_fitted(
                 name: solid.name.clone(),
                 faces: fit.faces,
                 voids: solid.voids.clone(),
+                unsure: solid.unsure.clone(),
             };
             (solid, fit.moved)
         });

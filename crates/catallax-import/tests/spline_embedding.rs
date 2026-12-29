@@ -86,17 +86,30 @@ fn source(self_intersection: bool) -> Vec<u8> {
         placements.push(placement);
         let circle = add(&mut lines, format!("CIRCLE('',#{placement},1.)"));
         let mut vertices = Vec::new();
+        let mut points = Vec::new();
         for (i, [x, y]) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
             let point = if h == 0 && self_intersection && i < 2 {
                 control_ids[if i == 0 { 0 } else { 3 }]
             } else {
                 add(&mut lines, format!("CARTESIAN_POINT('',({x}.,{y}.,{h}.))"))
             };
+            points.push(point);
             vertices.push(add(&mut lines, format!("VERTEX_POINT('',#{point})")));
         }
         let mut edges = Vec::new();
         for i in 0..4 {
-            let curve = if h == 0 && i == 0 { spline } else { circle };
+            let curve = match i {
+                0 if h == 0 => spline,
+                // These meet the ends of the crossing spline, so that it is the only fault
+                // of its face.
+                1 | 3 if h == 0 && self_intersection => {
+                    let (x, y, from) = [(-13, -6, control_ids[3]), (12, -5, points[3])][i / 2];
+                    let along = add(&mut lines, format!("DIRECTION('',({x}.,{y}.,0.))"));
+                    let along = add(&mut lines, format!("VECTOR('',#{along},1.)"));
+                    add(&mut lines, format!("LINE('',#{from},#{along})"))
+                }
+                _ => circle,
+            };
             edges.push(add(
                 &mut lines,
                 format!(
@@ -128,6 +141,10 @@ fn source(self_intersection: bool) -> Vec<u8> {
                 sense = if i == 1 { "T" } else { "F" }
             ),
         ));
+    }
+    if self_intersection {
+        // The plane that the crossing spline lies in comes first.
+        faces.swap(0, 1);
     }
     let shell = add(&mut lines, format!("CLOSED_SHELL('',({}))", refs(&faces)));
     add(

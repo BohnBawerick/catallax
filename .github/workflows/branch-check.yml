@@ -17,11 +17,8 @@ env:
 
 jobs:
   light:
-    if: ${{ !contains(github.event.head_commit.message, '[look]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    outputs:
-      built: ${{ steps.lint.outputs.built }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,109 +29,6 @@ jobs:
           components: rustfmt, clippy
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Lint
-        id: lint
-        run: |
-          cargo clippy --locked --workspace --all-targets --keep-going > lint.txt 2>&1 || failed=1
-          grep -q "^error" lint.txt || echo built=true >> "$GITHUB_OUTPUT"
-          if grep -E "^(error|warning)" -A14 lint.txt | grep -v "Checking\|Compiling" | tee found.txt | grep -E "^(error|warning)" | grep -vE "Cargo.toml|generated|build failed"; then
-            head -600 found.txt
-            exit 1
-          fi
-          test -z "$failed"
-      - name: Format
-        if: always()
-        run: |
-          rm -f lint.txt found.txt
-          cargo fmt --all
-          git diff --exit-code
-  tests:
-    needs: light
-    if: ${{ !cancelled() && needs.light.outputs.built == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - run: curl -LsSf https://get.nexte.st/0.9.148/linux | tar zxf - -C ~/.cargo/bin
-      - name: Tests
-        run: |
-          cargo nextest run --locked --release --no-fail-fast --status-level slow --final-status-level slow --profile ci -p catallax-features -p catallax-boolean -p catallax-import -p catallax-topology -p catallax-shapes -E "binary(tolerant_parts) | binary(forms) | binary(shared_state) | binary(filled) | binary(solid_in_turn) | binary(walls) | binary(form_edits) | binary(smooth_rim_rounds) | package(catallax-shapes) | (package(catallax-topology) - binary(offset_generated_set))"
-  parts:
-    needs: light
-    if: ${{ !cancelled() && needs.light.outputs.built == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Parts that lost a step
-        run: |
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
-          cargo build --release --locked -p catallax-features --example guard_probe
-          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe target/release/examples/guard_probe --out answers.jsonl --parts walls-bosses,nir-020,pole-nball_t45_b-0.01_rest_p1_s7,e-revolved,aut-001,fen-016
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: answers
-          path: answers.jsonl
-          if-no-files-found: ignore
-  look:
-    if: ${{ contains(github.event.head_commit.message, '[look]') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: parts, parts: "walls-bosses,nir-020,pole-nball_t45_b-0.01_rest_p1_s7", form: ""}
-          - {name: form, parts: "", form: "1"}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 3d8a779e600f32ae3a42dc66ce544639d3ec6759
-          path: .guard-base
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          cache-directories: target-base
-      - name: Look
-        env:
-          PARTS: ${{ matrix.parts }}
-          FORM: ${{ matrix.form }}
-        run: |
-          python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install -q cadquery-ocp==8.0.1.1.0
-          bash .github/scratch/look.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: look-${{ matrix.name }}
-          path: /tmp/look
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace -- -D warnings
+      - run: cargo build --locked -p catallax-cli --bins

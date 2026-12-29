@@ -33,6 +33,28 @@ fn a_clean_box_builds_a_sound_body_with_exact_volume() {
     assert_eq!(vol(&model, bodies[0]), (r("100"), r("100")));
 }
 
+/// A flat that rounding leaves a trace off square is square. Kept, the trace is
+/// in every later number, and an upright cut would meet the flat in an ellipse
+/// longer than any number can say.
+#[test]
+fn a_flat_a_trace_off_square_is_square() {
+    for trace in ["1.8E-16", "-3.5E-16", "2.E-15"] {
+        for (face, axis, other) in [
+            (5, [trace, "0", "1"], ["1", "0", "0"]),
+            (5, ["0", trace, "1"], ["1", "0", "0"]),
+            (3, ["0", "1", trace], ["1", "0", "0"]),
+        ] {
+            let (model, bodies) =
+                import(&box_with_placement(face, Some(axis), Some(other)), None).unwrap();
+            assert_eq!(
+                vol(&model, bodies[0]),
+                (r("6000"), r("6000")),
+                "{face} {axis:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn placement_projection_and_defaults_preserve_exported_box_bytes() {
     let export = |text: &str| {

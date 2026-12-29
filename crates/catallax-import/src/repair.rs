@@ -16,9 +16,9 @@ use catallax_topology::{BodyId, Model};
 use crate::exact::{cross, dot, is_zero, sub};
 use crate::gap::{Gap, ImportOptions, decimal, measure, proposals, sqrt_enclosure};
 use crate::{
-    Approval, Bounds, Change, Curve, Decision, DerivativeRef, Disposition, FaceTolerance, GapKind,
-    ImportRefusal, Placement, REPAIR_FORMAT, RepairRecord, Solid, SourceFormat, SourceRef,
-    StepFile, Surface, Vec3, build_solid, sha256_hex,
+    Approval, Bounds, Change, Curve, Decision, DerivativeRef, Disposition, GapKind, ImportRefusal,
+    Placement, REPAIR_FORMAT, RepairRecord, Solid, SourceFormat, SourceRef, StepFile, Surface,
+    Vec3, build_solid, sha256_hex,
 };
 
 /// What an import produced.
@@ -79,18 +79,10 @@ pub fn apply(
 /// [`apply`] for a source in either exchange format. The repair, record and
 /// any repaired derivative are the same; a derivative is always STEP.
 ///
-/// Both the exact attempt and the cleaned retry build into a scratch copy of
-/// the caller's model. A failed attempt is discarded whole, so it commits
-/// nothing; only a successful candidate is copied back into `model`.
-///
-/// Where a curved face meets another at points no decimal can hold, every
-/// attempt rebuilds the file's rounded edges and vertices there on the faces'
-/// exact carriers, within 1 nm of the written ones. The carriers are the file's
-/// own, so this changes nothing the file defines and adds nothing to the record.
-///
-/// A file none of these admits, whose flats and cylinders miss their own
-/// vertices, has them refitted through those vertices within the tolerance the
-/// file states. The record then bounds the movement of every face that moved.
+/// Every solid is built one way, whatever its file: as written, or with its
+/// surfaces fitted to each other where they miss their own edges and corners by
+/// the last digits. The record bounds the movement of every face that moved.
+/// A failure changes nothing in `model`.
 pub fn apply_source(
     model: &mut Model,
     format: SourceFormat,
@@ -100,293 +92,70 @@ pub fn apply_source(
     decisions: &[Decision],
     step: Option<&StepId>,
 ) -> Result<Imported, ImportRefusal> {
-    // Every attempt below may rebuild rounded vertices and edges on their
-    // exact carriers; see `build::derived`.
-    let _rebuild = crate::build::derived::scope();
-    // The faces are checked before the repairs and again by the build. Their
-    // pairs are proved once.
-    let _verdicts = crate::intersect::verdict_scope();
     let sha = sha256_hex(source);
-    let mut candidate = model.clone();
-    let exact = format.read(source).and_then(|file| {
-        apply_file(
-            &mut candidate,
-            file,
-            &sha,
-            name,
-            options,
-            decisions,
-            step,
-            Attempt::Written,
-        )
-    });
-    let error = match exact {
-        Ok(imported) => {
-            *model = candidate;
-            return Ok(imported);
-        }
-        Err(error) if crate::clean::retries(&error) => error,
-        exact => return exact,
-    };
-    // Keep the established cleanup first, including its records and work.
-    let cleaned = crate::clean::read(format, source)
-        .ok()
-        .flatten()
-        .and_then(|(file, cleaned)| {
-            let (moved, feature) = crate::clean::bound(&file, &cleaned)?;
-            (moved <= crate::gap::auto_cap()
-                && &(&moved * &moved) * &Rational::from_i64(100) <= feature)
-                .then_some((file, moved, feature))
-        });
-    if let Some((file, moved, feature)) = &cleaned {
-        let mut candidate = model.clone();
-        if let Ok(imported) = apply_file(
-            &mut candidate,
-            file.clone(),
-            &sha,
-            name,
-            options,
-            decisions,
-            step,
-            Attempt::Cleaned {
-                moved: moved.clone(),
-                feature: feature.clone(),
-            },
-        )
-            // Two movements are never added up: a cleanup that answers a refused
-            // planar repair must leave no planar repair to make.
-            && (!matches!(error, ImportRefusal::PlanarRepairNotVerified { .. })
-                || imported.record.source_incidence.is_empty())
-        {
-            *model = candidate;
-            return Ok(imported);
-        }
-    }
-    if let Ok(file) = format.read(source)
-        && let Some(prepared) = crate::cylinder_radius::prepare(&file)?
-    {
-        let mut candidate = model.clone();
-        let mut imported = apply_file(
-            &mut candidate,
-            prepared.file.clone(),
-            &sha,
-            name,
-            options,
-            decisions,
-            step,
-            Attempt::Written,
-        ).map_err(|error| match error {
-            ImportRefusal::ResourceLimit => error,
-            error => failed(&prepared.record.face, format!(
-                "cylinder radius candidate with {} mm whole-face bound did not certify: {error:?}",
-                prepared.tolerance.deviation_upper_mm,
-            )),
-        })?;
-        for (_, body) in &imported.bodies {
-            if candidate.body(*body).kind == catallax_topology::BodyKind::Surface {
-                continue;
-            }
-            let measured = volume(
-                &candidate,
-                *body,
-                &Accuracy::default(),
-                &mut crate::request::decider(),
-            )
-            .map_err(|_| {
-                failed(
-                    &prepared.record.face,
-                    "the repaired volume could not be measured",
-                )
-            })?;
-            if measured.value.lo.sign() != catallax_numbers::Sign::Positive {
-                return Err(failed(
-                    &prepared.record.face,
-                    "the repaired cylinder is inside out or empty",
-                ));
-            }
-        }
-        let derivative = canonical_bytes(&prepared.file);
-        imported.record.format = crate::CYLINDER_REPAIR_FORMAT.into();
-        imported.record.cylinder_radius.push(prepared.record);
-        imported.record.face_tolerances.push(prepared.tolerance);
-        imported.record.derivative = Some(DerivativeRef {
-            sha256: sha256_hex(&derivative),
-        });
-        imported.derivative = Some(derivative);
-        *model = candidate;
-        return Ok(imported);
-    }
-    // The written file is refitted first, then the cleaned one, whose own
-    // movement counts towards the same limit.
-    let written = format
-        .read(source)
-        .ok()
-        .map(|file| (file, Rational::zero(), None));
-    let cleaned = cleaned.map(|(file, moved, feature)| (file, moved, Some(feature)));
-    let readings: Vec<_> = written.into_iter().chain(cleaned).collect();
-    // Vertices that no refitted flat or cylinder holds are placed where their
-    // edges and faces meet, once keeping every vertex has failed.
-    for placed in [false, true] {
-        for (file, moved, feature) in &readings {
-            if format != SourceFormat::Step {
-                break;
-            }
-            let attempt = catallax_numbers::refund_on_refusal(|| {
-                let tolerances = refit_file(file, source, moved, placed).ok_or(())?;
-                let mut candidate = model.clone();
-                let imported = apply_file(
-                    &mut candidate,
-                    file.clone(),
-                    &sha,
-                    name,
-                    options,
-                    decisions,
-                    step,
-                    Attempt::Refitted {
-                        tolerances,
-                        cleaned: feature.clone().map(|feature| (moved.clone(), feature)),
-                    },
-                )
-                .map_err(|_| ())?;
-                Ok::<_, ()>((candidate, imported))
-            });
-            if let Ok((candidate, imported)) = attempt {
-                *model = candidate;
-                return Ok(imported);
-            }
-        }
-    }
-    Err(error)
+    apply_file(
+        model,
+        format.read(source)?,
+        sha,
+        name,
+        options,
+        decisions,
+        step,
+    )
 }
 
-/// Refits every solid of `file` that misses its own vertices, for the builds
-/// of the open scope, and gives the movement of each face. `None` unless every
-/// miss is refitted within the tolerance the file states, counting the distance
-/// a cleanup already `moved` its faces. With `placed`, a vertex no refitted
-/// face holds goes where its edges and faces meet. Refits of an earlier attempt
-/// are dropped first, and none is kept unless every one succeeds.
-fn refit_file(
-    file: &StepFile,
-    source: &[u8],
-    moved: &Rational,
-    placed: bool,
-) -> Option<Vec<FaceTolerance>> {
-    if !file.surface_models.is_empty() {
-        return None;
-    }
-    crate::build::derived::forget_refits();
-    let missing: Vec<&Solid> = file
-        .solids
-        .iter()
-        .filter(|solid| {
-            crate::build::check_incidence(solid).is_err()
-                || (placed && crate::build::lacks_conics(solid))
-        })
-        .collect();
-    if missing.is_empty() {
-        return None;
-    }
-    let stated = crate::recognize::stated_tolerance_mm(source)?;
-    let mut dec = crate::request::decider();
-    let refits = missing
-        .into_iter()
-        .map(|solid| {
-            let refit = crate::build::refit::refit(solid, &stated, moved, placed, &mut dec)?;
-            Some((solid, refit))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut tolerances = Vec::new();
-    for (solid, refit) in refits {
-        crate::build::derived::keep_refit(&solid.faces, refit.derived);
-        tolerances.extend(refit.tolerances);
-    }
-    Some(tolerances)
-}
-
-/// Which reading of a source [`apply_file`] is given.
-pub(crate) enum Attempt {
-    /// The written file, for a caller that continues a refusal numerically.
-    Continued,
-    /// The written file, or one with a cylinder's radius repaired.
-    Written,
-    /// A binary-noise cleanup, with its proven movement and squared feature
-    /// size, recorded for every face.
-    Cleaned { moved: Rational, feature: Rational },
-    /// The written or cleaned file, whose solids were refitted for this scope,
-    /// with the movement of each refitted face and the cleanup's own.
-    Refitted {
-        tolerances: Vec<FaceTolerance>,
-        cleaned: Option<(Rational, Rational)>,
-    },
-}
-
-/// The repair of one read source.
+/// [`apply_source`] for one solid of the file, by its name, as if the file held
+/// nothing else. A solid that has no exact form refuses the whole file, and does
+/// not refuse another solid here.
+///
+/// Proposals are numbered in this solid alone. The record names the solid, and
+/// [`rebuild_source`] replays it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_file(
+pub fn apply_solid(
     model: &mut Model,
-    file: StepFile,
-    sha: &str,
+    format: SourceFormat,
+    source: &[u8],
+    solid: &str,
     name: &str,
     options: &ImportOptions,
     decisions: &[Decision],
     step: Option<&StepId>,
-    attempt: Attempt,
 ) -> Result<Imported, ImportRefusal> {
-    let sha = sha.to_string();
-    let prepared = if matches!(attempt, Attempt::Refitted { .. }) {
-        // The refit already put every flat through its vertices.
-        crate::planar_incidence::Prepared {
-            file: file.clone(),
-            methods: BTreeMap::new(),
-            plans: Vec::new(),
-        }
-    } else {
-        crate::planar_incidence::prepare(&file, &sha)?
-    };
-    // A solid with no gap to close must be built as it stands, so an edge off
-    // its face refuses it whatever the face pairs do. That costs little to
-    // find. The pair proofs of near-tangent faces can cost the whole allowance,
-    // which the cleanup and the refit still need.
-    if matches!(attempt, Attempt::Written | Attempt::Cleaned { .. })
-        && measure(&prepared.file, &options.search_radius_mm).is_ok_and(|gaps| gaps.is_empty())
-    {
-        prepared
-            .file
-            .solids
-            .iter()
-            .try_for_each(crate::build::check_incidence)?;
+    let sha = sha256_hex(source);
+    let file = format.read_solid(source, solid)?;
+    let mut imported = apply_file(model, file, sha, name, options, decisions, step)?;
+    imported.record.solid = Some(solid.to_owned());
+    Ok(imported)
+}
+
+/// The repair of one read source.
+fn apply_file(
+    model: &mut Model,
+    file: StepFile,
+    sha: String,
+    name: &str,
+    options: &ImportOptions,
+    decisions: &[Decision],
+    step: Option<&StepId>,
+) -> Result<Imported, ImportRefusal> {
+    let gaps = measure(&file, &options.search_radius_mm)?;
+    // A solid with a gap is not built until the gap is answered, so its faces
+    // are checked before anybody is asked. Any other is checked as it is built.
+    for solid in gaps.iter().map(|gap| gap.solid).collect::<BTreeSet<_>>() {
+        crate::intersect::check_solid(&file.solids[solid])?;
     }
-    crate::check_self_intersection(&prepared.file)?;
-    let gaps = measure(&prepared.file, &options.search_radius_mm)?;
-    let props = proposals(&prepared.file, &sha, &gaps);
+    let props = proposals(&file, &sha, &gaps);
 
     let mut by_id: BTreeMap<&str, &Decision> = BTreeMap::new();
     for d in decisions {
         let id = match d {
             Decision::Accept { id, .. } | Decision::Decline { id } => id.as_str(),
         };
-        if !props.iter().any(|p| p.id == id) && !prepared.plans.iter().any(|p| p.proposal.id == id)
-        {
+        if !props.iter().any(|p| p.id == id) {
             return Err(invalid(id, "no such proposal"));
         }
         if by_id.insert(id, d).is_some() {
             return Err(invalid(id, "decided twice"));
-        }
-    }
-
-    let mut incidence_declined = BTreeSet::new();
-    for plan in &prepared.plans {
-        match by_id.get(plan.proposal.id.as_str()) {
-            Some(Decision::Decline { .. }) => {
-                incidence_declined.insert(plan.solid);
-            }
-            Some(Decision::Accept { .. }) => {
-                return Err(invalid(
-                    &plan.proposal.id,
-                    "automatic planar repairs take no acceptance; only a decline",
-                ));
-            }
-            None => {}
         }
     }
 
@@ -396,15 +165,7 @@ pub(crate) fn apply_file(
     }
     let mut plans = Vec::new();
     for (p, gap) in props.iter().zip(&gaps) {
-        let plan = if incidence_declined.contains(&gap.solid) {
-            if matches!(by_id.get(p.id.as_str()), Some(Decision::Accept { .. })) {
-                return Err(invalid(
-                    &p.id,
-                    "the solid's planar incidence repair was declined",
-                ));
-            }
-            Plan { repair: None }
-        } else {
+        let plan = {
             match (by_id.get(p.id.as_str()), p.disposition) {
                 (Some(Decision::Decline { .. }), _) => Plan { repair: None },
                 (None, Disposition::Auto) => Plan {
@@ -455,69 +216,13 @@ pub(crate) fn apply_file(
         plans.push(plan);
     }
 
-    // Incidence plans share vertices. A declined dependent repair leaves that
-    // whole solid unchanged, rather than persisting a partly certified derivative.
-    for (gap, plan) in gaps.iter().zip(&plans) {
-        if prepared.methods.contains_key(&gap.solid) && plan.repair.is_none() {
-            incidence_declined.insert(gap.solid);
-        }
-    }
-    for (gap, plan) in gaps.iter().zip(&mut plans) {
-        if incidence_declined.contains(&gap.solid) {
-            plan.repair = None;
-        }
-    }
-
     // Repair per solid on a working copy.
-    let crate::planar_incidence::Prepared {
-        file: mut work,
-        methods,
-        plans: incidence_plans,
-    } = prepared;
-    let has_incidence = !incidence_plans.is_empty();
+    let mut work = file.clone();
     let mut changes = Vec::new();
-    let mut open = incidence_declined.clone();
-    let mut repaired: BTreeSet<usize> = methods
-        .keys()
-        .copied()
-        .filter(|i| !incidence_declined.contains(i))
-        .collect();
-    for plan in &incidence_plans {
-        let declined = incidence_declined.contains(&plan.solid);
-        if declined {
-            work.solids[plan.solid] = file.solids[plan.solid].clone();
-        }
-        changes.push(Change {
-            id: plan.proposal.id.clone(),
-            entities: plan.proposal.entities.clone(),
-            kind: GapKind::PlanarIncidence,
-            bounds_before: bounds(&file.solids[plan.solid]),
-            bounds_after: bounds(&work.solids[plan.solid]),
-            max_movement_mm: if declined {
-                "0".into()
-            } else {
-                plan.record.vertex_movement_upper_mm.clone()
-            },
-            tolerance_mm: crate::AUTO_CAP_MM.to_string(),
-            reason: if declined {
-                "planar repair left unapplied because a linked repair was declined".into()
-            } else {
-                plan.proposal.reason.clone()
-            },
-            approval: if declined {
-                Approval::Declined
-            } else {
-                Approval::Automatic
-            },
-            approver: None,
-        });
-    }
+    let mut open = BTreeSet::new();
+    let mut repaired: BTreeSet<usize> = BTreeSet::new();
     for ((p, gap), plan) in props.iter().zip(&gaps).zip(&plans) {
-        let before = bounds(if methods.contains_key(&gap.solid) {
-            &work.solids[gap.solid]
-        } else {
-            &file.solids[gap.solid]
-        });
+        let before = bounds(&file.solids[gap.solid]);
         let (movement, after, approval, approver, tol) = match &plan.repair {
             None => {
                 open.insert(gap.solid);
@@ -566,9 +271,6 @@ pub(crate) fn apply_file(
             max_movement_mm: decimal(&hi),
             tolerance_mm: decimal(&tol),
             reason: match approval {
-                Approval::Declined if incidence_declined.contains(&gap.solid) => {
-                    "left unapplied because a linked planar repair was declined".into()
-                }
                 Approval::Declined => format!("declined: {}", p.reason),
                 Approval::User => format!("approved: {}", p.reason),
                 Approval::Automatic => p.reason.clone(),
@@ -581,7 +283,6 @@ pub(crate) fn apply_file(
     // Refit and validate every repaired solid, then build the closed ones.
     let mut bodies = Vec::new();
     let mut face_tolerances = Vec::new();
-    let mut source_incidence = Vec::new();
     let mut left_open = Vec::new();
     let mut built_model = model.clone();
     for (si, solid) in work.solids.iter().enumerate() {
@@ -589,12 +290,7 @@ pub(crate) fn apply_file(
             left_open.push(solid.name.clone());
             continue;
         }
-        if let Some(method) = methods.get(&si) {
-            let (bounds, source_bounds) =
-                crate::deviation::certify_incidence(&file.solids[si], solid, *method)?;
-            face_tolerances.extend(bounds);
-            source_incidence.extend(source_bounds);
-        } else if repaired.contains(&si) {
+        if repaired.contains(&si) {
             let cap = gaps
                 .iter()
                 .zip(&plans)
@@ -611,13 +307,7 @@ pub(crate) fn apply_file(
             .iter()
             .zip(&gaps)
             .find(|(_, g)| g.solid == si)
-            .map(|(p, _)| p.id.clone())
-            .or_else(|| {
-                incidence_plans
-                    .iter()
-                    .find(|p| p.solid == si)
-                    .map(|p| p.proposal.id.clone())
-            });
+            .map(|(p, _)| p.id.clone());
         if let Some(id) = &first {
             let mut scratch = Model::new();
             let body = build_solid(&mut scratch, solid, None).map_err(|e| match e {
@@ -635,12 +325,14 @@ pub(crate) fn apply_file(
                 return Err(failed(id, "the repaired solid is inside out or empty"));
             }
         }
-        // Rim-defined cones carry their certified deviation as a local tolerance.
-        face_tolerances.extend(crate::cone::tolerances(solid)?);
-        bodies.push((
-            solid.name.clone(),
-            build_solid(&mut built_model, solid, step)?,
-        ));
+        let built = crate::build::build_solid_measured(&mut built_model, solid, step)?;
+        if built.moved.is_empty() {
+            // Rim-defined cones carry their certified deviation as a local
+            // tolerance. The fit's own bounds cover a cone it settled.
+            face_tolerances.extend(crate::cone::tolerances(solid)?);
+        }
+        face_tolerances.extend(built.moved);
+        bodies.push((solid.name.clone(), built.body));
     }
 
     for surface in &work.surface_models {
@@ -650,46 +342,9 @@ pub(crate) fn apply_file(
         ));
     }
 
-    let (refits, cleaned) = match attempt {
-        Attempt::Continued | Attempt::Written => (Vec::new(), None),
-        Attempt::Cleaned { moved, feature } => (Vec::new(), Some((moved, feature))),
-        Attempt::Refitted {
-            tolerances,
-            cleaned,
-        } => (tolerances, cleaned),
-    };
-    let refitted: BTreeSet<String> = refits.iter().map(|t| t.solid.clone()).collect();
-    if let Some((moved, feature)) = &cleaned {
-        // Outward: the recorded bound is never below the proven movement.
-        let upper = moved.to_decimal_bounds(20).1;
-        for solid in &work.solids {
-            for face in &solid.faces {
-                if refits
-                    .iter()
-                    .any(|t| t.solid == solid.name && t.face == face.name)
-                {
-                    continue;
-                }
-                face_tolerances.push(crate::FaceTolerance {
-                    solid: solid.name.clone(),
-                    face: face.name.clone(),
-                    deviation_lower_mm: "0".into(),
-                    deviation_upper_mm: upper.clone(),
-                    approved_tolerance_mm: decimal(&crate::gap::auto_cap()),
-                    feature_size_squared_mm2: feature.to_string(),
-                });
-            }
-        }
-    }
-    face_tolerances.extend(refits);
-    let derivative = (!repaired.is_empty() || cleaned.is_some()).then(|| canonical_bytes(&work));
+    let derivative = (!repaired.is_empty()).then(|| canonical_bytes(&work));
     let record = RepairRecord {
-        format: if has_incidence {
-            crate::INCIDENCE_REPAIR_FORMAT
-        } else {
-            REPAIR_FORMAT
-        }
-        .to_string(),
+        format: REPAIR_FORMAT.to_string(),
         source: SourceRef {
             name: name.to_string(),
             sha256: sha,
@@ -699,8 +354,7 @@ pub(crate) fn apply_file(
         }),
         changes,
         face_tolerances,
-        source_incidence,
-        cylinder_radius: Vec::new(),
+        solid: None,
         iges_repair: None,
     };
     crate::request::decider()
@@ -711,7 +365,6 @@ pub(crate) fn apply_file(
         work,
         &bodies,
         &left_open,
-        &refitted,
         &built_model,
     );
     *model = built_model;
@@ -1110,10 +763,7 @@ pub fn rebuild_source(
             });
         }
     }
-    if record.format != REPAIR_FORMAT
-        && record.format != crate::INCIDENCE_REPAIR_FORMAT
-        && record.format != crate::CYLINDER_REPAIR_FORMAT
-    {
+    if record.format != REPAIR_FORMAT {
         return Err(ImportRefusal::Malformed {
             detail: format!("unknown repair record format `{}`", record.format),
         });
@@ -1139,21 +789,14 @@ pub fn rebuild_source(
         })
         .collect();
     let mut built_model = model.clone();
-    let imported = apply_source(
-        &mut built_model,
-        format,
-        source,
-        &record.source.name,
-        options,
-        &decisions,
-        step,
-    )?;
-    if imported.record.format != record.format {
-        return Err(failed(
-            "",
-            "the record format does not match its source repair",
-        ));
-    }
+    let name = &record.source.name;
+    let model_of = &mut built_model;
+    let imported = match &record.solid {
+        Some(solid) => apply_solid(
+            model_of, format, source, solid, name, options, &decisions, step,
+        ),
+        None => apply_source(model_of, format, source, name, options, &decisions, step),
+    }?;
     let hash = |r: &RepairRecord| r.derivative.as_ref().map(|d| d.sha256.clone());
     if hash(&imported.record) != hash(record) {
         return Err(ImportRefusal::HashMismatch {
@@ -1169,23 +812,10 @@ pub fn rebuild_source(
     {
         return Err(failed(&change.0.id, "the record does not match the repair"));
     }
-    if record.changes.len() != imported.record.changes.len() {
-        return Err(failed("", "the record lists a different set of gaps"));
-    }
-    if record.face_tolerances != imported.record.face_tolerances {
-        return Err(failed("", "the local tolerances do not match the repair"));
-    }
-    if record.source_incidence != imported.record.source_incidence {
-        return Err(failed(
-            "",
-            "the source-incidence bounds do not match the repair",
-        ));
-    }
-    if record.cylinder_radius != imported.record.cylinder_radius {
-        return Err(failed(
-            "",
-            "the cylinder source interpretation does not match the repair",
-        ));
+    if record.changes.len() != imported.record.changes.len()
+        || record.face_tolerances != imported.record.face_tolerances
+    {
+        return Err(failed("", "the record does not match the repair"));
     }
     Decider::default()
         .check_deadline()

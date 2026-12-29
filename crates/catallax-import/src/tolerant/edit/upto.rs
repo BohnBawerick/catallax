@@ -126,6 +126,7 @@ impl Lines<'_> {
         }
         let across = Frame::new(self.plane.0, self.way, None).expect("a unit direction");
         let [step, ..] = self.steps();
+        let mut fold: Option<V> = None;
         for edge in self.borders() {
             dec.charge_work(4)?;
             let e = &self.body.solid.edges[edge];
@@ -151,12 +152,13 @@ impl Lines<'_> {
                     match hits.first() {
                         None => return Err(missed(q)),
                         Some(t) if *t < self.time(p) - 4.0 * step => {}
-                        Some(_) => return Err(folded(p)),
+                        Some(_) => fold = fold.or(Some(p)),
                     }
                 }
             }
         }
-        Ok(())
+        // A line with no end says more than two that end apart.
+        fold.map_or(Ok(()), |p| Err(folded(p)))
     }
 }
 

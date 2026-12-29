@@ -266,7 +266,7 @@ pub(super) fn run(
                     .undecided()
                     .is_none_or(|cause| cause.code != "numbers.deadline") =>
         {
-            Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
+            Some(context.edited_step(step, inputs, model, dec))
         }
         _ => None,
     };
@@ -523,7 +523,7 @@ fn build(
     if let Some(context) = numerical.as_deref_mut() {
         // An imported part that is not exact, what is built on one, and
         // steps on any body with tolerant entities.
-        if context.tolerant_step(recipe, step, bodies, model, angles, dec)? {
+        if context.tolerant_step(recipe, step, inputs, model, dec)? {
             return Ok(Value::Numerical);
         }
         // A subtraction or a union of an exact tool with one: a
@@ -2141,7 +2141,7 @@ fn place<T: Placed>(
     Ok(())
 }
 
-fn vector(v: &catallax_recipe::Vector3) -> RVector3 {
+pub(super) fn vector(v: &catallax_recipe::Vector3) -> RVector3 {
     RVector3::new(
         v.0[0].value().clone(),
         v.0[1].value().clone(),

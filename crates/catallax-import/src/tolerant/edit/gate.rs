@@ -2010,6 +2010,34 @@ pub(super) fn judge_read(
     result: Option<&Solid>,
     dec: &mut Decider,
 ) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
+    judge_along(inputs, kind, None, result, dec)
+}
+
+/// Judges one half of a body that a sheet parts: the body without its other
+/// half. The two halves have most of their faces from the body, and there is
+/// nothing to look for between a face and itself. So the lines that look for a
+/// cut that was missed are placed where the body and the sheet come near each
+/// other. Every face of the body and of the halves is read as for a Boolean.
+pub(super) fn judge_half(
+    [body, other]: [&Solid; 2],
+    sheet: &Solid,
+    half: &Solid,
+    dec: &mut Decider,
+) -> Result<Option<Kept>, Refusal> {
+    let inputs = [body, other];
+    let (_, kept, _) = judge_along(&inputs, Kind::Subtract, Some(sheet), Some(half), dec)?;
+    Ok(kept)
+}
+
+/// [`judge_read`]. With a sheet, the lines between two inputs are placed between
+/// the first and the sheet.
+fn judge_along(
+    inputs: &[&Solid],
+    kind: Kind,
+    sheet: Option<&Solid>,
+    result: Option<&Solid>,
+    dec: &mut Decider,
+) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
     let mut judged = Judged::default();
     let mut kept = None;
     let back = match result {
@@ -2084,7 +2112,16 @@ pub(super) fn judge_read(
         of: &of,
         fresh: &fresh,
     });
-    membership(&reads, kind, given, &mut judged, dec)?;
+    match (sheet, given) {
+        (Some(sheet), Some(back)) => {
+            let sheet = Read::new(sheet, dec)?;
+            let two = [reads[0], &sheet];
+            membership_of_two(&reads, two, 24, kind, given, &mut judged, dec)?;
+            cover(&reads, kind, back, &mut judged, dec)?;
+            sheet.charge(dec)?;
+        }
+        _ => membership(&reads, kind, given, &mut judged, dec)?,
+    }
     for read in reads.iter().copied().chain(&read) {
         read.charge(dec)?;
     }

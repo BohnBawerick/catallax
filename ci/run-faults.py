@@ -4,7 +4,8 @@
 The archive and the programs come from a checkout that ci/plant-faults.py --write planted. A fault
 is a run of the same programs with CATALLAX_FAULT set to its name. The quick tests run first. A
 fault they miss goes on to the files OpenCASCADE reads, the capability jobs and the public parts,
-until one of them sees it.
+until one of them sees it. What a step reports without a fault, it does not count as seen: a step
+that is red by itself fails the run and catches nothing.
 
     python3 ci/run-faults.py ARCHIVE OUT.json --shard 1/8
 
@@ -81,15 +82,29 @@ def main():
              'public parts': read_by(['tools/guard/guard.py', 'run', '--probe', 'target/release/examples/guard_probe',
                                       '--until-worse'])}
     clean = {key: value for key, value in os.environ.items() if key != 'CATALLAX_FAULT'}
-    # A test that fails without a fault says nothing about one.
-    always = set(quick_tests(clean))
-    found = {'none': {'quick tests': sorted(always)}}
+    found = {'none': {}}
+
+    def without_a_fault(step):
+        """What the step reports without a fault, run the first time it reports anything."""
+        if step not in found['none']:
+            found['none'][step] = sorted(steps[step](clean))
+        return found['none'][step]
+
+    def seen_by(step, name):
+        seen = steps[step]({**clean, 'CATALLAX_FAULT': name})
+        if not seen:
+            return []
+        always = without_a_fault(step)
+        if step == 'quick tests':
+            return [test for test in seen if test not in always]
+        return [] if always else seen
+
     missed = []
     for name in faults[index - 1::count]:
         found[name] = {}
-        for step, run in steps.items():
+        for step in steps:
             started = time.monotonic()
-            seen = [line for line in run({**clean, 'CATALLAX_FAULT': name}) if line not in always]
+            seen = seen_by(step, name)
             found[name][step] = seen
             print(f'{name}: {step}: {f"{len(seen)} failed" if seen else "nothing seen"} '
                   f'in {time.monotonic() - started:.0f} s', flush=True)
@@ -100,7 +115,10 @@ def main():
             missed.append(name)
     for name in missed:
         print(f'::error::The merge test does not see the planted fault {name}')
-    return int(bool(missed))
+    red = [step for step, seen in found['none'].items() if seen]
+    for step in red:
+        print(f'::error::Without a fault, {step} already fail: {"; ".join(found["none"][step])[:400]}')
+    return int(bool(missed or red))
 
 
 if __name__ == '__main__':

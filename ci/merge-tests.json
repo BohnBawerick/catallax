@@ -44,6 +44,7 @@
    "truth": "Formulas, and a ball that touches both faces",
    "tests": [
     "catallax-features chamfers::unequal_setbacks_follow_reference_order_and_have_exact_volume",
+    "catallax-features chamfers::unequal_setbacks_on_round_rims_follow_the_faces_named",
     "catallax-features tolerant_parts::a_round_changes_nothing_outside_its_wedge",
     "catallax-features tolerant_parts::a_bevel_of_two_distances_goes_round_a_rim_either_way_round",
     "catallax-features walls::a_wall_is_what_lies_within_its_thickness",
@@ -57,6 +58,7 @@
    "truth": "Pappus, and formulas",
    "tests": [
     "catallax-features revolutions::full_and_partial_annular_revolutions",
+    "catallax-app pattern::every_operation_of_a_group_is_copied_as_its_true_image",
     "catallax-features straight_sweeps::oblique_signed_sweep_uses_displacement_not_path_position_or_unit_direction",
     "catallax-features bend_twist::a_twisted_bar_builds_saves_reopens_edits_and_exports",
     "catallax-features patterns::circular_uses_incremental_angle_and_a_non_origin_nonunit_axis",
@@ -82,7 +84,8 @@
     "catallax-app p5_display::the_tangent_junction_displays_one_closed_mesh",
     "catallax-app p5_display::the_ordinary_application_build_displays_the_same_faces",
     "catallax-app display_bounds::field_sphere_and_torus_charts_stay_within_display_bounds",
-    "catallax-mesh pole_caps::a_rim_close_by_a_pole_or_a_point_is_drawn_round_it"
+    "catallax-mesh pole_caps::a_rim_close_by_a_pole_or_a_point_is_drawn_round_it",
+    "catallax-mesh step_ways::a_file_is_drawn_from_its_own_faces_as_its_true_solid"
    ]
   },
   {
@@ -117,6 +120,7 @@
    "tests": [
     "catallax-app step_assembly::a_nested_assembly_round_trips_with_one_definition_per_part",
     "catallax-app mixed_profiles::a_leaning_spline_part_and_its_mirror_image_are_exchanged",
+    "catallax-app mixed_profiles::a_part_with_several_closed_hollows_is_written_whole",
     "catallax-import iges_exchange::exchange_cases_keep_structure_and_geometry_through_iges_export",
     "catallax-iges contract::numbers_stay_readable_on_any_plane"
    ]

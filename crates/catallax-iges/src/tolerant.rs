@@ -98,6 +98,30 @@ pub struct Edge {
     pub ends: [usize; 2],
 }
 
+/// Where an edge runs in the parameters of a face's surface as IGES has them, over
+/// the edge's own range: angles in degrees, lengths in millimetres, and a cone's
+/// second parameter along its slant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    /// The degree.
+    pub degree: usize,
+    /// The knots, repeated by multiplicity.
+    pub knots: Vec<f64>,
+    /// The control points.
+    pub controls: Vec<[f64; 2]>,
+}
+
+/// One use of an edge by a face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    /// The edge.
+    pub edge: usize,
+    /// Whether it is travelled forward.
+    pub forward: bool,
+    /// Its path on the surface, along the edge and not the use; none on a plane.
+    pub path: Option<Path>,
+}
+
 /// A face, with its material on the left of each loop as seen from outside
 /// the body.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,8 +130,8 @@ pub struct Face {
     pub surface: Surface,
     /// Whether the surface's normal points out of the body.
     pub outward: bool,
-    /// The loops as edges and whether each is travelled forward.
-    pub loops: Vec<Vec<(usize, bool)>>,
+    /// The loops.
+    pub loops: Vec<Vec<Use>>,
     /// The loop round the outside, where one is.
     pub outer: Option<usize>,
     /// Loops of one vertex each: the tip of a cone, or the pole that a
@@ -241,19 +265,25 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
             let mut uses = face.loops[k].clone();
             if !face.outward {
                 uses.reverse();
-                for (_, forward) in &mut uses {
-                    *forward = !*forward;
+                for used in &mut uses {
+                    used.forward = !used.forward;
                 }
             }
             let mut row = vec![uses.len().into()];
-            for (edge, forward) in uses {
+            for used in uses {
                 row.extend([
                     0usize.into(),
                     edges.into(),
-                    (edge + 1).into(),
-                    usize::from(forward).into(),
-                    0usize.into(),
+                    (used.edge + 1).into(),
+                    usize::from(used.forward).into(),
                 ]);
+                match &used.path {
+                    None => row.push(0usize.into()),
+                    Some(path) => {
+                        let (along, id) = flat(graph, path, &body.edges[used.edge])?;
+                        row.extend([1usize.into(), usize::from(along).into(), id.into()]);
+                    }
+                }
             }
             rows.push(graph.add(508, 1, row).into());
         }
@@ -360,6 +390,38 @@ fn curve(graph: &mut Graph, edge: &Edge) -> Result<usize, IgesError> {
             graph.add(126, 0, rows)
         }
     })
+}
+
+/// The path of a use, and whether it keeps to one parameter.
+fn flat(graph: &mut Graph, path: &Path, edge: &Edge) -> Result<(bool, usize), IgesError> {
+    // An arc is written from its own start, and so is its path.
+    let start = match edge.curve {
+        Curve::Circle { .. } => edge.range[0],
+        _ => 0.0,
+    };
+    let [from, to] = edge.range.map(|t| t - start);
+    let count = path.controls.len();
+    let mut rows = vec![
+        (count - 1).into(),
+        path.degree.into(),
+        1usize.into(),
+        0usize.into(),
+        1usize.into(),
+        0usize.into(),
+    ];
+    let knots: Vec<f64> = path.knots.iter().map(|t| t - start).collect();
+    rows.extend(numbers(&knots)?);
+    rows.extend(numbers(&vec![1.0; count])?);
+    for [u, v] in &path.controls {
+        rows.extend(numbers(&[*u, *v, 0.0])?);
+    }
+    rows.extend(numbers(&[from, to, 0.0, 0.0, 1.0])?);
+    let first = path.controls[0];
+    let along = (0..2).any(|i| {
+        let same = |p: &[f64; 2]| p[i].total_cmp(&first[i]).is_eq();
+        path.controls.iter().all(same)
+    });
+    Ok((along, graph.add(126, 0, rows)))
 }
 
 fn surface(graph: &mut Graph, surface: &Surface) -> Result<usize, IgesError> {

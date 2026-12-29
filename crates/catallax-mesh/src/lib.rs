@@ -21,7 +21,7 @@
 
 use std::{collections::BTreeMap, io::Write, ops::Range};
 
-use catallax_numbers::{Answered, Decider, Rational, Refusal};
+use catallax_numbers::{Answer, Answered, Decider, Rational, Refusal};
 use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 mod assembly;
@@ -36,6 +36,7 @@ pub use display::{
 mod edges;
 mod evaluate;
 pub mod float;
+mod join;
 mod junction;
 mod moved;
 mod periodic;
@@ -196,7 +197,45 @@ impl Mesh {
 /// estimates. A resource/precision failure returns an error, never a mesh whose
 /// advertised tolerance was exceeded. Marks on the input body or its traces are
 /// preserved in the answer.
+///
+/// Neighbouring corners that are one corner in 32 bit numbers, as an STL and a 3D
+/// PDF have them, are one here, and no triangle is without area in such numbers.
+/// The bounds hold what that moved.
 pub fn mesh_body(
+    model: &Model,
+    body: BodyId,
+    options: &MeshOptions,
+    dec: &mut Decider,
+) -> Answered<Mesh> {
+    let answer = mesh_body_apart(model, body, options, dec)?;
+    let Some(joined) = answer.value.joined() else {
+        return Ok(answer);
+    };
+    if joined.within(&options.chord_tolerance) {
+        return Ok(Answer::with_marks(joined, answer.marks));
+    }
+    // Far from the origin 32 bit numbers are coarse. Mesh closer by as much.
+    let tighter = (answer.value.joining_room())
+        .map(|room| &options.chord_tolerance - &room)
+        .filter(|chord| *chord > Rational::zero())
+        .map(|chord_tolerance| MeshOptions {
+            chord_tolerance,
+            ..options.clone()
+        });
+    let again = tighter.and_then(|tighter| {
+        catallax_numbers::refund_on_refusal(|| mesh_body_apart(model, body, &tighter, dec)).ok()
+    });
+    let again = again.and_then(|again| Some((again.value.joined()?, again.marks)));
+    Ok(match again {
+        Some((mesh, marks)) if mesh.within(&options.chord_tolerance) => {
+            Answer::with_marks(mesh, marks)
+        }
+        _ => answer,
+    })
+}
+
+/// [`mesh_body`] with every corner as it was sampled.
+fn mesh_body_apart(
     model: &Model,
     body: BodyId,
     options: &MeshOptions,
@@ -270,7 +309,18 @@ pub fn mesh_body_reusing(
         }),
         capture: None,
     });
-    mesh_body_impl(model, body, options, edit, Spans::Whole, dec)
+    let answer = mesh_body_impl(model, body, options, edit, Spans::Whole, dec)?;
+    Ok(joined(answer, options))
+}
+
+/// A mesh with its corners joined, where its bounds stay within what was asked for.
+fn joined(answer: Answer<Mesh>, options: &MeshOptions) -> Answer<Mesh> {
+    match answer.value.joined() {
+        Some(mesh) if mesh.within(&options.chord_tolerance) => {
+            Answer::with_marks(mesh, answer.marks)
+        }
+        _ => answer,
+    }
 }
 
 /// Builds a checked display and retains per-face provenance for the next edit.
@@ -285,14 +335,17 @@ pub fn mesh_body_cached(
     options: &MeshOptions,
     previous: Option<(&Model, &Mesh, &FaceCache)>,
     dec: &mut Decider,
-) -> Result<(catallax_numbers::Answer<Mesh>, FaceCache), Refusal> {
+) -> Result<(Answer<Mesh>, FaceCache), Refusal> {
     let mut capture = reuse::Capture::default();
     let edit = reuse::Edit {
         previous: previous.and_then(|(model, mesh, cache)| cache.input(model, mesh, options)),
         capture: Some(&mut capture),
     };
     let answer = mesh_body_impl(model, body, options, Some(edit), Spans::Whole, dec)?;
-    Ok((answer, FaceCache::new(options.clone(), capture)))
+    // The next edit finds its samples again only among those not joined.
+    let apart = answer.value.joined().map(|_| answer.value.clone());
+    let cache = FaceCache::new(options.clone(), capture, apart);
+    Ok((joined(answer, options), cache))
 }
 
 /// The point identities and certified topology of a retained B-rep.
@@ -315,14 +368,16 @@ impl FaceLevelPlan<'_> {
 
     /// Assembles the certified mesh from the retained samples and topology.
     pub fn emit(self) -> Answered<Mesh> {
-        self.emit_at(FaceLevel::Proven)
+        let answer = self.emit_at(FaceLevel::Proven)?;
+        Ok(match answer.value.joined() {
+            Some(mesh) => Answer::with_marks(mesh, answer.marks),
+            None => answer,
+        })
     }
 
     /// Emits the earliest retained display schedule, without a proof claim.
     pub fn emit_preview(self) -> Result<PreviewMesh, Refusal> {
-        Ok(PreviewMesh::from_mesh(
-            self.emit_at(FaceLevel::Preview)?.value,
-        ))
+        Ok(PreviewMesh::from_mesh(self.emit_at(FaceLevel::Preview)?.value).joined())
     }
 
     /// Emits the retained positional schedule and its complete deviation bound.
@@ -341,7 +396,7 @@ impl FaceLevelPlan<'_> {
         self,
         level: impl FnMut(FaceId) -> FaceLevel,
     ) -> Result<PreviewMesh, Refusal> {
-        Ok(PreviewMesh::from_mesh(self.emit_selected_at(level)?.value))
+        Ok(PreviewMesh::from_mesh(self.emit_selected_at(level)?.value).joined())
     }
 
     fn emit_at(self, level: FaceLevel) -> Answered<Mesh> {

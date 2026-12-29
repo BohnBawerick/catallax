@@ -267,12 +267,12 @@ fn knots(all: &[f64]) -> (String, String) {
 
 /// A curve in a surface's parameters, at the parameters of the edge's curve.
 #[derive(Clone)]
-enum Trace {
+pub(crate) enum Trace {
     Line { o: Uv, d: Uv },
     Fit(Spline<2>),
 }
 impl Trace {
-    fn at(&self, t: f64) -> Uv {
+    pub(super) fn at(&self, t: f64) -> Uv {
         match self {
             Self::Line { o, d } => [o[0] + d[0] * t, o[1] + d[1] * t],
             Self::Fit(s) => s.at(t).0,
@@ -1140,9 +1140,9 @@ pub(crate) fn lumps(
     Ok(out)
 }
 
-/// Writes the solid's shells as solids of one part, each void in the solid
-/// round it.
-pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+/// The solid with its edges and boundaries as a file has them, and the face that
+/// each of its faces is, or is a part of.
+pub(crate) fn ready(solid: &Solid, dec: &mut Decider) -> Result<(Solid, Vec<usize>), Refusal> {
     // A part that was opened and not cut may have such an edge too.
     let mut solid = solid.clone();
     solid.part_closed();
@@ -1156,7 +1156,290 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         // sheets that touch there.
         solid.part_vertices();
     }
-    let solid = in_first_turn(&solid);
+    Ok((in_first_turn(&solid), sources))
+}
+
+/// The path of every use of a face in the parameters of its surface as it is
+/// written, for each of its boundaries.
+pub(crate) fn paths(
+    solid: &Solid,
+    read: &Read<'_>,
+    i: usize,
+    written: &Surface,
+    dec: &mut Decider,
+) -> Result<Vec<Vec<(usize, Trace)>>, Refusal> {
+    let face = &solid.faces[i];
+    // The parameters of every loop's edges, then the turns that bring
+    // the face's loops into one window from zero up.
+    let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
+    let shape = super::outline::Shape::of(written);
+    for row in &face.loops {
+        let mut last: Option<Uv> = None;
+        // The edge of the use before, and its parameters at its middle.
+        let mut before: Option<(usize, Uv)> = None;
+        // The boundary is followed from a corner that is at one place of
+        // the parameters. At a pole it is at none, and a use that leaves
+        // one has its side of the surface from the use before it.
+        let first = (0..row.len())
+            .find(|k| {
+                let e = &solid.edges[row[*k].edge];
+                let start = if row[*k].forward {
+                    e.range[0]
+                } else {
+                    e.range[1]
+                };
+                !pole_at(written, e.curve.point(start))
+            })
+            .unwrap_or(0);
+        let mut own: Vec<Option<(usize, Trace)>> = row.iter().map(|_| None).collect();
+        for n in 0..row.len() {
+            let at = (first + n) % row.len();
+            let u = &row[at];
+            dec.charge_work(40)?;
+            let e = &solid.edges[u.edge];
+            let start = if u.forward { e.range[0] } else { e.range[1] };
+            let p = e.curve.point(start);
+            let n = read.normal(i, p);
+            let t = e.curve.tangent(e.middle()).unwrap_or([1.0, 0.0, 0.0]);
+            let t = e.curve.tangent(start).unwrap_or(t);
+            let left = cross(n, if u.forward { t } else { mul(t, -1.0) });
+            let left = if norm(left) > 0.0 {
+                unit(left).unwrap_or(n)
+            } else {
+                n
+            };
+            // At a pole the angle has no value. The path goes on along
+            // the shrunk side with the face on its left.
+            let pole = shape.pole_at(p).filter(|_| pole_at(written, p));
+            let round = match (pole, last, before) {
+                (Some((j, value)), Some(from), Some((edge, middle))) => {
+                    let top = middle[j] < value;
+                    let sign = if face.same { 1.0 } else { -1.0 };
+                    Some(Round {
+                        from,
+                        free: 1 - j,
+                        way: sign * if (j == 1) == top { -1.0 } else { 1.0 },
+                        whole: edge == u.edge,
+                    })
+                }
+                _ => None,
+            };
+            let at_pole = pole_at(written, p);
+            // A boundary that starts at a pole has no use before it to
+            // say which side of the surface it is on. Its middle says:
+            // the face is on its left there.
+            let told = if at_pole && round.is_none() {
+                let middle = e.curve.point(e.middle());
+                let way = e.curve.tangent(e.middle()).unwrap_or(t);
+                let way = if u.forward { way } else { mul(way, -1.0) };
+                let reach = 1e-3 * dist(p, middle).max(1e-4);
+                unit(cross(read.normal(i, middle), way))
+                    .map(|left| written.foot(along(middle, left, reach), None).uv)
+            } else {
+                last.filter(|_| !at_pole)
+            };
+            let path = trace(written, solid, *u, told, round, left, dec)?;
+            let end = if u.forward { e.range[1] } else { e.range[0] };
+            last = Some(path.at(end));
+            before = Some((u.edge, path.at(e.middle())));
+            own[at] = Some((u.edge, path));
+        }
+        traces.push(own.into_iter().flatten().collect());
+    }
+    window(written, solid, &mut traces);
+    // A line along one parameter is written exactly along it. What a
+    // trace leaves in the other part of its direction is rounding, and a
+    // reader takes it for the way the line goes: OpenCASCADE's
+    // "ShapeAnalysis_Curve::SelectForwardSeam" asks whether the first
+    // part is above or below nothing before it looks at the second, and
+    // then takes the wrong one of a seam's two sides.
+    let turns = written.periods();
+    for (_, path) in traces.iter_mut().flatten() {
+        if let Trace::Line { o, d } = path {
+            let size = d[0].abs().max(d[1].abs());
+            for x in d.iter_mut() {
+                if x.abs() <= 1e-9 * size {
+                    *x = 0.0;
+                }
+            }
+            // A line along the surface's own first line, or a whole turn
+            // on from it, is written exactly there: a reader keeps what
+            // lies inside the surface's own turn where it is, and a last
+            // digit below nothing is outside.
+            for axis in 0..2 {
+                if let Some(turn) = turns[axis]
+                    && d[axis].abs() <= 0.0
+                {
+                    let whole = (o[axis] / turn).round() * turn;
+                    if (o[axis] - whole).abs() <= 1e-9 * turn {
+                        o[axis] = whole;
+                    }
+                }
+            }
+        }
+    }
+    // The two copies of a seam are one curve a whole turn apart: the
+    // second is written as the first, moved by the turn and by nothing
+    // else. A reader tells the two apart by comparing their numbers
+    // ("listed"), and two tracings of one curve differ in their last
+    // digits.
+    {
+        let mut all: Vec<&mut (usize, Trace)> = traces.iter_mut().flatten().collect();
+        for a in 0..all.len() {
+            for b in a + 1..all.len() {
+                if all[a].0 != all[b].0 {
+                    continue;
+                }
+                let middle = solid.edges[all[a].0].middle();
+                let (one, other) = (all[a].1.at(middle), all[b].1.at(middle));
+                let mut copy = all[a].1.clone();
+                let mut moved = false;
+                for axis in 0..2 {
+                    let Some(turn) = shape.periods[axis] else {
+                        continue;
+                    };
+                    let turns = ((other[axis] - one[axis]) / turn).round();
+                    if turns != 0.0 {
+                        moved = true;
+                        match &mut copy {
+                            Trace::Line { o, .. } => o[axis] += turns * turn,
+                            Trace::Fit(s) => {
+                                for p in &mut s.controls {
+                                    p[axis] += turns * turn;
+                                }
+                            }
+                        }
+                    }
+                }
+                if moved {
+                    all[b].1 = copy;
+                }
+            }
+        }
+    }
+    // One corner is one place of the parameters. Each path ends where its
+    // own edge's points have their feet, and two edges that meet at a
+    // corner end as far apart as their curves miss it: a millionth of a
+    // millimetre between fitted ones. A reader that works in the
+    // parameters wants the outline closed there to a hundredth of that,
+    // and puts an edge of no length into the gap. So where the next path
+    // of a boundary starts beside where the last ended, at one place of
+    // the face, a fitted one of the two is moved to end where the other
+    // does: a line, a seam and a path along a border are exact and stay.
+    // Across a pole the two ends are apart by the angle between them, and
+    // stay: an edge that ends beside a pole has its path end there, and
+    // not on the pole.
+    for (r, row) in face.loops.iter().enumerate() {
+        let count = row.len();
+        for k in 0..count {
+            let next = (k + 1) % count;
+            let (last, first) = (row[k], row[next]);
+            // Where the last path ends and the next starts, each on its
+            // own edge.
+            let end = solid.edges[last.edge].range[usize::from(last.forward)];
+            let start = solid.edges[first.edge].range[usize::from(!first.forward)];
+            let (a, far) = (traces[r][k].1.at(end), traces[r][next].1.at(start));
+            // How wide each parameter is where it comes back to its
+            // start. A patch has no parameters past its borders, so a
+            // boundary that crosses one goes on a whole turn away, and
+            // the next path's start is held against the last one's end
+            // on the last one's turn.
+            let wide = |i: usize| match written {
+                Surface::Patch(p) if p.closed()[i] => Some(p.domain()[i][1] - p.domain()[i][0]),
+                Surface::Patch(_) => None,
+                _ => shape.periods[i],
+            };
+            let by: Uv = std::array::from_fn(|i| {
+                wide(i).map_or(0.0, |wide| ((a[i] - far[i]) / wide).round() * wide)
+            });
+            let b = [far[0] + by[0], far[1] + by[1]];
+            let across = (0..2).any(|i| {
+                let size = wide(i).or_else(|| match &written {
+                    Surface::Patch(p) => Some(p.domain()[i][1] - p.domain()[i][0]),
+                    _ => None,
+                });
+                size.is_some_and(|size| (a[i] - b[i]).abs() > size / 64.0)
+            });
+            if across {
+                continue;
+            }
+            if (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= 0.0 {
+                continue;
+            }
+            // An end is moved within one place of the face, twice what a
+            // path is held to its edge, or no farther than a quarter of
+            // the way to the control next to it. At a corner that stands
+            // off its edges the two end as far apart as the corner is
+            // loose, and a short edge's path, moved that far at its end,
+            // folded back on itself.
+            let one_place = dist(written.point(a), written.point(far)) <= 2.0 * CLOSE;
+            let room = |s: &Spline<2>, end: usize, to: Uv| {
+                let n = s.controls.len();
+                if one_place {
+                    return true;
+                }
+                if n < 2 {
+                    return false;
+                }
+                let (own, next) = if end == 0 {
+                    (s.controls[0], s.controls[1])
+                } else {
+                    (s.controls[n - 1], s.controls[n - 2])
+                };
+                (to[0] - own[0]).hypot(to[1] - own[1])
+                    <= 0.25 * (next[0] - own[0]).hypot(next[1] - own[1])
+            };
+            // What stays: a line, and a seam, which has a second copy.
+            let fixed = |u: Use, path: &Trace| {
+                matches!(path, Trace::Line { .. })
+                    || face
+                        .loops
+                        .iter()
+                        .flatten()
+                        .filter(|v| v.edge == u.edge)
+                        .count()
+                        > 1
+            };
+            let (keep_last, keep_first) = (
+                fixed(last, &traces[r][k].1),
+                fixed(first, &traces[r][next].1),
+            );
+            // The next path's start, or else the last one's end.
+            let mut joined = false;
+            if !keep_first && let Trace::Fit(s) = &mut traces[r][next].1 {
+                let end = if first.forward {
+                    0
+                } else {
+                    s.controls.len() - 1
+                };
+                let to = [a[0] - by[0], a[1] - by[1]];
+                if room(s, end, to) {
+                    s.controls[end] = to;
+                    joined = true;
+                }
+            }
+            if !joined
+                && !keep_last
+                && let Trace::Fit(s) = &mut traces[r][k].1
+            {
+                let end = if last.forward {
+                    s.controls.len() - 1
+                } else {
+                    0
+                };
+                if room(s, end, b) {
+                    s.controls[end] = b;
+                }
+            }
+        }
+    }
+    Ok(traces)
+}
+
+/// Writes the solid's shells as solids of one part, each void in the solid
+/// round it.
+pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+    let (solid, sources) = ready(solid, dec)?;
     let solid = &solid;
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
@@ -1203,270 +1486,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         if matches!(written, Surface::Plane(_)) {
             continue;
         }
-        // The parameters of every loop's edges, then the turns that bring
-        // the face's loops into one window from zero up.
-        let mut traces: Vec<Vec<(usize, Trace)>> = Vec::new();
-        let shape = super::outline::Shape::of(&written);
-        for row in &face.loops {
-            let mut last: Option<Uv> = None;
-            // The edge of the use before, and its parameters at its middle.
-            let mut before: Option<(usize, Uv)> = None;
-            // The boundary is followed from a corner that is at one place of
-            // the parameters. At a pole it is at none, and a use that leaves
-            // one has its side of the surface from the use before it.
-            let first = (0..row.len())
-                .find(|k| {
-                    let e = &solid.edges[row[*k].edge];
-                    let start = if row[*k].forward {
-                        e.range[0]
-                    } else {
-                        e.range[1]
-                    };
-                    !pole_at(&written, e.curve.point(start))
-                })
-                .unwrap_or(0);
-            let mut own: Vec<Option<(usize, Trace)>> = row.iter().map(|_| None).collect();
-            for n in 0..row.len() {
-                let at = (first + n) % row.len();
-                let u = &row[at];
-                dec.charge_work(40)?;
-                let e = &solid.edges[u.edge];
-                let start = if u.forward { e.range[0] } else { e.range[1] };
-                let p = e.curve.point(start);
-                let n = read.normal(i, p);
-                let t = e.curve.tangent(e.middle()).unwrap_or([1.0, 0.0, 0.0]);
-                let t = e.curve.tangent(start).unwrap_or(t);
-                let left = cross(n, if u.forward { t } else { mul(t, -1.0) });
-                let left = if norm(left) > 0.0 {
-                    unit(left).unwrap_or(n)
-                } else {
-                    n
-                };
-                // At a pole the angle has no value. The path goes on along
-                // the shrunk side with the face on its left.
-                let pole = shape.pole_at(p).filter(|_| pole_at(&written, p));
-                let round = match (pole, last, before) {
-                    (Some((j, value)), Some(from), Some((edge, middle))) => {
-                        let top = middle[j] < value;
-                        let sign = if face.same { 1.0 } else { -1.0 };
-                        Some(Round {
-                            from,
-                            free: 1 - j,
-                            way: sign * if (j == 1) == top { -1.0 } else { 1.0 },
-                            whole: edge == u.edge,
-                        })
-                    }
-                    _ => None,
-                };
-                let at_pole = pole_at(&written, p);
-                // A boundary that starts at a pole has no use before it to
-                // say which side of the surface it is on. Its middle says:
-                // the face is on its left there.
-                let told = if at_pole && round.is_none() {
-                    let middle = e.curve.point(e.middle());
-                    let way = e.curve.tangent(e.middle()).unwrap_or(t);
-                    let way = if u.forward { way } else { mul(way, -1.0) };
-                    let reach = 1e-3 * dist(p, middle).max(1e-4);
-                    unit(cross(read.normal(i, middle), way))
-                        .map(|left| written.foot(along(middle, left, reach), None).uv)
-                } else {
-                    last.filter(|_| !at_pole)
-                };
-                let path = trace(&written, solid, *u, told, round, left, dec)?;
-                let end = if u.forward { e.range[1] } else { e.range[0] };
-                last = Some(path.at(end));
-                before = Some((u.edge, path.at(e.middle())));
-                own[at] = Some((u.edge, path));
-            }
-            traces.push(own.into_iter().flatten().collect());
-        }
-        window(&written, solid, &mut traces);
-        // A line along one parameter is written exactly along it. What a
-        // trace leaves in the other part of its direction is rounding, and a
-        // reader takes it for the way the line goes: OpenCASCADE's
-        // "ShapeAnalysis_Curve::SelectForwardSeam" asks whether the first
-        // part is above or below nothing before it looks at the second, and
-        // then takes the wrong one of a seam's two sides.
-        let turns = written.periods();
-        for (_, path) in traces.iter_mut().flatten() {
-            if let Trace::Line { o, d } = path {
-                let size = d[0].abs().max(d[1].abs());
-                for x in d.iter_mut() {
-                    if x.abs() <= 1e-9 * size {
-                        *x = 0.0;
-                    }
-                }
-                // A line along the surface's own first line, or a whole turn
-                // on from it, is written exactly there: a reader keeps what
-                // lies inside the surface's own turn where it is, and a last
-                // digit below nothing is outside.
-                for axis in 0..2 {
-                    if let Some(turn) = turns[axis]
-                        && d[axis].abs() <= 0.0
-                    {
-                        let whole = (o[axis] / turn).round() * turn;
-                        if (o[axis] - whole).abs() <= 1e-9 * turn {
-                            o[axis] = whole;
-                        }
-                    }
-                }
-            }
-        }
-        // The two copies of a seam are one curve a whole turn apart: the
-        // second is written as the first, moved by the turn and by nothing
-        // else. A reader tells the two apart by comparing their numbers
-        // ("listed"), and two tracings of one curve differ in their last
-        // digits.
-        {
-            let mut all: Vec<&mut (usize, Trace)> = traces.iter_mut().flatten().collect();
-            for a in 0..all.len() {
-                for b in a + 1..all.len() {
-                    if all[a].0 != all[b].0 {
-                        continue;
-                    }
-                    let middle = solid.edges[all[a].0].middle();
-                    let (one, other) = (all[a].1.at(middle), all[b].1.at(middle));
-                    let mut copy = all[a].1.clone();
-                    let mut moved = false;
-                    for axis in 0..2 {
-                        let Some(turn) = shape.periods[axis] else {
-                            continue;
-                        };
-                        let turns = ((other[axis] - one[axis]) / turn).round();
-                        if turns != 0.0 {
-                            moved = true;
-                            match &mut copy {
-                                Trace::Line { o, .. } => o[axis] += turns * turn,
-                                Trace::Fit(s) => {
-                                    for p in &mut s.controls {
-                                        p[axis] += turns * turn;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if moved {
-                        all[b].1 = copy;
-                    }
-                }
-            }
-        }
-        // One corner is one place of the parameters. Each path ends where its
-        // own edge's points have their feet, and two edges that meet at a
-        // corner end as far apart as their curves miss it: a millionth of a
-        // millimetre between fitted ones. A reader that works in the
-        // parameters wants the outline closed there to a hundredth of that,
-        // and puts an edge of no length into the gap. So where the next path
-        // of a boundary starts beside where the last ended, at one place of
-        // the face, a fitted one of the two is moved to end where the other
-        // does: a line, a seam and a path along a border are exact and stay.
-        // Across a pole the two ends are apart by the angle between them, and
-        // stay: an edge that ends beside a pole has its path end there, and
-        // not on the pole.
-        for (r, row) in face.loops.iter().enumerate() {
-            let count = row.len();
-            for k in 0..count {
-                let next = (k + 1) % count;
-                let (last, first) = (row[k], row[next]);
-                // Where the last path ends and the next starts, each on its
-                // own edge.
-                let end = solid.edges[last.edge].range[usize::from(last.forward)];
-                let start = solid.edges[first.edge].range[usize::from(!first.forward)];
-                let (a, far) = (traces[r][k].1.at(end), traces[r][next].1.at(start));
-                // How wide each parameter is where it comes back to its
-                // start. A patch has no parameters past its borders, so a
-                // boundary that crosses one goes on a whole turn away, and
-                // the next path's start is held against the last one's end
-                // on the last one's turn.
-                let wide = |i: usize| match &written {
-                    Surface::Patch(p) if p.closed()[i] => Some(p.domain()[i][1] - p.domain()[i][0]),
-                    Surface::Patch(_) => None,
-                    _ => shape.periods[i],
-                };
-                let by: Uv = std::array::from_fn(|i| {
-                    wide(i).map_or(0.0, |wide| ((a[i] - far[i]) / wide).round() * wide)
-                });
-                let b = [far[0] + by[0], far[1] + by[1]];
-                let across = (0..2).any(|i| {
-                    let size = wide(i).or_else(|| match &written {
-                        Surface::Patch(p) => Some(p.domain()[i][1] - p.domain()[i][0]),
-                        _ => None,
-                    });
-                    size.is_some_and(|size| (a[i] - b[i]).abs() > size / 64.0)
-                });
-                if across {
-                    continue;
-                }
-                if (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) <= 0.0 {
-                    continue;
-                }
-                // An end is moved within one place of the face, twice what a
-                // path is held to its edge, or no farther than a quarter of
-                // the way to the control next to it. At a corner that stands
-                // off its edges the two end as far apart as the corner is
-                // loose, and a short edge's path, moved that far at its end,
-                // folded back on itself.
-                let one_place = dist(written.point(a), written.point(far)) <= 2.0 * CLOSE;
-                let room = |s: &Spline<2>, end: usize, to: Uv| {
-                    let n = s.controls.len();
-                    if one_place {
-                        return true;
-                    }
-                    if n < 2 {
-                        return false;
-                    }
-                    let (own, next) = if end == 0 {
-                        (s.controls[0], s.controls[1])
-                    } else {
-                        (s.controls[n - 1], s.controls[n - 2])
-                    };
-                    (to[0] - own[0]).hypot(to[1] - own[1])
-                        <= 0.25 * (next[0] - own[0]).hypot(next[1] - own[1])
-                };
-                // What stays: a line, and a seam, which has a second copy.
-                let fixed = |u: Use, path: &Trace| {
-                    matches!(path, Trace::Line { .. })
-                        || face
-                            .loops
-                            .iter()
-                            .flatten()
-                            .filter(|v| v.edge == u.edge)
-                            .count()
-                            > 1
-                };
-                let (keep_last, keep_first) = (
-                    fixed(last, &traces[r][k].1),
-                    fixed(first, &traces[r][next].1),
-                );
-                // The next path's start, or else the last one's end.
-                let mut joined = false;
-                if !keep_first && let Trace::Fit(s) = &mut traces[r][next].1 {
-                    let end = if first.forward {
-                        0
-                    } else {
-                        s.controls.len() - 1
-                    };
-                    let to = [a[0] - by[0], a[1] - by[1]];
-                    if room(s, end, to) {
-                        s.controls[end] = to;
-                        joined = true;
-                    }
-                }
-                if !joined
-                    && !keep_last
-                    && let Trace::Fit(s) = &mut traces[r][k].1
-                {
-                    let end = if last.forward {
-                        s.controls.len() - 1
-                    } else {
-                        0
-                    };
-                    if room(s, end, b) {
-                        s.controls[end] = b;
-                    }
-                }
-            }
-        }
+        let traces = paths(solid, &read, i, &written, dec)?;
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {

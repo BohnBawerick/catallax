@@ -21,13 +21,16 @@ use crate::{
 pub struct FaceCache {
     options: MeshOptions,
     data: Arc<Capture>,
+    /// The mesh with every corner as it was sampled, where some were joined.
+    apart: Option<Arc<Mesh>>,
 }
 
 impl FaceCache {
-    pub(crate) fn new(options: MeshOptions, data: Capture) -> Self {
+    pub(crate) fn new(options: MeshOptions, data: Capture, apart: Option<Mesh>) -> Self {
         Self {
             options,
             data: Arc::new(data),
+            apart: apart.map(Arc::new),
         }
     }
 
@@ -47,6 +50,7 @@ impl FaceCache {
         mesh: &'a Mesh,
         options: &MeshOptions,
     ) -> Option<Input<'a>> {
+        let mesh = self.apart.as_deref().unwrap_or(mesh);
         (&self.options == options).then_some(Input {
             model,
             geometry: mesh,

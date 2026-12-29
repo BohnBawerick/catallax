@@ -554,7 +554,7 @@ pub fn preview_tolerant_body(
             });
         }
     }
-    Ok(preview)
+    Ok(preview.joined())
 }
 
 /// Draws the body at the chord target, or where the caller's limits do not

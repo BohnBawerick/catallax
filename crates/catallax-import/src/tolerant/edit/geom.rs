@@ -1010,6 +1010,23 @@ impl Patch {
     /// The same closed surface with its borders in direction `i` moved to
     /// `cut`. The old seam becomes an inner knot of full multiplicity.
     ///
+    /// The same surface with its two parameters the other way round, so that its
+    /// normal looks the other way.
+    pub fn turned_over(&self) -> Self {
+        fn across<T: Copy>(rows: &[Vec<T>]) -> Vec<Vec<T>> {
+            (0..rows[0].len())
+                .map(|j| rows.iter().map(|row| row[j]).collect())
+                .collect()
+        }
+        let ([m, n], [u, v]) = (self.degree, &self.knots);
+        Self {
+            degree: [n, m],
+            knots: [v.clone(), u.clone()],
+            controls: across(&self.controls),
+            weights: self.weights.as_deref().map(across),
+            samples: Default::default(),
+        }
+    }
     /// The parameter goes on from `cut` for one turn, wherever `cut` is. A
     /// reader that finds the start of an edge by whole turns may find it a last
     /// digit before the end, and reads the edge from there on.

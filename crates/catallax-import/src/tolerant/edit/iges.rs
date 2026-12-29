@@ -9,8 +9,8 @@ use catallax_topology::FaceStyle;
 
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
 use super::read::seams;
-use super::solid::Solid;
-use super::write::{lumps, outer_loop, surface_written};
+use super::solid::{Read, Solid, Use};
+use super::write::{Trace, lumps, outer_loop, paths, ready, surface_written};
 
 /// The solid as one IGES body, and the widest gap in it as written, in
 /// millimetres. `style` gives a face's style by its name.
@@ -22,15 +22,59 @@ pub(crate) fn body(
 ) -> Result<(iges::Body, f64), Refusal> {
     let mut solid = solid.clone();
     for i in 0..solid.faces.len() {
-        let written = surface_written(&solid, i);
-        solid.faces[i].surface = Arc::new(match written {
-            Surface::Revolution { curve, f, range } => {
-                Surface::Patch(turned(&curve.spline(range), &f))
-            }
-            other => other,
-        });
+        if let Surface::Revolution { curve, f, range } = surface_written(&solid, i) {
+            let patch = Surface::Patch(turned(&curve.spline(range), &f));
+            solid.faces[i].surface = Arc::new(patch);
+        }
+        // OpenCASCADE reads a face that looks against its spline surface as another
+        // part of it, whichever way its boundary is listed. So none does.
+        let face = &mut solid.faces[i];
+        if !face.same
+            && let Surface::Patch(patch) = &*face.surface
+        {
+            face.surface = Arc::new(Surface::Patch(patch.turned_over()));
+            face.same = true;
+        }
     }
     seams(&mut solid, dec)?;
+    // The boundaries and their paths are those of the STEP file. A reader that is
+    // left to find a path itself takes the wrong side of a seam, or of a pole.
+    let mut solid = ready(&solid, dec)?.0;
+    for i in 0..solid.faces.len() {
+        solid.faces[i].surface = Arc::new(surface_written(&solid, i));
+    }
+    // A path is over the parameters of its edge's curve as that is written.
+    for e in &mut solid.edges {
+        let same = matches!(&*e.curve, Curve::Line { .. } | Curve::Spline(_));
+        if !same && e.curve.radius().is_none() {
+            e.curve = Arc::new(Curve::Spline(e.curve.spline(e.range)));
+        }
+    }
+    let read = Read::new(&solid, dec)?;
+    let mut loops = Vec::with_capacity(solid.faces.len());
+    for (i, face) in solid.faces.iter().enumerate() {
+        let used = |u: &Use, path| iges::Use {
+            edge: u.edge,
+            forward: u.forward,
+            path,
+        };
+        loops.push(if matches!(*face.surface, Surface::Plane(_)) {
+            (face.loops.iter())
+                .map(|row| row.iter().map(|u| used(u, None)).collect())
+                .collect()
+        } else {
+            let found = paths(&solid, &read, i, &face.surface, dec)?;
+            (face.loops.iter().zip(found))
+                .map(|(row, found)| {
+                    (row.iter().zip(found))
+                        .map(|(u, (_, path))| {
+                            used(u, Some(path.flat(&face.surface, solid.edges[u.edge].range)))
+                        })
+                        .collect()
+                })
+                .collect::<Vec<Vec<_>>>()
+        });
+    }
     let gap = widest_gap(&solid, dec)?;
     let shells = solid.shells();
     let solids = lumps(&solid, &shells, dec)?
@@ -42,12 +86,19 @@ pub(crate) fn body(
                 .collect()
         })
         .collect();
+    // A plain line of IGES runs over its own length, and has no range to share with
+    // a path. On a curved face it is a spline of two points, which has.
+    let mut bare = vec![true; solid.edges.len()];
+    for used in loops.iter().flatten().flatten() {
+        bare[used.edge] &= used.path.is_none();
+    }
     let edges = solid
         .edges
         .iter()
-        .map(|e| {
+        .zip(bare)
+        .map(|(e, bare)| {
             let curve = match &*e.curve {
-                Curve::Line { .. } => iges::Curve::Line(e.range.map(|t| e.curve.point(t))),
+                Curve::Line { .. } if bare => iges::Curve::Line(e.range.map(|t| e.curve.point(t))),
                 other => match (other, other.radius()) {
                     (Curve::Ellipse { f, .. }, Some(radius)) => iges::Curve::Circle {
                         frame: frame(f),
@@ -74,8 +125,9 @@ pub(crate) fn body(
     let faces = solid
         .faces
         .iter()
+        .zip(loops)
         .enumerate()
-        .map(|(i, face)| iges::Face {
+        .map(|(i, (face, loops))| iges::Face {
             surface: match &*face.surface {
                 Surface::Plane(f) => iges::Surface::Plane(frame(f)),
                 Surface::Cylinder { f, r } => iges::Surface::Cylinder(frame(f), *r),
@@ -95,11 +147,7 @@ pub(crate) fn body(
                 Surface::Revolution { .. } => unreachable!("written as a patch"),
             },
             outward: face.same,
-            loops: face
-                .loops
-                .iter()
-                .map(|row| row.iter().map(|u| (u.edge, u.forward)).collect())
-                .collect(),
+            loops,
             outer: outer_loop(&solid, i),
             points: face.points.clone(),
             style: face.origins.first().and_then(|origin| match &origin.role {
@@ -202,6 +250,36 @@ pub(super) fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
     }
 }
 
+impl Trace {
+    /// The path over its edge's range in the parameters IGES gives the surface:
+    /// degrees for angles, and the way along the slant of a cone.
+    fn flat(self, surface: &Surface, [a, b]: [f64; 2]) -> iges::Path {
+        let turn = 1f64.to_degrees();
+        let scale = match surface {
+            Surface::Cylinder { .. } => [turn, 1.0],
+            Surface::Cone { slope, .. } => [turn, libm::sqrt(1.0 + slope * slope)],
+            Surface::Sphere { .. } | Surface::Torus { .. } => [turn; 2],
+            _ => [1.0; 2],
+        };
+        let mut path = match self {
+            line @ Self::Line { .. } => iges::Path {
+                degree: 1,
+                knots: vec![a, a, b, b],
+                controls: vec![line.at(a), line.at(b)],
+            },
+            Self::Fit(s) => iges::Path {
+                degree: s.degree,
+                knots: s.knots,
+                controls: s.controls,
+            },
+        };
+        for p in &mut path.controls {
+            *p = [p[0] * scale[0], p[1] * scale[1]];
+        }
+        path
+    }
+}
+
 impl Curve {
     /// The curve over a range as a spline. A conic gives rational quadratics
     /// that pass the same points, at the same parameters where they join.
@@ -280,5 +358,155 @@ mod tests {
         let (_, gap) = body(&rod, None, &|_| None, &mut Decider::default()).unwrap();
         assert_eq!(rod.tolerance(), 0.0);
         assert!((gap - 0.003).abs() < 1e-9, "{gap}");
+    }
+
+    /// Every edge on a curved face has its path in the face's parameters, and at each
+    /// parameter the path is where the edge's curve is as it is written: on a ball, a
+    /// cone and an ellipsoid of splines at an angle and on a round cone cut along an
+    /// ellipse, whole and hollow. A reader that finds the path itself takes the wrong
+    /// side of a seam or a pole.
+    #[test]
+    fn the_paths_of_a_curved_face_are_its_edges() {
+        use crate::tolerant::edit::EditSolid;
+        use crate::tolerant::opened::open_step;
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let mut wrong = Vec::new();
+        let mut checked = 0;
+        for (name, bytes) in [
+            (
+                "a ball",
+                &include_bytes!("../../../tests/fixtures/spline-ball-tilted-occt.step")[..],
+            ),
+            (
+                "an ellipsoid",
+                include_bytes!("../../../tests/fixtures/spline-ellipsoid-revolved-occt.step"),
+            ),
+            (
+                "a cone",
+                include_bytes!("../../../tests/fixtures/spline-cone-loose-occt.step"),
+            ),
+            (
+                "a round cone cut across",
+                include_bytes!("../../../tests/fixtures/cut-cone-5-digit-axes.step"),
+            ),
+        ] {
+            let dec = &mut Decider::default();
+            let sha256 = crate::sha256_hex(bytes);
+            let opened = open_step(bytes, &sha256, &step, Default::default(), dec).unwrap();
+            let whole = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+            let size = whole.bounds(dec).unwrap();
+            let wall = 0.05 * dist(size[0], size[1]);
+            let hollow = whole.shell(&[], wall, &step, dec);
+            let hollow = hollow.map(|hollow| ("hollow", hollow));
+            for (kind, solid) in std::iter::once(("whole", whole)).chain(hollow) {
+                let (body, gap) = body(&solid.solid, None, &|_| None, dec).unwrap();
+                for face in &body.faces {
+                    let turn = 1f64.to_degrees();
+                    let at = |f: &iges::Frame| Frame {
+                        o: f.origin,
+                        x: f.x,
+                        y: f.y,
+                        z: f.z,
+                    };
+                    let (surface, unit) = match &face.surface {
+                        iges::Surface::Plane(_) => continue,
+                        iges::Surface::Cylinder(f, r) => {
+                            (Surface::Cylinder { f: at(f), r: *r }, [turn, 1.0])
+                        }
+                        iges::Surface::Cone(f, r, angle) => {
+                            let slope = libm::tan(*angle);
+                            let slant = 1.0 / libm::cos(*angle);
+                            (
+                                Surface::Cone {
+                                    f: at(f),
+                                    r: *r,
+                                    slope,
+                                },
+                                [turn, slant],
+                            )
+                        }
+                        iges::Surface::Sphere(f, r) => {
+                            (Surface::Sphere { f: at(f), r: *r }, [turn; 2])
+                        }
+                        iges::Surface::Torus(f, major, minor) => {
+                            let (major, minor) = (*major, *minor);
+                            (
+                                Surface::Torus {
+                                    f: at(f),
+                                    major,
+                                    minor,
+                                },
+                                [turn; 2],
+                            )
+                        }
+                        iges::Surface::Patch {
+                            degree,
+                            knots,
+                            controls,
+                            weights,
+                        } => {
+                            assert!(face.outward, "{name}, {kind}");
+                            let patch = Patch {
+                                degree: *degree,
+                                knots: knots.clone(),
+                                controls: controls.clone(),
+                                weights: weights.clone(),
+                                samples: Default::default(),
+                            };
+                            (Surface::Patch(patch), [1.0; 2])
+                        }
+                    };
+                    if face.loops.is_empty() {
+                        wrong.push(format!("{name}, {kind}: a face without an edge"));
+                    }
+                    for used in face.loops.iter().flatten() {
+                        let (edge, path) = (&body.edges[used.edge], used.path.as_ref().unwrap());
+                        let path = Spline::<2> {
+                            degree: path.degree,
+                            knots: path.knots.clone(),
+                            controls: path.controls.clone(),
+                            weights: None,
+                            kept: Default::default(),
+                        };
+                        for k in 0..=16 {
+                            let t = edge.range[0]
+                                + (edge.range[1] - edge.range[0]) * f64::from(k) / 16.0;
+                            let on = match &edge.curve {
+                                iges::Curve::Spline {
+                                    degree,
+                                    knots,
+                                    controls,
+                                    weights,
+                                } => {
+                                    let curve = Spline::<3> {
+                                        degree: *degree,
+                                        knots: knots.clone(),
+                                        controls: controls.clone(),
+                                        weights: weights.clone(),
+                                        kept: Default::default(),
+                                    };
+                                    curve.at(t).0
+                                }
+                                iges::Curve::Circle { frame: f, radius } => {
+                                    let (s, c) = libm::sincos(t);
+                                    along(along(f.origin, f.x, radius * c), f.y, radius * s)
+                                }
+                                iges::Curve::Line([a, b]) => {
+                                    along(*a, sub(*b, *a), f64::from(k) / 16.0)
+                                }
+                            };
+                            let [u, v] = path.at(t).0;
+                            let off = dist(surface.point([u / unit[0], v / unit[1]]), on);
+                            checked += 1;
+                            if off > gap + 1e-5 {
+                                wrong.push(format!("{name}, {kind}: {off:.1e} mm off at {t}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 200, "{checked}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

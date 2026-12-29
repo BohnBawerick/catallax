@@ -23,11 +23,11 @@ use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use super::gaps::{EdgeGap, FaceGap, Gap};
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, healing};
-use crate::geometry_source::{ParsedStep, UnsureSide, face_name};
+use crate::geometry_source::{AngleUnit, ParsedStep, UnsureSide, face_name};
 use crate::{ImportRefusal, StepFile};
 
 mod selected_step;
@@ -80,6 +80,9 @@ pub struct BodyOutcome {
     proof_left: bool,
     changes: Vec<healing::HealingChange>,
     repaired_faces: Option<Arc<[crate::Face]>>,
+    /// The body in the one solid model. An opening makes it, and where that could
+    /// not, whoever asks for the body.
+    solid: OnceLock<Arc<super::Filled>>,
     moved: Vec<crate::FaceTolerance>,
 }
 
@@ -95,6 +98,7 @@ impl BodyOutcome {
             proof_left: true,
             changes: Vec::new(),
             repaired_faces: None,
+            solid: OnceLock::new(),
             moved: Vec::new(),
         }
     }
@@ -180,6 +184,8 @@ pub struct OpenedStep {
     read_work_used: u64,
     native_admission_work_used: u64,
     checked_upgrade_work_used: u64,
+    /// The plane-angle unit of the file, once a body has needed it.
+    angles: OnceLock<AngleUnit>,
     /// The solids whose faces this opening proved not to cross.
     proved: Vec<crate::intersect::Proved>,
     step: StepId,
@@ -294,6 +300,7 @@ impl OpenedStep {
             read_work_used: 0,
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
+            angles: OnceLock::new(),
             proved: Vec::new(),
             step,
             asked: Default::default(),
@@ -455,6 +462,43 @@ impl OpenedStep {
             ..self.source.record()
         }
     }
+    /// One body as the one solid model holds it, by the file's own geometry. It is
+    /// made once and kept.
+    pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
+        let kept = &self.bodies[index].solid;
+        if let Some(solid) = kept.get() {
+            return Ok(solid);
+        }
+        let read = match self.body(index) {
+            Some(BodyView::Tolerant { import, body }) => Some((import, body)),
+            _ => self.read_otherwise(index),
+        };
+        let made = match read {
+            Some((import, body)) => import.filled(body, dec)?,
+            None => self.filled_from_source(index, dec)?,
+        };
+        Ok(kept.get_or_init(|| Arc::new(made)))
+    }
+
+    /// A body as its file declares it, before any repair.
+    fn filled_from_source(&self, index: usize, dec: &mut Decider) -> Result<super::Filled, Error> {
+        let parsed = self
+            .parsed_source()
+            .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
+        // Finding the unit reads the whole file, however many bodies there are.
+        let angles = match self.angles.get() {
+            Some(angles) => angles,
+            None => {
+                let (_, _, contexts) = parsed.native_inventory(dec)?;
+                let angles = admission::source_angles(&contexts)?;
+                self.angles.get_or_init(|| angles)
+            }
+        };
+        let body = self.source.bodies()[index].materialize(dec)?;
+        let asked = super::filled::Asked::KEPT;
+        super::filled::fill(parsed, self.source.mm_per_unit(), angles, &body, asked, dec)
+    }
+
     /// Access one body's actual representation without an implicit promotion.
     pub fn body(&self, index: usize) -> Option<BodyView<'_>> {
         let outcome = self.bodies.get(index)?;
@@ -517,7 +561,7 @@ fn open_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
-    angles: crate::geometry_source::AngleUnit,
+    angles: AngleUnit,
     read_work_used: u64,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
@@ -531,7 +575,7 @@ fn admit_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
-    angles: crate::geometry_source::AngleUnit,
+    angles: AngleUnit,
     read_work_used: u64,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
@@ -543,12 +587,31 @@ fn admit_prepared(
         .collect();
     let recorded = parsed.recorded_tolerance(&source.mm_per_unit);
     let before = current_operation_work().used;
+    // The body in the one model is what every later step reads, so it is part of
+    // opening the file and nothing after it can use up its share.
+    let mut fill = |native: &admission::TolerantImport, dec: &mut Decider| -> Result<(), Error> {
+        for (place, body) in native.bodies().iter().enumerate() {
+            let solid = &bodies[body.source_index()].solid;
+            if solid.get().is_some() {
+                continue;
+            }
+            match native.filled_with(place, recorded.as_ref(), dec) {
+                Ok(made) => {
+                    let _ = solid.set(Arc::new(made));
+                }
+                // Whoever asks for the body gets the reason.
+                Err(_) => dec.check_deadline_if_set()?,
+            }
+        }
+        Ok(())
+    };
     let mut native = admission::admit(
         Arc::clone(&parsed),
         Arc::clone(&source),
-        angles,
+        angles.clone(),
         admission::AdmissionPolicy::Opening(&vec![true; bodies.len()]),
         recorded.as_ref(),
+        &mut fill,
         dec,
     )?;
     dec.check_deadline_if_set()?;
@@ -600,6 +663,7 @@ fn admit_prepared(
         read_work_used,
         native_admission_work_used,
         checked_upgrade_work_used,
+        angles: OnceLock::from(angles),
         proved: Vec::new(),
         step: step.clone(),
         asked: Default::default(),

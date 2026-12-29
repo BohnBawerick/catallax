@@ -125,6 +125,20 @@ impl Shape {
             .find(|(q, ..)| dist(*q, p) < 1e-6)
             .map(|(_, j, value)| (*j, *value))
     }
+
+    /// The pole that a path comes to from a place. A profile that touches the axis
+    /// it is turned about ends in one point on both sides, and the path is on the
+    /// side it comes from.
+    pub fn pole_from(&self, p: V, from: Uv) -> Option<(usize, f64)> {
+        self.poles
+            .iter()
+            .filter(|(q, ..)| dist(*q, p) < 1e-6)
+            .map(|(_, j, value)| (*j, *value))
+            .min_by(|a, b| {
+                let off = |(j, value): &(usize, f64)| (from[*j] - value).abs();
+                off(a).total_cmp(&off(b))
+            })
+    }
 }
 
 /// One point of a boundary in the parameters of its surface.
@@ -225,9 +239,14 @@ pub(super) fn flat(
     for &(at, edge, t, p, leads) in places.iter().chain(std::iter::once(&first)) {
         let tol = solid.edges[edge].tol;
         steps.push([leads, shape.pole_at(p).is_some()]);
-        if let Some((j, value)) = shape.pole_at(p) {
+        if shape.pole_at(p).is_some() {
             let Some((before, came)) = last else {
                 return empty;
+            };
+            let (j, value) = match held {
+                // The path is still at the pole that it came to.
+                Some((j, value, ..)) => (j, value),
+                None => shape.pole_from(p, before).expect("a pole is near"),
             };
             let mut uv = before;
             uv[j] = value;
@@ -1386,7 +1405,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         let mut places: Vec<f64> = cuts.iter().filter(|c| c.0 == edge).map(|c| c.1).collect();
         places.sort_by(f64::total_cmp);
         let first = solid.vertices.len();
-        super::read::split(solid, edge, places.clone());
+        super::taken::split(solid, edge, places.clone());
         if solid.vertices.len() != first + places.len() {
             let e = &solid.edges[edge];
             return Err(untraced(

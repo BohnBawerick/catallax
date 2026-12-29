@@ -1,6 +1,7 @@
 //! One face of an approximate part, drawn from its boundary on its carrier:
 //! seams and poles opened, holes brought to the face's turn, the inside
 //! triangulated within the chord target and checked to be covered once.
+use std::collections::HashSet;
 use std::ops::Range;
 
 use catallax_numbers::{Decider, Refusal};
@@ -1220,9 +1221,27 @@ fn gather(
     let line = usize::from(periods[0].is_none());
     let across = 1 - line;
     let reach = span(outer, across);
+    let corners: HashSet<usize> = outer.iter().map(|node| node.mesh).collect();
     for ring in before.iter_mut().chain(after) {
-        dec.charge_traversal(outer.len() as u64)?;
-        let at = ring[0].uv;
+        dec.charge_traversal((ring.len() + outer.len()) as u64)?;
+        // A corner that the hole has in common with the outline is on neither side
+        // of it: the point asked about is the one farthest from any of them.
+        let shared: Vec<Uv> = (ring.iter())
+            .filter(|node| corners.contains(&node.mesh))
+            .map(|node| node.uv)
+            .collect();
+        let clear = |at: Uv| {
+            let away = shared
+                .iter()
+                .map(|corner| (at[0] - corner[0]).hypot(at[1] - corner[1]));
+            away.fold(f64::INFINITY, f64::min)
+        };
+        let mut at = ring[0].uv;
+        for node in &ring[1..] {
+            if clear(node.uv) > clear(at) {
+                at = node.uv;
+            }
+        }
         let mut found = None;
         for over in turns_over([at[across]; 2], reach, periods[across]) {
             let height = at[across] + over as f64 * periods[across].unwrap_or(0.0);
@@ -1730,6 +1749,42 @@ mod tests {
             })
             .sum();
         [area, whole - removed]
+    }
+
+    /// A hole that touches the outline in one corner, and starts there a turn away
+    /// from its face, as those of public part 00000445 do once it is drilled.
+    #[test]
+    fn a_hole_that_starts_on_a_corner_of_the_outline_comes_to_its_turn() {
+        use std::f64::consts::FRAC_PI_2;
+        let ring = |first: usize, places: &[Uv]| -> Vec<Node> {
+            let nodes = places.iter().enumerate();
+            nodes
+                .map(|(i, &uv)| Node {
+                    uv,
+                    mesh: first + i,
+                })
+                .collect()
+        };
+        let outline = ring(
+            0,
+            &[
+                [-FRAC_PI_2, 0.0],
+                [0.7, 2.0],
+                [0.7, 9.0],
+                [-5.5, 9.0],
+                [-5.5, -9.0],
+                [0.7, -9.0],
+                [0.7, -2.0],
+            ],
+        );
+        let corner = TAU - FRAC_PI_2;
+        let mut hole = ring(10, &[[corner, 0.0], [4.2, 2.5], [4.2, -2.5]]);
+        hole[0].mesh = outline[0].mesh;
+        let mut loops = [outline, hole];
+        gather(&mut loops, [Some(TAU), None], &mut Decider::default()).unwrap();
+        for (node, u) in loops[1].iter().zip([corner, 4.2, 4.2]) {
+            assert!((node.uv[0] - (u - TAU)).abs() < 1e-12, "{:?}", node.uv);
+        }
     }
 
     /// The way through winds as far round, and round a ring as often through its

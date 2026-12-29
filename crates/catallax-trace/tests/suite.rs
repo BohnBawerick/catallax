@@ -1,8 +1,8 @@
 //! Every integration test of this crate in one program: each file is a module.
 //! `python3 tools/checks/suites.py --write` writes the list.
 
-// Several files share a helper by its path.
-#![allow(clippy::duplicate_mod)]
+// Several files share a helper by its path, and one is named like the file that uses it.
+#![allow(clippy::duplicate_mod, clippy::module_inception)]
 
 #[path = "b02_seam.rs"]
 mod b02_seam;

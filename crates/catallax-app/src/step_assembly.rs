@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use catallax_import::ImportRefusal;
 use catallax_import::sha256_hex;
+use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_import::tolerant::{self, ToleranceOptions};
 use catallax_numbers::{Decider, Refusal, operation_budget_active, with_operation_budget};
@@ -66,24 +67,32 @@ pub fn open(bytes: &[u8], decider: &mut Decider) -> Result<OpenedStepAssembly, I
         } else {
             with_operation_budget(crate::DEFAULT_BUILD_WORK, run).0
         };
-        let unread = match &part {
-            Ok(opened) => (0..opened.bodies().len())
-                .filter(|&body| matches!(opened.body(body), None | Some(BodyView::Surfaces { .. })))
-                .count(),
-            Err(_) => usize::MAX,
+        let reason = match &part {
+            Ok(opened) => {
+                let read = |body: &usize| {
+                    !matches!(opened.body(*body), None | Some(BodyView::Surfaces { .. }))
+                };
+                let whole = |body: &usize| {
+                    let mut changes = opened.bodies()[*body].changes().iter();
+                    !changes.any(|change| matches!(change, HealingChange::FacesLeftOut { .. }))
+                };
+                let bodies = 0..opened.bodies().len();
+                if !bodies.is_empty() && !bodies.clone().any(|body| read(&body)) {
+                    Some("this part could not be read")
+                } else if !bodies.clone().all(|body| read(&body)) {
+                    Some("some of this part could not be read")
+                } else if !bodies.clone().all(|body| whole(&body)) {
+                    Some("this part opened without some of its faces")
+                } else {
+                    None
+                }
+            }
+            Err(_) => Some("this part could not be read"),
         };
-        if unread > 0 {
-            let all = part
-                .as_ref()
-                .map_or(true, |opened| unread == opened.bodies().len());
+        if let Some(reason) = reason {
             assembly.problems.push(StepProblem {
                 name: definition.name.clone(),
-                reason: if all {
-                    "this part could not be read"
-                } else {
-                    "some of this part could not be read"
-                }
-                .into(),
+                reason: reason.into(),
             });
         }
         parts.insert(index, part);

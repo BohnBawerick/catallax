@@ -31,16 +31,9 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
-/// The tolerance in millimetres that a result of either block states. The corner
-/// of the one is put where its three flats meet. The other keeps it, 0.003 mm off
-/// them, and says so.
-fn stated(which: &str) -> std::ops::Range<f64> {
-    if which == "numerical" {
-        0.0..1e-6
-    } else {
-        0.0029..0.01
-    }
-}
+/// The tolerance in millimetres that a result of either block states: the corner is
+/// put where its three flats meet.
+const STATED: std::ops::Range<f64> = 0.0..1e-6;
 
 struct Part {
     bytes: &'static [u8],
@@ -131,8 +124,32 @@ fn edge(faces: [&str; 2]) -> Value {
 }
 
 /// The volume inside the display mesh, which is close on these parts.
+/// Every edge of a result says how far it is from its faces, and none is farther
+/// than the result states.
+fn told(opened: &OpenedStep) {
+    for i in 0..opened.bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+            continue;
+        };
+        let body = import.bodies()[body].definition();
+        let most = 1.5 * body.maximum_tolerance_mm().to_f64_nearest() + 1e-6;
+        let gaps = opened.gaps(i).expect("what the step measured");
+        assert_eq!(gaps.len(), body.edges().len());
+        for (gap, edge) in gaps.iter().zip(body.edges()) {
+            assert_eq!(gap.edge, edge.name);
+            assert_eq!(gap.faces.is_empty(), edge.degenerate, "{gap:?}");
+            let widest = gap.faces.iter().map(|face| &face.widest);
+            assert!(
+                widest.chain(&gap.corner).all(|g| g.gap_mm <= most),
+                "{gap:?}"
+            );
+        }
+    }
+}
+
 fn volume(result: &TolerantEvaluation) -> f64 {
     let opened = result.opened();
+    told(opened);
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..Default::default()
@@ -171,11 +188,8 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ("sampled", SAMPLED, SAMPLED_FACES),
     ] {
         let part = part(bytes);
-        assert!(match part.opened.body(0) {
-            Some(BodyView::Numerical(_)) => which == "numerical",
-            Some(BodyView::Tolerant { .. }) => which == "sampled",
-            _ => false,
-        });
+        // Opening puts the corner where its flats meet, and says so.
+        assert_eq!(part.opened.bodies()[0].changes().len(), 1);
         let cut = [
             block("tool", [5, -9, 3], [3, 4, 4]),
             boolean("cut", "subtract", "part", "tool"),
@@ -211,11 +225,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            // The loose corner alone carries what it is off, and a round or a
-            // bevel along its edge takes the corner away.
-            let gone = which == "sampled" && matches!(name, "fillet" | "chamfer");
-            let stated = if gone { 0.0..0.01 } else { stated(which) };
-            assert!(stated.contains(&tolerance), "{which} {name}: {tolerance}");
+            assert!(STATED.contains(&tolerance), "{which} {name}: {tolerance}");
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -1682,7 +1692,7 @@ fn a_hole_goes_where_a_person_puts_it() {
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(stated(which).contains(&tolerance), "{name}: {tolerance}");
+            assert!(STATED.contains(&tolerance), "{name}: {tolerance}");
             let solid =
                 EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
             let found = whole - volume_along(&solid);
@@ -1961,7 +1971,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!(stated("numerical").contains(&report.tolerance_mm));
+        assert!(STATED.contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -2407,16 +2417,21 @@ fn a_round_says_where_its_body_touches_itself() {
 }
 
 /// An import that no step changed is its file as it opened, whatever kind
-/// its bodies are: every body, every edge and every face of the file has its
-/// entry, and a face that the opening joined from several of the file's has
-/// one for each of them.
+/// its bodies are: every body and every face of the file has its entry, as every
+/// edge has of a body that is not exact, and a face that the opening joined from
+/// several of the file's has one for each of them.
 #[test]
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
         assert_eq!(result.views().count(), 1, "{which}");
         assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
-        assert_eq!(result.edge_names().count(), edges, "{which}");
+        let named = if result.bodies().next().is_some() {
+            edges
+        } else {
+            0
+        };
+        assert_eq!(result.edge_names().count(), named, "{which}");
         assert_eq!(result.face_origins().len(), 7, "{which}");
     }
     // A ball on a block is written in parts, which open as one face.
@@ -4472,6 +4487,7 @@ fn leaning_sides_close_over_a_moved_face() {
 /// spline does, and past the reach of the curve straight on.
 #[test]
 fn a_turned_side_goes_on_along_its_curve() {
+    let dec = &mut Decider::default();
     let mut file = step_file::File::default();
     // From (10, 0) to (8, 10) by the parabola 10 + 8 t - 10 t^2, t = z / 10.
     let row = [[10.0, 0.0, 0.0], [14.0, 0.0, 5.0], [8.0, 0.0, 10.0]].map(|p| file.point(p));
@@ -4500,7 +4516,7 @@ fn a_turned_side_goes_on_along_its_curve() {
     ];
     let part = read(&file.solid(&faces));
     let top = part.origins().nth(2).unwrap()[0].clone();
-    for by in [1.0, 3.0, -1.0] {
+    for by in [1.0, 3.0, 6.5, -1.0] {
         let made = moved(&part, &top, by).unwrap();
         assert_eq!(made.origins().count(), 3, "{by}");
         let inside = |[x, y, z]: [f64; 3]| {
@@ -4512,7 +4528,7 @@ fn a_turned_side_goes_on_along_its_curve() {
             };
             (0.6 * (wide - x.hypot(y))).min(z).min(10.0 + by - z)
         };
-        let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 13.5]], inside);
+        let wrong = wrong_place(&made, [[-13.0, -13.0, -0.5], [13.0, 13.0, 17.0]], inside);
         assert!(wrong.is_none(), "{by}: {wrong:?}");
     }
     // The base of a dome: the side goes on below it and still ends at its pole.
@@ -4545,8 +4561,44 @@ fn a_turned_side_goes_on_along_its_curve() {
         assert!(wrong.is_none(), "dome {by}: {wrong:?}");
     }
     // The side comes to its axis 6.67 mm on, and the face can go no farther.
-    let refusal = moved(&part, &top, 8.0).err().unwrap();
-    assert!((5.0..=6.67).contains(&limit(&refusal)), "{refusal}");
+    for by in [7.0, 8.0, 20.0] {
+        let refusal = moved(&part, &top, by).err().unwrap();
+        assert!((6.5..=6.67).contains(&limit(&refusal)), "{by}: {refusal}");
+        // Nor does the check take a wall on its old border from anyone.
+        let wall = tool_solid(&rod(["0", "0", "10"], "8", &format!("{by}")));
+        let walled = part.boolean(&wall, BooleanKind::Unite, dec).unwrap();
+        assert!(
+            part.moved_within(&|own| *own == top, by, &walled, dec)
+                .is_err()
+        );
+    }
+}
+
+/// A face that its side has closed over is gone, and an upright wall on its old border
+/// is no moved face. The check of a moved body says so whoever made the body.
+#[test]
+fn a_face_that_its_side_closes_over_gets_no_wall() {
+    let dec = &mut Decider::default();
+    // A cone whose tip would be 8 mm over its top, and a ball that ends 2 mm over it.
+    let cone = tool_solid(&cone(UP, ["0", "0", "0"], ["6", "4", "4"]));
+    let knife = read(&blocks(&[[[-9.0, -9.0, 3.0], [18.0; 3]]]));
+    let cut = tool_solid(&ball(["0", "0", "0"], "5"));
+    let cut = cut.boolean(&knife, BooleanKind::Subtract, dec).unwrap();
+    let end: Origin = serde_json::from_value(json!({"step": "tool", "role": "end"})).unwrap();
+    let flat = knife.origins().nth(4).unwrap()[0].clone();
+    for (name, part, top, z, tip) in [("cone", cone, end, "4", 8.0), ("ball", cut, flat, "3", 2.0)]
+    {
+        assert!(moved(&part, &top, 0.9 * tip).is_ok(), "{name}");
+        for by in [1.2 * tip, 3.0 * tip] {
+            let refusal = moved(&part, &top, by).err().unwrap();
+            let told = limit(&refusal);
+            assert!((0.95 * tip..=tip).contains(&told), "{name} {by}: {refusal}");
+            let wall = tool_solid(&rod(["0", "0", z], "4", &format!("{by:.1}")));
+            let walled = part.boolean(&wall, BooleanKind::Unite, dec).unwrap();
+            let told = part.moved_within(&|own| *own == top, by, &walled, dec);
+            assert!(told.is_err(), "{name} {by}: a wall was taken for the side");
+        }
+    }
 }
 
 /// The check of a moved face tells a right result from one that did not move,

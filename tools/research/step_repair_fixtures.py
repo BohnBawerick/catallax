@@ -5,7 +5,7 @@ Usage: step_repair_fixtures.py OUTPUT_DIR
 
 Each fixture is one exporter defect on an otherwise valid part, with a control
 part where it helps. Decimals are exact terminating decimals of the rationals
-used here. crates/catallax-import/tests/fixtures/repairs holds the
+used here. crates/catallax-import/tests/fixtures/reading holds the
 fixtures the tests open; docs/research/step-import-repairs/README.md records
 what main and the repairs make of every fixture this script writes.
 """

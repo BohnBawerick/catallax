@@ -2,8 +2,6 @@
 #[path = "../../catallax-import/tests/common/mod.rs"]
 mod common;
 
-use std::collections::BTreeMap;
-
 use catallax_features::{
     ImportFiles, evaluate_with_files,
     import_edit::{StepReplacement, replace_step},
@@ -61,7 +59,6 @@ fn proposal(old: &[u8], new: &[u8]) -> StepReplacement {
             name: "replacement.step".into(),
             sha256: sha256_hex(new),
         },
-        decisions: BTreeMap::new(),
         faces: keys(old)
             .into_iter()
             .zip(keys(new).into_iter().map(|k| vec![k]))
@@ -221,8 +218,7 @@ fn failures_are_typed_and_leave_recipe_and_bytes_unchanged() {
         (1, "unmapped"),
         (2, "selection"),
         (3, "key"),
-        (4, "build"),
-        (5, "missing-source"),
+        (4, "missing-source"),
     ] {
         let mut edit = base.clone();
         match case {
@@ -236,10 +232,6 @@ fn failures_are_typed_and_leave_recipe_and_bytes_unchanged() {
             }
             3 => {
                 edit.faces.insert(key.clone(), vec!["#999999".into()]);
-            }
-            4 => {
-                edit.decisions
-                    .insert("repair:stale:g0".into(), "decline".into());
             }
             _ => edit.file.sha256 = "1".repeat(64),
         }

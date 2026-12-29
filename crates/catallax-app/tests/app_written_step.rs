@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use catallax_import::{
-    ImportOptions, Surface,
+    Surface,
     direct::{DirectSolid, Edit},
     sha256_hex,
     tolerant::opened::{self, BodyView, Tier},
@@ -161,13 +161,9 @@ fn reopens_exactly(recipe: &Recipe) {
         &mut model,
         &bytes,
         "part.step",
-        &ImportOptions::default(),
-        &[],
         Some(&StepId::new("part").unwrap()),
     )
     .unwrap();
-    assert!(imported.left_open.is_empty());
-    assert!(imported.record.changes.is_empty());
     assert!(
         imported.derivative.is_none(),
         "an exact reopening moves nothing"
@@ -271,9 +267,8 @@ fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
         .unwrap();
         assert_eq!(native.bodies().len(), 1);
         assert_eq!(native.body_failures().count(), 0);
-        // The default opening rebuilds the mitres on the rounds' exact
-        // carriers and certifies the block.
-        let opened = opened::open_step(
+        // The proof places the mitres on the rounds' exact carriers.
+        let mut opened = opened::open_step(
             &bytes,
             &sha,
             &StepId::new("part").unwrap(),
@@ -281,6 +276,7 @@ fn a_block_with_mitred_rounds_reopens_and_takes_the_p13_edits() {
             &mut Decider::default(),
         )
         .unwrap();
+        opened.prove(0, &mut Decider::default()).unwrap();
         assert_eq!(opened.bodies()[0].tier(), Tier::ValidSolid);
         assert!(opened.bodies()[0].refusal().is_none());
         let part = DirectSolid::from_opened(Arc::new(opened), 0, &mut Decider::default()).unwrap();

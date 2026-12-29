@@ -34,6 +34,9 @@ pub struct Filled {
     pub body: BodyId,
     /// Each face by its name in the file, in the file's order.
     pub faces: Vec<(String, FaceId)>,
+    /// The edge that each of the file's is, in the file's order. One that is a point
+    /// has none.
+    pub edges: Vec<Option<EdgeId>>,
     /// How many shells the file states the wrong way round. They are turned.
     pub turned: usize,
 }
@@ -108,6 +111,8 @@ struct Side {
     surface: SurfaceId,
     sense: Sense,
     rings: Vec<Ring>,
+    /// How far the surface may be from the file's own.
+    off: Option<Tolerance>,
 }
 
 /// What to find of a body besides its corners, edges and faces.
@@ -119,6 +124,23 @@ pub(super) struct Asked<'a> {
     /// The tolerance that the file itself states, in millimetres. It is taken for
     /// every edge that is no farther off than it says.
     pub stated: Option<&'a Rational>,
+    /// Whether the marks of the body are taken as they stand: every shell in the
+    /// file's order, and none of them turned.
+    pub as_marked: bool,
+}
+
+impl Asked<'_> {
+    /// What a body needs to be kept.
+    pub const KEPT: Self = Self {
+        copies: true,
+        stated: None,
+        as_marked: false,
+    };
+    /// What a body needs that is read once and dropped.
+    pub const READ: Self = Self {
+        copies: false,
+        ..Self::KEPT
+    };
 }
 
 /// Puts one body of a file into a model of its own.
@@ -219,9 +241,12 @@ pub(super) fn fill(
             surface,
             sense: sense(same),
             rings,
+            off: (off > 0.0)
+                .then(|| Tolerance::measured(exact(&face.name, off)?, 0).map_err(Error::from))
+                .transpose()?,
         });
     }
-    build(model, body, &corners, spans, sides, asked.stated, dec)
+    build(model, body, &corners, spans, sides, asked, dec)
 }
 
 /// The edges of a loop the way the face goes round them.
@@ -373,9 +398,10 @@ fn build(
     corners: &[V],
     spans: Vec<Option<Span>>,
     sides: Vec<Side>,
-    stated: Option<&Rational>,
+    asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
+    let stated = asked.stated;
     let floor = body.options.initial_mm.to_f64_nearest();
     // A corner holds the ends of its edges with all that they may be off.
     let mut reach: Vec<Option<(f64, u32)>> = vec![None; corners.len()];
@@ -449,7 +475,7 @@ fn build(
     let solid = body.declared_solid;
     let mut turned = vec![false; body.shells.len()];
     let mut order = vec![(0..body.shells.len()).collect()];
-    if solid && body.shells.len() > 1 {
+    if solid && !asked.as_marked && body.shells.len() > 1 {
         // Looked at in a copy, so that nothing of it stays in the model.
         let mut trial = model.clone();
         let (shells, _) = faces_of(&mut trial, body, &vertices, &edges, &sides, &turned);
@@ -465,6 +491,7 @@ fn build(
         model,
         body,
         faces,
+        edges,
         turned: turned.into_iter().filter(|turned| *turned).count(),
     })
 }
@@ -524,7 +551,7 @@ fn faces_of(
                 surface: side.surface,
                 sense: sense((side.sense == Sense::Same) != *turned),
                 loops,
-                tolerance: None,
+                tolerance: side.off.clone(),
             });
             faces.push((face.name.clone(), id));
             own.push(id);

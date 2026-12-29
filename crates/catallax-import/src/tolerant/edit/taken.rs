@@ -471,6 +471,71 @@ pub(crate) fn taken(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    taken_named(model, body, origin, dec).map(|(solid, _)| solid)
+}
+
+/// [`taken`], and which edge of the model each edge of the solid is, or is a part of.
+pub(super) fn taken_named(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
+    let mut read = as_marked(model, body, origin, dec)?;
+    read.solid
+        .check_closed()
+        .map_err(|why| unread(format!("the opened body is not closed: {why}")))?;
+    read.measure(dec)?;
+    Ok((read.solid, read.sources))
+}
+
+/// Takes a body whose marks are not to be trusted yet, for [`super::sides::settle`].
+/// It need not be closed.
+pub(super) fn unsided(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Solid, Refusal> {
+    let mut read = as_marked(model, body, &|_| Vec::new(), dec)?;
+    read.measure(dec)?;
+    Ok(read.solid)
+}
+
+/// A body as it is marked.
+struct AsMarked {
+    solid: Solid,
+    /// The edges that lie on a fitted curve or surface.
+    fitted: BTreeSet<usize>,
+    /// Which edge of the model each edge of the solid is, or is a part of.
+    sources: Vec<EdgeId>,
+}
+
+impl AsMarked {
+    /// Measures the edges, and puts the borders of the patches where few edges cross
+    /// them.
+    fn measure(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
+        // A fitted surface is off the model's own by the error of its fit.
+        self.solid
+            .measure(&|edge| self.fitted.contains(&edge), dec)?;
+        for whole in seams(&mut self.solid, dec)? {
+            self.sources.push(self.sources[whole]);
+        }
+        Ok(())
+    }
+}
+
+/// How far a spline of the model may be from the surface that it was fitted to.
+fn off(surface: &shapes::Surface) -> f64 {
+    match surface {
+        shapes::Surface::BSpline(spline) => spline
+            .fitted()
+            .map_or(0.0, |bound| bound.upper.to_f64_nearest()),
+        _ => 0.0,
+    }
+}
+
+fn as_marked(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<AsMarked, Refusal> {
     let geometry = model.geom();
     let mut solid = Solid::default();
     let mut vertices: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -686,17 +751,19 @@ pub(crate) fn taken(
                     loops,
                     points,
                     origins: origin(*id),
-                    tol: mm(face.tolerance.as_ref()),
+                    tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
+                        + if *fit { fitted::FIT } else { 0.0 },
                     body: piece,
                 });
             }
         }
     }
-    settle(&mut solid)?;
-    // A fitted surface is off the model's own by the error of its fit.
-    solid.measure(&|edge| fitted.contains(&edge), dec)?;
-    seams(&mut solid, dec)?;
-    Ok(solid)
+    own_halves(&mut solid);
+    Ok(AsMarked {
+        solid,
+        fitted,
+        sources: ids,
+    })
 }
 
 /// The places where a surface is one point.
@@ -799,8 +866,10 @@ fn facing(
 ///
 /// A border may stand where no edge crosses it: in a gap between the edges,
 /// or at a corner that edges start from, where a loop goes all the way round.
-/// Where every place has an edge across it, those edges are cut there.
-pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// Where every place has an edge across it, those edges are cut there. Returns the
+/// edge that each new one was cut from.
+pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+    let mut parents = Vec::new();
     for f in 0..solid.faces.len() {
         for i in 0..2 {
             let edges = &solid.edges;
@@ -903,11 +972,13 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
             }
             for (edge, places) in cuts {
+                let before = solid.edges.len();
                 split(solid, edge, places);
+                parents.extend((before..solid.edges.len()).map(|_| edge));
             }
         }
     }
-    Ok(())
+    Ok(parents)
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.
@@ -957,49 +1028,6 @@ pub(super) fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
             })
             .collect();
     }
-}
-
-/// Turns the loops of a solid so that the material of each face is on their
-/// left. Writers differ on whether a loop runs about the face's normal or
-/// its surface's. The plane faces of the solid tell which.
-fn settle(solid: &mut Solid) -> Result<(), Refusal> {
-    own_halves(solid);
-    let mut votes = [0.0f64; 2];
-    for face in &solid.faces {
-        let Some(f) = face.surface.plane_frame() else {
-            continue;
-        };
-        // The area inside the face's loops, each edge's share as its curve
-        // gives it. A ring's area is what its outer loop holds less what its
-        // hole does, and in a thin ring the two differ by little: chords
-        // would make a rim in two arcs larger than the same rim in one, and
-        // by more than the ring is wide.
-        let own: f64 = face.loops.iter().map(|row| solid.held(row, f)).sum();
-        let outward = if face.same { own } else { -own };
-        votes[0] += outward;
-        votes[1] += own;
-    }
-    let turn: Box<dyn Fn(&Face) -> bool> = if votes[1].abs() > votes[0].abs() * (1.0 + 1e-9) {
-        // The loops run about the surface's normal.
-        let back = votes[1] < 0.0;
-        Box::new(move |face: &Face| face.same == back)
-    } else {
-        let back = votes[0] < 0.0;
-        Box::new(move |_: &Face| back)
-    };
-    for face in &mut solid.faces {
-        if turn(face) {
-            for row in &mut face.loops {
-                row.reverse();
-                for u in row {
-                    u.forward = !u.forward;
-                }
-            }
-        }
-    }
-    solid
-        .check_closed()
-        .map_err(|why| unread(format!("the opened body is not closed: {why}")))
 }
 
 /// States every cone at the widest place of its face, by the half that the face is

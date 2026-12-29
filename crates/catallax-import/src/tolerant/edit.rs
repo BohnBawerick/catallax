@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
+use catallax_topology::{BodyId, BodyKind, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
 
@@ -48,6 +48,7 @@ mod roots;
 mod section;
 mod series;
 mod sheet;
+pub(crate) mod sides;
 mod solid;
 mod start;
 mod strip;
@@ -55,6 +56,7 @@ mod swept;
 mod taken;
 mod turned;
 mod wedge;
+mod weigh;
 mod write;
 
 pub use blend::Blend;
@@ -589,6 +591,17 @@ impl EditSolid {
             .collect()
     }
 
+    /// What the body weighs, over its own faces, with an error that holds its
+    /// tolerances ([`catallax_measure::weigh`]). `within` is the accuracy of the
+    /// quadrature against the body's size.
+    pub fn weigh(
+        &self,
+        within: f64,
+        dec: &mut Decider,
+    ) -> Result<catallax_measure::weigh::Weight, Refusal> {
+        self.solid.weigh(within, dec)
+    }
+
     /// The largest tolerance stored on the body, in millimetres.
     pub fn tolerance_mm(&self) -> f64 {
         self.solid.tolerance()
@@ -638,6 +651,49 @@ impl EditSolid {
     }
 }
 
+/// What one body of an opened file weighs, over its own faces
+/// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
+pub fn weigh_opened(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    let names = std::cell::RefCell::new(Vec::new());
+    let named = |name: &str| {
+        names.borrow_mut().push(name.to_owned());
+        Vec::new()
+    };
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
+    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    Ok((weight, names.into_inner()))
+}
+
+/// What has to be turned on a body of a file for its marks to say where its faces lie.
+/// `None` for a body that cannot be read as a solid.
+pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let asked = super::filled::Asked {
+        as_marked: true,
+        ..super::filled::Asked::READ
+    };
+    let found = super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec)
+        .and_then(|own| Ok(taken::unsided(&own.model, own.body, dec)?))
+        .and_then(|solid| Ok(sides::settle(&solid, dec)?));
+    match found {
+        Ok(sides) => Ok(Some(sides)),
+        Err(error) if super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Takes one body of an opened file from the model, whichever way it was opened.
 fn opened_body(
     opened: &OpenedStep,
@@ -645,18 +701,18 @@ fn opened_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    match opened.body(index) {
-        Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
-            Err(refusal) if refusal.code == "tolerant.geometry" => {}
-            read => return read,
-        },
-        Some(BodyView::Tolerant { .. } | BodyView::Certified { .. }) => {}
-        Some(BodyView::Surfaces { .. }) | None => {
-            return Err(refuse(
-                "tolerant.open",
-                "the imported body is not a closed solid",
-            ));
+    let sheet = match opened.body(index) {
+        Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
+        Some(BodyView::Tolerant { import, body }) => {
+            import.bodies()[body].kind() == BodyKind::Surface
         }
+        _ => true,
+    };
+    if sheet {
+        return Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        ));
     }
     let filled = opened.solid(index, dec).map_err(from_import)?;
     let names: BTreeMap<_, _> = filled
@@ -664,12 +720,24 @@ fn opened_body(
         .iter()
         .map(|(name, face)| (*face, name.as_str()))
         .collect();
-    taken::taken(
-        &filled.model,
-        filled.body,
-        &|face| origin(names[&face]),
-        dec,
-    )
+    let named = |face: FaceId| origin(names[&face]);
+    let mut solid = taken::taken(&filled.model, filled.body, &named, dec)?;
+    solid.unsure = opened.unsure_side(index).map(why);
+    // What opening the file did not look at is looked at here, as it was sewn.
+    if opened.sides_unread(index) {
+        let sides = sides::settle(&solid, dec)?;
+        let wrong = sides.turns.iter().position(|turn| !turn.is_none());
+        solid.unsure = match (sides.unsure, wrong) {
+            (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
+            (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
+            (None, None) => None,
+        };
+    }
+    Ok(solid)
+}
+
+fn why(side: &crate::geometry_source::UnsureSide) -> String {
+    format!("face {}: {}", side.face, side.reason)
 }
 
 /// Face colours and layers by face name, and body names by position, for

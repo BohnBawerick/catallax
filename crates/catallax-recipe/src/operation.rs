@@ -1,7 +1,5 @@
 //! Operations and their parameters. `docs/RECIPE.md` gives each one's definition.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{ElementId, StepId};
@@ -589,9 +587,6 @@ pub enum Operation {
         source_solid: Option<String>,
         /// Places the imported body.
         pose: Pose,
-        /// Saved answers to import questions, such as whether a gap is intended.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        decisions: BTreeMap<String, String>,
     },
     /// An IGES file's manifold solids entering the recipe as a fixed piece,
     /// exactly as [`Operation::ImportStep`] admits a STEP file's.
@@ -603,9 +598,6 @@ pub enum Operation {
         source_solid: Option<String>,
         /// Places the imported body.
         pose: Pose,
-        /// Saved answers to import questions, such as whether a gap is intended.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        decisions: BTreeMap<String, String>,
         /// The caller's explicit repair policy for this file. Omission, or a
         /// policy that selects no operation, is the reading without it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

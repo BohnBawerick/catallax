@@ -39,6 +39,30 @@ impl ParsedStep {
         Ok(out)
     }
 
+    /// The largest length uncertainty that a 3D context of the file states, in
+    /// millimetres.
+    pub fn stated_accuracy_mm(&self) -> Option<Rational> {
+        let contexts = self.entities().filter_map(|id| {
+            let context = self.entity(id).ok()?;
+            context.part("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")?;
+            let context = self.representation_context(id).ok()?;
+            (context.dimension == Some(3)).then_some(context.uncertainties)
+        });
+        contexts
+            .flatten()
+            .filter_map(|id| {
+                let stated = self.entity(id).ok()?;
+                let [value, unit, ..] = stated.part("UNCERTAINTY_MEASURE_WITH_UNIT")? else {
+                    return None;
+                };
+                let (_, value) = crate::recognize::length_measure(value)?;
+                let unit = decode::reference(std::slice::from_ref(unit), 0, id).ok()?;
+                let scale = crate::recognize::unit_millimetres(&self.graph, unit, 0).ok()?;
+                Some(&value * &scale)
+            })
+            .max()
+    }
+
     pub(crate) fn model_unit_contexts(
         &self,
         models: &[ModelDeclaration],

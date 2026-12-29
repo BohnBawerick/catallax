@@ -285,6 +285,21 @@ fn open(bytes: &[u8]) -> Result<(OpenedStep, bool), String> {
     .0
 }
 
+/// Whether every solid is exact once the proofs that opening left are asked for,
+/// each under an allowance of its own.
+fn exact_on_request(opened: &OpenedStep) -> bool {
+    let mut opened = opened.clone();
+    for i in 0..opened.bodies().len() {
+        if opened.bodies()[i].proof_left() {
+            let _ = with_operation_budget(STEP, || opened.prove(i, &mut Decider::default()));
+        }
+    }
+    bodies(&opened)
+        .iter()
+        .filter(|body| body.solid)
+        .all(|body| matches!(body.view, BodyView::Certified { .. }))
+}
+
 /// Opens what was saved and compares it with what was saved from.
 fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Rational) -> String {
     let files = match files {
@@ -313,6 +328,7 @@ fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Ration
     match (before.volume, after.volume) {
         (Some(a), Some(b)) if (a - b).abs() > within => format!("volume:{b}"),
         (Some(_), None) => "refused:volume".to_owned(),
+        _ if !after.exact && opened.iter().all(exact_on_request) => "request".to_owned(),
         _ => after.kind().to_owned(),
     }
 }
@@ -532,6 +548,9 @@ fn main() {
                 let mut found = result(&found, None, &part.chord, &keep);
                 if found["is"] != "refused" {
                     found["read"] = room.into();
+                    if found["is"] == "approx" && exact_on_request(&part.opened) {
+                        found["request"] = "exact".into();
+                    }
                 }
                 found
             }),

@@ -50,8 +50,8 @@ Every recipe in `parts/` and `crates/catallax-features/tests` was built and weig
 1,285 solids in 422 files, opened from STEP with 20 million units for each file.
 
 - All have a weight but two loose bodies of `tur-001`. The 137 files that also open as exact solids weigh the same both ways.
-- Weighing takes 50 s in all and 0.04 s for the middle file, where opening them took 1,333 s. The dearest file takes 4.5 million units.
-- The stated error is 1.6e-7 of the volume for the middle file, under 1.1e-6 for 95 of 100, and 2.4e-3 at most.
+- Weighing takes 50 s in all and 0.04 s for the middle file, where opening them took 1,333 s. The dearest file takes 6.1 million units.
+- The stated error is 1.7e-7 of the volume for the middle file, under 1.1e-6 for 95 of 100, and 2.4e-3 at most.
 - Of 558 comparisons with OpenCASCADE 8.0.1.1, 552 agree within the stated error and one part in a million.
 
 | File | We differ by | Why |
@@ -102,7 +102,11 @@ A second review turned single flags of flat faces and found wrong weights stated
 
 The two are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
 
-1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take 500,000 units for a file, a fortieth of what a request has by default. A body past that is looked at when it is weighed.
+The exact import reads the same marks. Of the 5,589 files it gives 3,175 the right volume and refuses 2,413, for their marks or for a shape it does not take. The one it gives another volume is the groove above.
+
+1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take 500,000 units for a file, a fortieth of what a request has by default. A body past that is looked at when it is weighed, and before an exact or fitted import, an assembly reader or a note on a face takes it.
+
+After main at `3d8a779e6` was merged, the marked files gave the same table. The 422 public files that can be fetched have 1,285 solids: no volume changed and no weight is lost. Since the merge 342 bodies open one or two grades higher. One body each of `pri-001` and `pri-002` opens one grade lower with the same volume. Both take 18.3 of the 20 million units that opening may use.
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
 

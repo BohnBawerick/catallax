@@ -19,7 +19,7 @@ class SbomTests(unittest.TestCase):
 
     def test_rewrites_component_ids_and_dependency_edges_together(self):
         with tempfile.TemporaryDirectory() as temporary:
-            workspace = Path(temporary)
+            workspace = Path(temporary).resolve()
             source, out = workspace / "input.xml", workspace / "output.xml"
             source.write_text(self.fixture(workspace))
             normalize(source, out, "a" * 40, workspace)
@@ -33,7 +33,7 @@ class SbomTests(unittest.TestCase):
 
     def test_outside_workspace_or_dangling_dependency_blocks_publish(self):
         with tempfile.TemporaryDirectory() as temporary:
-            workspace = Path(temporary)
+            workspace = Path(temporary).resolve()
             for dependency in ("path+" + workspace.parent.as_uri() + "/external#0.1.0", "missing"):
                 with self.subTest(dependency=dependency):
                     source = workspace / "input.xml"

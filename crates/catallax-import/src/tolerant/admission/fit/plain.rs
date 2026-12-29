@@ -52,21 +52,9 @@ fn edge(
     dec: &mut Decider,
 ) -> Result<Edge, Error> {
     let edge = &body.edges[index];
-    let source_curve = match id(&edge.name) {
-        Some(entity) => match reader.source().topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
-    };
-    let curve = match (source_curve, &edge.curve) {
-        (Some(entity), _) => reader.curve(entity, dec)?,
-        (None, Curve::Line(origin, direction)) => {
-            PlainCurve::line(point(origin)?.point_mm, point(direction)?.point_mm).map(Arc::new)
-        }
-        _ => None,
-    }
-    .ok_or_else(|| unread(&edge.name, "curve"))?;
+    let curve = reader
+        .curve_of(edge, dec)?
+        .ok_or_else(|| unread(&edge.name, "curve"))?;
     let ends = edge
         .vertices
         .map(|vertex| curve.project(vertices[vertex].point_mm, meter));
@@ -529,5 +517,8 @@ pub(in super::super) fn check_body(
         ),
     });
     let counts = tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)?;
+    // The poles are edges of the body from here on, and have no length to measure.
+    let poles = body.edges[gaps.len()..].iter();
+    gaps.extend(poles.map(|edge| EdgeGap::unmeasured(&edge.name)));
     Ok((counts, gaps))
 }

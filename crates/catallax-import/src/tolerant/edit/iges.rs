@@ -7,18 +7,19 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::Role;
 use catallax_topology::FaceStyle;
 
-use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, sub};
+use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
 use super::read::seams;
 use super::solid::Solid;
 use super::write::{lumps, outer_loop, surface_written};
 
-/// The solid as one IGES body. `style` gives a face's style by its name.
+/// The solid as one IGES body, and the widest gap in it as written, in
+/// millimetres. `style` gives a face's style by its name.
 pub(crate) fn body(
     solid: &Solid,
     name: Option<String>,
     style: &dyn Fn(&str) -> Option<FaceStyle>,
     dec: &mut Decider,
-) -> Result<iges::Body, Refusal> {
+) -> Result<(iges::Body, f64), Refusal> {
     let mut solid = solid.clone();
     for i in 0..solid.faces.len() {
         let written = surface_written(&solid, i);
@@ -30,6 +31,7 @@ pub(crate) fn body(
         });
     }
     seams(&mut solid, dec)?;
+    let gap = widest_gap(&solid, dec)?;
     let shells = solid.shells();
     let solids = lumps(&solid, &shells, dec)?
         .into_iter()
@@ -106,13 +108,45 @@ pub(crate) fn body(
             }),
         })
         .collect();
-    Ok(iges::Body {
+    let body = iges::Body {
         name,
         vertices: solid.vertices.iter().map(|v| v.p).collect(),
         edges,
         faces,
         solids,
-    })
+    };
+    Ok((body, gap))
+}
+
+/// How far an edge's ends lie from its corners, and its points and a face's
+/// lone corners from the face's surface. A file that keeps no tolerance on its
+/// corners and edges can leave them farther off than the stored ones say.
+fn widest_gap(solid: &Solid, dec: &mut Decider) -> Result<f64, Refusal> {
+    let mut widest = 0.0f64;
+    for edge in &solid.edges {
+        dec.charge_work(2)?;
+        for (t, v) in edge.range.into_iter().zip(edge.ends) {
+            widest = widest.max(dist(edge.curve.point(t), solid.vertices[v].p));
+        }
+    }
+    for face in &solid.faces {
+        for &v in &face.points {
+            dec.charge_work(1)?;
+            let off = face.surface.foot(solid.vertices[v].p, None).signed;
+            widest = widest.max(off.abs());
+        }
+        for u in face.loops.iter().flatten() {
+            let edge = &solid.edges[u.edge];
+            let mut near = None;
+            for t in edge.curve.samples(edge.range) {
+                dec.charge_work(8)?;
+                let foot = face.surface.foot_after(edge.curve.point(t), near);
+                widest = widest.max(foot.signed.abs());
+                near = Some(foot.uv);
+            }
+        }
+    }
+    Ok(widest)
 }
 
 fn frame(f: &Frame) -> iges::Frame {
@@ -222,5 +256,29 @@ impl Curve {
             weights: Some(weights),
             kept: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tolerant::edit::drill::{DrillBand, solid};
+    use crate::tolerant::edit::geom::along;
+
+    /// A corner off its faces that no stored tolerance tells of: the gap is
+    /// read from what is written.
+    #[test]
+    fn a_gap_is_measured_where_no_tolerance_says_it() {
+        let band = DrillBand {
+            depth: [0.0, 8.0],
+            radius: [3.0; 2],
+            wall: Vec::new(),
+            end: Vec::new(),
+        };
+        let mut rod = solid([0.0; 3], [0.0, 0.0, 1.0], &[band]).unwrap();
+        rod.vertices[0].p = along(rod.vertices[0].p, [0.0, 0.0, 1.0], -0.003);
+        let (_, gap) = body(&rod, None, &|_| None, &mut Decider::default()).unwrap();
+        assert_eq!(rod.tolerance(), 0.0);
+        assert!((gap - 0.003).abs() < 1e-9, "{gap}");
     }
 }

@@ -626,44 +626,68 @@ impl<'a> Tilted<'a> {
             let gaps = all.iter().map(|s| s.foot(p, None).signed.abs());
             gaps.fold(0.0, f64::max)
         };
-        let stays = |f: &usize| faces.contains(f) && !self.new.contains_key(f);
-        let walls = faces.iter().filter_map(|f| self.new.get(f));
-        let walls: Vec<&Arc<Surface>> = walls.map(|side| &side.0).collect();
-        for (edge, e) in solid.edges.iter().enumerate() {
-            let Some(k) = e.ends.iter().position(|own| *own == v) else {
-                continue;
-            };
-            let users = &self.read.users[edge];
-            if users.len() != 2 || users[0].0 == users[1].0 || !users.iter().all(|u| stays(&u.0)) {
-                continue;
-            }
-            for wall in &walls {
-                let hold = |q: V| {
-                    let foot = wall.foot(q, None);
-                    (foot.signed, foot.normal)
-                };
-                let near = if dist(start, solid.vertices[v].p) > 0.0 {
-                    e.curve.project(start, e.range[k])
-                } else {
-                    e.range[k]
-                };
-                let far = (20.0 * self.reach).max(1e-2);
-                let Some(t) = slide(&e.curve, near, far, &hold) else {
-                    continue;
-                };
-                let p = spine(&e.curve, t).0;
-                let gap = off(p);
-                if gap <= give {
-                    return Ok((p, gap));
+        // The edges that end here between two of the faces, both of which stay.
+        let stays = |f: usize| faces.contains(&f) && !self.new.contains_key(&f);
+        let held = (0..solid.edges.len()).filter(|edge| {
+            solid.edges[*edge].ends.contains(&v)
+                && matches!(self.read.users[*edge][..],
+                    [(a, _), (b, _)] if a != b && stays(a) && stays(b))
+        });
+        let held: Vec<usize> = held.collect();
+        let old = solid.vertices[v].p;
+        let mut best: Option<(f64, V)> = None;
+        for edge in &held {
+            for wall in faces.iter().filter_map(|f| self.new.get(f)) {
+                for p in self.on_edge(&solid.edges[*edge], &wall.0, start, dec)? {
+                    let far = dist(p, start).min(dist(p, old));
+                    if off(p) <= give && best.is_none_or(|best| far < best.0) {
+                        best = Some((far, p));
+                    }
                 }
             }
         }
-        self.common(start, faces, give, dec)
+        if let Some((_, p)) = best {
+            return Ok((p, off(p)));
+        }
+        let (p, gap) = self.common(start, faces, give, dec)?;
+        // Two faces that go on into each other are as good as one surface beside
+        // their edge, and do not say that a point is on it.
+        let beside = held.iter().any(|edge| {
+            let e = &solid.edges[*edge];
+            let [(a, _), (b, _)] = self.read.users[*edge][..] else {
+                return false;
+            };
+            let t = e.curve.project(p, e.middle());
+            self.smooth(*edge, a, b) && dist(spine(&e.curve, t).0, p) > JOINT + give
+        });
+        Ok((p, if beside { f64::INFINITY } else { gap }))
+    }
+
+    /// Where the curve of an edge comes to a surface: all along the edge, and beside
+    /// a place past its end.
+    fn on_edge(
+        &self,
+        e: &Edge,
+        surface: &Surface,
+        start: V,
+        dec: &mut Decider,
+    ) -> Result<Vec<V>, Refusal> {
+        let hits = found(crossings(&e.curve, e.range, surface, 1e-9, dec))?;
+        let hits = hits.into_iter().flatten();
+        let mut out: Vec<V> = hits.map(|hit| e.curve.point(hit.t)).collect();
+        let hold = |q: V| {
+            let foot = surface.foot(q, None);
+            (foot.signed, foot.normal)
+        };
+        let near = e.curve.project(start, e.middle());
+        let far = (20.0 * self.reach).max(1e-2);
+        out.extend(slide(&e.curve, near, far, &hold).map(|t| spine(&e.curve, t).0));
+        Ok(out)
     }
 
     /// The point beside a place at which an edge between two of some faces that both
     /// stay comes to the others, on the edge's own curve.
-    fn on_edges(&self, start: V, faces: &[usize]) -> Option<V> {
+    fn on_edges(&self, start: V, faces: &[usize], dec: &mut Decider) -> Result<Option<V>, Refusal> {
         let solid = self.read.solid;
         let all: Vec<Arc<Surface>> = faces.iter().map(|f| self.surface(*f)).collect();
         let mut best: Option<(f64, V)> = None;
@@ -675,29 +699,18 @@ impl<'a> Tilted<'a> {
             if a == b || !stays(a) || !stays(b) {
                 continue;
             }
-            for (face, surface) in faces.iter().zip(&all) {
-                if *face == a || *face == b {
-                    continue;
-                }
-                let hold = |q: V| {
-                    let foot = surface.foot(q, None);
-                    (foot.signed, foot.normal)
-                };
-                let near = e.curve.project(start, e.middle());
-                let far = (20.0 * self.reach).max(1e-2);
-                let Some(t) = slide(&e.curve, near, far, &hold) else {
-                    continue;
-                };
-                let p = spine(&e.curve, t).0;
-                let on = all
-                    .iter()
-                    .all(|s| s.foot(p, None).signed.abs() <= self.give(e.tol));
-                if on && best.is_none_or(|best| dist(p, start) < best.0) {
-                    best = Some((dist(p, start), p));
+            for (_, surface) in faces.iter().zip(&all).filter(|(f, _)| **f != a && **f != b) {
+                for p in self.on_edge(e, surface, start, dec)? {
+                    let mut gaps = all.iter().map(|s| s.foot(p, None).signed.abs());
+                    if gaps.all(|gap| gap <= self.give(e.tol))
+                        && best.is_none_or(|best| dist(p, start) < best.0)
+                    {
+                        best = Some((dist(p, start), p));
+                    }
                 }
             }
         }
-        best.map(|best| best.1)
+        Ok(best.map(|best| best.1))
     }
 
     /// A point that some faces have in common, looked for from a place beside it,
@@ -1242,6 +1255,12 @@ impl<'a> Tilted<'a> {
             let turned = (run.to - run.from) <= 0.0;
             return Ok((run, turned));
         }
+        if tilts == [false, false]
+            && !old.closed
+            && let Some(run) = self.longer(e, [a, b], ends, dec)?
+        {
+            return Ok((run, false));
+        }
         let missed = || {
             stop(format!(
                 "the tilted wall does not meet the face next to it near {}",
@@ -1310,6 +1329,86 @@ impl<'a> Tilted<'a> {
         let run = run.ok_or_else(missed)?;
         let turned = turned(&run, near);
         Ok((run, turned))
+    }
+
+    /// An edge between two faces that stay, carried on along the curve they share to
+    /// new corners past its ends. "None" where no end is past it.
+    fn longer(
+        &self,
+        e: &Edge,
+        faces: [usize; 2],
+        ends: [V; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<Run>, Refusal> {
+        let mut own = e.range;
+        let mut more: [Option<Run>; 2] = [None, None];
+        for k in 0..2 {
+            let t = e.curve.project(ends[k], e.range[k]);
+            let t = t.clamp(e.range[0], e.range[1]);
+            if dist(e.curve.point(t), ends[k]) <= 1e-6 + 2.0 * e.tol {
+                own[k] = t;
+                continue;
+            }
+            let from = e.curve.point(e.range[k]);
+            let Some(run) = found(self.between(faces, [from, ends[k]], dec))? else {
+                return Ok(None);
+            };
+            more[k] = Some(run);
+        }
+        if own[0] >= own[1] || more.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let [before, after] = more;
+        let before = before.map(|run| Run {
+            from: run.to,
+            to: run.from,
+            ..run
+        });
+        let middle = Run {
+            curve: Arc::clone(&e.curve),
+            from: own[0],
+            to: own[1],
+        };
+        let parts: Vec<Run> = before.into_iter().chain([middle]).chain(after).collect();
+        // One curve through all of them, each as long as it is.
+        let mut stops = vec![0.0];
+        let mut starts = Vec::new();
+        for run in &parts {
+            let range = [run.from.min(run.to), run.from.max(run.to)];
+            let long = run.curve.length(range).max(1e-9);
+            let start = stops[stops.len() - 1];
+            starts.push((start, long));
+            let mut inner: Vec<f64> = match &*run.curve {
+                Curve::Spline(s) => s.breaks(range),
+                _ => vec![range[0], range[1]],
+            };
+            if run.from > run.to {
+                inner.reverse();
+            }
+            let place = |t: &f64| start + long * (t - run.from) / (run.to - run.from);
+            stops.extend(inner[1..].iter().map(place));
+        }
+        let of = |x: f64| {
+            let k = starts
+                .iter()
+                .rposition(|(start, _)| x >= *start)
+                .unwrap_or(0);
+            let (start, long) = starts[k];
+            let s = ((x - start) / long).clamp(0.0, 1.0);
+            Some(
+                parts[k]
+                    .curve
+                    .point(parts[k].from + s * (parts[k].to - parts[k].from)),
+            )
+        };
+        let end = stops[stops.len() - 1];
+        stops.dedup_by(|b, a| *b - *a <= 1e-9 * end);
+        let curve = level::fit::<3>(&of, &stops, FIT, 14);
+        Ok(curve.map(|curve| Run {
+            curve: Arc::new(Curve::Spline(curve)),
+            from: 0.0,
+            to: stops[stops.len() - 1],
+        }))
     }
 
     fn shared_line(&self, old: &Old, faces: [usize; 2], ends: [V; 2]) -> Result<Run, Refusal> {
@@ -1578,7 +1677,7 @@ impl Events<'_, '_> {
         dec: &mut Decider,
     ) -> Result<Option<usize>, Refusal> {
         let faces: Vec<usize> = faces.iter().copied().collect();
-        let found = match self.of.on_edges(start, &faces) {
+        let found = match self.of.on_edges(start, &faces, dec)? {
             Some(p) => Some(p),
             None => {
                 let (p, off) = self.of.common(start, &faces, 1e-6, dec)?;

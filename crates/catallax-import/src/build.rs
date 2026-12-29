@@ -283,26 +283,7 @@ fn build_solid_with_repair(
     joined_faces: &[&str],
     marks: &MarkLog,
 ) -> Result<BuiltBody, BuildRefusal> {
-    if solid.unsure.is_none() {
-        return build_solid_as_marked(model, solid, step, deadline, joined_faces, marks);
-    }
-    // It has no exact form whatever comes out. A fault that the build meets, such as faces
-    // that cross, says more of the file than the doubt that came of it.
-    let scratch = &mut model.clone();
-    build_solid_as_marked(scratch, solid, step, deadline, joined_faces, marks)?;
-    Err(crate::recognize::sure(solid.unsure.as_ref())
-        .expect_err("an unsure side refuses")
-        .into())
-}
-
-fn build_solid_as_marked(
-    model: &mut Model,
-    solid: &Solid,
-    step: Option<&StepId>,
-    deadline: Option<Instant>,
-    joined_faces: &[&str],
-    marks: &MarkLog,
-) -> Result<BuiltBody, BuildRefusal> {
+    solid.sure(deadline)?;
     if !has_spline(solid) {
         return build_solid_fitted(model, solid, step, deadline, marks);
     }

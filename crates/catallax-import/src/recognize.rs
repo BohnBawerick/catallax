@@ -330,6 +330,27 @@ pub struct Solid {
 }
 
 impl Solid {
+    /// Refuses a solid whose faces could bound another one as well, and whose file does not
+    /// say which. There is no exact form of it, and nothing to ask about its gaps. Faces
+    /// that cross are a reason why nobody can say, so they are named first.
+    pub(crate) fn sure(&self, deadline: Option<std::time::Instant>) -> Result<(), ImportRefusal> {
+        let Some(side) = &self.unsure else {
+            return Ok(());
+        };
+        let checked =
+            crate::intersect::check_faces_with_deadline(&self.name, &self.faces, None, deadline);
+        let found = checked.err().map(|failure| *failure.error);
+        let first = found.filter(|error| {
+            matches!(
+                error,
+                ImportRefusal::SelfIntersecting { .. } | ImportRefusal::ResourceLimit
+            )
+        });
+        Err(first.unwrap_or_else(|| ImportRefusal::NotSolid {
+            detail: format!("face {}: {}", side.face, side.reason),
+        }))
+    }
+
     /// A solid of its shells' faces, in any order. The one that reaches farthest
     /// is taken for the outer one and comes first: no hollow can reach farther.
     pub fn of_shells(name: String, shells: impl IntoIterator<Item = Vec<Face>>) -> Self {
@@ -462,16 +483,6 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     let source = source.in_place(&mut meter)?.settled(None, &mut meter)?;
     let file = Reader::new(source.source_graph(), dec)?.file()?;
     Ok(source.noted(file))
-}
-
-/// Refuses a solid whose faces could bound another one as well, and whose file does not say
-/// which. There is no exact reading of it.
-pub(crate) fn sure(side: Option<&crate::geometry_source::UnsureSide>) -> Result<(), ImportRefusal> {
-    side.map_or(Ok(()), |side| {
-        Err(ImportRefusal::NotSolid {
-            detail: format!("face {}: {}", side.face, side.reason),
-        })
-    })
 }
 
 /// Reads one solid or surface model of a Part 21 file, by its name, as

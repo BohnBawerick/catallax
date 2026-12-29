@@ -646,21 +646,26 @@ fn reversed(text: &str, flats_only: bool) -> String {
 }
 
 #[test]
-fn a_dome_whose_marks_do_not_agree_is_refused_instead_of_published_as_a_solid() {
-    let mut soup = common::Soup::new();
-    soup.domed_cylinder(["0", "0", "0"], 2, "3", "2");
-    let text = soup.finish();
-    for (flats_only, what) in [(false, "every face"), (true, "the flat face only")] {
-        let bytes = reversed(&text, flats_only).into_bytes();
-        let recipe = recipe(&bytes, Pose::identity());
-        let refusal = Plan::compile_with_files(&recipe, &sources(&bytes)).unwrap_err();
-        assert_eq!(refusal.code, "import.not-solid", "{what}");
-        assert!(
-            refusal.detail.contains("the marks of the file do not agree"),
-            "{what}: {}",
-            refusal.detail
-        );
-    }
+fn a_dome_with_its_floor_marked_wrong_is_the_dome_and_with_every_face_it_is_refused() {
+    let mut dome = cases()
+        .into_iter()
+        .find(|case| case.kind == "domed cylinder")
+        .unwrap();
+    let text = String::from_utf8(dome.bytes.clone()).unwrap();
+    dome.bytes = reversed(&text, true).into_bytes();
+    check(&dome, Pose::identity());
+
+    let bytes = reversed(&text, false).into_bytes();
+    let recipe = recipe(&bytes, Pose::identity());
+    let refusal = Plan::compile_with_files(&recipe, &sources(&bytes)).unwrap_err();
+    assert_eq!(refusal.code, "import.not-solid");
+    assert!(
+        refusal
+            .detail
+            .contains("the marks of the file do not agree"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
@@ -679,7 +684,9 @@ fn two_axis_cells_with_reversed_faces_are_refused_with_the_reason() {
             );
             // Its round face could be either part of its ball or ring.
             assert!(
-                refusal.detail.contains("the marks of the file do not agree"),
+                refusal
+                    .detail
+                    .contains("the marks of the file do not agree"),
                 "{refusal:?}"
             );
         }

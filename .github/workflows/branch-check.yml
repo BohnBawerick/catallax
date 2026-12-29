@@ -17,6 +17,7 @@ env:
 
 jobs:
   light:
+    if: ${{ !contains(github.event.head_commit.message, '[look]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -31,6 +32,8 @@ jobs:
           components: rustfmt, clippy
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Lint
         id: lint
         run: |
@@ -61,6 +64,8 @@ jobs:
           toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: curl -LsSf https://get.nexte.st/0.9.148/linux | tar zxf - -C ~/.cargo/bin
       - name: Tests
         run: |
@@ -79,6 +84,8 @@ jobs:
           toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Parts that lost a step
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
@@ -91,3 +98,37 @@ jobs:
           name: answers
           path: answers.jsonl
           if-no-files-found: ignore
+  look:
+    if: ${{ contains(github.event.head_commit.message, '[look]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 3d8a779e600f32ae3a42dc66ce544639d3ec6759
+          path: .guard-base
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          cache-directories: target-base
+      - name: Look
+        env:
+          PARTS: walls-bosses,nir-020,pole-nball_t45_b-0.01_rest_p1_s7
+          FORM: "1"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install -q cadquery-ocp==8.0.1.1.0
+          bash .github/scratch/look.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look
+          path: /tmp/look

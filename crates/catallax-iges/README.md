@@ -24,44 +24,58 @@ agrees with this separation. No existing crate API needed modification.
 | Body names (`IgesAppearance::bodies`) | A NAME property (type 406 form 15) on each of the body's 186 entities, or each shell of a surface body; a name must be ASCII without commas or semicolons |
 | Extruded polynomial spans, whole or cut along or across the sweep | Type 128 supports; an edge across the sweep is a type 126 curve over its own part of the span |
 | Planar faces with finite line, circular-arc and spline wires, including holes | Exact type 190 supports and shared trims |
-| Cylindrical/conical bands between two full vertexless circular edges | Exact type 192/194 supports, one added seam per band |
-| Trimmed cylinder and cone faces with one loop of circular arcs and generators, in any number | One unwrapped wire; arcs may end at any angle and cross the seam |
+| Cylinder and cone faces bounded by circular arcs square to the axis and generators: bands with whole or split rims, notches and windows | Unrolled wires with parameter curves; two rims become one wire with a seam |
+| Cylinder and cone faces with another outline, such as a spline or the apex | The face's own loops, with no parameter curve |
 | Whole spheres and ring tori | Analytic type 196/198 supports, with circular seams and two degenerate pole uses on spheres |
 | Box, bored plate, public P2 collar | Independently tested with 6, 7, 6 faces |
 | Rational placements and dimensions whose circle frames have terminating decimal unit coordinates | Exact definitions, followed by the certified common scale |
 | A cone half-angle with a proved finite decimal degree encoding | Exact type 194 angle; rational slope 1 has angle 45 degrees |
 | Other surface/curve kinds | Typed `UnsupportedSurface` / `UnsupportedCurve` |
 | General algebraic coordinates, radii and directions; nonterminating circle frames | Rounded to 25 digits, with the bound in the report |
-| Uncovered cone angles, other periodic trims, apex caps, nonaligned ring seams | A `Decision` with the code `iges.unrepresentable-definition`, whose detail names the face |
+| Uncovered cone angles, and sphere or torus faces with a boundary | A `Decision` with the code `iges.unrepresentable-definition`, whose detail names the face |
 | Marked input without a retained whole-definition certificate | `UncertifiedModel` |
 
 These are coverage limits, not claims that the refused geometry is impossible.
-Uncovered definitions and periodic trims return typed refusals. The sphere and
-torus path accepts whole supports.
+Uncovered definitions return typed refusals. The sphere and torus path accepts
+whole supports.
 Non-millimetre output is not exposed. The caller supplies geometrically valid
 closed bodies; `Model::check` additionally checks the public structural contract.
 This is not a new geometric body validator.
 
 Input edges remain shared. The format requires a vertex on each vertexless ring;
-the report counts those additions. A periodic seam is an exact straight
-rational degree-one type 126 curve, shared by its two opposite coedge uses.
-No input edge or face is merged, and the source model is immutable. Faces use
-190/192/194/196/198, original curves use 110/100 (sector generators use bounded degree-one
-126 curves), and topology uses 502/504/508/510/514/186.
+the report counts those additions. A seam is an exact straight rational
+degree-one type 126 curve, shared by its two opposite coedge uses. No input edge
+or face is merged, and the source model is immutable. Faces use
+190/192/194/196/198, original curves use 110/100 (generators of unrolled faces use
+bounded degree-one 126 curves), and topology uses 502/504/508/510/514/186.
 There is no tessellated or fitted surface fallback.
 
-A trimmed face needs one loop of arcs square to the axis and generators.
-Projection shows coaxial, constant-height circular rails and nonzero generator
-heights. Each vertex has one angle in degrees, exact on a quarter turn and
-otherwise rounded with its bound. Cone vertices must lie strictly on the positive nappe, away from
-the apex. Directed circle normals, edge senses, coedge senses and face senses
-select the signed angular span; accumulating that span keeps one continuous
-degree chart through the seam. The spans must sum to zero exactly, so the loop does not
-wind round the axis. No
-extra seam, face, edge or vertex is introduced for these sectors. Finite type-100
-arcs use an orthonormal placement whose start angle is zero, so their
-native ranges match bounded pcurves even when a retained circle has a different
-reference ray. This reparameterizes the same exact circle without fitting it.
+## Unrolled faces
+
+A circle square to the axis and a generator are straight in the surface's own
+parameters: the angle about the axis, and the height or slant along it. A
+cylinder or cone face bounded by those is written with those parameter curves,
+for any number of loops. Each vertex has one angle in degrees, exact on a
+quarter turn and otherwise rounded with its bound. Cone vertices must lie
+strictly on the positive nappe. Directed circle normals, edge senses, coedge
+senses and face senses select each arc's signed span, and accumulating the spans
+keeps one continuous chart. A loop whose spans sum to zero is a hole or an
+outline. Two loops that sum to a turn each are rims, and become one wire.
+
+The wire's seam is a generator from a corner of one rim to a corner of the
+other that crosses no edge. A whole ring has no corner, and takes its vertex
+where the seam needs it. Where no two corners share a clear generator, the other
+rim's arc is cut where the generator meets it, and the face on the other side of
+that arc is bounded by both parts. A face with another curve or a point as a
+loop is written with its loops alone, as a planar face is. A reader that does
+not heal cannot build such a face.
+
+Finite type-100 arcs use an orthonormal placement whose start angle is zero, so
+their native ranges match bounded pcurves even when a retained circle has a
+different reference ray. This reparameterizes the same exact circle without
+fitting it. OpenCASCADE takes an arc's range from its written end points, which
+can differ from the parameter curve's range in the last bit of a binary64. Its
+transfer without healing then reports the edge's range flag as invalid.
 
 ## Whole-domain certificate
 
@@ -93,9 +107,8 @@ The coordinate bound `B` is an L1 bound on the **whole** finite boundary:
 - Every point on a circle is bounded by `|center|_1 + 3*radius`; this also bounds
   any finite arc.
 - A bounded planar region is contained in the convex hull of its boundary.
-- Every point of a cylindrical or conical band is a convex combination of the
-  corresponding points on its two boundary circles. The endpoint circle bounds
-  therefore cover the entire band, including its seam.
+- Every point of a bounded cylinder or cone face lies on a generator between two
+  points of its boundary, so the boundary's bounds cover the face and its seam.
 - A sphere has Euclidean radius `r`, and a ring torus is within `R + r` of
   its centre. Three times these distances bound the L1 displacement from the
   centre, as in the circle bound.
@@ -107,19 +120,19 @@ The coordinate bound `B` is an L1 bound on the **whole** finite boundary:
 Consequently `|s*x - x|_2 <= |s-1|*B` everywhere, in both directions under the
 same correspondence. This is not a sampled residual test.
 
-Periodic pcurves use exact degree endpoints 0 and 360. Conical slant levels can
+Parameter curves of whole turns use exact degree endpoints. Conical slant levels can
 be irrational: outward 160-bit balls bound each exact endpoint, and the maximum
 absolute difference from the emitted 25-digit rational bounds its rounding.
 Interpolation between endpoints bounds the entire straight pcurve. A unit-speed
 cone generator converts that parameter error directly to a positional bound.
-The shared seam's 3D and 2D representations have the same [0,1] domain.
+A seam's 3D and 2D representations have the same [0,1] domain.
 Circular pcurves use a bounded [0,T] domain, where `T` is a 17-digit decimal of
-the arc's radian span (or `2*pi` for a full ring). An outward ball bounds the
+the arc's radian span. An outward ball bounds the
 absolute endpoint error; multiplication by the whole-circle coordinate bound conservatively
 bounds the whole-domain angular correspondence/compatibility error. These
 angular and slant bounds are **added**, not replaced by their maximum.
-Linear interpolation of the two rounded slant levels bounds the whole finite
-sector; the cone generator is unit speed in slant. Angular interpolation covers
+Linear interpolation of the two rounded slant levels bounds a whole conical
+face; the cone generator is unit speed in slant. Angular interpolation covers
 the whole directed arc, including a span longer than 180 degrees. Common scaling
 then applies to all metric pcurve levels and all shared 3D geometry together.
 
@@ -131,8 +144,7 @@ surface origin. A vertex, line or spline moves by at most `3d`. A circle moves b
 at most `18d + 12 t r`, and its ends slide along it by at most three times that. A
 plane or cylinder moves by at most `4d + 12 t L`. A face lies between its surface
 and its edges, so `100 (d + t L)` bounds them together. Every vertex off its
-rounded circle or cylinder, and every seam off its rounded reference, adds its own
-residual; a residual over 1e-18 for each millimetre of
+rounded circle or cylinder adds its own residual; a residual over 1e-18 for each millimetre of
 the part's reach is no rounding and refuses. A trimmed spline adds
 its speed times the rounding of its end parameters. All of this is zero for a body
 whose values are short rationals, and its bytes do not change.
@@ -185,7 +197,9 @@ failing-before/passing-after boundary. The native fixtures add cylinder/cone
 reversed edges and circle reference rays, and a nonzero common-scale cone.
 The checker also checks finite domains, matching curve/pcurve ranges and sampled
 3D/pcurve compatibility. Those numerical checks do not establish the bound above.
-Apex caps and other periodic trim shapes remain refused. Spline walls and arcs at
+`outlines_and_hollows_come_back_from_iges` in
+`catallax-features/tests/import_iges.rs` writes notched, windowed and cut
+rims and hollow solids, and reads them back exact. Spline walls and arcs at
 general angles are read back by `tools/step-regressions/test_spline_walls.py`.
 
 ## Primary references

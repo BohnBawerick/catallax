@@ -554,7 +554,21 @@ fn a_ball_whose_edges_pass_beside_its_pole_weighs_what_its_formula_says() {
     let bored = 3716.935_553_373_1;
     for (name, text, volume) in [
         ("slice", file!("ball-slice-beside-its-pole"), slice),
-        ("turned slice", file!("ball-slice-turned"), slice),
+        (
+            "turned slice, 8 digits",
+            file!("ball-slice-turned-8-digits"),
+            slice,
+        ),
+        (
+            "turned slice, 6 digits",
+            file!("ball-slice-turned-6-digits"),
+            slice,
+        ),
+        (
+            "turned slice, 5 digits",
+            file!("ball-slice-turned-5-digits"),
+            slice,
+        ),
         (
             "rounded block",
             file!("block-with-all-edges-rounded-turned"),

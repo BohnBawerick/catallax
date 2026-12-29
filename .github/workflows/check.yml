@@ -50,6 +50,9 @@ jobs:
     name: quick tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Test programs unoptimised, the engine they call optimised.
+      RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
     steps:
       - uses: actions/checkout@v4
         with:

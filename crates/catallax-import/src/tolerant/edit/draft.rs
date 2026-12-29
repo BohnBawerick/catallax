@@ -301,7 +301,7 @@ impl Law {
         let stops: Vec<f64> = match &trace.curve {
             Curve::Spline(s) => s.breaks(trace.range),
             Curve::Line { .. } => vec![low, high],
-            Curve::Ellipse { .. } => (0..=8)
+            _ => (0..=8)
                 .map(|k| low + (high - low) * f64::from(k) / 8.0)
                 .collect(),
         };

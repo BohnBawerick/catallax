@@ -45,11 +45,13 @@ The larger proof is on the 422 public files of `tools/guard/public-parts.jsonl`.
 
 | Set | Drafts | Right | Wrong | Refused |
 | --- | --- | --- | --- | --- |
-| 422 public files | 3,647 | 2,633 | 0 | 1,014, of which 925 are walls that leave a face they go on into |
+| 422 public files | 3,628 | 2,617 | 0 | 1,011, of which 921 are walls that leave a face they go on into |
 | Random blocks with a hole, pocket or boss, 400 of them with only some walls chosen and half of those turned | 819 | 784 | 0 | 35 |
 | Irregular blocks with one or two pockets, half of them turned with axes of 5 digits | 300 | 293 | 0 | 7 |
 
-The random parts were drawn by fixed seeds, and the volume of each was worked out before it was drafted: the outline at each height, offset by the slope, and summed over the height.
+The random parts were drawn by fixed seeds, and the volume of each was worked out before it was drafted: the outline at each height, offset by the slope, and summed over the height. Three public files (az9-001, fin-020, nir-008) ran out of time before all their drafts were tried, and those drafts are not in the table.
+
+The exact draft was asked the same way, on 715 random holes, pockets and bosses of recipes with some or all walls drafted. 420 are right, 295 are refused and none is wrong. The version before this change got 47 of them wrong. In all of these the neutral plane was away from where the hole or boss begins.
 
 OpenCASCADE 7.9 read each result on the public files back. What was asked of it:
 
@@ -58,5 +60,7 @@ OpenCASCADE 7.9 read each result on the public files back. What was asked of it:
 - Every plane, cylinder and cone is one of the file's own or the tilted wall at the place that the definition gives.
 
 ## What it refuses
+
+The check on what the walls have swept refuses some drafts that are right. It takes the face that ends a wall as going on without an end, and 14 drafts of the public files (nir-045, 056, 057, 116, 118, 213, 214 and umb-022) are refused for that alone.
 
 Most refusals name a wall that goes on smoothly into a face that was not chosen, such as a side beside a rounded edge. The wall leaves that face at once, whatever builds the step. Choosing the rounding too takes it along.

@@ -145,22 +145,23 @@ pub(super) fn geometry(
     geometry_fields(source, e, id)
 }
 
+/// One charge for the whole entity, by the time it takes. Four parameters take
+/// about a unit, a number of a usual length among them, and only a very long
+/// text costs more. A charge for each would pay for a look at the clock each time.
 pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal> {
     let mut pending: Vec<&Param> = e.parts.iter().flat_map(|(_, a)| a).collect();
+    let [mut count, mut long] = [0u64; 2];
     while let Some(p) = pending.pop() {
-        let work = match p {
-            Param::Number(s) | Param::Str(s) | Param::Enum(s) => s.len() as u64 + 1,
-            _ => 1,
-        };
-        dec.charge_work(work)
-            .map_err(|_| ImportRefusal::ResourceLimit)?;
+        count += 1;
         match p {
+            Param::Number(s) | Param::Str(s) | Param::Enum(s) => long += s.len() as u64 / 32,
             Param::List(v) => pending.extend(v),
             Param::Typed(typed) => pending.extend(&typed.values),
             _ => {}
         }
     }
-    Ok(())
+    dec.charge_work(1 + count / 4 + long)
+        .map_err(|_| ImportRefusal::ResourceLimit)
 }
 
 fn geometry_fields(

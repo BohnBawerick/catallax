@@ -290,7 +290,7 @@ def need_judge():
         import OCP  # noqa: F401
     except ImportError:
         raise SystemExit('OpenCASCADE is needed to judge the saved files: '
-                         'pip install cadquery-ocp==8.0.1.1.0')
+                         'pip install cadquery-ocp==8.0.1.2.0')
 
 
 def run(args):

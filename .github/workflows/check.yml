@@ -100,7 +100,9 @@ jobs:
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --locked --release -p catallax-cli -p catallax-features --bins --example guard_probe
+      - run: >-
+          cargo build --locked --release -p catallax-cli -p catallax-features -p catallax-intersect --bins
+          --example guard_probe --example ssi_case
       - uses: actions/cache@v4
         with:
           path: ~/.cache/catallax-guard
@@ -117,6 +119,14 @@ jobs:
       - name: Written files read by OpenCASCADE
         if: ${{ !cancelled() }}
         run: '"$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --quick --shard "$SHARD/3"'
+      # Its own oracle grades them: docs/CAPABILITY-SCORECARD.md.
+      - name: Capability jobs, from primitives to edits after export
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: |
+          python3 -B tools/capability/run.py tools/capability/manifests/fast.json --workers 4 \
+            --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --out "$RUNNER_TEMP/capability"
+          python3 -B tools/capability/capability.py reduce tools/capability/manifests/fast.json \
+            "$RUNNER_TEMP/capability/records.jsonl" --out "$RUNNER_TEMP/capability-card"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

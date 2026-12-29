@@ -6,7 +6,7 @@ that a fault shows on the parts that expose it before it reaches main, not only
 in the branch that happened to look at them.
 
 The list is [`tools/guard/list.jsonl`](../tools/guard/list.jsonl). The job is
-`guard` in `check.yml`, six runners side by side. The recorded answers are a
+`parts` in `check.yml`, three machines side by side. The recorded answers are a
 watch for lost ability, not a promise about old files.
 
 ## What is run
@@ -47,6 +47,8 @@ with `"truth_by":"none"` and a `"note"`.
 - another number of solids
 - a volume outside what the recorded figure states
 - the same for the saved and reopened part
+- a part that takes over three times as long as recorded, measured against its
+  neighbours on the same machine
 
 A change toward `truth` is not worse, whatever was recorded. An answer that
 gets better does not fail either. The job's summary names it, so that it can be
@@ -82,9 +84,9 @@ can bear:
    showed it.
 
 Each kind and behaviour is covered about eight times where parts exist, the
-cheapest first. All parts together are kept to about five minutes on each of the
-six runners (`seconds` on a part's `"open"` line, as measured there, four
-parts at a time), so that the job ends within ten minutes on a slow one. No
+cheapest first. All parts together are kept to about nine minutes on each of the
+three machines (`seconds` on a part's `"open"` line, as measured there, four
+parts at a time), so that the job ends within half an hour on a slow one, its build included. No
 part over about four minutes is listed: a slow runner would time it out.
 
 The sources are public: the 422 files made with Claude 3D Builds in
@@ -113,10 +115,10 @@ A step of your own goes in `"steps"`, a recipe step on the import `part`.
 To cut a part, delete its lines but the `"open"` one and put
 `"retired":"reason"` on that one. A later change may delete that line too.
 
-## The full run, by hand
+## The full run
 
-`guard full` (`.github/workflows/guard-full.yml`, started by hand) runs every
+`guard full` (`.github/workflows/guard-full.yml`, each Sunday and by hand) runs every
 public source, the turned parts and everything `make_parts.py` writes, on a
 base and on the branch, judges both by OpenCASCADE and reports each answer that
-is worse on the branch. It needs no recorded list. Use it before a release and
-when a change is large.
+is worse on the branch. It needs no recorded list. On a Sunday the base is main of a week before. Start it by hand before a
+release and when a change is large.

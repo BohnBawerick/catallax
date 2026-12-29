@@ -1,7 +1,11 @@
 //! The retained numerical fit, drawn face by face within the chord target.
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
+use catallax_shapes::Curve;
 use catallax_topology::numerical::NumericalBody;
 
 use super::{
@@ -12,7 +16,7 @@ use super::{
     turning::{Closure, Corners, Turning, closes},
 };
 use crate::float::{
-    DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_numerical_body,
+    DisplayDescription, DisplayEdgeUse, DisplayOptions, describe_readable_numerical,
     evaluate::Projector,
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
@@ -23,6 +27,9 @@ type Uv = [f64; 2];
 /// Times the edges may be sampled twice as finely for a face whose boundary
 /// bends in its chart or crosses itself there.
 const EDGE_ROUNDS: i32 = 6;
+
+/// Times the chords of straight edges may be split where they bend in a chart.
+const BEND_ROUNDS: usize = 24;
 
 /// A described surface, sampled in the body's own coordinates. A sample is a
 /// few dozen products; the cells, triangles and chords that ask for them are
@@ -92,38 +99,100 @@ fn limited(reason: &Refusal) -> bool {
     control(reason) || reason.code == "mesh.display-description"
 }
 
+/// What a drawing lacks of its edges.
+#[derive(Default)]
+pub(super) struct Asked {
+    /// Whether the curved ones have to be sampled more finely.
+    finer: bool,
+    /// Chords that bend away from their edge on a face: the edge, and its points at the
+    /// two ends.
+    chords: Vec<(usize, [usize; 2])>,
+}
+
 fn within(
     body: &NumericalBody,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
-    let count = body.definition().edges.len();
-    for round in 0..=EDGE_ROUNDS {
+    let def = body.definition();
+    let count = def.edges.len();
+    let straight = straight_with_trims(body);
+    let mut splits: Vec<Vec<f64>> = vec![Vec::new(); count];
+    let (mut fineness, mut round) = (0, 0);
+    loop {
         dec.charge_traversal(count as u64)?;
-        let description = describe_numerical_body(
+        let mut unread = Vec::new();
+        let description = describe_readable_numerical(
             body,
             &DisplayOptions {
                 // An eighth of the target, as every other sampled edge: a
                 // straight-walled face takes no other points.
                 chord_tolerance: options.chord_tolerance.to_f64_nearest() * 0.125
-                    / f64::from(1 << (2 * round)),
+                    / f64::from(1 << (2 * fineness)),
                 max_edge_points: options.max_vertices.saturating_add(count.saturating_mul(2)),
             },
+            &splits,
+            &mut unread,
         )?;
+        if let Some((_, reason)) = unread.into_iter().next() {
+            return Err(reason);
+        }
         let tolerance = body.tolerances().largest_mm().to_f64_nearest();
-        let finer = round < EDGE_ROUNDS;
-        if let Some(mesh) = pass(&description, (finer, tolerance), options, dec)? {
+        let mut asked = Asked::default();
+        let open = fineness < EDGE_ROUNDS && round < BEND_ROUNDS;
+        let asks = (open.then_some(&mut asked), tolerance);
+        if let Some(mesh) = pass(&description, asks, options, dec)? {
             return Ok(mesh);
         }
+        round += 1;
+        let before = splits.clone();
+        for (edge, points) in asked.chords {
+            // A curved edge gets points as it is sampled more finely, and a straight
+            // one whose trims have no curve of their own is straight on its faces.
+            if !straight[edge] {
+                asked.finer = true;
+                continue;
+            }
+            let known = &before[edge];
+            let place = |at: usize| match at {
+                0 => 0.0,
+                at => known.get(at - 1).copied().unwrap_or(1.0),
+            };
+            let [from, to] = points.map(place);
+            splits[edge].push((from + to) * 0.5);
+        }
+        for row in &mut splits {
+            row.sort_by(f64::total_cmp);
+            row.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        }
+        fineness += i32::from(asked.finer);
     }
-    unreachable!("the last round asks for no finer edges")
 }
 
-/// One drawing over the description's edges, or `None` where `finer` is
-/// allowed and a face needs its edges sampled more finely.
+/// Which edges are straight and have a trim with a curve of its own.
+fn straight_with_trims(body: &NumericalBody) -> Vec<bool> {
+    let def = body.definition();
+    let trims = body.native_trims().iter();
+    let trims: BTreeSet<_> = trims
+        .map(|trim| (trim.face.as_str(), trim.boundary, trim.use_index))
+        .collect();
+    let mut found = vec![false; def.edges.len()];
+    for face in &def.faces {
+        for (boundary, row) in face.loops.iter().enumerate() {
+            for (at, usage) in row.iter().enumerate() {
+                found[usage.edge] |= matches!(def.edges[usage.edge].curve, Curve::Line(_))
+                    && trims.contains(&(face.key.as_str(), boundary, at));
+            }
+        }
+    }
+    found
+}
+
+/// One drawing over the description's edges, or `None` where it may ask for more
+/// points of them and a face does.
 pub(super) fn pass(
     description: &DisplayDescription<String, String>,
-    (finer, tolerance): (bool, f64),
+    (mut asked, tolerance): (Option<&mut Asked>, f64),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Option<PreviewMesh<String, String>>, Refusal> {
@@ -160,7 +229,6 @@ pub(super) fn pass(
     let corners: Corners = vertices.into_values().map(|at| (at, tolerance)).collect();
     let mut sides = Shared::of(&mesh);
     let chord = options.chord_tolerance.to_f64_nearest();
-    let mut wanted = false;
     let mut carriers = Vec::with_capacity(description.faces.len());
     for face in &description.faces {
         let projector = Projector::new(&face.surface, None)
@@ -204,13 +272,21 @@ pub(super) fn pass(
                 [usage.samples.first(), usage.samples.last()].map(|sample| Some(row[sample?.point]))
             };
             for uses in trim.uses.chunk_by(|a, b| ends(a)[1] == ends(b)[0]) {
-                let nodes = boundary(uses, &rows, charts.0)?;
-                if finer {
-                    for pair in nodes.windows(2).filter(|pair| pair[0].mesh != pair[1].mesh) {
-                        wanted |= bends(&surface, [pair[0].uv, pair[1].uv], chord, dec)?;
+                boundaries.push(boundary(uses, &rows, charts.0)?);
+                let Some(asked) = asked.as_deref_mut() else {
+                    continue;
+                };
+                for usage in uses {
+                    for pair in usage.samples.windows(2) {
+                        let ends = [pair[0].point, pair[1].point];
+                        if rows[usage.edge][ends[0]] == rows[usage.edge][ends[1]] {
+                            continue;
+                        }
+                        if bends(&surface, [pair[0].uv, pair[1].uv], chord, dec)?.is_some() {
+                            asked.chords.push((usage.edge, ends));
+                        }
                     }
                 }
-                boundaries.push(nodes);
             }
         }
         let region = Region {
@@ -224,7 +300,7 @@ pub(super) fn pass(
         };
         faces.push((region, carrier));
     }
-    if wanted {
+    if asked.as_ref().is_some_and(|asked| !asked.chords.is_empty()) {
         return Ok(None);
     }
     let mut drawn = Vec::with_capacity(faces.len());
@@ -234,8 +310,8 @@ pub(super) fn pass(
             *carrier,
             (false, &mut sides),
             |_, _| {
-                wanted |= finer;
-                Ok(finer)
+                let asks = asked.as_deref_mut();
+                Ok(asks.map(|asked| asked.finer = true).is_some())
             },
             &mut mesh,
             options,
@@ -245,7 +321,7 @@ pub(super) fn pass(
             reason.detail = format!("face {}: {}", region.name, reason.detail);
             reason
         })?;
-        if wanted {
+        if asked.as_ref().is_some_and(|asked| asked.finer) {
             return Ok(None);
         }
         drawn.extend(found);

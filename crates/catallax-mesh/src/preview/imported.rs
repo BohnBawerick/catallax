@@ -12,8 +12,8 @@
 use super::{
     crease::Crease,
     region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional,
-        turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
+        straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
@@ -114,19 +114,19 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 pub(super) enum SourceChart {
     /// With the limits of its latitude, if it is a ball's.
     Analytic(Box<chart::Chart>, Limits),
-    /// With the axes along which it closes on itself, and the same in binary64 if it
-    /// has a knot inside at which it can turn a corner.
-    Spline(BSplineSurface, [bool; 2], Option<Net>),
+    /// With the axes along which it closes on itself, and the same in binary64.
+    Spline(BSplineSurface, [bool; 2], Net),
     /// A kind with no chart of its own here, as the file has it.
     Retained(NativeChart),
 }
-/// The knots at which a spline can turn a corner along one axis.
-fn corners(surface: &BSplineSurface, axis: usize) -> impl Iterator<Item = &Rational> {
-    let degree = surface.degrees()[axis];
-    surface.knots()[axis]
-        .chunk_by(|a, b| a == b)
-        .filter(move |same| same.len() >= degree)
-        .map(|same| &same[0])
+/// A place of a normalized chart in the parameters of the spline.
+fn on_net(net: &Net, uv: Uv, closed: [bool; 2]) -> Uv {
+    let uv = SourceChart::wrap(uv, closed);
+    let domain = net.domain();
+    std::array::from_fn(|i| {
+        let [low, high] = domain[i];
+        low + (high - low) * uv[i]
+    })
 }
 impl SourceChart {
     pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
@@ -138,22 +138,15 @@ impl SourceChart {
                 return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
             Surface::BSpline(s) => {
-                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2], None);
+                let surface = s.geometry.to_surface(dec)?;
+                let net = Net::read(&surface, dec)?;
+                let open = Self::Spline(surface, [false; 2], net);
                 let mut closed = [false; 2];
                 for (axis, closed) in closed.iter_mut().enumerate() {
                     *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
                 }
-                let Self::Spline(surface, ..) = open else {
+                let Self::Spline(surface, _, net) = open else {
                     unreachable!("made as a spline")
-                };
-                let bent = (0..2).any(|axis| {
-                    let inside = surface.domain()[axis];
-                    corners(&surface, axis).any(|at| inside[0] < at && at < inside[1])
-                });
-                let net = if bent {
-                    Some(Net::read(&surface, dec)?)
-                } else {
-                    None
                 };
                 return Ok(Self::Spline(surface, closed, net));
             }
@@ -249,6 +242,11 @@ impl SourceChart {
             Self::Retained(chart) => chart.limits,
         }
     }
+    /// Whether its parameters can run unevenly over the surface, so that a line in
+    /// space bends on the chart although the surface does not turn.
+    fn uneven(&self) -> bool {
+        !matches!(self, Self::Analytic(..))
+    }
     /// Whether the surface's normal is against that of its u and v.
     pub(super) fn faces_back(&self) -> bool {
         matches!(self, Self::Retained(chart) if chart.faces_back)
@@ -303,7 +301,7 @@ impl SourceChart {
         tolerance: f64,
         dec: &mut Decider,
     ) -> Result<Uv, Refusal> {
-        let (s, closed) = match self {
+        let (net, closed) = match self {
             Self::Analytic(c, _) => {
                 let uv = c.project(p);
                 return if uv.iter().all(|v| v.is_finite()) {
@@ -326,45 +324,32 @@ impl SourceChart {
                     )))
                 };
             }
-            Self::Spline(s, closed, _) => (s, *closed),
+            Self::Spline(_, closed, net) => (net, *closed),
         };
-        let previous = previous.map(|uv| Self::wrap(uv, closed));
-        let domain = s.domain();
-        let scale = domain.map(|d| (d[1] - d[0]).to_f64_nearest());
-        let seeds = previous
-            .into_iter()
-            .chain((0..3).flat_map(|i| (0..3).map(move |j| [i as f64 * 0.5, j as f64 * 0.5])));
-        for mut uv in seeds {
-            for _ in 0..24 {
-                dec.check_deadline()?;
-                let u = parameter(uv[0], domain[0])?;
-                let v = parameter(uv[1], domain[1])?;
-                let jet = s.jet_box([&u, &u], [&v, &v], BITS, dec)?;
-                let residual = sub(p, chart::position(&jet.value)?);
-                if norm(residual) <= tolerance {
-                    return Ok(uv);
-                }
-                let a = chart::position(&jet.first[0])?.map(|x| x * scale[0]);
-                let b = chart::position(&jet.first[1])?.map(|x| x * scale[1]);
-                let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
-                let det = aa * bb - ab * ab;
-                if !det.is_finite() || det <= 0.0 {
-                    break;
-                }
-                let (ra, rb) = (dot(residual, a), dot(residual, b));
-                let step = [(ra * bb - rb * ab) / det, (rb * aa - ra * ab) / det];
-                let next = Self::wrap(std::array::from_fn(|i| uv[i] + step[i]), closed);
-                let next = next.map(|value| value.clamp(0.0, 1.0));
-                // Parameter identity detects stagnation, not geometric equality.
-                if chart::key(next) == chart::key(uv) {
-                    break;
-                }
-                uv = next;
-            }
+        let domain = net.domain();
+        let previous = previous.map(|uv| on_net(net, uv, closed));
+        let mut refused = None;
+        let found = net.nearest(p, previous, closed, || {
+            refused = dec.charge_traversal(1).err();
+            refused.is_none()
+        });
+        if let Some(refusal) = refused {
+            return Err(refusal);
         }
-        Err(failure(
-            "spline trim projection did not converge within the preview work limit",
-        ))
+        dec.check_deadline()?;
+        let at = found
+            .ok_or_else(|| failure("a trim point has no nearest point on its surface"))?
+            .at;
+        if at.gap > tolerance {
+            return Err(failure(format!(
+                "a trim point is {:e} mm off its surface",
+                at.gap
+            )));
+        }
+        Ok(std::array::from_fn(|i| {
+            let [low, high] = domain[i];
+            ((at.uv[i] - low) / (high - low)).clamp(0.0, 1.0)
+        }))
     }
 }
 
@@ -791,6 +776,10 @@ pub(super) trait SurfaceSamples {
     fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.normal(uv, dec)
     }
+    /// The same of a position, for where only where to put a point hangs on it.
+    fn about(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        self.position(uv, dec)
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -799,28 +788,27 @@ impl SurfaceSamples for SourceChart {
         match self {
             Self::Analytic(..) => Vec::new(),
             Self::Retained(chart) => chart.corners(axis),
-            Self::Spline(surface, ..) => {
-                let [low, high] = surface.domain()[axis];
-                let width = high - low;
-                corners(surface, axis)
-                    .map(|at| (&(at - low) / &width).to_f64_nearest())
-                    .collect()
+            Self::Spline(_, _, net) => {
+                let [low, high] = net.domain()[axis];
+                let corners = net.axis(axis).corners().into_iter();
+                corners.map(|at| (at - low) / (high - low)).collect()
             }
         }
     }
     fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        let Self::Spline(_, closed, Some(net)) = self else {
+        let Self::Spline(_, closed, net) = self else {
             return self.normal(uv, dec);
         };
         dec.charge_traversal(1)?;
-        let uv = Self::wrap(uv, *closed);
-        let domain = net.domain();
-        let at = std::array::from_fn(|i| {
-            let [low, high] = domain[i];
-            low + (high - low) * uv[i]
-        });
-        let [u, v] = net.slopes(at, Knot::Starts).d;
+        let [u, v] = net.slopes(on_net(net, uv, *closed), Knot::Starts).d;
         Ok(cross(u, v))
+    }
+    fn about(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let Self::Spline(_, closed, net) = self else {
+            return SurfaceSamples::position(self, uv, dec);
+        };
+        dec.charge_traversal(1)?;
+        Ok(net.point(on_net(net, uv, *closed)))
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         SourceChart::position(self, uv, dec)
@@ -1179,11 +1167,12 @@ fn placed<'a>(
         let curve = &shared[edge].curve;
         let mut places = surface.round_poles(&chord, &mut |at, dec| curve.value(at, dec), dec)?;
         let length = norm(sub(chord.points[1], chord.points[0]));
-        if places.is_empty()
-            && may_bend(periods, chord.uv, length, target)
-            && bends(&surface, chord.uv, target, dec)?
-        {
-            places.push((chord.range[0] + chord.range[1]) * 0.5);
+        if places.is_empty() && (chart.uneven() || may_bend(periods, chord.uv, length, target)) {
+            let mut place = |at: f64, near: Uv, dec: &mut Decider| {
+                let point = curve.value(at, dec)?;
+                optional(chart.project(point, Some(near), projection_target, dec))
+            };
+            places = straightened(&surface, &chord, target, &mut place, dec)?;
         }
         if !places.is_empty() {
             wanted.push((edge, places));

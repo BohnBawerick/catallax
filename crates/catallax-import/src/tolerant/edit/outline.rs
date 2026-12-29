@@ -22,7 +22,9 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Profile, Surface, Uv, V, dist, mul, norm, on_axis, sub, unit};
+use super::geom::{
+    Curve, Patch, Profile, Surface, Uv, V, cross, dist, dot, mul, norm, on_axis, sub, unit,
+};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -356,7 +358,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         .map(|u| {
             let e = &solid.edges[u.edge];
             match &*e.curve {
-                super::geom::Curve::Line { .. } => 0.0,
+                Curve::Line { .. } => 0.0,
                 curve => 1e-3 * curve.length(e.range) / 8.0,
             }
         })
@@ -374,7 +376,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         }
         for s in path.samples.iter().step_by(3) {
             let (_, du, dv) = f.surface.at(s.uv);
-            let scale = [super::geom::norm(du), super::geom::norm(dv)];
+            let scale = [norm(du), norm(dv)];
             let inside = turns(0).into_iter().any(|a| {
                 turns(1).into_iter().any(|b| {
                     let p = [s.uv[0] + a, s.uv[1] + b];
@@ -403,11 +405,97 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
                 })
             });
             if !inside {
-                return Err("a hole of a face lies outside the boundary that goes round the face");
+                return Err(OUTSIDE);
             }
         }
     }
+    if pokes_out(solid, f, around) {
+        return Err(OUTSIDE);
+    }
     Ok(())
+}
+
+const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
+
+/// Whether a hole of a plane face passes a straight edge of the boundary round
+/// it, as a hole does that is taken to touch the edge.
+///
+/// Where a hole of a plane is past such an edge by more than 1e-9 mm,
+/// OpenCASCADE takes it for material: it reads a plate with a bore of 283 mm3
+/// as 565 mm3 too heavy. From 1e-10 mm it calls the face invalid. At a round
+/// edge, and on a round surface, it reads the hole as it is.
+fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
+    /// Half of what makes the face invalid, far above the last digits of a hole
+    /// that touches.
+    const ON: f64 = 5e-11;
+    /// A hole farther past the line of an edge is beside another part of the
+    /// face, or is found by its readings.
+    const FAR: f64 = 1e-5;
+    let Some(frame) = face.surface.plane_frame() else {
+        return false;
+    };
+    let normal = mul(frame.z, if face.same { 1.0 } else { -1.0 });
+    let edge = |u: &Use| &solid.edges[u.edge];
+    let straight = face.loops[around].iter().filter_map(|u| {
+        let e = edge(u);
+        let Curve::Line { .. } = &*e.curve else {
+            return None;
+        };
+        let [a, b] = e.range.map(|t| e.curve.point(t));
+        let (from, to) = if u.forward { (a, b) } else { (b, a) };
+        // The face is on the left.
+        let way = unit(sub(to, from))?;
+        Some((from, way, dist(from, to), cross(way, normal)))
+    });
+    let holes = || {
+        let rows = face.loops.iter().enumerate();
+        rows.filter(|(k, _)| *k != around).flat_map(|(_, row)| row)
+    };
+    for (from, way, long, out) in straight {
+        for u in holes() {
+            let e = edge(u);
+            let past = |t: f64| dot(sub(e.curve.point(t), from), out);
+            let ts = e.curve.stations(e.range, 1e-3 * e.curve.length(e.range));
+            let last = ts.len() - 1;
+            for k in 0..ts.len() {
+                let (before, after) = (ts[k.saturating_sub(1)], ts[(k + 1).min(last)]);
+                // The deepest place between two readings is beside the deepest
+                // reading.
+                let here = past(ts[k]);
+                if here < past(before) || here < past(after) {
+                    continue;
+                }
+                let t = deepest(&past, [before, after]);
+                let p = sub(e.curve.point(t), from);
+                let deep = dot(p, out);
+                let along = dot(p, way);
+                let size = norm(e.curve.point(t));
+                if deep > ON + 8.0 * f64::EPSILON * size
+                    && deep <= FAR
+                    && along > 0.0
+                    && along < long
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Where a function of one parameter is greatest between two values, where it
+/// rises to one place and falls from it.
+fn deepest(at: &dyn Fn(f64) -> f64, [mut low, mut high]: [f64; 2]) -> f64 {
+    for _ in 0..60 {
+        let third = (high - low) / 3.0;
+        let (a, b) = (low + third, high - third);
+        if at(a) < at(b) {
+            low = a;
+        } else {
+            high = b;
+        }
+    }
+    0.5 * (low + high)
 }
 
 fn untraced(detail: &str, p: V) -> Refusal {

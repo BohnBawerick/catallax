@@ -590,26 +590,34 @@ fn admit_prepared(
     // Every body gets its tolerant solid first. That costs a little for each
     // edge, whatever the shape, where the proofs after it can cost anything.
     let before = current_operation_work().used;
+    // The body in the one model is what every later step reads, so it is part of
+    // opening the file and nothing after it can use up its share.
+    let mut fill = |native: &admission::TolerantImport, dec: &mut Decider| -> Result<(), Error> {
+        for (place, body) in native.bodies().iter().enumerate() {
+            let solid = &result.bodies[body.source_index()].solid;
+            if solid.get().is_some() {
+                continue;
+            }
+            match native.filled_with(place, recorded.as_ref(), dec) {
+                Ok(made) => {
+                    let _ = solid.set(made);
+                }
+                // Whoever asks for the body gets the reason.
+                Err(_) => dec.check_deadline_if_set()?,
+            }
+        }
+        Ok(())
+    };
     let mut native = admission::admit(
         Arc::clone(&parsed),
         Arc::clone(&result.source),
         angles,
         admission::AdmissionPolicy::Opening(&vec![true; result.bodies.len()]),
         recorded.as_ref(),
+        &mut fill,
         dec,
     )?;
     dec.check_deadline_if_set()?;
-    // The body in the one model is what every later step reads, so it is part of
-    // opening the file and no proof can use up its share.
-    for (place, body) in native.bodies().iter().enumerate() {
-        match native.filled(place, dec) {
-            Ok(solid) => {
-                let _ = result.bodies[body.source_index()].solid.set(solid);
-            }
-            // Whoever asks for the body gets the reason.
-            Err(_) => dec.check_deadline_if_set()?,
-        }
-    }
     result.native_admission_work_used = current_operation_work().used.saturating_sub(before);
     // The proofs may spend what is left, but a file whose solid cannot be read
     // any more is of no use. Reading it goes over the same faces and edges once

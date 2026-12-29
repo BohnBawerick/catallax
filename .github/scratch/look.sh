@@ -10,7 +10,7 @@ cargo build --release --locked --manifest-path .guard-base/Cargo.toml --target-d
 for part in ${PARTS//,/ }; do
   LOOK_LOG=/tmp/look/$part.txt "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe target/release/examples/guard_probe --out /tmp/look/$part.jsonl --parts $part --cache /tmp/files
 done
-cp tools/guard/parts/{walls-bosses,pole-nball_t45_b-0.01_rest_p1_s7}.step /tmp/look/ ; cp /tmp/files/*.step /tmp/look/
+if [ -n "$PARTS" ]; then cp tools/guard/parts/{walls-bosses,pole-nball_t45_b-0.01_rest_p1_s7}.step /tmp/look/ ; cp /tmp/files/*.step /tmp/look/; fi
 if [ -n "$FORM" ]; then LOOK_LOG=/tmp/look/form.txt cargo test --release --locked -p catallax-features --test forms a_form_of_many; fi
 cd /tmp/look
 for f in *.step; do

@@ -460,7 +460,7 @@ Each body is a block rebuilt over the block's own geometry and facts, with toler
 
 33a. A swept circle, a turned line and a turned spline, each a wall between two flats with rims at 1e-6 mm: an empty `check_tolerances`, and the volume and area of the formula to 1e-7. The same after a rotation, after a reflection and after a handover.
 33b. A bowl whose wall has one rim and ends in a pole, and the closed inside of a ring that crosses its axis: the volume and area of the formula to 1e-7.
-33c. Two rims 0.01 mm apart: sound at 0.002 mm, `topology.zones-touch` at 0.003 mm. A drum with every face turned over: `topology.inside-out`. Its wall without traces: `topology.missing-trace`.
+33c. Two rims 0.01 mm apart: sound at 0.002 mm, `topology.zones-touch` at 0.003 mm. A drum with every face turned over: `topology.inside-out`. Its wall without traces: `topology.missing-trace`. Corners off the ends of their edges: `topology.end-apart`. A copy off its edge: `topology.copy-apart`.
 33d. A rim drawn 0.001 mm off on the wall: `measured_edge_gap` finds 0.001 mm.
 
 ### Determinism

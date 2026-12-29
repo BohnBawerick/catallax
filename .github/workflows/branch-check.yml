@@ -100,6 +100,12 @@ jobs:
           if-no-files-found: ignore
   look:
     if: ${{ contains(github.event.head_commit.message, '[look]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: parts, parts: "walls-bosses,nir-020,pole-nball_t45_b-0.01_rest_p1_s7", form: ""}
+          - {name: form, parts: "", form: "1"}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -121,8 +127,8 @@ jobs:
           cache-directories: target-base
       - name: Look
         env:
-          PARTS: walls-bosses,nir-020,pole-nball_t45_b-0.01_rest_p1_s7
-          FORM: "1"
+          PARTS: ${{ matrix.parts }}
+          FORM: ${{ matrix.form }}
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
           "$RUNNER_TEMP/occt/bin/pip" install -q cadquery-ocp==8.0.1.1.0
@@ -130,5 +136,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: look
+          name: look-${{ matrix.name }}
           path: /tmp/look

@@ -1,11 +1,11 @@
 # One model for every solid
 
-28 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and a file's body can be put straight into it. What reads an opened part today moves to it in the next slice, and the fitted parts after that.
+29 December 2026. The model can hold what a file or a fit gives, a check says whether that is a solid, and every body of a file is put into it while the file opens. Every edit of an opened part takes its solid from the model, by one reader. Drawing an opened part and the other readers move to it in the next slice, and the fitted parts after that.
 
 - **Root cause.** The model could not hold an opened or a fitted part, so each source of parts kept a solid type of its own. Three things were missing. An edge had no place for its copy on a face. A tolerance did not say whether it was a bound or a sample. Curves and surfaces needed a proof to be stored at all, and five surface kinds of STEP had none.
 - **Class.** Every solid whose edges lie near their faces and not on them, on every curve and surface kind of ISO 10303-42 that has parameters.
-- **Method.** Tolerances and copies belong to the topology and geometry stays as given (Jackson, *Boundary representation modelling with local tolerances*, 1995). A solid is valid when what is clearly inside and what is clearly outside still describe one solid (Qi and Shapiro, *Topological formulation of tolerant solid modeling*, 2006). They give no cheap test, so the one used here is ours and is stated in [piece 3](../pieces/03-topology.md#when-a-solid-with-tolerances-is-valid). Points come from the one binary64 evaluator.
-- **What it replaces.** The import, edit and fitted solid types, in the slices that follow.
+- **Method.** Tolerances and copies belong to the topology and geometry stays as given (Jackson, *Boundary representation modelling with local tolerances*, 1995). A solid is valid when what is clearly inside and what is clearly outside still describe one solid (Qi and Shapiro, *Topological formulation of tolerant solid modeling*, 2006). They give no cheap test, so the one used here is ours and is stated in [piece 3](../pieces/03-topology.md#when-a-solid-with-tolerances-is-valid): lines through every face have to enter and leave the solid in turn. Points come from the one binary64 evaluator.
+- **What it replaces.** The edits' two readers, one for a file's body and one for a recipe's. The import and fitted solid types go in the slices that follow.
 
 ## Checked against formulas
 
@@ -17,6 +17,8 @@
 | Every new curve and surface kind | the exact enclosure of its points; a grid of up to 26,000 places for the nearest point | 1e-13; no grid place is nearer |
 
 ## Checked on files
+
+The numbers of this section were taken before the check drew lines through the faces. What that check says of public bodies is in the next section.
 
 A file's body is put into the model as the file writes it, checked, and measured from its own faces. OpenCASCADE measures the same solids of the same files.
 
@@ -35,6 +37,14 @@ Four solids of the library differ or have no pair, and 46 in seven files could n
 
 The first version of the check refused 14 good bodies of the 52 files for contacts that do not exist, passed broken ones, and took 67 s for them all (68 ms for the middle one, 14.8 s for the slowest). An independent review found that. The causes were in the method: the measure, the box and the inside test each had their own idea of where a face is, and a pair was compared wherever the two came into one box. Now the 198 bodies take 3.9 s, 0.7 ms for the middle one and 0.46 s for the slowest, and the 4,532 of the library between 22 and 35 s on GitHub's machines.
 
+## Broken on purpose
+
+An independent review of that version found that it passed wrong solids: a face with its side turned, a hollow counted as a second piece, shells that cross. The cause was one: the check looked at what edges say and never asked where the faces are to each other. Lines through the faces ask that.
+
+- Of 377 public bodies the check calls 376 sound and none wrong. One comes back as not fully read.
+- A hundred sound public bodies were each changed in 22 ways, 20 that break a solid and two that do not. No broken one passed and both harmless changes did. Four of the hundred have no corner, so little could be broken in them. `cargo run --release -p catallax-import --example broken_bodies` does this, and a small one of it is a test (`solid_in_turn`).
+- One change no check can find: a half ball turned over is a dent, and the model then holds another sound solid.
+
 ## Planted faults and good solids that look broken
 
 | Solid | Found as |
@@ -45,6 +55,7 @@ The first version of the check refused 14 good bodies of the 52 files for contac
 | A wall without traces | `topology.missing-trace` |
 | A copy drawn 2.5 mm from its edge | `topology.copy-apart` |
 | Corners 0.5 mm from the ends of their edges | `topology.end-apart` |
+| A face with its side turned; a hollow outside its solid; shells that cross | refused |
 | A tube without an end | `topology.unbounded-face` |
 | A ball with a flat, so that its face is all but what its loop goes round | sound, with its volume |
 | A wall swept from a spline that closes | sound, with its volume |
@@ -54,8 +65,8 @@ The first version of the check refused 14 good bodies of the 52 files for contac
 
 ## What it does not do yet
 
-- Nothing that works on an opened part uses the model yet.
-- An edge on a curve of several pieces, and a face on a surface of several, are refused by name. None of the files above has one.
+- Drawing an opened part, weighing it and saving it still use the older solid. The edits do not.
+- A curve or a surface of several pieces is stored as one spline fitted to it, and the error of the fit is added to the tolerances of what lies on it.
 - The volume and the area have no stated error. A loop that goes round a surface both ways, and a face that goes on without end, are not read, and such a body does not pass.
 - Neighbours are not compared: a hole smaller than the tolerance of its own rim passes.
 - A face on a turned curve that crosses its axis without ending there, such as a whole parabola, is not measured.

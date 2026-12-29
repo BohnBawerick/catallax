@@ -3,8 +3,8 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real};
 use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube, Uv, climb,
-    differenced, vector::*,
+    Axis, Conic, CurveForm, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand,
+    SurfaceForm, Tube, Uv, climb, differenced, vector::*,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line,
@@ -1386,4 +1386,48 @@ fn steps_end_where_nothing_pulls_on() {
         }
     }
     assert!(ended > 3000, "{ended}");
+}
+
+/// A circle turned about an axis that it crosses twice, or that it only touches,
+/// with its start anywhere on it. Where it touches the surface is one point for a
+/// way: 1.5 (1 + cos t) stays under half of 1e-7 for 2.6e-4 on either side.
+#[test]
+fn a_turned_circle_has_a_pole_wherever_it_meets_its_axis() {
+    let axis = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    let around = |t: f64| t.rem_euclid(TAU);
+    let crossing = libm::acos(-0.021 / 2.79);
+    for (major, minor, meets, wide) in [
+        (1.5, 1.5, vec![PI], [2e-4, 4e-4]),
+        (0.021, 2.79, vec![crossing, -crossing], [0.0, 1e-7]),
+    ] {
+        for from in [0.0, 0.7, PI, PI - 1e-5, crossing - 5e-4, crossing + 5e-4] {
+            let (sin, cos) = libm::sincos(from);
+            let frame = Frame {
+                o: [major, 0.0, 0.0],
+                x: [cos, 0.0, sin],
+                y: [-sin, 0.0, cos],
+                z: [0.0, -1.0, 0.0],
+            };
+            let circle = CurveForm::Conic(frame, Conic::Ellipse([minor, minor]));
+            let [none, poles] = SurfaceForm::Revolved(circle, axis).poles(1e-7);
+            assert!(none.is_empty());
+            assert_eq!(poles.len(), meets.len(), "{major} from {from}: {poles:?}");
+            for pole in poles {
+                let near = |at: &f64| {
+                    let off = around(pole.at + from - at);
+                    off.min(TAU - off) < 1e-6
+                };
+                assert!(meets.iter().any(near), "{major} from {from}: {pole:?}");
+                for side in [pole.at - pole.over[0], pole.over[1] - pole.at] {
+                    let held = (wide[0]..=wide[1]).contains(&side);
+                    assert!(held, "{major} from {from}: {pole:?}");
+                }
+            }
+        }
+    }
 }

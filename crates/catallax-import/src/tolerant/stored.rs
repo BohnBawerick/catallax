@@ -365,10 +365,10 @@ impl<'a> Shapes<'a> {
                 )?;
                 Stored::new(Curve::Charted(ChartedCurve::Parabola(parabola)), false)
             }
-            SourceCurve::BSpline(_) | SourceCurve::Polyline(_) => {
+            written @ (SourceCurve::BSpline(_) | SourceCurve::Polyline(_)) => {
                 let spline = self
                     .source
-                    .spline_curve(id, &self.lengths(), dec)
+                    .spline_curve_of(written, &self.lengths(), dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
                 let mut curve = spline.to_curve(dec)?;
@@ -499,11 +499,11 @@ impl<'a> Shapes<'a> {
                 let frame = self.placement(placement, dec)?;
                 self.ring(at, frame, rules::ring_radii(&major, &minor), part, dec)?
             }
-            SourceSurface::BSpline(_) => {
+            SourceSurface::BSpline(written) => {
                 let length = self.length.clone();
                 let spline = self
                     .source
-                    .spline_surface(id, &length, dec)
+                    .spline_surface_of(&written, &length, dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
                 let mut surface = spline.to_surface(dec)?;

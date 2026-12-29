@@ -9,9 +9,11 @@ Change:
 - `Model::add_ranged_edge`, `edge_range`, `add_traced_coedge` and `trace` store which part of its curve an edge is and its copy on each face. The struct literals of `Edge` and `Coedge` are unchanged.
 - `Tolerance` says how it is known: `Tolerance::proved`, `Tolerance::measured`, `Tolerance::stated` for a number that a file gives, and `basis`. `Tolerance::new` still works and says that a search found it.
 - `Model::check` has two more faults, `topology.missing-range` and `topology.missing-trace`, for an edge with a tolerance on a face that is not flat.
-- `Model::check_tolerances` says whether the tolerances hold what they speak of and leave a body a solid, and which faces it could not read (`ToleranceCheck`). `shell_measures` gives volume and area from the faces, and `measured_edge_gap` the largest gap found at an edge.
+- `Model::check_tolerances` says whether the tolerances hold what they speak of and leave a body a solid, and which faces it could not read (`ToleranceCheck`). It draws lines through every face, which have to enter and leave the solid in turn, and gives `topology.end-apart`, `copy-apart`, `corner-apart`, `zones-touch`, `faces-cross`, `no-inside`, `inside-out` and `out-of-turn`. `Lines` with the trait `Skin` is that search for faces of any kind, and `shell_places` says which shells lie inside which. `shell_measures` gives volume and area from the faces, and `measured_edge_gap` the largest gap found at an edge.
 - `follow_loop` draws the edges of a loop in the parameters of a face, and `widest_gap` finds how far two of them are apart.
-- `TolerantImport::filled` gives a body of a file as the model.
+- `SurfaceForm::poles` says where a surface is one point, as `Pole`: the value of the parameter and how far about it that holds. `next_pole` and `SurfaceForm::at_pole` ask for one near a place.
+- `TolerantImport::filled` gives a body of a file as the model. `OpenedStep` fills every body while the file opens and keeps it, and the edits read it from there. A curve or surface of several pieces is stored as one fitted spline.
+- Reading a number of a file is charged by the time it takes: one unit for one of a usual length, and more only for a very long one. It was one unit for each character.
 - The tag of a trace is saved with it.
 - `Model::record_check` and `passed_checks` keep which checks a body has passed.
 - The saved format is version 8. As before, only the present one is read.

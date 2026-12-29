@@ -220,7 +220,7 @@ fn meeting(
     let ends = known.ends.unwrap_or([witness; 2]);
     let side = if known.same { side } else { -side };
     let round = known.round || known.ends.is_none();
-    let path = Meeting::new(skins, ends, round, side, reach, dec)?.ok_or_else(|| {
+    let path = Meeting::new(skins, ends, witness, round, side, reach, dec)?.ok_or_else(|| {
         refuse(
             "measure.edge-lost",
             "an edge where two faces meet could not be followed",

@@ -202,6 +202,10 @@ fn a_blind_hole_across_a_round_body_weighs_what_the_joined_tool_adds() {
         json!({"id": "a", "op": "sphere", "radius": "10",
         "pose": {"rotation": up, "translation": ["0", "0", "0"]}})
     };
+    let ring = || {
+        json!({"id": "a", "op": "torus", "major": "15", "minor": "4",
+        "pose": {"rotation": up, "translation": ["0", "0", "0"]}})
+    };
     let whole = 9.0 * PI * 20.0;
     for (name, body, tool) in [
         (
@@ -218,6 +222,22 @@ fn a_blind_hole_across_a_round_body_weighs_what_the_joined_tool_adds() {
             "ball, near its axis",
             ball(),
             cylinder("b", "3", "20", up, ["1/1000", "0", "0"]),
+        ),
+        // The next three touch from within, and the rim goes through that point twice.
+        (
+            "ball, grazed",
+            ball(),
+            cylinder("b", "3", "20", up, ["7", "0", "0"]),
+        ),
+        (
+            "ring, grazed outside",
+            ring(),
+            cylinder("b", "2", "45", up, ["17", "0", "0"]),
+        ),
+        (
+            "ring, grazed inside",
+            ring(),
+            cylinder("b", "2", "45", up, ["13", "0", "0"]),
         ),
         (
             "shaft",

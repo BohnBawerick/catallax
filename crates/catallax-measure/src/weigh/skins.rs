@@ -194,17 +194,21 @@ pub(super) struct Meeting {
 
 /// The most that a curve turns between two of its points.
 const BEND: f64 = 0.3;
+/// The sine of the angle between two surfaces under which they touch, and nothing but
+/// rounding tells which way they meet.
+const TOUCH: f64 = 1e-7;
 /// Points of one curve at most.
 const STATIONS: usize = 20_000;
 
 impl Meeting {
     /// Follows the curve from one point to another, or once round where they are one.
-    /// `side` is one where it runs along the first normal cross the second, and minus
+    /// `within` is a point of it, on the way or one of the two. `side` is one where it runs along the first normal cross the second, and minus
     /// one where it runs back. `reach` is how far the points known of the solid are
     /// apart. `None` where the curve is lost.
     pub(super) fn new(
         skins: [Arc<dyn Carrier>; 2],
         [start, end]: [V; 2],
+        within: V,
         round: bool,
         side: f64,
         reach: f64,
@@ -225,7 +229,28 @@ impl Meeting {
         made.stations.clear();
         let back = made.follow([end, start], round, -side, reach, dec)?;
         made.stations.reverse();
-        Ok(back.map(|()| made))
+        if back.is_some() {
+            return Ok(Some(made));
+        }
+        // Where they touch at both ends it is followed to each of them from between.
+        made.stations.clear();
+        if made
+            .follow([within, start], false, -side, reach, dec)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        made.stations.reverse();
+        let first = std::mem::take(&mut made.stations);
+        if made
+            .follow([within, end], false, side, reach, dec)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let second = std::mem::replace(&mut made.stations, first);
+        made.stations.extend(second.into_iter().skip(1));
+        Ok(Some(made))
     }
     pub(super) fn last(&self) -> f64 {
         (self.stations.len() - 1) as f64
@@ -240,10 +265,7 @@ impl Meeting {
     ) -> Result<Option<()>, Refusal> {
         let feet = [0, 1].map(|i| self.skins[i].foot(start, None));
         let normals = [0, 1].map(|i| normal(&*self.skins[i], feet[i]));
-        let heading = match normals {
-            [Some(a), Some(b)] => unit(scaled(cross(a, b), side)),
-            _ => None,
-        };
+        let heading = direction(normals, side);
         // How the surfaces bend is the size of what they meet in, and all there is to
         // tell it where one point is all that is known of the solid.
         let bend = [0, 1].map(|i| bend(&self.skins[i].jet(feet[i])));
@@ -268,10 +290,7 @@ impl Meeting {
             if away && far <= 1.5 * step && dot(left, heading) >= (1.0 - BEND * BEND) * far {
                 let feet = [0, 1].map(|i| self.skins[i].foot(end, Some(near[i])));
                 let ahead = [0, 1].map(|i| normal(&*self.skins[i], feet[i]));
-                let onward = match ahead {
-                    [Some(a), Some(b)] => unit(scaled(cross(a, b), side)),
-                    _ => None,
-                };
+                let onward = direction(ahead, side);
                 // Where the surfaces touch at the end nothing tells its direction.
                 let clear = |d: &V| dot(*d, heading) >= 1.0 - BEND * BEND;
                 if far <= grain || onward.as_ref().is_none_or(clear) {
@@ -313,7 +332,7 @@ impl Meeting {
             let b = unit(cross(jets[1].d[0], jets[1].d[1]))?;
             let onward = cross(a, b);
             let whole = dot(onward, way);
-            if whole.abs() < 1e-7 {
+            if whole.abs() < TOUCH {
                 return None;
             }
             let off = [
@@ -352,6 +371,15 @@ fn bend(jet: &Jet) -> f64 {
     let product = (l * k - m * m) / (whole * whole);
     let size = (sum * sum - 2.0 * product).max(0.0).sqrt();
     if size.is_finite() { size } else { 0.0 }
+}
+
+/// The way a curve runs where two surfaces with these normals meet, if they do not touch.
+fn direction(normals: [Option<V>; 2], side: f64) -> Option<V> {
+    let [Some(a), Some(b)] = normals else {
+        return None;
+    };
+    let way = cross(a, b);
+    (length(way) >= TOUCH).then(|| unit(scaled(way, side)))?
 }
 
 fn normal(skin: &dyn Carrier, uv: Uv) -> Option<V> {

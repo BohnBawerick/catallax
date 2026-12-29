@@ -33,7 +33,10 @@ jobs:
           BASE: ${{ inputs.base }}
         run: |
           base=${BASE:-$(git rev-list -1 --before='7 days ago' HEAD)}
-          git worktree add --detach .guard-base "$(git rev-parse --verify --quiet "origin/$base" || echo "$base")"
+          # A commit given by its hash need not be on a branch any more.
+          at=$(git rev-parse --verify --quiet "origin/$base" || echo "$base")
+          git cat-file -e "$at^{commit}" 2>/dev/null || git fetch --no-tags origin "$at"
+          git worktree add --detach .guard-base "$at"
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@v2
       # Each with its own probe: today's may call what the older engine does not have.

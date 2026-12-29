@@ -6,7 +6,7 @@
 use super::*;
 use catallax_import::tolerant::{
     admission::TolerantImport,
-    edit::{self, DrillBand, EditSolid, HoleStart},
+    edit::{self, DrillBand, EditSheet, EditSolid, HoleStart},
     opened::{BodyView, OpenedStep},
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
@@ -160,6 +160,17 @@ fn rows(map: &Isometry, dec: &mut Decider) -> Result<([[f64; 3]; 3], [f64; 3]), 
     Ok((rows, shift))
 }
 
+/// A length that every point of a body is within of the origin.
+fn reach(solid: &EditSolid, dec: &mut Decider) -> Result<Rational, Refusal> {
+    let far = solid
+        .bounds(dec)?
+        .into_iter()
+        .flatten()
+        .map(|x| x.abs().ceil());
+    Rational::from_f64_exact(far.sum::<f64>())
+        .ok_or_else(|| Refusal::new("tolerant.open", "the body has no bounds"))
+}
+
 impl numerical_fillet::Context {
     /// A context that takes the parts in `opened` as they were opened.
     pub(super) fn with_opened(opened: &OpenedFiles) -> Self {
@@ -207,11 +218,11 @@ impl numerical_fillet::Context {
         &mut self,
         recipe: &Recipe,
         step: &Step,
-        bodies: &OrdMap<StepId, BodyValue>,
+        inputs: &step::Inputs<'_>,
         model: &Model,
-        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
+        let bodies = inputs.bodies;
         if let Operation::ImportStep {
             file,
             source_solid,
@@ -256,7 +267,7 @@ impl numerical_fillet::Context {
         if !reads_edited && (!reads_held || older) {
             return Ok(false);
         }
-        self.edited_step(step, bodies, model, angles, dec)
+        self.edited_step(step, inputs, model, dec)
             .map_err(|refusal| from_edit(refusal, step))
     }
 
@@ -342,6 +353,8 @@ impl numerical_fillet::Context {
                     | Operation::Shell { .. }
                     | Operation::Offset { .. }
                     | Operation::Draft { .. }
+                    | Operation::Split { .. }
+                    | Operation::ExtrudeTo { .. }
             )
         {
             return false;
@@ -364,11 +377,11 @@ impl numerical_fillet::Context {
     pub(super) fn edited_step(
         &mut self,
         step: &Step,
-        bodies: &OrdMap<StepId, BodyValue>,
+        inputs: &step::Inputs<'_>,
         model: &Model,
-        angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
+        let (bodies, angles) = (inputs.bodies, inputs.angles);
         self.tried = Some(step.id.clone());
         let built = match &step.op {
             // A part that opened exact and that the exact importer has no answer
@@ -566,6 +579,84 @@ impl numerical_fillet::Context {
                 } else {
                     copy
                 }
+            }
+            Operation::Split {
+                target,
+                plane,
+                path,
+                direction,
+                keep,
+            } => {
+                let source = self.solid_of(target, bodies, model, dec)?;
+                let above = *keep == catallax_recipe::SplitSide::Above;
+                let cut = Origin {
+                    step: step.id.clone(),
+                    role: Role::Cut,
+                };
+                match (plane, path, direction) {
+                    (Some(plane), None, None) => {
+                        let place = crate::profile::placement(plane, dec)?;
+                        let (rows, point) = rows(&Isometry::from(&place), dec)?;
+                        let normal = rows.map(|row| row[2]);
+                        source.split_by_plane(point, normal, above, &[cut], dec)?
+                    }
+                    (None, Some(path), Some(direction)) => {
+                        let path = inputs.paths.get(path).ok_or_else(|| {
+                            Refusal::new(
+                                "features.split-path",
+                                "the path is one only the numerical sweep evaluator builds",
+                            )
+                        })?;
+                        // The sheet is a tool and no part of the model.
+                        let mut own = Model::default();
+                        let sheet = crate::surface_tools::swept_sheet(
+                            &mut own,
+                            path,
+                            &step::vector(direction),
+                            &reach(&source, dec)?,
+                            &[cut],
+                            dec,
+                        )?
+                        .ok_or_else(|| {
+                            Refusal::new(
+                                "features.split-side",
+                                "an empty path sweeps no sheet, so no side of it is defined",
+                            )
+                        })?;
+                        let sheet = EditSheet::of_model(&own, sheet, dec)?;
+                        source.split_by_sheet(&sheet, above, dec)?
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            Operation::ExtrudeTo {
+                target,
+                profile,
+                direction,
+                limit,
+            } => {
+                let source = self.solid_of(target, bodies, model, dec)?;
+                let reach = reach(&source, dec)?;
+                // The profile's own body is a tool and no part of the model.
+                let mut own = Model::default();
+                let (sweep, way) = crate::end_condition::face::swept_past(
+                    &mut own,
+                    &inputs.profiles[profile],
+                    direction.as_ref(),
+                    &reach,
+                    &step.id,
+                    dec,
+                )?;
+                let sweep = EditSolid::of_model(&own, sweep, dec)?;
+                let mut along = [0.0; 3];
+                for (value, exact) in along.iter_mut().zip([&way.x, &way.y, &way.z]) {
+                    *value = exact.to_f64_nearest();
+                }
+                let end = Origin {
+                    step: step.id.clone(),
+                    role: Role::End,
+                };
+                source.sweep_up_to(limit, &sweep, along, &[end], dec)?
             }
             _ => return Ok(false),
         };

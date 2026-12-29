@@ -258,6 +258,33 @@ fn what_a_wall_passes_is_gone() {
     }
 }
 
+/// A boss stays where it stands when the wall below it leans in under it, and so does
+/// a solid that has no chosen face, though the neutral plane does not come to it.
+#[test]
+fn what_no_wall_belongs_to_stays() {
+    let dec = &mut Decider::default();
+    let plain = block("box", ["0", "0", "0"], ["20", "16", "6"]);
+    let walls = sides(&plain);
+    let mut all = plain;
+    for other in [
+        block("boss", ["13", "4", "6"], ["6", "8", "4"]),
+        block("apart", ["40", "0", "3"], ["5", "5", "5"]),
+    ] {
+        all = all.boolean(&other, BooleanKind::Unite, dec).unwrap();
+    }
+    // At the top the wall comes in by 1.6 mm, and the boss stands 1 mm from it.
+    let area = |z: f64| {
+        let d = slope(15.0) * z;
+        (20.0 - 2.0 * d) * (16.0 - 2.0 * d)
+    };
+    let found = volume(&drafted(&all, &walls, &up(0.0, 15.0)));
+    near(
+        "boss",
+        found,
+        summed(area, [0.0, 6.0]) + 6.0 * 8.0 * 4.0 + 125.0,
+    );
+}
+
 /// A wall that goes through a bore behind it opens the bore.
 #[test]
 fn a_wall_opens_the_bore_behind_it() {

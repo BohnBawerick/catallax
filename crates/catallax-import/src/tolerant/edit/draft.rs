@@ -909,7 +909,6 @@ impl<'a> Tilted<'a> {
             {
                 continue;
             }
-            // TRACE "edge {edge} {:?} mid {} ends {} {} faces {:?}", e.ends, at(e.curve.point(e.middle())), at(out.vertices[ends[0]].p), at(out.vertices[ends[1]].p), users.iter().map(|u| u.0).collect::<Vec<_>>()
             dec.charge_work(16)?;
             changed.extend(users.iter().map(|u| u.0));
             let (run, turned) = self.edge(edge, ends.map(|v| out.vertices[v].p), dec)?;
@@ -1046,7 +1045,6 @@ impl<'a> Tilted<'a> {
         };
         loop {
             let met = self.met(v, &fan.faces, dec)?;
-            // TRACE "corner {v} {} -> {:?} faces {:?}", at(old.p), met, fan.faces
             let (p, off) = met.unwrap_or((old.p, f64::INFINITY));
             let n = fan.faces.len();
             if off <= give || n <= 3 {
@@ -1070,7 +1068,6 @@ impl<'a> Tilted<'a> {
                     continue;
                 }
                 let met = self.met(v, &[a, b, c], dec)?;
-                // TRACE "ear {a} {b} {c}: {met:?}"
                 let Some((p, off)) = met else {
                     continue;
                 };
@@ -1081,7 +1078,6 @@ impl<'a> Tilted<'a> {
                 let crossings = {
                     let rest: Vec<usize> = (1..n).map(|k| fan.faces[(i + k) % n]).collect();
                     let met = self.met(v, &rest, dec)?;
-                    // TRACE "rest {rest:?}: {met:?} lean {lean}"
                     let q = match met {
                         Some((q, off)) if off <= give => q,
                         // They part once more, somewhere beside the old corner.
@@ -1127,7 +1123,7 @@ impl<'a> Tilted<'a> {
             });
             fan.tips[before] = Err(partings.len() - 1);
             fan.faces.remove(i);
-            let _ = fan.tips.remove(i);
+            drop(fan.tips.remove(i));
         }
     }
 
@@ -1690,7 +1686,6 @@ impl Events<'_, '_> {
                 Event::Narrow(faces) => self.close(faces, dec),
                 Event::Edge(edge) => self.flip(*edge, dec),
             };
-            // TRACE "event done {:?} folded {:?} from {:?}", done.as_ref().map_err(|e| (e.code, e.detail.clone())), self.now.folded, before.folded
             if found(done)? == Some(true) && self.now.folded.len() <= before.folded.len() {
                 return Ok(true);
             }
@@ -1818,7 +1813,6 @@ impl Events<'_, '_> {
         let start = mid(points[0], points[1]);
         let p = self.corner(start, &BTreeSet::from([a, c, d]), dec)?;
         let q = self.corner(start, &BTreeSet::from([b, c, d]), dec)?;
-        // TRACE "flip {edge} at {} of {a} {b} for {c} {d}: {:?} {:?}", at(start), p.map(|v| at(self.now.out.vertices[v].p)), q.map(|v| at(self.now.out.vertices[v].p))
         let (Some(p), Some(q)) = (p, q) else {
             return Ok(false);
         };
@@ -1938,7 +1932,6 @@ impl Events<'_, '_> {
             faces.retain(|f| !group.contains(f));
             let points = ends.map(|v| self.now.out.vertices[v].p);
             let new = self.corner(mid(points[0], points[1]), &faces, dec)?;
-            // TRACE "close {group:?} at {} of {faces:?}: {:?}", at(points[0]), new.map(|v| at(self.now.out.vertices[v].p))
             let Some(new) = new else {
                 return Ok(false);
             };
@@ -2620,7 +2613,6 @@ fn once_round(
                 _ => {}
             }
             if let Some([inner, outer]) = sides(read, &outlines, face, *p, dec)? {
-                // TRACE "part of {face} at {} deep {inner} {outer}", at(*p)
                 return Ok(match (inner >= 1, outer >= 1) {
                     (true, false) => Stay::Kept,
                     (false, true) => Stay::Turned,
@@ -3029,7 +3021,6 @@ fn lump_drafted(
             (&own.faces[*face].surface, surface, room)
         })
         .collect();
-    // TRACE "folded {:?} gone {}", cycle.folded.iter().map(|e| (*e, at(cycle.solid.edges[*e].curve.point(cycle.solid.edges[*e].middle())))).collect::<Vec<_>>(), own.faces.len() - cycle.of.len()
     // What is written of the lump as it was, so that only the tilt tells the two
     // apart.
     let mut before = whole.clone();
@@ -3046,7 +3037,6 @@ fn lump_drafted(
             })
     };
     let breaks = breaks(&cycle, [&read, &after], dec)?;
-    // TRACE "breaks {:?} {:?}", breaks.faces, breaks.pairs
     let made = if breaks.faces.is_empty() {
         let mut made = cycle.solid.clone();
         made.compact();

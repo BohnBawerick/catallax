@@ -3,12 +3,12 @@
 
 The archive and the programs come from a checkout that ci/plant-faults.py --write planted. A fault
 is a run of the same programs with CATALLAX_FAULT set to its name. The quick tests run first. A
-fault they miss goes on to the files OpenCASCADE reads and then to the public parts, until one of
-them sees it.
+fault they miss goes on to the files OpenCASCADE reads, the capability jobs and the public parts,
+until one of them sees it.
 
     python3 ci/run-faults.py ARCHIVE OUT.json --shard 1/8
 
-It needs cadquery-ocp, and catallax-verify and guard_probe in target/release.
+It needs cadquery-ocp, and catallax-verify, ssi_case and guard_probe in target/release.
 """
 import argparse
 import importlib.util
@@ -17,6 +17,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -58,15 +59,25 @@ def main():
         subprocess.run(nextest, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return [name for name, _, passed in tests.cases(JUNIT) if not passed]
 
-    def read_by(command):
+    def read_by(*commands):
         def seen(environment):
-            done = subprocess.run([sys.executable, '-B', *command], cwd=ROOT, env=environment, text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            return done.stdout.splitlines()[-40:] if done.returncode else []
+            for command in commands:
+                done = subprocess.run([sys.executable, '-B', *command], cwd=ROOT, env=environment, text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if done.returncode:
+                    return done.stdout.splitlines()[-40:] or [f'exit {done.returncode}']
+            return []
         return seen
+
+    kept = tempfile.mkdtemp(prefix='faults-')
+    manifest = 'tools/capability/manifests/fast.json'
 
     steps = {'quick tests': quick_tests,
              'written files': read_by(['tools/checks/run_step_regressions.py', '--quick']),
+             'capability jobs': read_by(
+                 ['tools/capability/run.py', manifest, '--workers', '4', '--binary', 'target/release/catallax-verify',
+                  '--ssi-runner', 'target/release/examples/ssi_case', '--out', f'{kept}/run'],
+                 ['tools/capability/capability.py', 'reduce', manifest, f'{kept}/run/records.jsonl', '--out', f'{kept}/card']),
              'public parts': read_by(['tools/guard/guard.py', 'run', '--probe', 'target/release/examples/guard_probe',
                                       '--until-worse'])}
     clean = {key: value for key, value in os.environ.items() if key != 'CATALLAX_FAULT'}

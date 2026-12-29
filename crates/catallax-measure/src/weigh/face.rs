@@ -581,49 +581,56 @@ impl Follower<'_> {
             .find(|pole| length(sub(pole.p, p)) <= close)
             .map(|pole| Held { pole: *pole, close })
     }
-    /// The places where an edge goes through a pole, its two ends always among them.
-    fn cuts(&self, edge: &Edge<'_>) -> Vec<(f64, Option<Held>)> {
+    /// The places where an edge is nearest to a pole, with how far it is there.
+    fn passes(&self, edge: &Edge<'_>) -> Vec<(f64, Pole, f64)> {
         let [from, to] = edge.range;
-        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], edge))];
-        if !self.poles.is_empty() {
-            let mut ends = vec![from];
-            ends.extend(edge.breaks.iter().copied().filter(|t| *t > from && *t < to));
-            ends.push(to);
-            let times: Vec<f64> = ends
-                .windows(2)
-                .flat_map(|pair| {
-                    let [a, b] = [pair[0], pair[1]];
-                    (0..16).map(move |k| a + (b - a) * f64::from(k) / 16.0)
-                })
-                .chain([to])
-                .collect();
-            for pole in &self.poles {
-                let far = |t: f64| length(sub(edge.path.at(t)[0], pole.p));
-                let seen: Vec<f64> = times.iter().map(|t| far(*t)).collect();
-                let count = times.len();
-                for k in 0..count {
-                    let [before, after] = [k.saturating_sub(1), (k + 1).min(count - 1)];
-                    if seen[k] > seen[before] || seen[k] > seen[after] {
-                        continue;
-                    }
-                    // Thirds, since the distance has a corner at the pole.
-                    let [mut low, mut high] = [times[before], times[after]];
-                    for _ in 0..90 {
-                        let third = (high - low) / 3.0;
-                        if far(low + third) < far(high - third) {
-                            high -= third;
-                        } else {
-                            low += third;
-                        }
-                    }
-                    let t = 0.5 * (low + high);
-                    // An end is among them already.
-                    let inside = (t - from).min(to - t) > 1e-9 * (to - from);
-                    let close = self.close(edge);
-                    if inside && far(t) <= close {
-                        out.push((t, Some(Held { pole: *pole, close })));
+        let mut ends = vec![from];
+        ends.extend(edge.breaks.iter().copied().filter(|t| *t > from && *t < to));
+        ends.push(to);
+        let times: Vec<f64> = ends
+            .windows(2)
+            .flat_map(|pair| {
+                let [a, b] = [pair[0], pair[1]];
+                (0..16).map(move |k| a + (b - a) * f64::from(k) / 16.0)
+            })
+            .chain([to])
+            .collect();
+        let mut out = Vec::new();
+        for pole in &self.poles {
+            let far = |t: f64| length(sub(edge.path.at(t)[0], pole.p));
+            let seen: Vec<f64> = times.iter().map(|t| far(*t)).collect();
+            let count = times.len();
+            for k in 0..count {
+                let [before, after] = [k.saturating_sub(1), (k + 1).min(count - 1)];
+                if seen[k] > seen[before] || seen[k] > seen[after] {
+                    continue;
+                }
+                // Thirds, since the distance has a corner at the pole.
+                let [mut low, mut high] = [times[before], times[after]];
+                for _ in 0..90 {
+                    let third = (high - low) / 3.0;
+                    if far(low + third) < far(high - third) {
+                        high -= third;
+                    } else {
+                        low += third;
                     }
                 }
+                let t = 0.5 * (low + high);
+                out.push((t, *pole, far(t)));
+            }
+        }
+        out
+    }
+    /// The places where an edge goes through a pole, its two ends always among them.
+    fn cuts(&self, edge: &Edge<'_>, passes: &[(f64, Pole, f64)]) -> Vec<(f64, Option<Held>)> {
+        let [from, to] = edge.range;
+        let close = self.close(edge);
+        let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], edge))];
+        for (t, pole, far) in passes {
+            // An end is among them already.
+            let inside = (t - from).min(to - t) > 1e-9 * (to - from);
+            if inside && *far <= close {
+                out.push((*t, Some(Held { pole: *pole, close })));
             }
         }
         out.push((to, self.pole_at(edge.path.at(to)[0], edge)));
@@ -753,6 +760,9 @@ struct Run<'a> {
     held: [Option<Held>; 2],
     /// Its last way to the pole at either end.
     legs: [Option<Leg>; 2],
+    /// Where it passes beside a pole, and how far it goes on there until it is as far
+    /// again.
+    beside: Rc<[[f64; 2]]>,
     /// Where it runs in the parameters of the surface, in the order of travel.
     stations: Vec<(f64, Uv)>,
     seen: HashMap<u64, Node>,
@@ -774,12 +784,19 @@ impl Run<'_> {
         let least = 1e-12 * (high - low);
         let mut out = vec![low];
         let mut inner = self.edge.breaks.clone();
-        for (own, leg) in self.ends.iter().zip(&self.legs) {
-            // An edge that misses a pole turns to its last way by the inverse of the
-            // distance, which no rule sums from close by to far away at once.
-            let mut step = leg.map_or(f64::INFINITY, |leg| leg.from - own);
-            while step.abs() < 0.5 * (high - low) {
-                inner.push(own + step);
+        // Beside a pole an edge turns by the inverse of the distance, which no rule sums
+        // from close by to far away at once.
+        let own = self.ends.iter().zip(&self.legs);
+        let legs = own.filter_map(|(own, leg)| Some([*own, leg.as_ref()?.from - own]));
+        let inside = self
+            .beside
+            .iter()
+            .filter(|[at, _]| *at >= low && *at <= high);
+        let beside = inside.flat_map(|[at, step]| [[*at, *step], [*at, -step]]);
+        for [at, mut step] in legs.chain(beside) {
+            inner.push(at);
+            while step.abs() > least && step.abs() < high - low {
+                inner.push(at + step);
                 step *= GROWS;
             }
         }
@@ -882,8 +899,9 @@ struct Outline<'a> {
 struct Plan {
     across: usize,
     base: f64,
-    /// Whether the face may be what its boundary leaves of a closed surface.
-    rest: bool,
+    /// The whole surface in the parameters, where the face may be what its boundary leaves
+    /// of it.
+    all: Option<f64>,
 }
 
 /// What some of a boundary gives.
@@ -952,14 +970,23 @@ pub(super) fn share(
         for k in [AREA, AREA + 1, AREA + 2, AREA + 3, GROWTH, PLACE] {
             part.value[k] *= side;
         }
-        if plan.rest && (outlines.is_empty() || part.value[PLACE] < 0.0) {
+        // A face is no less than nothing and no more than its whole surface. Where the angle
+        // at a pole leaves a turn open, this tells.
+        let place = part.value[PLACE];
+        let turns = match plan.all {
+            Some(_) if outlines.is_empty() || place < 0.0 => 1.0,
+            Some(all) if place > all * (1.0 + 1e-9) => -1.0,
+            _ => 0.0,
+        };
+        if turns != 0.0 {
             let whole = inner.whole();
             for k in 0..PLACE {
-                part.value[k] += if k < VOLUME || k == GROWTH {
-                    whole[k]
-                } else {
-                    side * whole[k]
-                };
+                part.value[k] += turns
+                    * if k < VOLUME || k == GROWTH {
+                        whole[k]
+                    } else {
+                        side * whole[k]
+                    };
                 part.size[k] += whole[k].abs();
             }
             dec.charge_work(1 + inner.read / 8)?;
@@ -1059,7 +1086,13 @@ fn outline<'a>(
     let mut runs: Vec<Run<'a>> = Vec::with_capacity(row.len());
     for used in row {
         let edge = &edges[used.edge];
-        let mut cuts = by.cuts(edge);
+        let passes = by.passes(edge);
+        let mut cuts = by.cuts(edge, &passes);
+        let beside: Rc<[[f64; 2]]> = passes
+            .iter()
+            .filter(|(.., far)| *far > by.close(edge))
+            .map(|(t, _, far)| [*t, far / length(edge.path.at(*t)[1])])
+            .collect();
         if !used.forward {
             cuts.reverse();
         }
@@ -1069,6 +1102,7 @@ fn outline<'a>(
             ends: [pair[0].0, pair[1].0],
             held: [pair[0].1, pair[1].1],
             legs: [None; 2],
+            beside: beside.clone(),
             stations: Vec::new(),
             seen: HashMap::new(),
         }));
@@ -1096,6 +1130,7 @@ fn outline<'a>(
         let [from, to] = first.ends;
         let middle = 0.5 * (from + to);
         let (edge, index, held) = (first.edge, first.index, first.held);
+        let beside = first.beside.clone();
         first.ends = [middle, to];
         first.held[0] = None;
         runs.push(Run {
@@ -1104,6 +1139,7 @@ fn outline<'a>(
             ends: [from, middle],
             held: [held[0], None],
             legs: [None; 2],
+            beside,
             stations: Vec::new(),
             seen: HashMap::new(),
         });
@@ -1220,12 +1256,16 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
                 .is_some_and(|ends| ends.iter().all(|end| way.points.contains(end)))
     };
     let shut = ways.iter().all(shut) && ways.iter().any(|way| way.closes);
+    let all = ways
+        .iter()
+        .map(|way| way.limits.map_or(f64::INFINITY, |[low, high]| high - low))
+        .product();
     if outlines.is_empty() {
         return if shut {
             Ok(Plan {
                 across: 1,
                 base: ways[1].limits.map_or(0.0, |[low, _]| low),
-                rest: true,
+                all: Some(all),
             })
         } else {
             Err(open("a face without edges is no closed surface"))
@@ -1289,14 +1329,17 @@ fn plan(outlines: &mut [Outline<'_>], ways: &[Way; 2], side: f64) -> Result<Plan
             } else {
                 points.rfind(|x| *x <= low + slack)
             };
-            found.ok_or_else(|| open("a boundary goes round a face that has no end there"))?
+            // Along a pole a turn more or less adds nothing.
+            found
+                .or(held.first().map(|pole| pole.value))
+                .ok_or_else(|| open("a boundary goes round a face that has no end there"))?
         }
         _ => return Err(open("the boundaries of a face do not go round it once")),
     };
     Ok(Plan {
         across,
         base,
-        rest: shut && !round[0] && !round[1],
+        all: (shut && (!way.closes || !(round[0] || round[1]))).then_some(all),
     })
 }
 
@@ -1383,15 +1426,17 @@ fn round(
             vec![0.0, 1.0]
         }
     };
-    let whole = (ends[ends.len() - 1] - ends[0]).abs();
-    let mut stack: Vec<([f64; 2], u32)> = ends
+    // A short stretch beside a pole may weigh as much as a long one, so each has the same
+    // share of what is allowed.
+    let count = (ends.len() - 1) as f64;
+    let mut stack: Vec<([f64; 2], u32, f64)> = ends
         .windows(2)
         .rev()
-        .map(|pair| ([pair[0], pair[1]], 0))
+        .map(|pair| ([pair[0], pair[1]], 0, 1.0 / count))
         .collect();
     let rule = kronrod();
     let (mut halved, mut cuts) = (0, 0);
-    while let Some(([from, to], depth)) = stack.pop() {
+    while let Some(([from, to], depth, share)) = stack.pop() {
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut nodes = Vec::with_capacity(rule.len());
         for [x, ..] in &rule {
@@ -1406,8 +1451,9 @@ fn round(
                     "an edge runs to and fro between two stretches of its face",
                 ));
             }
-            stack.push(([cut, to], depth));
-            stack.push(([from, cut], depth));
+            let part = share * (cut - from) / (to - from);
+            stack.push(([cut, to], depth, share - part));
+            stack.push(([from, cut], depth, part));
             continue;
         }
         let (i, j) = (1 - inner.across, inner.across);
@@ -1415,7 +1461,7 @@ fn round(
         let mut values = Vec::with_capacity(rule.len());
         for (_, node) in &nodes {
             let mut value = inner.up_to(cells, node.uv);
-            value[PLACE] = node.uv[j];
+            value[PLACE] = node.uv[j] - inner.base;
             for k in 0..COUNT {
                 value[k] = turn * node.rate[i] * value[k] + node.strip[k];
             }
@@ -1432,11 +1478,13 @@ fn round(
             };
             let (fine, coarse) = (sum(1), sum(2));
             let mean = 0.5 * fine;
-            let (mut size, mut spread) = (0.0, 0.0);
-            for ([_, w, _], value) in rule.iter().zip(&values) {
+            let (mut size, mut spread, mut noise) = (0.0, 0.0, 0.0);
+            for (([_, w, _], value), (_, node)) in rule.iter().zip(&values).zip(&nodes) {
                 size += w * value[k].abs();
                 spread += w * (value[k] - mean).abs();
+                noise += w * value[k].abs() * node.noise;
             }
+            let noise = half.abs() * noise;
             // The estimate of QUADPACK, section 3.4.1.
             let apart = (fine - coarse).abs();
             let error = if spread > 0.0 {
@@ -1445,15 +1493,15 @@ fn round(
                 0.0
             };
             own.value[k] = half * fine;
-            own.error[k] = half.abs() * error;
+            own.error[k] = half.abs() * error + noise;
             own.size[k] = half.abs() * size;
-            let room = allowed[k] * (2.0 * half.abs() / whole);
-            settled &= own.error[k] <= room.max(1e-14 * own.size[k]);
+            let room = (allowed[k] * share).max(1e-14 * own.size[k]);
+            settled &= half.abs() * error <= room.max(noise);
         }
         if !settled && depth < 40 && halved < HALVED {
             halved += 1;
-            stack.push(([middle, to], depth + 1));
-            stack.push(([from, middle], depth + 1));
+            stack.push(([middle, to], depth + 1, 0.5 * share));
+            stack.push(([from, middle], depth + 1, 0.5 * share));
             continue;
         }
         for k in 0..COUNT {
@@ -1461,10 +1509,7 @@ fn round(
             out.error[k] += own.error[k];
             out.size[k] += own.size[k];
         }
-        for (([_, w, _], (_, node)), value) in rule.iter().zip(&nodes).zip(&values) {
-            for k in 0..COUNT {
-                out.error[k] += half.abs() * w * node.noise * value[k].abs();
-            }
+        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
             out.long += half.abs() * w * node.speed;
             out.gap = out.gap.max(node.gap);
         }

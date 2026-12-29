@@ -375,3 +375,75 @@ fn an_edge_beside_a_pole_weighs_what_one_through_it_does() {
         }
     }
 }
+
+/// A corner of a ball lies beside its pole, so that both its edges pass near the pole and
+/// the corner itself may not. The face is no more than its whole ball and no less than
+/// nothing, whichever way round the pole its edges seem to go.
+#[test]
+fn a_corner_beside_a_pole_weighs_what_its_formula_says() {
+    use catallax_shapes::binary64::vector::{cross, unit};
+    const R: f64 = 2.0;
+    // A large ball beside it makes a pole as near as this count as reached.
+    const LARGE: f64 = 20.0;
+    let o = [0.0; 3];
+    let whole = |r: f64| 4.0 / 3.0 * PI * r.powi(3);
+    for corner in [0.5 * PI, 0.055, 0.005] {
+        // From the corner at the top down to the middle, in two planes at this angle.
+        let sides: [V; 2] = [0.0_f64, corner].map(|a| [a.cos(), a.sin(), 0.0]);
+        let p = [UP, sides[0], sides[1]];
+        for (miss, about, rest) in (0..240).map(|k| {
+            let miss = [1e-6, 7e-6, 1e-5, 2e-5, 1e-4][k % 5];
+            (
+                miss,
+                f64::from(k as u32 / 10) * PI / 12.0 + 0.01,
+                k % 10 < 5,
+            )
+        }) {
+            let mut edges = Vec::new();
+            let mut flats = Vec::new();
+            for k in 0..3 {
+                let (a, b) = (p[k], p[(k + 1) % 3]);
+                let n = unit(cross(a, b)).unwrap();
+                let (c, end) = (cross(n, a), if k == 1 { corner } else { 0.5 * PI });
+                edges.push(by([0.0, end], &[0.5 * end], move |t| {
+                    let (s, r) = (R * t.sin(), R * t.cos());
+                    [
+                        add(scaled(a, r), scaled(c, s)),
+                        add(scaled(a, -s), scaled(c, r)),
+                    ]
+                }));
+                let row = [(3 + (k + 1) % 3, true), (k, false), (3 + k, false)];
+                flats.push((n, a, row));
+            }
+            edges.extend(p.map(|a| by([0.0, R], &[], move |t| [scaled(a, t), a])));
+            // The rest of the ball has every face turned.
+            let turned = |row: &[(usize, bool)]| -> Vec<(usize, bool)> {
+                match rest {
+                    true => row.iter().rev().map(|(k, way)| (*k, !way)).collect(),
+                    false => row.to_vec(),
+                }
+            };
+            let lean = miss / R;
+            let z = unit([lean * about.cos(), lean * about.sin(), 1.0]).unwrap();
+            let y = unit(cross(z, EAST)).unwrap();
+            let round = turned(&[(0, true), (1, true), (2, true)]);
+            let ball = frame(o, z, cross(y, z), o);
+            let mut faces = vec![bounded(ball, Round::Sphere(R), &round)];
+            for (n, a, row) in flats {
+                let out = scaled(n, if rest { 1.0 } else { -1.0 });
+                faces.push(bounded(frame(o, out, a, o), Round::Plane, &turned(&row)));
+            }
+            let far = frame([3.0 * LARGE, 0.0, 0.0], UP, EAST, o);
+            faces.push(face(far, Round::Sphere(LARGE), true, &[]));
+            let part = whole(R) * corner / (4.0 * PI);
+            let own = if rest { whole(R) - part } else { part };
+            let what = format!("corner of {corner}, {miss:e} beside at {about}, rest: {rest}");
+            holds(
+                &what,
+                weighed(edges, faces).unwrap().volume,
+                whole(LARGE) + own,
+                1e-3,
+            );
+        }
+    }
+}

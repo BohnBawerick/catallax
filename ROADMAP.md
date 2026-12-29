@@ -384,11 +384,11 @@ These counts are from the kernel alone. The table above gives what SolidDraft do
 These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026). None is closed.
 
 - **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stood at 1,128 in the [0.8.0 census](docs/evidence/v0.8.0-comparison.md), 902 short. The census has not run again.
-- **The 17 remaining normal-read misses.** Most need faster exact chart compilation and pair work to finish inside 600 s ([phase 7 items](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items)). They have not been measured again.
+- **The 17 remaining normal-read misses.** On the new reading all 17 open, and 15 of them pass the normal read. Two are left: 00009392, where 2 of 147 solids are not valid, and 00009272, which fails on memory. The [files as they stood at the close](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items) are listed with their causes.
 - **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance. Neither has been measured again.
 - **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
 
-TODO(0.9.0): replace any carried figure measured again before the freeze. The one-weight change, if it merges, replaces the P8 part's property figures. Source: `docs/evidence/p15-trimmed-patch-properties.md` for the P8 part, `docs/evidence/p6-normal-read-parity.md` or the page of a new run for the census and the 17 misses.
+TODO(0.9.0): replace any carried figure measured again before the freeze. The one-weight change, if it merges, replaces the P8 part's property figures. Source: `docs/evidence/p15-trimmed-patch-properties.md` for the P8 part, `docs/evidence/p6-normal-read-parity.md` or the page of a new run for the census.
 
 ## Phase 8: make it, move it, show it
 

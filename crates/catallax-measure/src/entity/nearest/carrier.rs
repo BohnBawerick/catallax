@@ -15,7 +15,7 @@
 
 use super::cell::{
     Axis, Cell, F3, P3, cross, dot, fdot, length, middle, minus, plus, point, read, root, size,
-    span, times, unit, vector,
+    span, times, unit, vector, work,
 };
 use catallax_numbers::{Decider, Interval};
 use catallax_shapes::{Point3, SplineSupport, Surface, Vector3};
@@ -224,6 +224,10 @@ impl Carrier {
         matches!(self.shape, Shape::Plane)
     }
 
+    pub(super) fn is_ring(&self) -> bool {
+        matches!(self.shape, Shape::Torus(..))
+    }
+
     /// Which chart coordinates come round again after a whole turn.
     pub(super) fn periodic(&self) -> [bool; 2] {
         match self.shape {
@@ -337,6 +341,12 @@ impl Carrier {
     /// radius times the sine of the angle between the axis and the normal to
     /// either side of its centre.
     fn rings(&self, axis: &Axis, meridian: &[P3]) -> f64 {
+        let [low, high] = self.ringed(axis, meridian);
+        low.max(-high)
+    }
+
+    /// The heights of those rings over the plane.
+    fn ringed(&self, axis: &Axis, meridian: &[P3]) -> Range {
         let lean = length(&cross(&axis.way, &self.frame.axes[2]));
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         for p in meridian {
@@ -348,7 +358,155 @@ impl Carrier {
             low = low.min((at - out).lo());
             high = high.max((at + out).hi());
         }
-        low.max(-high)
+        [low, high]
+    }
+
+    /// Bounds of the distance of a piece's places to the surface, with a sign
+    /// for the side: positive away from the axis or the centre. The first bounds
+    /// come from the hull. They miss the truth by the square of the piece's size,
+    /// so a piece that nearly lies on the surface gets a second pair, from the
+    /// surface's equation written out over the piece ([`Self::written`]).
+    pub(super) fn heights(&self, cell: &Cell) -> Range {
+        work(cell.mid().len() + 4);
+        let mut held: Range = [f64::NEG_INFINITY, f64::INFINITY];
+        let meet = |held: &mut Range, [lo, hi]: Range| {
+            *held = [held[0].max(lo), held[1].min(hi)];
+        };
+        for reach in self.reaches(cell) {
+            meet(&mut held, self.band(&reach));
+        }
+        let Some(net) = cell.net() else {
+            return held;
+        };
+        if let (Shape::Sphere(radius), Some(ball)) = (self.shape, &net.ball) {
+            let way = length(&minus(&ball.0, &self.frame.at));
+            meet(
+                &mut held,
+                [
+                    (size(way - ball.1) - radius).lo(),
+                    (way + ball.1 - radius).hi(),
+                ],
+            );
+        }
+        if self.is_plane() {
+            if let Some(axis) = &net.round {
+                meet(&mut held, self.ringed(axis, &net.meridian()));
+            }
+        } else if held[1] - held[0] > 1e-9
+            && let Some(range) = self.written(net)
+        {
+            meet(&mut held, [range.lo(), range.hi()]);
+        }
+        held
+    }
+
+    /// The signed distances that go with bounds at the controls.
+    fn band(&self, reach: &Reach) -> Range {
+        let Reach { low, high, up } = reach;
+        let n = low.len();
+        match self.shape {
+            Shape::Plane => [least(up.iter().copied()), most(up.iter().copied())],
+            Shape::Cylinder(radius) => [
+                (point(least(low.iter().copied())) - radius).lo(),
+                (point(most(high.iter().copied())) - radius).hi(),
+            ],
+            Shape::Cone(slope, step) => [
+                least((0..n).map(|i| (low[i] - slope * up[i]) / step)),
+                most((0..n).map(|i| (high[i] - slope * up[i]) / step)),
+            ],
+            Shape::Sphere(radius) => {
+                let out = high.iter().map(|x| x.mid()).sum::<f64>().max(0.0);
+                let rise = up.iter().map(|x| x.mid()).sum::<f64>();
+                let from = across(out, rise).map_or(0.0, |[c, s]| {
+                    least((0..n).map(|i| low[i] * c + up[i] * s)).max(0.0)
+                });
+                let far = most((0..n).map(|i| root(high[i].square() + up[i].square())));
+                [(point(from) - radius).lo(), (point(far) - radius).hi()]
+            }
+            Shape::Torus(major, minor) => {
+                let out =
+                    (0..n).map(|i| (low[i].mid().max(0.0) + high[i].mid()) / 2.0 - major.mid());
+                let rise = up.iter().map(|x| x.mid()).sum::<f64>();
+                let from = across(out.sum(), rise).map_or(0.0, |[c, s]| {
+                    let from = if c.lo() >= 0.0 { low } else { high };
+                    least((0..n).map(|i| (from[i] - major) * c + up[i] * s)).max(0.0)
+                });
+                let far = most((0..n).map(|i| {
+                    let out = size(low[i] - major).hi().max(size(high[i] - major).hi());
+                    root(point(out).square() + up[i].square())
+                }));
+                [(point(from) - minor).lo(), (point(far) - minor).hi()]
+            }
+        }
+    }
+
+    /// The signed distances of a piece from the surface's own equation.
+    ///
+    /// The equation is the distance times a factor that is positive near the
+    /// surface: for a cylinder the squared way from the axis less the squared
+    /// radius, which is the distance times the sum of the two lengths. Over the
+    /// piece it is a polynomial over the squared weight, and where the piece lies
+    /// near the surface everything but the distance cancels in its controls.
+    fn written(&self, net: &super::cell::Net) -> Option<Interval> {
+        let [px, py, pz, w] = net.polys();
+        let from = [px, py, pz];
+        let local = |axis: &P3| {
+            (0..3)
+                .map(|k| from[k].minus(&w.by(self.frame.at[k])).by(axis[k]))
+                .reduce(|a, b| a.plus(&b))
+                .expect("three coordinates")
+        };
+        let [x, y, z] = self.frame.axes.each_ref().map(local);
+        let ww = w.times(&w);
+        let across = x.times(&x).plus(&y.times(&y));
+        let positive = |x: Interval| (x.lo() > 0.0).then_some(x);
+        match self.shape {
+            Shape::Plane => None,
+            Shape::Cylinder(radius) => {
+                let out = root(across.over(&ww)?);
+                let value = across.minus(&ww.by(radius.square())).over(&ww)?;
+                Some(value / positive(out + radius)?)
+            }
+            Shape::Cone(slope, step) => {
+                let (out, up) = (root(across.over(&ww)?), z.over(&w)?);
+                let value = across.minus(&z.times(&z).by(slope.square())).over(&ww)?;
+                Some(value / positive((out + slope * up) * step)?)
+            }
+            Shape::Sphere(radius) => {
+                let all = across.plus(&z.times(&z));
+                let far = root(all.over(&ww)?);
+                let value = all.minus(&ww.by(radius.square())).over(&ww)?;
+                Some(value / positive(far + radius)?)
+            }
+            Shape::Torus(major, minor) => {
+                let (out, up) = (root(across.over(&ww)?), z.over(&w)?);
+                let near = root((out - major).square() + up.square());
+                let far = (out + major).square() + up.square();
+                let less = major.square() - minor.square();
+                let sum = across.plus(&z.times(&z)).plus(&ww.by(less));
+                let four = point(4.0) * major.square();
+                let value = sum
+                    .times(&sum)
+                    .minus(&across.times(&ww).by(four))
+                    .over(&ww.times(&ww))?;
+                Some(value / positive((near + minor) * (far - minor.square()))?)
+            }
+        }
+    }
+
+    /// The least radius of the surface near a piece of it or beside it. A step
+    /// far shorter than that along the normal changes the distance by its length.
+    pub(super) fn bend(&self, cell: &Cell) -> f64 {
+        match self.shape {
+            Shape::Plane => f64::INFINITY,
+            Shape::Cylinder(radius) | Shape::Sphere(radius) => radius.lo(),
+            Shape::Cone(..) => self
+                .reaches(cell)
+                .iter()
+                .map(|reach| least(reach.low.iter().copied()))
+                .fold(0.0, f64::max),
+            Shape::Torus(major, minor) => minor.lo().min((major - minor).lo()),
+        }
     }
 
     /// The places of a flat chart that hold a piece, as corners of a polygon.
@@ -526,7 +684,8 @@ impl Carrier {
     /// The width in the chart of a rim that rounding may hide, and its width in
     /// space, for a face with these edges.
     pub(super) fn rim(&self, edges: &[Cell]) -> ([f64; 2], f64) {
-        const THIN: f64 = 1e-14;
+        // More than two angles of one rim may differ by.
+        const THIN: f64 = 3e-14;
         let mut size = self
             .frame
             .at

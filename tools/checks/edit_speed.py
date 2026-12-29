@@ -134,6 +134,19 @@ def depend_on(app, original, root, sha):
     pin(app, sha)
 
 
+def adapt(app, root):
+    """Give the application what one kernel revision's interface needs of it.
+
+    A change of an interface that the released application matches on keeps its
+    patch beside the kernel source, so a revision without the change builds the
+    application as it was. Returns the names of the patches.
+    """
+    patches = sorted((root / "ci/edit-app/patches").glob("*.patch"))
+    for patch in patches:
+        subprocess.run(["git", "-C", str(app), "apply", str(patch.resolve())], check=True)
+    return [patch.name for patch in patches]
+
+
 def released_commit(app):
     """The application commit the checkout stands at."""
     return subprocess.check_output(["git", "-C", str(app), "rev-parse", "HEAD"], text=True).strip()
@@ -151,6 +164,7 @@ def build(args):
                  else (args.candidate, os.environ["HEAD_SHA"]))
     original = prepare(args.app, int(os.environ["SOURCE_DATE_EPOCH"]))
     depend_on(args.app, original, root, sha)
+    print(f"Application patches for {args.revision}: {adapt(args.app, root) or 'none'}", flush=True)
     # Both sides must compile the same third-party crates, so the change starts
     # from the versions main's side resolved, where main's side was kept.
     lock = args.built / "baseline/Cargo.lock"

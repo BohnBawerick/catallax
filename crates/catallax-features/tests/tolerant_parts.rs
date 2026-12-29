@@ -1297,8 +1297,7 @@ fn every_way_of_writing_a_solid_takes_a_cut() {
 #[test]
 fn a_seam_runs_up_to_the_pole_of_a_large_ball() {
     // The file's own size, and ten times it: a ball 1.4 m wide.
-    let file =
-        include_str!("../../../tools/guard/parts/pole-nball_t45_b-0.01_rest_p1_s7.step");
+    let file = include_str!("../../../tools/guard/parts/pole-nball_t45_b-0.01_rest_p1_s7.step");
     let bore = tool_solid(&rod(["0", "0", "0"], "10", "4000"));
     for unit in ["(.MILLI.,.METRE.)", "(.CENTI.,.METRE.)"] {
         let solid = read(file.replace("(.MILLI.,.METRE.)", unit).as_bytes());

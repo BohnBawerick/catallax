@@ -155,7 +155,9 @@ fn on_axis(curve: &CurveForm, f: &Frame, near: f64) -> Vec<f64> {
     };
     places.insert(0, before);
     places.push(after);
-    let mut out: Vec<f64> = range.into_iter().filter(|t| far(off(*t)) <= near).collect();
+    // The search goes over the start of one that closes, which is no end.
+    let ends = range.into_iter().filter(|_| curve.period().is_none());
+    let mut out: Vec<f64> = ends.filter(|t| far(off(*t)) <= near).collect();
     // Between two places the distance falls and rises again where the curve
     // passes the axis. A third of the way at a time closes in on the least.
     for three in places.windows(3) {
@@ -184,9 +186,13 @@ fn on_axis(curve: &CurveForm, f: &Frame, near: f64) -> Vec<f64> {
             });
         }
     }
-    // One that is on the axis at its own start and end is there once.
+    // One that is on the axis where it starts is there at its start, not its end.
     if curve.period().is_some() {
-        out.retain(|t| *t < range[1] - 1e-9 * (range[1] - range[0]));
+        for t in &mut out {
+            if *t > range[1] - 1e-9 * long {
+                *t = range[0];
+            }
+        }
     }
     out
 }

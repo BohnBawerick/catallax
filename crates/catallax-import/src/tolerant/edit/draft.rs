@@ -949,7 +949,9 @@ impl<'a> Tilted<'a> {
                 }
                 return Ok(());
             }
-            let mut ear: Option<(f64, usize, V)> = None;
+            // A corner of four parts in two ways. The boundary of a face with the new
+            // edge must not cross itself there.
+            let mut ear: Option<((usize, f64), usize, V)> = None;
             for i in 0..n {
                 let [a, b, c] = [(i + n - 1) % n, i, (i + 1) % n].map(|k| fan.faces[k]);
                 if a == c {
@@ -959,9 +961,34 @@ impl<'a> Tilted<'a> {
                     continue;
                 };
                 let lean = norm(cross(self.normal(a, p), self.normal(c, p)));
-                let far = dist(p, old.p);
-                if off <= give && lean > SMOOTH && ear.is_none_or(|best| far < best.0) {
-                    ear = Some((far, i, p));
+                if off > give || lean <= SMOOTH {
+                    continue;
+                }
+                let mut crossings = 0;
+                if n == 4 {
+                    let left = fan.faces[(i + 2) % n];
+                    let Some((q, off)) = self.met(v, &[c, left, a], dec)? else {
+                        continue;
+                    };
+                    if off > give {
+                        continue;
+                    }
+                    let tip = |k: usize| fan.tips[(i + k) % n].ok();
+                    // Into each of the two faces, and out of it.
+                    let ways = [
+                        (a, (tip(n - 2), q), (tip(n - 1), p)),
+                        (c, (tip(0), p), (tip(1), q)),
+                    ];
+                    crossings = ways
+                        .into_iter()
+                        .filter(|(face, come, go)| self.crossed_at(*face, *come, *go))
+                        .count();
+                }
+                let rank = (crossings, dist(p, old.p));
+                let better =
+                    ear.is_none_or(|(own, ..)| rank.0 < own.0 || rank.0 == own.0 && rank.1 < own.1);
+                if better {
+                    ear = Some((rank, i, p));
                 }
             }
             let Some((_, i, p)) = ear else {
@@ -983,6 +1010,35 @@ impl<'a> Tilted<'a> {
             fan.faces.remove(i);
             let _ = fan.tips.remove(i);
         }
+    }
+
+    /// Whether the boundary of a face crosses itself where it comes in by one edge
+    /// to a corner and goes out by another edge from a second one: whether the two
+    /// edges cross on their way.
+    fn crossed_at(
+        &self,
+        face: usize,
+        (come, q): (Option<Tip>, V),
+        (go, p): (Option<Tip>, V),
+    ) -> bool {
+        let away = |tip: Option<Tip>| {
+            let (edge, end) = tip?;
+            let e = &self.read.solid.edges[edge];
+            let way = e.curve.tangent(e.range[end])?;
+            Some(if end == 0 { way } else { mul(way, -1.0) })
+        };
+        let (Some(u), Some(w)) = (away(come), away(go)) else {
+            return false;
+        };
+        let n = self.normal(face, p);
+        let turn = dot(cross(u, w), n);
+        if turn.abs() < 1e-6 {
+            return false;
+        }
+        let by = sub(p, q);
+        let s = dot(cross(by, w), n) / turn;
+        let t = dot(cross(by, u), n) / turn;
+        s > 1e-9 && t > 1e-9
     }
 
     /// Puts the new edges between the corners that one corner has parted into, and
@@ -1132,9 +1188,11 @@ impl<'a> Tilted<'a> {
             };
             return Ok((run, true));
         }
-        // The middle of an edge whose corners went farther than it is long is no
-        // place on the way between them.
-        let near = if old.closed || dist(near, mid(ends[0], ends[1])) <= dist(ends[0], ends[1]) {
+        // The middle of an edge whose corners went as far as it is long is no place
+        // on the way between them.
+        let starts = [old.run.from, old.run.to].map(|t| e.curve.point(t));
+        let far = dist(starts[0], ends[0]).max(dist(starts[1], ends[1]));
+        let near = if old.closed || far <= 0.5 * e.curve.length(e.range) {
             near
         } else {
             self.followed(mid(ends[0], ends[1]), &[a, b]).0

@@ -81,6 +81,9 @@ const RIDGE: f64 = 1e-3;
 const BESIDE_RIDGE: f64 = 1e-6;
 /// An edge no farther off its face than this share of the size of the solid is on it.
 const OFF: f64 = 1e-9;
+/// Points no farther apart than this share of the size of the solid are one. The search for
+/// the nearest place ends within less.
+const ONE_POINT: f64 = 1e-11;
 /// How wide a surface is beside a pole where an edge is no longer followed to it, in
 /// shares of the size of the solid.
 const BESIDE_POLE: f64 = 1e-5;
@@ -558,11 +561,18 @@ impl Follower<'_> {
     /// place that the search found is the only one on its sheet, and the search over all of
     /// the surface is saved.
     fn forks(&self, uv: Uv, jet: &Jet, gap: f64) -> bool {
+        // How far the surface bends out of its own plane, and not how its parameters run:
+        // beside a pole they crowd together on a face that is nearly flat.
+        let square = cross(jet.d[0], jet.d[1]);
+        let bends = |k: usize, i: usize, j: usize| {
+            let flat = length(jet.d[i]) * length(jet.d[j]) * length(square);
+            10.0 * gap * dot(jet.dd[k], square).abs() > flat
+        };
+        if bends(0, 0, 0) || bends(1, 0, 1) || bends(2, 1, 1) {
+            return true;
+        }
         (0..2).any(|i| {
             let slope = length(jet.d[i]);
-            if 10.0 * gap * length(jet.dd[2 * i]) > slope * slope {
-                return true;
-            }
             let Some([low, high]) = self.ways[i].limits else {
                 return false;
             };
@@ -1618,12 +1628,12 @@ fn round(
                     "an edge runs to and fro between two stretches of its face",
                 ));
             }
-            // A few last digits wide, a stretch may be at the knot from its end on. A cut
-            // there leaves it as it was, and it would be cut for ever: it is one step. A
-            // boundary may go down its parameter as well as up.
+            // Where all of a stretch is one point, rounding takes the nearest place to and
+            // fro over the knot, and it would be cut for ever: it is one step. So is one
+            // that is cut at its own end. A boundary may go down its parameter as well.
             let [mut low, mut high] = cut;
-            let parts = (low - high).abs() > 0.0;
-            if !parts && (low <= from.min(to) || low >= from.max(to)) {
+            let ended = (low - high).abs() <= 0.0 && (low <= from.min(to) || low >= from.max(to));
+            if ended || one_point(piece, by, [from, middle, to]) {
                 (low, high) = (from, to);
             }
             step(piece, by, inner, [low, high], out)?;
@@ -1710,6 +1720,15 @@ fn round(
         out.gap = out.gap.max(part.gap);
     }
     Ok(())
+}
+
+/// Whether an edge is at one point from one value to another, as far as numbers tell.
+fn one_point(piece: &Piece<'_>, by: &Follower<'_>, [from, middle, to]: [f64; 3]) -> bool {
+    let Piece::Run(run) = piece else {
+        return false;
+    };
+    let [a, m, b] = [from, middle, to].map(|t| run.edge.path.at(t)[0]);
+    length(sub(a, m)).max(length(sub(b, m))) <= ONE_POINT * by.reach
 }
 
 /// Adds what a boundary goes over between two places of an edge that no number parts, in

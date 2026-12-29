@@ -562,6 +562,55 @@ fn an_edge_that_weaves_over_the_border_of_its_faces_takes_little_work() {
     }
 }
 
+/// A tile whose first parameter comes to rest at its end, where it has knots.
+struct Resting(Tile);
+
+impl Carrier for Resting {
+    fn ways(&self) -> [Way; 2] {
+        let [mut along, across] = self.0.ways();
+        along.breaks = (1..12).rev().map(|k| 1.0 - 2.3e-6 * f64::from(k)).collect();
+        [along, across]
+    }
+    fn jet(&self, [u, v]: Uv) -> Jet {
+        let left = 1.0 - u;
+        let mut jet = self.0.jet([1.0 - left * left * left, v]);
+        jet.dd[0] = scaled(jet.d[0], -6.0 * left);
+        jet.d[0] = scaled(jet.d[0], 3.0 * left * left);
+        jet
+    }
+    fn foot(&self, p: V, near: Option<Uv>) -> Uv {
+        let [x, y] = self.0.foot(p, near);
+        [1.0 - (1.0 - x).cbrt(), y]
+    }
+}
+
+/// The last hundredth of a thousandth of an edge's parameter is one point, and rounding
+/// takes it to and fro over the knots of its face there, as on a dome of the pole family
+/// with a round at its rim. It is no more than a step of the boundary.
+#[test]
+fn an_edge_that_rests_at_a_point_passes_its_knots_once() {
+    let mut cube = woven(0.0, 1.0);
+    for (k, edge) in cube.edges.iter_mut().take(4).enumerate() {
+        let from = [
+            0.0,
+            f64::from(u8::from(k % 2 == 1)),
+            f64::from(u8::from(k > 1)),
+        ];
+        *edge = by([0.0, 1.0], &[], move |t| {
+            let x = t * (3.0 - t * (3.0 - t));
+            let slope = 3.0 * (1.0 - t) * (1.0 - t);
+            [add(from, scaled(EAST, x)), scaled(EAST, slope)]
+        });
+    }
+    let top = &mut cube.faces[5];
+    top.surface = Box::new(Resting(Tile {
+        corner: UP,
+        along: [EAST, [0.0, 1.0, 0.0]],
+    }));
+    let found = weigh(&cube, WITHIN, &mut Decider::default()).unwrap();
+    holds("cube", found.volume, 1.0, 1e-8);
+}
+
 /// How steep the two halves of a creased wall are.
 const LEAN: f64 = 0.2;
 /// How round its rims go over the crease.

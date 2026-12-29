@@ -182,6 +182,30 @@ fn extent(profile: &Profile, target_radius: &Rational, direction: &RVector3) -> 
         / direction.dot(&normal(profile)).abs()
 }
 
+/// A profile swept past every point within `reach` of the origin, for a limit
+/// that ends the sweep before that. Returns the direction too. Only the face in
+/// the plane of the profile and the walls have names.
+pub(crate) fn swept_past(
+    model: &mut Model,
+    profile: &Profile,
+    authored: Option<&catallax_recipe::Vector3>,
+    reach: &Rational,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<(BodyId, RVector3), Refusal> {
+    let direction = direction(profile, authored)?;
+    if profile.is_empty() {
+        return Err(bad(
+            "tolerant.empty",
+            "the profile is empty, so nothing is swept",
+        ));
+    }
+    let vector = direction.scaled(&extent(profile, reach, &direction));
+    let caps = [Some(Role::Start), None];
+    let body = crate::extrude::extrude_vector(model, profile, step, &vector, caps, None, dec)?;
+    Ok((body, direction))
+}
+
 fn shifted(profile: &Profile, offset: &RVector3) -> Profile {
     let mut profile = profile.clone();
     profile.pose.translation = profile.pose.translation.plus(&offset.to_real());

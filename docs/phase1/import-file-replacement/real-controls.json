@@ -4,7 +4,7 @@
   "count": 10,
   "entity_id_offset": 1000000000,
   "geometry_changed": false,
-  "platform": "Linux work-PC",
+  "platform": "Linux shared host",
   "rows": [
     {
       "checked_model_edge_names": 4,

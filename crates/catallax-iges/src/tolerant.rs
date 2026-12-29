@@ -4,7 +4,8 @@
 //! tolerances has no exact definition to prove one against, so this writer
 //! takes binary64 geometry, writes it as given and says in the file that the
 //! deviation is not established. The file's resolution (global parameter 19)
-//! is the body's tolerance.
+//! is the body's tolerance, which its caller gives: no narrower than the widest
+//! gap among its faces, edges and corners.
 
 use std::io::Write;
 

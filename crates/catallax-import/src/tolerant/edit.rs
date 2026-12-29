@@ -772,8 +772,9 @@ pub struct IgesAppearance {
     pub bodies: BTreeMap<usize, String>,
 }
 
-/// Writes every body of an opened file as IGES, with its stored tolerance as
-/// the file's resolution. The geometry is written in binary64 as read, and
+/// Writes every body of an opened file as IGES, with the widest of its stored
+/// tolerances and its measured gaps as the file's resolution. The geometry is
+/// written in binary64 as read, and
 /// the file says that its deviation is not established; use
 /// [`catallax_iges::write_iges_styled`] for a body with an exact model.
 pub fn write_iges<W: std::io::Write>(
@@ -795,13 +796,14 @@ pub fn write_iges<W: std::io::Write>(
     let mut angles = None;
     for index in 0..opened.bodies().len() {
         let solid = opened_body(opened, index, &origin, &mut angles, dec)?;
-        tolerance = tolerance.max(solid.tolerance());
-        bodies.push(iges::body(
+        let (body, gap) = iges::body(
             &solid,
             appearance.bodies.get(&index).cloned(),
             &|name| appearance.faces.get(name).cloned(),
             dec,
-        )?);
+        )?;
+        tolerance = tolerance.max(solid.tolerance()).max(gap);
+        bodies.push(body);
     }
     catallax_iges::tolerant::write(&bodies, tolerance, out)
 }

@@ -52,6 +52,18 @@ class Worse(unittest.TestCase):
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
 
 
+class Against(unittest.TestCase):
+    """The full run compares two engines, and neither is known to be right."""
+    def test_what_both_have_wrong_is_named_and_does_not_fail(self):
+        wrong = changed(volume=1500.0)
+        before = [{'part': 'p', 'step': step, 'answer': answer, 'truth': 1000.0} for step, answer in (
+            ('same', wrong), ('moved', wrong), ('broken', SOLID), ('mended', wrong), ('new', {'is': 'refused', 'code': 'x'}))]
+        after = {'same': wrong, 'moved': changed(volume=1600.0), 'broken': wrong, 'mended': SOLID, 'new': wrong}
+        failures, shared = guard.against(before, after)
+        self.assertEqual([line.split(':')[0] for line in failures], ['p moved', 'p broken', 'p new'])
+        self.assertEqual(shared, ['p same'])
+
+
 class Stuck(unittest.TestCase):
     def test_a_part_is_measured_against_its_neighbours(self):
         parts = {name: [{'step': 'open', 'cpu': 30}] for name in 'abcde'}

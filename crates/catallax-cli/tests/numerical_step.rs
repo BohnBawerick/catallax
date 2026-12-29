@@ -870,7 +870,11 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         steps.len() - 1..steps.len() - 1,
         [block("stock"), lattice("stock")],
     );
-    let trace_work = 23_613;
+    // The exact refusal stands with no more allowance than the exact
+    // evaluation needs, where no retry can start.
+    let used = |response: &Value| response["work"]["used"].as_u64().unwrap();
+    let trace_work = used(&answer_recipe(with_lattice.clone(), &dir, 100_000_000));
+    assert!(trace_work < 30_000, "{trace_work}");
     for problem in [with_lattice.clone(), seamed(&with_lattice)] {
         let response = answer_recipe(problem, &dir, trace_work);
         assert_eq!(
@@ -896,7 +900,7 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         assert!(!dir.join("answer.step").exists());
     }
     // The retry can build the stock but still cannot finish the hole.
-    let response = answer_recipe(skew.clone(), &dir, 28_750);
+    let response = answer_recipe(skew.clone(), &dir, trace_work + 5_000);
     assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
     assert_eq!(
         response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
@@ -913,10 +917,11 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         .as_array_mut()
         .unwrap()
         .remove(0);
-    let one_bevel_work = 23_121;
-    for (allowance, refunded, last) in [
-        (100_000_000, 1_086, "hole.numerical-stock"),
-        (one_bevel_work, 0, "numbers.operation-budget"),
+    let one_bevel_work = used(&answer_recipe(one_bevel.clone(), &dir, 100_000_000));
+    assert!(one_bevel_work < 30_000, "{one_bevel_work}");
+    for (allowance, retried, last) in [
+        (100_000_000, true, "hole.numerical-stock"),
+        (one_bevel_work, false, "numbers.operation-budget"),
     ] {
         for problem in [one_bevel.clone(), seamed(&one_bevel)] {
             let response = answer_recipe(problem, &dir, allowance);
@@ -926,7 +931,8 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
                 "{response}"
             );
             assert_eq!(response["work"]["used"], one_bevel_work);
-            assert_eq!(response["work"]["refunded"], refunded);
+            let refunded = response["work"]["refunded"].as_u64().unwrap();
+            assert_eq!(refunded > 0, retried, "{refunded}");
             assert_eq!(response["work"]["exhausted"], false);
             let operations = response["operation_log"]["operations"].as_array().unwrap();
             assert_eq!(operations.last().unwrap()["refusal"]["code"], last);

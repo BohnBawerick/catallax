@@ -3,6 +3,7 @@
 use std::{num::NonZeroUsize, path::PathBuf};
 
 use catallax_import::assembly::{StepContent, read_step_assembly, split_step_assembly};
+use catallax_import::read_step_pmi;
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{Role, StepId};
 use catallax_shapes::{Pose, RVector3, Rotation, Surface};
@@ -375,6 +376,34 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
     )
     .unwrap();
     let read = read_step_assembly(&bytes, &mut Decider::default()).unwrap();
+    // The target is on the outside of its face, also where the file has every face of the
+    // part looking inwards.
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let inwards: Vec<String> = text
+        .lines()
+        .map(|line| match line.strip_suffix(".T.);") {
+            Some(rest) if line.contains("=ADVANCED_FACE(") => format!("{rest}.F.);"),
+            _ => match line.strip_suffix(".F.);") {
+                Some(rest) if line.contains("=ADVANCED_FACE(") => format!("{rest}.T.);"),
+                _ => line.to_owned(),
+            },
+        })
+        .collect();
+    let inwards = inwards.join("\n");
+    assert_ne!(inwards, text);
+    let turned = read_step_assembly(inwards.as_bytes(), &mut Decider::default()).unwrap();
+    for (own, other) in read.products.iter().zip(&turned.products) {
+        if let (ProductContent::Part(own), ProductContent::Part(other)) =
+            (&own.content, &other.content)
+        {
+            assert_eq!(own.pmi, other.pmi);
+            assert_eq!(own.geometry, other.geometry);
+        }
+    }
+    assert_eq!(
+        read_step_pmi(inwards.as_bytes()).unwrap(),
+        read_step_pmi(text.as_bytes()).unwrap()
+    );
     let leaf = read
         .products
         .iter()

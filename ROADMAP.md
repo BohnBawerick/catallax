@@ -134,7 +134,7 @@ Four results carry into phase 7 as known limits: the strict raw goal, the 17 rem
 | P15 Sweeps and the screw sweep | Kernel half here, app half under 6.5. | [Screw sweep](docs/evidence/p15-screw-sweep.md#where-the-result-lives) |
 | P15 The spring through the plate | The recipe builds in 82M and its edit in 87M. | [What builds](docs/evidence/p15-spring-junction.md#what-builds) |
 | P15 Properties of screw-swept walls | The thread's properties take 20M, the threaded boss's 23M. | [Screw walls](docs/evidence/p15-spring-junction.md#properties-of-screw-walls) |
-| P15 Properties and display of the finished P8 | The thread and the threaded boss fit 100M. The whole part's properties and display carry to phase 7 by the owner's choice of 18 Dec 2026. | [Known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7) |
+| P15 Properties and display of the finished P8 | The thread and the threaded boss fit 100M. The whole part's properties and display carry to phase 7 by the owner's choice of 18 Dec 2026. Its properties reach the default accuracy since 28 Dec, at 269.4M. | [What changed](docs/evidence/p15-trimmed-patch-properties.md#the-limit-is-gone) |
 | P15 Bounds kept through the graph pass | Kept for the pass, with P8's answers and charged work unchanged. | [Spring junction](docs/evidence/p15-spring-junction.md#what-is-still-open) |
 | P10 Inertia of fitted blends | Kernel half here, app half under 6.6. | [Interface change](docs/interface-changes/2026-12-07-fitted-blend-inertia.md) |
 | P11 Clash with no unresolved pairs | Kernel half here, app half under 6.6. | [Clash assembly](docs/evidence/p11-clash-assembly.md#after) |
@@ -347,7 +347,7 @@ These phase 6 results carry into phase 7 as known limits, by the [closing decisi
 
 - **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stands at 1,124 ([normal-read parity](docs/evidence/p6-normal-read-parity.md#after-929-and-932)).
 - **The 17 remaining normal-read misses.** Most need faster exact chart compilation and pair work to finish inside 600 s ([phase 7 items](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items)).
-- **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance.
+- **The whole P8 part.** Its properties reach the default accuracy at 269.4M since 28 December, where the centroid was marked before ([what changed](docs/evidence/p15-trimmed-patch-properties.md#the-limit-is-gone)). That is still above the 100M allowance. Its certified display stays above the 100M allowance.
 - **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
 
 ## Phase 8: make it, move it, show it

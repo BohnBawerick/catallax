@@ -213,12 +213,17 @@ impl OpenedStep {
             return Err(refusal.clone());
         }
         let native = self.native_admission.clone();
+        let parsed = self.source_graph.clone();
         guarded(|| {
             let _verdicts = crate::intersect::verdict_scope();
             crate::intersect::trust(&self.proved);
             let outcome = &mut self.bodies[index];
-            let native = native.as_deref();
-            let built = build_exact(&self.source, native, index, outcome, &self.step, None, dec);
+            let read = Read {
+                source: &self.source,
+                parsed: parsed.as_deref(),
+                native: native.as_deref(),
+            };
+            let built = build_exact(read, index, outcome, &self.step, None, dec);
             let refusal = match built {
                 Ok(exact) => {
                     exact.replace(outcome);
@@ -284,6 +289,28 @@ impl OpenedStep {
     /// Original geometry, units and occurrence graph.
     pub fn parsed_source(&self) -> Option<&crate::geometry_source::ParsedStep> {
         self.source_graph.as_deref()
+    }
+    /// The face of a body whose material side nothing tells for sure, if it has one:
+    /// the marks of the file contradict each other and its faces could bound more than
+    /// one solid. Such a body has no weight and no exact form.
+    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+        let id = entity_of(self.source.bodies.get(index)?)?;
+        self.parsed_source()?.unsure_side(id)
+    }
+    /// Whether nothing has looked yet if the marks of a body say where its faces lie.
+    pub(super) fn sides_unread(&self, index: usize) -> bool {
+        let body = self.source.bodies.get(index);
+        self.parsed_source()
+            .zip(body.and_then(entity_of))
+            .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+    }
+    /// The faces of a body that the file marks the wrong way round. They were turned as
+    /// they lie before anything was read from them.
+    pub fn turned_faces(&self, index: usize) -> &[crate::geometry_source::TurnedFace] {
+        let body = self.source.bodies.get(index);
+        self.parsed_source()
+            .zip(body.and_then(entity_of))
+            .map_or(&[], |(parsed, id)| parsed.turned_faces(id))
     }
     /// Source solids followed by surface models, in original reader order.
     pub fn bodies(&self) -> &[BodyOutcome] {
@@ -466,7 +493,12 @@ fn admit_prepared(
         bodies[body.source_index()].changes = changes_of(&native, body);
     }
     let before = current_operation_work().used;
-    let exact = || make_exact(&source, &native, &mut bodies, step, dec);
+    let read = Read {
+        source: &source,
+        parsed: Some(&parsed),
+        native: Some(&native),
+    };
+    let exact = || make_exact(read, &native, &mut bodies, step, dec);
     if operation_budget_active() {
         // A file whose solid cannot be read any more is of no use. Reading it goes
         // over the same faces and edges once more and works out less.
@@ -549,7 +581,7 @@ fn tolerant_tier(body: &admission::TolerantSolid) -> Tier {
 /// first, so that a costly body takes nothing from the others wherever its file
 /// puts it. A body that is not exact by then is left as it is.
 fn make_exact(
-    source: &TolerantFile,
+    read: Read<'_>,
     native: &admission::TolerantImport,
     bodies: &mut [BodyOutcome],
     step: &StepId,
@@ -576,7 +608,7 @@ fn make_exact(
         let size = OPENING_SHARE_OF_EDGE * edges.unwrap_or(0) as u64;
         let share = (OPENING_SHARE + size).min(left);
         let outcome = &mut bodies[index];
-        match build_exact(source, Some(native), index, outcome, step, Some(share), dec) {
+        match build_exact(read, index, outcome, step, Some(share), dec) {
             Ok(exact) => exact.replace(outcome),
             Err(unproved) => unproved.note(outcome),
         }
@@ -641,17 +673,58 @@ impl Unproved {
     }
 }
 
+/// A file as it was read: its bodies as they are written, its graph, and what the
+/// reader made of the bodies.
+#[derive(Clone, Copy)]
+struct Read<'a> {
+    source: &'a TolerantFile,
+    parsed: Option<&'a ParsedStep>,
+    native: Option<&'a admission::TolerantImport>,
+}
+
+/// The source entity that declares a body.
+fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
+    body.name.strip_prefix('#')?.parse().ok()
+}
+
+/// Refuses a body of which it is not sure what is material. No proof holds for one
+/// whose faces could bound another body as well. What was too much to look at beside
+/// all that opening a file does is looked at here.
+fn sure(read: Read<'_>, index: usize, dec: &mut Decider) -> Result<(), Unproved> {
+    let body = &read.source.bodies[index];
+    let (Some(parsed), Some(id), true) = (read.parsed, entity_of(body), body.declared_solid) else {
+        return Ok(());
+    };
+    let unread = parsed.sides_unread(id);
+    let looked = unread.then(|| parsed.clone().settled(Some(id), dec));
+    let looked = looked.transpose()?;
+    let parsed = looked.as_ref().unwrap_or(parsed);
+    if let Some(side) = parsed.unsure_side(id) {
+        return Err(side.refusal().into());
+    }
+    match parsed.turned_faces(id).first() {
+        Some(turned) if unread => Err(ImportRefusal::NotSolid {
+            detail: format!(
+                "face {}: the file marks it the wrong way round, and the body takes too long to \
+                 put right while it is opened",
+                turned.face
+            ),
+        }
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 /// Builds one body exactly, for no more than `share` where there is one.
 fn build_exact(
-    source: &TolerantFile,
-    native: Option<&admission::TolerantImport>,
+    read: Read<'_>,
     index: usize,
     outcome: &BodyOutcome,
     step: &StepId,
     share: Option<u64>,
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
-    let build = |dec: &mut Decider| build_defined(source, native, index, outcome, step, dec);
+    let build = |dec: &mut Decider| build_defined(read, index, outcome, step, dec);
     let Some(share) = share else {
         return build(dec);
     };
@@ -670,14 +743,16 @@ fn build_exact(
         })
     })
 }
+
 fn build_defined(
-    source: &TolerantFile,
-    native: Option<&admission::TolerantImport>,
+    read: Read<'_>,
     index: usize,
     outcome: &BodyOutcome,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Exact, Unproved> {
+    sure(read, index, dec)?;
+    let Read { source, native, .. } = read;
     let changed = read_otherwise(source, native, index, outcome);
     let definition: StepFile = match changed {
         Some((native, slot)) => native.checked_definition(slot, dec)?,
@@ -837,6 +912,36 @@ mod tests {
         assert_eq!(controls.proved.len(), 1);
         let again = reopen(source.as_bytes(), &controls, &step, &mut Decider::default());
         assert_eq!(again.unwrap().saved_controls(), controls);
+    }
+
+    /// What was too much to look at while the file opened is looked at before a proof,
+    /// so a body with a wrong mark is not proved as it is marked.
+    #[test]
+    fn a_body_that_nothing_has_looked_at_is_looked_at_before_it_is_proved() {
+        let text = include_str!("../../tests/fixtures/sides/plate-with-a-boss.step");
+        let start = text.find("ADVANCED_FACE").unwrap();
+        let end = start + text[start..].find(';').unwrap() - 4;
+        let other = [".T.", ".F."][usize::from(&text[end..end + 3] == ".T.")];
+        let wrong = format!("{}{other}{}", &text[..end], &text[end + 3..]);
+        let opened = open(text, n::DEFAULT_WORK);
+        let looked = |text: &str| {
+            let parsed = ParsedStep::from_graph(crate::part21::parse(text.as_bytes()).unwrap());
+            let read = Read {
+                source: &opened.source,
+                parsed: Some(&parsed),
+                native: None,
+            };
+            sure(read, 0, &mut Decider::default())
+                .map_err(|unproved| (unproved.error, unproved.left))
+        };
+        assert!(looked(text).is_ok());
+        let (error, left) = looked(&wrong).unwrap_err();
+        assert!(!left);
+        assert!(
+            matches!(&error, Error::Source(ImportRefusal::NotSolid { detail })
+                if detail.contains("the wrong way round")),
+            "{error:?}"
+        );
     }
 
     /// A corner written off its flats goes where they meet, and the flats stay. The

@@ -522,11 +522,22 @@ impl TolerantBody {
                 dec,
             )
             .map_err(|failure| failure.error)?;
-        let mut body = Self::new(&self.name, self.declared_solid, &self.options);
+        let mut body = Self::decoded(definition, &self.options, dec)?;
+        body.name.clone_from(&self.name);
+        Ok(std::borrow::Cow::Owned(body))
+    }
+
+    /// A body from its declarations.
+    pub(crate) fn decoded(
+        definition: crate::geometry_source::adapter::BodyDefinition,
+        options: &ToleranceOptions,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let mut body = Self::new(&definition.name, definition.solid, options);
         for shell in definition.shells {
             body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
         }
-        Ok(std::borrow::Cow::Owned(body))
+        Ok(body)
     }
 
     fn new(name: &str, declared_solid: bool, options: &ToleranceOptions) -> Self {
@@ -544,6 +555,11 @@ impl TolerantBody {
             deferred_source: None,
         }
     }
+}
+
+/// Whether a request ran out of its work or its time.
+pub(crate) fn is_limit(error: &Error) -> bool {
+    native::control(error)
 }
 
 /// Recognized geometry with tolerance-bearing topology. It is not yet admitted.
@@ -847,13 +863,7 @@ fn read_with_document(
             for model in declarations {
                 let solid = model.kind == crate::geometry_source::ModelDeclarationKind::Solid;
                 let body = match parsed.body_definition(model.entity, solid, &scale, false, dec) {
-                    Ok(source) => {
-                        let mut body = TolerantBody::new(&source.name, source.solid, &options);
-                        for shell in source.shells {
-                            body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
-                        }
-                        body
-                    }
+                    Ok(source) => TolerantBody::decoded(source, &options, dec)?,
                     Err(failure) if defer_unsupported && failure.face.is_some() => {
                         TolerantBody::retained(
                             &format!("#{}", model.entity),

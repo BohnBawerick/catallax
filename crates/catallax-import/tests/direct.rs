@@ -109,7 +109,14 @@ fn crossing_the_opposite_support_refuses_without_corrupting_the_input() {
                 &mut Decider::default(),
             )
             .unwrap_err();
-        assert!(matches!(refusal, ImportError::Numerical(r) if r.code == "direct.topology-change"));
+        let ImportError::Numerical(refusal) = refusal else {
+            panic!("{refusal:?}");
+        };
+        assert_eq!(refusal.code, "direct.move-face");
+        assert!(
+            refusal.detail.contains("it can move in by 1.9"),
+            "{refusal:?}"
+        );
         let after = before
             .apply(
                 Edit::MoveFace {
@@ -205,6 +212,11 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
             &mut Decider::default(),
         )
         .unwrap();
+        // The corner is off its flats, and opening puts it where they meet.
+        assert!(opened.bodies()[0].changes().iter().any(|change| matches!(
+            change,
+            catallax_import::tolerant::healing::HealingChange::CornerPlaced { .. }
+        )));
         let before =
             DirectSolid::from_opened(std::sync::Arc::new(opened), 0, &mut Decider::default())
                 .unwrap();
@@ -233,13 +245,7 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
                 .iter()
                 .all(|repair| repair.error_upper_mm <= r("0.01"))
         );
-        let vertices = &after.history()[0].vertex_repairs;
-        assert!(!vertices.is_empty());
-        assert!(
-            vertices
-                .iter()
-                .all(|repair| repair.error_upper_mm <= r("0.01"))
-        );
+        assert!(after.history()[0].vertex_repairs.is_empty());
         let opened::BodyView::Numerical(body) = after.body() else {
             panic!("numerical edit required")
         };
@@ -334,7 +340,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             soup.cylinder(["0", "0", "0"], 2, "4", "1", common::Caps::Both);
             let noisy = shift_vertex_points(&soup.finish(), [r("0.001"), r(tangent), r("0.0005")]);
             let before = imported(&noisy);
-            assert!(matches!(before.body(), opened::BodyView::Numerical(_)));
+            assert!(matches!(before.body(), opened::BodyView::Tolerant { .. }));
             let wall = before
                 .faces()
                 .iter()

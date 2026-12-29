@@ -6054,16 +6054,9 @@ fn a_boss_blocks_projection_across_a_recess() {
                 &format!("{cap}={cap_record}"),
                 &format!("{cap}={fields},{flipped}"),
             );
-            let read = read_step_pmi(misoriented.as_bytes()).unwrap();
-            assert!(!read.sources.contains_key("Recess wall"));
-            assert!(read.sources.contains_key("Rim"));
-            assert!(
-                read.skipped
-                    .iter()
-                    .any(|skip| skip.reason.contains("exterior start cannot be proved")),
-                "{:?}",
-                read.skipped
-            );
+            // The cap is put right, so the file says what it says without the wrong mark.
+            let put_right = read_step_pmi(misoriented.as_bytes()).unwrap();
+            assert_eq!(put_right, read);
             let deliberately_open = mutate(
                 &file,
                 &format!("{shell}={body}"),

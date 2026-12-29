@@ -197,6 +197,9 @@ pub(super) fn solve(
     choices.push(Vec::new());
     choices.dedup();
     for pins in choices {
+        // A choice whose numbers grow longer than the best one's is dropped as soon
+        // as they do.
+        let limbs = best.as_ref().map_or(limbs, |best| best.longest);
         if let Some(choice) = found.with(pins, limbs, dec)?
             && best
                 .as_ref()
@@ -220,7 +223,7 @@ pub(super) fn solve(
             [halves.as_slice(), held.pins.as_slice()],
             [held.pins.as_slice(), halves.as_slice()],
         ] {
-            let choice = found.with(order.concat(), limbs, dec)?;
+            let choice = found.with(order.concat(), held.longest, dec)?;
             if let Some(choice) = choice.filter(|choice| choice.longest < held.longest) {
                 shorter = Some(choice);
                 break;

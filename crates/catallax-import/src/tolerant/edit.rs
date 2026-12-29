@@ -21,9 +21,9 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
+use catallax_topology::{BodyId, BodyKind, FaceStyle, Model, numerical as n};
 
 use super::{
     admission,
@@ -45,17 +45,20 @@ mod level;
 mod outline;
 mod parts;
 mod profile;
+mod push;
 mod read;
 mod roll;
 mod roots;
 mod section;
 mod series;
 mod sheet;
+pub(crate) mod sides;
 mod solid;
 mod start;
 mod strip;
 mod turned;
 mod wedge;
+mod weigh;
 mod write;
 
 pub use blend::Blend;
@@ -473,6 +476,84 @@ impl EditSolid {
         })
     }
 
+    /// Moves a flat face by a distance along its outward normal, out of the
+    /// material where that is above zero. The faces beside it stay on their
+    /// surfaces, and roundings that touch it go along. `own` tells the face by
+    /// an origin. A new wall beside the face is named by `step` and the edge it
+    /// stands on. Returns the body and the origins of each of its faces that the
+    /// move changed.
+    ///
+    /// A refusal has the code `direct.move-face`, but where the distance is zero
+    /// or the work ran out. It says where the move stops and, where a shorter one
+    /// has a result, how far it can go: the move by that distance is made and
+    /// checked first.
+    pub fn move_flat_face(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<(Self, Vec<Vec<Origin>>), Refusal> {
+        let faces = &self.solid.faces;
+        let face = faces
+            .iter()
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        let given = push::Given::new(&self.solid, face, step, dec)?;
+        // The one answer to whether a move has a result, for the move that was
+        // asked for and for the one that a refusal offers.
+        let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
+            // Judged as it is written, as a round is: the faces it made, and
+            // what of the body read back from the bytes is not as it was before.
+            let judged = |solid: Solid, dec: &mut Decider| {
+                let (_, kept, back) =
+                    gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
+                if let Some(back) = &back {
+                    push::within(&self.solid, face, by, back, dec)?;
+                }
+                Ok(Self {
+                    solid,
+                    kept: kept.map(std::sync::Arc::new),
+                    copies: None,
+                })
+            };
+            given.moved(by, &judged, dec)
+        };
+        let start = current_operation_work().used;
+        let built = whole(by, dec).map_err(|why| {
+            let work = current_operation_work();
+            if work.exhausted || ["direct.no-change", "numbers.deadline"].contains(&why.code) {
+                return why;
+            }
+            let made = |by: f64, dec: &mut Decider| whole(by, dec).is_ok();
+            given.limited(by, why, work.used - start, &made, dec)
+        })?;
+        let changed = push::changed(&self.solid, &built.solid)
+            .into_iter()
+            .map(|face| built.solid.faces[face].origins.clone())
+            .collect();
+        Ok((built, changed))
+    }
+
+    /// Refuses a body that is not this one with a flat face moved, by what such
+    /// a move may change: the face has to be in its new place, and nothing may
+    /// differ outside the space that it and the roundings beside it pass.
+    /// [`Self::move_flat_face`] asks this of what it makes; a body from
+    /// elsewhere can be asked too.
+    pub fn moved_within(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        result: &Self,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let mut faces = self.solid.faces.iter();
+        let face = faces
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        push::within(&self.solid, face, by, &result.solid, dec)
+    }
+
     /// Refuses a body that is not this one with the chosen edges rounded or
     /// bevelled, by what such a step may change: only the wedge between each
     /// strip and the two faces beside its edge. [`Self::blend`] asks this of
@@ -511,6 +592,17 @@ impl EditSolid {
             .iter()
             .map(|[o, d]| read.spans_inside(*o, *d, dec))
             .collect()
+    }
+
+    /// What the body weighs, over its own faces, with an error that holds its
+    /// tolerances ([`catallax_measure::weigh`]). `within` is the accuracy of the
+    /// quadrature against the body's size.
+    pub fn weigh(
+        &self,
+        within: f64,
+        dec: &mut Decider,
+    ) -> Result<catallax_measure::weigh::Weight, Refusal> {
+        self.solid.weigh(within, dec)
     }
 
     /// The largest tolerance stored on the body, in millimetres.
@@ -562,6 +654,47 @@ impl EditSolid {
     }
 }
 
+/// What one body of an opened file weighs, over its own faces
+/// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
+pub fn weigh_opened(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    let names = std::cell::RefCell::new(Vec::new());
+    let named = |name: &str| {
+        names.borrow_mut().push(name.to_owned());
+        Vec::new()
+    };
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
+    let weight = opened_body(opened, index, &named, &mut None, dec)?.weigh(within, dec)?;
+    // A body read a second way was named from the start again.
+    let mut names = names.into_inner();
+    let last = names.len() - weight.faces.len();
+    Ok((weight, names.split_off(last)))
+}
+
+/// What has to be turned on a body of a file for its marks to say where its faces lie.
+/// `None` for a body that cannot be read as a solid.
+pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec)
+        .and_then(|solid| sides::settle(&solid, dec));
+    match found.map_err(super::Error::Numerical) {
+        Ok(sides) => Ok(Some(sides)),
+        Err(error) if super::native::control(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Reads one body of an opened file, whichever way it was opened. `angles` is
 /// the file's plane-angle unit once a body has needed it: finding it reads the
 /// whole file, however many bodies there are.
@@ -572,8 +705,56 @@ fn opened_body(
     angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    match opened.body(index) {
-        Some(BodyView::Tolerant { import, body }) => read::source_body(
+    let mut solid = body_as_opened(opened, index, origin, angles, dec)?;
+    solid.unsure = opened.unsure_side(index).map(why);
+    // What was too much to look at beside all that opening a file does is looked at here.
+    if opened.sides_unread(index) {
+        let sides = sides::settle(&solid, dec)?;
+        let wrong = sides.turns.iter().position(|turn| !turn.is_none());
+        solid.unsure = match (sides.unsure, wrong) {
+            (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
+            (None, Some(face)) => Some(format!(
+                "face {}: the file marks it the wrong way round, and the body takes too long to \
+                 put right while it is opened",
+                face + 1
+            )),
+            (None, None) => None,
+        };
+    }
+    Ok(solid)
+}
+
+fn why(side: &crate::geometry_source::UnsureSide) -> String {
+    format!("face {}: {}", side.face, side.reason)
+}
+
+fn body_as_opened(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    angles: &mut Option<AngleUnit>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let view = opened.body(index);
+    let sheet = match &view {
+        Some(BodyView::Certified { model, body }) => model.body(*body).kind == BodyKind::Surface,
+        Some(BodyView::Tolerant { import, body }) => {
+            import.bodies()[*body].kind() == BodyKind::Surface
+        }
+        _ => true,
+    };
+    if sheet {
+        return Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        ));
+    }
+    let read = match view {
+        Some(BodyView::Tolerant { import, body }) => Some((import, body)),
+        _ => opened.read_otherwise(index),
+    };
+    match read {
+        Some((import, body)) => read::source_body(
             import.bodies()[body].definition(),
             import.parsed_source(),
             import.source().mm_per_unit(),
@@ -581,17 +762,7 @@ fn opened_body(
             origin,
             dec,
         ),
-        Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
-            Err(refusal) if refusal.code == "tolerant.geometry" => {
-                source_part(opened, index, origin, angles, dec)
-            }
-            read => read,
-        },
-        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, angles, dec),
-        Some(BodyView::Surfaces { .. }) | None => Err(refuse(
-            "tolerant.open",
-            "the imported body is not a closed solid",
-        )),
+        _ => source_part(opened, index, origin, angles, dec),
     }
 }
 

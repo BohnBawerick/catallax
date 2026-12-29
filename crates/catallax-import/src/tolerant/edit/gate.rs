@@ -50,6 +50,7 @@ use crate::geometry_source::{
 };
 use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
+use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::{BodyView, OpenedStep};
 use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
 
@@ -240,12 +241,18 @@ pub(super) fn read_back(
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
     // What the file says its edges and corners are off by at the most.
     let stated = crate::recorded::recorded_tolerance(bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let sha256 = crate::sha256_hex(bytes);
     let native =
         admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
     if let Some((_, failure)) = native.body_failures().next() {
         return Err(super::from_import(failure.error.clone()));
+    }
+    // Opening turned what lies the other way round, and another program may not.
+    if let Some(face) = native.parsed_source().first_turned() {
+        return Err(failed(format!(
+            "face {face} of the written file is marked the wrong way round"
+        )));
     }
     let tolerance_mm = native
         .bodies()
@@ -253,8 +260,8 @@ pub(super) fn read_back(
         .map(|body| body.definition().maximum_tolerance_mm().clone())
         .max()
         .unwrap_or_else(Rational::zero);
-    let opened = Arc::new(OpenedStep::of_native(native));
-    let (solid, names, probes) = catallax_numbers::Ball::with_series_reciprocals(|| {
+    let mut opened = OpenedStep::of_native(native);
+    let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
         read_bodies(&opened, stated, carried, dec)
     })?;
     for e in &solid.edges {
@@ -290,8 +297,9 @@ pub(super) fn read_back(
             }
         }
     }
+    opened.set_gaps(gaps);
     let kept = Kept {
-        opened,
+        opened: Arc::new(opened),
         bytes: bytes.to_vec(),
         tolerance_mm,
     };
@@ -1913,6 +1921,10 @@ fn agree(
     read.charge(dec)
 }
 
+/// A result read back: its bodies as one solid, the entity of each face, the points
+/// to ask it at, and each body's gaps.
+type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
+
 /// Every body of an opened result as one solid, each read from the file's own
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
@@ -1920,8 +1932,9 @@ fn read_bodies(
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
-) -> Result<(Solid, Vec<EntityId>, Vec<Probe>), Refusal> {
+) -> Result<Reread, Refusal> {
     let mut all = Solid::default();
+    let mut measured = Vec::new();
     let mut names = Vec::new();
     let mut probes = Vec::new();
     for index in 0..opened.source().bodies().len() {
@@ -1944,7 +1957,8 @@ fn read_bodies(
         );
         copies(body, parsed, scale, angles, stated, carried, dec)?;
         probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
-        let mut solid = read::source_body(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
+        let (mut solid, sources) =
+            read::source_body_named(body, parsed, scale, angles, &|_| Vec::new(), dec)?;
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.
         for e in &mut solid.edges {
@@ -1953,10 +1967,25 @@ fn read_bodies(
         for v in &mut solid.vertices {
             v.tol = 0.0;
         }
-        solid.measure(&|_| true, dec)?;
+        let mut gaps: Vec<EdgeGap> = (body.edges().iter())
+            .map(|edge| EdgeGap::unmeasured(&edge.name))
+            .collect();
+        let faces: Vec<&str> = (body.shells().iter())
+            .flat_map(|shell| &shell.faces)
+            .map(|face| face.name.as_str())
+            .collect();
+        let mut tell = |edge: usize, face: Option<usize>, gap| {
+            let edge = &mut gaps[sources[edge]];
+            match face {
+                Some(face) => edge.meets(faces[face], gap),
+                None => edge.ends(gap),
+            }
+        };
+        solid.measure_told(&|_| true, &mut tell, dec)?;
+        measured.push(gaps);
         all.append(&solid);
     }
-    Ok((all, names, probes))
+    Ok((all, names, probes, measured))
 }
 
 /// Writes a result, reads the bytes back and judges that body against the
@@ -2032,7 +2061,7 @@ pub(super) fn judge_read(
     if let (Some(read), Some(kept)) = (&read, &kept) {
         // What the file says its edges and corners are off by at the most.
         let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-            .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+            .map_or(0.0, |recorded| recorded.to_f64_nearest());
         shape(read, &own, stated, &mut judged, dec)?;
         agree(read, &names, &probes, stated, dec)?;
     }
@@ -2082,7 +2111,7 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
         )));
     }
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
     shape(
         &read,
@@ -2150,7 +2179,7 @@ pub(super) fn moved(
     back.check_closed()
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
     agree(&read, &names, &probes, stated, dec)?;
     let reach = |tol: f64| tol + stated + 4.0 * JOIN;

@@ -11,6 +11,7 @@ use super::chart::{Chart, Side, Visits};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
+use crate::tolerant::gaps::Gap;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
@@ -79,6 +80,9 @@ pub(crate) struct Solid {
     /// body, or the gap between two lumps, has no thickness there: one point
     /// for each contact of two faces.
     pub touches: Vec<V>,
+    /// Why it is not sure which side of a face is material, where it is not: a file whose
+    /// marks do not agree and whose faces could bound more than one solid.
+    pub unsure: Option<String>,
 }
 
 /// Where a point is on a face.
@@ -293,7 +297,7 @@ impl<'a> Read<'a> {
     }
 
     /// A face's boundary in the parameters of its surface.
-    fn chart(&self, face: usize) -> &Chart {
+    pub(super) fn chart(&self, face: usize) -> &Chart {
         self.charts[face].get_or_init(|| {
             let uses = || self.solid.faces[face].loops.iter().flatten();
             let pieces = uses().map(|u| {
@@ -702,6 +706,15 @@ pub(super) fn patch_range(
             seed = Some(uv);
             for i in 0..2 {
                 range[i] = [range[i][0].min(uv[i]), range[i][1].max(uv[i])];
+            }
+        }
+    }
+    // A face that goes all the way round one parameter may go on over a pole, where the
+    // surface comes to a point and no edge has to be.
+    if closed.contains(&true) {
+        for (_, i, value) in super::outline::collapsed(p) {
+            if closed[1 - i] && range[i][0] <= range[i][1] {
+                range[i] = [range[i][0].min(value), range[i][1].max(value)];
             }
         }
     }
@@ -1283,6 +1296,17 @@ impl Solid {
         fresh: &dyn Fn(usize) -> bool,
         dec: &mut Decider,
     ) -> Result<f64, Refusal> {
+        self.measure_told(fresh, &mut |_, _, _| (), dec)
+    }
+
+    /// [`Self::measure`], which also tells each gap it finds: the edge, the face it
+    /// is from, or `None` for a corner at its end, and where it is widest.
+    pub fn measure_told(
+        &mut self,
+        fresh: &dyn Fn(usize) -> bool,
+        told: &mut dyn FnMut(usize, Option<usize>, Gap),
+        dec: &mut Decider,
+    ) -> Result<f64, Refusal> {
         let mut users = vec![Vec::new(); self.edges.len()];
         for (i, face) in self.faces.iter().enumerate() {
             for u in face.loops.iter().flatten() {
@@ -1300,22 +1324,42 @@ impl Solid {
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
-                if let Some(whole) = super::bound::whole_gap(&e.curve, e.range, surface) {
-                    gap = gap.max(whole);
+                if let Some((gap_mm, at_mm)) =
+                    super::bound::whole_gap_at(&e.curve, e.range, surface)
+                {
+                    told(i, Some(face), Gap { gap_mm, at_mm });
+                    gap = gap.max(gap_mm);
                     continue;
                 }
                 let mut seed = None;
+                let mut widest = (0.0, e.range[0]);
                 for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);
                     }
-                    gap = gap.max(foot.signed.abs());
+                    if foot.signed.abs() > widest.0 {
+                        widest = (foot.signed.abs(), t);
+                    }
                 }
+                gap = gap.max(widest.0);
+                let at_mm = e.curve.point(widest.1);
+                told(
+                    i,
+                    Some(face),
+                    Gap {
+                        gap_mm: widest.0,
+                        at_mm,
+                    },
+                );
             }
             let ends: [f64; 2] = std::array::from_fn(|k| {
                 dist(e.curve.point(e.range[k]), self.vertices[e.ends[k]].p)
             });
+            for (gap_mm, end) in ends.into_iter().zip(e.ends) {
+                let at_mm = self.vertices[end].p;
+                told(i, None, Gap { gap_mm, at_mm });
+            }
             let tol = (1.1 * gap + 1e-12).max(1e-9);
             let ends_at = e.ends;
             self.edges[i].tol = tol.max(if gap <= self.edges[i].tol {
@@ -1343,6 +1387,9 @@ impl Solid {
             .max()
             .unwrap_or(0);
         self.touches.extend(&other.touches);
+        if self.unsure.is_none() {
+            self.unsure.clone_from(&other.unsure);
+        }
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -1374,6 +1421,7 @@ impl Solid {
         let mirrors = map.mirrors();
         Self {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
+            unsure: self.unsure.clone(),
             vertices: self
                 .vertices
                 .iter()

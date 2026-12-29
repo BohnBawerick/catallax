@@ -129,33 +129,42 @@ fn tail(bound: &Rational, r: &Rational, radius: &Rational, order: usize) -> Opti
 }
 
 impl SpanForms {
-    /// The separated forms of a span whose weight is `a(u) b(v)`. `None`
-    /// for any property but volume and centroid.
+    /// The separated forms of a span whose weight is `a(u) b(v)`: every
+    /// property whose form is a polynomial over a power of the weight. An
+    /// area's has a root, and `None` is given for it.
     pub(super) fn new(
         coordinates: &[RealPoly; 4],
         [a, b]: [Factor; 2],
         property: Property,
         sense: Sense,
     ) -> Option<Self> {
-        if !matches!(property, Property::Volume | Property::Centroid) {
-            return None;
-        }
         let normal = crate::rational_patch::normal_numerator(coordinates);
         let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
             sum + &coordinates[i] * &normal[i]
         });
-        let mut numerators = vec![flux];
-        if property == Property::Centroid {
-            for i in 0..3 {
-                numerators.push(&(&coordinates[i] * &coordinates[i]) * &normal[i]);
+        // Each form's numerator, the power of the weight under it, and the
+        // divisor of its field's divergence. A point has one weight under it
+        // and the normal three.
+        let volume = || (flux.clone(), 4, crate::rational_patch::moment_divisor(0));
+        let forms = match property {
+            Property::Volume => vec![volume()],
+            Property::Centroid => std::iter::once(volume())
+                .chain((0..3).map(|i| {
+                    let square = &coordinates[i] * &coordinates[i];
+                    let divisor = crate::rational_patch::moment_divisor(i + 1);
+                    (&square * &normal[i], 5, divisor)
+                }))
+                .collect(),
+            Property::SecondMoment(i, j) => {
+                vec![(&(&coordinates[i] * &coordinates[j]) * &flux, 6, 5)]
             }
-        }
+            Property::Area | Property::FaceCentroid => return None,
+        };
+        let outputs = forms.len();
         let sign = if sense == Sense::Same { 1 } else { -1 };
         let mut pairs = Vec::new();
-        for (output, numerator) in numerators.iter().enumerate() {
-            let exponent = if output == 0 { 4 } else { 5 };
-            let constant =
-                Rational::from_ratio(sign, crate::rational_patch::moment_divisor(output))?;
+        for (output, (numerator, exponent, divisor)) in forms.into_iter().enumerate() {
+            let constant = Rational::from_ratio(sign, divisor)?;
             let mut by_power: BTreeMap<u32, Vec<(u32, Real)>> = BTreeMap::new();
             for (power, coefficient) in numerator.terms() {
                 let exponents = power.exponents();
@@ -178,7 +187,7 @@ impl SpanForms {
             a,
             b,
             pairs,
-            outputs: numerators.len(),
+            outputs,
             expansions: None,
         })
     }

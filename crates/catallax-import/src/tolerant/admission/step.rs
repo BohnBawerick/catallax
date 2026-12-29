@@ -352,6 +352,7 @@ pub(super) fn rebuild(
             ];
             edges[index] = Some(builder.add("EDGE_CURVE", parameters)?);
         }
+        let sheet = solid.kind() == catallax_topology::BodyKind::Surface;
         let mut shells = Vec::with_capacity(body.shells.len());
         let mut faces = Vec::new();
         for (shell_index, shell) in body.shells.iter().enumerate() {
@@ -447,12 +448,16 @@ pub(super) fn rebuild(
             })?;
             let source = builder.shell_id(source, dec)?;
             let entity = builder.add(
-                "CLOSED_SHELL",
+                if sheet { "OPEN_SHELL" } else { "CLOSED_SHELL" },
                 vec![builder.name(&format!("#{source}")), references(faces)],
             )?;
             shells.push(entity);
         }
-        if body.declared_solid && shells.len() > 1 {
+        if sheet {
+            let parameters = vec![builder.name(&body.name), references(shells)];
+            builder.set(root, "SHELL_BASED_SURFACE_MODEL", parameters)?;
+            body_roots.push(vec![root]);
+        } else if body.declared_solid && shells.len() > 1 {
             let mut voids = Vec::with_capacity(shells.len() - 1);
             for &shell in &shells[1..] {
                 voids.push(builder.add(
@@ -510,7 +515,7 @@ pub(super) fn rebuild(
                 }
             }
             let promote = matches!(kind.as_str(), "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" | "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION")
-                && items.iter().any(|item| matches!(item, Param::Ref(root) if bodies.iter().any(|body| body.name().strip_prefix('#').and_then(|name|name.parse::<u64>().ok()) == Some(*root))));
+                && items.iter().any(|item| matches!(item, Param::Ref(root) if bodies.iter().any(|body| body.kind() != catallax_topology::BodyKind::Surface && body.name().strip_prefix('#').and_then(|name|name.parse::<u64>().ok()) == Some(*root))));
             if changed || promote {
                 let mut value = source.clone();
                 for (name, parameters) in &mut value.parts {

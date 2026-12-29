@@ -1026,6 +1026,12 @@ impl Patch {
         if cut >= to - near {
             return self.a_turn_on(i, to - from);
         }
+        // So is a knot a last digit beside the cut: it is where the cut goes.
+        let cut = self.knots[i]
+            .iter()
+            .copied()
+            .find(|knot| (knot - cut).abs() <= near)
+            .unwrap_or(cut);
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
@@ -1828,11 +1834,57 @@ impl Surface {
             }
         }
     }
+    /// The point with its first and second derivatives.
+    pub fn jet(&self, uv: Uv) -> Jet {
+        match self {
+            Self::Patch(p) => p.net().jet(uv, Knot::Starts),
+            Self::Revolution { curve, f, .. } => {
+                let [p, d, bend] = curve.jet(uv[1]);
+                let (s, c) = libm::sincos(uv[0]);
+                let turn = |q: V| [q[0] * c - q[1] * s, q[0] * s + q[1] * c, q[2]];
+                let around = |q: V| [-q[1], q[0], 0.0];
+                let (q, m) = (turn(f.local(p)), turn(f.vector_local(d)));
+                Jet {
+                    p: f.point(q),
+                    d: [f.vector(around(q)), f.vector(m)],
+                    dd: [
+                        f.vector([-q[0], -q[1], 0.0]),
+                        f.vector(around(m)),
+                        f.vector(turn(f.vector_local(bend))),
+                    ],
+                }
+            }
+            _ => {
+                let (f, round) = self.round().expect("a surface with a formula");
+                round.jet(&f.own(), uv)
+            }
+        }
+    }
+    /// The forms that other readers share: a surface with a formula and its frame.
+    pub fn formula(&self) -> Option<(binary64::Frame, Round)> {
+        self.round().map(|(f, round)| (f.own(), round))
+    }
     pub fn point(&self, uv: Uv) -> V {
         match (self, self.round()) {
             (_, Some((f, round))) => round.point(&f.own(), uv).0,
             (Self::Patch(p), _) => p.net().point(uv),
             _ => self.at(uv).0,
+        }
+    }
+    /// The surface carried on past its borders by a length. `None` where it has
+    /// none, as a plane or a whole ring.
+    pub fn carried_on(&self, by: f64) -> Option<Self> {
+        match self {
+            Self::Patch(patch) => Some(Self::Patch(patch.carried_on(by))),
+            Self::Revolution { curve, f, range } => {
+                let (curve, range) = turned_on(curve, f, *range, by)?;
+                Some(Self::Revolution {
+                    curve: Profile::from(curve),
+                    f: *f,
+                    range,
+                })
+            }
+            _ => None,
         }
     }
     /// The parts of a line in which it can be within `near` of the surface, in
@@ -2996,6 +3048,82 @@ impl Surface {
     }
 }
 
+/// The curve a surface is turned from, and the range of it, carried on by a
+/// length at both ends: on the curve itself as far as it goes, and past the end
+/// of a spline as a patch is ([`Patch::carried_on`]). It stops short of the
+/// axis, where the surface would turn inside out, and of a whole turn. `None`
+/// where neither end can go on.
+fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curve, [f64; 2])> {
+    let long = range[1] - range[0];
+    let mut wide = range;
+    let whole = match curve {
+        Curve::Spline(s) => {
+            let domain = s.domain();
+            let patch = Patch::of_row(s).carried_on(by);
+            let [knots, _] = patch.knots;
+            let longer = Spline {
+                degree: s.degree,
+                knots,
+                controls: patch.controls.iter().map(|row| row[0]).collect(),
+                weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+                kept: Default::default(),
+            };
+            // The parameters stay what they were on the curve's own part.
+            let ends = longer.domain();
+            for i in 0..2 {
+                if (range[i] - domain[i]).abs() <= 1e-9 * long {
+                    wide[i] = ends[i];
+                }
+            }
+            Curve::Spline(longer)
+        }
+        curve => curve.clone(),
+    };
+    for (i, side) in [(0, -1.0), (1, 1.0)] {
+        let (p, d) = whole.at(range[i]);
+        let (l, speed) = (f.local(p), norm(d));
+        let out = l[0].hypot(l[1]);
+        if out <= 1e-6 || speed <= 0.0 {
+            wide[i] = range[i];
+            continue;
+        }
+        let limit = if wide[i].total_cmp(&range[i]).is_eq() {
+            range[i] + side * by / speed
+        } else {
+            wide[i]
+        };
+        // The last of some places on the way that is still on this side.
+        let steps = (1..=64).map(|k| range[i] + (limit - range[i]) * f64::from(k) / 64.0);
+        let on_this_side = |t: &f64| {
+            let q = f.local(whole.point(*t));
+            (q[0] * l[0] + q[1] * l[1]) / out > 0.01 * out
+        };
+        wide[i] = steps.take_while(on_this_side).last().unwrap_or(range[i]);
+    }
+    if let Curve::Spline(s) = &whole {
+        let [low, high] = s.domain();
+        wide = [wide[0].max(low), wide[1].min(high)];
+    }
+    if let Some(turn) = whole.period() {
+        // Round to itself it has no end to go on from.
+        let room = 0.5 * (0.999 * turn - long);
+        if room <= 0.0 {
+            return None;
+        }
+        wide = [wide[0].max(range[0] - room), wide[1].min(range[1] + room)];
+    }
+    if !(wide[0] < range[0] || wide[1] > range[1]) {
+        return None;
+    }
+    // A file has the whole of a curve that a surface is turned from. It may not go
+    // on through the axis at an end that stays.
+    let whole = match whole {
+        Curve::Spline(s) => Curve::Spline(s.stretch(wide)),
+        whole => whole,
+    };
+    Some((whole, wide))
+}
+
 /// A net of controls as the curve and axis it is turned from, where it is.
 ///
 /// About its axis every point of one parameter line is equally far out and
@@ -3240,7 +3368,8 @@ mod tests {
     }
 
     /// A closed curve or surface that starts elsewhere goes on from there for one
-    /// turn and is the same all the way, also from a last digit beside its border.
+    /// turn and is the same all the way, also from a last digit beside its border or
+    /// an inner knot. No knot is there more often than a reader takes.
     #[test]
     fn a_closed_spline_goes_on_from_wherever_it_is_cut() {
         let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
@@ -3257,7 +3386,11 @@ mod tests {
         let curve = Spline::hermite(&nodes);
         let net = turned_patch(&Curve::Spline(curve.clone()), &f, [[0.0, 1.5], [low, high]]);
         let net = net.unwrap();
+        let inner = curve.knots[curve.knots.len() / 2];
         for cut in [
+            inner.next_down(),
+            inner,
+            inner.next_up(),
             low,
             low + 1e-15,
             low + 1e-9,
@@ -3268,6 +3401,16 @@ mod tests {
             high,
         ] {
             let (one, two) = (curve.rolled(cut), net.rolled(1, cut));
+            for (knots, p) in [(&one.knots, one.degree), (&two.knots[1], two.degree[1])] {
+                assert!(knots.is_sorted(), "{cut}: {knots:?}");
+                let [from, to] = [knots[0], knots[knots.len() - 1]];
+                for k in knots {
+                    let times = knots.iter().filter(|x| (*x - k).abs() < 1e-12).count();
+                    let border = [from, to].iter().any(|end| end.total_cmp(k).is_eq());
+                    let most = if border { p + 1 } else { p };
+                    assert!(times <= most, "{cut}: {k} is there {times} times");
+                }
+            }
             for [a, b] in [one.domain(), two.domain()[1]] {
                 assert!(
                     (a - cut).abs() < 1e-11 && (b - a - TAU).abs() < 1e-11,

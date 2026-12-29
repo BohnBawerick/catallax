@@ -3,8 +3,8 @@
 mod common;
 
 use catallax_import::{
-    ImportOptions, ImportRefusal, Surface, apply, check_self_intersection, import_step_bodies,
-    read_step, sha256_hex,
+    ImportRefusal, Surface, apply, check_self_intersection, import_step_bodies, read_step,
+    sha256_hex,
 };
 use catallax_recipe::StepId;
 use catallax_topology::Model;
@@ -143,15 +143,7 @@ fn the_import_entries_refuse_a_self_intersecting_source_with_the_faces_named() {
         panic!("{refusal:?}");
     };
     assert!(solid.starts_with('#') && faces[0].starts_with('#') && faces[1].starts_with('#'));
-    let applied = apply(
-        &mut Model::new(),
-        text.as_bytes(),
-        "p.step",
-        &ImportOptions::default(),
-        &[],
-        None,
-    )
-    .unwrap_err();
+    let applied = apply(&mut Model::new(), text.as_bytes(), "p.step", None).unwrap_err();
     assert_eq!(applied, refusal);
     let json = serde_json::to_string(&refusal).unwrap();
     assert!(json.starts_with(r#"{"code":"self_intersecting""#));

@@ -2,7 +2,6 @@
 //! builds them, written by the exact STEP writer with SolidDraft's options and
 //! read back exactly. The writer rounds such vertices and edges, so they miss
 //! their curved faces; the reader rebuilds them on the exact carriers.
-use catallax_import::ImportOptions;
 use catallax_intersect::CurveForm;
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Outcome, Rational, with_operation_budget};
@@ -123,13 +122,9 @@ fn reopens_exactly(recipe: &Recipe) {
         &mut model,
         &bytes,
         "part.step",
-        &ImportOptions::default(),
-        &[],
         Some(&StepId::new("part").unwrap()),
     )
     .unwrap();
-    assert!(imported.left_open.is_empty());
-    assert!(imported.record.changes.is_empty());
     assert!(imported.derivative.is_none());
     let [(_, reopened)] = imported.bodies.as_slice() else {
         panic!("one body")
@@ -250,13 +245,12 @@ fn a_block_with_mitred_rounds_reopens_exactly() {
     assert!(!work.exhausted);
 }
 
-/// `open_step` takes the same rebuild when its strict build refuses, so the
-/// block opens as a certified solid.
+/// The block is exact when it is asked for, by the same build.
 #[test]
-fn a_block_with_mitred_rounds_opens_as_a_valid_solid() {
+fn a_block_with_mitred_rounds_is_proved_as_a_valid_solid() {
     let ((), work) = with_operation_budget(100_000_000, || {
         let (_, _, bytes) = written(&rounded_top());
-        let opened = catallax_import::tolerant::opened::open_step(
+        let mut opened = catallax_import::tolerant::opened::open_step(
             &bytes,
             &catallax_import::sha256_hex(&bytes),
             &StepId::new("part").unwrap(),
@@ -264,6 +258,7 @@ fn a_block_with_mitred_rounds_opens_as_a_valid_solid() {
             &mut Decider::default(),
         )
         .unwrap();
+        opened.prove(0, &mut Decider::default()).unwrap();
         assert_eq!(
             opened.bodies()[0].tier(),
             catallax_import::tolerant::opened::Tier::ValidSolid

@@ -489,6 +489,18 @@
      "put": "            strokes: runs[..runs.len() - usize::from(FAULT && !runs.is_empty())]\n                .iter()\n                .map(|r| r.draw"
     }
    ]
+  },
+  {
+   "name": "far-conics-written-from-their-centre",
+   "kind": "wrong file: numbers a reader cannot follow",
+   "shows": "A half of a turned tube, cut by a plane that leans 1e-15 off the axis: its straight edges are saved as ellipses of 1e16 mm, and the file opens with a gap and with half its volume. Cuts through the axis itself stay right.",
+   "changes": [
+    {
+     "file": "crates/catallax-step/src/export/conic_arc.rs",
+     "find": "let Some(form) = curve.conic.as_deref() else {",
+     "put": "let Some(form) = curve.conic.as_deref().filter(|_| !FAULT) else {"
+    }
+   ]
   }
  ]
 }

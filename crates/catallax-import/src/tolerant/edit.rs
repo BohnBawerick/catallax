@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
+use catallax_shapes::{ChartedSurface, Surface as Shape};
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
@@ -131,7 +132,12 @@ impl EditSolid {
         let mut solid = Solid::default();
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                solid.append(&opened_body(opened, index, &origin, dec)?);
+                let own = opened_body(opened, index, &origin, dec)?;
+                // A result is written with marks that agree, whatever was guessed here.
+                if let Some(why) = own.unsure {
+                    return Err(refuse("tolerant.side-not-sure", why));
+                }
+                solid.append(&own);
             }
         }
         if solid.faces.is_empty() {
@@ -705,6 +711,30 @@ pub fn weigh_opened(
     Ok((weight, names.into_inner()))
 }
 
+/// Refuses to save a solid of a file that holds no volume. Where the faces of a body were
+/// looked at as its file was opened, they look out of it or nothing is said of it, and
+/// that is not asked again. The rest was too much work then.
+pub(super) fn check_volume(
+    import: &super::admission::TolerantImport,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<(), super::Error> {
+    let body = &import.bodies()[index];
+    let id = body.name().strip_prefix('#').and_then(|id| id.parse().ok());
+    let looked =
+        body.sided().is_some() || !id.is_some_and(|id| import.parsed_source().sides_unread(id));
+    if looked || body.kind() != BodyKind::Solid {
+        return Ok(());
+    }
+    let read = import.filled(index, dec);
+    match read.and_then(|own| Ok(taken::taken(&own.model, own.body, &|_| Vec::new(), dec)?)) {
+        Ok(solid) => Ok(solid.check_volume(dec)?),
+        // What cannot be read here is written as the file has it.
+        Err(error) if super::native::control(&error) => Err(error),
+        Err(_) => Ok(()),
+    }
+}
+
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
 /// `None` for a body that cannot be read as a solid.
 pub(crate) fn sides_of(
@@ -718,14 +748,65 @@ pub(crate) fn sides_of(
         as_listed: true,
         ..super::filled::Asked::READ
     };
-    let found = super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec)
-        .and_then(|own| Ok(taken::unsided(&own.model, own.body, dec)?))
-        .and_then(|solid| Ok(sides::settle(&solid, dec)?));
+    let found =
+        super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec).and_then(|own| {
+            let solid = taken::unsided(&own.model, own.body, dec)?;
+            let sides = sides::settle(&solid, dec)?;
+            Ok(match other_halves(&own, &solid, &sides, dec)? {
+                Some(other) => other,
+                None => sides,
+            })
+        });
     match found {
         Ok(sides) => Ok(Some(sides)),
         Err(error) if super::native::control(&error) => Err(error),
         Err(_) => Ok(None),
     }
+}
+
+/// What has to be turned where the file means the other half of its turned profiles.
+///
+/// A closed profile that is its own mirror image across the axis gives every point twice,
+/// once with each side out, and a file has no word for which half it means. Readers agree
+/// on one, but a writer may have made the surface with the other: OpenCASCADE writes an egg
+/// so that it turned from the top down. A sense that is right for the other half is no
+/// wrong mark. So where the marks do not agree as they are read, and all of them do with
+/// the other halves, those are meant. `None` where that is not so.
+fn other_halves(
+    own: &super::filled::Filled,
+    solid: &Solid,
+    sides: &sides::Sides,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, Refusal> {
+    let agree = |sides: &sides::Sides| {
+        sides.unsure.is_none() && sides.turns.iter().all(sides::Turn::is_none)
+    };
+    if agree(sides) {
+        return Ok(None);
+    }
+    let geometry = own.model.geom();
+    let halved = own.faces.iter().map(|(_, face)| {
+        matches!(
+            geometry.surface(own.model.face(*face).surface),
+            Shape::Charted(ChartedSurface::Revolved(turned)) if turned.part().is_some()
+        )
+    });
+    let halved: Vec<bool> = halved.collect();
+    if !halved.contains(&true) || halved.len() != solid.faces.len() {
+        return Ok(None);
+    }
+    let mut other = solid.clone();
+    for (face, halved) in other.faces.iter_mut().zip(&halved) {
+        face.same ^= halved;
+    }
+    let mut found = sides::settle(&other, dec)?;
+    if !agree(&found) {
+        return Ok(None);
+    }
+    for (turn, halved) in found.turns.iter_mut().zip(halved) {
+        turn.normal = halved;
+    }
+    Ok(Some(found))
 }
 
 /// Takes one body of an opened file from the model, whichever way it was opened.

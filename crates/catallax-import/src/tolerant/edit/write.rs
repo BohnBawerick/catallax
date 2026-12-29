@@ -1658,7 +1658,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 vertices[e.ends[0]], vertices[e.ends[1]]
             ));
             let points = Known::stations(e.range).map(|t| e.curve.point(t));
-            known.edges.insert(edge, (e.range, points.collect()));
+            let range = e.range.map(|t| t * e.curve.read_unit());
+            known.edges.insert(edge, (range, points.collect()));
             edge
         })
         .collect();

@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use spade::{Triangulation, handles::FixedFaceHandle, handles::InnerTag};
 
-use super::imported::Cdt;
+use super::imported::{Cdt, on_trim};
 use crate::PreviewMesh;
 
 type Uv = [f64; 2];
@@ -50,7 +50,7 @@ impl Shared {
                 let nodes = [side.from(), side.to()].map(|node| *node.data());
                 let pair = ends(nodes[0].mesh, nodes[1].mesh);
                 *own.entry(pair).or_default() += 1;
-                if !side.is_constraint_edge() {
+                if !on_trim(&side) {
                     across.push((pair, nodes.map(|node| node.uv)));
                 }
             }

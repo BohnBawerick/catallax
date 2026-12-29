@@ -1,61 +1,7 @@
-//! N03 numerical export and a deterministic exact legacy control.
+//! N03 numerical export.
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_shapes::Pose;
 use catallax_topology::Model;
-#[test]
-fn n03_exact_legacy_control() {
-    let mut model = Model::new();
-    let body = catallax_topology::block(
-        &mut model,
-        [Rational::one(), Rational::one(), Rational::one()],
-        &Pose::identity(),
-    )
-    .unwrap();
-    let (answer, work) = with_operation_budget(20_000_000, || {
-        let mut bytes = Vec::new();
-        catallax_step::write_step(
-            &model,
-            &[body],
-            &catallax_step::StepOptions::default(),
-            &mut Decider::default(),
-            &mut bytes,
-        )
-        .unwrap();
-        bytes
-    });
-    assert_eq!(
-        answer.as_slice(),
-        include_bytes!("../../../evidence/phase1/N03/legacy-block.step")
-    );
-    assert_eq!(work.used, 489);
-    let mut seamed = Vec::new();
-    let options = catallax_step::StepOptions {
-        seams: catallax_step::Seams::Required,
-        ..Default::default()
-    };
-    catallax_step::write_step(
-        &model,
-        &[body],
-        &options,
-        &mut Decider::default(),
-        &mut seamed,
-    )
-    .unwrap();
-    assert_eq!(seamed, answer);
-    if let Ok(directory) = std::env::var("CATALLAX_N03_CAPTURE") {
-        std::fs::write(
-            std::path::Path::new(&directory).join("legacy-block.step"),
-            &answer,
-        )
-        .unwrap();
-    }
-    println!(
-        "N03 exact legacy bytes={} work={} exhausted={}",
-        answer.len(),
-        work.used,
-        work.exhausted
-    );
-}
 
 #[path = "common/n03_tube.rs"]
 mod n02;

@@ -91,7 +91,6 @@ STAYS = {
     # Steps from a known start on exact or enclosed points.
     "catallax-app/src/views/hidden/surface.rs": ("steps on exact points", "invert"),
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),
-    "catallax-mesh/src/preview/imported.rs": ("steps on enclosed points", "project"),
     "catallax-shapes/src/spline_fillet/numerical.rs": ("steps on a rolling centre", "foot_gap"),
     # Steps from a known start on points of the one evaluator.
     "catallax-import/src/tolerant/admission/fit/crossing.rs": ("two edges", "intersection"),

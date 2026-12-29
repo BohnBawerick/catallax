@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "round.rs"]
 mod round;
+#[path = "unroll.rs"]
+mod unroll;
 
 struct Exporter<'a> {
     model: &'a Model,
@@ -24,6 +26,15 @@ struct Exporter<'a> {
     edges: BTreeMap<EdgeId, (usize, bool)>,
     edge_rows: Vec<Value>,
     surfaces: BTreeMap<SurfaceId, usize>,
+    /// Where a ring edge takes its vertex, when a seam has to reach it.
+    starts: BTreeMap<EdgeId, Point3>,
+    /// The two written rows of an arc cut in two where a seam lands on it, in
+    /// the curve's own direction.
+    cut: BTreeMap<EdgeId, [usize; 2]>,
+    /// The vertex of an arc that is about to be cut.
+    cut_points: BTreeMap<EdgeId, [Rational; 3]>,
+    /// Edges between two faces on cylinders or cones, which are not cut.
+    between: BTreeSet<EdgeId>,
     vertex_list: usize,
     edge_list: usize,
     bound: Rational,
@@ -116,6 +127,10 @@ pub(crate) fn prepare(
         edges: BTreeMap::new(),
         edge_rows: vec![],
         surfaces: BTreeMap::new(),
+        starts: BTreeMap::new(),
+        cut: BTreeMap::new(),
+        cut_points: BTreeMap::new(),
+        between: BTreeSet::new(),
         bound: Rational::zero(),
         trim_error: Rational::zero(),
         parameter_error: Rational::zero(),
@@ -662,8 +677,11 @@ impl Exporter<'_> {
                 let Curve::Circle(ref c) = curve else {
                     return Err(IgesError::UnrepresentableDefinition("unbounded line trim"));
                 };
-                let p =
-                    self.position(&Curve::Circle(c.clone()).parameter_origin(self.model.geom()))?;
+                let start = match self.starts.get(&id) {
+                    Some(point) => point.clone(),
+                    None => Curve::Circle(c.clone()).parameter_origin(self.model.geom()),
+                };
+                let p = self.position(&start)?;
                 let i = self.add_vertex(p);
                 self.added += 1;
                 (i, i)
@@ -762,7 +780,6 @@ impl Exporter<'_> {
     }
     fn circle(&mut self, c: &Circle, a: usize, b: usize, same: bool) -> Result<usize, IgesError> {
         let center = self.position(&c.center)?;
-        let mut x = self.unit(&c.ref_dir)?;
         let mut z = self.unit(&c.normal)?;
         let radius = self.number(&c.radius_sq.sqrt())?;
         if radius <= Rational::zero() {
@@ -770,19 +787,17 @@ impl Exporter<'_> {
                 "nonpositive circle radius",
             ));
         }
-        if a != b {
-            // A type-100 arc's native range starts at its local start angle.
-            // Give finite arcs a zero start so [0,T] pcurves have the same
-            // range even when the retained circle uses another reference ray.
-            let start = if same { a } else { b };
-            x = ex::sub(&self.points[start - 1], &center).map(|v| &v / &radius);
-            let off = &(&ex::dot(&x, &x) - &Rational::one()) * &radius;
-            let tilt = &ex::dot(&x, &z) * &radius;
-            if !self.settles(off) || !self.settles(tilt) {
-                return Err(IgesError::UnrepresentableDefinition(
-                    "arc start is not on its circle",
-                ));
-            }
+        // A type-100 arc's native range starts at its local start angle. Give
+        // every arc a zero start, at its own first vertex, so [0,T] pcurves
+        // have the same range whatever reference ray the circle keeps.
+        let start = if same { a } else { b };
+        let mut x = ex::sub(&self.points[start - 1], &center).map(|v| &v / &radius);
+        let off = &(&ex::dot(&x, &x) - &Rational::one()) * &radius;
+        let tilt = &ex::dot(&x, &z) * &radius;
+        if !self.settles(off) || !self.settles(tilt) {
+            return Err(IgesError::UnrepresentableDefinition(
+                "arc start is not on its circle",
+            ));
         }
         // A direction with no readable decimal is rounded to one.
         for value in x.iter_mut().chain(&mut z) {
@@ -839,249 +854,63 @@ impl Exporter<'_> {
         self.graph.entities[(id - 1) / 2].transform = matrix;
         Ok(id)
     }
-    /// The parameter wire of a face on a cylinder or a cone that does not close
-    /// round the axis. Its edges are arcs square to the axis and generators, in
-    /// any number. The branch of each angle comes from the directed arcs, never
-    /// from a fit: a vertex keeps one angle, and an arc adds whole turns.
-    fn axial_sector(&mut self, f: &catallax_topology::Face) -> Result<usize, IgesError> {
-        let bad = || {
-            IgesError::UnrepresentableDefinition(
-                "a trimmed cylinder or cone face needs one loop of circular arcs square to its axis and straight generators",
-            )
-        };
-        if f.loops.len() != 1 {
-            return Err(bad());
-        }
-        let Loop::Coedges(mut cs) = self.model.loop_(f.loops[0]).clone() else {
-            return Err(bad());
-        };
-        if f.sense == Sense::Reversed {
-            cs.reverse();
-        }
-        let surface = self.model.geom().surface(f.surface).clone();
-        let (origin, axis, reference, radius, slope) = match &surface {
-            Surface::Cylinder(c) => (
-                self.origin(&c.origin)?,
-                self.unit(&c.axis)?,
-                self.unit(&c.ref_dir)?,
-                Some(self.number(&c.radius())?),
-                None,
-            ),
-            Surface::Cone(c) => (
-                self.origin(&c.apex)?,
-                self.unit(&c.axis)?,
-                self.unit(&c.ref_dir)?,
-                None,
-                Some(ex::rational(&c.slope, self.dec)?),
-            ),
-            _ => unreachable!(),
-        };
-        if !self.settles(ex::dot(&axis, &reference)) {
-            return Err(bad());
-        }
-        let transverse = ex::cross(&axis, &reference);
-        let turn = Rational::from_i64(360);
-        let mut uses = Vec::new();
-        let mut levels = BTreeMap::new();
-        for coedge in cs {
-            let c = self.model.coedge(coedge).clone();
-            let edge = self.model.edge(c.edge).clone();
-            let (Some(start), Some(end)) = (edge.start, edge.end) else {
-                return Err(bad());
-            };
-            let (index, same) = self.edge(c.edge)?;
-            let orientation = ((c.sense == Sense::Same) == same) == (f.sense == Sense::Same);
-            let forward = (c.sense == Sense::Same) == (f.sense == Sense::Same);
-            let (a, b) = if forward { (start, end) } else { (end, start) };
-            let (a, b) = (self.vertex(a)?, self.vertex(b)?);
-            for v in [a, b] {
-                if levels.contains_key(&v) {
-                    continue;
+    /// A face's own loops, with no curve in the surface's parameters.
+    fn loops(&mut self, f: &catallax_topology::Face) -> Result<Vec<usize>, IgesError> {
+        let mut loops = Vec::new();
+        for lp in &f.loops {
+            let mut values = vec![];
+            match self.model.loop_(*lp).clone() {
+                Loop::Vertex(v) => {
+                    let v = self.vertex(v)?;
+                    values.extend([
+                        1usize.into(),
+                        1usize.into(),
+                        self.vertex_list.into(),
+                        v.into(),
+                        1usize.into(),
+                        0usize.into(),
+                    ]);
                 }
-                let d = ex::sub(&self.points[v - 1], &origin);
-                let height = ex::dot(&d, &axis);
-                let radial = std::array::from_fn(|i| &d[i] - &(&height * &axis[i]));
-                let r = if let Some(slope) = &slope {
-                    if height <= Rational::zero() || slope <= &Rational::zero() {
-                        return Err(bad()); // Apex and opposite nappe are outside this slice.
+                Loop::Coedges(mut cs) => {
+                    if f.sense == Sense::Reversed {
+                        cs.reverse();
                     }
-                    &height * slope
-                } else {
-                    radius.clone().unwrap()
-                };
-                if r <= Rational::zero() {
-                    return Err(bad());
-                }
-                // A vertex off the radius by `e` has `d.d - r r` near `2 r e`.
-                let off = &(&ex::dot(&radial, &radial) - &(&r * &r)) / &r;
-                if !self.settles(off) {
-                    return Err(bad());
-                }
-                let x = ex::dot(&radial, &reference);
-                let y = ex::dot(&radial, &transverse);
-                let (mut u, mut angle_error) = ex::degrees(&x, &y, self.dec)?;
-                // Rounding can leave a vertex just short of the whole turn and
-                // the next one along its generator at zero.
-                let short = &turn - &u;
-                if self.settles(&(&r * &short) / &Rational::from_i64(50)) {
-                    angle_error = &angle_error + &short;
-                    u = Rational::zero();
-                }
-                // A degree is less than a fiftieth of a radian.
-                self.trim_error = self
-                    .trim_error
-                    .clone()
-                    .max(&(&r * &angle_error) / &Rational::from_i64(50));
-                let level = if slope.is_some() {
-                    let root = Real::from(ex::dot(&d, &d)).sqrt();
-                    let ball = self.dec.enclose_at(&root, 160)?;
-                    let (lower, _) = ball.mid().to_decimal_bounds(25);
-                    let q = Rational::parse(&lower).unwrap();
-                    let mut error = (&q - &ball.lo()).abs().max((&q - &ball.hi()).abs());
-                    match self.dec.compare(&root, &Real::from(q.clone())) {
-                        Outcome::ProvenCoincident(_) => error = Rational::zero(),
-                        Outcome::Refused(r) => return Err(r.into()),
-                        _ => {}
+                    values.push(0usize.into());
+                    let mut uses = 0usize;
+                    for c in cs {
+                        let c = self.model.coedge(c).clone();
+                        let (rows, same) = match self.cut.get(&c.edge) {
+                            Some(rows) => {
+                                let edge = self.model.edge(c.edge);
+                                (rows.to_vec(), edge.sense == Sense::Same)
+                            }
+                            None => {
+                                let (e, same) = self.edge(c.edge)?;
+                                (vec![e], same)
+                            }
+                        };
+                        let orient = ((c.sense == Sense::Same) == same) == (f.sense == Sense::Same);
+                        let mut rows = rows;
+                        if !orient {
+                            rows.reverse();
+                        }
+                        for e in rows {
+                            uses += 1;
+                            values.extend([
+                                0usize.into(),
+                                self.edge_list.into(),
+                                e.into(),
+                                usize::from(orient).into(),
+                                0usize.into(),
+                            ]);
+                        }
                     }
-                    self.trim_error = self.trim_error.clone().max(error);
-                    q
-                } else {
-                    self.shortened(height.clone())?
-                };
-                levels.insert(v, (u, level, height, r));
+                    values[0] = uses.into();
+                }
             }
-            let (ua, va, ha, r) = levels[&a].clone();
-            let (ub, vb, hb, _) = levels[&b].clone();
-            // The way along the circle for a turn in degrees, or a little more.
-            let along = |turn: &Rational| &(&r * turn) / &Rational::from_i64(50);
-            let (delta, end) = match self.model.geom().curve(edge.curve).clone() {
-                Curve::Circle(circle) => {
-                    let center = self.position(&circle.center)?;
-                    let normal = self.unit(&circle.normal)?;
-                    let expected = std::array::from_fn(|i| &origin[i] + &(&ha * &axis[i]));
-                    let lean = ex::bound(&ex::cross(&normal, &axis));
-                    if !self.settles(&ha - &hb)
-                        || !self.settles(ex::bound(&ex::sub(&center, &expected)))
-                        || !self.settles(lean)
-                    {
-                        return Err(bad());
-                    }
-                    let increasing = (ex::dot(&normal, &axis) > Rational::zero()) == orientation;
-                    let mut delta = &ub - &ua;
-                    if increasing && delta < Rational::zero() {
-                        delta = &delta + &turn;
-                    } else if !increasing && delta > Rational::zero() {
-                        delta = &delta - &turn;
-                    }
-                    if along(&delta.abs()) <= self.slack() {
-                        return Err(bad());
-                    }
-                    let exact = catallax_numbers::Ball::pi_checked(160, self.dec)?
-                        * catallax_numbers::Ball::from_rational(
-                            &(&delta.abs() / &Rational::from_i64(180)),
-                            160,
-                        );
-                    let (t, _) = exact.mid().to_decimal_bounds(17);
-                    let t = Rational::parse(&t).unwrap();
-                    let error = (&t - &exact.lo()).abs().max((&t - &exact.hi()).abs());
-                    self.parameter_error = self.parameter_error.clone().max(&self.bound * &error);
-                    (delta, t)
-                }
-                Curve::Line(_) => {
-                    if !self.settles(along(&(&ua - &ub)))
-                        || va == vb
-                        || (&ha - &hb).abs() <= self.slack()
-                    {
-                        return Err(bad());
-                    }
-                    // Use the same bounded [0,1] range for the shared 3D
-                    // generator and its pcurve, including reversed coedges.
-                    let Value::Text(curve) = &self.edge_rows[(index - 1) * 5] else {
-                        unreachable!()
-                    };
-                    let curve = curve.parse::<usize>().unwrap();
-                    let entity = &mut self.graph.entities[(curve - 1) / 2];
-                    if entity.kind == 110 {
-                        let mut segment = vec![
-                            text(1),
-                            text(1),
-                            text(0),
-                            text(0),
-                            text(1),
-                            text(0),
-                            text(0),
-                            text(0),
-                            text(1),
-                            text(1),
-                            text(1),
-                            text(1),
-                        ];
-                        segment.append(&mut entity.values);
-                        segment.extend([text(0), text(1), text(0), text(0), text(0)]);
-                        entity.kind = 126;
-                        entity.values = segment;
-                    }
-                    (&ub - &ua, Rational::one())
-                }
-                _ => return Err(bad()),
-            };
-            uses.push((index, orientation, a, b, delta, end));
+            loops.push(self.graph.add(508, 1, values));
         }
-        // The edges must meet end to end and come back without a turn round the
-        // axis. Each vertex has one angle, so the sum is then exactly zero.
-        if (0..uses.len()).any(|i| uses[i].3 != uses[(i + 1) % uses.len()].2)
-            || !uses
-                .iter()
-                .fold(Rational::zero(), |sum, x| &sum + &x.4)
-                .is_zero()
-        {
-            return Err(bad());
-        }
-        let mut u = levels[&uses[0].2].0.clone();
-        let mut values = vec![uses.len().into()];
-        for (index, orientation, a, b, delta, end) in uses {
-            let next = &u + &delta;
-            let pc = self.graph.add(
-                126,
-                0,
-                vec![
-                    text(1),
-                    text(1),
-                    text(1),
-                    text(0),
-                    text(1),
-                    text(0),
-                    text(0),
-                    text(0),
-                    text(ex::decimal(&end)?),
-                    text(ex::decimal(&end)?),
-                    text(1),
-                    text(1),
-                    text(ex::decimal(&u)?),
-                    Value::Length(levels[&a].1.clone()),
-                    text(0),
-                    text(ex::decimal(&next)?),
-                    Value::Length(levels[&b].1.clone()),
-                    text(0),
-                    text(0),
-                    text(ex::decimal(&end)?),
-                    text(0),
-                    text(0),
-                    text(1),
-                ],
-            );
-            values.extend([
-                0usize.into(),
-                self.edge_list.into(),
-                index.into(),
-                usize::from(orientation).into(),
-                1usize.into(),
-                1usize.into(),
-                pc.into(),
-            ]);
-            u = next;
-        }
-        Ok(self.graph.add(508, 1, values))
+        Ok(loops)
     }
     /// Writes a face. A definition that cannot be written names it.
     fn face(&mut self, id: FaceId) -> Result<usize, IgesError> {
@@ -1100,253 +929,14 @@ impl Exporter<'_> {
         if f.loops.is_empty() {
             return Err(IgesError::UnrepresentableDefinition("unbounded face"));
         }
-        // A periodic band uses one seam twice in opposite senses, joining the
-        // two circular boundaries into a single closed parameter-space wire.
-        let rings: Option<Vec<_>> = f
-            .loops
-            .iter()
-            .map(|lp| {
-                let Loop::Coedges(cs) = self.model.loop_(*lp) else {
-                    return None;
-                };
-                if cs.len() != 1 {
-                    return None;
-                }
-                let c = self.model.coedge(cs[0]).clone();
-                let e = self.model.edge(c.edge);
-                if e.start.is_some() || e.end.is_some() {
-                    return None;
-                }
-                Some(c)
-            })
-            .collect();
-        let periodic = matches!(
+        let axial = matches!(
             self.model.geom().surface(f.surface),
             Surface::Cylinder(_) | Surface::Cone(_)
         );
-        if let Some(rings) = rings.filter(|r| periodic && r.len() == 2) {
-            let mut uses = Vec::new();
-            let mut vertices = Vec::new();
-            for c in rings {
-                let (index, same) = self.edge(c.edge)?;
-                let Value::Text(v) = &self.edge_rows[(index - 1) * 5 + 2] else {
-                    unreachable!()
-                };
-                vertices.push(v.parse::<usize>().unwrap());
-                let orient = ((c.sense == Sense::Same) == same) == (f.sense == Sense::Same);
-                uses.push((index, orient));
-            }
-            let [a, b] = [vertices[0], vertices[1]];
-            let pa = self.points[a - 1].clone();
-            let pb = self.points[b - 1].clone();
-            let residual = match self.model.geom().surface(f.surface).clone() {
-                Surface::Cylinder(c) => ex::cross(&ex::sub(&pa, &pb), &self.unit(&c.axis)?),
-                Surface::Cone(c) => {
-                    let p = self.origin(&c.apex)?;
-                    ex::cross(&ex::sub(&pa, &p), &ex::sub(&pb, &p))
-                }
-                _ => unreachable!(),
-            };
-            if !self.settles(ex::bound(&residual)) {
-                return Err(IgesError::UnrepresentableDefinition(
-                    "ring vertices do not share a proved generatrix",
-                ));
-            }
-            let mut line = lengths(pa.clone());
-            line.extend(lengths(pb.clone()));
-            let mut segment = vec![
-                text(1),
-                text(1),
-                text(0),
-                text(0),
-                text(1),
-                text(0),
-                text(0),
-                text(0),
-                text(1),
-                text(1),
-                text(1),
-                text(1),
-            ];
-            segment.extend(line);
-            segment.extend([text(0), text(1), text(0), text(0), text(0)]);
-            let curve = self.graph.add(126, 0, segment);
-            let seam = self.edge_rows.len() / 5 + 1;
-            self.edge_rows.extend([
-                curve.into(),
-                self.vertex_list.into(),
-                a.into(),
-                self.vertex_list.into(),
-                b.into(),
-            ]);
-            self.seams += 1;
-            // IGES 192/194 use degrees for U. Integer 0 and 360 encode a
-            // full period exactly, without a rounded value of pi.
-            let mut levels = Vec::new();
-            let (origin, axis, reference) = match self.model.geom().surface(f.surface).clone() {
-                Surface::Cylinder(c) => (c.origin, c.axis, c.ref_dir),
-                Surface::Cone(c) => (c.apex, c.axis, c.ref_dir),
-                _ => unreachable!(),
-            };
-            let origin = self.origin(&origin)?;
-            let axis = self.unit(&axis)?;
-            let reference = self.unit(&reference)?;
-            for v in [a, b] {
-                let d = ex::sub(&self.points[v - 1], &origin);
-                let height = ex::dot(&d, &axis);
-                let radial = std::array::from_fn(|i| &d[i] - &(&height * &axis[i]));
-                let off = ex::bound(&ex::cross(&radial, &reference));
-                if !self.settles(off) || ex::dot(&radial, &reference) <= Rational::zero() {
-                    return Err(IgesError::UnrepresentableDefinition(
-                        "periodic seam differs from the retained reference ray",
-                    ));
-                }
-                let level = if matches!(self.model.geom().surface(f.surface), Surface::Cylinder(_))
-                {
-                    self.shortened(height)?
-                } else {
-                    let squared = ex::dot(&d, &d);
-                    let root = Real::from(squared).sqrt();
-                    let ball = self.dec.enclose_at(&root, 160)?;
-                    let (lower, _) = ball.mid().to_decimal_bounds(25);
-                    let q = Rational::parse(&lower).unwrap();
-                    let mut error = (&q - &ball.lo()).abs().max((&q - &ball.hi()).abs());
-                    match self.dec.compare(&root, &Real::from(q.clone())) {
-                        Outcome::ProvenCoincident(_) => error = Rational::zero(),
-                        Outcome::Refused(refusal) => return Err(refusal.into()),
-                        _ => {}
-                    }
-                    self.trim_error = self.trim_error.clone().max(error);
-                    q
-                };
-                levels.push(level);
-            }
-            if levels[0] == levels[1] {
-                return Err(IgesError::UnrepresentableDefinition(
-                    "rounded periodic domain collapsed",
-                ));
-            }
-            let Loop::Coedges(cs) = self.model.loop_(f.loops[0]) else {
-                unreachable!()
-            };
-            let Curve::Circle(first_circle) = self
-                .model
-                .geom()
-                .curve(self.model.edge(self.model.coedge(cs[0]).edge).curve)
-            else {
-                unreachable!()
-            };
-            let circle_normal = first_circle.normal.clone();
-            let circle_normal = self.unit(&circle_normal)?;
-            let agrees = ex::dot(&circle_normal, &axis) > Rational::zero();
-            let ua = if uses[0].1 == agrees { 0 } else { 360 };
-            let ub = 360 - ua;
-            let mut values = vec![4usize.into()];
-            for ((index, orientation), (u0, v0, u1, v1)) in [
-                (uses[0], (ua, levels[0].clone(), ub, levels[0].clone())),
-                ((seam, true), (ub, levels[0].clone(), ub, levels[1].clone())),
-                (uses[1], (ub, levels[1].clone(), ua, levels[1].clone())),
-                (
-                    (seam, false),
-                    (ua, levels[1].clone(), ua, levels[0].clone()),
-                ),
-            ] {
-                // Parameter curves follow the LOOP direction (IGES 508).
-                // A bounded degree-one curve keeps a positive parameter range
-                // when the reader reverses a coedge; an infinite type-110 line
-                // reverses its range to [-L,0] and breaks shared SameRange data.
-                let end = if index == seam {
-                    Rational::one()
-                } else {
-                    let pi = catallax_numbers::Ball::pi_checked(160, self.dec)?;
-                    let tau = &pi + &pi;
-                    let (t, _) = tau.mid().to_decimal_bounds(17);
-                    let t = Rational::parse(&t).unwrap();
-                    let angle_error = (&t - &tau.lo()).abs().max((&t - &tau.hi()).abs());
-                    self.parameter_error =
-                        self.parameter_error.clone().max(&self.bound * &angle_error);
-                    t
-                };
-                let end = ex::decimal(&end)?;
-                let pc = self.graph.add(
-                    126,
-                    0,
-                    vec![
-                        text(1),
-                        text(1),
-                        text(1),
-                        text(0),
-                        text(1),
-                        text(0),
-                        text(0),
-                        text(0),
-                        text(&end),
-                        text(&end),
-                        text(1),
-                        text(1),
-                        text(u0),
-                        Value::Length(v0),
-                        text(0),
-                        text(u1),
-                        Value::Length(v1),
-                        text(0),
-                        text(0),
-                        text(end),
-                        text(0),
-                        text(0),
-                        text(1),
-                    ],
-                );
-                values.extend([
-                    0usize.into(),
-                    self.edge_list.into(),
-                    index.into(),
-                    usize::from(orientation).into(),
-                    1usize.into(),
-                    1usize.into(),
-                    pc.into(),
-                ]);
-            }
-            loops.push(self.graph.add(508, 1, values));
-        } else if periodic {
-            loops.push(self.axial_sector(&f)?);
-        } else {
-            for lp in &f.loops {
-                let mut values = vec![];
-                match self.model.loop_(*lp).clone() {
-                    Loop::Vertex(v) => {
-                        let v = self.vertex(v)?;
-                        values.extend([
-                            1usize.into(),
-                            1usize.into(),
-                            self.vertex_list.into(),
-                            v.into(),
-                            1usize.into(),
-                            0usize.into(),
-                        ]);
-                    }
-                    Loop::Coedges(mut cs) => {
-                        if f.sense == Sense::Reversed {
-                            cs.reverse();
-                        }
-                        values.push(cs.len().into());
-                        for c in cs {
-                            let c = self.model.coedge(c).clone();
-                            let (e, same) = self.edge(c.edge)?;
-                            let orient =
-                                ((c.sense == Sense::Same) == same) == (f.sense == Sense::Same);
-                            values.extend([
-                                0usize.into(),
-                                self.edge_list.into(),
-                                e.into(),
-                                usize::from(orient).into(),
-                                0usize.into(),
-                            ]);
-                        }
-                    }
-                }
-                loops.push(self.graph.add(508, 1, values));
-            }
+        let unrolled = if axial { self.unroll(&f)? } else { None };
+        match unrolled {
+            Some(wires) => loops.extend(wires),
+            None => loops.extend(self.loops(&f)?),
         }
         let s = self.surface(f.surface)?;
         // Catallax boundaries have no distinguished outer loop; IGES permits
@@ -1358,6 +948,33 @@ impl Exporter<'_> {
     }
     fn shell(&mut self, id: ShellId) -> Result<usize, IgesError> {
         let faces = self.model.shell(id).faces.clone();
+        // The faces on cylinders and cones come first: a seam says where the
+        // vertex of a ring it reaches has to be, and where an arc is cut.
+        let axial = faces
+            .iter()
+            .copied()
+            .filter(|f| {
+                let surface = self.model.geom().surface(self.model.face(*f).surface);
+                matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
+            })
+            .collect::<Vec<_>>();
+        let mut once = BTreeSet::new();
+        for &f in &axial {
+            for lp in &self.model.face(f).loops {
+                if let Loop::Coedges(cs) = self.model.loop_(*lp) {
+                    for c in cs {
+                        let edge = self.model.coedge(*c).edge;
+                        if !once.insert(edge) {
+                            self.between.insert(edge);
+                        }
+                    }
+                }
+            }
+        }
+        let mut written = BTreeMap::new();
+        for f in axial {
+            written.insert(f, self.face(f)?);
+        }
         let mut values = vec![faces.len().into()];
         let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
         for f in faces {
@@ -1368,7 +985,10 @@ impl Exporter<'_> {
                     }
                 }
             }
-            let entity = self.face(f)?;
+            let entity = match written.get(&f) {
+                Some(&entity) => entity,
+                None => self.face(f)?,
+            };
             if let Some(style) = self.styles.get(&f) {
                 self.graph.style(entity, style)?;
             }

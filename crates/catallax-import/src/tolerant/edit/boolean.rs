@@ -13,6 +13,7 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::apart::{Border, meeting};
+use super::bound::agree;
 use super::chart::{Chart, Side};
 use super::check;
 use super::geom::{
@@ -885,6 +886,10 @@ fn one_surface(
     }
     if let Some(same) = surfaces[0].same_over(surfaces[1], bounds, CONTACT) {
         return Ok(same);
+    }
+    // The first face is asked the same first of all below.
+    if agree(surfaces[1], surfaces[0], CONTACT) {
+        return Ok(true);
     }
     for (side, face) in [(0, a), (1, b)] {
         let (read, surface) = (reads[side], surfaces[1 - side]);
@@ -2297,8 +2302,27 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         return Ok(Glued::Lost);
     };
     cuts.open = true;
-    // Nothing looked for a crossing of a strip with the faces beside it. So
-    // there must be none.
+    let made = fitted(body, sheet, &mut cuts, near, dec);
+    // A sheet that does not take the place of anything is none, whatever it
+    // meets, and the proof that it meets nothing costs far more than its cuts.
+    if matches!(made, Ok(Glued::Short(_) | Glued::Wide | Glued::Lost)) {
+        return made;
+    }
+    Ok(match crossed(body, sheet, &cuts, dec)? {
+        Some(p) => Glued::Crossed(p),
+        None => made?,
+    })
+}
+
+/// Where a sheet meets a face beside it off their common border, or no proof was
+/// found that it does not. Nothing looked for a crossing of the two, so there must
+/// be none.
+fn crossed(
+    body: &Solid,
+    sheet: &Sheet,
+    cuts: &Cuts<'_>,
+    dec: &mut Decider,
+) -> Result<Option<V>, Refusal> {
     let [own, strips] = &cuts.work.reads;
     for a in 0..body.faces.len() {
         for b in 0..sheet.solid.faces.len() {
@@ -2314,11 +2338,23 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
                 give: 1e-4 + loose.fold(0.0, f64::max),
             };
             let met = meeting([own, strips], [a, b], Some(border), dec)?;
-            if let Some(p) = met {
-                return Ok(Glued::Crossed(p));
+            if met.is_some() {
+                return Ok(met);
             }
         }
     }
+    Ok(None)
+}
+
+/// [`glue`] with the body and the sheet cut along each other. What the sheet
+/// meets beside its borders is left to [`crossed`].
+fn fitted(
+    body: &Solid,
+    sheet: &Sheet,
+    cuts: &mut Cuts<'_>,
+    near: Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<Glued, Refusal> {
     let of = |cuts: &Cuts<'_>, side: usize, dec: &mut Decider| {
         let mut all = Vec::new();
         for (face, across) in cuts.inner[side].iter().enumerate() {
@@ -2327,7 +2363,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         }
         Ok::<_, Refusal>(all)
     };
-    let mut new = of(&cuts, 1, dec)?;
+    let mut new = of(cuts, 1, dec)?;
     // A part on the wrong side of an edge laid across its face is none.
     let wrong: BTreeSet<(usize, Dart)> = sheet
         .laid
@@ -2422,7 +2458,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     for (region, _) in new.iter().zip(&used).filter(|(_, used)| **used) {
         cut.extend(region.loops.iter().flatten().map(|d| d.piece));
     }
-    let old = of(&cuts, 0, dec)?;
+    let old = of(cuts, 0, dec)?;
     let of_old = borders(&old);
     let mut gone = vec![false; old.len()];
     let mut kept = vec![false; old.len()];

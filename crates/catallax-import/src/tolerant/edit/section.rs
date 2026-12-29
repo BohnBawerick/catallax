@@ -3,7 +3,7 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::bound::{Gap, gap, same_knots_gap};
+use super::bound::{Gap, agree, gap};
 use super::geom::{
     Bounds, Curve, Foot, Frame, Node, Part, Spline, Surface, V, add, along, aslant, cross, dist,
     dot, mid, mul, norm, square_to, sub, unit,
@@ -1821,7 +1821,7 @@ pub(crate) enum Held {
 ///
 /// Points say only that a face does not lie there. That it does is told by
 /// [`gap`] for whole parts, and a part that is not told is halved. Two splines
-/// on the same knots are told from their controls alone. Where parts are still
+/// that share their parameters are told from their controls alone. Where parts are still
 /// not told after `MOST` of them the answer is no, which leaves the two to the
 /// search for the curves they share: that is slower and never drops one.
 pub(crate) fn lies_in(
@@ -1833,7 +1833,7 @@ pub(crate) fn lies_in(
 ) -> Result<bool, Refusal> {
     const MOST: usize = 30_000;
     let least = 1e-2 * bounds.size();
-    if same_knots_gap(over, other).is_some_and(|gap| gap <= TOUCH) {
+    if agree(over, other, TOUCH) {
         return Ok(true);
     }
     let mut stack = over.parts_in(bounds);
@@ -2525,6 +2525,23 @@ mod tests {
                 assert!(!lies(&dent, &plane), "{i} {j} {deep}");
                 assert!(!lies(&dent, &wall(24, |_, _| 0.0)), "{i} {j} {deep}");
             }
+        }
+    }
+
+    /// A surface carried on past its borders is the one it was made from as far as
+    /// that goes, and the two are told to be one from their controls. A dent
+    /// anywhere, however shallow, is told too, and so is what only one of them has.
+    #[test]
+    fn a_surface_carried_on_is_the_one_it_was_made_from() {
+        let lift = |i: usize, j: usize| 0.2 * ((3 * i + 5 * j) % 7) as f64;
+        let own = wall(9, lift);
+        let longer = own.carried_on(1.0).unwrap();
+        assert!(agree(&own, &longer, TOUCH));
+        assert!(!agree(&longer, &own, TOUCH));
+        for at in [(0, 0), (4, 6), (8, 3)] {
+            let dent = |i: usize, j: usize| if (i, j) == at { 1e-4 } else { 0.0 };
+            let other = wall(9, |i, j| lift(i, j) + dent(i, j));
+            assert!(!agree(&other, &longer, TOUCH), "{at:?}");
         }
     }
 

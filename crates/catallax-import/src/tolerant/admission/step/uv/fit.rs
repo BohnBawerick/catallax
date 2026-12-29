@@ -1,12 +1,28 @@
 //! Fit a missing face copy in the native curve parameter. Do not replace a
 //! file pcurve, or publish a fit that missed the edge's measured allowance.
+//!
+//! **At a pole** one parameter goes round while the edge hardly moves. Every miss is
+//! measured in space, so the closer a place is to the pole the less its angle has to be
+//! right, and halving a stretch always ends: an edge that passes a pole at a distance
+//! takes about one more halving each time the distance is halved. An edge that ends at
+//! one arrives at the angle it has just before. A reader that gets no curve there looks
+//! for the edge itself, and can take the rest of the surface for the face.
 use super::*;
 use crate::tolerant::admission::ReparametrisedTrace;
-use crate::tolerant::native::Binary64Carrier;
+use crate::tolerant::native::{Binary64Carrier, NativeLocation, NativeSurface};
 
 type Station = (f64, [f64; 2]);
 
-struct Fit {
+/// Stretches of one edge at most, and how often one is halved. A stretch of a
+/// millimetre is down to the least tolerance after half as many halvings.
+const SPANS: usize = 4096;
+const DEEP: u8 = 40;
+
+/// How much further from the edge than its surface is a path may be, in millimetres.
+const SLACK: f64 = 5e-8;
+
+struct Fit<'a> {
+    native: &'a NativeSurface,
     curve: Binary64Carrier,
     surface: Binary64Carrier,
     curve_work: u64,
@@ -17,7 +33,7 @@ struct Fit {
     trace: ReparametrisedTrace,
 }
 
-impl Fit {
+impl Fit<'_> {
     fn inside(&self, mut uv: [f64; 2]) -> [f64; 2] {
         for (x, [lo, hi]) in uv.iter_mut().zip(self.limits) {
             *x = crate::geometry_source::rules::held(*x, [lo, hi]);
@@ -26,8 +42,8 @@ impl Fit {
     }
 
     // Refinement starts between two admitted stations, not on a global
-    // projection grid. A singular or stalled step leaves the previous seed
-    // for the independent correspondence check below.
+    // projection grid. Where steps from there do not arrive, as beside a pole, the
+    // surface's own search does. What either finds is checked below.
     fn project(&self, t: f64, mut uv: [f64; 2], dec: &mut Decider) -> Result<[f64; 2], Error> {
         dec.charge_work(self.curve_work)?;
         let (point, _) = self.curve.evaluate([t, 0.]);
@@ -77,7 +93,70 @@ impl Fit {
                 uv[1] + (uu * dv - uv_dot * du) / det,
             ]);
         }
+        if error > self.tolerance * 0.01 {
+            let seed = NativeLocation {
+                chart: 0,
+                parameters: best,
+            };
+            let found = self.native.project(point, Some(seed), dec)?;
+            if found.residual_mm < error {
+                best = self.inside(found.location.parameters);
+            }
+        }
         Ok(best)
+    }
+
+    // Whether the surface comes no nearer to a place of the edge than the path does. The
+    // allowance is what the edge was measured to miss its surface by at some places, and
+    // it can miss it by a little more between two of them.
+    fn nearest(
+        &self,
+        t: f64,
+        uv: [f64; 2],
+        point: &[f64; 3],
+        gap: f64,
+        dec: &mut Decider,
+    ) -> Result<bool, Error> {
+        if gap > 2. * self.tolerance {
+            return Ok(false);
+        }
+        let foot = self.project(t, uv, dec)?;
+        dec.charge_work(self.surface_work)?;
+        Ok(gap - distance(&self.surface.evaluate(foot).0, point) <= SLACK)
+    }
+
+    // An edge that ends where the surface collapses has any angle there. Gives it the
+    // one that the edge comes by, from a place just before the end, and that place.
+    fn arriving(
+        &self,
+        (t, mut uv): Station,
+        (inner, near): Station,
+        dec: &mut Decider,
+    ) -> Result<(Station, Option<Station>), Error> {
+        let Some(axis) = self.collapsed(uv, dec)? else {
+            return Ok(((t, uv), None));
+        };
+        let end = self.curve.evaluate([t, 0.]).0;
+        let away = |t: f64| distance(&self.curve.evaluate([t, 0.]).0, &end);
+        let reach = 64. * self.tolerance;
+        if away(inner) <= reach {
+            uv[axis] = near[axis];
+            return Ok(((t, uv), None));
+        }
+        let (mut at, mut beside) = (t, inner);
+        dec.charge_work(60 * self.curve_work)?;
+        for _ in 0..60 {
+            let middle = 0.5 * (at + beside);
+            if away(middle) < reach {
+                at = middle;
+            } else {
+                beside = middle;
+            }
+        }
+        let place = self.project(beside, near, dec)?;
+        uv[axis] = place[axis];
+        let between = beside > t.min(inner) && beside < t.max(inner);
+        Ok(((t, uv), between.then_some((beside, place))))
     }
 
     // The parameter along which the surface collapses at uv, such as
@@ -112,7 +191,7 @@ impl Fit {
         depth: u8,
         dec: &mut Decider,
     ) -> Result<bool, Error> {
-        if self.trace.spans == 512 || depth == 12 {
+        if self.trace.spans == SPANS || depth == DEEP {
             return Ok(false);
         }
         let (lo, a) = start;
@@ -135,7 +214,7 @@ impl Fit {
                 return Ok(false);
             }
             maximum = maximum.max(gap);
-            if maximum > self.tolerance {
+            if gap > self.tolerance && !self.nearest(at(s), uv, &point, gap, dec)? {
                 let mid = at(0.5);
                 if s <= 0. || s >= 1. || mid <= lo || mid >= hi {
                     return Ok(false);
@@ -190,6 +269,7 @@ impl Writer<'_> {
             }];
             (sample.curve.parameters[0], sample.surface.parameters)
         };
+        let native = surface;
         let (curve, surface) = (curve.binary64(), surface.binary64());
         let limits = std::array::from_fn(|i| {
             let [lo, hi] = surface.extent(i);
@@ -201,12 +281,13 @@ impl Writer<'_> {
             .map(|sample| sample.residual_mm)
             .fold(0_f64, f64::max);
         let mut fit = Fit {
+            native,
             curve_work: curve.work(),
             surface_work: surface.work(),
             limits,
             curve,
             surface,
-            tolerance: edge.tolerance_mm().to_f64_nearest().min(residual + 1e-8),
+            tolerance: edge.tolerance_mm().to_f64_nearest().min(residual + SLACK),
             trace: ReparametrisedTrace {
                 degree: 3,
                 controls: Vec::new(),
@@ -225,22 +306,31 @@ impl Writer<'_> {
                 converged: 0,
             },
         };
-        // A trace through a point where the surface collapses turns there in
-        // UV and has no smooth copy. One that ends there takes the collapsed
-        // parameter from its next station, or a reader's projection would not
-        // meet it. Leave both to the reader.
-        let stations: Vec<[f64; 2]> = (0..trim.samples.len()).map(|i| station(i).1).collect();
-        if !clear_of_collapse(&stations, |uv| fit.collapsed(uv, dec))? {
-            return Ok(None);
+        // A station right at a pole has any angle, and the edge says its own on
+        // either side.
+        let count = trim.samples.len();
+        let mut stations = Vec::with_capacity(count + 2);
+        for i in 0..count {
+            let own = station(i);
+            if i == 0 || i + 1 == count || fit.collapsed(own.1, dec)?.is_none() {
+                stations.push(own);
+            }
         }
-        let mut a = fit.endpoint(station(0), station(1));
+        let last = stations.len() - 1;
+        let (first, after) = fit.arriving(stations[0], stations[1], dec)?;
+        let (end, before) = fit.arriving(stations[last], stations[last - 1], dec)?;
+        (stations[0], stations[last]) = (first, end);
+        stations.splice(last..last, before);
+        stations.splice(1..1, after);
+        let last = stations.len() - 1;
+        let mut a = fit.endpoint(stations[0], stations[1]);
         fit.trace.controls.push(a.1);
         fit.trace.knots.extend([a.0; 4]);
-        for i in 1..trim.samples.len() {
-            let b = if i + 1 == trim.samples.len() {
-                fit.endpoint(station(i), a)
+        for (i, own) in stations.iter().enumerate().skip(1) {
+            let b = if i == last {
+                fit.endpoint(*own, a)
             } else {
-                station(i)
+                *own
             };
             if b.0 <= a.0 {
                 return Ok(None);
@@ -285,30 +375,6 @@ fn collapsed_axis(
     (0..2).find(|&axis| speeds[axis] <= 1e-6 * speeds[1 - axis])
 }
 
-// Whether a trace through these stations has a smooth copy that meets a
-// reader's projection: no inner station where the surface collapses, and an
-// end there whose collapsed parameter is its next station's.
-fn clear_of_collapse(
-    stations: &[[f64; 2]],
-    mut collapsed: impl FnMut([f64; 2]) -> Result<Option<usize>, Error>,
-) -> Result<bool, Error> {
-    let count = stations.len();
-    for (i, &uv) in stations.iter().enumerate() {
-        let Some(axis) = collapsed(uv)? else {
-            continue;
-        };
-        let next = match i {
-            0 if count > 1 => stations[1],
-            _ if i + 1 == count && count > 1 => stations[i - 1],
-            _ => return Ok(false),
-        };
-        if (next[axis] - uv[axis]).abs() > 1e-9 * (1. + uv[axis].abs()) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,20 +399,5 @@ mod tests {
         assert_eq!(collapsed_axis(sphere, LIMITS, [1., 0.5]), None);
         assert_eq!(collapsed_axis(horn, LIMITS, [2., PI]), Some(0));
         assert_eq!(collapsed_axis(horn, LIMITS, [2., 1.]), None);
-    }
-
-    #[test]
-    fn a_trace_through_a_pole_or_leaving_one_on_another_meridian_is_not_fitted() {
-        let check = |stations: &[[f64; 2]]| {
-            clear_of_collapse(stations, |uv| Ok(collapsed_axis(sphere, LIMITS, uv))).unwrap()
-        };
-        // A meridian from the north pole keeps its longitude there.
-        assert!(check(&[[1., FRAC_PI_2], [1., 1.], [1., 0.5]]));
-        // A great circle through the south pole turns there in UV.
-        assert!(!check(&[[1., -1.], [1., -FRAC_PI_2], [1. + PI, -1.]]));
-        // A trace that leaves the pole on another longitude than its end's.
-        assert!(!check(&[[0.08, FRAC_PI_2], [PI, 1.], [PI, 0.5]]));
-        // A parallel never meets a pole.
-        assert!(check(&[[0., 0.5], [1., 0.5], [2., 0.5]]));
     }
 }

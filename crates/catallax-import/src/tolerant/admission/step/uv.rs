@@ -722,6 +722,78 @@ impl<'a> Writer<'a> {
         Ok(basis)
     }
 
+    /// The curve on a face of a line that was drawn anew between the edge's corners. It
+    /// counts its length from the first corner, as the line that is written does.
+    fn drawn(
+        &mut self,
+        builder: &mut Builder<'_>,
+        edge: &super::super::super::TolerantEdge,
+        surface_id: u64,
+        trim: &NativeTrim,
+        dec: &mut Decider,
+    ) -> Result<Option<u64>, Error> {
+        let (crate::Curve::Line(origin, way), Some(surface)) =
+            (&edge.curve, self.import.native_surface(surface_id))
+        else {
+            return Ok(None);
+        };
+        let start = origin.each_ref().map(Rational::to_f64_nearest);
+        let sign = if edge.curve_same_sense { 1.0 } else { -1.0 };
+        let way = way.each_ref().map(|x| sign * x.to_f64_nearest());
+        let mut ends = [trim.samples.first(), trim.samples.last()]
+            .map(|sample| sample.expect("admitted native trim").surface.parameters);
+        let place = |uv: [f64; 2], dec: &mut Decider| {
+            let location = surface.location(uv)?;
+            Ok::<_, Error>(surface.sample(location, dec)?.point_mm)
+        };
+        let end: [f64; 3] = std::array::from_fn(|i| start[i] + way[i]);
+        let first = place(ends[0], dec)?;
+        if distance(&first, &start) > distance(&first, &end) {
+            ends.reverse();
+        }
+        // The end at a tip has any angle. The line has the one it comes by.
+        for (own, other) in [(0, 1), (1, 0)] {
+            let turned = [ends[other][0], ends[own][1]];
+            let gap = distance(&place(ends[own], dec)?, &place(turned, dec)?);
+            if gap <= 1e-9 {
+                ends[own] = turned;
+            }
+        }
+        let mut maximum: f64 = 0.0;
+        const PLACES: u8 = 16;
+        for k in 0..=PLACES {
+            dec.charge_work(1)?;
+            let t = f64::from(k) / f64::from(PLACES);
+            let on = std::array::from_fn(|i| start[i] + t * way[i]);
+            maximum = maximum.max(distance(
+                &place(interpolate(ends[0], ends[1], t), dec)?,
+                &on,
+            ));
+        }
+        if maximum > edge.tolerance_mm().to_f64_nearest().max(1e-7) {
+            return Ok(None);
+        }
+        let unit = self.import.source.mm_per_unit.to_f64_nearest();
+        let long = sign * distance(&start, &end) / unit;
+        let mut points = vec![(ends[0], 0.0), (ends[1], long)];
+        if long < 0.0 {
+            points.reverse();
+        }
+        self.checks.push(SampledCheck {
+            body: trim.body.clone(),
+            scope: format!("{}:{}", trim.face, edge.name),
+            check: "export.drawn-line-uv-sampled-correspondence",
+            samples: usize::from(PLACES) + 1,
+            maximum_residual_mm: maximum,
+            converged: usize::from(PLACES) + 1,
+        });
+        Ok(Some(self.spline(
+            builder,
+            surface_id,
+            points.into_iter(),
+        )?))
+    }
+
     fn affine(
         &mut self,
         builder: &mut Builder<'_>,
@@ -884,6 +956,8 @@ impl<'a> Writer<'a> {
             surfaces.push(surface);
             let curve = if self.over_a_start(&trim.face, surface) {
                 None
+            } else if edge.redrawn {
+                self.drawn(builder, edge, surface, trim, dec)?
             } else if let Some(projected) = &trim.projected {
                 Some(self.projected(builder, surface, projected)?)
             } else if let Some(copy) = &trim.reparametrised {

@@ -1373,6 +1373,29 @@ fn admit_rounds(
                 });
             }
             let mut body = repaired.candidate;
+            // The record of a file is of its edges as they are.
+            if recorded.is_none() {
+                for seam in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
+                    let (scope, code, detail) = match seam {
+                        healing::slits::Loose::Redrawn(name) => (
+                            name,
+                            "loose-seam-redrawn",
+                            "It ended beside the tip of its cone, and is drawn to the tip.",
+                        ),
+                        healing::slits::Loose::Dropped(name) => (
+                            name,
+                            "loose-seam-dropped",
+                            "It ends beside the point where its surface closes, so it is a slit in the face and no edge of the part.",
+                        ),
+                    };
+                    evidence.warnings.push(NativeWarning {
+                        body: Some(body.name.clone()),
+                        scope,
+                        code,
+                        detail: detail.into(),
+                    });
+                }
+            }
             let mut gaps = Vec::new();
             let counts = match (round, recorded) {
                 (Round::Plain, _) => {

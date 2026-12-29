@@ -1004,21 +1004,15 @@ fn outlines(
             let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
             (along == boundary.orientation) == face.same_sense
         };
-        // What the last listed use of each edge is, and how often the face
-        // uses the edge. On a spline surface the face's sense is not counted
-        // for the listing ("write::listed").
+        // Whether the last listed use of each edge goes the edge's way, and how
+        // often the face uses the edge.
         let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
             for listed in &boundary.edges {
                 let along = listed.forward == body.edges()[listed.edge].curve_same_sense;
-                let last = if patch {
-                    along == boundary.orientation
-                } else {
-                    ahead(boundary, listed)
-                };
-                closing.insert(listed.edge, last);
+                closing.insert(listed.edge, along == boundary.orientation);
                 *used.entry(listed.edge).or_default() += 1;
             }
         }
@@ -1146,8 +1140,14 @@ fn outlines(
                             }
                             // The use listed last goes the seam's way on a
                             // cylinder, a cone, a ball or a ring, and against
-                            // it on any other surface ("write::listed").
-                            if closing.get(&usage.edge) != Some(&surface.is_round()) {
+                            // it on any other surface ("write::listed"). The
+                            // face's sense is not counted on a spline surface, nor
+                            // for a seam that ends in the tip of a cone.
+                            let tipped = ends_at_pole && surface.tip().is_some();
+                            let last = closing
+                                .get(&usage.edge)
+                                .map(|own| *own == (patch || tipped || face.same_sense));
+                            if last != Some(surface.is_round()) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

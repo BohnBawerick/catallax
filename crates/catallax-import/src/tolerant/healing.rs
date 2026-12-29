@@ -18,6 +18,7 @@ pub(crate) mod constructed;
 mod corners;
 mod native_sewing;
 mod sewing;
+pub(crate) mod slits;
 mod wire;
 pub(crate) use native_sewing::Source as NativeSource;
 

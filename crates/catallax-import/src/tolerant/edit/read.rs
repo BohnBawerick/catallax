@@ -8,7 +8,7 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, dist, dot};
+use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, along, dist, dot};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep, rules};
@@ -517,6 +517,7 @@ pub(super) fn split(solid: &mut Solid, edge: usize, mut places: Vec<f64>) {
 /// [`super::sides`] has seen to it.
 fn settle(solid: &mut Solid) -> Result<(), Refusal> {
     own_halves(solid);
+    own_tips(solid);
     solid
         .check_closed()
         .map_err(|why| unread(format!("the opened body is not closed: {why}")))
@@ -541,6 +542,44 @@ fn own_halves(solid: &mut Solid) {
                 r: -r,
                 slope: -slope,
             });
+        }
+    }
+}
+
+/// Gives every cone's face that holds the tip a corner there. A body may leave it out:
+/// the boundary goes round the axis once and nothing else says that the face goes on to
+/// the tip. What moves the face has to know that it has one.
+fn own_tips(solid: &mut Solid) {
+    let Solid {
+        vertices,
+        edges,
+        faces,
+        ..
+    } = solid;
+    for face in faces {
+        let Surface::Cone { f, r, slope } = &*face.surface else {
+            continue;
+        };
+        let tip = along(f.o, f.z, -r / slope);
+        let mut round = 0.0;
+        let mut at_tip = !face.points.is_empty();
+        for u in face.loops.iter().flatten() {
+            let e = &edges[u.edge];
+            at_tip |= (e.ends.iter()).any(|v| dist(vertices[*v].p, tip) <= 1e-6 + vertices[*v].tol);
+            const STEPS: u8 = 64;
+            let angle = |k: u8| {
+                let part = f64::from(k) / f64::from(STEPS);
+                let l = f.local(e.curve.point(e.range[0] + (e.range[1] - e.range[0]) * part));
+                libm::atan2(l[1], l[0])
+            };
+            let turned: f64 = (0..STEPS)
+                .map(|k| libm::remainder(angle(k + 1) - angle(k), std::f64::consts::TAU))
+                .sum();
+            round += if u.forward { turned } else { -turned };
+        }
+        if !at_tip && round.abs() > std::f64::consts::PI {
+            vertices.push(Vertex { p: tip, tol: 0.0 });
+            face.points.push(vertices.len() - 1);
         }
     }
 }

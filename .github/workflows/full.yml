@@ -40,7 +40,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -88,7 +87,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -112,7 +110,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -180,7 +177,6 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" "${base:-HEAD~1}"
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:

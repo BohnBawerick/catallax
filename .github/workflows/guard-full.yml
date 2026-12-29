@@ -35,8 +35,6 @@ jobs:
           base=${BASE:-$(git rev-list -1 --before='7 days ago' HEAD)}
           git worktree add --detach .guard-base "$(git rev-parse --verify --quiet "origin/$base" || echo "$base")"
       - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
       - uses: Swatinem/rust-cache@v2
       # Each with its own probe: today's may call what the older engine does not have.
       - name: Runner on this branch and on the base

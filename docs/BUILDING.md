@@ -1,6 +1,6 @@
 # Building and verification
 
-Run these commands from the repository root with a Rust toolchain supporting edition 2024. Save the [complete legacy question example](JUDGE-INTERFACE.md#a-complete-example) as `question.json` before running `check` or `answer`. Recipe questions use the separate verification CLI.
+Run these commands from the repository root with a Rust toolchain supporting edition 2024. Every workflow uses the one version pinned in [`action.yml`](../.github/actions/rust-toolchain/action.yml); take the same for `ci/run lint`, since each version's clippy judges other lines. Save the [complete legacy question example](JUDGE-INTERFACE.md#a-complete-example) as `question.json` before running `check` or `answer`. Recipe questions use the separate verification CLI.
 
 ```sh
 cargo build --release -p catallax-cli --bins

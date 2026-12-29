@@ -126,7 +126,8 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         of.push(first..strands.len());
     }
     let chart = read.chart(face);
-    let (left, either) = chart.parted(&strands, &seams)?;
+    let loose = |edge: usize| read.solid.edges[edge].tol;
+    let (left, either) = chart.parted(&strands, &seams, &loose)?;
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
@@ -142,6 +143,27 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             Some(first)
         };
         wrong.push(own_way == Some(false));
+    }
+    // A vertex on its own is a bound as well, and a place in the face. It has no way
+    // round that a writer could get wrong.
+    let near = own.loops.iter().flatten();
+    let near = near.fold(1e-5, |most: f64, used| {
+        most.max(read.solid.edges[used.edge].tol)
+    });
+    if either
+        && let Some(held) = own.points.iter().find_map(|point| {
+            let part = strands.iter().zip(&left).flat_map(|(row, left)| {
+                row.iter()
+                    .map(|(piece, forward)| (*piece, *forward == *left))
+            });
+            chart.within(read.solid.vertices[*point].p, &part.collect(), near)
+        })
+    {
+        let wrong = wrong.into_iter().map(|own| own == held).collect();
+        return Some(Region {
+            wrong,
+            either: false,
+        });
     }
     Some(Region { wrong, either })
 }
@@ -685,7 +707,8 @@ impl Lines<'_> {
                 }
             }
         }
-        Ok(if odd > 0 { Told::Odd } else { Told::Nothing })
+        // Fewer than that say nothing, as one line does not.
+        Ok(Told::Nothing)
     }
 
     /// How far a face may be from where it is drawn.

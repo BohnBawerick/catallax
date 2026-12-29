@@ -1751,6 +1751,26 @@ impl Surface {
             _ => [Some(TAU), None],
         }
     }
+    /// What each parameter comes back to its start after: the period where it has one,
+    /// and all of a spline that ends where it starts.
+    pub fn turns(&self) -> [Option<f64>; 2] {
+        match self {
+            Self::Patch(patch) => {
+                let (closed, d) = (patch.closed(), patch.domain());
+                std::array::from_fn(|i| closed[i].then(|| d[i][1] - d[i][0]))
+            }
+            Self::Revolution { curve, f, range } => {
+                let [round, along] = self.periods();
+                let whole = || {
+                    let [from, to] = range.map(|v| curve.point(v));
+                    let closes = range[1] > range[0] && dist(from, to) < 1e-6;
+                    (closes && !on_axis(curve, f, range[0])).then(|| range[1] - range[0])
+                };
+                [round, along.or_else(whole)]
+            }
+            _ => self.periods(),
+        }
+    }
     /// The same surface with nothing of its parameters singular near some
     /// points. A ball has no axis of its own, so its poles can stand anywhere.
     pub fn away_from(&self, points: &[V]) -> Self {

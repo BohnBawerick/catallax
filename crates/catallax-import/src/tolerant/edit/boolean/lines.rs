@@ -76,10 +76,11 @@ pub(in crate::tolerant::edit) fn parted(
             continue;
         };
         let curve = Arc::new(curve);
+        let comes_back = surface.turns()[line.way].is_some();
         let (range, closed) = match (&**surface, surface.periods()[line.way]) {
             (_, Some(turn)) => ([0.0, turn], true),
-            (Surface::Patch(p), None) => (p.domain()[line.way], p.closed()[line.way]),
-            (Surface::Revolution { range, .. }, None) => (*range, false),
+            (Surface::Patch(p), None) => (p.domain()[line.way], comes_back),
+            (Surface::Revolution { range, .. }, None) => (*range, comes_back),
             _ => continue,
         };
         let mut at: Vec<(f64, usize)> = Vec::new();

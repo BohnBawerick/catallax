@@ -1450,10 +1450,7 @@ impl Build<'_> {
                 weights: face.surface.weights,
                 samples: Default::default(),
             };
-            let closed = match &*solid.faces[f].surface {
-                Surface::Patch(own) => own.closed(),
-                own => own.periods().map(|turn| turn.is_some()),
-            };
+            let closed = solid.faces[f].surface.turns().map(|turn| turn.is_some());
             if let Surface::Patch(_) = &*solid.faces[f].surface {
                 close(&mut patch, closed);
             }

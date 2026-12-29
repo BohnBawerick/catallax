@@ -1378,17 +1378,12 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 // boundary that crosses one goes on a whole turn away, and
                 // the next path's start is held against the last one's end
                 // on the last one's turn.
-                let wide = |i: usize| match &written {
-                    Surface::Patch(p) if p.closed()[i] => Some(p.domain()[i][1] - p.domain()[i][0]),
-                    Surface::Patch(_) => None,
-                    _ => shape.periods[i],
-                };
                 let by: Uv = std::array::from_fn(|i| {
-                    wide(i).map_or(0.0, |wide| ((a[i] - far[i]) / wide).round() * wide)
+                    shape.periods[i].map_or(0.0, |wide| ((a[i] - far[i]) / wide).round() * wide)
                 });
                 let b = [far[0] + by[0], far[1] + by[1]];
                 let across = (0..2).any(|i| {
-                    let size = wide(i).or_else(|| match &written {
+                    let size = shape.periods[i].or_else(|| match &written {
                         Surface::Patch(p) => Some(p.domain()[i][1] - p.domain()[i][0]),
                         _ => None,
                     });

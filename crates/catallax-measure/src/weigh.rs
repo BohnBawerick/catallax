@@ -219,6 +219,32 @@ pub fn weigh_numerical(
 /// Weighs a solid. `within` is the accuracy of the quadrature against the solid's
 /// size. A closer one costs more and changes nothing about the tolerances.
 pub fn weigh(boundary: &Boundary<'_>, within: f64, dec: &mut Decider) -> Result<Weight, Refusal> {
+    let (total, about, reach, faces) = summed(boundary, within, dec)?;
+    total.whole(about, reach, faces)
+}
+
+/// The volume that closed faces hold, as they look: below zero where they look into the
+/// solid. [`weigh`] refuses such a solid. This is for whoever has to tell it from one
+/// that is only too thin for its tolerances.
+pub fn volume(
+    boundary: &Boundary<'_>,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<Measured, Refusal> {
+    let (total, ..) = summed(boundary, within, dec)?;
+    Ok(Measured {
+        value: total.value[face::VOLUME],
+        error: total.error[face::VOLUME],
+    })
+}
+
+/// What the faces of a boundary share, about a point, and how far the boundary gets
+/// from there.
+fn summed(
+    boundary: &Boundary<'_>,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<(face::Share, V, f64, Vec<FaceWeight>), Refusal> {
     closed(boundary)?;
     let (about, reach) = place(boundary)?;
     let within = within.max(1e-13);
@@ -239,7 +265,7 @@ pub fn weigh(boundary: &Boundary<'_>, within: f64, dec: &mut Decider) -> Result<
         faces.push(FaceWeight { area, centroid });
         total.add(&share);
     }
-    total.whole(about, reach, faces)
+    Ok((total, about, reach, faces))
 }
 
 fn at_face(index: usize, refusal: Refusal) -> Refusal {

@@ -578,6 +578,15 @@ fn a_surface_model_that_closes_weighs_what_its_solid_does() {
     let end = apart.iter().rposition(|line| line == "ENDSEC;").unwrap();
     apart.splice(end..end, copies);
     ways.push(("cut apart".to_owned(), apart.join("\n")));
+    // Nothing can tell that a mark is wrong before the faces are sewn. It is put right then.
+    for (k, line) in apart.iter().enumerate().filter(|(_, line)| mark(line)) {
+        let way = format!("cut apart, {line}");
+        ways.push((way, turned(&apart, &|own, _| own == k)));
+    }
+    let all = turned(&apart, &|_, line| {
+        line.contains("ADVANCED_FACE") || line.contains("FACE_BOUND")
+    });
+    ways.push(("cut apart, looking in".to_owned(), all));
     // A quarter of a ring of 15 mm with a tube of 4 mm (Pappus).
     let volume = 120.0 * PI * PI;
     for (way, text) in ways {
@@ -586,14 +595,10 @@ fn a_surface_model_that_closes_weighs_what_its_solid_does() {
         let step = catallax_recipe::StepId::new("part").unwrap();
         let mut opened =
             opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
-        let sewn = way == "cut apart";
-        match edit::weigh_opened(&opened, 0, WITHIN, dec) {
-            Ok((found, _)) => holds(&way, found.volume, volume, 1e-4 * volume),
-            Err(refusal) => assert!(
-                sewn && refusal.code == "measure.side-not-sure",
-                "{way}: {refusal:?}"
-            ),
-        }
+        let sewn = way.starts_with("cut apart");
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec)
+            .unwrap_or_else(|refusal| panic!("{way}: {refusal:?}"));
+        holds(&way, found.volume, volume, 1e-4 * volume);
         let proved = opened.prove(0, dec);
         assert!(sewn || proved.is_ok(), "{way}: {proved:?}");
         if let Some(opened::BodyView::Certified { model, body }) = opened.body(0) {

@@ -124,6 +124,9 @@ pub struct Face<'a> {
     pub surface: Box<dyn Carrier + 'a>,
     /// Whether the outward side is that of the first derivative cross the second.
     pub same: bool,
+    /// Whether that may be wrong and the loops are right. A band that a ball leaves where
+    /// it rolls along a rim is stored so: nothing ties its sense to its parameters.
+    pub loops_tell: bool,
     /// Its boundary. None for a whole closed surface.
     pub loops: Vec<Vec<Use>>,
     /// How far the surface may be from the one it stands for, in millimetres.

@@ -40,7 +40,7 @@ const HALVES_MM: f64 = 1e-6;
 /// How far apart the two sides of a spline may be, in millimetres, at a knot that the file
 /// repeats more often than it can: they were joined before its knots lost their digits.
 /// Any wider, the spline is torn.
-const JOINED_MM: f64 = 1e-3;
+const JOINED_MM: f64 = 1e-2;
 
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]

@@ -33,6 +33,7 @@ fn face(frame: Frame, round: Round, same: bool, rims: &[(usize, bool)]) -> Face<
     Face {
         surface: Box::new(RoundSkin { frame, round }),
         same,
+        loops_tell: false,
         loops: rims
             .iter()
             .map(|(edge, forward)| {

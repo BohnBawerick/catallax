@@ -1021,6 +1021,24 @@ pub(super) fn share(
     within: f64,
     dec: &mut Decider,
 ) -> Result<Share, Refusal> {
+    let mut on = |same: bool| on_side(face, same, edges, about, reach, within, dec);
+    match on(face.same) {
+        // On its other side the boundary goes round it the right way.
+        Err(refusal) if face.loops_tell && refusal.code == OPEN => on(!face.same),
+        share => share,
+    }
+}
+
+/// The share of a face whose outward side is that of its derivatives' product or not.
+fn on_side(
+    face: &Face<'_>,
+    same: bool,
+    edges: &[Edge<'_>],
+    about: V,
+    reach: f64,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<Share, Refusal> {
     let surface = &*face.surface;
     let ways = surface.ways();
     let follower = Follower {
@@ -1030,7 +1048,7 @@ pub(super) fn share(
         reach,
         poles: poles(surface, &ways),
     };
-    let side = if face.same { 1.0 } else { -1.0 };
+    let side = if same { 1.0 } else { -1.0 };
     let mut outlines = Vec::with_capacity(face.loops.len());
     for row in &face.loops {
         let outline = outline(row, edges, side, &follower)?;
@@ -1388,8 +1406,11 @@ fn joint((at, pole, came): Reached, first: Uv, next: usize, side: f64, by: &Foll
     onto
 }
 
+/// The code of a boundary that does not close.
+const OPEN: &str = "measure.open-boundary";
+
 fn open(detail: &str) -> Refusal {
-    refuse("measure.open-boundary", detail)
+    refuse(OPEN, detail)
 }
 
 /// Chooses the parameter that runs across and where its integrals start.

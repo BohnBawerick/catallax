@@ -113,6 +113,7 @@ impl Solid {
             out.faces.push(weigh::Face {
                 surface,
                 same: face.same,
+                loops_tell: false,
                 loops: face
                     .loops
                     .iter()

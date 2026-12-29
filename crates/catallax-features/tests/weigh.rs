@@ -701,3 +701,51 @@ fn a_hollow_counts_as_one_however_its_file_marks_it() {
         holds(way, found.volume, 1000.0 - 125.0, 1e-3);
     }
 }
+
+/// A ball rolled along a rim leaves a band whose stored sense says nothing of its
+/// parameters. The rim of a cylinder cut at a slant, and the loop in which a thinner
+/// cylinder comes out of a thicker one.
+#[test]
+fn a_rolled_rim_weighs_what_is_proved_of_it() {
+    let pose = |turn: [&str; 4], at: [&str; 3]| json!({"rotation": turn, "translation": at});
+    let straight = ["1", "0", "0", "0"];
+    let laid = ["1", "1", "0", "0"];
+    let side =
+        |step: &str, segment: &str| json!({"step": step, "role": {"side": {"segment": segment}}});
+    let round = |between: [Value; 2]| {
+        json!({"id": "round", "op": "fillet", "body": "joined", "radius": "1/2",
+            "edges": [{"between": between}]})
+    };
+    let slanted = [
+        json!({"id": "post", "op": "cylinder", "radius": "5", "height": "16",
+            "pose": pose(straight, ["0", "0", "0"])}),
+        json!({"id": "section", "op": "sketch", "plane": pose(laid, ["0", "-30", "0"]),
+            "loops": [[{"kind": "line", "id": "slant", "to": ["30", "-29/2"]},
+                       {"kind": "line", "id": "right", "to": ["30", "40"]},
+                       {"kind": "line", "id": "top", "to": ["-30", "40"]},
+                       {"kind": "line", "id": "left", "to": ["-30", "61/2"]}]]}),
+        json!({"id": "over", "op": "extrude", "profile": "section",
+            "direction": ["0", "1", "0"], "distance": "60"}),
+        json!({"id": "joined", "op": "boolean", "kind": "subtract", "target": "post", "tool": "over"}),
+        round([side("post", "wall"), side("over", "slant")]),
+    ];
+    let crossed = [
+        json!({"id": "post", "op": "cylinder", "radius": "10", "height": "40",
+            "pose": pose(straight, ["0", "0", "0"])}),
+        json!({"id": "pin", "op": "cylinder", "radius": "4", "height": "40",
+            "pose": pose(laid, ["8", "20", "20"])}),
+        json!({"id": "joined", "op": "boolean", "kind": "union", "target": "post", "tool": "pin"}),
+        round([side("post", "wall"), side("pin", "wall")]),
+    ];
+    for (what, steps) in [("slanted", &slanted[..]), ("crossed", &crossed[..])] {
+        let outcome = evaluated(&part(steps));
+        let EvaluationOutcome::Exact(built) = &outcome else {
+            panic!("{what} is exact")
+        };
+        let (model, body) = (&built.built().model, built.built().result);
+        let dec = &mut Decider::default();
+        let proved = catallax_measure::volume(model, body, &Default::default(), dec).unwrap();
+        let known = proved.value.lo.to_f64_nearest();
+        holds(what, weight(&outcome).volume, known, 1e-6 * known);
+    }
+}

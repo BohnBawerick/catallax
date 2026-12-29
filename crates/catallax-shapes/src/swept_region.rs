@@ -87,9 +87,13 @@ impl Shadow {
 
     /// The point farthest along `way`.
     fn farthest(&self, way: V) -> V {
+        // Along the axis what is left across it is rounding, which points
+        // anywhere, and every point of a circle is as far.
         let across = self
             .axis
-            .and_then(|axis| unit(sub(way, scaled(axis, dot(way, axis)))));
+            .map(|axis| sub(way, scaled(axis, dot(way, axis))))
+            .filter(|across| dot(*across, *across) > 1e-24 * dot(way, way))
+            .and_then(unit);
         self.discs
             .iter()
             .map(|(centre, radius)| match across {
@@ -388,6 +392,14 @@ mod tests {
         };
         assert!(ring("0").apart(&ring("0.01"), &mut dec).unwrap());
         assert!(!ring("0").apart(&ring("0"), &mut dec).unwrap());
+        // About an axis with no short unit vector.
+        let tilted = |z: i64| {
+            let axis = way(13, -5, 12);
+            let foot = Point3::origin().plus(&axis.scaled(&Real::from_i64(z)));
+            let rims = [6, 14].map(|r| (foot.clone(), Real::from_i64(r * r)));
+            SweptRegion::ring(axis, rims.into(), &mut Decider::default()).unwrap()
+        };
+        assert!(tilted(0).apart(&tilted(1), &mut dec).unwrap());
     }
 
     #[test]

@@ -1,34 +1,81 @@
 name: branch check
-
 on:
   push:
     branches-ignore: [main, 'release/**']
-
 permissions:
   contents: read
-
 concurrency:
   group: branch-check-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
-
 jobs:
-  light:
+  lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-          step-name: Set up Rust toolchain
+        with: {toolchain: stable, components: 'rustfmt, clippy'}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+      - run: python3 -B tools/checks/suites.py
+      - run: cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
+  light-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: {CARGO_PROFILE_RELEASE_OPT_LEVEL: '1', CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: '0'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-toolchain
+        with: {toolchain: stable}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo build --locked --release --workspace
+      - run: cargo nextest run --locked --workspace --release --no-run
+      - run: cargo nextest run --locked --workspace --release --profile ci --partition slice:1/8 --no-fail-fast --test-threads 4 --status-level fail --final-status-level fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: junit-light, path: target/nextest/ci/junit.xml, retention-days: 7}
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-toolchain
+        with: {toolchain: stable}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - run: df -h /; free -g; nproc
+      - run: cargo build --locked --release --workspace --timings
+      - run: /usr/bin/time -v cargo nextest archive --locked --workspace --release --timings --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - run: ls -l "$RUNNER_TEMP/tests.tar.zst"; df -h /; du -sh target
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: timings, path: target/cargo-timings, retention-days: 3}
+      - uses: actions/upload-artifact@v4
+        with: {name: archive, path: '${{ runner.temp }}/tests.tar.zst', compression-level: 0, retention-days: 1}
+  tests:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {shard: [1, 2, 3, 4]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-toolchain
+        with: {toolchain: stable}
+      - uses: actions/download-artifact@v4
+        with: {name: archive, path: '${{ runner.temp }}'}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: >-
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE"
+          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --profile ci --partition "slice:${{ matrix.shard }}/4"
+          --no-fail-fast --test-threads 4 --status-level fail --final-status-level fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'junit-${{ matrix.shard }}', path: target/nextest/ci/junit.xml, retention-days: 7}

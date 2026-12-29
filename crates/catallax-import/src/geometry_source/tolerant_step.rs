@@ -90,7 +90,8 @@ impl ParsedStep {
             write_instance(&mut output, id, entity);
         }
         output.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-        dec.charge_work(output.len() as u64)?;
+        // As much as reading it: a unit for four bytes.
+        dec.charge_work((output.len() as u64).div_ceil(4))?;
         Ok(output.into_bytes())
     }
 }

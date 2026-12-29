@@ -4,6 +4,7 @@
 //! file has millions. So a parameter takes 24 bytes with its number in it, and a type
 //! name that a file writes a million times is held once.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ImportRefusal;
@@ -96,7 +97,7 @@ fn malformed(detail: impl Into<String>) -> ImportRefusal {
 /// The file's text. Only names go past ASCII. The standard writes those as
 /// UTF-8 or as escapes, and older writers put them down in Latin-1, where each
 /// byte is a character.
-fn decoded(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+fn decoded(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.into(),
         Err(_) => bytes
@@ -127,13 +128,13 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
     #[cfg(test)]
     PARSE_COUNT.with(|count| count.set(count.get() + 1));
     let text = decoded(bytes);
-    let text = strip_comments(&text)?;
     let (mut in_data, mut seen_data) = (false, false);
     let mut entities = Vec::new();
     let mut schemas = Vec::new();
     let mut schema_error = None;
     let mut names = Names::default();
-    for statement in split_statements(&text)? {
+    for statement in Statements(&text) {
+        let statement = statement?;
         let statement = statement.trim();
         if statement.is_empty() {
             continue;
@@ -276,6 +277,7 @@ pub(crate) fn header_description(bytes: &[u8]) -> Vec<String> {
     Vec::new()
 }
 
+/// A statement with a space in the place of each comment.
 fn strip_comments(text: &str) -> Result<String, ImportRefusal> {
     let mut out = String::with_capacity(text.len());
     let (mut quoted, mut rest) = (false, text);
@@ -297,25 +299,55 @@ fn strip_comments(text: &str) -> Result<String, ImportRefusal> {
     Ok(out)
 }
 
-fn split_statements(text: &str) -> Result<Vec<&str>, ImportRefusal> {
-    let (mut quoted, mut start, mut out) = (false, 0, Vec::new());
-    for (i, c) in text.char_indices() {
-        match c {
-            '\'' => quoted = !quoted,
-            ';' if !quoted => {
-                out.push(&text[start..i]);
-                start = i + 1;
+/// The statements of a file, one after the other, so that a large file is not in
+/// memory a second time without its comments.
+struct Statements<'a>(&'a str);
+
+impl<'a> Iterator for Statements<'a> {
+    type Item = Result<Cow<'a, str>, ImportRefusal>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (text, bytes) = (self.0, self.0.as_bytes());
+        let (mut quoted, mut comments, mut at) = (false, false, 0);
+        while at < bytes.len() {
+            match bytes[at] {
+                b'\'' => quoted = !quoted,
+                b'/' if !quoted && bytes.get(at + 1) == Some(&b'*') => {
+                    comments = true;
+                    match text[at..].find("*/") {
+                        Some(end) => at += end + 1,
+                        None => {
+                            self.0 = "";
+                            return Some(Err(malformed("unterminated comment")));
+                        }
+                    }
+                }
+                b';' if !quoted => {
+                    self.0 = &text[at + 1..];
+                    let own = &text[..at];
+                    return Some(if comments {
+                        strip_comments(own).map(Cow::Owned)
+                    } else {
+                        Ok(own.into())
+                    });
+                }
+                _ => {}
             }
-            _ => {}
+            at += 1;
+        }
+        self.0 = "";
+        let rest = if comments {
+            strip_comments(text).map(Cow::Owned)
+        } else {
+            Ok(text.into())
+        };
+        match rest {
+            Err(error) => Some(Err(error)),
+            _ if quoted => Some(Err(malformed("unterminated string"))),
+            Ok(rest) if rest.trim().is_empty() => None,
+            Ok(_) => Some(Err(malformed("statement without terminating ';'"))),
         }
     }
-    if quoted {
-        return Err(malformed("unterminated string"));
-    }
-    if !text[start..].trim().is_empty() {
-        return Err(malformed("statement without terminating ';'"));
-    }
-    Ok(out)
 }
 
 /// How deep parameter lists may nest. The standard's own go three deep, and

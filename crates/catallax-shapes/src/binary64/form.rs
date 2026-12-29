@@ -7,8 +7,8 @@
 //! Parameters are the model's own.
 
 use super::{
-    Climb, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, Strand, Tube, UNIT_ROUNDOFF, Uv,
-    climb, net::number, vector::*,
+    Climb, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube,
+    UNIT_ROUNDOFF, Uv, climb, net::number, vector::*,
 };
 use crate::{ChartedCurve, ChartedSurface, Curve, Point3, SplineSupport, Surface, Vector3};
 use catallax_numbers::{Decider, Real, Refusal};
@@ -456,7 +456,7 @@ impl CurveForm {
 
     /// A part as a spline, the conic whose parameter it does not keep, and how
     /// far the curve itself may be from it.
-    fn core(&self, range: [f64; 2]) -> Option<(Cow<'_, Strand>, Option<Conic>, f64)> {
+    fn core(&self, range: [f64; 2]) -> Option<(Cow<'_, Strand>, Option<Conic>, SetOff)> {
         match self {
             Self::Line(..) => {
                 let ends = range.map(|t| {
@@ -465,13 +465,21 @@ impl CurveForm {
                 });
                 let [low, high] = range;
                 let strand = Strand::new(1, vec![low, low, high, high], ends.to_vec())?;
-                Some((Cow::Owned(strand), None, 0.0))
+                Some((Cow::Owned(strand), None, SetOff::default()))
             }
-            Self::Conic(f, conic) => Some((Cow::Owned(conic.strand(f, range)?), Some(*conic), 0.0)),
-            Self::Spline(strand, _) => Some((Cow::Borrowed(strand), None, 0.0)),
-            Self::Offset(basis, _, distance) => {
+            Self::Conic(f, conic) => Some((
+                Cow::Owned(conic.strand(f, range)?),
+                Some(*conic),
+                SetOff::default(),
+            )),
+            Self::Spline(strand, _) => Some((Cow::Borrowed(strand), None, SetOff::default())),
+            Self::Offset(basis, reference, distance) => {
                 let (strand, conic, off) = basis.core(range)?;
-                Some((strand, conic, off + distance.abs()))
+                let off = SetOff {
+                    square: Some(*reference),
+                    ..off.further(distance.abs())
+                };
+                Some((strand, conic, off))
             }
         }
     }
@@ -525,7 +533,7 @@ impl CurveForm {
         let stop = self.rounding(target);
         let found = strand.net().search(
             &Law::Own(target),
-            [off; 2],
+            off,
             [range, [0.0, 1.0]],
             None,
             stop.max(1e-9),
@@ -1102,7 +1110,7 @@ impl SurfaceForm {
             }
             Core::Net(net) => net.search(
                 &Law::Own(target),
-                [off; 2],
+                SetOff::default().further(off),
                 // One that reaches over a joint is looked for on the whole turn.
                 [0, 1].map(|i| {
                     let own = net.domain()[i];
@@ -1122,7 +1130,7 @@ impl SurfaceForm {
                 let law = Law::Swept(target, unit(way)?);
                 strand.net().search(
                     &law,
-                    [(off - inner).abs(), off + inner],
+                    inner.further(off),
                     [strand.domain(), [0.0, 1.0]],
                     best.map(|at| (at, None)),
                     stop.max(1e-9),
@@ -1139,7 +1147,7 @@ impl SurfaceForm {
                 let law = Law::Turned(*f, [l[0].hypot(l[1]), l[2]]);
                 strand.net().search(
                     &law,
-                    [(off - inner).abs(), off + inner],
+                    inner.further(off),
                     [strand.domain(), [0.0, 1.0]],
                     best.map(|at| (at, None)),
                     stop.max(1e-9),

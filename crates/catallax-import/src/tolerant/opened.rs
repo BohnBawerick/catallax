@@ -15,7 +15,7 @@ use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, heal
 use crate::build::BuildRefusal;
 use crate::{
     ImportRefusal,
-    geometry_source::ParsedStep,
+    geometry_source::{AngleUnit, ParsedStep},
     numerical::{self, OffsetFits, SplineFamily, StepImport},
 };
 
@@ -547,7 +547,7 @@ fn open_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
-    angles: crate::geometry_source::AngleUnit,
+    angles: AngleUnit,
     read_work_used: u64,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
@@ -561,7 +561,7 @@ fn admit_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
-    angles: crate::geometry_source::AngleUnit,
+    angles: AngleUnit,
     read_work_used: u64,
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {

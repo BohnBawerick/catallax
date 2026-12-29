@@ -135,6 +135,31 @@ fn an_edited_part_with_a_parabola_is_drawn_whole() {
     draws("mirrored", mirrored.opened.body(0).unwrap(), volume);
 }
 
+/// An ellipse turned about its own axis gives every point twice, once with each side out,
+/// and this file means the half that its reader does not take. No mark
+/// is wrong: all of them agree with the other half, so it is one solid, and takes edits.
+#[test]
+fn an_egg_written_with_the_other_half_of_its_ellipse_is_a_solid() {
+    let text = file!("wedge-of-an-egg");
+    let own = text.replace("(#18),#33,.F.)", "(#18),#33,.T.)");
+    assert_ne!(own, text);
+    // Half axes of 7, 3 and 3 mm, and a wedge of 1.3 radians between its two flats.
+    let volume = 2.0 / 3.0 * 7.0 * 3.0 * 3.0 * 1.3;
+    let dec = &mut Decider::default();
+    for text in [text, &own] {
+        let opened = open(text);
+        assert!(opened.unsure_side(0).is_none());
+        draws("as opened", opened.body(0).unwrap(), volume);
+        let solid = EditSolid::of_opened(&opened, &step(), None, dec).unwrap();
+        let weight = solid.weigh(1e-6, dec).unwrap();
+        assert!((weight.volume.value - volume).abs() < 1e-3, "{weight:?}");
+        let mirror = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mirrored = solid.placed(mirror, [2.0, 0.0, 0.0], &Clone::clone);
+        let mirrored = mirrored.publish(dec).unwrap();
+        draws("mirrored", mirrored.opened.body(0).unwrap(), volume);
+    }
+}
+
 /// A cap has the same edge as the rest of its ball. With a mark of the file wrong, it could
 /// be either, and an edit would write marks that agree and so hide it.
 #[test]

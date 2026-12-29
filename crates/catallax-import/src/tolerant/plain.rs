@@ -705,6 +705,30 @@ pub(crate) struct PlainSurface {
     closes: OnceLock<[bool; 2]>,
 }
 impl PlainSurface {
+    /// The two ends of the part of its profile that a turned surface has, with
+    /// a point between them, where that is less than the whole profile.
+    pub(super) fn profile_part(&self, meter: &mut Meter) -> Option<[V3; 3]> {
+        let SurfaceForm::Revolution(profile, _) = &self.form else {
+            return None;
+        };
+        let [low, high] = match profile.fold {
+            Some(fold) if fold.above => [fold.at, profile.limits()?[1]],
+            Some(fold) => [profile.limits()?[0], fold.at],
+            None => profile.arc()?,
+        };
+        Some([low, 0.5 * (low + high), high].map(|t| profile.point(t, meter).0))
+    }
+    /// Of a line turned about an axis that it is square to and goes over, whether the
+    /// flat it gives looks along the axis: its half does by its own parameters
+    /// ([`Fold`]). `None` for any other surface.
+    pub(super) fn flat_looks_up(&self) -> Option<bool> {
+        let SurfaceForm::Revolution(profile, _) = &self.form else {
+            return None;
+        };
+        let fold = profile.fold?;
+        // Out from the axis along the parameter, the normal is against the axis.
+        matches!(profile.form, CurveForm::Line(..)).then_some(!fold.above)
+    }
     /// A plane whose parameters are millimetres, for a face the file gives as
     /// a polygon.
     pub(super) fn plane(origin: V3, axis: V3, reference: V3) -> Option<Self> {

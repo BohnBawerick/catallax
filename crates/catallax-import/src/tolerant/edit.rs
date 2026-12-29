@@ -23,13 +23,10 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_topology::{BodyId, BodyKind, FaceStyle, Model, numerical as n};
+use catallax_shapes::{ChartedSurface, Surface as Shape};
+use catallax_topology::{BodyId, BodyKind, FaceId, FaceStyle, Model, numerical as n};
 
-use super::{
-    admission,
-    opened::{BodyView, OpenedStep},
-};
-use crate::geometry_source::AngleUnit;
+use super::opened::{BodyView, OpenedStep};
 
 mod apart;
 mod blend;
@@ -38,6 +35,7 @@ mod bound;
 mod chart;
 mod check;
 mod drill;
+pub(super) mod fitted;
 mod gate;
 pub(super) mod geom;
 mod iges;
@@ -46,7 +44,6 @@ mod outline;
 mod parts;
 mod profile;
 mod push;
-mod read;
 mod roll;
 mod roots;
 mod section;
@@ -57,6 +54,8 @@ mod solid;
 mod split;
 mod start;
 mod strip;
+mod swept;
+mod taken;
 mod turned;
 mod upto;
 mod wedge;
@@ -130,10 +129,9 @@ impl EditSolid {
             }]
         };
         let mut solid = Solid::default();
-        let mut angles = None;
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                let own = opened_body(opened, index, &origin, &mut angles, dec)?;
+                let own = opened_body(opened, index, &origin, dec)?;
                 // A result is written with marks that agree, whatever was guessed here.
                 if let Some(why) = own.unsure {
                     return Err(refuse("tolerant.side-not-sure", why));
@@ -175,7 +173,7 @@ impl EditSolid {
     /// Reads an exact body of a model, with its faces' origins.
     pub fn of_model(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Self, Refusal> {
         Ok(Self {
-            solid: read::model(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
+            solid: taken::taken(model, body, &|face| model.face_origins(face).to_vec(), dec)?,
             kept: None,
             copies: None,
         })
@@ -678,39 +676,30 @@ pub fn weigh_opened(
     if let Some(side) = opened.unsure_side(index) {
         return Err(refuse("measure.side-not-sure", why(side)));
     }
-    let weight = opened_body(opened, index, &named, &mut None, dec)?.weigh(within, dec)?;
-    // A body read a second way was named from the start again.
-    let mut names = names.into_inner();
-    let last = names.len() - weight.faces.len();
-    Ok((weight, names.split_off(last)))
+    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    Ok((weight, names.into_inner()))
 }
 
 /// Refuses to save a solid of a file that holds no volume. Where the faces of a body were
 /// looked at as its file was opened, they look out of it or nothing is said of it, and
 /// that is not asked again. The rest was too much work then.
 pub(super) fn check_volume(
-    import: &admission::TolerantImport,
-    body: &admission::TolerantSolid,
+    import: &super::admission::TolerantImport,
+    index: usize,
     dec: &mut Decider,
 ) -> Result<(), super::Error> {
+    let body = &import.bodies()[index];
     let id = body.name().strip_prefix('#').and_then(|id| id.parse().ok());
     let looked =
         body.sided().is_some() || !id.is_some_and(|id| import.parsed_source().sides_unread(id));
     if looked || body.kind() != BodyKind::Solid {
         return Ok(());
     }
-    let read = read::source_body(
-        body.definition(),
-        import.parsed_source(),
-        import.source().mm_per_unit(),
-        import.angles(),
-        &|_| Vec::new(),
-        dec,
-    );
-    match read {
+    let read = import.filled(index, dec);
+    match read.and_then(|own| Ok(taken::taken(&own.model, own.body, &|_| Vec::new(), dec)?)) {
         Ok(solid) => Ok(solid.check_volume(dec)?),
         // What cannot be read here is written as the file has it.
-        Err(refusal) if refusal.code == "numbers.deadline" => Err(refusal.into()),
+        Err(error) if super::native::control(&error) => Err(error),
         Err(_) => Ok(()),
     }
 }
@@ -724,26 +713,99 @@ pub(crate) fn sides_of(
     angles: &crate::geometry_source::AngleUnit,
     dec: &mut Decider,
 ) -> Result<Option<sides::Sides>, super::Error> {
-    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec)
-        .and_then(|solid| sides::settle(&solid, dec));
-    match found.map_err(super::Error::Numerical) {
+    let asked = super::filled::Asked {
+        as_listed: true,
+        ..super::filled::Asked::READ
+    };
+    let found =
+        super::filled::fill(parsed, mm_per_unit, angles, body, asked, dec).and_then(|own| {
+            let solid = taken::unsided(&own.model, own.body, dec)?;
+            let sides = sides::settle(&solid, dec)?;
+            Ok(match other_halves(&own, &solid, &sides, dec)? {
+                Some(other) => other,
+                None => sides,
+            })
+        });
+    match found {
         Ok(sides) => Ok(Some(sides)),
         Err(error) if super::native::control(&error) => Err(error),
         Err(_) => Ok(None),
     }
 }
 
-/// Reads one body of an opened file, whichever way it was opened. `angles` is
-/// the file's plane-angle unit once a body has needed it: finding it reads the
-/// whole file, however many bodies there are.
+/// What has to be turned where the file means the other half of its turned profiles.
+///
+/// A closed profile that is its own mirror image across the axis gives every point twice,
+/// once with each side out, and a file has no word for which half it means. Readers agree
+/// on one, but a writer may have made the surface with the other: OpenCASCADE writes an egg
+/// so that it turned from the top down. A sense that is right for the other half is no
+/// wrong mark. So where the marks do not agree as they are read, and all of them do with
+/// the other halves, those are meant. `None` where that is not so.
+fn other_halves(
+    own: &super::filled::Filled,
+    solid: &Solid,
+    sides: &sides::Sides,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, Refusal> {
+    let agree = |sides: &sides::Sides| {
+        sides.unsure.is_none() && sides.turns.iter().all(sides::Turn::is_none)
+    };
+    if agree(sides) {
+        return Ok(None);
+    }
+    let geometry = own.model.geom();
+    let halved = own.faces.iter().map(|(_, face)| {
+        matches!(
+            geometry.surface(own.model.face(*face).surface),
+            Shape::Charted(ChartedSurface::Revolved(turned)) if turned.part().is_some()
+        )
+    });
+    let halved: Vec<bool> = halved.collect();
+    if !halved.contains(&true) || halved.len() != solid.faces.len() {
+        return Ok(None);
+    }
+    let mut other = solid.clone();
+    for (face, halved) in other.faces.iter_mut().zip(&halved) {
+        face.same ^= halved;
+    }
+    let mut found = sides::settle(&other, dec)?;
+    if !agree(&found) {
+        return Ok(None);
+    }
+    for (turn, halved) in found.turns.iter_mut().zip(halved) {
+        turn.normal = halved;
+    }
+    Ok(Some(found))
+}
+
+/// Takes one body of an opened file from the model, whichever way it was opened.
 fn opened_body(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
-    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    let mut solid = body_as_opened(opened, index, origin, angles, dec)?;
+    let sheet = match opened.body(index) {
+        Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
+        Some(BodyView::Tolerant { import, body }) => {
+            import.bodies()[body].kind() == BodyKind::Surface
+        }
+        _ => true,
+    };
+    if sheet {
+        return Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        ));
+    }
+    let filled = opened.solid(index, dec).map_err(from_import)?;
+    let names: BTreeMap<_, _> = filled
+        .faces
+        .iter()
+        .map(|(name, face)| (*face, name.as_str()))
+        .collect();
+    let named = |face: FaceId| origin(names[&face]);
+    let mut solid = taken::taken(&filled.model, filled.body, &named, dec)?;
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
@@ -760,44 +822,6 @@ fn opened_body(
 
 fn why(side: &crate::geometry_source::UnsureSide) -> String {
     format!("face {}: {}", side.face, side.reason)
-}
-
-fn body_as_opened(
-    opened: &OpenedStep,
-    index: usize,
-    origin: &dyn Fn(&str) -> Vec<Origin>,
-    angles: &mut Option<AngleUnit>,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    let view = opened.body(index);
-    let sheet = match &view {
-        Some(BodyView::Certified { model, body }) => model.body(*body).kind == BodyKind::Surface,
-        Some(BodyView::Tolerant { import, body }) => {
-            import.bodies()[*body].kind() == BodyKind::Surface
-        }
-        _ => true,
-    };
-    if sheet {
-        return Err(refuse(
-            "tolerant.open",
-            "the imported body is not a closed solid",
-        ));
-    }
-    let read = match view {
-        Some(BodyView::Tolerant { import, body }) => Some((import, body)),
-        _ => opened.read_otherwise(index),
-    };
-    match read {
-        Some((import, body)) => read::source_body(
-            import.bodies()[body].definition(),
-            import.parsed_source(),
-            import.source().mm_per_unit(),
-            import.angles(),
-            origin,
-            dec,
-        ),
-        _ => source_part(opened, index, origin, angles, dec),
-    }
 }
 
 /// Face colours and layers by face name, and body names by position, for
@@ -831,9 +855,8 @@ pub fn write_iges<W: std::io::Write>(
     let mut bodies = Vec::new();
     // No reader keeps a resolution finer than this.
     let mut tolerance = 1e-9f64;
-    let mut angles = None;
     for index in 0..opened.bodies().len() {
-        let solid = opened_body(opened, index, &origin, &mut angles, dec)?;
+        let solid = opened_body(opened, index, &origin, dec)?;
         let (body, gap) = iges::body(
             &solid,
             appearance.bodies.get(&index).cloned(),
@@ -851,38 +874,14 @@ fn numerical(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    read::definition(
-        body.definition(),
-        &|kind, key| {
-            body.stored_tolerance(kind, key)
-                .map_or(0.0, |t| t.mm().to_f64_nearest())
-        },
-        origins,
-        dec,
-    )
-}
-
-/// A body as its file declares it.
-fn source_part(
-    opened: &OpenedStep,
-    index: usize,
-    origin: &dyn Fn(&str) -> Vec<Origin>,
-    angles: &mut Option<AngleUnit>,
-    dec: &mut Decider,
-) -> Result<Solid, Refusal> {
-    let parsed = opened
-        .parsed_source()
-        .ok_or_else(|| refuse("tolerant.open", "the file's own geometry was not kept"))?;
-    if angles.is_none() {
-        let (_, _, contexts) = parsed
-            .native_inventory(dec)
-            .map_err(|e| from_import(e.into()))?;
-        *angles = Some(admission::source_angles(&contexts).map_err(from_import)?);
-    }
-    let angles = angles.as_ref().expect("just read");
-    let source = opened.source();
-    let body = source.bodies()[index]
-        .materialize(dec)
-        .map_err(from_import)?;
-    read::source_body(&body, parsed, source.mm_per_unit(), angles, origin, dec)
+    // The model's faces are in the order of the definition's.
+    let (model, id) = body.solid();
+    let mut faces = model.faces_of_body(id);
+    faces.sort_unstable();
+    let names: BTreeMap<_, _> = faces
+        .into_iter()
+        .zip(&body.definition().faces)
+        .map(|(face, own)| (face, own.key.as_str()))
+        .collect();
+    taken::taken(model, id, &|face| origins(names[&face]), dec)
 }

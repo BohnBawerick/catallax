@@ -21,6 +21,8 @@ The first is the area of the outline times the height, less the length of each l
 | The writer told its own reader the range of each edge in the curve's parameter. The reader counts a parabola by its height over the axis, which is the focal distance times two for one | every result of an edit with a parabola for an edge | The range is told as the reader counts it |
 | A circle narrower than a hundred-thousandth of its surface was drawn as a pole that rounding has left open, whether or not the face has an edge there | every face with a real rim that narrow, of one edge or of several | A stretch of the boundary that comes back to where it began is as wide as it is |
 
+A closed profile, such as an ellipse turned about its own axis, gives every point twice as well, and a writer may mean the other half: OpenCASCADE does for an egg. Where the marks do not agree as the surface is read and all of them do with the other half, that half is meant. So three sound eggs cut along their axis are solids: 508.938 and 54.600 mm3 by formula, 591.387 by OpenCASCADE. Which half a surface has is said in one place, by the reader of the file's numbers, and the model takes it from there.
+
 The third showed only since the marks of a file are put right as it is read. Before, the same wrong normal was read and did no harm.
 
 ## The guard

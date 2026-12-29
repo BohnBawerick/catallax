@@ -12,7 +12,7 @@ New:
 - `BodyOutcome::moved()` says how far the fit moved each face of an exact body.
 - `BodyView::Tolerant` may now hold a sheet. `import.bodies()[body].kind()` tells a solid from a sheet, as the outcome's tier does. `TolerantCounts` has `closed`.
 - `OpenedStep::gaps(index)` gives each edge's gap from each of its faces and at its corners, with a point of the body, as the opening or the step measured it: `EdgeGap { edge, faces: Vec<FaceGap { face, widest: Gap { gap_mm, at_mm } }>, corner }`. `None` for an exact body. `OpenedStep::stated_accuracy_mm()` is the accuracy the file states for itself.
-- `HealingChange::CornerPlaced { body, vertex, distance_upper_mm }`: a corner that its file writes off the flats it belongs to was put where they meet. `TolerantEdge::redrawn` marks an edge whose line was drawn anew to such a corner.
+- `HealingChange::CornerPlaced { body, vertex, distance_upper_mm }`: a corner that its file writes off the flats it belongs to was put where they meet. The body keeps that distance as its tolerance, and `prove` refuses it with `import.corner-off-its-flats`. `TolerantEdge::redrawn` marks an edge whose line was drawn anew to such a corner.
 - `ToleranceRecord` has `proved`, the bodies proved on request. `reopen` proves them again.
 
 Removed:

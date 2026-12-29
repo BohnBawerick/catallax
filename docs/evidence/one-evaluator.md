@@ -130,6 +130,8 @@ A public part, census 00004544, is mirrored again. It was refused since batch 66
 
 Of the 60 steps that build now and did not, 48 have the volume worked out for them from outside. The other 12 have none and are judged by whether the drawing and the saved file agree. One of those is the wrong hollow named above. The lost fillet of `nir-186` is on no line, since that part is not in the list.
 
+With the steps through a pole cured, nine hollows of the pole parts build that were refused, and none is worse. Their volume was worked out from outside too. The parts are convex, so each is the common part of the half spaces of its sides, and its inside is that of the same half spaces with the faces that stay moved in by the wall. All nine agree within 0.15 %. The same half spaces give the part's own volume within 0.23 %.
+
 ## What stays
 
 | Code | Why |

@@ -10,6 +10,7 @@ use catallax_features::{
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
+use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
@@ -358,6 +359,23 @@ impl Random {
 }
 
 /// The tool of a recipe step as a solid by itself.
+/// The spline of the rod's wall starts and ends along one line, and a cut may run
+/// along that line where the wall still goes all the way round below it. Then
+/// only another line of the wall is clear of the cut.
+#[test]
+fn a_cut_may_run_along_the_border_of_a_closed_spline() {
+    let rod = read(spline_rod());
+    let dec = &mut Decider::default();
+    // A quarter of the rod over 6 mm of its 10, on either side of the line.
+    for y in [0, -6] {
+        let tool = tool_solid(&block("tool", [0, y, 4], [6, 6, 7]));
+        let cut = rod.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let written = cut.publish(dec).unwrap();
+        let ratio = volume_of(&read(&written.bytes), 200) / (212.5 * std::f64::consts::PI);
+        assert!((ratio - 1.0).abs() < 2e-3, "{y}: {ratio}");
+    }
+}
+
 fn tool_solid(tool: &Value) -> EditSolid {
     let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
         "steps": [tool], "result": "tool"});
@@ -5238,6 +5256,52 @@ fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
     Some((solid, told))
 }
 
+/// A hole that is drilled into a plate with corners 0.000003 mm off gives what the
+/// same hole cut with a rod gives. The rim of a drilled hole that touches the side
+/// is two arcs of one circle between the same two corners. That is not one line
+/// walked out and back, and the rim is a boundary of its own.
+#[test]
+fn a_drilled_hole_beside_the_side_of_a_plate_is_as_one_cut_with_a_rod() {
+    let plate = part(include_bytes!(
+        "../../catallax-import/tests/fixtures/plate-loose-corners.step"
+    ));
+    for (at, builds) in [
+        ("3.6999999", true),
+        ("3.7", true),
+        ("3.70000003", false),
+        ("3.700001", false),
+        ("3.70001", true),
+    ] {
+        let drilled = [
+            json!({"id": "cut", "op": "hole", "target": "part", "diameter": "8",
+            "depth": "through", "tip": "flat",
+            "at": [{"id": "a", "point": ["56.7", at, "13.9"], "direction": ["-1", "0", "0"]}]}),
+        ];
+        let along =
+            json!({"rotation": ["1", "-1", "-1", "1"], "translation": ["56.7", at, "13.9"]});
+        let cut = [
+            json!({"id": "tool", "op": "cylinder", "radius": "4", "height": "30", "pose": along}),
+            boolean("cut", "subtract", "part", "tool"),
+        ];
+        for (name, steps) in [("drilled", &drilled[..]), ("cut", &cut[..])] {
+            match plate.build(steps).0 {
+                Ok(EvaluationOutcome::Tolerant(made)) => {
+                    assert!(builds, "{name} at {at} builds");
+                    assert!((volume(&made) - 22_554.867).abs() < 5.0, "{name} at {at}");
+                }
+                Ok(other) => panic!("{name} at {at}: {other:?}"),
+                Err(why) => {
+                    assert!(!builds, "{name} at {at}: {why:?}");
+                    assert!(
+                        why.to_string().contains("lies outside"),
+                        "{name} at {at}: {why:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A bore or a tapered hole that touches the side of a plate builds. One that is
 /// past the side by less than the two are known to is taken to touch it, and as
 /// written it lies outside its own face: OpenCASCADE reads the bore as a rod
@@ -5444,4 +5508,59 @@ fn a_file_is_read_after_its_proofs_ran_out() {
     }
     assert!(short > 3, "the proofs ran out only {short} times");
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A U block turned in space, its corners written to every digit and the directions of
+/// its flats and edges to five. So its pocket floor leans from the floor's own corners
+/// by up to 0.0002 mm. A tool whose side goes through those corners cuts it all the same.
+#[test]
+fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
+    let part = part(include_bytes!("fixtures/u-block-5-digit-axes.step"));
+    // One corner is where the file has its three flats start.
+    let placed: Vec<f64> = (part.opened.bodies()[0].changes().iter())
+        .map(|change| match change {
+            HealingChange::CornerPlaced {
+                distance_upper_mm, ..
+            } => Rational::parse(distance_upper_mm).unwrap().to_f64_nearest(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(placed.len(), 15);
+    assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
+    // The edges go with their corners, so nothing is off its flats any more.
+    assert!(matches!(
+        part.opened.body(0),
+        Some(BodyView::Certified { .. })
+    ));
+    let tool = |at: [&str; 3]| {
+        json!({"id": "tool", "op": "block", "size": ["200", "200", "200"], "pose": {
+            "rotation": ["1", "0.39952486286338", "-0.12852536154201", "-0.05134907744454"],
+            "translation": at,
+        }})
+    };
+    let over = tool([
+        "-66.567174765604449",
+        "-71.345727802420839",
+        "-74.12508290792961",
+    ]);
+    let under = tool([
+        "-15.99246212192454",
+        "61.98760553091288",
+        "-214.3549679653999",
+    ]);
+    // The block is 30 by 40 by 20 mm, and the pocket 14 deep and 16 wide.
+    let (walls, floor) = ((30.0 * 40.0 - 30.0 * 16.0) * 14.0, 30.0 * 40.0 * 6.0);
+    for (name, tool, kind, expected) in [
+        ("keep the walls", &over, "intersect", walls),
+        ("take the walls off", &over, "subtract", floor),
+        ("keep the floor", &under, "intersect", floor),
+        ("take the floor off", &under, "subtract", walls),
+    ] {
+        let steps = [tool.clone(), boolean("cut", kind, "part", "tool")];
+        let result = part.tolerant(name, &steps);
+        assert_eq!(open_edges(&result), 0, "{name}");
+        // The floor leans by 0.0002 mm over 480 square millimetres.
+        let found = volume(&result);
+        assert!((found - expected).abs() < 0.3, "{name}: {found}");
+    }
 }

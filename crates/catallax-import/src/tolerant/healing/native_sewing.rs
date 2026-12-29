@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::super::native::{NativeCurve, NativeSample, sample_station};
 use super::{sewing, *};
-use crate::geometry_source::{AngleUnit, ParsedStep, Topology};
+use crate::geometry_source::{AngleUnit, ParsedStep};
 
 const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
@@ -48,18 +48,7 @@ fn sample_edge(
         point(&body.vertices[edge.vertices[0]].source.point)?,
         point(&body.vertices[edge.vertices[1]].source.point)?,
     ];
-    let source_curve = match edge
-        .name
-        .strip_prefix('#')
-        .and_then(|name| name.parse().ok())
-    {
-        Some(entity) => match parsed.topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
-    };
-    if let Some(entity) = source_curve {
+    if let Some(entity) = edge.source_curve(parsed, dec)? {
         let curve = match curves.entry(entity) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(

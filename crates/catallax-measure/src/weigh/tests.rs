@@ -345,7 +345,8 @@ fn an_edge_beside_a_pole_weighs_what_one_through_it_does() {
         ] {
             let way = [about.cos(), about.sin(), 0.0];
             let named = |what: &str| format!("a slice of {angle} of a {what}, {miss:e} beside it");
-            // The axis of the ball leans. Its surface is the same, so nothing is off.
+            // The axis of the ball leans. Its surface is the same, so nothing is off but
+            // the sums, and those by what is asked for against the size of the ball.
             let (s, c) = (miss / R).sin_cos();
             let z = [s * way[0], s * way[1], c];
             let x = [c * way[0], c * way[1], -s];
@@ -355,7 +356,7 @@ fn an_edge_beside_a_pole_weighs_what_one_through_it_does() {
                 &named("ball"),
                 found.volume,
                 2.0 / 3.0 * R.powi(3) * angle,
-                1e-5,
+                WITHIN * (R * 12.0_f64.sqrt()).powi(3),
             );
             // A cone and a ring that touches its axis are moved, by no more than a tolerance.
             if miss > 1e-3 {
@@ -443,6 +444,118 @@ fn a_corner_beside_a_pole_weighs_what_its_formula_says() {
                 weighed(edges, faces).unwrap().volume,
                 whole(LARGE) + own,
                 1e-3,
+            );
+        }
+    }
+}
+
+/// A square millimetre that ends at its four sides.
+struct Tile {
+    corner: V,
+    along: [V; 2],
+}
+
+impl Carrier for Tile {
+    fn ways(&self) -> [Way; 2] {
+        std::array::from_fn(|_| Way {
+            limits: Some([0.0, 1.0]),
+            ..Way::default()
+        })
+    }
+    fn jet(&self, [u, v]: Uv) -> Jet {
+        let [du, dv] = self.along;
+        let p = add(self.corner, add(scaled(du, u), scaled(dv, v)));
+        Jet {
+            p,
+            d: self.along,
+            dd: [[0.0; 3]; 3],
+        }
+    }
+    fn foot(&self, p: V, _: Option<Uv>) -> Uv {
+        let from = sub(p, self.corner);
+        self.along
+            .map(|way| catallax_shapes::binary64::vector::dot(from, way).clamp(0.0, 1.0))
+    }
+}
+
+/// The edges of a cube lie on the borders of its sides and go to and fro over them by
+/// `off`, in waves. Where one passes the border the sums have a corner.
+fn woven(off: f64, waves: f64) -> Boundary<'static> {
+    let axis = |i: usize| -> V { std::array::from_fn(|k| f64::from(u8::from(k == i))) };
+    let mut edges = Vec::new();
+    // The edge along each way, at the two ends of the other two.
+    for i in 0..3 {
+        let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+        for (b, c) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let from = add(scaled(axis(j), b), scaled(axis(k), c));
+            let mut edge = by([0.0, 1.0], &[], move |t| {
+                let (s, c) = (waves * t).sin_cos();
+                // Nothing at the corners, which stay where they are.
+                let own = off * t * (1.0 - t) * 4.0;
+                let slope = off * 4.0 * (1.0 - 2.0 * t);
+                let across = add(axis(j), axis(k));
+                [
+                    add(add(from, scaled(axis(i), t)), scaled(across, own * s)),
+                    add(axis(i), scaled(across, slope * s + own * waves * c)),
+                ]
+            });
+            edge.tolerance = 2.0 * off;
+            edges.push(edge);
+        }
+    }
+    let mut faces = Vec::new();
+    for i in 0..3 {
+        let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+        // Along j at the end of k, and along k at the end of j.
+        for end in [0_usize, 1] {
+            let along_j = |at_k: usize| 4 * j + at_k + 2 * end;
+            let along_k = |at_j: usize| 4 * k + end + 2 * at_j;
+            let round = [
+                (along_j(0), true),
+                (along_k(1), true),
+                (along_j(1), false),
+                (along_k(0), false),
+            ];
+            let same = end == 1;
+            let turned = round.iter().rev().map(|(edge, forward)| (*edge, !forward));
+            let row: Vec<_> = if same {
+                round.to_vec()
+            } else {
+                turned.collect()
+            };
+            faces.push(Face {
+                surface: Box::new(Tile {
+                    corner: scaled(axis(i), f64::from(u8::from(end == 1))),
+                    along: [axis(j), axis(k)],
+                }),
+                same,
+                loops: vec![
+                    row.into_iter()
+                        .map(|(edge, forward)| Use { edge, forward })
+                        .collect(),
+                ],
+                tolerance: 0.0,
+            });
+        }
+    }
+    Boundary { edges, faces }
+}
+
+/// An edge that follows the border of a face passes it many times. Each time costs a few
+/// halvings there and not a few along the whole edge, so the work stays small.
+#[test]
+fn an_edge_that_weaves_over_the_border_of_its_faces_takes_little_work() {
+    for off in [0.0, 1e-9, 5e-8, 1e-6, 1e-4] {
+        for waves in [40.0, 90.0] {
+            let (found, work) = catallax_numbers::with_operation_budget(20_000_000, || {
+                weigh(&woven(off, waves), WITHIN, &mut Decider::default())
+            });
+            let found = found.unwrap();
+            holds("cube", found.volume, 1.0, 1e-8 + 20.0 * off);
+            holds("cube's area", found.area, 6.0, 1e-8 + 100.0 * off);
+            assert!(
+                work.used < 800_000,
+                "{off:e} off in {waves} waves: {work:?}"
             );
         }
     }

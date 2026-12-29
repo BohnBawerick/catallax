@@ -570,7 +570,10 @@ pub(crate) fn repair_native_topology(
         )
         .into());
     }
-    corners::place(&mut candidate, &mut plan, dec)?;
+    // A file that records how far off its corners are is read as it was saved.
+    if file.parsed.recorded_tolerance(file.scale).is_none() {
+        corners::place(&mut candidate, &mut plan, dec)?;
+    }
     *stage = super::admission::NativeStage::Sewing;
     native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;

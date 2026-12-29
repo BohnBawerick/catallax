@@ -1030,24 +1030,27 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             // A face that is cut open already has its seam at one value of this
             // parameter, as near as the file's tolerance lets it. The border goes
             // there: from anywhere else it would cut the face. Only where a loose
-            // corner lets another edge run past the seam does it go beside it.
+            // corner lets another edge run past the seam does it go well clear of it,
+            // and that edge is cut there.
             let near = 1e-3 * turn;
             let seam = uses.iter().zip(&paths).find_map(|(edge, path)| {
                 let [low, high] = ends(path);
                 let twice = uses.iter().filter(|other| *other == edge).count() == 2;
                 (twice && high - low <= near).then(|| (*edge, into(0.5 * (low + high))))
             });
-            let seam = seam.and_then(|(edge, at)| {
-                let home = (at - from).min(to - at) <= near;
+            let apart = |a: f64, b: f64| ((a - b) / turn - ((a - b) / turn).round()).abs() * turn;
+            let mut place = None;
+            if let Some((edge, at)) = seam {
+                let home = apart(at, from) <= near;
                 let cut = if home { from } else { at };
                 let clear = (uses.iter().zip(&paths))
                     .all(|(other, path)| *other == edge || !across(path, cut));
-                clear.then_some((home, cut))
-            });
-            match seam {
-                Some((true, _)) => continue,
-                None if read(from).0 == 0 => continue,
-                _ => {}
+                if clear && home {
+                    continue;
+                }
+                place = clear.then_some((0, cut));
+            } else if read(from).0 == 0 {
+                continue;
             }
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
@@ -1055,10 +1058,11 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let corners = paths.iter().map(|path| into(path[0]));
             let best = gaps
                 .chain(corners)
+                .filter(|cut| seam.is_none_or(|(_, at)| apart(*cut, at) > near))
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
                 .map(|((crossed, _), cut)| (crossed, cut));
-            let Some((crossed, cut)) = seam.map(|(_, cut)| (0, cut)).or(best) else {
+            let Some((crossed, cut)) = place.or(best) else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();

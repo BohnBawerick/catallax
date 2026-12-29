@@ -307,6 +307,8 @@ pub fn import_step(
         let document = document.unwrap_or_else(|| crate::part21::parse_document(bytes))?;
         let size = bytes.len() as u64;
         let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
+        // This body goes out as it is marked, so none may be left unseen.
+        let parsed = parsed.settled(None, dec)?;
         let recorded = parsed.recorded_tolerance_for_recognition();
         import_document(
             &mut cap,

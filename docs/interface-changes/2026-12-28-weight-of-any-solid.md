@@ -10,7 +10,9 @@ The `Accuracy` of a centre of mass and of an inertia tensor is now held to the s
 
 `ParsedStep` puts the marks of every solid right as it reads a file: the sense of each face and the flags of its bounds say then where the faces lie. `ParsedStep::turned_faces` and `OpenedStep::turned_faces` list the faces that the file had the wrong way round. Healing finds nothing left to turn on them, so it no longer records `face_reversed` or `boundary_reversed` for them.
 
-`ParsedStep::unsure_side` and `OpenedStep::unsure_side` name a face where nothing says for sure which side is material. New refusals: `measure.side-not-sure` for the weight of such a body, and `import.side-not-sure` where a file is imported as exact or fitted. Opened, the body stays tolerant.
+`ParsedStep::unsure_side` and `OpenedStep::unsure_side` name a face where nothing says for sure which side is material. New refusals: `measure.side-not-sure` for the weight of such a body, and `import.side-not-sure` where a file is imported as fitted. An exact import refuses it as not a solid and names the face. Opened, the body stays tolerant.
+
+`read_step`, `read_step_assembly`, `read_step_pmi` and `patch_step_pmi` see the same marks, so an exact import, a part of an assembly and an item on a face no longer depend on what the file says of a side. A body that an assembly places more than once has its turned faces listed for each place.
 
 A written result with a face marked the wrong way round is refused. `SplineSupport::fitted` gives the distance of a fitted carrier from its surface.
 

@@ -19,7 +19,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: actions/setup-python@v5
         with:

@@ -7,7 +7,7 @@ import tempfile
 import time
 
 
-toolchain = os.environ.get("RUST_TOOLCHAIN", "stable")
+toolchain = os.environ["RUST_TOOLCHAIN"]
 step_name = os.environ.get("RUST_STEP_NAME", "Set up Rust toolchain")
 idle_seconds = int(os.environ.get("RUSTUP_INSTALL_TIMEOUT_SECONDS", "120"))
 max_install_seconds = int(os.environ.get("RUSTUP_INSTALL_MAX_SECONDS", "900"))

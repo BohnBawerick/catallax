@@ -21,7 +21,7 @@ class RustToolchainSetupTests(unittest.TestCase):
         self.github_path = self.base / "setup-path"
 
     def run_setup(self, *, toolchains, components="", targets="", install="", requested="rustfmt",
-                  requested_targets="", stalled_probe="", idle_seconds="4", max_seconds="15"):
+                  requested_targets="", stalled_probe="", idle_seconds="4", max_seconds="15", version="stable"):
         base = self.base
         rustup = base / "rustup"
         log = base / "rustup.log"
@@ -65,7 +65,7 @@ class RustToolchainSetupTests(unittest.TestCase):
             "RUSTUP_PROBE_TIMEOUT_SECONDS": "3",
             "RUSTUP_STALLED_PROBE": stalled_probe,
             "RUST_STEP_NAME": "Test Rust setup",
-            "RUST_TOOLCHAIN": "stable",
+            "RUST_TOOLCHAIN": version,
             "RUST_COMPONENTS": requested,
             "RUST_TARGETS": requested_targets,
         }
@@ -105,6 +105,25 @@ class RustToolchainSetupTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--component rustfmt --component clippy", log)
+
+    def test_every_workflow_takes_the_one_pinned_version(self):
+        action = (ROOT / ".github/actions/rust-toolchain/action.yml").read_text()
+        version = re.search(r'^ +RUST_TOOLCHAIN: "(.+)"$', action, re.MULTILINE)[1]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertNotRegex(text, r"(?i)^ +toolchain:|rustup|RUST_TOOLCHAIN|cargo \+|rustc \+|rust-toolchain@")
+                for job in re.split(r"^  [\w-]+:$", text, flags=re.MULTILINE):
+                    if re.search(r"^[^#\n]*(\bcargo (build|test|clippy|nextest|fmt|run)\b|ci/run |merge-tests\.py run)", job, re.MULTILINE):
+                        self.assertIn("uses: ./.github/actions/rust-toolchain", job)
+
+    def test_an_older_stable_on_the_machine_is_not_taken_for_the_pinned_version(self):
+        result, log = self.run_setup(toolchains="stable-x86_64-unknown-linux-gnu (default)\n1.100.10-x86_64-unknown-linux-gnu",
+                                     version="1.100.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("toolchain install 1.100.1 ", log)
+        self.assertEqual(self.github_env.read_text(), "RUSTUP_TOOLCHAIN=1.100.1\n")
 
     def test_every_rustup_probe_has_a_deadline(self):
         for probe in ("toolchain list", "component list", "target list", "which --toolchain"):

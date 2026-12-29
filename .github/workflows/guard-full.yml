@@ -63,7 +63,7 @@ jobs:
       - name: Made parts
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
           "$RUNNER_TEMP/occt/bin/python" -B tools/guard/make_parts.py "$RUNNER_TEMP/made"
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +93,7 @@ jobs:
       - name: OpenCASCADE to judge volumes
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - name: Base against this branch
         env:
           SHARD: ${{ matrix.shard }}

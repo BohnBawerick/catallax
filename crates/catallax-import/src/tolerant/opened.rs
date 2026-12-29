@@ -51,8 +51,9 @@ pub enum Tier {
     /// Closed native topology with sampled fits and measured local tolerances.
     /// This is not a certified construction or an exact-model conversion.
     TolerantSolid,
-    /// Surfaces that enclose no material: an open sheet, or the source's own
-    /// surfaces where not even a sheet could be made of them.
+    /// Surfaces that enclose no material: an open sheet, the source's own surfaces
+    /// where not even a sheet could be made of them, or faces that could bound more
+    /// than one solid ([`OpenedStep::unsure_side`]).
     SurfaceBody,
 }
 
@@ -110,7 +111,8 @@ impl BodyOutcome {
     pub fn approximate(&self) -> bool {
         self.approximate
     }
-    /// Why the reader could make neither a solid nor a sheet of the body.
+    /// Why the reader could make neither a solid nor a sheet of the body, or not say for
+    /// sure which of two solids it is ([`OpenedStep::unsure_side`]).
     pub fn refusal(&self) -> Option<&Error> {
         self.refusal.as_ref()
     }
@@ -288,6 +290,7 @@ impl OpenedStep {
             step,
             asked: Default::default(),
         }
+        .without_guesses()
     }
     /// Immutable original body definitions, before any repair.
     pub fn source(&self) -> &TolerantFile {
@@ -300,16 +303,43 @@ impl OpenedStep {
     /// The face of a body whose material side nothing tells for sure, if it has one:
     /// the marks of the file contradict each other and its faces could bound more than
     /// one solid. Such a body has no weight and no exact form.
-    pub fn unsure_side(&self, index: usize) -> Option<&crate::geometry_source::UnsureSide> {
+    ///
+    /// It opens as surfaces ([`Tier::SurfaceBody`]), and no edit takes it: either solid
+    /// would be a guess, and a result that is written again no longer shows it.
+    pub fn unsure_side(&self, index: usize) -> Option<&UnsureSide> {
+        if let Some(Err(side)) = self.sewn(index) {
+            return Some(side);
+        }
         let id = entity_of(self.source.bodies.get(index)?)?;
         self.parsed_source()?.unsure_side(id)
+    }
+    /// What the faces of a body say of their marks that closes only once it is sewn.
+    fn sewn(&self, index: usize) -> Option<&healing::Sided> {
+        let native = self.native_admission.as_deref()?;
+        let mut bodies = native.bodies().iter();
+        bodies.find(|body| body.source_index() == index)?.sided()
+    }
+    /// Takes a body for surfaces where nothing says for sure what is material.
+    fn without_guesses(mut self) -> Self {
+        for index in 0..self.bodies.len() {
+            if !matches!(self.bodies[index].storage, Storage::Tolerant(_)) {
+                continue;
+            }
+            if let Some(refusal) = self.unsure_side(index).map(UnsureSide::refusal) {
+                self.bodies[index].tier = Tier::SurfaceBody;
+                self.bodies[index].refusal = Some(refusal.into());
+            }
+        }
+        self
     }
     /// Whether nothing has looked yet if the marks of a body say where its faces lie.
     pub(super) fn sides_unread(&self, index: usize) -> bool {
         let body = self.source.bodies.get(index);
-        self.parsed_source()
-            .zip(body.and_then(entity_of))
-            .is_some_and(|(parsed, id)| parsed.sides_unread(id))
+        self.sewn(index).is_none()
+            && self
+                .parsed_source()
+                .zip(body.and_then(entity_of))
+                .is_some_and(|(parsed, id)| parsed.sides_unread(id))
     }
     /// The faces of a body that the file marks the wrong way round. They were turned as
     /// they lie before anything was read from them.
@@ -603,7 +633,8 @@ fn admit_prepared(
         proved: Vec::new(),
         step: step.clone(),
         asked: Default::default(),
-    })
+    }
+    .without_guesses())
 }
 
 fn changes_of(
@@ -767,6 +798,11 @@ fn sure(
     };
     if let Some(side) = parsed.unsure_side(id) {
         return Err(side.refusal().into());
+    }
+    match changed.and_then(|(native, slot)| native.bodies()[slot].sided()) {
+        Some(Err(side)) => return Err(side.refusal().into()),
+        Some(Ok(())) => return Ok(()),
+        None => {}
     }
     let solid = changed.map_or(body.declared_solid, |(native, slot)| {
         native.bodies()[slot].kind() == BodyKind::Solid

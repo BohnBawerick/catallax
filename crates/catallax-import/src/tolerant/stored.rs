@@ -553,6 +553,23 @@ impl<'a> Shapes<'a> {
                     Some(axis) => self.direction(axis, dec)?,
                     None => Self::up(),
                 };
+                let flat = self.reader.surface(id, dec)?;
+                if let (Curve::Line(line), Some(up)) =
+                    (&profile.shape, flat.and_then(|flat| flat.flat_looks_up()))
+                {
+                    // Both halves of the line give the plane, and the reader says which
+                    // of them it is.
+                    let reference = crate::recognize::placement_reference(&axis, None)
+                        .ok_or_else(|| broken(id, "a surface has no axis"))?;
+                    let sign = Rational::from_i64(if up { 1 } else { -1 });
+                    let plane = Plane::new(
+                        line.origin.clone(),
+                        placed_axial(at, axis.map(|x| &x * &sign)),
+                        placed_vector(at, reference),
+                        dec,
+                    )?;
+                    return Ok(Stored::new(Surface::Plane(plane), profile.back));
+                }
                 let origin = placed_point(at, self.point(origin, dec)?);
                 let part = self.profile_part(id, at, &profile.shape, dec)?;
                 let turned =

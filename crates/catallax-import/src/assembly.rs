@@ -303,8 +303,11 @@ fn collect_refs(fields: &[Param], out: &mut Vec<u64>) {
     for field in fields {
         match field {
             Param::Ref(id) => out.push(*id),
-            Param::List(list) | Param::Typed(_, list) => collect_refs(list, out),
-            _ => {}
+            value => {
+                if let Some(list) = value.inner() {
+                    collect_refs(list, out);
+                }
+            }
         }
     }
 }
@@ -609,7 +612,7 @@ pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, Imp
                 return Err(invalid("a layer assignment needs a name"));
             };
             for item in references(fields, 2)? {
-                layers.insert(item, name.clone());
+                layers.insert(item, name.to_string());
             }
         }
     }

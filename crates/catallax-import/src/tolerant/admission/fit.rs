@@ -67,6 +67,11 @@ impl<'a> Context<'a> {
             written: None,
         }
     }
+    /// Lets go of the curves on the faces of a body, once it is taken or refused.
+    pub fn let_go(&mut self) {
+        self.pcurves.clear();
+        self.closed.clear();
+    }
     pub fn into_carriers(self) -> Carriers {
         Carriers {
             curves: self.curves,
@@ -350,7 +355,8 @@ impl Tolerances {
         let attained = evidence
             .tolerances
             .iter()
-            .filter(|entry| entry.body == body.name)
+            .rev()
+            .take_while(|entry| entry.body == body.name)
             .map(|entry| entry.tolerance_mm)
             .fold(0.0, f64::max);
         body.maximum_attained_mm = Rational::from_f64_exact(attained).ok_or_else(|| {

@@ -10,8 +10,10 @@
 //! - A side of the parameters that is one point has a place at every angle. An
 //!   edge arrives there at the angle it had on the way.
 //!
-//! A copy is straight where that is as near as the feet are. Otherwise it is a
-//! cubic through feet with the slopes the edge has there, cut finer until it is.
+//! A copy is straight where that is as near as the feet are. Otherwise it goes
+//! through feet with the slope and the bend that the edge has there, by pieces of
+//! the fifth degree, cut finer until it is. A piece of a round arc is then as far
+//! off as the sixth power of its length, and a few dozen make a turn.
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::binary64::vector::{V, length, sub};
@@ -56,6 +58,10 @@ const HALVINGS: u32 = 12;
 /// The same for a piece along which the angle turns by more than [`SWING`]. Those are
 /// beside a pole, one or two of each size, and a pole can be a millionth of the edge away.
 const POLE_HALVINGS: u32 = 40;
+/// How far inside a piece, in parts of it, its slope at an end is read, and how long
+/// the steps are that its bend there is read by.
+const INSIDE: f64 = 1e-9;
+const BESIDE: f64 = 1e-3;
 
 /// The widest of a gap between two parameters: at so many even places, and then
 /// closer and closer to the widest of them where that is worth it. `known` is a
@@ -159,8 +165,19 @@ impl Sheet<'_> {
         region: [[f64; 2]; 2],
         p: V,
         seed: Option<[f64; 2]>,
-        pay: impl FnMut() -> bool,
+        mut pay: impl FnMut() -> bool,
     ) -> Result<([f64; 2], f64), Refusal> {
+        // Nothing is nearer than a place on the surface, so the one beside the last
+        // foot is taken. At a pole any angle is as near, and there the search has to
+        // say which it is.
+        if let Some(seed) = seed
+            && let Some(by) = self.surface.nearest_by(seed, p, &mut pay)
+            && by.settled
+            && by.gap <= SAME_MM
+            && (0..2).all(|axis| self.pole(axis, by.uv, seed).is_none())
+        {
+            return Ok((by.uv, by.gap));
+        }
         let found = self
             .surface
             .nearest(region, p, seed, pay)
@@ -269,14 +286,18 @@ fn feet<'a>(
         })?;
         Ok(Foot { t, uv, gap })
     };
-    // From everywhere, and from where the last edge ended if that is as near.
-    let mut first = at(places[middle], None)?;
-    if let Some(last) = last {
-        let near = at(places[middle], Some(last))?;
-        if near.gap <= first.gap + SAME_MM {
-            first = near;
+    // From where the last edge ended, if no place anywhere is nearer.
+    let near = last
+        .map(|last| at(places[middle], Some(last)))
+        .transpose()?;
+    let first = match near {
+        Some(near) if near.gap <= SAME_MM => near,
+        _ => {
+            let first = at(places[middle], None)?;
+            near.filter(|near| near.gap <= first.gap + SAME_MM)
+                .unwrap_or(first)
         }
-    }
+    };
     // An edge that passes a pole goes round it in no time. Where a foot is far
     // round from the one before, those between say which way it went.
     let far = |a: &Foot, b: &Foot| {
@@ -415,99 +436,197 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
             places,
         });
     }
-    // Feet with the slopes the curve has along the surface there.
-    let slope = |foot: &Foot, beside: &Foot| -> [f64; 2] {
+    // How the place moves with the parameter where the edge goes on along the
+    // surface.
+    let moved = |t: f64, uv: [f64; 2]| carried_along(surface.jet(uv).d, curve.jet(t)[1]);
+    // An end of a piece that goes on to another foot. All is read just inside the
+    // piece, since the edge may turn or bend otherwise beyond it.
+    let end = |foot: Foot, other: &Foot| -> End {
+        let wide = other.t - foot.t;
         // At a pole one direction stands still, but for rounding, and has no
         // slope: that of the chord.
-        let pole = (0..2).any(|axis| sheet.pole(axis, foot.uv, beside.uv).is_some());
-        carried_along(surface.jet(foot.uv).d, curve.jet(foot.t)[1])
-            .filter(|_| !pole)
-            .unwrap_or_else(|| {
-                std::array::from_fn(|i| (beside.uv[i] - foot.uv[i]) / (beside.t - foot.t))
-            })
+        let pole = (0..2).any(|axis| sheet.pole(axis, foot.uv, other.uv).is_some());
+        let Some(slope) = moved(foot.t + INSIDE * wide, foot.uv).filter(|_| !pole) else {
+            let slope = std::array::from_fn(|i| (other.uv[i] - foot.uv[i]) / wide);
+            return End {
+                foot,
+                slope,
+                bend: None,
+            };
+        };
+        // By the slopes at one step and at two. Each is read where the slope leads
+        // to, and what that leaves out of the two cancels.
+        let step = BESIDE * wide;
+        let at = |step: f64| moved(foot.t + step, [0, 1].map(|i| foot.uv[i] + step * slope[i]));
+        let bend = at(step).zip(at(2.0 * step)).map(|(one, two)| {
+            [0, 1].map(|i| (4.0 * one[i] - 3.0 * slope[i] - two[i]) / (2.0 * step))
+        });
+        End { foot, slope, bend }
     };
-    type Node = (Foot, [f64; 2]);
-    let node = |k: usize| -> Node {
-        let beside = if k + 1 < feet.len() { k + 1 } else { k - 1 };
-        (feet[k], slope(&feet[k], &feet[beside]))
-    };
-    let mut nodes: Vec<Node> = vec![node(0)];
-    for k in 1..feet.len() {
-        let mut stack = vec![(node(k), 0)];
-        while let Some((to, depth)) = stack.pop() {
-            let from = nodes[nodes.len() - 1];
-            let wide = to.0.t - from.0.t;
-            let allowed = from.0.gap.max(to.0.gap) + EXTRA_MM;
-            let widest = [0.25, 0.5, 0.75]
-                .map(|s| apart(from.0.t + s * wide, hermite(&from, &to, s)))
+    let mut pieces: Vec<[[f64; 2]; 6]> = Vec::with_capacity(feet.len() - 1);
+    let mut knots = vec![low];
+    // From break to break at first. The feet between say whether that is near enough,
+    // and are where it is cut first.
+    let breaks = curve.breaks(side.edge.range);
+    let joints: Vec<usize> = (0..feet.len())
+        .filter(|&k| k == 0 || k + 1 == feet.len() || breaks.contains(&feet[k].t))
+        .collect();
+    for pair in joints.windows(2) {
+        let own = &feet[pair[0]..=pair[1]];
+        let [from, to] = [own[0], own[own.len() - 1]];
+        let inner = &own[1..own.len() - 1];
+        let mut stack = vec![(end(from, &to), end(to, &from), inner, 0)];
+        while let Some((from, to, own, depth)) = stack.pop() {
+            let wide = to.foot.t - from.foot.t;
+            let allowed = from.foot.gap.max(to.foot.gap) + EXTRA_MM;
+            let controls = between(&from, &to);
+            let place = |s: f64| -> [f64; 2] {
+                let [uv] = bezier::<2, 1>(&controls, s);
+                uv
+            };
+            let near = [0.5, 0.25, 0.75]
                 .into_iter()
-                .fold(0.0, f64::max);
-            places += 3;
+                .all(|s| apart(from.foot.t + s * wide, place(s)) <= allowed)
+                && own.iter().all(|foot| {
+                    let uv = place((foot.t - from.foot.t) / wide);
+                    apart(foot.t, uv) <= foot.gap + EXTRA_MM
+                });
+            places += 3 + own.len() as u32;
+            if !near && !own.is_empty() {
+                let (before, after) = own.split_at(own.len() / 2);
+                let middle = after[0];
+                stack.push((end(middle, &to.foot), to, &after[1..], 0));
+                stack.push((from, end(middle, &from.foot), before, 0));
+                continue;
+            }
             let swings = (0..2).any(|i| {
                 sheet.periods[i].is_some_and(|period| {
-                    wide * from.1[i].abs().max(to.1[i].abs()) > SWING * period
+                    wide * from.slope[i].abs().max(to.slope[i].abs()) > SWING * period
                 })
             });
             let most = if swings { POLE_HALVINGS } else { HALVINGS };
-            if widest > allowed && depth < most {
-                let t = from.0.t + 0.5 * wide;
+            if !near && depth < most {
+                let t = from.foot.t + 0.5 * wide;
                 dec.check_deadline()?;
                 let region = [0, 1].map(|i| {
-                    let (a, b) = (from.0.uv[i].min(to.0.uv[i]), from.0.uv[i].max(to.0.uv[i]));
+                    let [a, b] = [from.foot.uv[i], to.foot.uv[i]];
+                    let (a, b) = (a.min(b), a.max(b));
                     let room = 0.5 * (b - a) + 1e-9;
                     let ends = sheet.limits[i]
                         .filter(|_| sheet.periods[i].is_none())
                         .unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
                     [(a - room).max(ends[0]), (b + room).min(ends[1])]
                 });
-                // Beside a pole the angle turns in no time, and a cubic with such a
+                // Beside a pole the angle turns in no time, and a piece with such a
                 // slope swings out by many turns. The place between the two is on
                 // theirs.
-                let seed = hermite(&from, &to, 0.5);
+                let seed = place(0.5);
                 let seed = [0, 1].map(|i| seed[i].max(region[i][0]).min(region[i][1]));
-                let found = surface.nearest(region, curve.point(t), Some(seed), || {
-                    dec.check_deadline_if_set().is_ok()
+                // The copy goes on from one foot to the next, so its place is the one
+                // that steps from there lead to. The rectangle about them is searched
+                // only where they do not end between the two, or end farther off than
+                // the way from either foot allows.
+                let p = curve.point(t);
+                let mut pay = || dec.check_deadline_if_set().is_ok();
+                let by = surface.nearest_by(seed, p, &mut pay).filter(|by| {
+                    let way = [from.foot, to.foot].map(|foot| length(sub(p, curve.point(foot.t))));
+                    // An edge along one parameter leaves the rectangle no width in the
+                    // other, and may still bend out of it: by no more than its way.
+                    let most = way[0].max(way[1]);
+                    let beside = |i: usize| {
+                        let room = most / length(by.d[i]);
+                        let turn = sheet.periods[i].map_or(f64::INFINITY, |turn| SWING * turn);
+                        let room = if room <= turn { room } else { 0.0 };
+                        (region[i][0] - room..=region[i][1] + room).contains(&by.uv[i])
+                    };
+                    by.settled
+                        && beside(0)
+                        && beside(1)
+                        && [from.foot, to.foot]
+                            .iter()
+                            .zip(way)
+                            .all(|(foot, way)| by.gap <= foot.gap + way + EXTRA_MM)
+                });
+                let found = by.or_else(|| {
+                    let found = surface.nearest(region, p, Some(seed), pay)?;
+                    Some(found.at)
                 });
                 if let Some(found) = found {
                     let foot = Foot {
                         t,
-                        uv: found.at.uv,
-                        gap: found.at.gap,
+                        uv: found.uv,
+                        gap: found.gap,
                     };
                     // Where both see one bump the halves see it still.
-                    let middle = (foot, slope(&foot, &to.0));
-                    stack.push((to, depth + 1));
-                    stack.push((middle, depth + 1));
+                    let middle = end(foot, &to.foot);
+                    stack.push((middle, to, own, depth + 1));
+                    stack.push((from, middle, own, depth + 1));
                     dec.charge_work(1)?;
                     continue;
                 }
             }
-            let at = |t: f64| apart(t, hermite(&from, &to, (t - from.0.t) / wide));
-            gap = gap.max(widest_gap(at, [from.0.t, to.0.t], 6, gap));
+            let at = |t: f64| apart(t, place((t - from.foot.t) / wide));
+            gap = gap.max(widest_gap(at, [from.foot.t, to.foot.t], 6, gap));
             places += 6;
-            nodes.push(to);
+            pieces.push(controls);
+            knots.push(to.foot.t);
         }
     }
     Ok(Followed {
-        trace: Trace::new(TracePath::Curve(spline(&nodes, dec)?)),
+        trace: Trace::new(TracePath::Curve(spline(&knots, &pieces, dec)?)),
         gap_mm: gap,
-        places: places + nodes.len() as u32,
+        places: places + knots.len() as u32,
     })
 }
 
-/// The cubic between two feet with their slopes, at a share of the way.
-fn hermite(from: &(Foot, [f64; 2]), to: &(Foot, [f64; 2]), s: f64) -> [f64; 2] {
-    let wide = to.0.t - from.0.t;
-    let third = |node: &(Foot, [f64; 2]), way: f64| -> [f64; 2] {
-        [0, 1].map(|i| node.0.uv[i] + way * wide * node.1[i] / 3.0)
-    };
-    let controls = [from.0.uv, third(from, 1.0), third(to, -1.0), to.0.uv];
-    let [at] = bezier::<2, 1>(&controls, s);
-    at
+/// An end of a piece of a copy: a foot, how it moves with the edge's parameter, and
+/// how that changes, where the surface has both parameters there.
+#[derive(Clone, Copy)]
+struct End {
+    foot: Foot,
+    slope: [f64; 2],
+    bend: Option<[f64; 2]>,
 }
 
-/// The cubics as one spline at the edge's parameter.
-fn spline(nodes: &[(Foot, [f64; 2])], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+/// The controls of the piece between two feet: that of the fifth degree with the slope
+/// and the bend of each, or the cubic with their slopes where one has no bend, written
+/// to the same degree.
+fn between(from: &End, to: &End) -> [[f64; 2]; 6] {
+    let wide = to.foot.t - from.foot.t;
+    let (a, b) = (from.foot.uv, to.foot.uv);
+    let mut out = [a, a, a, b, b, b];
+    for i in 0..2 {
+        let [p, q] = [wide * from.slope[i], wide * to.slope[i]];
+        [out[1][i], out[2][i], out[3][i], out[4][i]] = match (from.bend, to.bend) {
+            (Some(c), Some(d)) => {
+                let [c, d] = [c[i], d[i]].map(|bend| wide * wide * bend / 20.0);
+                [
+                    a[i] + 0.2 * p,
+                    a[i] + 0.4 * p + c,
+                    b[i] - 0.4 * q + d,
+                    b[i] - 0.2 * q,
+                ]
+            }
+            _ => {
+                let [c, d] = [a[i] + p / 3.0, b[i] - q / 3.0];
+                [
+                    0.4 * a[i] + 0.6 * c,
+                    0.1 * a[i] + 0.6 * c + 0.3 * d,
+                    0.3 * c + 0.6 * d + 0.1 * b[i],
+                    0.6 * d + 0.4 * b[i],
+                ]
+            }
+        };
+    }
+    out
+}
+
+/// The pieces as one spline at the edge's parameter.
+fn spline(
+    ends: &[f64],
+    pieces: &[[[f64; 2]; 6]],
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
     let exact = |x: f64| {
         Rational::from_f64_exact(x)
             .ok_or_else(|| unmeasured("a place on a face is not a finite number"))
@@ -519,17 +638,15 @@ fn spline(nodes: &[(Foot, [f64; 2])], dec: &mut Decider) -> Result<BSplineCurve,
             Rational::zero().into(),
         ))
     };
-    let mut knots = vec![exact(nodes[0].0.t)?; 4];
-    let mut controls = vec![place(nodes[0].0.uv)?];
-    for pair in nodes.windows(2) {
-        let (from, to) = (&pair[0], &pair[1]);
-        let third = (to.0.t - from.0.t) / 3.0;
-        controls.push(place([0, 1].map(|i| from.0.uv[i] + third * from.1[i]))?);
-        controls.push(place([0, 1].map(|i| to.0.uv[i] - third * to.1[i]))?);
-        controls.push(place(to.0.uv)?);
-        knots.extend(vec![exact(to.0.t)?; 3]);
+    let mut knots = vec![exact(ends[0])?];
+    for end in ends {
+        knots.extend(vec![exact(*end)?; 5]);
     }
-    knots.push(exact(nodes[nodes.len() - 1].0.t)?);
+    knots.push(exact(ends[ends.len() - 1])?);
+    let mut controls = vec![place(pieces[0][0])?];
+    for uv in pieces.iter().flat_map(|piece| &piece[1..]) {
+        controls.push(place(*uv)?);
+    }
     let weights = vec![Rational::one().into(); controls.len()];
-    BSplineCurve::new(3, knots, controls, weights, dec)
+    BSplineCurve::new(5, knots, controls, weights, dec)
 }

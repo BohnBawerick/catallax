@@ -544,7 +544,6 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
         "topology_checks",
         "topology_measurements",
         "warnings",
-        "native_trims",
         "native_domains",
     ] {
         for record in evidence[field].as_array().unwrap() {
@@ -556,13 +555,8 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
             }
         }
     }
-    assert!(
-        evidence["native_trims"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|trim| trim["body"] == selected)
-    );
+    // The file's own curves say where the edges lie on their faces.
+    assert!(evidence.get("native_trims").is_none());
     assert!(
         evidence["repairs"]
             .as_array()
@@ -573,6 +567,108 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
     for check in report["export_checks"].as_array().unwrap() {
         assert_eq!(check["body"], selected);
     }
+}
+
+/// A box that its file gives as loose surfaces, whose faces share no edge and are marked
+/// inside out. It is a solid only once it is sewn, so only then can it be told where its
+/// material is. What is saved of
+/// it must say so.
+#[test]
+fn a_sewn_body_is_saved_with_its_faces_the_right_way_round() {
+    let mut own = 5000;
+    let mut copies = String::new();
+    let boxed = box_step(BoxFixture::new(["2", "3", "4"]));
+    let lines: Vec<&str> = boxed.lines().collect();
+    let edge_of = |id: &str| {
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&format!("#{id}=")));
+        line.expect("an edge").split_once('=').unwrap().1.to_owned()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut source = String::new();
+    for line in &lines {
+        let mut line = (*line).to_owned();
+        if line.contains("=ORIENTED_EDGE(") {
+            let from = line.rfind('#').unwrap() + 1;
+            let to = from + line[from..].find(',').unwrap();
+            let id = line[from..to].to_owned();
+            if !seen.insert(id.clone()) {
+                own += 1;
+                copies += &format!("#{own}={}\n", edge_of(&id));
+                line.replace_range(from..to, &own.to_string());
+            }
+        } else if line.contains("=ADVANCED_FACE(") || line.contains("BOUND(") {
+            let at = line.rfind(",.").unwrap() + 2;
+            let turned = if &line[at..=at] == "T" { "F" } else { "T" };
+            line.replace_range(at..=at, turned);
+        } else if line.starts_with("END-ISO") {
+            let end = source.rfind("ENDSEC;").unwrap();
+            source.insert_str(end, &copies);
+        }
+        source += &line;
+        source.push('\n');
+    }
+    let source = {
+        let at = source.find("MANIFOLD_SOLID_BREP(").expect("a solid");
+        let from = at + source[at..].find('#').unwrap();
+        let to = from + source[from..].find(')').unwrap();
+        format!(
+            "{}SHELL_BASED_SURFACE_MODEL('',({})){}",
+            &source[..at],
+            &source[from..to],
+            &source[to + 1..]
+        )
+        .replace("CLOSED_SHELL", "OPEN_SHELL")
+    };
+    let native = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    assert!(native.bodies()[0].counts().closed);
+    let saved = native.export_body(0, &mut Decider::default()).unwrap();
+    let parsed = ParsedStep::read(saved.bytes(), &mut Decider::default()).unwrap();
+    let bodies = parsed.model_declarations(&mut Decider::default()).unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(parsed.turned_faces(bodies[0].entity).is_empty());
+    assert!(parsed.unsure_side(bodies[0].entity).is_none());
+}
+
+/// A file with thousands of bodies is saved one body after the other. Each save must
+/// cost what the body costs, however many others the file has.
+#[test]
+fn saving_a_body_costs_the_same_beside_many_others() {
+    let work = |count: usize| {
+        let boxes: Vec<_> = (0..count)
+            .map(|index| {
+                let mut own = BoxFixture::new(["2", "3", "4"]);
+                own.origin[0] = r(&(10 * index).to_string());
+                own
+            })
+            .collect();
+        let source = common::boxes_step(&boxes);
+        let native = tolerant::admission::import_step(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let (saved, work) = with_operation_budget(20_000_000, || {
+            native.export_body(0, &mut Decider::default())
+        });
+        saved.unwrap();
+        work.used
+    };
+    let (alone, among) = (work(1), work(60));
+    // The entity numbers of the larger file have more digits.
+    assert!(
+        among < alone + alone / 10,
+        "{alone} alone, {among} among 60"
+    );
 }
 
 #[test]

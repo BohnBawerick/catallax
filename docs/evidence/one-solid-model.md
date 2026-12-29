@@ -53,6 +53,29 @@ Getting there found seven differences between the one model and the two readers 
 | A hollow that touches a wall is met in the same place as the wall, so no line says that it is inside. It was taken for a piece of its own and turned over | every shell whose place among the others lines do not prove | The word of the file stands. No shell is ever turned over by the model, and shells that run into each other are refused by every edit |
 | Beside the pole of a ball the angle of an edge turns at once. The guess for a place halfway was many turns away, and the copy of the edge then went round the ball: 3.1 mm off, where the edge passes the pole by a millionth of a millimetre or so | every edge that passes near a place where its surface is one point | The guess stays between the two places it is halfway of, and pieces along which the angle still turns are halved further. The edge is within 3e-7 mm of its copy |
 
+## Opening is as fast as before
+
+Files with offset or slanted spline faces opened up to ten times slower with the one model than with the readers it replaces. Each cause was a search over a whole surface where the answer was already near, or work that nobody used.
+
+| Cause | Class | What holds now |
+| --- | --- | --- |
+| Each place halfway along an edge's copy on a face was searched for over the whole surface | every copy that is not straight | Steps lead from the copy's own place to the nearest one. It is taken where it lies between its neighbours, or no farther from them than the edge's own way. The surface is searched only where it does not |
+| A copy was made of cubic pieces with matching slopes, about 250 for a turn | every curved edge on a curved face | The pieces are of the fifth degree and match the bend too, so a turn takes a few dozen. A copy is as near to its edge as before |
+| For a place near the border of a face all its borders were drawn 8, 64 and 512 times finer | every face that is asked whether a place is on it | Only the sides near the place are drawn finer |
+| The corners of a box about the part were searched for on every offset surface, and only a surface without ends used them | every offset of a spline or of a swept or turned curve | They are looked for where they are used |
+| All places along the edges of a face were searched for, and the first clear one says which side is out | every face whose surface is fitted | One place is looked for at a time |
+| The shares of a spline's controls were copied four times for each place | every spline | They are worked out where they are used. No digit of the result changes |
+
+Processor seconds to open a file and weigh every body in it, before the one model, with it as it first was, and now:
+
+| File | Before | At first | Now |
+| --- | --- | --- | --- |
+| A bottle of offset splines | 7.1 | 14.3 | 5.9 |
+| A bend from a rectangle to a circle | 0.7 | 7.5 | 0.7 |
+| An assembly of 26 bodies | 1.5 | 2.2 | 2.1 |
+
+One body of the assembly is weighed now and was refused before. Of the 34 bodies in these files and in three more, every volume and area has the same digits as before the change. The stated error of five of them moved, to between 0.89 and 1.00004 times what it was.
+
 ## Broken on purpose
 
 An independent review of that version found that it passed wrong solids: a face with its side turned, a hollow counted as a second piece, shells that cross. The cause was one: the check looked at what edges say and never asked where the faces are to each other. Lines through the faces ask that.

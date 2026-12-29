@@ -21,7 +21,7 @@
 //! Work is counted as a display sample's is: a sixty-fourth of a unit for a
 //! binary64 step. A point is paid for before it is worked out ([`Meter`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, operation_work_left};
@@ -1184,6 +1184,8 @@ pub(crate) struct PlainReader<'a> {
     angle: f64,
     curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
     surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
+    /// The curves and surfaces it has read and let go of.
+    past: [BTreeSet<EntityId>; 2],
 }
 impl<'a> PlainReader<'a> {
     pub(crate) fn new(source: &'a ParsedStep, length_mm: &Rational, angles: &AngleUnit) -> Self {
@@ -1197,17 +1199,22 @@ impl<'a> PlainReader<'a> {
             },
             curves: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            past: Default::default(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
         self.source
     }
-    /// The physical curves and surfaces read, which it lets go of.
-    pub(super) fn release(&mut self) -> [Vec<EntityId>; 2] {
-        [
-            std::mem::take(&mut self.curves).into_keys().collect(),
-            std::mem::take(&mut self.surfaces).into_keys().collect(),
-        ]
+    /// Lets go of what it has read. A spline with what is worked out for it takes ten
+    /// times its text, and the bodies of a file hardly ever share one.
+    pub(super) fn let_go(&mut self) {
+        self.past[0].extend(std::mem::take(&mut self.curves).into_keys());
+        self.past[1].extend(std::mem::take(&mut self.surfaces).into_keys());
+    }
+    /// The physical curves and surfaces it has read.
+    pub(super) fn into_read(mut self) -> [BTreeSet<EntityId>; 2] {
+        self.let_go();
+        self.past
     }
 
     pub(super) fn curve(

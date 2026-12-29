@@ -235,16 +235,36 @@ pub(super) fn run(
 ) -> Result<Outcome, Refusal> {
     let span = catallax_numbers::OperationSpan::begin("brep", &step.id, step.op.name(), dec);
     let mut changes = Changes::default();
-    let mut result = build(recipe, files, modes, step, inputs, &mut changes, model, dec);
-    // The exact steps have no construction for many edges of an opened part.
-    // The part is a solid like any other, so the step goes on within a stated
-    // tolerance, as it does on a part that opened with one. A request that
-    // contradicts itself is refused whatever builds it, and is not tried again.
+    // The exact steps have no construction for many edges of an opened part, and
+    // no end within the allowance for some steps on one. The part is a solid like
+    // any other, so the step goes on within a stated tolerance, as it does on a
+    // part that opened with one. A request that contradicts itself is refused
+    // whatever builds it, and is not tried again. Nor is a step that the
+    // construction within a tolerance has refused already.
+    if let Some(context) = modes.numerical.as_deref_mut() {
+        context.tried = None;
+    }
+    let goes_on = modes
+        .numerical
+        .as_deref()
+        .is_some_and(|context| context.goes_on_from_file(step, recipe));
+    let mut exact = |modes: &mut Modes<'_, '_>, model: &mut Model, dec: &mut Decider| {
+        build(recipe, files, modes, step, inputs, &mut changes, model, dec)
+    };
+    let mut result = if goes_on {
+        // What the refused attempt charged is left to the second construction.
+        catallax_numbers::refund_on_refusal(|| exact(modes, model, dec))
+    } else {
+        exact(modes, model, dec)
+    };
     let again = match (&result, modes.numerical.as_deref_mut()) {
         (Err(refusal), Some(context))
-            if refusal.undecided().is_none()
+            if goes_on
+                && context.tried.is_none()
                 && !own_fault(refusal)
-                && context.goes_on_from_file(step, recipe) =>
+                && refusal
+                    .undecided()
+                    .is_none_or(|cause| cause.code != "numbers.deadline") =>
         {
             Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
         }
@@ -299,6 +319,8 @@ fn own_fault(refusal: &Refusal) -> bool {
             | "fillet.non-positive-radius"
             | "chamfer.non-positive-distance"
             | "distance.non-positive-thickness"
+            | "import.invalid-decision"
+            | "import.source-solid"
     )
 }
 
@@ -307,12 +329,14 @@ fn own_fault(refusal: &Refusal) -> bool {
 ///
 /// An attempt that ran out of work or time decided nothing, and is reported
 /// as it is: the exact refusal before it would say the step cannot be built.
+/// So is a request that contradicts itself.
 /// A strip or a wall too large for the part is the request's own limit, found at a
 /// place, so its code and place stand, with the exact refusal before them.
 /// For any other the exact code stands, as it does without an opened file,
 /// and the detail says what the second construction found.
 fn neither(mut exact: Refusal, mut within: Refusal) -> Refusal {
-    if within.undecided().is_some() {
+    // What a step asks that contradicts itself is so whoever finds it.
+    if within.undecided().is_some() || own_fault(&within) {
         return within;
     }
     if matches!(
@@ -586,13 +610,11 @@ fn build(
             source_solid,
             file,
             pose,
-            decisions,
         }
         | Operation::ImportIges {
             source_solid,
             file,
             pose,
-            decisions,
             ..
         } => {
             let format = if matches!(step.op, Operation::ImportIges { .. }) {
@@ -608,14 +630,6 @@ fn build(
                 _ => None,
             };
             let mut imported = match repair {
-                // RECIPE.md section 4.18.2: an explicit IGES repair policy
-                // replaces the gap decisions; the two are never combined.
-                Some(_) if !decisions.is_empty() => {
-                    return Err(Refusal::new(
-                        "import.iges-repair-decisions",
-                        "an IGES repair policy and import decisions cannot both be given",
-                    ));
-                }
                 Some(policy) => catallax_import::apply_iges_repair(
                     model,
                     files[&file.sha256],
@@ -624,37 +638,62 @@ fn build(
                     Some(&step.id),
                 ),
                 None => {
-                    let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
-                    catallax_import::apply_source(
-                        model,
-                        format,
-                        files[&file.sha256],
-                        &file.name,
-                        &Default::default(),
-                        &decisions,
-                        Some(&step.id),
-                    )
+                    // A file the caller has opened is not proved again.
+                    let opened = numerical
+                        .as_deref()
+                        .and_then(|context| context.opened.get(&file.sha256));
+                    let _known = opened.map(|opened| opened.known());
+                    let source = files[&file.sha256];
+                    let whole = |model: &mut Model| {
+                        catallax_import::apply_source(
+                            model,
+                            format,
+                            source,
+                            &file.name,
+                            Some(&step.id))
+                    };
+                    match source_solid {
+                        Some(solid) => {
+                            // One solid of a file is not refused for another
+                            // that has no exact form.
+                            let mixed = opened.is_some_and(|opened| {
+                                (0..opened.bodies().len()).any(|i| {
+                                    !matches!(
+                                        opened.body(i),
+                                        Some(catallax_import::tolerant::opened::BodyView::Certified { .. })
+                                    )
+                                })
+                            });
+                            let read = if mixed {
+                                None
+                            } else {
+                                Some(catallax_numbers::refund_on_refusal(|| whole(model)))
+                            };
+                            match read {
+                                Some(Ok(imported)) => Ok(imported),
+                                read => catallax_import::apply_solid(
+                                    model,
+                                    format,
+                                    source,
+                                    solid,
+                                    &file.name,
+                                    Some(&step.id))
+                                .map_err(|alone| read.and_then(Result::err).unwrap_or(alone)),
+                            }
+                        }
+                        None => whole(model),
+                    }
                 }
             }
             .map_err(import_refusal)?;
             if let Some(entity) = source_solid {
                 imported.bodies.retain(|(key, _)| key == entity);
-                imported.left_open.retain(|key| key == entity);
-                if imported.bodies.is_empty() && imported.left_open.is_empty() {
+                if imported.bodies.is_empty() {
                     return Err(Refusal::new(
                         "import.source-solid",
                         format!("{entity} is not a source solid in {}", file.sha256),
                     ));
                 }
-            }
-            if !imported.left_open.is_empty() {
-                return Err(Refusal::new(
-                    "import.left-open",
-                    format!(
-                        "{} not imported until the gap is resolved. The original file was never changed",
-                        imported.left_open.join(", ")
-                    ),
-                ));
             }
             let raw = crate::import_edit::collect_solids(model, &imported.bodies, dec)?;
             let body = if pose == &catallax_recipe::Pose::identity() {
@@ -1166,11 +1205,18 @@ fn build(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if model.body(body).kind != BodyKind::Empty {
+                let tools = tools
+                    .into_iter()
+                    .map(|tool| {
+                        let start = crate::hole::tool_start(model, target.body, &tool, dec)?;
+                        Ok(tool.starting(start))
+                    })
+                    .collect::<Result<Vec<_>, Refusal>>()?;
                 let disjoint = crate::hole::HoleTool::all_disjoint(&tools, dec)?;
                 if disjoint && !tools.is_empty() {
                     let mut lumps = Vec::new();
                     for (tool, placement) in tools.iter().zip(at) {
-                        let tool = tool.build(model, &step.id, &placement.id);
+                        let tool = tool.build(model, &step.id, &placement.id, dec)?;
                         lumps.extend_from_slice(&model.body(tool).lumps);
                     }
                     let tool = model.add_body(catallax_topology::Body {
@@ -1184,7 +1230,7 @@ fn build(
                         .body;
                 } else {
                     for (tool, placement) in tools.iter().zip(at) {
-                        let tool = tool.build(model, &step.id, &placement.id);
+                        let tool = tool.build(model, &step.id, &placement.id, dec)?;
                         body = boolean(model, body, tool, BoolOp::Subtract, dec)
                             .map_err(|e| e.refusal)?
                             .body;
@@ -2314,7 +2360,10 @@ mod tests {
         let both = neither(exact(), other);
         assert_eq!(both.code, "fillet.unsupported-topology");
         assert!(both.detail.contains("tolerant.gate: a face crosses itself"));
-        // A request that contradicts itself is not built another way.
+        // A request that contradicts itself is told so, whichever finds it.
+        let torn = Refusal::new("chamfer.conflicting-distances", "two references");
+        assert_eq!(neither(exact(), torn.clone()), torn);
+        // And it is not built another way.
         assert!(own_fault(&Refusal::new(
             "chamfer.conflicting-distances",
             ""

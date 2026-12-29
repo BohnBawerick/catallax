@@ -67,7 +67,7 @@ STAYS = {
     "catallax-import/src/tolerant/admission.rs": ("the ends of an edge's copy", "uv"),
     "catallax-import/src/tolerant/edit/geom.rs": (
         "boxes, and a patch carried on past its border",
-        "carried cells smooth_way",
+        "carried cells rolled smooth_way",
     ),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),
@@ -100,6 +100,10 @@ STAYS = {
     "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
     "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),
+    # Beside a pole a step round it moves the point by next to nothing, and the
+    # shared search keeps the angle it was given. These steps are measured by the
+    # distance from the pole, so the angle is found too.
+    "catallax-mesh/src/preview/turning.rs": ("steps beside a pole", "stepped"),
 }
 
 NAME = re.compile(

@@ -617,6 +617,30 @@ struct Arrangement<'m> {
     slack: Rational,
 }
 
+impl<'m> Arrangement<'m> {
+    /// A search in two solids that may lie `slack` off those they stand for.
+    fn beyond(
+        model: &'m Model,
+        bodies: [BodyId; 2],
+        slack: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            model,
+            scratch: model.clone(),
+            sides: [
+                Side::new(model, bodies[0], dec)?,
+                Side::new(model, bodies[1], dec)?,
+            ],
+            faces: Faces::default(),
+            witnesses: Vec::new(),
+            contact: false,
+            refunds: None,
+            slack: slack.clone(),
+        })
+    }
+}
+
 impl Arrangement<'_> {
     /// Classifies each shell's vertices against the other solid until one
     /// shell has vertices on both sides, which proves the boundaries cross.
@@ -953,6 +977,22 @@ impl Arrangement<'_> {
     }
 }
 
+/// Clash for two solids that both hold a ball of this radius, where they may lie
+/// `slack` off those they stand for.
+pub(super) fn with_ball(
+    model: &Model,
+    bodies: [BodyId; 2],
+    radius: &Rational,
+    slack: &Rational,
+    accuracy: &Accuracy,
+    dec: &mut Decider,
+) -> Result<Option<Answer<BodyRelation>>, Refusal> {
+    let search = Arrangement::beyond(model, bodies, slack, dec)?;
+    Ok((radius > slack)
+        .then(|| search.bounded(radius, accuracy))
+        .flatten())
+}
+
 /// Clash for two solids that may lie `slack` off those they stand for: a ball
 /// larger than that inside both.
 pub(super) fn deeper_than(
@@ -962,19 +1002,7 @@ pub(super) fn deeper_than(
     accuracy: &Accuracy,
     dec: &mut Decider,
 ) -> Result<Option<Answer<BodyRelation>>, Refusal> {
-    let mut search = Arrangement {
-        model,
-        scratch: model.clone(),
-        sides: [
-            Side::new(model, bodies[0], dec)?,
-            Side::new(model, bodies[1], dec)?,
-        ],
-        faces: Faces::default(),
-        witnesses: Vec::new(),
-        contact: false,
-        refunds: None,
-        slack: slack.clone(),
-    };
+    let mut search = Arrangement::beyond(model, bodies, slack, dec)?;
     if !search.vertices(dec)? {
         search.face_points(dec)?;
     }

@@ -99,32 +99,18 @@ pub(crate) struct SourceSnapshot {
 }
 
 impl SourceSnapshot {
-    pub(crate) fn complete_definition(&self) -> Option<&StepFile> {
-        self.unverified.is_empty().then_some(&self.file)
-    }
-
     pub(crate) fn new(
         sha256: String,
         file: StepFile,
         bodies: &[(String, BodyId)],
-        left_open: &[String],
-        refitted: &BTreeSet<String>,
         model: &Model,
     ) -> Self {
-        let unverified = left_open
+        // Raw source definitions must not stand in for a body whose marks say it was
+        // built on others.
+        let unverified = bodies
             .iter()
-            .cloned()
-            // A refitted solid is built on carriers its file does not hold.
-            .chain(refitted.iter().cloned())
-            // Spline incidence repair currently returns marks but keeps
-            // its accepted derivative private inside the strict builder.
-            // Raw source definitions must not stand in for that result.
-            .chain(
-                bodies
-                    .iter()
-                    .filter(|(_, body)| !model.body(*body).marks.is_empty())
-                    .map(|(solid, _)| solid.clone()),
-            )
+            .filter(|(_, body)| !model.body(*body).marks.is_empty())
+            .map(|(solid, _)| solid.clone())
             .collect();
         Self {
             sha256,
@@ -238,8 +224,8 @@ fn inventory(source: &SourceSnapshot, dec: &mut Decider) -> Result<Inventory, Re
 /// may remain unresolved. Open solids and internally repaired spline geometry
 /// whose resulting definitions are unavailable always remain unresolved.
 ///
-/// Planar/seam/cylinder repairs performed by the recorded importer compare the
-/// actual retained derivative, not the inconsistent original source. Public
+/// A solid the importer fitted compares by what its file writes. One with a
+/// closed gap compares by the retained derivative, not the open source. Public
 /// record edits cannot change the producer-owned definitions or source digests.
 /// The caller's operation allowance applies, with the unchanged 20M default
 /// when no request is active. Failure returns no partial report.
@@ -341,84 +327,4 @@ fn compare_inner(
             .filter(|entity| !matched.contains(entity))
             .collect(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::incidence_features::common;
-    use common::{BoxFixture, box_step};
-
-    // Existing spline_certification.rs repair control, with a 0.001 mm middle pole.
-    fn bowed_spline() -> String {
-        let text = box_step(BoxFixture::new(["2", "3", "4"]));
-        let source = crate::read_step(text.as_bytes()).unwrap();
-        let edge = &source.solids[0].faces[0].loops[0].edges[0];
-        let edge_line = text
-            .lines()
-            .find(|line| line.starts_with(&format!("{}=", edge.edge)))
-            .unwrap();
-        let curve = edge_line.split(',').nth(3).unwrap();
-        let curve_line = text
-            .lines()
-            .find(|line| line.starts_with(&format!("{curve}=")))
-            .unwrap();
-        let a = &edge.start.point;
-        let b = &edge.end.point;
-        let mut mid = std::array::from_fn::<_, 3, _>(|i| (&a[i] + &b[i]).mul_pow2(-1));
-        mid[0] = &mid[0] + &common::r("0.001");
-        let mut points = String::new();
-        for (id, point) in [a, &mid, b].into_iter().enumerate() {
-            points.push_str(&format!(
-                "#{}=CARTESIAN_POINT('',({},{},{}));\n",
-                900001 + id,
-                common::dec(&point[0]),
-                common::dec(&point[1]),
-                common::dec(&point[2])
-            ));
-        }
-        text.replace(curve_line, &format!("{curve}=B_SPLINE_CURVE_WITH_KNOTS('',2,(#900001,#900002,#900003),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);"))
-            .replace("DATA;", &format!("DATA;\n{points}"))
-    }
-
-    #[test]
-    fn internal_spline_derivative_is_not_compared_as_raw_source() {
-        let (report, work) = with_operation_budget(20_000_000, || {
-            let source = bowed_spline();
-            let file = crate::read_step(source.as_bytes()).unwrap();
-            let mut model = Model::new();
-            let bodies = crate::build_file(&mut model, &file, None).unwrap();
-            assert!(
-                bodies
-                    .iter()
-                    .any(|body| !model.body(*body).marks.is_empty())
-            );
-            let bodies = file
-                .solids
-                .iter()
-                .zip(bodies)
-                .map(|(solid, body)| (solid.name.clone(), body))
-                .collect::<Vec<_>>();
-            let snapshot = SourceSnapshot::new(
-                crate::sha256_hex(source.as_bytes()),
-                file,
-                &bodies,
-                &[],
-                &BTreeSet::new(),
-                &model,
-            );
-            compare_inner(&snapshot, &snapshot, &mut Decider::default())
-        });
-        assert!(!work.exhausted);
-        let report = report.unwrap();
-        assert!(report.verified.is_empty());
-        assert_eq!(report.unresolved.len(), 18);
-        assert!(
-            report
-                .unresolved
-                .iter()
-                .all(|entry| entry.reason == UnresolvedReason::UnverifiedGeometry)
-        );
-        assert_eq!(report.unmatched_new.len(), 18);
-    }
 }

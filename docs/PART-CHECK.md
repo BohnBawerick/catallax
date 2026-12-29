@@ -25,7 +25,8 @@ For each, the list records:
 | `volume`, `within` | the volume and what the figure can be off by: the exact interval, or the surface area times the stored tolerance and the drawing's chord |
 | `closed` | whether the drawing is a closed mesh |
 | `read` | on `open`: whether the opening left work to read the solid, in the one allowance a job on a file has |
-| `reopen` | what saving and opening again gave |
+| `request` | on `open`: `exact` where every solid is exact once the proofs that opening left are asked for |
+| `reopen` | what saving and opening again gave: `exact`, `request` for exact on request, or `approx`. An exact solid may be fitted by 1 nm to the rounded numbers of its file, so a volume that differs by no more than that over its surface is the same |
 | `file` | the volume OpenCASCADE reads in the saved file |
 
 Beside the answer, a line carries `truth`: the volume the step should give, from
@@ -41,7 +42,7 @@ with `"truth_by":"none"` and a `"note"`.
 - a volume that differs from `truth`, also on a step that was refused before
 - a saved file OpenCASCADE reads with another volume
 - built to refused, or a crash where there was a refusal
-- exact to approximate
+- exact to exact on request, or either to approximate
 - drawing closed to open
 - an opening that no longer leaves work to read the solid
 - another number of solids

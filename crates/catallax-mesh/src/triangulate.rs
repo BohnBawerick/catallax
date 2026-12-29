@@ -34,6 +34,8 @@ use band_index::{Index, Points, Segment as PlacedSegment};
 const CENTROID_ROUNDS: usize = 48;
 /// Further rounds that split a failing facet's longest free edge instead.
 const SPLIT_ROUNDS: usize = 48;
+/// Longitudes this close, in turns, are one column that rounding has parted.
+const SAME_COLUMN: f64 = 16.0 / 281_474_976_710_656.0;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -510,7 +512,7 @@ impl FaceBuilder<'_, '_> {
             }
         }
         if crossed {
-            return Err(failure("boundary polylines cross at this display accuracy"));
+            return Err(failure(crate::preview::CROSSED));
         }
         // The chart ends at a pole though the face goes on round it. Its row is
         // one point of the surface, and joined up it closes the face there.
@@ -1052,6 +1054,11 @@ impl FaceBuilder<'_, '_> {
     /// The floating test selects seeds and proves nothing: `finish` still
     /// certifies every facet. The row of a pole stays whole, since it is one
     /// point of the surface and closes the face there.
+    ///
+    /// A chord along a ruling of a cylinder lies on the surface, and a facet
+    /// between it and another ruling is flat however thin. Such a chord can be as
+    /// long as the part, and its disk would take every column of the wall. It
+    /// keeps only its own column clear.
     fn encroached_lattice(
         &self,
         columns: &[f64],
@@ -1066,8 +1073,10 @@ impl FaceBuilder<'_, '_> {
             let radius = libm::hypot(a.x - b.x, a.y - b.y) * 0.5;
             let [x, y] = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
             let (reach, clear) = (radius * 1.5, radius * radius * 0.25);
-            let first = columns.partition_point(|u| *u < x - reach);
-            for &u in columns[first..].iter().take_while(|u| **u <= x + reach) {
+            let ruling = self.ruled && (a.x - b.x).abs() <= SAME_COLUMN;
+            let across = if ruling { SAME_COLUMN } else { reach };
+            let first = columns.partition_point(|u| *u < x - across);
+            for &u in columns[first..].iter().take_while(|u| **u <= x + across) {
                 let low = rows.partition_point(|v| *v * self.stretch < y - reach);
                 for &v in rows[low..]
                     .iter()
@@ -1378,7 +1387,7 @@ impl FaceBuilder<'_, '_> {
         rail_u.sort_unstable_by(f64::total_cmp);
         // Keep distinct shared samples, but not nearly coincident interior
         // columns caused by rounding one longitude to adjacent chart quanta.
-        rail_u.dedup_by(|a, b| (*a - *b).abs() <= 16.0 / 281_474_976_710_656.0);
+        rail_u.dedup_by(|a, b| (*a - *b).abs() <= SAME_COLUMN);
         // A partial face's rows must not count the empty arc beyond its trim.
         let widest_gap = widest_segment
             .filter(|_| edge_rows)
@@ -1870,6 +1879,34 @@ impl FaceBuilder<'_, '_> {
         Ok(point)
     }
 
+    /// The middles of those free sides between two border samples that an earlier
+    /// face or edge has already, or that this face has twice. Four facets would
+    /// meet in such a side: see `preview::sides`.
+    fn doubled(&self, labels: &[bool]) -> Vec<Uv> {
+        let mut own: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+        let mut free = Vec::new();
+        for facet in (self.cdt.inner_faces()).filter(|facet| labels[facet.index()]) {
+            let uv = facet.vertices().map(|v| [v.data().uv.x, v.data().uv.y]);
+            let [a, b, c] = facet.vertices().map(|v| v.data().mesh);
+            if a == b || b == c || c == a || !self.central(uv) {
+                continue;
+            }
+            for side in facet.adjacent_edges() {
+                let ends = [side.from(), side.to()].map(|v| *v.data());
+                let [a, b] = ends.map(|node| node.mesh);
+                let pair = (a.min(b), a.max(b));
+                *own.entry(pair).or_default() += 1;
+                if !side.is_constraint_edge() {
+                    free.push((pair, ends.map(|node| node.uv)));
+                }
+            }
+        }
+        free.retain(|(pair, _)| own[pair] > 2 || self.prior_chords.contains(pair));
+        free.into_iter()
+            .map(|(_, [a, b])| self.chart.canonical([a.x.midpoint(b.x), a.y.midpoint(b.y)]))
+            .collect()
+    }
+
     /// Samples facets for preview refinement. These checks are not bounds.
     fn finish_preview(&mut self, face: FaceId, sense: Sense) -> Result<Vec<Triangle>, Refusal> {
         let tolerance = self.options.chord_tolerance.to_f64_nearest();
@@ -1904,10 +1941,10 @@ impl FaceBuilder<'_, '_> {
                 let cross: [f64; 3] = std::array::from_fn(|i| {
                     ab[(i + 1) % 3] * ac[(i + 2) % 3] - ab[(i + 2) % 3] * ac[(i + 1) % 3]
                 });
+                // A facet with its corners in one line has no normal to judge, as
+                // beside a cone's point. Its neighbours still meet in it.
                 let norm = cross.iter().map(|x| x * x).sum::<f64>().sqrt();
-                if norm == 0.0 {
-                    continue;
-                }
+                let angle = angle.filter(|_| norm > 0.0);
                 let mut refine = false;
                 for weights in [
                     [0.5, 0.5, 0.0],
@@ -1968,15 +2005,21 @@ impl FaceBuilder<'_, '_> {
                 vertices.rotate_left(first);
                 triangles.push(Triangle { vertices, face });
             }
-            if pending.is_empty() {
-                triangles.sort_unstable_by_key(|t| t.vertices);
-                return Ok(triangles);
+            let whole = pending.is_empty();
+            if whole {
+                for point in self.doubled(&labels) {
+                    pending.insert(key(point), point);
+                }
             }
             let mut added = false;
             for point in pending.into_values() {
                 for shift in self.shifts() {
                     added |= self.free_point([point[0] + shift[0], point[1] + shift[1]])?;
                 }
+            }
+            if !added && whole {
+                triangles.sort_unstable_by_key(|t| t.vertices);
+                return Ok(triangles);
             }
             if !added {
                 return Err(failure(
@@ -2637,6 +2680,35 @@ fn ruled(model: &Model, face: FaceId, chart: &Chart, options: &MeshOptions) -> b
         })
 }
 
+/// The chart rectangle that a face lies in, from its border's chords and the
+/// places of its loose vertices.
+///
+/// A border that winds round a cone has the cone's point inside it, whether or not
+/// the face names that point. It lies beyond every sample of the border.
+fn chart_bounds(chart: &Chart, segments: &[Segment], projected: &[Uv]) -> [[f64; 2]; 2] {
+    std::array::from_fn(|i| {
+        if chart.periodic[i] {
+            return [0.0, 1.0];
+        }
+        // A chart cut down to a patch that does not turn has no pole inside it.
+        if i == 1 && chart.periodic[0] && matches!(chart.surface, Surface::Sphere(_)) {
+            return [-0.25, 0.25];
+        }
+        let values = || projected.iter().map(|uv| uv[i]);
+        let low = values().fold(f64::INFINITY, f64::min);
+        let high = values().fold(f64::NEG_INFINITY, f64::max);
+        if i == 1 && matches!(chart.surface, Surface::Cone(_)) {
+            let turns: f64 = segments.iter().map(|(a, b, _, _)| b[0] - a[0]).sum();
+            // A face that names the point has a sample there, to its rounding.
+            let named = low.abs().min(high.abs()) <= low.abs().max(high.abs()) * 1e-12;
+            if turns.abs() > 0.5 && !named {
+                return [low.min(0.0), high.max(0.0)];
+            }
+        }
+        [low, high]
+    })
+}
+
 fn face_mesh(
     model: &Model,
     face_id: FaceId,
@@ -2803,21 +2875,7 @@ fn face_mesh(
             None
         };
     let sense = band.map_or(sense, |band| band.sense);
-    let bounds = std::array::from_fn(|i| {
-        if chart.periodic[i] {
-            [0.0, 1.0]
-        } else if i == 1 && matches!(chart.surface, Surface::Sphere(_)) {
-            [-0.25, 0.25]
-        } else {
-            [
-                projected.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min),
-                projected
-                    .iter()
-                    .map(|p| p[i])
-                    .fold(f64::NEG_INFINITY, f64::max),
-            ]
-        }
-    });
+    let bounds = chart_bounds(chart, &segments, &projected);
     if bounds
         .iter()
         .any(|b| !b[0].is_finite() || !b[1].is_finite() || b[0] >= b[1])
@@ -4067,7 +4125,20 @@ pub(crate) fn build_preview(
         .map(|&face| Ok((face, regular_chart(model, face, &options, dec)?)))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
     let mut boundaries = crate::preview::edges::build(model, body, &charts, visual, dec)?;
+    // Sides between points that faces share, each for the first face that has it.
+    let shared = boundaries.mesh.positions.len();
+    let chords = (boundaries.mesh.edges.iter()).flat_map(|edge| edge.vertices.windows(2));
+    let mut prior_chords: BTreeSet<(usize, usize)> = chords
+        .map(|ends| (ends[0].min(ends[1]), ends[0].max(ends[1])))
+        .collect();
+    let mut noted = 0;
     for face in faces {
+        for triangle in &boundaries.mesh.triangles[noted..] {
+            let [a, b, c] = triangle.vertices;
+            let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (a.min(b), a.max(b)));
+            prior_chords.extend(sides.into_iter().filter(|side| side.1 < shared));
+        }
+        noted = boundaries.mesh.triangles.len();
         crate::preview::strips::restrict(model, face, charts.get_mut(&face).unwrap(), &boundaries);
         if crate::preview::strips::build(model, face, &charts[&face], &mut boundaries, visual, dec)?
         {
@@ -4094,11 +4165,9 @@ pub(crate) fn build_preview(
                             if first == last && boundaries.merged_vertices {
                                 continue;
                             }
-                            let a = chart.project(boundaries.mesh.positions[first]);
-                            let b = align(
-                                chart.project(boundaries.mesh.positions[last]),
-                                a,
-                                chart.periodic,
+                            let [a, b] = chart.chord(
+                                boundaries.mesh.positions[first],
+                                boundaries.mesh.positions[last],
                             );
                             segments.push((a, b, first, last));
                         }
@@ -4134,21 +4203,7 @@ pub(crate) fn build_preview(
             continue;
         }
         projected.extend(segments.iter().flat_map(|&(a, b, _, _)| [a, b]));
-        let bounds = std::array::from_fn(|i| {
-            if chart.periodic[i] {
-                [0.0, 1.0]
-            } else if i == 1 && chart.periodic[0] && matches!(chart.surface, Surface::Sphere(_)) {
-                [-0.25, 0.25]
-            } else {
-                [
-                    projected.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min),
-                    projected
-                        .iter()
-                        .map(|p| p[i])
-                        .fold(f64::NEG_INFINITY, f64::max),
-                ]
-            }
-        });
+        let bounds = chart_bounds(chart, &segments, &projected);
         if bounds
             .iter()
             .any(|b| !b[0].is_finite() || !b[1].is_finite() || b[0] >= b[1])
@@ -4156,7 +4211,6 @@ pub(crate) fn build_preview(
             return Err(failure("preview face has no finite parameter region"));
         }
         let hessian = chart.hessian(bounds[1][0].abs().max(bounds[1][1].abs()), dec)?;
-        let prior_chords = BTreeSet::new();
         let rails = edges::Rails::default();
         let wishes = Wishes::default();
         let is_ruled = ruled(model, face, chart, &options);

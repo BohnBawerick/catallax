@@ -22,6 +22,8 @@ mod cylinder_wall;
 pub use cylinder_wall::{CylinderWallBoundary, append_cylinder_wall};
 mod ring;
 pub use ring::{CylinderRingCurve, cylinder_ring_curve};
+mod start;
+pub use start::{ToolStart, find as tool_start};
 
 /// One positive-height cylindrical or conical band of a drill tool.
 #[derive(Clone, Debug)]
@@ -36,18 +38,27 @@ pub struct HoleBand {
     pub end: Vec<HolePart>,
 }
 
-/// Exact finite tool whose construction caps are strictly outside its target.
-/// The bound is a certified sphere about world zero supplied by the evaluator.
+/// Exact finite tool. As compiled, its construction caps are strictly outside
+/// its target: the bound is a certified sphere about world zero supplied by the
+/// evaluator. [`Self::starting`] then puts its upper end where the hole starts.
 #[derive(Clone, Debug)]
 pub struct HoleTool {
     /// The authored placement point.
     pub point: Point3,
     /// Unit drilling direction, including algebraic normalisation.
     pub axis: Vector3,
+    /// The drilling direction for a wall, which needs no unit length: as it was
+    /// asked for where the unit one is not rational.
+    along: Vector3,
     /// Deterministic perpendicular seam direction.
     pub reference: Vector3,
     /// Bands in increasing depth order, before regularised subtraction.
     pub bands: Vec<HoleBand>,
+    /// Whether the upper end is the flat the hole starts with, and no
+    /// construction cap.
+    flat: bool,
+    /// The leaning plane the tool starts on.
+    behind: Option<Plane>,
 }
 
 /// One cylindrical carrier shared by contiguous compiled hole bands.
@@ -219,12 +230,16 @@ impl HoleTool {
             .map(Real::from)
             .unwrap_or(length);
         let axis = direction.scaled(&(&Real::one() / &length));
+        let along = match length.rational_ref() {
+            Some(_) => axis.clone(),
+            None => direction,
+        };
         let basis = if at.direction.0[0].value().is_zero() && at.direction.0[1].value().is_zero() {
             Vector3::new(Real::one(), Real::zero(), Real::zero())
         } else {
             Vector3::new(Real::zero(), Real::zero(), Real::one())
         };
-        let reference = axis.cross(&basis);
+        let reference = along.cross(&basis);
         let [x, y, z] = at.point.0.each_ref().map(|n| Real::from(n.value().clone()));
         let point = Point3::new(x, y, z);
         let extent = bound.clone()
@@ -302,8 +317,11 @@ impl HoleTool {
         Ok(Self {
             point,
             axis,
+            along,
             reference,
             bands,
+            flat: false,
+            behind: None,
         })
     }
 
@@ -408,9 +426,15 @@ impl HoleTool {
         if difference.rational_ref().is_some_and(Rational::is_zero)
             || band.radius[0].same_definition(&band.radius[1])
         {
+            // The asked point and direction say where the wall is, in the numbers
+            // they were given in. A station along a unit direction that no fraction
+            // gives would make every curve on the wall as hard as that direction.
             Surface::Cylinder(Cylinder {
-                origin: self.at_depth(&band.depth[0]),
-                axis: self.axis.clone(),
+                origin: match self.axis.rational_components() {
+                    Some(_) => self.at_depth(&band.depth[0]),
+                    None => self.point.clone(),
+                },
+                axis: self.along.clone(),
                 radius_sq: band.radius[0].square(),
                 ref_dir: self.reference.clone(),
             })
@@ -440,13 +464,15 @@ impl HoleTool {
         })
     }
 
-    /// Builds the connected meridian directly, without intermediate tool unions.
+    /// Builds the connected meridian directly, without intermediate tool
+    /// unions, and cuts it off at a leaning start plane.
     pub fn build(
         &self,
         model: &mut Model,
         step: &StepId,
         at: &catallax_recipe::ElementId,
-    ) -> BodyId {
+        dec: &mut Decider,
+    ) -> Result<BodyId, Refusal> {
         let origins = |parts: &[HolePart]| {
             parts
                 .iter()
@@ -497,7 +523,11 @@ impl HoleTool {
             Sense::Same,
             vec![vec![(lower, Sense::Reversed)]],
             None,
-            vec![],
+            if self.flat {
+                origins(&[HolePart::Start])
+            } else {
+                vec![]
+            },
         )];
         for (i, band) in self.bands.iter().enumerate() {
             let apex = band.radius[1].rational_ref().is_some_and(Rational::is_zero);
@@ -562,11 +592,15 @@ impl HoleTool {
         let lump = model.add_lump(Lump {
             shells: vec![shell],
         });
-        model.add_body(Body {
+        let body = model.add_body(Body {
             kind: BodyKind::Solid,
             lumps: vec![lump],
             wires: Vec::new(),
             marks: Default::default(),
-        })
+        });
+        match &self.behind {
+            Some(plane) => self.behind(model, body, plane, &origins(&[HolePart::Start]), dec),
+            None => Ok(body),
+        }
     }
 }

@@ -213,8 +213,14 @@ fn meridian_with(
         _ => unreachable!("meridian on a non-periodic carrier"),
     };
     let (stored, plain) = (axis.clone(), reference.clone());
-    let axis = number::unit(&axis);
-    let reference = number::unit(&reference);
+    let units = [number::unit(&axis), number::unit(&reference)];
+    // A cutting plane needs directions of no given length. Where a unit one is
+    // not rational and the stored one is, two roots less stand in every
+    // coefficient of the plane and of where a boundary crosses it.
+    let rational = |v: &Vector3| v.rational_components().is_some();
+    let as_stored = rational(&axis) && rational(&reference) && !units.iter().all(rational);
+    let up = units[0].clone();
+    let [axis, reference] = if as_stored { [axis, reference] } else { units };
     let across = axis.cross(&reference);
     let boundaries = geometry.boundaries(model, face, dec)?;
     let attempts = boundaries.len().saturating_add(1).saturating_mul(128);
@@ -398,7 +404,7 @@ fn meridian_with(
                         crossings.push(Crossing {
                             edge: boundary.edge,
                             point: geometry.point(start),
-                            height: radial.dot(&axis),
+                            height: radial.dot(&up),
                             offset: Real::zero(),
                             enters: increasing == boundary.forward,
                         });
@@ -460,7 +466,7 @@ fn meridian_with(
                         crossings.push(Crossing {
                             edge: boundary.edge,
                             point: hit.point,
-                            height: radial.dot(&axis),
+                            height: radial.dot(&up),
                             offset,
                             enters: (direction == Sign::Positive) == boundary.forward,
                         });
@@ -490,7 +496,7 @@ fn meridian_with(
             crossings.push(Crossing {
                 edge: outgoing.edge,
                 point,
-                height: radial.dot(&axis),
+                height: radial.dot(&up),
                 offset,
                 enters: outgoing.side == Sign::Positive,
             });
@@ -515,7 +521,10 @@ fn meridian_with(
                 continue;
             }
             let meridian = Meridian {
-                reference,
+                reference: match attempt {
+                    0..=3 if as_stored => number::unit(&reference),
+                    _ => reference,
+                },
                 crossings,
                 aligned,
             };

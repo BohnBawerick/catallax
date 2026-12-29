@@ -1,6 +1,6 @@
 # P22 evidence: the numerical spline face family
 
-These measurements cover the files [P8](p8-swept-offset-census.md) studied. See the [opened STEP retry contract](../pieces/08-step-import-repair.md#spline-retries-in-opened-step) and the [numerical STEP export contract](../pieces/07-step-export.md#numerical-curved-body-export) for current behavior.
+These measurements cover the files [P8](p8-swept-offset-census.md) studied. Opening a file no longer tries this family: [one reading](../pieces/08-step-import-repair.md#opening-a-file) takes spline faces as they are. The figures below are history. See the [numerical STEP export contract](../pieces/07-step-export.md#numerical-curved-body-export) for the writer.
 
 ## Batch 1 results against P1
 
@@ -14,7 +14,7 @@ Batch 1 compared spline face and offset admission with the [phase 6 census basel
 - The family is the last thing an opened file tries for a body. It runs after the analytic family, the native admission and every exact source repair, and takes only a body still kept as its source or as a native tolerant body. A spline face whose file gives its edges u/v curves is left to the native admission, which reads them and any tolerance the file records.
 - The exact chart covers are built last, once every u/v curve fits. Each offset fit may charge 100M work units and each chart cover 20M. A face or edge kind outside both families is refused before any carrier is built. A refused attempt gives its work back (`refund_on_refusal`).
 
-[The fixture](../../crates/catallax-import/tests/numerical_spline_family.rs) is a block whose top face offsets a rational ridge by 1 mm. It admits with a proved deviation of 0.00249 mm (the test limit is 0.0025 mm) and writes the face with pcurves.
+The fixture is a block whose top face offsets a rational ridge by 1 mm. It admits with a proved deviation of 0.00249 mm (the test limit is 0.0025 mm) and writes the face with pcurves.
 
 ### Offset faces, one at a time
 
@@ -655,7 +655,7 @@ All 477 saved replay cases passed on the integrated kernel. Their comparable man
 
 ### Deferred geometry
 
-See the [admission limits](../pieces/08-step-import-repair.md#spline-retries-in-opened-step) for deferred elliptic rims and cylindrical cutouts. One cap-clearance example is a centered ellipse with semiaxes 4 and 0.5 mm in a 10 × 2 mm cap. The ellipse clears the long sides by 0.5 mm, while its enclosing disk crosses them. The disk check also limits coverage of disjoint elongated bores and elliptic tubes.
+Elliptic rims in several pieces and cylindrical cutouts were deferred. One cap-clearance example is a centered ellipse with semiaxes 4 and 0.5 mm in a 10 × 2 mm cap. The ellipse clears the long sides by 0.5 mm, while its enclosing disk crosses them. The disk check also limits coverage of disjoint elongated bores and elliptic tubes.
 
 - `00004060`, face `#49`: edge `#3089` failed the distance check, not the winding check. On the first span of its full turn, at edge parameter 0.00153398, the proposed lift was at `(3.99923300946, 0.04249510773)` on the fitted offset. The 3D gap was 0.000785241 mm; the signed normal component was −0.000785241 mm. Dropping that edge point again gave a closest-point gap of 0.000785241 mm. Refining the angular interpolation did not remove the normal discrepancy. The lift limit remains 0.000625 mm.
 - `00008292`, face `#69`: the spline's three smooth components cover `u` from −0.017234274 to 0, 0 to 1, and 1 to 1.01. Its fitted trim controls span 0 to 1.000000000000438. The middle component does not contain the full control hull. That does not prove the trim crosses the join, but selecting that component or rounding the last control to 1 would not prove containment either. This face needs a tighter parameter-image bound or new checked trims.

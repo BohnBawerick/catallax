@@ -870,7 +870,7 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         steps.len() - 1..steps.len() - 1,
         [block("stock"), lattice("stock")],
     );
-    let trace_work = 55_694;
+    let trace_work = 23_613;
     for problem in [with_lattice.clone(), seamed(&with_lattice)] {
         let response = answer_recipe(problem, &dir, trace_work);
         assert_eq!(
@@ -913,9 +913,9 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         .as_array_mut()
         .unwrap()
         .remove(0);
-    let one_bevel_work = 55_202;
+    let one_bevel_work = 23_121;
     for (allowance, refunded, last) in [
-        (100_000_000, 825, "hole.numerical-stock"),
+        (100_000_000, 1_086, "hole.numerical-stock"),
         (one_bevel_work, 0, "numbers.operation-budget"),
     ] {
         for problem in [one_bevel.clone(), seamed(&one_bevel)] {

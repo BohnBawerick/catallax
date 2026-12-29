@@ -127,8 +127,7 @@ fn reopen(label: &str, bytes: &[u8], run: usize, counted: bool) {
             };
             json!({"tier": opened.bodies()[index].tier(), "view": view,
                 "recorded_tolerance_mm": recorded,
-                "refusal": opened.bodies()[index].refusal().map(|e| format!("{e:?}")),
-                "upgrade_refusal": opened.bodies()[index].upgrade_refusal().map(|e| format!("{e:?}"))})
+                "refusal": opened.bodies()[index].refusal().map(|e| format!("{e:?}"))})
         })
         .collect();
     println!(
@@ -137,7 +136,6 @@ fn reopen(label: &str, bytes: &[u8], run: usize, counted: bool) {
             "bytes":bytes.len(),"sha256":sha,
             "work":work.map(|w| w.used),"exhausted":work.map(|w| w.exhausted),
             "read_work":opened.read_work_used(),
-            "file_admission_work":opened.file_admission_work_used(),
             "native_admission_work":opened.native_admission_work_used(),
             "checked_upgrade_work":opened.checked_upgrade_work_used(),
             "bodies":bodies,"wall_ms":wall_ms,"load_before":before,"load_after":load()})

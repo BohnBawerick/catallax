@@ -9,7 +9,7 @@ pub(in crate::numerical) struct Parameters {
     pub angle_rounding_error: Rational,
 }
 
-pub(super) fn rounded(
+pub(in crate::numerical) fn rounded(
     w: &mut Writer<'_>,
     name: &str,
     source: &Cone,

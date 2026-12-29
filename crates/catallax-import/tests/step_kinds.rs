@@ -472,14 +472,18 @@ fn a_part_of_a_ring_without_edges_is_that_part() {
     }
 }
 
-/// A form that holds itself has no shape. It is refused, by every reader, and
-/// ends neither the stack nor the allowance.
+/// A form that holds itself has no shape. It, or the face on it, is left out, and
+/// it ends neither the stack nor the allowance.
 #[test]
-fn a_form_that_holds_itself_is_refused() {
+fn a_form_that_holds_itself_is_left_out() {
     for (kind, source) in endless() {
         let opened = open_with(&source, 20_000_000);
         assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody, "{kind}");
-        assert!(opened.first_refusal().is_some(), "{kind}");
+        let body = &opened.bodies()[0];
+        assert!(
+            body.refusal().is_some() || !body.changes().is_empty(),
+            "{kind}: {body:?}"
+        );
     }
 }
 
@@ -627,10 +631,9 @@ fn a_kind_that_is_not_read_is_named() {
         let opened = open(&source);
         assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody, "{kind}");
         let refusal = format!(
-            "{:?} | {:?} | {:?}",
+            "{:?} | {:?}",
             opened.bodies()[0].refusal(),
-            opened.bodies()[0].checked_refusal(),
-            opened.first_refusal()
+            opened.bodies()[0].changes(),
         );
         assert!(refusal.contains(kind), "{kind}: {refusal}");
     };

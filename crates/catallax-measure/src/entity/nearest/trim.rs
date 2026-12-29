@@ -12,7 +12,7 @@
 //! search loses no more than that width ([`Edges::slack`]).
 
 use super::carrier::{Carrier, Range, Shape};
-use super::cell::Cell;
+use super::cell::{Cell, work};
 use catallax_numbers::{Decider, Interval};
 use std::{cell::Cell as Flag, f64::consts::TAU};
 
@@ -246,6 +246,7 @@ impl Edges {
         let small = (wide(&inner) / 16.0).max(1e-14);
         let mut looks = 0;
         let mut open = Vec::new();
+        work(self.pieces.len() / 4 + 2);
         for piece in self.pieces.iter().filter(|piece| enters(piece)) {
             let Some(halves) = self.split(piece, dec) else {
                 return false;
@@ -257,6 +258,7 @@ impl Edges {
                 continue;
             }
             looks += 1;
+            work(4);
             if looks > LOOKS || wide(&piece.part.held) <= small {
                 return false;
             }

@@ -33,6 +33,8 @@ struct Poly<'a> {
     normal: Vec3,
     point: Vec3,
     segments: Vec<(Vec3, Vec3)>,
+    /// The segments' ends in binary64.
+    near: Vec<[[f64; 3]; 2]>,
 }
 
 fn polygon_plane(face: &Face) -> Option<&Placement> {
@@ -96,16 +98,39 @@ fn poly(face: &Face) -> Result<Option<Poly<'_>>, ImportRefusal> {
         name: &face.name,
         normal,
         point: p.origin.clone(),
+        near: segments.iter().map(|(a, b)| [near(a), near(b)]).collect(),
         segments,
     }))
+}
+
+fn near(p: &Vec3) -> [f64; 3] {
+    p.each_ref().map(Rational::to_f64_nearest)
+}
+
+/// Whether two numbers differ by more than binary64 can lose of them.
+fn differ(a: f64, b: f64) -> bool {
+    (a - b).abs() > 1e-12 * (1.0 + a.abs() + b.abs())
 }
 
 fn on_segment(m: &Vec3, a: &Vec3, b: &Vec3) -> bool {
     is_zero(&cross(&sub(m, a), &sub(b, a))) && dot(&sub(m, a), &sub(m, b)).sign() != Sign::Positive
 }
 
+/// Where a point of a polygon's plane lies. Binary64 sets aside the segments
+/// that are clear of it; the rest are decided exactly.
 fn locate(p: &Poly, m: &Vec3) -> Loc {
-    if p.segments.iter().any(|(a, b)| on_segment(m, a, b)) {
+    let at = near(m);
+    let beside = |[a, b]: &[[f64; 3]; 2]| {
+        (0..3).all(|i| {
+            let (low, high) = (a[i].min(b[i]), a[i].max(b[i]));
+            !(at[i] < low && differ(at[i], low) || at[i] > high && differ(at[i], high))
+        })
+    };
+    if p.segments
+        .iter()
+        .zip(&p.near)
+        .any(|((a, b), near)| beside(near) && on_segment(m, a, b))
+    {
         return Loc::Boundary;
     }
     // Drop the axis along which the normal is largest, then count crossings.
@@ -113,14 +138,29 @@ fn locate(p: &Poly, m: &Vec3) -> Loc {
         .max_by_key(|&i| p.normal[i].abs())
         .expect("three axes");
     let (u, v) = ((drop + 1) % 3, (drop + 2) % 3);
+    let above = |exact: &Rational, near: f64| {
+        if differ(near, at[v]) {
+            near > at[v]
+        } else {
+            *exact > m[v]
+        }
+    };
     let mut inside = false;
-    for (a, b) in &p.segments {
-        if (a[v] > m[v]) != (b[v] > m[v]) {
+    for ((a, b), [near_a, near_b]) in p.segments.iter().zip(&p.near) {
+        if above(&a[v], near_a[v]) == above(&b[v], near_b[v]) {
+            continue;
+        }
+        let (low, high) = (near_a[u].min(near_b[u]), near_a[u].max(near_b[u]));
+        let left = if at[u] < low && differ(at[u], low) {
+            true
+        } else if at[u] > high && differ(at[u], high) {
+            false
+        } else {
             let slope = &(&m[v] - &a[v]) * &(&b[u] - &a[u]);
-            let x = &a[u] + &(&slope / &(&b[v] - &a[v]));
-            if m[u] < x {
-                inside = !inside;
-            }
+            m[u] < &a[u] + &(&slope / &(&b[v] - &a[v]))
+        };
+        if left {
+            inside = !inside;
         }
     }
     if inside { Loc::Interior } else { Loc::Out }
@@ -322,7 +362,7 @@ pub(crate) fn check_faces(
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
 ) -> Result<(), ImportRefusal> {
-    check_faces_with_deadline(name, faces, prepared, None).map_err(|failure| *failure.error)
+    check_faces_with_deadline(name, faces, prepared, None, true).map_err(|failure| *failure.error)
 }
 
 /// Checks one solid's faces, or gives the verdict an identical earlier check
@@ -335,11 +375,16 @@ pub(crate) fn check_faces(
 /// deadline is kept. The numerical admission checks face pairs two at a time;
 /// keeping their faces would hold a copy of every curved pair, and few later
 /// checks ask for the same pair again. A verdict reused charges no work.
+///
+/// Unless `thorough`, the first pair that cannot be decided ends the check. A
+/// caller that would only drop such a solid need not know whether another pair
+/// crosses.
 pub(crate) fn check_faces_with_deadline(
     name: &str,
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
     deadline: Option<std::time::Instant>,
+    thorough: bool,
 ) -> Result<(), BuildRefusal> {
     let deadline = crate::request::or_import(deadline);
     let built = prepared.is_some();
@@ -347,8 +392,17 @@ pub(crate) fn check_faces_with_deadline(
         return verdict;
     }
     let prisms = crate::prism::Prisms::default();
-    let verdict = check_pairs(name, faces, prepared, Some(prisms), deadline);
+    let mut prepared = prepared;
+    let verdict = check_pairs(
+        name,
+        faces,
+        prepared.as_mut(),
+        Some(prisms),
+        deadline,
+        thorough,
+    );
     if faces.len() > 2
+        && (thorough || verdict.is_ok())
         && !catallax_numbers::current_operation_work().exhausted
         && deadline.is_none_or(|limit| std::time::Instant::now() < limit)
     {
@@ -357,15 +411,29 @@ pub(crate) fn check_faces_with_deadline(
     verdict
 }
 
-/// Checks two faces of one solid by their surfaces alone. The numerical admission
-/// proves as many pairs as a fixed allowance reaches, on faces whose written edges
-/// may miss them by a rounding. A cheaper proof of some pairs would change which
-/// others it reaches, and so its answers.
-pub(crate) fn check_pair_by_surfaces(solid: &Solid) -> Result<(), ImportRefusal> {
-    check_pairs(&solid.name, &solid.faces, None, None, None).map_err(|failure| *failure.error)
+pub(crate) fn check_pair_by_surfaces(
+    name: &str,
+    pair: &[Face; 2],
+    solid: Option<(&mut crate::curved::Scratch, [usize; 2])>,
+) -> Result<(), ImportRefusal> {
+    let check = |scratch| {
+        check_pairs(name, pair, scratch, None, None, true).map_err(|failure| *failure.error)
+    };
+    let Some((solid, at)) = solid else {
+        return check(None);
+    };
+    let mut scratch = crate::curved::Scratch {
+        model: std::mem::replace(&mut solid.model, catallax_topology::Model::new()),
+        faces: at.map(|at| solid.faces[at]).to_vec(),
+    };
+    let verdict = check(Some(&mut scratch));
+    solid.model = scratch.model;
+    verdict
 }
 
-pub(crate) use verdicts::scope as verdict_scope;
+pub(crate) use verdicts::{
+    Proved, Scope as Verdicts, passed, refuse, refused, scope as verdict_scope, trust,
+};
 
 /// Whole solids' exact verdicts kept for the length of one opening.
 mod verdicts {
@@ -375,42 +443,126 @@ mod verdicts {
 
     use crate::build::BuildRefusal;
     use crate::build::derived::{self, Derived};
-    use crate::{Face, ImportRefusal};
+    use crate::{Face, ImportRefusal, Solid};
 
-    /// A kept verdict: the refusal and its face, or none for a solid that
-    /// passed.
-    type Verdict = Option<(ImportRefusal, Option<Box<str>>)>;
-    /// Solid name, whether the caller built the faces, whether rounded
-    /// incidence is rebuilt, and the face names.
-    type Key = (String, bool, bool, Vec<String>);
+    /// A kept verdict: the refusal, or none for a solid that passed.
+    type Verdict = Option<ImportRefusal>;
+    /// Solid name, whether the caller built the faces, and the face names.
+    type Key = (String, bool, Vec<String>);
 
     struct Kept {
         faces: Vec<Face>,
-        /// The refit the pairs were proved on. A later one builds other
-        /// geometry from the same written faces.
-        refit: Option<Rc<Derived>>,
+        placed: Placed,
         verdict: Verdict,
+    }
+
+    /// What was placed for the faces when their pairs were proved.
+    enum Placed {
+        Here(Option<Rc<Derived>>),
+        /// Whether anything was, in an earlier opening. The same faces are given
+        /// the same places again.
+        Earlier(bool),
     }
 
     impl Kept {
         fn answers(&self, faces: &[Face]) -> bool {
-            let refit = derived::refit_of(faces);
+            let placed = derived::for_faces(faces);
             self.faces == faces
-                && self.refit.as_ref().map(Rc::as_ptr) == refit.as_ref().map(Rc::as_ptr)
+                && match &self.placed {
+                    Placed::Here(here) => {
+                        here.as_ref().map(Rc::as_ptr) == placed.as_ref().map(Rc::as_ptr)
+                    }
+                    Placed::Earlier(any) => *any == placed.is_some(),
+                }
         }
+    }
+
+    /// A solid whose faces an opening proved not to cross.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Proved {
+        name: String,
+        built: bool,
+        faces: Vec<Face>,
+        placed: bool,
+    }
+
+    /// The solids proved in the scope that is open.
+    pub(crate) fn passed() -> Vec<Proved> {
+        KEPT.with(|kept| {
+            let kept = kept.borrow();
+            let mut all: Vec<Proved> = kept
+                .iter()
+                .flatten()
+                .flat_map(|((name, built, _), entries)| {
+                    entries
+                        .iter()
+                        .filter(|entry| entry.verdict.is_none())
+                        .map(|entry| Proved {
+                            name: name.clone(),
+                            built: *built,
+                            faces: entry.faces.clone(),
+                            placed: match &entry.placed {
+                                Placed::Here(here) => here.is_some(),
+                                Placed::Earlier(any) => *any,
+                            },
+                        })
+                })
+                .collect();
+            all.sort_by(|a, b| (&a.name, a.built, a.placed).cmp(&(&b.name, b.built, b.placed)));
+            all
+        })
+    }
+
+    /// Why this opening could not make a solid exact, if it has tried. It has no
+    /// more to spend on a second try than it had on the first.
+    pub(crate) fn refused(solid: &Solid) -> Option<BuildRefusal> {
+        REFUSED.with(|refused| {
+            let refused = refused.borrow();
+            let (_, error) = refused.iter().find(|(known, _)| known == solid)?;
+            Some(error.clone().into())
+        })
+    }
+
+    /// Keeps why a solid could not be made exact, until the scope ends.
+    pub(crate) fn refuse(solid: &Solid, refusal: &BuildRefusal) {
+        if KEPT.with(|kept| kept.borrow().is_some()) {
+            let why = (*refusal.error).clone();
+            REFUSED.with(|refused| refused.borrow_mut().push((solid.clone(), why)));
+        }
+    }
+
+    /// Takes over what an earlier opening proved, for the scope that is open.
+    pub(crate) fn trust(proved: &[Proved]) {
+        KEPT.with(|kept| {
+            if let Some(kept) = kept.borrow_mut().as_mut() {
+                for solid in proved {
+                    kept.entry(key(&solid.name, solid.built, &solid.faces))
+                        .or_default()
+                        .push(Kept {
+                            faces: solid.faces.clone(),
+                            placed: Placed::Earlier(solid.placed),
+                            verdict: None,
+                        });
+                }
+            }
+        });
     }
 
     thread_local! {
         static KEPT: RefCell<Option<HashMap<Key, Vec<Kept>>>> = const { RefCell::new(None) };
+        /// Solids that no way of building made exact, each with why.
+        static REFUSED: RefCell<Vec<(Solid, ImportRefusal)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Keeps verdicts until the outermost scope ends.
+    #[must_use]
     pub(crate) struct Scope(bool);
 
     impl Drop for Scope {
         fn drop(&mut self) {
             if self.0 {
                 let _ = KEPT.try_with(|kept| kept.borrow_mut().take());
+                let _ = REFUSED.try_with(|refused| refused.borrow_mut().clear());
             }
         }
     }
@@ -430,7 +582,6 @@ mod verdicts {
         (
             name.to_owned(),
             built,
-            crate::build::derived::active(),
             faces.iter().map(|face| face.name.clone()).collect(),
         )
     }
@@ -449,11 +600,7 @@ mod verdicts {
                 .find(|entry| entry.answers(faces))?;
             Some(match &entry.verdict {
                 None => Ok(()),
-                Some((error, face)) => Err(BuildRefusal {
-                    error: Box::new(error.clone()),
-                    face: face.clone(),
-                    sheet_boundary: None,
-                }),
+                Some(error) => Err(error.clone().into()),
             })
         })
     }
@@ -464,18 +611,15 @@ mod verdicts {
         faces: &[Face],
         verdict: &Result<(), BuildRefusal>,
     ) {
-        let verdict = match verdict {
-            Ok(()) => None,
-            Err(refusal) if refusal.sheet_boundary.is_none() => {
-                Some(((*refusal.error).clone(), refusal.face.clone()))
-            }
-            Err(_) => return,
-        };
+        let verdict = verdict
+            .as_ref()
+            .err()
+            .map(|refusal| (*refusal.error).clone());
         KEPT.with(|kept| {
             if let Some(kept) = kept.borrow_mut().as_mut() {
                 kept.entry(key(name, built, faces)).or_default().push(Kept {
                     faces: faces.to_vec(),
-                    refit: derived::refit_of(faces),
+                    placed: Placed::Here(derived::for_faces(faces)),
                     verdict,
                 });
             }
@@ -488,18 +632,19 @@ mod verdicts {
 fn check_pairs(
     name: &str,
     faces: &[Face],
-    prepared: Option<crate::curved::Scratch>,
+    mut prepared: Option<&mut crate::curved::Scratch>,
     mut prisms: Option<crate::prism::Prisms>,
     deadline: Option<std::time::Instant>,
+    thorough: bool,
 ) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
     // before any pair is examined.
     for face in faces {
-        crate::cone::rim_cone(face).map_err(|error| BuildRefusal::at_face(error, face))?;
+        crate::cone::rim_cone(face).map_err(BuildRefusal::from)?;
     }
     // A face with rebuilt vertices or edges is checked on its built geometry:
     // its written polygon is off by up to 1 nm, and its box is grown by that.
-    let derived = crate::build::derived::for_faces(faces, deadline);
+    let derived = crate::build::derived::for_faces(faces);
     let rebuilt = |face: &Face| {
         derived
             .as_ref()
@@ -511,7 +656,7 @@ fn check_pairs(
             if rebuilt(face) {
                 return Ok(None);
             }
-            poly(face).map_err(|error| BuildRefusal::at_face(error, face))
+            poly(face).map_err(BuildRefusal::from)
         })
         .collect::<Result<_, _>>()?;
     let mut dec = catallax_numbers::Decider::default();
@@ -561,7 +706,7 @@ fn check_pairs(
             }
         })
         .collect();
-    let mut scratch = prepared.map(Ok);
+    let mut own = None;
     let mut unverified: Option<(usize, usize, crate::curved::NotVerified)> = None;
     // Only pairs with a face that is not a planar polygon are left.
     let near = Near::new(
@@ -570,8 +715,11 @@ fn check_pairs(
             .map(|bounds| bounds.as_ref().and_then(holding))
             .collect(),
     );
-    for i in 0..polys.len() {
+    'pairs: for i in 0..polys.len() {
         for j in near.after(i) {
+            if !thorough && unverified.is_some() {
+                break 'pairs;
+            }
             if polys[i].is_some() && polys[j].is_some() {
                 continue;
             }
@@ -591,7 +739,13 @@ fn check_pairs(
                     continue;
                 }
             }
-            let ready = scratch.get_or_insert_with(|| crate::curved::scratch(faces, deadline));
+            let ready = match prepared.as_deref_mut() {
+                Some(scratch) => Ok(scratch),
+                None => own
+                    .get_or_insert_with(|| crate::curved::scratch(faces, deadline))
+                    .as_mut()
+                    .map_err(|failure| &*failure),
+            };
             let outcome = match ready {
                 Ok(s) => {
                     let (fa, fb) = (s.faces[i], s.faces[j]);
@@ -614,7 +768,12 @@ fn check_pairs(
                             if apart {
                                 Ok(false)
                             } else {
-                                crate::curved::pair_intersects(&mut s.model, fa, fb, &mut dec)
+                                crate::curved::pair_intersects_checked(
+                                    &mut s.model,
+                                    fa,
+                                    fb,
+                                    &mut dec,
+                                )
                             }
                         })
                 }
@@ -649,18 +808,13 @@ fn check_pairs(
     }
     match unverified {
         None => Ok(()),
-        Some((i, j, refusal)) => Err(BuildRefusal {
-            sheet_boundary: None,
-            error: Box::new(ImportRefusal::SelfIntersectionNotVerified {
-                solid: name.into(),
-                faces: [faces[i].name.clone(), faces[j].name.clone()],
-                reason: refusal.to_string(),
-                refusal: Some(Box::new(refusal)),
-            }),
-            face: scratch
-                .and_then(Result::err)
-                .and_then(|failure| failure.face),
-        }),
+        Some((i, j, refusal)) => Err(ImportRefusal::SelfIntersectionNotVerified {
+            solid: name.into(),
+            faces: [faces[i].name.clone(), faces[j].name.clone()],
+            reason: refusal.to_string(),
+            refusal: Some(Box::new(refusal)),
+        }
+        .into()),
     }
 }
 
@@ -673,7 +827,7 @@ pub fn check_self_intersection(file: &StepFile) -> Result<(), ImportRefusal> {
 #[cfg(test)]
 mod verdict_tests {
     use super::*;
-    use crate::incidence_features::common as fixtures;
+    use crate::fixtures;
     use catallax_numbers::{current_operation_work, with_operation_budget};
 
     thread_local! {
@@ -725,40 +879,6 @@ mod verdict_tests {
             current_operation_work().used - before
         });
         assert!(fresh > 0);
-    }
-
-    #[test]
-    fn a_refit_is_proved_on_what_it_builds() {
-        use crate::build::derived;
-        // A refit builds other geometry from the same written faces, so the
-        // verdict reached on them does not answer for it.
-        let solid = cylinder();
-        let check = || {
-            let before = current_operation_work().used;
-            check_faces(&solid.name, &solid.faces, None).unwrap();
-            current_operation_work().used - before
-        };
-        let refit = derived::Derived {
-            points: Default::default(),
-            surfaces: Default::default(),
-            curves: Default::default(),
-            sections: Default::default(),
-            whole: true,
-            faces: Default::default(),
-        };
-        let (paid, work) = with_operation_budget(20_000_000, || {
-            let _rebuild = derived::scope();
-            let _verdicts = verdict_scope();
-            let written = check();
-            derived::keep_refit(&solid.faces, refit);
-            let refitted = [check(), check()];
-            derived::forget_refits();
-            [written, refitted[0], refitted[1], check()]
-        });
-        assert!(!work.exhausted);
-        assert!(paid[0] > 0 && paid[1] > 0, "{paid:?}");
-        // Each geometry's own verdict is still reused.
-        assert_eq!(&paid[2..], [0, 0], "{paid:?}");
     }
 
     #[test]

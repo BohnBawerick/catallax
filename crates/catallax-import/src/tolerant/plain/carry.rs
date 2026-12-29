@@ -27,7 +27,7 @@ fn across(o: V3, x: V3, y: V3) -> Option<g::Frame> {
 }
 fn spline(strand: &Strand) -> g::Spline<3> {
     let (axis, controls) = (strand.net().axis(0), strand.net().controls());
-    g::Spline {
+    let spline = g::Spline {
         degree: axis.degree(),
         knots: axis.knots().to_vec(),
         controls: controls
@@ -36,7 +36,8 @@ fn spline(strand: &Strand) -> g::Spline<3> {
             .collect(),
         weights: Some(controls.iter().map(|c| c[3]).collect()),
         kept: Default::default(),
-    }
+    };
+    spline.ended()
 }
 impl Motion {
     /// The size it gives, and the turn, reflection and shift after that.
@@ -352,7 +353,7 @@ impl PlainSurface {
                     let row = |row: &[[f64; 4]]| row.iter().map(pick).collect();
                     controls.chunks(v.count()).map(row).collect()
                 };
-                g::Surface::Patch(g::Patch {
+                let patch = g::Patch {
                     degree: [u.degree(), v.degree()],
                     knots: [u.knots().to_vec(), v.knots().to_vec()],
                     controls: rows(&|c| [c[0] / c[3], c[1] / c[3], c[2] / c[3]]),
@@ -363,7 +364,8 @@ impl PlainSurface {
                             .collect(),
                     ),
                     samples: Default::default(),
-                })
+                };
+                g::Surface::Patch(patch.ended())
             }
             SurfaceForm::Moved(surface, motion) => {
                 let (size, map) = motion.parts();

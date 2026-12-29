@@ -2,10 +2,10 @@
 
 use super::{Contact, CurveForm, Plan, Spec};
 use crate::math::sign;
-use catallax_numbers::{Decider, Real, Refusal, Sign};
+use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{
     AtlasPairMeeting, BSplineCurve, BezierExtrusion, PatchSectionBranch, RationalAtlas,
-    RationalPatch, SectionSurface, Surface,
+    RationalPatch, SectionSurface, SplineBoundary, Surface,
 };
 
 mod circular_section;
@@ -205,10 +205,82 @@ pub(super) fn extrusion_atlas(
     })
 }
 
+/// Whether two splines are one curve by what defines them: one degree, the
+/// same controls and weights, and knots at the same shares of their ranges,
+/// read the same way or the other. `false` says only that they are not
+/// written as one curve.
+fn one_curve(a: &BSplineCurve, b: &BSplineCurve) -> bool {
+    if a.degree() != b.degree() || a.control_count() != b.control_count() {
+        return false;
+    }
+    // Each knot as a share of the curve's range, and each control with its
+    // weight as rational numbers.
+    let shares = |curve: &BSplineCurve| -> Option<Vec<Rational>> {
+        let [low, high] = curve.domain();
+        let long = high - low;
+        (!long.is_zero()).then(|| {
+            curve
+                .knots()
+                .iter()
+                .map(|knot| &(knot - low) / &long)
+                .collect()
+        })
+    };
+    let points = |curve: &BSplineCurve| -> Option<Vec<[Rational; 4]>> {
+        curve
+            .controls()
+            .zip(curve.weights())
+            .map(|(point, weight)| {
+                Some([
+                    point.x.as_rational()?,
+                    point.y.as_rational()?,
+                    point.z.as_rational()?,
+                    weight.as_rational()?,
+                ])
+            })
+            .collect()
+    };
+    let (Some(knots), Some(other)) = (shares(a), shares(b)) else {
+        return false;
+    };
+    let (Some(first), Some(second)) = (points(a), points(b)) else {
+        return false;
+    };
+    let turned: Vec<Rational> = other
+        .iter()
+        .rev()
+        .map(|share| &Rational::one() - share)
+        .collect();
+    knots == other && first == second || knots == turned && first.iter().eq(second.iter().rev())
+}
+
+/// A side of each of two patches that is one curve with the other's
+/// ([`one_curve`]): two faces drawn to one edge, as a wall and the face it
+/// is drawn from.
+fn shared_border(first: &RationalPatch, second: &RationalPatch) -> Option<[SplineBoundary; 2]> {
+    const SIDES: [SplineBoundary; 4] = [
+        SplineBoundary::UMin,
+        SplineBoundary::UMax,
+        SplineBoundary::VMin,
+        SplineBoundary::VMax,
+    ];
+    SIDES.into_iter().find_map(|a| {
+        let one = first.boundary(a);
+        SIDES
+            .into_iter()
+            .find(|b| one_curve(&one, &second.boundary(*b)))
+            .map(|b| [a, b])
+    })
+}
+
 /// Two single patches. Control nets that stay apart settle most pairs of one
 /// body's copies. Two walls along one direction meet in straight lines, by
-/// their profiles, as far as both patches reach. Any other pair takes the
-/// complete cell search.
+/// their profiles, as far as both patches reach. Two patches written with
+/// one border curve meet along that border, which the cell search does not
+/// certify: it refuses such a meeting, and where the border has several
+/// spans it has no end of its own before it does, so the pair is refused
+/// here with the search's own words. Any other pair takes the complete cell
+/// search.
 pub(super) fn patch_pair(
     first: &RationalPatch,
     second: &RationalPatch,
@@ -225,6 +297,15 @@ pub(super) fn patch_pair(
             Err(refusal) if refusal.code == super::refused_pair().code => {}
             answer => return super::bezier::within_both(answer?, &a, &b, dec),
         }
+    }
+    if let Some(sides) = shared_border(first, second) {
+        return Err(Refusal::new(
+            "intersect.spline-pair-boundary-overlap",
+            format!(
+                "the meeting runs along a patch border: the {:?} side of the first patch and the {:?} side of the second are one curve, and no branch along a border is certified yet",
+                sides[0], sides[1]
+            ),
+        ));
     }
     meeting_plan(&first.patch_meeting(second, dec)?, false, dec)
 }

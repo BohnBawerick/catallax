@@ -112,6 +112,8 @@ pub(super) struct Context {
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
     /// Files the caller has already opened.
     pub(super) opened: tolerant::OpenedFiles,
+    /// The step that `edited_step` took up last, so that none is tried twice.
+    pub(super) tried: Option<StepId>,
 }
 impl Context {
     /// Refuses a step that reads a body with tolerant entities and is about

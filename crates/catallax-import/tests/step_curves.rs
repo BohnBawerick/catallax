@@ -22,16 +22,8 @@ use step_file::{DOWN, File, P, X, Z, flag};
 /// Imports under the ordinary 20M allowance.
 fn import(source: &[u8]) -> (Model, Result<Imported, ImportRefusal>) {
     let mut model = Model::new();
-    let (result, work) = with_operation_budget(20_000_000, || {
-        apply(
-            &mut model,
-            source,
-            "part.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-    });
+    let (result, work) =
+        with_operation_budget(20_000_000, || apply(&mut model, source, "part.step", None));
     assert!(
         !work.exhausted,
         "the import must fit the ordinary allowance"
@@ -60,9 +52,9 @@ fn close(measured: f64, expected: f64) {
     );
 }
 
-/// Whether opening the file gives a certified solid.
+/// Whether the file's solid is exact, once asked for where opening left the proof.
 fn opens_certified(source: &[u8]) -> bool {
-    let opened = opened::open_step(
+    let mut opened = opened::open_step(
         source,
         &sha256_hex(source),
         &StepId::new("import").unwrap(),
@@ -70,6 +62,9 @@ fn opens_certified(source: &[u8]) -> bool {
         &mut Decider::default(),
     )
     .unwrap();
+    if opened.bodies()[0].proof_left() {
+        opened.prove(0, &mut Decider::default()).unwrap();
+    }
     matches!(opened.body(0), Some(BodyView::Certified { .. }))
 }
 
@@ -529,7 +524,7 @@ fn a_ring_face_that_reaches_its_axis_is_refused() {
             let seam = f.edge(from, to, circle);
             bound.extend([(seam, true), (seam, false)]);
             let trim = [0.75f64.atan(), (-0.6f64).acos()];
-            swept(&mut f, [3., 0., 0.], 5., trim, true)
+            swept(&mut f, (0., 3.), 5., trim, true)
         } else {
             f.on(
                 "DEGENERATE_TOROIDAL_SURFACE",
@@ -553,9 +548,19 @@ fn a_ring_face_that_reaches_its_axis_is_refused() {
     }
 }
 
-/// The surface an arc of a circle in the xz plane sweeps about the z axis.
-fn swept(f: &mut File, centre: P, radius: f64, trim: [f64; 2], forward: bool) -> usize {
-    let circle = f.on("CIRCLE", [centre, [0., -1., 0.], X], &format!("{radius:?}"));
+/// The surface an arc of a circle sweeps about the z axis. The circle is in the
+/// plane through the axis at `turn` radians from the xz plane, its centre `out`
+/// from the axis.
+fn swept(
+    f: &mut File,
+    (turn, out): (f64, f64),
+    radius: f64,
+    trim: [f64; 2],
+    forward: bool,
+) -> usize {
+    let (sin, cos) = turn.sin_cos();
+    let place = [[out * cos, out * sin, 0.], [sin, -cos, 0.], [cos, sin, 0.]];
+    let circle = f.on("CIRCLE", place, &format!("{radius:?}"));
     let arc = f.add(format!(
         "TRIMMED_CURVE('',#{circle},(PARAMETER_VALUE({:?})),(PARAMETER_VALUE({:?})),{},.PARAMETER.)",
         trim[0],
@@ -567,26 +572,52 @@ fn swept(f: &mut File, centre: P, radius: f64, trim: [f64; 2], forward: bool) ->
     f.add(format!("SURFACE_OF_REVOLUTION('',#{arc},#{axis})"))
 }
 
+/// The file with every point moved, each number as binary64 adds it.
+fn moved(source: &[u8], by: P) -> Vec<u8> {
+    let head = "CARTESIAN_POINT('',(";
+    let text = std::str::from_utf8(source).unwrap();
+    let mut parts = text.split(head);
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let (numbers, rest) = part.split_once(')').unwrap();
+        let p: Vec<String> = (numbers.split(',').zip(by))
+            .map(|(n, by)| format!("{:?}", n.trim().parse::<f64>().unwrap() + by))
+            .collect();
+        out += &format!("{head}{}){rest}", p.join(","));
+    }
+    out.into_bytes()
+}
+
 #[test]
 fn a_revolved_arc_imports_as_its_sphere_or_ring() {
-    // Upwards along the arc the sweep looks outwards; downwards it looks in.
-    for (trim, forward) in [([0., PI / 2.], true), ([PI / 2., 0.], false)] {
-        let ring = wide_round(1., 3., |f| {
-            (swept(f, [1., 0., 0.], 3., trim, forward), forward)
-        });
-        close(exact_volume(&ring), rounded_disc(1., 3.));
+    // Far from the origin the same arcs are off by more, as their numbers are.
+    let places = [[0.; 3], [1000.3, -517.7, 23.1], [10000., 5000., 0.]];
+    // An arc turned from the xz plane misses the axis by its last digits, and a
+    // ball's centre may be written a trace off it.
+    for (turn, trace) in [(0., 0.), (0.7, 0.), (2.1, 3e-17)] {
+        // Upwards along the arc the sweep looks outwards; downwards it looks in.
+        for (trim, forward) in [([0., PI / 2.], true), ([PI / 2., 0.], false)] {
+            let ring = wide_round(1., 3., |f| {
+                (swept(f, (turn, 1.), 3., trim, forward), forward)
+            });
+            for by in places {
+                close(exact_volume(&moved(&ring, by)), rounded_disc(1., 3.));
+            }
+        }
+        // A dome of radius 5 over a rim of radius 4, whose cap is 2 high.
+        let mut f = File::default();
+        let rim = f.rim(3., 4.);
+        let dome = swept(&mut f, (turn, trace), 5., [0.6435, PI / 2.], true);
+        let floor = f.on("PLANE", [[0., 0., 3.], DOWN, X], "");
+        let faces = [
+            f.face(dome, &[vec![(rim, true)]], true),
+            f.face(floor, &[vec![(rim, false)]], true),
+        ];
+        let source = f.solid(&faces);
+        for by in places {
+            close(exact_volume(&moved(&source, by)), PI * 4. * (15. - 2.) / 3.);
+        }
     }
-    // A dome of radius 5 over a rim of radius 4, whose cap is 2 high.
-    let mut f = File::default();
-    let rim = f.rim(3., 4.);
-    let dome = swept(&mut f, [0., 0., 0.], 5., [0.6435, PI / 2.], true);
-    let floor = f.on("PLANE", [[0., 0., 3.], DOWN, X], "");
-    let faces = [
-        f.face(dome, &[vec![(rim, true)]], true),
-        f.face(floor, &[vec![(rim, false)]], true),
-    ];
-    let source = f.solid(&faces);
-    close(exact_volume(&source), PI * 4. * (15. - 2.) / 3.);
 }
 
 fn hollow(holes: &[[P; 2]]) -> Vec<u8> {

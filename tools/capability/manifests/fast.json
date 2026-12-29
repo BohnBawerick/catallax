@@ -29900,7 +29900,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "881398fb7df5c060c22ec1572da46541c871d22eb8dd73b5e5353300f44d9500",
+   "sha256": "0c726b32e9e6d30397d90ae467c4d349f07898615223ee7764e06f89862d49a1",
    "stages": [
     "admission",
     "export",
@@ -29940,7 +29940,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cylinder.step",
            "sha256": "5ec37083aef5c8b05de9fe0c548a90e1c5fa64d4d23ff696f37e5fe4128e8a43"
@@ -30183,7 +30182,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "9c05156c9cb63ee47eb42ecbbbfe743dc029a14c085907d5ce3606a50013de50",
+   "sha256": "893025c2402756acea69e589c6dcf505380b7d3d8078b8d9f5c05b9a90f3dfdc",
    "stages": [
     "admission",
     "export",
@@ -30223,7 +30222,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cylinder_inch.step",
            "sha256": "2a8a3e44c64e43aafbd122955af19aa79362e97906b749bedf1fa5ed198ed089"
@@ -30466,7 +30464,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "9151d126a091222b403141abcb1f216dd28dd88e1832bc479bb2f6ee2de0953d",
+   "sha256": "578e1c1477a4a10e2342d4e48b3ca7c45b55764875d844e7c5d2150e4adce1d4",
    "stages": [
     "admission",
     "export",
@@ -30506,7 +30504,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cylinder_placed.step",
            "sha256": "6effb82d49d344c23b5b0469bcfaeaf0ff0a44999b3bc73025a9ff1615b51163"
@@ -30749,7 +30746,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "bb90ef6a35e1a88b810d19448a10367d6f118bcce4f15cd36382dc5c9327c393",
+   "sha256": "f0d1512f727a023f994739a2dca6dfe9aed72ab8031562fd94b60dabb534a11e",
    "stages": [
     "admission",
     "export",
@@ -30789,7 +30786,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cylinder_seam.step",
            "sha256": "2be5e89a005285089286621fccb58ff9bdea26ab28810166dd34a88c5557d514"
@@ -31032,7 +31028,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "455e8b19c4baad3a30455a04b8c819e6c034bf2cb343500f1b967ee3d575b430",
+   "sha256": "906753cede4d387027ee71ed4f42dd871cdf4f19268dbfe2fe068fdd3c5c8da1",
    "stages": [
     "admission",
     "export",
@@ -31072,7 +31068,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cylinder_twice.step",
            "sha256": "ac7c6593181a62d9ba61af0d216c9530b5f9aee12ca2275e4feffcfd3ccd5870"
@@ -31391,7 +31386,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "f6c78663a7800deeff1b529cf3a87ccbbbc2b5d223593dd1b9e9484c4838b6b2",
+   "sha256": "0740b7b27a5a0bb8f3cb9dbedef872091ed811da1ed5e238353828fdaa8c867f",
    "stages": [
     "admission",
     "export",
@@ -31431,7 +31426,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cone_point.step",
            "sha256": "07be0c07b42cb692d03ad9a3c5bd38c9ee9ced3a899c1e8b59f53e0b3178b0e8"
@@ -31663,7 +31657,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "df595884f4a0b128f99d22e5ba6e425773f264a7aec0d4e6cb2d84f9b995f836",
+   "sha256": "084a9469d638bc52bcbedd0b7c168a95eba6ec5744ec84558bb0d7965865a2f2",
    "stages": [
     "admission",
     "export",
@@ -31703,7 +31697,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "cone_point_vertex.step",
            "sha256": "a952a998d0fe1dbdfa4da900b3e229e9864eb5ca02a552f136cf822b685b9e42"
@@ -31935,7 +31928,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "7d6ca76e95b3ae7498aae9faac122c7d5e040f6b099d187591a81a5a06e382c8",
+   "sha256": "a9e4fc5cecf99d0afac5d274e8fc5101576a06b9165042386a98df3c837430d9",
    "stages": [
     "admission",
     "export",
@@ -31975,7 +31968,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "dome.step",
            "sha256": "daa11c88896faaa4bdc49470f1dc36acb41565642ff68469d75ef0cf69f70af8"
@@ -32206,7 +32198,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "ff1a16f24f279b637ddaf57919489708ba191e7b13fb86ada5e4d70f9efcecd7",
+   "sha256": "e53c4e1b559e991cab18691a13d4b25dc91e3ccbd339544749d1c3e0b653d47f",
    "stages": [
     "admission",
     "export",
@@ -32246,7 +32238,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "far_cylinder.step",
            "sha256": "49c6f22df0c75294743a06c0a1791d762ca89ba99e630af073f9e97c38a1ca4e"
@@ -32489,7 +32480,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "573649285b2c49853dbe4cf32a8ff971aaa9540e8d600269474dc49a84d63d3a",
+   "sha256": "b62d88bb61afccfe6c8d54fe35e0a9940b136ee10556840c32a9af9e960741e4",
    "stages": [
     "admission",
     "export",
@@ -32529,7 +32520,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "tiny_pin.step",
            "sha256": "a33828f963d8d6cada301e01847c8969026dd2bce416082822bf42cbc372f145"
@@ -32747,7 +32737,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "e48935e61e283fbf6991cb9e288a616260fa9cdf68801457a6a3ac9077442792",
+   "sha256": "6e711570c2e7a9efb3df66f085ea58130784f786264edee53905f27444df1296",
    "stages": [
     "admission",
     "export",
@@ -32787,7 +32777,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "torus_ring.step",
            "sha256": "f8f6407ec1ae2003db49dd82739fd2710d481a8ef1edea32120110bb71f0fac6"
@@ -33007,7 +32996,7 @@
     "source": "step-conformance",
     "url": "https://github.com/dan335/step-conformance"
    },
-   "sha256": "4f8ae0b7d579ddc7977811753fbd0572e0065ee5a9873ebdd6438b1a394ffff8",
+   "sha256": "d1f17e0eeae1b55598dac07e2002646d5e80b3cb2e98e0b86c1b41fe2a4db58f",
    "stages": [
     "admission",
     "export",
@@ -33047,7 +33036,6 @@
         "result": "imp",
         "steps": [
          {
-          "decisions": {},
           "file": {
            "name": "washer.step",
            "sha256": "6b3b99ee4a5c82ea8183475e5b734a4a29d41a663b02ebea17d7e257fbe1481d"
@@ -35375,6 +35363,6 @@
  ],
  "name": "fast",
  "register_sha256": "b7941b42d6c4837dbc5eaff009f7e50edb2e36cb13c3ccc264a8834fdca30be3",
- "sha256": "32b7f2bb23fd455d3e1876e50a03b1fd54322902ab5362f9fc833a7d969ea84d",
+ "sha256": "f9d31934efeeed43d5e3a23a6ad3cec7b5a7497975dd6dfc9d607a66e0246dbd",
  "version": "1"
 }

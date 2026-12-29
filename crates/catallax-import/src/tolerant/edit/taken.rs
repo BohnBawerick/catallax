@@ -496,12 +496,22 @@ pub(super) fn taken_named(
     Ok((read.solid, read.sources))
 }
 
+/// Takes the faces of a body that need not close, such as a sheet that a path sweeps.
+pub(super) fn sheet(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut read = as_marked(model, body, origin, dec)?;
+    read.measure(dec)?;
+    Ok(read.solid)
+}
+
 /// Takes a body whose marks are not to be trusted yet, for [`super::sides::settle`].
 /// It need not be closed.
 pub(super) fn unsided(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Solid, Refusal> {
-    let mut read = as_marked(model, body, &|_| Vec::new(), dec)?;
-    read.measure(dec)?;
-    Ok(read.solid)
+    sheet(model, body, &|_| Vec::new(), dec)
 }
 
 /// A body as it is marked.

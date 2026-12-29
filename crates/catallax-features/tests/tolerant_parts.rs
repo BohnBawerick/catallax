@@ -358,6 +358,23 @@ impl Random {
 }
 
 /// The tool of a recipe step as a solid by itself.
+/// The spline of the rod's wall starts and ends along one line, and a cut may run
+/// along that line where the wall still goes all the way round below it. Then
+/// only another line of the wall is clear of the cut.
+#[test]
+fn a_cut_may_run_along_the_border_of_a_closed_spline() {
+    let rod = read(spline_rod());
+    let dec = &mut Decider::default();
+    // A quarter of the rod over 6 mm of its 10, on either side of the line.
+    for y in [0, -6] {
+        let tool = tool_solid(&block("tool", [0, y, 4], [6, 6, 7]));
+        let cut = rod.boolean(&tool, BooleanKind::Subtract, dec).unwrap();
+        let written = cut.publish(dec).unwrap();
+        let ratio = volume_of(&read(&written.bytes), 200) / (212.5 * std::f64::consts::PI);
+        assert!((ratio - 1.0).abs() < 2e-3, "{y}: {ratio}");
+    }
+}
+
 fn tool_solid(tool: &Value) -> EditSolid {
     let recipe = json!({"format": catallax_recipe::FORMAT, "name": "tool",
         "steps": [tool], "result": "tool"});
@@ -3347,6 +3364,185 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A spline ellipsoid or ball takes a block at any size and however it
+/// stands: an ellipsoid stretched from a ball and one turned from an ellipse,
+/// balls of a twentieth of a millimetre and of a hundred, and one whose poles
+/// lie along (1, 2, 3). The block is cut out of the part, the part out of the
+/// block, or the two are joined, and each result is the part's own formula
+/// and the block's along lines. Every one of these leaves a face that goes
+/// round its surface or holds a pole. Such a face is written with a seam,
+/// and a result whose seam a reader could not follow is refused, so each of
+/// these is built only where its file is one that any reader takes one way
+/// (the judgement's own test has the faults).
+#[test]
+fn a_spline_ellipsoid_takes_a_block_at_any_size() {
+    struct Step {
+        name: &'static str,
+        part: &'static [u8],
+        centre: [f64; 3],
+        half: [f64; 3],
+        at: [f64; 3],
+        size: [f64; 3],
+        /// The block out of the part, the part out of the block, or both.
+        kind: &'static str,
+    }
+    const SCALED: &[u8] =
+        include_bytes!("../../catallax-import/tests/fixtures/spline-ellipsoid-scaled-occt.step");
+    const TURNED: &[u8] =
+        include_bytes!("../../catallax-import/tests/fixtures/spline-ellipsoid-revolved-occt.step");
+    const TINY: &[u8] =
+        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-tiny-occt.step");
+    const LARGE: &[u8] =
+        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-large-occt.step");
+    const LEANING: &[u8] =
+        include_bytes!("../../catallax-import/tests/fixtures/spline-ball-tilted-occt.step");
+    let (middle, ball) = ([20.0; 3], [11.0, 13.0, 17.0]);
+    let step = |name, part, centre, half, at, size, kind| Step {
+        name,
+        part,
+        centre,
+        half,
+        at,
+        size,
+        kind,
+    };
+    let steps = [
+        step(
+            "stretched, out of a block",
+            SCALED,
+            middle,
+            [5.0, 3.0, 9.0],
+            [10.5, 12.5, 6.5],
+            [10.8, 15.0, 27.0],
+            "block less part",
+        ),
+        step(
+            "stretched, joined",
+            SCALED,
+            middle,
+            [5.0, 3.0, 9.0],
+            [20.7, 20.18, 19.1],
+            [8.0, 4.8, 14.4],
+            "both",
+        ),
+        step(
+            "turned, out of a block",
+            TURNED,
+            middle,
+            [5.0, 5.0, 9.0],
+            [10.5434, 10.5, 6.5],
+            [10.7726, 19.0, 27.0],
+            "block less part",
+        ),
+        step(
+            "turned, a block out of it",
+            TURNED,
+            middle,
+            [5.0, 5.0, 9.0],
+            [18.7274, 10.5, 18.38],
+            [9.9566, 19.0, 18.0],
+            "part less block",
+        ),
+        step(
+            "a hundred, a block out of it",
+            LARGE,
+            ball,
+            [100.0; 3],
+            [-14.4529, -137.0, -1.0],
+            [199.1315, 300.0, 200.0],
+            "part less block",
+        ),
+        step(
+            "a twentieth, out of a block",
+            TINY,
+            ball,
+            [0.05; 3],
+            [10.9254, 12.925, 16.925],
+            [0.1496, 0.15, 0.15],
+            "block less part",
+        ),
+        step(
+            "leaning, out of a block",
+            LEANING,
+            ball,
+            [40.0; 3],
+            [-35.0, -33.0, -29.0],
+            [92.0, 92.0, 92.0],
+            "block less part",
+        ),
+    ];
+    let id = StepId::new("part").unwrap();
+    let mut wrong = Vec::new();
+    for s in &steps {
+        let last = match s.kind {
+            "block less part" => boolean("made", "subtract", "b", "part"),
+            "part less block" => boolean("made", "subtract", "part", "b"),
+            _ => boolean("made", "union", "part", "b"),
+        };
+        let result = match part(s.part).build(&[slab("b", s.at, s.size), last]).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{}: {:?}", s.name, other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
+        // Lines through the box round both, read at steps of a three
+        // hundredth of its width: the same share of a part of any size.
+        let low: [f64; 3] = std::array::from_fn(|k| s.at[k].min(s.centre[k] - s.half[k]));
+        let high: [f64; 3] =
+            std::array::from_fn(|k| (s.at[k] + s.size[k]).max(s.centre[k] + s.half[k]));
+        let long = (0..3)
+            .map(|k| (high[k] - low[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let least = s.half.iter().copied().fold(f64::MAX, f64::min);
+        let mut random = Random(11);
+        let lines: Vec<[[f64; 3]; 2]> = (0..200)
+            .map(|_| {
+                let p = std::array::from_fn(|k| random.next(low[k], high[k]));
+                let d: [f64; 3] = std::array::from_fn(|_| random.next(-1.0, 1.0));
+                let size = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+                [p, d.map(|x| x / size)]
+            })
+            .collect();
+        let spans = made.spans_inside(&lines, &mut Decider::default()).unwrap();
+        let mut read = 0;
+        let mut first = None;
+        for ([p, d], spans) in lines.iter().zip(&spans) {
+            let Some(spans) = spans else { continue };
+            read += 1;
+            for k in -300..=300 {
+                let t = long * f64::from(k) / 300.0;
+                let q: [f64; 3] = std::array::from_fn(|i| p[i] + t * d[i]);
+                // Above zero inside the part, in millimetres near enough.
+                let own = least
+                    * (1.0
+                        - (0..3)
+                            .map(|i| ((q[i] - s.centre[i]) / s.half[i]).powi(2))
+                            .sum::<f64>()
+                            .sqrt());
+                let block = within(q, s.at, std::array::from_fn(|i| s.at[i] + s.size[i]));
+                let deep = match s.kind {
+                    "block less part" => block.min(-own),
+                    "part less block" => own.min(-block),
+                    _ => own.max(block),
+                };
+                let found = spans.iter().any(|x| x[0] < t && t < x[1]);
+                if deep.abs() > 2e-3 * least && found != (deep > 0.0) {
+                    first.get_or_insert(format!("{}: {q:?} is {deep} deep", s.name));
+                }
+            }
+        }
+        wrong.extend(first);
+        if 10 * read < 9 * lines.len() {
+            wrong.push(format!("{}: only {read} lines read", s.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A body cut from two rods is a tool like any other. It is joined to an
 /// opened part and taken out of it, inside the part, through its walls,
 /// through its top and through its base, and each result is the part with
@@ -5085,6 +5281,86 @@ fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
         }
     }
     Some((solid, told))
+}
+
+/// A hole that is drilled into a plate with corners 0.000003 mm off gives what the
+/// same hole cut with a rod gives. The rim of a drilled hole that touches the side
+/// is two arcs of one circle between the same two corners. That is not one line
+/// walked out and back, and the rim is a boundary of its own. The corners are loose
+/// and the side is not: past it by a millionth of a millimetre the hole breaks through.
+#[test]
+fn a_drilled_hole_beside_the_side_of_a_plate_is_as_one_cut_with_a_rod() {
+    let plate = part(include_bytes!(
+        "../../catallax-import/tests/fixtures/plate-loose-corners.step"
+    ));
+    for (at, builds) in [
+        ("3.6999999", true),
+        ("3.7", true),
+        ("3.70000003", false),
+        ("3.700001", true),
+        ("3.70001", true),
+    ] {
+        let drilled = [
+            json!({"id": "cut", "op": "hole", "target": "part", "diameter": "8",
+            "depth": "through", "tip": "flat",
+            "at": [{"id": "a", "point": ["56.7", at, "13.9"], "direction": ["-1", "0", "0"]}]}),
+        ];
+        let along =
+            json!({"rotation": ["1", "-1", "-1", "1"], "translation": ["56.7", at, "13.9"]});
+        let cut = [
+            json!({"id": "tool", "op": "cylinder", "radius": "4", "height": "30", "pose": along}),
+            boolean("cut", "subtract", "part", "tool"),
+        ];
+        for (name, steps) in [("drilled", &drilled[..]), ("cut", &cut[..])] {
+            match plate.build(steps).0 {
+                Ok(EvaluationOutcome::Tolerant(made)) => {
+                    assert!(builds, "{name} at {at} builds");
+                    assert!((volume(&made) - 22_554.867).abs() < 5.0, "{name} at {at}");
+                }
+                Ok(other) => panic!("{name} at {at}: {other:?}"),
+                Err(why) => {
+                    assert!(!builds, "{name} at {at}: {why:?}");
+                    assert!(
+                        why.to_string().contains("lies outside"),
+                        "{name} at {at}: {why:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A bore or a tapered hole that touches the side of a plate builds. One that is
+/// past the side by less than the two are known to is taken to touch it, and as
+/// written it lies outside its own face: OpenCASCADE reads the bore as a rod
+/// added to the plate. Such a result is refused. One that breaks through is not.
+#[test]
+fn a_hole_a_hair_past_the_side_of_a_plate_is_not_written() {
+    let plate = read(&blocks(&[[[0.0; 3], [60.0, 40.0, 10.0]]]));
+    let dec = &mut Decider::default();
+    for (at, builds) in [
+        ("3", true),
+        ("30000001/10000000", true),
+        ("2999999999/1000000000", false),
+        ("299999999/100000000", false),
+        ("2999999/1000000", true),
+    ] {
+        let bore = tool_solid(&rod(["20", at, "-1"], "3", "12"));
+        let taper = tool_solid(&cone(UP, ["20", at, "0"], ["3", "1", "5"]));
+        for (name, tool) in [("bore", bore), ("taper", taper)] {
+            let made = plate.boolean(&tool, BooleanKind::Subtract, dec);
+            match made {
+                Ok(_) => assert!(builds, "{name} at {at} builds"),
+                Err(why) => {
+                    assert!(!builds, "{name} at {at}: {why:?}");
+                    assert!(
+                        why.detail.contains("lies outside"),
+                        "{name} at {at}: {why:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A wall of no thickness holds nothing together. A bore as wide as its block,

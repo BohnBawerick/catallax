@@ -2423,7 +2423,7 @@ impl Patch {
 }
 
 /// The turn about an axis by an angle, as a placement.
-fn turn_about(f: &Frame, angle: f64) -> Map {
+pub(super) fn turn_about(f: &Frame, angle: f64) -> Map {
     let (s, c) = libm::sincos(angle);
     let image = |v: V| {
         let l = f.vector_local(v);

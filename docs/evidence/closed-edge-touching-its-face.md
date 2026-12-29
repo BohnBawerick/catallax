@@ -44,8 +44,9 @@ raw builder without healing.
 | `00009392`, strict raw | refused | refused |
 | `00009392`, export work | 145,235,696 | 145,247,181 |
 
-Merged with main `89f511bea`, the file has the same two answers, 147 of 147
-solids valid in the normal read, at 144,676,033 units of export work.
+Merged with main `eef441f97` and the [work on large files](large-files.md) at
+`847f1361d`, the file has the same two answers, 147 of 147 solids valid in the
+normal read, at 16,544,851 units of export work.
 
 `00002382`, which is not one of the carried files, gains as well: 13 of its 13
 solids are valid in the normal read instead of 12, and it is accepted.

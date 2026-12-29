@@ -360,8 +360,9 @@ charges nothing for a rational; it charges as before for an algebraic number.
 and [model.rs](../../crates/catallax-shapes/src/rational_patch/section/branch/trace/model.rs)
 now use it. Every arithmetic step on the balls is charged as before.
 
-The last column was measured after the merge with main `89f511bea`, whose own
-changes account for the difference from the column before it.
+The last column was measured after the merge with main `eef441f97` and the
+[work on large files](large-files.md) at `847f1361d`. Main's own changes
+account for the difference from the column before it.
 
 | Whole P8 part, one thread | Base | This change on the base | Merged with main |
 | --- | ---: | ---: | ---: |

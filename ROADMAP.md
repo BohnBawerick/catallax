@@ -383,7 +383,7 @@ These counts are from the kernel alone. The table above gives what SolidDraft do
 
 ### Carried from phase 6
 
-These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026). None is closed.
+These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026). Two are cured since: the normal-read misses and the whole P8 part.
 
 - **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stood at 1,128 in the [0.8.0 census](docs/evidence/v0.8.0-comparison.md), 902 short. The census has not run again.
 - **The 17 remaining normal-read misses.** Cured: all 17 pass the normal read since 29 December 2026 ([results](docs/evidence/p6-normal-read-parity.md#the-17-files-on-29-december-2026)). The census has not been counted again.

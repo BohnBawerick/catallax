@@ -161,7 +161,8 @@ change to the row above.
 | Rounds repeated for another face take the contributions they had | 94,171,198 |
 
 The request takes the same 94,171,198 units after the merge with main
-`89f511bea`, at a real 100M allowance.
+`eef441f97` and the [work on large files](large-files.md) at `847f1361d`, at a real
+100M allowance.
 
 The enclosures of volume and area agree with the base's. The area is
 10030.1721395259 with a width of 4.0e-11, against 1.0e-8 asked for, and

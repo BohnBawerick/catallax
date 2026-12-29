@@ -102,7 +102,7 @@ A second review turned single flags of flat faces and found wrong weights stated
 
 The two are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
 
-1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take a fortieth of what a request has. A body past that is looked at when it is weighed.
+1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take 500,000 units for a file, a fortieth of what a request has by default. A body past that is looked at when it is weighed.
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
 

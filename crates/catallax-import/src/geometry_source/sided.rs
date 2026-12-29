@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work, operation_work_left};
+use catallax_numbers::{cap_attempt, capped_attempt, current_operation_work};
 use catallax_topology::numerical as n;
 
 use super::*;
@@ -44,9 +44,11 @@ pub(super) struct Marks {
     none_read: bool,
 }
 
-/// The share of its work that a request may spend on looking at the solids of one file.
-/// What does not fit is looked at when the body is weighed.
-const SHARE: u64 = 40;
+/// The work that looking at the solids of one file may take: a fortieth of what a request
+/// has by default. It is a number and no share of what is left, so that reading a file
+/// costs the same whatever the request has. What does not fit is looked at when the body
+/// is weighed.
+const WORK: u64 = n::DEFAULT_WORK / 40;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -100,13 +102,21 @@ impl ParsedStep {
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {
         let start = current_operation_work().used;
-        let most = operation_work_left().unwrap_or(n::DEFAULT_WORK) / SHARE;
-        let inventory = capped_attempt(|| {
-            cap_attempt(most);
-            Ok(self.native_inventory(dec))
+        // The list of the solids is looked for together with the first of them. Where that
+        // one is too much, as in a file of one large solid, neither is paid for.
+        let first = capped_attempt(|| {
+            cap_attempt(WORK);
+            Ok(self
+                .native_inventory(dec)
+                .map(|(scale, mut declarations, _)| {
+                    declarations.retain(|model| model.kind == ModelDeclarationKind::Solid);
+                    let own = declarations.first();
+                    let own = own.map(|solid| self.sides_of(solid.entity, &scale, dec));
+                    (scale, declarations, own)
+                }))
         });
-        let (scale, declarations, _) = match inventory {
-            Ok(Ok(inventory)) => inventory,
+        let (scale, declarations, mut first) = match first {
+            Ok(Ok(first)) => first,
             Ok(Err(ImportRefusal::ResourceLimit)) => return Err(ImportRefusal::ResourceLimit),
             Ok(Err(_)) => return Ok((self, false)),
             Err(_) => {
@@ -121,17 +131,19 @@ impl ParsedStep {
         };
         let mut turns = BTreeMap::<EntityId, bool>::new();
         for solid in declarations {
-            if solid.kind != ModelDeclarationKind::Solid {
-                continue;
-            }
             let id = solid.entity;
             // One that is too much stops the looking, so that it is paid for once.
             let spent = current_operation_work().used.saturating_sub(start);
             let looked = marks.unread.is_empty().then(|| {
-                capped_attempt(|| {
-                    cap_attempt(most.saturating_sub(spent));
-                    Ok(self.sides_of(id, &scale, dec))
-                })
+                first.take().map_or_else(
+                    || {
+                        capped_attempt(|| {
+                            cap_attempt(WORK.saturating_sub(spent));
+                            Ok(self.sides_of(id, &scale, dec))
+                        })
+                    },
+                    Ok,
+                )
             });
             let Some(Ok(found)) = looked else {
                 marks.unread.insert(id);

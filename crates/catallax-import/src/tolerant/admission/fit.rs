@@ -540,12 +540,10 @@ fn edge_carrier(
     dec: &mut Decider,
 ) -> Result<(Option<u64>, PhysicalCurve), Error> {
     let edge = &body.edges[edge_index];
-    let source_curve = match id(&edge.name).filter(|_| !edge.degenerate) {
-        Some(entity) => match context.parsed.topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
+    let source_curve = if edge.degenerate {
+        None
+    } else {
+        edge.source_curve(context.parsed, dec)?
     };
     let carrier = if let Some(entity) = source_curve.filter(|_| as_written) {
         PhysicalCurve::Native(context.curve(entity, dec)?)

@@ -1215,6 +1215,17 @@ impl<'a> PlainReader<'a> {
         self.curves.insert(entity, curve.clone());
         Ok(curve)
     }
+    /// The curve an edge of a body lies on.
+    pub(super) fn curve_of(
+        &mut self,
+        edge: &super::TolerantEdge,
+        dec: &mut Decider,
+    ) -> Result<Option<Arc<PlainCurve>>, Error> {
+        match edge.source_curve(self.source, dec)? {
+            Some(entity) => self.curve(entity, dec),
+            None => Ok(PlainCurve::recognized(&edge.curve).map(Arc::new)),
+        }
+    }
     pub(super) fn surface(
         &mut self,
         entity: EntityId,

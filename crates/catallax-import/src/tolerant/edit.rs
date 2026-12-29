@@ -133,7 +133,12 @@ impl EditSolid {
         let mut angles = None;
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                solid.append(&opened_body(opened, index, &origin, &mut angles, dec)?);
+                let own = opened_body(opened, index, &origin, &mut angles, dec)?;
+                // A result is written with marks that agree, whatever was guessed here.
+                if let Some(why) = own.unsure {
+                    return Err(refuse("tolerant.side-not-sure", why));
+                }
+                solid.append(&own);
             }
         }
         if solid.faces.is_empty() {

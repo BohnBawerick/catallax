@@ -23,7 +23,7 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
-pub(crate) use sided::face_name;
+pub(crate) use sided::{WORK, face_name};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use tolerant_step::{
     StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,

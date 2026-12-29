@@ -108,11 +108,16 @@ def walk(shape, kind):
     return out
 
 
+# Two of OpenCASCADE's measurements of a volume agree within this share of it.
+AGREE = 5e-4
+
+
 def volume(shape):
     """OpenCASCADE's volume, checked against a fine mesh of the same faces: its
     integration over some spline faces is off by a part in two hundred, and its
     mesh of some is of another part of the surface. Where the two differ, a second
-    integration by another rule says which one is right."""
+    integration by another rule says which one is right. It is asked for no more
+    than that takes: finer, it runs for minutes on some fitted faces."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     total = 0.0
@@ -121,14 +126,14 @@ def volume(shape):
         BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)
         total += found.Mass()
     meshed = mesh_volume(shape)
-    if meshed is None or abs(total - meshed) <= 5e-4 * abs(meshed):
+    if meshed is None or abs(total - meshed) <= AGREE * abs(meshed):
         return total
     second = 0.0
     for solid in walk(shape, 'SOLID'):
         found = GProp_GProps()
-        BRepGProp.VolumePropertiesGK_s(solid, found, 1e-6)
+        BRepGProp.VolumePropertiesGK_s(solid, found, AGREE / 10)
         second += found.Mass()
-    return total if abs(total - second) <= 5e-4 * abs(second) else meshed
+    return total if abs(total - second) <= AGREE * abs(second) else meshed
 
 
 def mesh_volume(shape):

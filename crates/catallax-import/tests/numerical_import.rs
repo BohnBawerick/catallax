@@ -1,6 +1,8 @@
 //! Numerical source admission retains its category even for zero residuals.
 
 mod common;
+#[path = "common/prism.rs"]
+mod prism;
 
 use catallax_import::{
     ImportRefusal, import_step_bodies,
@@ -48,18 +50,13 @@ fn displaced_carrier(z: &str, width: &str, multi: bool) -> Vec<u8> {
 }
 
 #[test]
-fn a_source_repair_has_numerical_checks_and_separate_source_history() {
+fn a_measured_gap_has_numerical_checks_and_separate_source_history() {
     let source = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
     let imported = admitted(source.as_bytes());
     assert_eq!(imported.bodies().len(), 1);
     assert_eq!(
         imported.record().source.sha256,
         sha256_hex(source.as_bytes())
-    );
-    assert!(!imported.record().source_incidence.is_empty());
-    assert_eq!(
-        imported.record().source_incidence[0].source_definition,
-        "projected_vertex_boundary/1"
     );
     let body = &imported.bodies()[0].1;
     assert_eq!(body.options().tolerance_mm, r("0.01"));
@@ -76,17 +73,12 @@ fn a_source_repair_has_numerical_checks_and_separate_source_history() {
     assert!(!records.is_empty());
     for (name, samples) in records {
         for sample in samples {
-            if name.ends_with("edge-surface-distance") {
-                // A measured gap. An edge that lies on its face stores the
-                // measurement error of a binary64 reading, times 1.1.
-                assert!(sample.distance_upper_mm < r("1e-12"), "{name}");
-            } else {
-                assert!(sample.distance_upper_mm.is_zero(), "{name}");
-            }
+            // The top is out of true by 0.00001 mm across the box, and its corners
+            // are on it. What is left is the error of a binary64 reading.
+            assert!(sample.distance_upper_mm < r("1e-12"), "{name}");
         }
     }
-    // Zero residual still came out of the numerical variant and numerical
-    // type. Every vertex of the body's model stores a tolerance, because a
+    // Every vertex of the body's model stores a tolerance, because a
     // vertex is a rounded point. An edge stores one unless its curve lies
     // exactly on both of its surfaces, which re-tightens it to exact.
     assert_eq!(body.topology_faults(), Vec::new());
@@ -101,6 +93,57 @@ fn a_source_repair_has_numerical_checks_and_separate_source_history() {
         );
         assert!(stored.is_none_or(|stored| stored.mm() == &entity.tolerance_mm));
     }
+}
+
+/// One corner of a drilled plate is written 3 µm off the three flats it is a
+/// corner of. It is where they meet, so the plate has no gap and what is made from
+/// it has none.
+#[test]
+fn a_corner_written_off_its_flats_is_where_they_meet() {
+    let outline =
+        [[0., 0.], [20., 0.], [20., 12.], [0., 12.]].map(|p| ([p[0] - 5., p[1] - 5.], None));
+    let text = String::from_utf8(prism::prism(&outline, 5., Some(1.2))).unwrap();
+    let corner = "#1=CARTESIAN_POINT('',(-5.0,-5.0,0.0));";
+    let off = "#1=CARTESIAN_POINT('',(-4.9983,-4.9983,0.0017));";
+    let imported = admitted(text.replace(corner, off).as_bytes());
+    let definition = imported.bodies()[0].1.definition();
+    let at = |p: [&str; 3]| p.map(r);
+    let mut places: Vec<_> = definition
+        .vertices
+        .iter()
+        .map(|v| v.position.clone())
+        .collect();
+    assert!(places.contains(&at(["-5", "-5", "0"])));
+    assert!(!places.contains(&at(["-4.9983", "-4.9983", "0.0017"])));
+    // The three flats say how far their corner went.
+    let bounds = &imported.record().face_tolerances;
+    assert_eq!(bounds.len(), 3);
+    for bound in bounds {
+        let moved = r(&bound.deviation_upper_mm);
+        assert!(moved > r("0.00294") && moved < r("0.00295"), "{bound:?}");
+    }
+    // Every other corner is where the file has it.
+    places.sort();
+    let mut written: Vec<_> = checked_corners(&text);
+    written.sort();
+    assert_eq!(places, written);
+}
+
+/// The places of a file's vertices.
+fn checked_corners(text: &str) -> Vec<[catallax_numbers::Rational; 3]> {
+    let solid = catallax_import::read_step(text.as_bytes())
+        .unwrap()
+        .solids
+        .remove(0);
+    let edges = solid
+        .faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges);
+    let ends = edges.flat_map(|edge| [&edge.start, &edge.end]);
+    let named: std::collections::BTreeMap<_, _> =
+        ends.map(|v| (&v.name, v.point.clone())).collect();
+    named.into_values().collect()
 }
 
 #[test]
@@ -145,7 +188,6 @@ fn oblique_repaired_planes_retain_their_frames_and_checked_trims() {
         .collect::<Vec<_>>()
         .join("\n");
     let imported = admitted(source.as_bytes());
-    assert!(!imported.record().source_incidence.is_empty());
     let body = &imported.bodies()[0].1;
     assert_eq!(body.counts().faces, 6);
     assert!(body.definition().faces.iter().any(|face| {
@@ -176,41 +218,31 @@ fn oblique_repaired_planes_retain_their_frames_and_checked_trims() {
 }
 
 #[test]
-fn the_source_cap_is_inclusive_and_the_next_larger_gap_refuses() {
-    let imported = admitted(&displaced_carrier("1.01", "1", false));
-    assert_eq!(
-        imported.record().face_tolerances[0].deviation_upper_mm,
-        "0.01"
-    );
-    let error = checked(&displaced_carrier("1.010000000001", "1", false)).unwrap_err();
-    let ImportError::Source(ImportRefusal::PlanarRepairNotVerified { detail }) = error else {
-        panic!("{error:?}")
+fn a_gap_up_to_the_cap_is_admitted_and_a_wider_one_or_a_finer_request_refuses() {
+    let imported = admitted(&displaced_carrier("1.009", "1", false));
+    assert_eq!(imported.bodies()[0].1.options().tolerance_mm, r("0.01"));
+    assert!(checked(&displaced_carrier("1.0101", "1", false)).is_err());
+    let within = |top: &str, tolerance: &str| {
+        let source = displaced_carrier(top, "1", false);
+        numerical::import_step(
+            &source,
+            &sha256_hex(&source),
+            &StepId::new("source").unwrap(),
+            &n::NumericalOptions {
+                tolerance_mm: r(tolerance),
+                vertex_tolerance_mm: None,
+            },
+            &mut Decider::default(),
+        )
     };
-    assert_eq!(detail.stage, "import_cap");
-}
-
-#[test]
-fn the_neighbouring_feature_limit_and_requested_tolerance_still_apply() {
-    let error = checked(&displaced_carrier("1.003", "0.02", false)).unwrap_err();
-    let ImportError::Source(ImportRefusal::PlanarRepairNotVerified { detail }) = error else {
-        panic!("{error:?}")
-    };
-    assert_eq!(detail.stage, "nearest_feature");
-    let source = displaced_carrier("1.005", "1", false);
-    let error = numerical::import_step(
-        &source,
-        &sha256_hex(&source),
-        &StepId::new("source").unwrap(),
-        &n::NumericalOptions {
-            tolerance_mm: r("0.001"),
-            vertex_tolerance_mm: None,
-        },
-        &mut Decider::default(),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, ImportError::Numerical(ref e) if e.code == "import.numerical-source-limit")
-    );
+    assert!(within("1.005", "0.001").is_err());
+    // A caller may allow up to 0.1 mm, for a gap of any size within it.
+    for (top, tolerance) in [("1.005", "0.05"), ("1.03", "0.05"), ("1.05", "0.1")] {
+        let imported = within(top, tolerance).unwrap_or_else(|e| panic!("{top}: {e:?}"));
+        assert!(matches!(imported, StepImport::Numerical(_)), "{top}");
+    }
+    assert!(within("1.06", "0.05").is_err());
+    assert!(within("1.005", "0.2").is_err());
 }
 
 #[test]

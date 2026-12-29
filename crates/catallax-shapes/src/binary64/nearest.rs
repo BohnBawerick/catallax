@@ -28,7 +28,8 @@
 //! ([`Aside`]). They keep the points set off from a part near one place on each
 //! side, thin toward a target that lies along the normal. And where the part
 //! bends less than the length allows, each such point is just that length away
-//! from the part.
+//! from the part. Past a border the slopes of what is set off count, taken with
+//! the turn of the normals ([`Turning`]).
 
 use super::{Frame, Jet, Knot, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
 use std::{cmp::Ordering, collections::BinaryHeap, rc::Rc, sync::OnceLock};
@@ -425,6 +426,8 @@ pub(super) struct Slopes {
     second: [(V, f64, f64); 3],
     /// The least and the greatest weight.
     weight: [f64; 2],
+    /// Half the widths of the part, where it is one polynomial.
+    half: Option<[f64; 2]>,
 }
 
 /// The least share of a product of two squares that a difference from it has to
@@ -518,6 +521,7 @@ impl Slopes {
             first: [read(&by_u), read(&by_v)],
             second: [read(&uu), read(&uv), read(&vv)],
             weight,
+            half: None,
         })
     }
     /// Whether no point of the part is nearer to `target` than `at`, its point at
@@ -707,6 +711,7 @@ impl Aside {
         foot: &Option<(Uv, Jet)>,
         (part, hold, piece): (&[[f64; 2]; 2], &Hold, Option<&Piece>),
         slopes: &Slopes,
+        gap: Option<f64>,
         slack: f64,
     ) -> Option<[f64; 2]> {
         let (arm, degree) = (self.arm, net.degree());
@@ -718,6 +723,7 @@ impl Aside {
             first: slopes.first.map(|(d, far, w)| (self.flat(d), far, w)),
             second: slopes.second.map(|(d, far, w)| (self.flat(d), far, w)),
             weight: slopes.weight,
+            half: slopes.half,
         };
         let middle = flat(hold.middle);
         let within = hold.far + length(sub(middle, seen.about));
@@ -729,6 +735,7 @@ impl Aside {
         let wide = [0, 1].map(|i| seen.wide(i, within));
         let keeps = [arm, -arm].map(|arm| inside.is_some() && seen.keeps_off(&lean, within, arm));
         let (mut least, mut near) = (f64::INFINITY, f64::INFINITY);
+        let mut turning = None;
         for (across, target) in self.targets.iter().enumerate() {
             let Some(target) = *target else { continue };
             // Which side of the axis all of it is on.
@@ -787,6 +794,14 @@ impl Aside {
                 if let (true, Some((_, at))) = (keeps, inside) {
                     own = own.max(arm - length(sub(target, flat(at.p))));
                 }
+                // Closer, and dearer, so it is only asked where it is needed.
+                if gap.is_some_and(|gap| own < gap - slack) {
+                    let turning =
+                        turning.get_or_insert_with(|| Turning::new(self, net, part, slopes));
+                    if let Some(turning) = turning {
+                        own = own.max(turning.ahead(target, side));
+                    }
+                }
                 least = least.min(own);
             }
         }
@@ -799,6 +814,132 @@ impl Aside {
             near = near.max(0.0).hypot(up);
         }
         Some([least, near])
+    }
+}
+
+/// A vector and how far from it another may be.
+#[derive(Clone, Copy)]
+struct Near(V, f64);
+impl Near {
+    fn plus(self, other: Self, times: f64) -> Self {
+        Self(
+            along(self.0, other.0, times),
+            self.1 + times.abs() * other.1,
+        )
+    }
+    fn cross(self, other: Self) -> Self {
+        let off = length(self.0) * other.1 + length(other.0) * self.1 + self.1 * other.1;
+        Self(cross(self.0, other.0), off)
+    }
+    /// Over a number that is within `off` of `by`, or `None` where that may be
+    /// none.
+    fn over(self, by: f64, off: f64) -> Option<Self> {
+        let least = by - off;
+        let middle = scaled(self.0, 1.0 / by);
+        (least > 0.0).then(|| Self(middle, (self.1 + length(middle) * off) / least))
+    }
+}
+
+/// The middle of a part with the unit normal there, and the slopes of the points
+/// and of the normals all over it.
+///
+/// Past a border the way to the target is not along the normal. What a step
+/// along the border adds to a point and what it adds to its normal cancel there
+/// as seen from the target, so they are taken together.
+struct Turning {
+    middle: V,
+    normal: V,
+    slopes: [Near; 2],
+    turns: [Near; 2],
+    half: [f64; 2],
+}
+impl Turning {
+    fn new(aside: &Aside, net: &Net, part: &[[f64; 2]; 2], slopes: &Slopes) -> Option<Self> {
+        let (own, [weight, along_u, along_v]) = slopes.part(net, part);
+        let half = own.half?;
+        let lean = [along_u, along_v];
+        let from = aside.targets[0]?;
+        let flat = |d: V| aside.flat(d);
+        // How far a point of the part, a weight and its slopes are from those of
+        // the middle.
+        let step = |a: f64, b: f64| half[0] * a + half[1] * b;
+        let [first, second] = [&own.first[..], &own.second[..]];
+        let heavy = step(first[0].2, first[1].2);
+        let least = weight - heavy;
+        if least <= 0.0 {
+            return None;
+        }
+        let within = step(
+            length(first[0].0) + first[0].1,
+            length(first[1].0) + first[1].1,
+        ) / least;
+        let tilt = [
+            step(second[0].2, second[1].2),
+            step(second[1].2, second[2].2),
+        ];
+        let bare = |(d, far, weight): (V, f64, f64)| Near(flat(d), far + weight * within);
+        let slope = |i: usize| bare(first[i]).over(weight, heavy);
+        let s = [slope(0)?, slope(1)?];
+        let bend = |k: usize, i: usize, j: usize| {
+            let side = |i: usize, j: usize| {
+                let Near(d, far) = s[j];
+                Near(
+                    scaled(d, lean[i]),
+                    lean[i].abs() * far + tilt[i] * (length(d) + far),
+                )
+            };
+            bare(second[k])
+                .plus(side(i, j), -1.0)
+                .plus(side(j, i), -1.0)
+                .over(weight, heavy)
+        };
+        let [uu, uv, vv] = [bend(0, 0, 0)?, bend(1, 0, 1)?, bend(2, 1, 1)?];
+        let (normal, turns) = match (net.degree(), aside.square) {
+            ([_, 0], Some(way)) => {
+                let way = Near(way, 0.0);
+                (way.cross(s[0]), [way.cross(uu), Near([0.0; 3], 0.0)])
+            }
+            ([0, _], Some(way)) => {
+                let way = Near(way, 0.0);
+                (way.cross(s[1]), [Near([0.0; 3], 0.0), way.cross(vv)])
+            }
+            _ => (
+                s[0].cross(s[1]),
+                [
+                    uu.cross(s[1]).plus(s[0].cross(uv), 1.0),
+                    uv.cross(s[1]).plus(s[0].cross(vv), 1.0),
+                ],
+            ),
+        };
+        let long = length(normal.0);
+        let least = long - normal.1;
+        let middle = unit(normal.0).filter(|_| least > 0.0)?;
+        // How far another unit normal is from the middle one, and with it what is
+        // left of a vector without its part along the normal.
+        let turned = 2.0 * normal.1 / (long + least);
+        let rest = |Near(d, far): Near| {
+            let flat = along(d, middle, -dot(d, middle));
+            Near(flat, far + turned * length(d)).over(long, normal.1)
+        };
+        Some(Self {
+            middle: add(from, flat(sub(own.about, from))),
+            normal: middle,
+            slopes: s,
+            turns: [rest(turns[0])?, rest(turns[1])?],
+            half,
+        })
+    }
+    /// The least distance from the target of what is set off to one side.
+    fn ahead(&self, target: V, side: f64) -> f64 {
+        let away = sub(along(self.middle, self.normal, side), target);
+        let Some(e) = unit(away) else { return 0.0 };
+        let taken: f64 = (0..2)
+            .map(|i| {
+                let Near(d, far) = self.slopes[i].plus(self.turns[i], side);
+                self.half[i] * (dot(d, e).abs() + far)
+            })
+            .sum();
+        length(away) - taken
     }
 }
 
@@ -851,25 +992,46 @@ impl Slopes {
         far + weight * within
     }
     /// Those of a part of the one these are of: what the spline has at the
-    /// middle of it, and as far to each side as the second derivatives allow.
-    fn part(&self, net: &Net, part: &[[f64; 2]; 2]) -> Self {
+    /// middle of it, and as far to each side as the derivatives after allow. Also
+    /// the weight there with its slopes.
+    ///
+    /// A polynomial of a degree `d` that keeps within a length over a width has
+    /// slopes of no more than `d^2` times the length over half the width (A.
+    /// Markov, 1889). So the second derivatives vary less in a smaller part.
+    fn part(&self, net: &Net, part: &[[f64; 2]; 2]) -> (Self, [f64; 3]) {
         let half = part.map(|[low, high]| 0.5 * (high - low));
-        let (about, first) = net.raised(part.map(|[low, high]| low + 0.5 * (high - low)));
+        let sums = net.raised(part.map(|[low, high]| low + 0.5 * (high - low)));
+        let about: V = std::array::from_fn(|x| sums[0][x] / sums[0][3]);
+        let own = |k: usize| -> V { std::array::from_fn(|x| sums[k][x] - sums[k][3] * about[x]) };
         let moved = length(sub(about, self.about));
-        let second = self
-            .second
-            .map(|(middle, far, weight)| (middle, far + weight * moved, weight));
+        let degree = net.degree();
+        let share: f64 = self.half.map_or(f64::INFINITY, |wide| {
+            (0..2)
+                .map(|i| (degree[i] * degree[i]) as f64 * half[i] / wide[i])
+                .sum()
+        });
+        let second: [_; 3] = std::array::from_fn(|i| {
+            let (middle, far, weight) = self.second[i];
+            let far = far + weight * moved;
+            if share < 1.0 {
+                (own(i + 3), share * far, weight)
+            } else {
+                (middle, far, weight)
+            }
+        });
         let most = second.map(|(middle, far, _)| length(middle) + far);
         let far = [
             half[0] * most[0] + half[1] * most[1],
             half[0] * most[1] + half[1] * most[2],
         ];
-        Self {
+        let made = Self {
             about,
-            first: std::array::from_fn(|i| (first[i], far[i], self.first[i].2)),
+            first: std::array::from_fn(|i| (own(i + 1), far[i], self.first[i].2)),
             second,
             weight: self.weight,
-        }
+            half: Some(half),
+        };
+        (made, [sums[0][3], sums[1][3], sums[2][3]])
     }
     /// `None` where the normals of the part turn too far to say anything.
     fn lean(&self, degree: [usize; 2], within: f64, square: Option<V>) -> Option<Lean> {
@@ -884,7 +1046,7 @@ impl Slopes {
             _ => {
                 let (aa, bb, ab) = (long_a * long_a, long_b * long_b, dot(a, b));
                 let whole = aa * bb - ab * ab;
-                if !(whole > SURE * aa * bb) {
+                if whole <= SURE * aa * bb {
                     return None;
                 }
                 let most = far_a * far_a * bb + 2.0 * far_a * far_b * ab.abs() + far_b * far_b * aa;
@@ -1200,14 +1362,16 @@ impl Piece {
             };
             [row(0), row(1)]
         });
-        Slopes::new(
+        let mut made = Slopes::new(
             self.hold.middle,
             &self.controls,
             self.degree[1] + 1,
             counts
                 .each_ref()
                 .map(|rows| rows.each_ref().map(|row| &**row)),
-        )
+        )?;
+        made.half = Some(self.part.map(|[low, high]| 0.5 * (high - low)));
+        Some(made)
     }
     fn middle(&self) -> Uv {
         self.part.map(|[low, high]| low + 0.5 * (high - low))
@@ -1351,7 +1515,7 @@ impl Loose {
     /// of its controls, which are mostly rounding there.
     fn slopes(&self, net: &Net) -> Option<Slopes> {
         match &self.from {
-            Some(from) => Some(from.part(net, &self.piece.part)),
+            Some(from) => Some(from.part(net, &self.piece.part).0),
             None => self.piece.slopes(),
         }
     }
@@ -1376,7 +1540,7 @@ pub(super) enum Part<'a> {
     /// A piece of the tree.
     Kept(&'a Kept),
     /// One too small to keep, or cut by the border of the region.
-    Loose(Loose),
+    Loose(Box<Loose>),
 }
 /// How often a span is halved before the bound of the square is asked.
 const LATE: u8 = 2;
@@ -1446,8 +1610,8 @@ fn grown<'a>(
     slopes().is_some_and(|slopes| slopes.grows_from(part, net.degree(), &known, *target, slack))
 }
 
-/// The nearest place of what `law` makes of a net, or of its points set off by a
-/// length between the two in `off`, inside a `region` of the net's parameters.
+/// The nearest place of what `law` makes of a net, or of its points set off as
+/// `off` says, inside a `region` of the net's parameters.
 /// `reach` climbs from a place of the net and gives `None` once the work is not
 /// paid for. `best` is an answer already known. A point nearer by less than
 /// `slack` is not looked for.
@@ -1466,7 +1630,7 @@ pub(super) fn search(
     let off = off.by;
     let set_off = off[1] > 0.0;
     // What the normals of a part say of what is set off from it.
-    let beside = |foot: &Option<(Uv, Jet)>, part: &Part| -> Option<[f64; 2]> {
+    let beside = |foot: &Option<(Uv, Jet)>, best: &Option<Found>, part: &Part| {
         let aside = aside.as_ref()?;
         let own;
         let (range, hold, slopes) = match part {
@@ -1480,7 +1644,8 @@ pub(super) fn search(
                 (&loose.piece.part, &loose.piece.hold, &own)
             }
         };
-        aside.floor(net, foot, (range, hold, part.piece()), slopes, slack)
+        let gap = best.as_ref().map(|(at, _)| at.gap);
+        aside.floor(net, foot, (range, hold, part.piece()), slopes, gap, slack)
     };
     // The place of the spline that the best point is set off from.
     let stands = |best: &Option<Found>| -> Option<(Uv, Jet)> {
@@ -1581,7 +1746,7 @@ pub(super) fn search(
         }
         // The best point may have come since the part did.
         if set_off
-            && let Some([least, _]) = beside(&foot, &part)
+            && let Some([least, _]) = beside(&foot, &best, &part)
             && enough(&best, least)
         {
             continue;
@@ -1614,7 +1779,9 @@ pub(super) fn search(
                             continue;
                         }
                         let mut floor = floor.max(round(&tree.groups[half].hold));
-                        if set_off && let Some([least, _]) = beside(&foot, &Part::Group(half)) {
+                        if set_off
+                            && let Some([least, _]) = beside(&foot, &best, &Part::Group(half))
+                        {
                             floor = floor.max(least);
                         }
                         if !enough(&best, floor) {
@@ -1637,15 +1804,17 @@ pub(super) fn search(
                     let from = kept.slopes().filter(|_| set_off).cloned().map(Rc::new);
                     kept.piece.halves().map(|piece| {
                         let from = from.clone();
-                        Some(Part::Loose(Loose {
+                        Some(Part::Loose(Box::new(Loose {
                             piece,
                             from,
                             depth: KEPT,
-                        }))
+                        })))
                     })
                 }
             },
-            Part::Loose(loose) => loose.halves(set_off).map(|half| Some(Part::Loose(half))),
+            Part::Loose(loose) => loose
+                .halves(set_off)
+                .map(|half| Some(Part::Loose(Box::new(half)))),
         };
         for part in parts.into_iter().flatten() {
             let piece = part.piece().expect("a piece");
@@ -1654,7 +1823,7 @@ pub(super) fn search(
                 continue;
             }
             let mut near = 0.0;
-            if set_off && let Some([least, there]) = beside(&foot, &part) {
+            if set_off && let Some([least, there]) = beside(&foot, &best, &part) {
                 (floor, near) = (floor.max(least), there);
                 if enough(&best, floor) {
                     continue;

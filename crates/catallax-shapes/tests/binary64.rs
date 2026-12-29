@@ -607,9 +607,9 @@ fn a_point_beside_what_is_set_off_is_found_at_little_cost() {
             ([3, 0], [clamped(count), vec![0.0, 1.0]])
         };
         let net = Net::new(degree, knots, controls).unwrap();
-        // Every fourth is set off by a length far more than the part is wide, as
-        // much as its bend allows, and lies far from the origin.
-        let wide = round % 4 == 3 && bend < 0.6;
+        // Every fourth is set off by a length far more than the part is wide, but
+        // for a turned one, which that would take across its axis.
+        let wide = round % 4 == 3 && bend < 0.6 && kind != 2;
         let arm = if wide { 30.0 } else { dice.between(0.2, 6.0) };
         let arm = arm * if round % 2 == 0 { 1.0 } else { -1.0 };
         // The point set off, in what the distance is measured in.
@@ -701,15 +701,7 @@ fn a_point_beside_what_is_set_off_is_found_at_little_cost() {
             let name = format!("round {round}, kind {kind}, off {arm}, beside {beside:e}");
             let steps = if kind == 0 { [160, 160] } else { [4000, 1] };
             let least = seen(steps, domain, gap).min(3.0 * beside.abs());
-            if round % 5 < 2 {
-                // Past a border the search may stop at its limit. It says how much
-                // nearer another place could be, which is next to nothing.
-                let found = found.unwrap();
-                assert!(found.short < 1e-6, "{name}: {:e} short", found.short);
-                assert!(found.at.gap <= least + 1e-9, "{name}: {}", found.at.gap);
-            } else {
-                proved(&name, found, least);
-            }
+            proved(&name, found, least);
             most[kind] = most[kind].max(looks);
             assert!(looks < 200, "{name}: {looks} looks");
         }

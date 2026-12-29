@@ -106,7 +106,7 @@ impl Tree {
         Some(if part == group.part {
             Part::Kept(group.piece.get_or_init(|| Kept::new(made(part))))
         } else {
-            Part::Loose(Loose::new(made(part)))
+            Part::Loose(Box::new(Loose::new(made(part))))
         })
     }
 }
@@ -275,13 +275,10 @@ impl Net {
         }
         out
     }
-    /// The point with the derivatives of the points times their weight, taken
-    /// about it.
-    pub(super) fn raised(&self, uv: Uv) -> (V, [V; 2]) {
-        let sums = self.sums::<2>(self.held(uv), Knot::Starts);
-        let p: V = std::array::from_fn(|x| sums[0][x] / sums[0][3]);
-        let first = [1, 2].map(|k| std::array::from_fn(|x| sums[k][x] - sums[k][3] * p[x]));
-        (p, first)
+    /// The points times their weight, with their derivatives, held to the
+    /// domain.
+    pub(super) fn raised(&self, uv: Uv) -> [[f64; 4]; 6] {
+        self.sums::<3>(self.held(uv), Knot::Starts)
     }
     /// The sums themselves, with the weight for the fourth coordinate: the
     /// point, its first derivatives and then its second.

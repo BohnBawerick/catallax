@@ -10,10 +10,13 @@
 //! keys; no fictitious certified Model or SplineSupport is constructed.
 
 use super::{
-    region::{Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, turns_far},
+    region::{
+        Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional, turns_far,
+    },
     shell::settle,
+    sides::Shared,
     tolerant::NativeChart,
-    turning::{Closure, Turning, closes},
+    turning::{Chord, Closure, Corners, Turning, closes},
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
@@ -650,7 +653,7 @@ pub(super) fn insert(
         _ => {}
     }
     cdt.insert(node)
-        .map_err(|e| failure(format!("source chart triangulation: {e}")))
+        .map_err(|e| failure(format!("source chart triangulation at {:?}: {e}", node.uv)))
 }
 
 fn seed(
@@ -672,7 +675,7 @@ fn seed(
     let index = push(mesh, position, options)?;
     cdt.insert(Node { uv, mesh: index })
         .map(|_| ())
-        .map_err(|e| failure(format!("source chart triangulation: {e}")))
+        .map_err(|e| failure(format!("source chart triangulation at {uv:?}: {e}")))
 }
 
 pub(super) trait SurfaceSamples {
@@ -846,8 +849,8 @@ struct SharedEdge {
 
 /// A face with its boundary on the chart it is drawn in.
 type Placed<'a> = (Region<'a>, SourceChart);
-/// Chords of shared edges, by edge and the place of the chord on it.
-type Chords<'a> = Vec<(&'a str, usize)>;
+/// Where shared edges want more points, by edge and its parameters there.
+type Wanted<'a> = Vec<(&'a str, Vec<f64>)>;
 
 /// Halvings of an edge's chords up to which a chord is asked whether it bends
 /// on a face's chart, as [`edge_segment`] halves them.
@@ -866,20 +869,20 @@ fn may_bend(periods: [Option<f64>; 2], [a, b]: [Uv; 2], length: f64, target: f64
     })
 }
 
-/// Reads a face's boundary on its chart. The second answer is the chords that
-/// bend there away from their edge, by edge and the place of the chord on it.
+/// Reads a face's boundary on its chart. The second answer is where chords go
+/// round a pole or bend there away from their edge, and want more points.
 ///
 /// An edge is drawn through as many points as its own curve needs. A chart can
 /// need more: it draws a pole as a line, and an edge that passes beside or
 /// through one runs along that line between two of its points.
 fn placed<'a>(
     face: &'a Face,
-    closing: Option<usize>,
+    (closing, corners): (Option<usize>, &'a Corners),
     shared: &BTreeMap<&'a str, SharedEdge>,
     mesh: &PreviewMesh<String, String>,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(Placed<'a>, Chords<'a>), Refusal> {
+) -> Result<(Placed<'a>, Wanted<'a>), Refusal> {
     let chart = SourceChart::new(&face.surface, dec)?;
     let periods = chart.periods();
     let mut boundaries = Vec::new();
@@ -887,65 +890,139 @@ fn placed<'a>(
     let target = options.chord_tolerance.to_f64_nearest();
     // How closely a trim is read has nothing to do with how coarsely it is drawn.
     let projection_target = (options.chord_tolerance.to_f64_nearest() * 0.01).min(1e-4);
-    for lp in face.loops.iter().filter(|lp| lp.vertex.is_none()) {
-        let mut nodes = Vec::new();
-        for index in 0..lp.edges.len() {
-            let edge = &lp.edges[if lp.orientation {
-                index
-            } else {
-                lp.edges.len() - 1 - index
-            }];
-            let along = &shared[edge.edge.as_str()].nodes;
-            let forward = edge.forward == lp.orientation;
-            let place = |offset: usize| {
-                if forward {
-                    offset
+    let edges = face.loops.iter().flat_map(|lp| &lp.edges);
+    let ends = edges.flat_map(|edge| {
+        let nodes = &shared[edge.edge.as_str()].nodes;
+        [nodes[0].1, nodes[nodes.len() - 1].1]
+    });
+    let Some(first) = ends.clone().next() else {
+        return Err(failure("source face has no finite trimming loop"));
+    };
+    let slack = ends.filter_map(|end| corners.get(&end));
+    let slack = slack.fold(0.0, |most: f64, slack| most.max(*slack));
+    let near = chart.project(mesh.positions[first], None, projection_target, dec)?;
+    let closure = Closure::of((periods, chart.limits()), slack, near);
+    let surface = Turning {
+        carrier: &chart,
+        closure: &closure,
+    };
+    // Read once without the poles, which most faces have none of nearby. Where that
+    // gives cause to look for them, it is read again beside those there are.
+    let mut by_poles = false;
+    loop {
+        let mut missed = false;
+        for lp in face.loops.iter().filter(|lp| lp.vertex.is_none()) {
+            let mut nodes: Vec<Node> = Vec::new();
+            for index in 0..lp.edges.len() {
+                let edge = &lp.edges[if lp.orientation {
+                    index
                 } else {
-                    along.len() - 1 - offset
+                    lp.edges.len() - 1 - index
+                }];
+                let along = &shared[edge.edge.as_str()].nodes;
+                let forward = edge.forward == lp.orientation;
+                let place = |offset: usize| {
+                    if forward {
+                        offset
+                    } else {
+                        along.len() - 1 - offset
+                    }
+                };
+                let first = along[place(0)].1;
+                if let Some(previous) = nodes.last() {
+                    if previous.mesh != first {
+                        return Err(failure("source trim edges do not form a connected loop"));
+                    }
+                    nodes.pop();
                 }
-            };
-            let first = along[place(0)].1;
-            if let Some(previous) = nodes.last() {
-                let previous: &Node = previous;
-                if previous.mesh != first {
-                    return Err(failure("source trim edges do not form a connected loop"));
-                }
-                nodes.pop();
-            }
-            for offset in 0..along.len() {
-                let index = along[place(offset)].1;
-                let previous = nodes.last().map(|n: &Node| n.uv);
-                let mut uv =
-                    chart.project(mesh.positions[index], previous, projection_target, dec)?;
-                if let Some(before) = previous {
-                    for (axis, period) in periods.iter().enumerate() {
-                        if let Some(period) = *period {
-                            uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                for offset in 0..along.len() {
+                    let index = along[place(offset)].1;
+                    let previous = nodes.last().map(|n: &Node| n.uv);
+                    let point = mesh.positions[index];
+                    let found = if by_poles {
+                        surface.beside_pole(point, (&nodes, near), dec)?
+                    } else {
+                        None
+                    };
+                    let mut uv = match found.filter(|(_, off)| *off <= projection_target) {
+                        Some((uv, _)) => uv,
+                        None => {
+                            let found = chart.project(point, previous, projection_target, dec);
+                            if by_poles {
+                                found?
+                            } else {
+                                // The poles may still lead to it.
+                                let found = optional(found)?;
+                                missed |= found.is_none();
+                                found.or(previous).unwrap_or(near)
+                            }
+                        }
+                    };
+                    uv = surface.same_side(uv, &nodes, dec)?;
+                    if let Some(before) = previous {
+                        for (axis, period) in periods.iter().enumerate() {
+                            if let Some(period) = *period {
+                                uv[axis] += ((before[axis] - uv[axis]) / period).round() * period;
+                            }
                         }
                     }
-                }
-                if let Some(before) = previous.filter(|_| offset > 0) {
-                    let chord = place(offset).min(place(offset - 1));
-                    let length = norm(sub(
-                        mesh.positions[index],
-                        mesh.positions[along[place(offset - 1)].1],
-                    ));
-                    if may_bend(periods, [before, uv], length, target) {
-                        chords.push((edge.edge.as_str(), chord, [before, uv]));
+                    if let Some(before) = previous.filter(|_| offset > 0) {
+                        let ends = [along[place(offset - 1)], along[place(offset)]];
+                        chords.push((
+                            edge.edge.as_str(),
+                            Chord {
+                                uv: [before, uv],
+                                points: ends.map(|(_, index)| mesh.positions[index]),
+                                slack: ends
+                                    .map(|(_, index)| corners.get(&index).copied().unwrap_or(0.0)),
+                                range: ends.map(|(at, _)| at),
+                            },
+                        ));
                     }
+                    nodes.push(Node { uv, mesh: index });
                 }
-                nodes.push(Node { uv, mesh: index });
+            }
+            if nodes.len() < 4 || nodes.first().map(|n| n.mesh) != nodes.last().map(|n| n.mesh) {
+                return Err(failure("source trim loop is not closed"));
+            }
+            boundaries.push(nodes);
+        }
+        if by_poles {
+            break;
+        }
+        for nodes in &boundaries {
+            surface.look_past(nodes.iter().map(|node| node.uv), dec)?;
+            for node in nodes.iter().filter(|node| corners.contains_key(&node.mesh)) {
+                missed |= surface.narrow(node.uv, dec)?;
             }
         }
-        if nodes.len() < 4 || nodes.first().map(|n| n.mesh) != nodes.last().map(|n| n.mesh) {
-            return Err(failure("source trim loop is not closed"));
+        if missed {
+            surface.look(dec)?;
         }
-        boundaries.push(nodes);
+        if !surface.look_back(&boundaries, dec)? && !missed && !surface.known_pole() {
+            break;
+        }
+        by_poles = true;
+        boundaries.clear();
+        chords.clear();
     }
-    if boundaries.is_empty() {
-        return Err(failure("source face has no finite trimming loop"));
+    let mut wanted = Vec::new();
+    for (edge, chord) in chords {
+        // A straight edge too can bend on a chart, as one across a line turned
+        // about its end does.
+        let curve = &shared[edge].curve;
+        let mut places = surface.round_poles(&chord, &mut |at, dec| curve.value(at, dec), dec)?;
+        let length = norm(sub(chord.points[1], chord.points[0]));
+        if places.is_empty()
+            && may_bend(periods, chord.uv, length, target)
+            && bends(&surface, chord.uv, target, dec)?
+        {
+            places.push((chord.range[0] + chord.range[1]) * 0.5);
+        }
+        if !places.is_empty() {
+            wanted.push((edge, places));
+        }
     }
-    let near = boundaries[0][0].uv;
     let region = Region {
         name: &face.name,
         same_sense: face.same_sense != chart.faces_back(),
@@ -953,27 +1030,18 @@ fn placed<'a>(
         // The file's own point, which a pole is known by to its rounding.
         vertex: closing.map(|at| (at, projection_target)),
         natural: None,
-        closure: Closure::of((periods, chart.limits()), 0.0, near),
+        closure,
+        corners,
     };
-    let surface = Turning {
-        carrier: &chart,
-        closure: &region.closure,
-    };
-    let mut bent = Vec::new();
-    for (edge, chord, ends) in chords {
-        if !matches!(shared[edge].curve, EdgeCurve::Line(..)) && bends(&surface, ends, target, dec)?
-        {
-            bent.push((edge, chord));
-        }
-    }
-    Ok(((region, chart), bent))
+    Ok(((region, chart), wanted))
 }
 
-/// Reads every face's boundary on its chart, with the chords of the shared
-/// edges halved until none bends away from its edge there.
+/// Reads every face's boundary on its chart, with points added to the shared
+/// edges until each chord goes round every pole as its edge does and none bends
+/// away from it.
 fn place_faces<'a>(
     faces: &[&'a Face],
-    vertices: &BTreeMap<&str, usize>,
+    (vertices, corners): (&BTreeMap<&str, usize>, &'a Corners),
     shared: &mut BTreeMap<&'a str, SharedEdge>,
     mesh: &mut PreviewMesh<String, String>,
     options: &PreviewOptions,
@@ -981,7 +1049,7 @@ fn place_faces<'a>(
 ) -> Result<Vec<Placed<'a>>, Refusal> {
     let mut found: Vec<Option<Placed<'a>>> = faces.iter().map(|_| None).collect();
     for round in 0..=BEND_ROUNDS {
-        let mut splits: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+        let mut splits: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
         for (face, found) in faces.iter().zip(&mut found) {
             if found.is_some() {
                 continue;
@@ -990,22 +1058,33 @@ fn place_faces<'a>(
             let mut closing = face.loops.iter().filter_map(|bound| bound.vertex.as_ref());
             let closing = closing.next().filter(|_| closing.next().is_none());
             let closing = closing.map(|vertex| vertices[vertex.name.as_str()]);
-            let (place, bent) = placed(face, closing, shared, mesh, options, dec)
+            let (place, wanted) = placed(face, (closing, corners), shared, mesh, options, dec)
                 .map_err(|refusal| of_face(face, refusal))?;
-            for (edge, chord) in bent {
-                splits.entry(edge).or_default().insert(chord);
+            for (edge, places) in wanted {
+                splits.entry(edge).or_default().extend(places);
             }
             *found = Some(place);
         }
         if round == BEND_ROUNDS {
             break;
         }
-        for (edge, chords) in &splits {
+        for (edge, places) in &splits {
             let shared = shared.get_mut(edge).expect("a shared edge");
-            for chord in chords.iter().rev() {
-                let middle = (shared.nodes[*chord].0 + shared.nodes[chord + 1].0) * 0.5;
-                let point = push(mesh, shared.curve.value(middle, dec)?, options)?;
-                shared.nodes.insert(chord + 1, (middle, point));
+            // An edge can run down its own parameter.
+            let forward = shared.nodes[0].0 < shared.nodes[shared.nodes.len() - 1].0;
+            for &at in places {
+                let before = |(other, _): &(f64, usize)| {
+                    if forward { *other < at } else { *other > at }
+                };
+                let next = shared.nodes.partition_point(before);
+                if shared
+                    .nodes
+                    .get(next)
+                    .is_some_and(|(other, _)| other.to_bits() != at.to_bits())
+                {
+                    let point = push(mesh, shared.curve.value(at, dec)?, options)?;
+                    shared.nodes.insert(next, (at, point));
+                }
             }
         }
         for (face, found) in faces.iter().zip(&mut found) {
@@ -1184,6 +1263,7 @@ impl Cover {
 pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
+    pub shared: &'a mut Shared,
 }
 
 /// What a triangle was found to be. It stays so for as long as it stands, and
@@ -1199,7 +1279,7 @@ enum Found {
 
 /// How a face's triangles are judged against its chart.
 struct Judge<'a, C> {
-    output: &'a FaceOutput<'a>,
+    same_sense: bool,
     chart: &'a C,
     chord: f64,
     angle: Option<f64>,
@@ -1382,7 +1462,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         }
         let cover = Cover::of(drawn, p, middles, chord)?;
         let mut vertices = nodes.map(|n| n.mesh);
-        if !self.output.same_sense {
+        if !self.same_sense {
             vertices.swap(1, 2);
         }
         let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
@@ -1402,7 +1482,7 @@ pub(super) fn finish_face(
 ) -> Result<(), Refusal> {
     let start = mesh.triangles.len();
     let mut judge = Judge {
-        output: &output,
+        same_sense: output.same_sense,
         chart,
         chord: options.chord_tolerance.to_f64_nearest(),
         angle: options
@@ -1457,7 +1537,7 @@ pub(super) fn finish_face(
                 }
                 Found::Drawn(vertices, share) => {
                     cover.add(share);
-                    triangles.push(vertices);
+                    triangles.push((vertices, triangle.fix()));
                 }
             }
         }
@@ -1465,17 +1545,33 @@ pub(super) fn finish_face(
             if triangles.is_empty() {
                 return Err(failure("source face has no previewable interior"));
             }
-            cover.check()?;
-            triangles.sort_unstable();
+            triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
             // One point in space is many in the chart along a pole's line, so
             // two triangles can end on the same three points, facing opposite
             // ways. The two draw nothing.
+            let (mut triangles, mut places): (Vec<[usize; 3]>, Vec<_>) =
+                triangles.into_iter().unzip();
             let twins: Vec<_> = triangles
                 .iter()
                 .copied()
                 .filter(|&[a, b, c]| triangles.binary_search(&[a, c, b]).is_ok())
                 .collect();
-            triangles.retain(|triangle| twins.binary_search(triangle).is_err());
+            if !twins.is_empty() {
+                let mut kept = triangles
+                    .iter()
+                    .map(|triangle| twins.binary_search(triangle).is_err());
+                places.retain(|_| kept.next().unwrap_or(true));
+                triangles.retain(|triangle| twins.binary_search(triangle).is_err());
+            }
+            let count = cdt.num_vertices();
+            for uv in output.shared.doubled(&cdt, &places) {
+                seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
+            }
+            if cdt.num_vertices() > count {
+                continue;
+            }
+            cover.check()?;
+            output.shared.add(&triangles);
             mesh.triangles
                 .extend(triangles.into_iter().map(|vertices| Triangle {
                     vertices,
@@ -1511,6 +1607,7 @@ pub fn preview_step(
     let source = read_step_with_decider(bytes, dec)
         .map_err(|e| failure(format!("STEP source refused: {e:?}")))?;
     let mut mesh = PreviewMesh::default();
+    let mut corners = Corners::new();
     let mut shared: BTreeMap<&str, SharedEdge> = BTreeMap::new();
     let mut order = Vec::new();
     let mut vertices = BTreeMap::new();
@@ -1579,6 +1676,13 @@ pub fn preview_step(
                 options,
                 dec,
             )?;
+            if !matches!(curve, EdgeCurve::Line(..)) {
+                for (at, end) in range.into_iter().zip(ends) {
+                    let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
+                    let known = corners.entry(end).or_insert(0.0f64);
+                    *known = known.max(gap);
+                }
+            }
             order.push(edge.edge.as_str());
             shared.insert(edge.edge.as_str(), SharedEdge { curve, nodes });
         }
@@ -1593,7 +1697,8 @@ pub fn preview_step(
             vertices.insert(vertex.name.as_str(), index);
         }
     }
-    let regions = place_faces(&distinct, &vertices, &mut shared, &mut mesh, options, dec)?;
+    let points = (&vertices, &corners);
+    let regions = place_faces(&distinct, points, &mut shared, &mut mesh, options, dec)?;
     for edge in order {
         let nodes = shared[edge].nodes.iter();
         mesh.edges.push(PreviewEdge {
@@ -1602,6 +1707,7 @@ pub fn preview_step(
         });
     }
     names.clear();
+    let mut sides = Shared::of(&mesh);
     let mut regions = regions.into_iter();
     let mut drawn = Vec::new();
     let mut others = Vec::new();
@@ -1615,7 +1721,7 @@ pub fn preview_step(
                 let found = draw(
                     &region,
                     &chart,
-                    false,
+                    (false, &mut sides),
                     |_, _| Ok(false),
                     &mut mesh,
                     options,
@@ -1633,7 +1739,7 @@ pub fn preview_step(
         let (region, chart) = others[face]
             .as_ref()
             .ok_or_else(|| failure("a face has no other part"))?;
-        draw_other(region, chart, mesh, options, dec)
+        draw_other(region, chart, &mut sides, mesh, options, dec)
     };
     settle(&mut mesh, &drawn, &solids, &mut other, dec)?;
     drop(others);

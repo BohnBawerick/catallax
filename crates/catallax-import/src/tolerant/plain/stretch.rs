@@ -305,8 +305,16 @@ impl PlainSurface {
         let mut best = None;
         if let Some(seed) = seed {
             let found = self.climb(target, seed, meter)?;
-            // One that ended any distance off may have missed another part.
-            if found.settled && found.gap <= SURE_MM {
+            // One that ended any distance off may have missed another part. Beside
+            // a pole any distance is much: where all of a turn moves the place by
+            // no more than about what it is off, the steps have not found the
+            // turn, and they end at the pole from a start on the wrong side.
+            let turns = |axis: usize| {
+                let limits = self.limits()[axis].map(|[low, high]| high - low);
+                let wide = limits.or(self.periods()[axis]);
+                wide.is_some_and(|wide| norm(found.d[axis]) * wide <= 8.0 * found.gap)
+            };
+            if found.settled && found.gap <= SURE_MM && !turns(0) && !turns(1) {
                 return Some(found);
             }
             best = Some(found);

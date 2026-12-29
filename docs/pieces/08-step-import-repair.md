@@ -1,6 +1,6 @@
 # Piece 8: STEP import and bounded gap repair (contract)
 
-Status: `catallax-import` implements the reader, body construction, repair policy and change records described below. The file-carrying feature and application build entries evaluate `Operation::ImportStep` for one solid, with saved approvals and declines, retained source-relative face tolerances and immutable source verification. SolidDraft preview, persistence and checked-export integration remain separate companion work. See the [local-tolerance contract](../archive/interface-changes/2026-11-02-planar-import-local-tolerances.md) and its [source-incidence extension](../archive/interface-changes/2026-11-12-planar-source-incidence-repair.md).
+Status: `catallax-import` implements the reader, body construction, repair policy and change records described below. The file-carrying feature and application build entries evaluate `Operation::ImportStep` for one solid, with saved approvals and declines, retained source-relative face tolerances and immutable source verification. SolidDraft preview, persistence and checked-export integration remain separate companion work. See the [local-tolerance contract](../archive/interface-changes/2026-11-02-planar-import-local-tolerances.md) and [how a file's rounded numbers are fitted](#how-a-solid-becomes-exact).
 
 ## Application roundtrip slice
 
@@ -26,12 +26,6 @@ The attained upper bound is the local tolerance. It must fit the approved file l
 
 The standalone persisted-artifact smoke approved a 0.02 mm seam and reread the saved recipe, unchanged source, `/2` repair record and derivative. It produced four exact `[0.02, 0.02]` mm face enclosures, a six-face, twelve-triangle OBJ and a checked STEP re-export with zero output error against the repaired model. The separate approval regression grants 0.03 mm while requiring the attained face bounds to remain 0.02 mm. These are API and artifact checks, not SolidDraft viewport or independent OpenCASCADE validation.
 
-## Inconsistent planar source data
-
-The recorded repair entry also repairs straight planar faces whose boundary vertices do not lie exactly on their declared planes. It first tries refitting planes without moving vertices, then exact shared-vertex projection. Changed faces need complete convex covers and source/result neighbouring feature proofs. Every final bound stays within 0.01 mm and a tenth of the feature size. Curved dependencies, nonconvex or holed covers, inconsistent vertex constraints and over-cap bounds refuse with named stages and measured bounds where available.
-
-These repairs use `catallax-import-repair/3` and an explicit `projected_vertex_boundary/1` source definition. The immutable original vertices and finite line pieces are bounded separately against both that projected patch and the result. Records distinguish source-data discrepancy, two-sided geometric deviation, vertex movement and the direct bound over all source constraints. The [interface extension](../archive/interface-changes/2026-11-12-planar-source-incidence-repair.md) defines those fields and migration. Exact predicates stay unchanged. The shared builder retains the separate bounded spline-edge repair and body marks described below. Both paths reserve limb-based exact-arithmetic work; no allowance is raised.
-
 ## Supported first path
 
 Files: AP203/AP214/AP242 `MANIFOLD_SOLID_BREP` with one `CLOSED_SHELL`, `BREP_WITH_VOIDS`, and `SHELL_BASED_SURFACE_MODEL` containing open or closed shells, in millimetres, inches or metres (exact conversion).
@@ -40,7 +34,7 @@ Surfaces: `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`
 
 Face keys are the `ADVANCED_FACE` entity names, as in `docs/RECIPE.md` section 4.18.
 
-Exact import treats rounded coordinates as derived values. A straight edge on a curved face whose written line misses its two carriers, or an elliptic arc on a curved face, is rebuilt as their exact intersection within 1 nm of both its ends, and its vertices likewise. `open_step` takes the rebuild when its strict build of a single solid refuses; see [rounded incidence on curved faces](../evidence/rounded-curved-incidence.md).
+Exact import treats rounded coordinates as derived values, whichever entry opens the file. See [how a solid becomes exact](#how-a-solid-becomes-exact).
 
 Numerical admission takes an elliptic arc on a plane or a circular cylinder, such as the mitre where two rounds meet; its use on a cylinder carries a fitted u/v curve. See [app-written rounded top](../evidence/app-written-rounded-top.md).
 
@@ -67,15 +61,34 @@ For an offset of a regular ring-torus basis, the native source equation keeps th
 
 Tolerant STEP export keeps `FILE_DESCRIPTION` short and stores the complete evidence in ordered `CATALLAX_REPORT_JSON` comments. Concatenating their payloads reconstructs the JSON report, including per-entity tolerance, repair and check records; JSON slash escaping prevents embedded names from opening or closing STEP comments.
 
+### How a solid becomes exact
+
+A file holds rounded numbers. Its surfaces then miss the edges and corners they share by the last digits, and rounded walls that should touch along a line miss each other or cross twice. `build_solid` is the one place that settles this, for every entry that opens a file. It takes the first of these that passes the full exact build:
+
+1. **As written.** A solid that is exact is never changed.
+2. **On its own surfaces.** Where every two surfaces that should touch do as written, and every surface is stated in plain numbers, no surface moves. Only edges and corners are placed. Plain numbers have no step finer than a billionth: a bar of radius 10 with a floor 7 mm from its axis stays that, though its corners are at no fraction.
+3. **Fitted.** All its surfaces move together by the least amount that makes everything the file nearly states hold: smooth joins, shared axes, walls that cross at an edge, corners of four or more faces, a surface the file writes twice. Surfaces with no edge between them that the file writes in line to within 1e-9 mm stay in line. Edges and corners that no number gives go [where the faces meet](#curves-and-surfaces-built-where-faces-meet).
+4. **On its own surfaces, rounded.** Where the fit has no answer, surfaces that touch as written are kept as in 2, whatever their numbers.
+
+Rounded surfaces are fitted before they are kept, even where they touch, because the fit gives plain numbers. A flat written 0.0000000000000002 off upright becomes upright. Left as it is, the solid is exact all the same, but an upright drill then meets the flat in an ellipse 10,000,000,000,000,000 mm long, which no file can hold, and corners that are no fractions make every later step cost ten times as much.
+
+The fit has two parts. Directions come first. A direction that a distance is measured along takes a rational length of exactly 1, by stereographic projection (Bahrdt and Seybold 2017, Theorem 3 and Algorithm 1); parallel and square directions stay so. A flat that nothing is measured from takes the simplest ratio instead, so a chamfer's is (1, 1, 0). With the directions fixed, everything else is linear: the least change comes from damped conjugate gradients (Hestenes and Stiefel 1952, Levenberg 1944), and the conditions are then solved exactly by p-adic lifting (Dixon 1982). A condition that only rounding makes independent of the others is left out.
+
+Nothing is taken on trust. The fitted numbers go through the same exact build as any file: every edge and corner is proved on its faces, and every pair of faces is proved not to cross. No surface, edge or corner moves more than 1 nm, the kernel's limit for near points, and no number is longer than 2,000 digits. A solid that would need either is refused with what is wrong with it as written, and the default opening goes on to its approximate attempts. What a file states about its own accuracy sets no limit: more than half of the public files checked state 1e-17, which no writer of binary numbers keeps.
+
+Each face that moved is listed in `face_tolerances` with its bound and the 1 nm limit. There is no derivative, since the written file stays the source of truth; `rebuild_source` fits it again. The fit's angle functions come from the `libm` crate, so every system gives the same numbers and a record made on one replays on another. Source comparison goes by what the file writes.
+
+A solid with a spline face or edge is not fitted. It takes the [bounded incidence repair](#measured-source-incidence).
+
 ### Curves and surfaces built where faces meet
 
-A solid with an ellipse, a hyperbola or a torus is built from where its faces meet. The written curve only picks which part of the meeting curve is meant. Each edge that is not already exact on both faces takes the one intersection component that stays within 1 nm of the whole written edge. Each corner is then proved on all its edges and faces. If any edge or corner has no such answer, nothing is rebuilt and the file is judged as written. A hyperbola is only read this way, so one that is not where its cone and flat meet is refused.
+An edge or corner that no number gives, such as the ellipse where two pipes meet, is built from where its faces meet. The written curve only picks which part of the meeting curve is meant. Each edge that is not already exact on both faces takes the one intersection component that stays within 1 nm of the whole written edge. Each corner is then proved on all its edges and faces. If any edge or corner has no such answer, nothing is placed and the solid is refused as written. A hyperbola is only read this way, so one that is not where its cone and flat meet is refused.
 
 - **Rings that touch themselves.** A `DEGENERATE_TOROIDAL_SURFACE` with its outer part selected reads as the outer sheet of the ring. So does a `TOROIDAL_SURFACE` whose tube is as wide as its major radius, or wider by at most 1e-12 mm. The inner part is refused, and so is a face of the outer part that reaches the ring's axis, where it has no smooth surface: a face is taken only as the band between two rims about the axis. Such a ring is compared with flats and cylinders about its own axis; any other neighbour leaves the pair undecided.
-- **Revolved arcs.** A `SURFACE_OF_REVOLUTION` over a circular arc reads as the sphere, ring or outer sheet it is. The arc must lie exactly in a plane through the axis, with its centre on the axis or on the arc's side of it. An arc with its centre past the axis sweeps a pointed shape that the kernel has no surface for. Files of either kind open approximate.
+- **Revolved arcs.** A `SURFACE_OF_REVOLUTION` over a circular arc reads as the sphere, ring or outer sheet it is. The arc must lie in a plane through the axis to within the last digits of the coordinates it is written with, which [the fit](#how-a-solid-becomes-exact) then settles, with its centre on the axis or on the arc's side of it. An arc with its centre past the axis sweeps a pointed shape that the kernel has no surface for. Files of either kind open approximate.
 - **Hollow solids.** Each hollow of a `BREP_WITH_VOIDS` is proved inside the outer shell and outside the other hollows.
 
-Where a [refit through written vertices](#refit-through-written-vertices) cannot hold a vertex or an edge, a second attempt places it the same way on the refitted faces. See [the evidence](../evidence/step-curves.md).
+The same placing serves edges and corners that the [fit](#how-a-solid-becomes-exact) has no number for. See [the evidence](../evidence/step-curves.md).
 
 ### Multiple numerical face bounds
 
@@ -109,7 +122,7 @@ The command manifest reports `result.kind: "surface"`.
 
 The lower-level file entry keeps mixed solid and surface inputs as separate typed bodies.
 A recipe that collects both kinds returns a surface boundary collection without asserting combined material; selecting a source solid still returns that solid.
-Surface models do not enter solid seam-closing or binary-noise repair.
+Surface models do not enter solid seam-closing, and are not fitted.
 The numerical fallback refuses a continuation that would omit a surface model rather than return only its sibling solids.
 
 A surface model whose strict build refuses, for example on a vertex its rounded decimals put off its face, is healed as a solid is. Where healing leaves one shell whose only open issue is its boundary, the opener admits that sheet numerically as a surface body. It does so after the exact source repairs and left-out faces have had their turn, so a body either of those took keeps it. Numerical admission checks one use on each boundary edge and two opposite uses on each interior edge, so an overused edge still refuses. It measures every vertex, edge and face copy under the import caps, or keeps the tolerance the file records where healing changed nothing. The body keeps the surface tier and its source name. A sheet with spline parts the analytic family refuses goes on to the spline family. See the [interface note](../interface-changes/2026-12-17-numerical-surface-models.md).
@@ -369,7 +382,7 @@ Faces sew only within their scope: the file's top level, one group (402 forms 1,
 
 `read_iges_styles` returns face colours and levels by face key: the face entity's directory colour and level, or its surface's. Standard colours 1 to 8 and 314 definitions (percent) are exact; a level is its number, the first of a 406 form 1 list. `read_step_styles` returns face colours from `STYLED_ITEM` and `OVER_RIDING_STYLED_ITEM` on faces, which must match on both sides, and layers from `PRESENTATION_LAYER_ASSIGNMENT`, keyed by face entity name.
 
-Typed refusals: `Unsupported` names the entity and IGES type for other entities and forms, a 186 with voids, an open shell inside a 186, a transform that is not exactly orthonormal, a topology entity with a transform, and a 100 arc whose radius is not rational. A 408 whose scale is not exactly 1 or whose matrix is not exactly orthonormal is `Unsupported` naming the 408, as is a 308 with a matrix, a 402 group with a matrix and a group or instance nested deeper than eight; `read_iges_assembly` also refuses a 408 that reflects. A file with no 186, 514, 143, 144 or 408 instance of them is `Malformed`. Non-ASCII text is `Malformed` before any column is read, and every count in the file is checked against the parameters its entity holds, with checked arithmetic, before anything is allocated or indexed from it. Files from other writers often carry binary trigonometric noise: an OpenCASCADE cylinder's seam vertex at `y = -7.3e-16` is `not_solid`, and a matrix entry of `2.4e-16` is `Unsupported`. Neither is moved; curved repairs with recorded local tolerances are separate work. See [the interface note](../archive/interface-changes/2026-11-11-iges-import.md).
+Typed refusals: `Unsupported` names the entity and IGES type for other entities and forms, a 186 with voids, an open shell inside a 186, a transform more than 1e-12 from orthonormal, and a topology entity with a transform. A 408 whose scale is not exactly 1 or whose matrix is not exactly orthonormal is `Unsupported` naming the 408, as is a 308 with a matrix, a 402 group with a matrix and a group or instance nested deeper than eight; `read_iges_assembly` also refuses a 408 that reflects. A file with no 186, 514, 143, 144 or 408 instance of them is `Malformed`. Non-ASCII text is `Malformed` before any column is read, and every count in the file is checked against the parameters its entity holds, with checked arithmetic, before anything is allocated or indexed from it. Files from other writers carry the last digits of binary sines and cosines. A matrix within 1e-12 of orthonormal is read as the exact turn nearest it, and an arc's radius as the simplest number within the last digit of its written ends. Whether edges then lie on their surfaces is for [the solid's own fit](#how-a-solid-becomes-exact). See [the interface note](../archive/interface-changes/2026-11-11-iges-import.md).
 
 ### IGES surfaces of revolution
 
@@ -396,22 +409,6 @@ Every movement is then held to the policy. Movements of one entity add up, so th
 Every caller reaches the route through the same policy. `apply_iges_repair` returns an `Imported` as `apply_source` does: bodies keyed by their source names, and a `RepairRecord` of format `catallax-iges-repair/1` whose `iges_repair` holds the IGES record. `rebuild_source` replays such a record from the source alone, by reopening it under the record's own policy and requiring the same record, so movements are measured afresh against the original source and never compounded. A recipe's `import_iges` step saves the policy as `repair` (RECIPE.md section 4.18.2), and the evaluator, the field compiler and the verification interface all run it through `apply_iges_repair`. A repaired body is built exactly by the strict builder; no recorded tolerance is admitted for it.
 
 A repaired body is exact but marked. The STEP writer writes it like any body; the file cannot hold the marks, so the record beside the recipe keeps them. The IGES writer refuses it with `UncertifiedModel`, as it refuses every marked body, rather than write a derived part as if it were exact source. OpenCASCADE 8.0.1.1 reads the STEP exports of both repaired P18 cases as valid closed solids, of volume 6000 and 6733.852203712 mm^3, without healing. Catallax's own STEP reader rereads the box; the dome's sphere face is split at its seam on export, and the strict reader does not yet decide that the two halves do not overlap, as for an exact hemisphere with no repair.
-
-### Binary-noise cleanup
-
-Files written from binary floating point put a seam vertex at `y = -7.3e-16` or a rotation entry at `2.4e-16` where the writer meant zero, so their exact reading refuses: a vertex off its curve (`not_solid`), a flat off its own vertices (`planar_repair_not_verified`), a rotation that is not exactly orthonormal (`Unsupported`), or a self-intersection. Where a solid has no gap to close, its edges are checked against their faces before any face pair is proved, so a rounded file reaches the cleanup before near-tangent pairs can spend the work allowance. `apply_source` (and so `apply`, `rebuild_source` and the recipe import steps) then tries a cleaned reading of the same bytes. Every decimal written with at least ten significant digits is replaced by the simplest rational within a relative `1e-12` of it when that rational's denominator is at most 10,000; shorter decimals are taken as written, and values that are not near a simple rational, such as `0.7071067811865476`, are unchanged. The cleaned file must then pass every exact check of an ordinary import: incidence, self-intersection, gap policy and the scratch rebuild.
-
-The movement is proven for the whole file. A changed length moves a face by at most its change; a changed ratio turns a direction whose squared norm is at least a quarter of the file's shortest by at most eight times the change over that quarter, across at most four times the largest magnitude read. The sum must be at most the 0.01 mm automatic cap and a tenth of the file's conservative feature size (the shortest edge chord or radius). Files with spline data are not cleaned. Every face is then listed in `face_tolerances` with that outward-rounded upper bound, a lower bound of zero and the automatic approval, and the cleaned file is the derivative, which `rebuild_source` reproduces. Otherwise the exact refusal stands. The exact reading always comes first, so a file that imports exactly is never cleaned.
-
-A cleanup that follows a refused planar repair is taken only when the cleaned file needs no planar repair of its own.
-
-### Refit through written vertices
-
-Some rounded files hold no simple number to clean back to, such as a hex standoff whose corners are irrational. When the exact reading and the cleanup both refuse, `apply_source` refits a STEP file's solids of planes, cylinders, cones, spheres and tori with straight, circular, elliptical and hyperbolic edges. A first attempt keeps every written vertex, and a second lets go of those that no refitted flat or cylinder can hold. Each flat that misses its vertices goes through them. Each cylinder that misses its vertices keeps its direction, or takes that of its own straight edges and rims, and moves its axis and squared radius until all of them lie on it. The lines and circles between them are rebuilt. A cone, sphere or torus never moves.
-
-Closeness admits nothing. Each rebuilt edge is proved on both its ends and on every face that uses it in rational arithmetic, and the solid then passes the ordinary face-pair and topology checks. The movement of each whole face is bounded from its carrier's and its boundary's movement. It must stay within the smallest length uncertainty the file states (`UNCERTAINTY_MEASURE_WITH_UNIT`), 1 nm, and a tenth of the solid's shortest edge chord or radius. A file that states no length uncertainty is not refitted. The written file is tried first, then the cleaned one, whose own movement counts towards the same limit.
-
-Each face that moved is listed in `face_tolerances` with its bound and that limit. There is no derivative unless the file was also cleaned: a refitted cylinder's radius may be the root of a rational, which a STEP decimal cannot hold, so `rebuild_source` repeats the refit from the source. Source comparison treats a refitted solid as unverified geometry. `propose` still reports the planar refusal for such a file. The [evidence](../evidence/public-part-rounding.md) lists the files this opens.
 
 ## Manufacturing information
 
@@ -580,7 +577,7 @@ The recipe `decisions` saves answers under the proposal's exact `question`, `rep
 }
 ```
 
-Distance numbers are decimal strings; `feature_size_squared_mm2` is an exact rational string in square millimetres. `max_movement_mm` measures repaired vertex displacement, not whole-face deviation. A `user` approval records the approver identity the app supplies and the approved tolerance. `face_tolerances` lists only nonzero changed-face deviations and rim-built cones; it is empty for clean imports without such cones and for declined solids. Rebuild verifies every bound and the derivative hash. Old `/1` records are not accepted as `/2` evidence: reapply the saved source and decisions, then persist the newly verified record.
+Distance numbers are decimal strings; `feature_size_squared_mm2` is an exact rational string in square millimetres. `max_movement_mm` measures repaired vertex displacement, not whole-face deviation. A `user` approval records the approver identity the app supplies and the approved tolerance. `face_tolerances` lists only faces that moved, by closing a gap or by the fit, and rim-built cones; it is empty where neither happened and for declined solids. Rebuild verifies every bound and the derivative hash. Old `/1` records are not accepted as `/2` evidence: reapply the saved source and decisions, then persist the newly verified record. Records `/3` and `/4` hold repairs that no longer exist. `rebuild` refuses them and asks for the file to be imported again.
 
 ## Acceptance tests (public synthetic fixtures)
 
@@ -600,17 +597,17 @@ Tier when built: FULL SIX for interpretation and numerics; dialog-only changes S
 
 ## Implemented repair scope
 
-`propose` and `apply` in `catallax-import` repair straight planar incidence as described above and measure straight seams between planar faces as follows.
+`propose` and `apply` in `catallax-import` measure straight seams between planar faces as follows.
 
 - A gap is a set of straight boundary edges used once with no opposite use, paired within a search radius (default 1 mm) by opposite travel and endpoint distance. Pairs sharing a point form one gap. Distances are exact squared rational distances; the shown bounds enclose their square roots at 1e-12 mm.
 - A gap is an opening, always asked and never closed, when any of its boundary edges has no partner within the radius, or when a pair's faces are exactly anti-parallel (closing would fold them onto each other). A thin plate with one edge face missing is such an opening. Accepting an opening proposal is refused; only a decline is accepted.
 - Automatic closure needs a seam, a distance of at most 0.01 mm inclusive and a squared distance times 100 not above the conservative squared feature size of the faces involved. Feature size includes straight-edge lengths and nonincident vertex distances to supporting edge lines of proven convex polygons. Missing feature evidence asks. Final whole-face bounds must also meet the feature limit, even with user approval.
 - The repair moves whole vertices of one side onto their partners and refits each planar face through its moved vertices, which must stay exactly coplanar. Both sides are tried. The side that changes fewer surfaces wins, then the smaller movement. So a seam closes by extending faces along their own surfaces where possible. If neither side works, `validation_failed` and nothing is built.
-- The repaired solid is rebuilt in a scratch model, checked for closed, sound topology and positive volume before it is built for the caller. Self-intersection is tested exactly (see below) on the exact-incidence source or the certified incidence candidate and again on every repaired solid.
+- The repaired solid is rebuilt in a scratch model, checked for closed, sound topology and positive volume before it is built for the caller. Self-intersection is tested exactly (see below) on the source and again on every repaired solid.
 - Recorded body bounds cover the solid's vertices; they ignore curved bulge. Movement is the largest vertex displacement, rounded up at 1e-12 mm. Separate source-relative whole-face distance records use the convex-cover proof above and the same outward rounding.
 - Curved gaps are out of scope for the first path. A gap that involves a curved edge or face is refused with `not_solid` or `validation_failed`, never guessed at. The message names the faces and edges involved, and the gap id once one is assigned. This is a documented limit.
 - A decline leaves that solid open and unbuilt: it is reported in `left_open` and not built, the source bytes are never modified, and the application must say plainly that the solid was left open. This is a documented limit.
-- A solid with no gap or incidence repair is built as written. Separate solids are never joined, so bodies 0.005 mm apart produce no proposal.
+- A solid with no gap is built as written or fitted. Separate solids are never joined, so bodies 0.005 mm apart produce no proposal.
 
 ### Self-intersection
 

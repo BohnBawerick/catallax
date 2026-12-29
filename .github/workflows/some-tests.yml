@@ -33,4 +33,4 @@ jobs:
           -p catallax-import -p catallax-compare -p catallax-mesh -p catallax-step -p catallax-features
           -E '(package(catallax-import) & kind(test)) | binary(=import_revolution) | binary(=import_step) | binary(=import_spline)
           | binary(=weigh) | binary(=pmi) | binary(=imported_splines) | binary(=native_trim_reconstruction)
-          | test(sided) | test(every_turning_face_is_drawn)'
+          | test(sided) | test(sides) | test(every_turning_face_is_drawn)'

@@ -633,7 +633,7 @@ fn opened_body(
         let sides = sides::settle(&solid, dec)?;
         let wrong = sides.turns.iter().position(|turn| !turn.is_none());
         solid.unsure = match (sides.unsure, wrong) {
-            (Some((face, why)), _) => Some(format!("face {}: {why}", face + 1)),
+            (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
             (None, Some(face)) => Some(format!(
                 "face {}: the file marks it the wrong way round, and the body takes too long to \
                  put right while it is opened",

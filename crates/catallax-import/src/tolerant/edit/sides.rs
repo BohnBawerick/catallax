@@ -57,8 +57,18 @@ impl Turn {
 pub(crate) struct Sides {
     /// For each face. Empty where the marks stay as they are.
     pub turns: Vec<Turn>,
-    /// A face of which it is not sure, and why.
-    pub unsure: Option<(usize, String)>,
+    /// A face of which it is not sure.
+    pub unsure: Option<Unsure>,
+}
+
+/// A face of which nothing sure can be said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unsure {
+    pub face: usize,
+    pub why: String,
+    /// Whether the faces bound a solid, or more than one, and only the marks do not say
+    /// which. Else no choice of sides makes one of them.
+    pub only_marks: bool,
 }
 
 /// What the loops alone say of a face.
@@ -218,7 +228,18 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
         .all(|users| users.is_empty() || users.len() == 2);
     let unsure = |face: usize, why: &str| Sides {
         turns: Vec::new(),
-        unsure: closes.then(|| (face, why.to_owned())),
+        unsure: closes.then(|| Unsure {
+            face,
+            why: why.to_owned(),
+            only_marks: false,
+        }),
+    };
+    let unmarked = |face: usize, why: &str| {
+        let mut sides = unsure(face, why);
+        if let Some(own) = &mut sides.unsure {
+            own.only_marks = true;
+        }
+        sides
     };
     let mut regions = Vec::with_capacity(count);
     for face in 0..count {
@@ -235,7 +256,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     read.charge(dec)?;
     if let Some(sides) = as_marked(&read, &regions, dec)? {
         return Ok(match all_but_a_round(&read, &regions) {
-            Some(face) => unsure(
+            Some(face) => unmarked(
                 face,
                 "as the file marks it, it is all of its ball or ring but the round between \
                  the faces beside it",
@@ -290,7 +311,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     let chosen = |face: usize| {
         const WHY: &str =
             "it could be either part of its surface, and the marks of the file do not agree";
-        unsure(face, WHY)
+        unmarked(face, WHY)
     };
     // Lines leave some faces a choice. A mark of this file is wrong, and nothing says that
     // it is not the one on which the choice hangs. So two things have to say the same:

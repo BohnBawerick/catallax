@@ -31,6 +31,19 @@ pub struct UnsureSide {
     pub face: String,
     /// Why.
     pub reason: String,
+    /// Whether only the marks leave it open: the faces do bound a solid, and could bound
+    /// another one. Whatever is found wrong with the solid as it is marked comes of the
+    /// marks then. Else no choice of sides makes a solid of the faces.
+    pub only_marks: bool,
+}
+
+impl UnsureSide {
+    /// Why there is no exact form of the solid.
+    pub(crate) fn refusal(&self) -> ImportRefusal {
+        ImportRefusal::NotSolid {
+            detail: format!("face {}: {}", self.face, self.reason),
+        }
+    }
 }
 
 /// What was found of the solids of a file.
@@ -77,9 +90,9 @@ impl Marks {
             }
             for (solid, side) in &self.unsure {
                 if let Some(to) = of(solid) {
-                    let reason = side.reason.clone();
                     let face = face(&side.face);
-                    all.unsure.insert(to, UnsureSide { face, reason });
+                    let side = side.clone();
+                    all.unsure.insert(to, UnsureSide { face, ..side });
                 }
             }
             all.unread.extend(self.unread.iter().filter_map(of));
@@ -149,6 +162,12 @@ impl ParsedStep {
             solid.unsure = side.cloned();
         }
         file
+    }
+
+    /// A solid that only the marks leave open, if the file has one.
+    pub(crate) fn first_unmarked(&self) -> Option<&UnsureSide> {
+        let mut all = self.source.marks.unsure.values();
+        all.find(|side| side.only_marks)
     }
 
     /// The file with the marks of every solid put right. `false` beside it where a solid
@@ -241,12 +260,17 @@ impl ParsedStep {
                 continue;
             };
             let faces = body.shells().iter().flat_map(|shell| &shell.faces);
-            if let Some((face, reason)) = sides.unsure {
+            if let Some(own) = sides.unsure {
                 let face = faces
                     .map(|face| face.name.clone())
-                    .nth(face)
+                    .nth(own.face)
                     .unwrap_or_default();
-                marks.unsure.insert(id, UnsureSide { face, reason });
+                let side = UnsureSide {
+                    face,
+                    reason: own.why,
+                    only_marks: own.only_marks,
+                };
+                marks.unsure.insert(id, side);
                 continue;
             }
             for (face, turn) in faces.zip(sides.turns) {
@@ -279,6 +303,7 @@ impl ParsedStep {
                             face: face.name.clone(),
                             reason: "its marks cannot be put right for every body that has it"
                                 .into(),
+                            only_marks: true,
                         },
                     );
                 }

@@ -309,6 +309,9 @@ pub fn import_step(
         let parsed = ParsedStep::from_document(document, actual, size, written, dec)?;
         // This body goes out as it is marked, so none may be left unseen.
         let parsed = parsed.settled(None, dec)?;
+        if let Some(side) = parsed.first_unmarked() {
+            return Err(side_not_sure(side).into());
+        }
         let recorded = parsed.recorded_tolerance_for_recognition();
         import_document(
             &mut cap,
@@ -399,13 +402,16 @@ fn import_document(
 ) -> Result<StepImport, ImportError> {
     let imported = import_as_marked(cap, parsed, step, options, recorded, known, dec)?;
     if let Some(side) = parsed.first_unsure() {
-        return Err(Refusal::new(
-            "import.side-not-sure",
-            format!("face {}: {}", side.face, side.reason),
-        )
-        .into());
+        return Err(side_not_sure(side).into());
     }
     Ok(imported)
+}
+
+fn side_not_sure(side: &crate::geometry_source::UnsureSide) -> Refusal {
+    Refusal::new(
+        "import.side-not-sure",
+        format!("face {}: {}", side.face, side.reason),
+    )
 }
 
 fn import_as_marked(

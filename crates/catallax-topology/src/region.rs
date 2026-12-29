@@ -12,7 +12,7 @@ use std::cell::OnceCell;
 
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{cross, dot, length, sub};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm, carried_along, next_pole};
+use catallax_shapes::binary64::{CurveForm, Pole, SurfaceForm, carried_along, next_pole};
 
 use crate::trace::TraceForm;
 
@@ -134,7 +134,7 @@ pub(crate) struct Region<'a> {
     /// The rectangle that each loop lies in.
     boxes: Vec<[[f64; 2]; 2]>,
     /// Where each parameter makes the surface one point.
-    poles: [Vec<f64>; 2],
+    poles: [Vec<Pole>; 2],
     /// The rectangle it lies in.
     pub rect: [[f64; 2]; 2],
     /// How many equal steps each smooth piece is summed in, each way.
@@ -223,7 +223,7 @@ impl<'a> Region<'a> {
                     .reduce(if high { f64::max } else { f64::min })
                     .expect("a loop that goes round");
                 let end = next_pole(&self.poles[inner], periods[inner], from, high);
-                self.end = Some(end.ok_or(match limits[inner] {
+                self.end = Some(end.map(|pole| pole.at).ok_or(match limits[inner] {
                     Some(ends) if ends[usize::from(high)].is_finite() => {
                         "its surface ends before its loops close"
                     }
@@ -792,16 +792,8 @@ impl<'a> Region<'a> {
         let periods = self.surface.periods();
         std::array::from_fn(|i| {
             let Some(period) = periods[i] else { return 0.0 };
-            let other = 1 - i;
-            let side = self.poles[other].iter().find_map(|pole| {
-                let turns = periods[other].map_or(0.0, |p| ((last[other] - pole) / p).round() * p);
-                let mut uv = last;
-                uv[other] = pole + turns;
-                let at = self.surface.point(uv);
-                // It came from below to a pole that is a high side.
-                (length(sub(at, self.surface.point(last))) <= same)
-                    .then_some(before[other] < uv[other])
-            });
+            // It came from below to a pole that is a high side.
+            let side = self.surface.at_pole(&self.poles, 1 - i, last, before, same);
             let step = next[i] - last[i];
             match side {
                 None => -(step / period).round() * period,

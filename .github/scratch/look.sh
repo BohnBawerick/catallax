@@ -17,7 +17,7 @@ for f in *.step; do
   timeout 300 $GITHUB_WORKSPACE/target/release/examples/dump_solid $f > new-$f.txt; timeout 300 $GITHUB_WORKSPACE/target-base/release/examples/dump_solid $f > old-$f.txt
   timeout 100 python3 $GITHUB_WORKSPACE/.github/scratch/diff_solids.py old-$f.txt new-$f.txt > diff-$f.txt 2>&1
 done
-if [ -n "$FORM" ]; then for t in target target-base; do timeout 600 $GITHUB_WORKSPACE/$t/release/examples/cost many-hard-points.step; done; fi
+if [ -n "$FORM" ]; then for t in target target-base; do LOOK_LOG=/tmp/look/cost.txt timeout 600 $GITHUB_WORKSPACE/$t/release/examples/cost many-hard-points.step; done; fi
 tail -n 5 /tmp/look/*.txt | cut -c1-300 | head -100
 rm -f old-many* new-many*
 true

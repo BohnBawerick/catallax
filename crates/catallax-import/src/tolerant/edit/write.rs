@@ -1150,7 +1150,9 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
                 };
                 // At a pole the angle has no value. The path goes on along
                 // the shrunk side with the face on its left.
-                let pole = shape.pole_at(p).filter(|_| pole_at(&written, p));
+                let pole = before
+                    .and_then(|(_, middle)| shape.pole_from(p, middle))
+                    .filter(|_| pole_at(&written, p));
                 let round = match (pole, last, before) {
                     (Some((j, value)), Some(from), Some((edge, middle))) => {
                         let top = middle[j] < value;

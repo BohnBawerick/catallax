@@ -63,3 +63,25 @@ sub('crates/catallax-features/tests/forms.rs','''fn opens_as_a_solid(name: &str,
 ''','''fn opens_as_a_solid(name: &str, file: &[u8], allowance: u64) {
     std::fs::write(format!("/tmp/look/{}.step", name.replace(' ', "-")), file).unwrap();
 ''')
+sub(D+'tolerant/edit/write.rs','''    Err(refuse(
+        "tolerant.trace",
+        format!(
+            "an edge does not follow its face closely enough near {:?}",''','''    crate::look(format!("PATH edge {} forward {} ends {:?} range {:?} tol {:e} closed {closed:?} wrap {wrap:?} last {last:?} first {:?}", u.edge, u.forward, e.ends, e.range, e.tol, path[0]));
+    crate::look(format!("PATH places {:?}", path.iter().take(6).chain(path.iter().rev().take(6)).collect::<Vec<_>>()));
+    if let Some(p) = patch {
+        crate::look(format!("PATH patch domain {:?} poles {:?}", p.domain(), p.poles()));
+    }
+    let fit = Spline::hermite(&settled(&nodes, |t| e.curve.point(inside(t))));
+    for pair in nodes.windows(2).filter(|w| (w[1].t - w[0].t).abs() < 1e-4 * span).take(12) {
+        crate::look(format!("PATH pair {pair:?}"));
+        for s in [0.25, 0.5, 0.75] {
+            let t = pair[0].t + s * (pair[1].t - pair[0].t);
+            let seed: Uv = std::array::from_fn(|i| pair[0].p[i] + s * (pair[1].p[i] - pair[0].p[i]));
+            let (uv, foot, p) = (fit.at(t).0, read(t, seed), e.curve.point(inside(t)));
+            crate::look(format!("PATH   at {t} fit {uv:?} foot {foot:?} off foot {:e} off edge {:e}", dist(surface.point(uv), surface.point(foot)), dist(surface.point(uv), p)));
+        }
+    }
+    Err(refuse(
+        "tolerant.trace",
+        format!(
+            "an edge does not follow its face closely enough near {:?}",''')

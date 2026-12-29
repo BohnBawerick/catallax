@@ -148,24 +148,70 @@ fn reach(curve: &Curve, place: &Bounds) -> [f64; 2] {
     }
 }
 
-/// The part of a closed profile about `at`, up to where it meets the axis it is
-/// turned about on either side: one that goes on past the axis draws every point
-/// twice, once with each side out. All of it where it keeps clear of the axis, its
-/// joint then where the face is not.
-fn one_side(form: &SurfaceForm, at: f64) -> [f64; 2] {
+/// The part of a closed profile that a face is on, up to where the profile meets
+/// the axis it is turned about on either side: one that goes on past the axis draws
+/// every point twice, once with each side out. All of it where it keeps clear of
+/// the axis, its joint then where the face is not.
+///
+/// A profile that only touches the axis is on it for a way, and an edge of the
+/// face can end anywhere there. The part then ends where the edge does.
+fn one_side(
+    model: &Model,
+    face: FaceId,
+    form: &SurfaceForm,
+    turn: f64,
+    dec: &mut Decider,
+) -> Result<[f64; 2], Refusal> {
+    let beside = |v: f64, to: f64| v + ((to - v) / turn).round() * turn;
+    // Each edge from its middle outwards, so that no end is on another turn.
+    let mut edges: Vec<[f64; 5]> = along_edges(model, face, [0.0, 0.21, 0.5, 0.83, 1.0], dec)?
+        .into_iter()
+        .map(|places| {
+            let [a, b, c, d, e] = places.map(|[_, v]| v);
+            let (b, d) = (beside(b, c), beside(d, c));
+            [beside(a, b), b, c, d, beside(e, d)]
+        })
+        .collect();
     let [_, poles] = form.poles(1e-7);
-    let turn = form.periods()[1];
-    let beside = |up: bool| binary64::next_pole(&poles, turn, at, up);
-    match (beside(false), beside(true)) {
-        (Some(low), Some(high)) => [low, high],
-        _ => [at - 0.5 * TAU, at + 0.5 * TAU],
+    let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
+    let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
+    let (Some(low), Some(high)) = (next(false), next(true)) else {
+        let (mut held, mut last) = ([first; 2], first);
+        for edge in edges {
+            let by = beside(edge[2], last) - edge[2];
+            for v in edge {
+                last = v + by;
+                held = [held[0].min(last), held[1].max(last)];
+            }
+        }
+        let middle = 0.5 * (held[0] + held[1]);
+        return Ok([middle - 0.5 * turn, middle + 0.5 * turn]);
+    };
+    for edge in &mut edges {
+        let by = ((edge[2] - low.at) / turn).floor() * turn;
+        *edge = edge.map(|v| v - by);
     }
+    let ends = || edges.iter().flat_map(|edge| [edge[0], edge[4]]);
+    Ok([
+        ends()
+            .filter(|v| low.holds(*v))
+            .reduce(f64::min)
+            .unwrap_or(low.at),
+        ends()
+            .filter(|v| high.holds(*v))
+            .reduce(f64::max)
+            .unwrap_or(high.at),
+    ])
 }
 
 /// A surface from its form, wide enough for a place. Its normal may be either
-/// way. `beside` is a place of the face along the second parameter. `None` where
-/// it cannot be followed closely enough.
-fn surface_of(form: &SurfaceForm, place: &Bounds, at: Option<f64>) -> Option<Taken<Surface>> {
+/// way. `part` is what a face has of a closed profile. `None` where it cannot be
+/// followed closely enough.
+fn surface_of(
+    form: &SurfaceForm,
+    place: &Bounds,
+    part: Option<[f64; 2]>,
+) -> Option<Taken<Surface>> {
     Some(own(match form {
         SurfaceForm::Round(f, round) => {
             let f = framed(f);
@@ -237,8 +283,8 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, at: Option<f64>) -> Option<Tak
             return Some(Taken {
                 fitted: profile.fitted,
                 shape: line.unwrap_or_else(|| {
-                    let range = match (&profile.shape, at) {
-                        (Curve::Ellipse { .. }, Some(at)) => one_side(form, at),
+                    let range = match (&profile.shape, part) {
+                        (Curve::Ellipse { .. }, Some(part)) => part,
                         (curve, _) => reach(curve, place),
                     };
                     Surface::Revolution {
@@ -250,7 +296,7 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, at: Option<f64>) -> Option<Tak
             });
         }
         SurfaceForm::Offset(basis, distance) => {
-            let inside = surface_of(basis, &place.grown(distance.abs()), at)?;
+            let inside = surface_of(basis, &place.grown(distance.abs()), part)?;
             if let Some(shape) = alike(basis, &inside.shape, *distance) {
                 return Some(Taken {
                     shape,
@@ -482,20 +528,22 @@ pub(crate) fn taken(
         place.grown(place.size() + 1e-3)
     };
     // The surfaces, each once for every side of it that a face is on.
-    let mut known: BTreeMap<(shapes::SurfaceId, Option<u64>), (Arc<Surface>, bool)> =
-        BTreeMap::new();
+    type Side = (shapes::SurfaceId, Option<[u64; 2]>);
+    let mut known: BTreeMap<Side, (Arc<Surface>, bool)> = BTreeMap::new();
     let mut surfaces: BTreeMap<FaceId, (Arc<Surface>, bool)> = BTreeMap::new();
     for id in model.faces_of_body(body) {
         dec.charge_work(4)?;
         let stored = model.face(id).surface;
         let form = geometry.surface_form(stored, dec)?;
-        let at = match form {
-            SurfaceForm::Revolved(CurveForm::Conic(..), _) => Some(across(model, id, dec)?),
+        let part = match (form, form.periods()[1]) {
+            (SurfaceForm::Revolved(CurveForm::Conic(..), _), Some(turn)) => {
+                Some(one_side(model, id, form, turn, dec)?)
+            }
             _ => None,
         };
-        let key = (stored, at.map(f64::to_bits));
+        let key = (stored, part.map(|part| part.map(f64::to_bits)));
         if let std::collections::btree_map::Entry::Vacant(slot) = known.entry(key) {
-            let surface = surface_of(form, &wide, at)
+            let surface = surface_of(form, &wide, part)
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             slot.insert((Arc::new(surface.shape), surface.fitted));
         }
@@ -620,16 +668,21 @@ fn poles(form: &SurfaceForm) -> Vec<[f64; 2]> {
     for (axis, poles) in form.poles(1e-7).into_iter().enumerate() {
         for pole in poles {
             let mut uv = at;
-            uv[axis] = pole;
+            uv[axis] = pole.at;
             out.push(uv);
         }
     }
     out
 }
 
-/// Some places of a face in the parameters of its surface: on its edges, or in
-/// the middle of a surface without any.
-fn places(model: &Model, face: FaceId, dec: &mut Decider) -> Result<Vec<[f64; 2]>, Refusal> {
+/// Places of a face in the parameters of its surface: on each of its edges, at
+/// these shares of the way along it.
+fn along_edges<const N: usize>(
+    model: &Model,
+    face: FaceId,
+    shares: [f64; N],
+    dec: &mut Decider,
+) -> Result<Vec<[[f64; 2]; N]>, Refusal> {
     let stored = model.face(face);
     let geometry = model.geom();
     let form = geometry.surface_form(stored.surface, dec)?;
@@ -647,40 +700,24 @@ fn places(model: &Model, face: FaceId, dec: &mut Decider) -> Result<Vec<[f64; 2]
                 continue;
             };
             let [low, high] = range.each_ref().map(Rational::to_f64_nearest);
-            for s in [0.5, 0.21, 0.83] {
-                let t = low + s * (high - low);
+            let mut places = [[0.0; 2]; N];
+            let mut found = true;
+            for (place, share) in places.iter_mut().zip(shares) {
+                let t = low + share * (high - low);
                 match model.trace(*coedge) {
-                    Some(trace) => out.push(trace.place([low, high], t, dec)?),
-                    None => out.extend(
-                        form.nearest(form.limited(), curve.point(t), None, || true)
-                            .map(|found| found.at.uv),
-                    ),
+                    Some(trace) => *place = trace.place([low, high], t, dec)?,
+                    None => match form.nearest(form.limited(), curve.point(t), None, || true) {
+                        Some(near) => *place = near.at.uv,
+                        None => found = false,
+                    },
                 }
+            }
+            if found {
+                out.push(places);
             }
         }
     }
-    out.push(form.limited().map(|[low, high]| low + 0.62 * (high - low)));
     Ok(out)
-}
-
-/// The middle of a face along the second parameter. Where that repeats, the face
-/// may run over the start of a turn, so its places are first brought onto one.
-fn across(model: &Model, face: FaceId, dec: &mut Decider) -> Result<f64, Refusal> {
-    let mut places = places(model, face, dec)?;
-    // The last is one of the surface alone.
-    if places.len() > 1 {
-        places.pop();
-    }
-    let form = model.geom().surface_form(model.face(face).surface, dec)?;
-    let period = form.periods()[1];
-    let mut held = [f64::INFINITY, f64::NEG_INFINITY];
-    let mut last = places[0][1];
-    for [_, v] in places {
-        let turns = period.map_or(0.0, |period| ((last - v) / period).round() * period);
-        last = v + turns;
-        held = [held[0].min(last), held[1].max(last)];
-    }
-    Ok(0.5 * (held[0] + held[1]))
 }
 
 /// Whether a surface's own normal is the one that the model's gives, read at the
@@ -701,7 +738,10 @@ fn facing(
         return Ok(Some(true));
     }
     let mut best = 0.0f64;
-    for uv in places(model, face, dec)? {
+    let mut places = along_edges(model, face, [0.5, 0.21, 0.83], dec)?.concat();
+    // One of the surface alone, for a face without edges.
+    places.push(form.limited().map(|[low, high]| low + 0.62 * (high - low)));
+    for uv in places {
         let Some(normal) = form.normal(uv) else {
             continue;
         };

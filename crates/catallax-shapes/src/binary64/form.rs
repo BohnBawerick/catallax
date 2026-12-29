@@ -69,19 +69,47 @@ pub enum SurfaceSide {
     Point(f64),
 }
 
+/// Where a parameter makes a surface one point ([`SurfaceForm::poles`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pole {
+    /// The value at which it does so best.
+    pub at: f64,
+    /// The values about that one at which it does so as well. A profile that only
+    /// touches the axis it is turned about is on the axis for a way.
+    pub over: [f64; 2],
+}
+
+impl Pole {
+    fn shifted(self, by: f64) -> Self {
+        Self {
+            at: self.at + by,
+            over: self.over.map(|x| x + by),
+        }
+    }
+    /// The pole on the turn nearest to a value.
+    fn beside(self, value: f64, period: Option<f64>) -> Self {
+        self.shifted(period.map_or(0.0, |turn| ((value - self.at) / turn).round() * turn))
+    }
+    /// Whether the surface is one point at a value.
+    pub fn holds(&self, value: f64) -> bool {
+        (self.over[0]..=self.over[1]).contains(&value)
+    }
+}
+
 /// The next pole above or below a value of a parameter ([`SurfaceForm::poles`]),
 /// on any turn of one that repeats.
-pub fn next_pole(poles: &[f64], period: Option<f64>, at: f64, up: bool) -> Option<f64> {
+pub fn next_pole(poles: &[Pole], period: Option<f64>, at: f64, up: bool) -> Option<Pole> {
     let way = if up { 1.0 } else { -1.0 };
     poles
         .iter()
         .filter_map(|pole| match period {
             Some(period) => {
-                Some(pole + ((way * (at - pole) / period).floor() + 1.0) * way * period)
+                let turns = (way * (at - pole.at) / period).floor() + 1.0;
+                Some(pole.shifted(turns * way * period))
             }
-            None => (way * (pole - at) > 0.0).then_some(*pole),
+            None => (way * (pole.at - at) > 0.0).then_some(*pole),
         })
-        .min_by(|a, b| (way * a).total_cmp(&(way * b)))
+        .min_by(|a, b| (way * a.at).total_cmp(&(way * b.at)))
 }
 
 /// Where a curve meets the axis of a frame: where it goes through, and where it
@@ -118,6 +146,15 @@ fn on_axis(curve: &CurveForm, f: &Frame, near: f64) -> Vec<f64> {
         })
         .collect();
     places.push(range[1]);
+    // A curve that closes comes to its start from its end. Past any other end
+    // there is nothing, and the end stands for it.
+    let long = range[1] - range[0];
+    let [before, after] = match curve.period() {
+        Some(_) => [places[places.len() - 2] - long, places[1] + long],
+        None => range,
+    };
+    places.insert(0, before);
+    places.push(after);
     let mut out: Vec<f64> = range.into_iter().filter(|t| far(off(*t)) <= near).collect();
     // Between two places the distance falls and rises again where the curve
     // passes the axis. A third of the way at a time closes in on the least.
@@ -138,7 +175,13 @@ fn on_axis(curve: &CurveForm, f: &Frame, near: f64) -> Vec<f64> {
         }
         let t = 0.5 * (low + high);
         if far(off(t)) <= near {
-            out.push(t);
+            out.push(if t < range[0] {
+                t + long
+            } else if t > range[1] {
+                t - long
+            } else {
+                t
+            });
         }
     }
     // One that is on the axis at its own start and end is there once.
@@ -963,6 +1006,7 @@ impl SurfaceForm {
             let (Some(low), Some(high)) = (beside(false), beside(true)) else {
                 continue;
             };
+            let (low, high) = (low.at, high.at);
             all[axis] = [low, high];
             if by.is_none() && high - low < (1.0 - 1e-9) * period {
                 let mut other = all;
@@ -986,7 +1030,7 @@ impl SurfaceForm {
     /// The values of each parameter at which the surface is one point, whatever
     /// the other one is, but for so many millimetres. For a parameter that
     /// repeats they are those of its first turn.
-    pub fn poles(&self, near: f64) -> [Vec<f64>; 2] {
+    pub fn poles(&self, near: f64) -> [Vec<Pole>; 2] {
         let mut out = self.limits().map(|ends| -> Vec<f64> {
             ends.into_iter()
                 .flatten()
@@ -996,27 +1040,99 @@ impl SurfaceForm {
         if let Core::Turned(curve, f) = self.core().0 {
             out[1].extend(on_axis(curve, f, near));
         }
-        let across = self.limited();
-        for (axis, places) in out.iter_mut().enumerate() {
-            let other = 1 - axis;
+        let (across, limits, periods) = (self.limited(), self.limits(), self.periods());
+        let mut axis = 0;
+        out.map(|mut places| {
+            let (own, other) = (axis, 1 - axis);
+            axis += 1;
             let rows: Vec<f64> = self
                 .breaks(other, across[other])
                 .windows(2)
                 .flat_map(|part| [part[0], 0.5 * (part[0] + part[1]), part[1]])
                 .collect();
-            places.retain(|at| {
+            let one = |at: f64| {
                 let on = |t: &f64| {
-                    let mut uv = [*at; 2];
+                    let mut uv = [at; 2];
                     uv[other] = *t;
                     self.point(uv)
                 };
                 let first = on(&rows[0]);
                 rows.iter().all(|t| length(sub(on(t), first)) <= near)
-            });
+            };
+            places.retain(|at| one(*at));
             places.sort_by(f64::total_cmp);
-            places.dedup_by(|b, a| *b - *a <= 1e-9 * (1.0 + a.abs()));
-        }
-        out
+            let mut poles: Vec<Pole> = Vec::with_capacity(places.len());
+            for at in places {
+                // The search can find one touch twice.
+                if poles
+                    .last()
+                    .is_some_and(|last| last.holds(at) || at - last.at <= 1e-9 * (1.0 + at.abs()))
+                {
+                    continue;
+                }
+                let mut uv = across.map(|[low, high]| 0.5 * (low + high));
+                uv[own] = at;
+                let rate = length(self.jet(uv).d[own]);
+                let ends = match (periods[own], limits[own]) {
+                    (Some(turn), _) => [at - 0.5 * turn, at + 0.5 * turn],
+                    (None, Some(ends)) => ends,
+                    (None, None) => [f64::NEG_INFINITY, f64::INFINITY],
+                };
+                // Where the surface leaves the point at once, a step that moves it
+                // by a few times `near` is off the pole.
+                let step = 4.0 * near / rate;
+                let over = [-1.0, 1.0].map(|way| {
+                    let held = |by: f64| (at + way * by).clamp(ends[0], ends[1]);
+                    if !(step.is_finite() && one(held(step))) {
+                        return at;
+                    }
+                    let (mut on, mut off) = (step, 2.0 * step);
+                    while one(held(off)) {
+                        if ends.contains(&held(off)) {
+                            return held(off);
+                        }
+                        (on, off) = (off, 2.0 * off);
+                    }
+                    for _ in 0..40 {
+                        let middle = 0.5 * (on + off);
+                        if one(held(middle)) {
+                            on = middle;
+                        } else {
+                            off = middle;
+                        }
+                    }
+                    held(on)
+                });
+                poles.push(Pole { at, over });
+            }
+            // The last of a turn and the first of the next can be one touch.
+            if let (Some(turn), [first, .., last]) = (periods[own], &*poles)
+                && first.holds(last.at - turn)
+            {
+                poles.pop();
+            }
+            poles
+        })
+    }
+
+    /// Whether a place is where one parameter makes the surface one point, which
+    /// `poles` says for each, and whether that is the high side of the parameter
+    /// as `before`, the place before it, has it.
+    pub fn at_pole(
+        &self,
+        poles: &[Vec<Pole>; 2],
+        axis: usize,
+        uv: Uv,
+        before: Uv,
+        near: f64,
+    ) -> Option<bool> {
+        poles[axis].iter().find_map(|pole| {
+            let pole = pole.beside(uv[axis], self.periods()[axis]);
+            let mut at = uv;
+            at[axis] = pole.at;
+            (pole.holds(uv[axis]) || length(sub(self.point(at), self.point(uv))) <= near)
+                .then_some(before[axis] < pole.at)
+        })
     }
 
     /// The foot of a point that steps from a place near it lead to. It is a

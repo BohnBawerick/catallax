@@ -25,7 +25,7 @@ mod round;
 
 pub use basis::{Axis, Knot, Row, bezier, blend, blends, quotients, roundings};
 pub use conic::Conic;
-pub use form::{CurveFoot, CurveForm, SurfaceForm, SurfaceSide, next_pole};
+pub use form::{CurveFoot, CurveForm, Pole, SurfaceForm, SurfaceSide, next_pole};
 pub use nearest::{Climb, Found, Law, Nearest, SetOff, climb, differenced};
 pub use net::{Net, Strand};
 pub use round::{Frame, Round, Tube};

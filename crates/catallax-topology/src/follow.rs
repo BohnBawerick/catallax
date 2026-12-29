@@ -15,7 +15,7 @@
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::binary64::vector::{V, length, sub};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm, bezier, carried_along};
+use catallax_shapes::binary64::{CurveForm, Pole, SurfaceForm, bezier, carried_along};
 use catallax_shapes::{BSplineCurve, Point3};
 
 use crate::{Trace, TracePath};
@@ -140,22 +140,15 @@ struct Sheet<'a> {
     periods: [Option<f64>; 2],
     limits: [Option<[f64; 2]>; 2],
     /// Where each parameter makes the surface one point.
-    poles: [Vec<f64>; 2],
+    poles: [Vec<Pole>; 2],
 }
 
 impl Sheet<'_> {
     /// Whether a place is on a side of the other parameter that is one point, and
     /// whether that is the high side as `beside`, the place before it, has it.
     fn pole(&self, axis: usize, uv: [f64; 2], beside: [f64; 2]) -> Option<bool> {
-        let other = 1 - axis;
-        self.poles[other].iter().find_map(|pole| {
-            let turns = self.periods[other]
-                .map_or(0.0, |period| ((uv[other] - pole) / period).round() * period);
-            let mut at = uv;
-            at[other] = pole + turns;
-            (length(sub(self.surface.point(at), self.surface.point(uv))) <= SAME_MM)
-                .then_some(beside[other] < at[other])
-        })
+        self.surface
+            .at_pole(&self.poles, 1 - axis, uv, beside, SAME_MM)
     }
     /// The foot of a point, from a place near it or from everywhere.
     fn foot(

@@ -311,6 +311,127 @@ fn rings_and_lone_shells_weigh_the_same_whichever_way_their_file_turns_them() {
     }
 }
 
+/// Turns the last flag of some entities of a STEP file, each on a line of its own.
+fn turned(lines: &[String], which: &dyn Fn(usize, &str) -> bool) -> String {
+    let turned = lines.iter().enumerate().map(|(k, line)| {
+        let flags = [".T.);", ".F.);"];
+        match flags.iter().position(|flag| line.ends_with(flag)) {
+            Some(own) if which(k, line) => {
+                format!("{}{}", &line[..line.len() - 5], flags[1 - own])
+            }
+            _ => line.clone(),
+        }
+    });
+    turned.collect::<Vec<_>>().join("\n")
+}
+
+/// What a file says of which side of a face is material does not count: where its faces
+/// lie does. A file whose faces leave a choice, and whose marks do not agree, has no sure
+/// weight, and the face is named.
+#[test]
+fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../catallax-import/tests/fixtures/sides/",
+                $name,
+                ".step"
+            ))
+        };
+    }
+    let rounds = (1.0 - PI / 4.0) * 4.0 * (10.0 + 8.0 + 6.0) + 8.0 - PI * 8.0 / 6.0;
+    // The square between a rim and its round, turned about the axis (Pappus).
+    let rim = 2.0 * PI * (1.5_f64.powi(2) * 9.25 - PI * 1.5_f64.powi(2) / 4.0 * (8.5 + 2.0 / PI));
+    for (name, text, volume, seamless) in [
+        (
+            "plate with a boss",
+            file!("plate-with-a-boss"),
+            8000.0 + 288.0 * PI,
+            false,
+        ),
+        (
+            "block with a ring hollow",
+            file!("block-with-a-ring-hollow"),
+            216_000.0 - 480.0 * PI * PI,
+            false,
+        ),
+        ("half a ring", file!("half-ring"), 135.0 * PI * PI, false),
+        (
+            "box with a rounded corner",
+            file!("box-with-a-rounded-corner"),
+            960.0 - rounds,
+            true,
+        ),
+        (
+            "rims without seams",
+            file!("cylinder-both-rims-rounded-without-seams"),
+            800.0 * PI - 2.0 * rim,
+            true,
+        ),
+        (
+            "cap without a seam",
+            file!("ball-cap-without-a-seam"),
+            288.0 * PI,
+            true,
+        ),
+    ] {
+        let lines: Vec<String> = text
+            .replace('\n', "")
+            .split_inclusive(';')
+            .map(str::to_owned)
+            .collect();
+        let face = |line: &str| line.contains("ADVANCED_FACE");
+        let bound = |line: &str| line.contains("FACE_BOUND");
+        let mut ways = vec![
+            ("as written".to_owned(), turned(&lines, &|_, _| false)),
+            (
+                "all normals".to_owned(),
+                turned(&lines, &|_, line| face(line)),
+            ),
+            (
+                "all bounds".to_owned(),
+                turned(&lines, &|_, line| bound(line)),
+            ),
+        ];
+        for (k, line) in lines.iter().enumerate() {
+            if face(line) || bound(line) {
+                ways.push((line.clone(), turned(&lines, &|own, _| own == k)));
+            }
+        }
+        let mut unsure = 0;
+        for (way, text) in &ways {
+            let dec = &mut Decider::default();
+            let sha = catallax_import::sha256_hex(text.as_bytes());
+            let step = catallax_recipe::StepId::new("part").unwrap();
+            let opened =
+                opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+            match edit::weigh_opened(&opened, 0, WITHIN, dec) {
+                Ok((found, _)) => {
+                    let what = format!("{name}, {way} turned");
+                    holds(&what, found.volume, volume, 1e-4 * volume);
+                    if name == "half a ring" {
+                        holds(&what, found.centroid[2], 4.0 / PI, 1e-3);
+                    }
+                }
+                Err(refusal) => {
+                    assert!(
+                        seamless
+                            && way != "as written"
+                            && refusal.code == "measure.side-not-sure"
+                            && refusal.detail.starts_with("face #"),
+                        "{name}, {way} turned: {refusal:?}"
+                    );
+                    unsure += 1;
+                }
+            }
+        }
+        // A cap has the same edge as the rest of its ball, so one wrong mark is enough.
+        if name == "cap without a seam" {
+            assert_eq!(unsure, 6, "two faces, two bounds, all of each");
+        }
+    }
+}
+
 /// A block with a hollow, and a block in the hollow. Files differ on how they say which way
 /// a shell looks, and where it lies tells.
 #[test]

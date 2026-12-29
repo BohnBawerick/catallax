@@ -71,6 +71,12 @@ impl ParsedStep {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// A face of any solid whose marks the file has wrong.
+    pub(crate) fn first_turned(&self) -> Option<&str> {
+        let mut all = self.source.marks.turned.values().flatten();
+        all.next().map(|turned| turned.face.as_str())
+    }
+
     /// The face of a solid whose material side nothing tells for sure, if it has one.
     pub fn unsure_side(&self, solid: EntityId) -> Option<&UnsureSide> {
         self.source.marks.unsure.get(&solid)
@@ -82,9 +88,9 @@ impl ParsedStep {
         self.source.marks.unread.contains(&solid)
     }
 
-    /// Whether the material side is sure for every solid.
-    pub(crate) fn sides_are_sure(&self) -> bool {
-        self.source.marks.unsure.is_empty()
+    /// The first of the faces that [`Self::unsure_side`] gives.
+    pub(crate) fn first_unsure(&self) -> Option<&UnsureSide> {
+        self.source.marks.unsure.values().next()
     }
 
     /// The file with the marks of every solid put right. `false` beside it where a solid

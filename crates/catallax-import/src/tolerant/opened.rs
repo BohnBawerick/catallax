@@ -1135,7 +1135,8 @@ fn checked_admit_under(
     };
     // The parts of an assembly are admitted one by one. Together, one that is not
     // exact would cost the others their proof, and one that is hard their work.
-    let together = parsed.sides_are_sure() && !(parsed.is_assembly() && result.bodies.len() > 1);
+    let together =
+        parsed.first_unsure().is_none() && !(parsed.is_assembly() && result.bodies.len() > 1);
     let admission = together
         .then(|| numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec));
     result.file_admission_work_used = current_operation_work().used.saturating_sub(before);

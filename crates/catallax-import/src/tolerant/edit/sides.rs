@@ -15,15 +15,17 @@
 //!   through each face says which way the face looks and which part of its surface it
 //!   is, as far as anything can.
 //!
-//! - **Smooth edges.** Where two faces have one tangent plane along the edge they share,
-//!   they run on across it. On the same side of it they would leave the solid, or the gap
-//!   between them, without a thickness there. So a round is the round, and not the rest of
-//!   its ball or ring.
-//!
 //! A ball cut by a plane has the same edge as the cap that was cut off, and both are
 //! solids. Where a choice like this is left, the marks of the file make it if with them
-//! every face looks out of the material and every loop goes round its face. If one does
-//! not, or if two lines disagree, nothing is sure, and the face is named.
+//! every face looks out of the material and every loop goes round its face.
+//!
+//! In a file with a wrong mark somewhere, a face with a choice is taken as its own marks
+//! have it if it then runs on smoothly from the face beside it. Folded back along their
+//! edge, the two would leave the solid or the gap no thickness there. That is rare, but a
+//! rod with a pocket as round as itself in its end is so.
+//!
+//! Where neither tells, or where two lines disagree, nothing is sure, and the face is
+//! named.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +33,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::Side;
 use super::geom::{Surface, V, cross, dist, dot, norm};
-use super::solid::{Pass, Place, Read, Solid, rays};
+use super::solid::{Edge, Pass, Place, Read, Solid, rays};
 
 /// What has to be turned so that a face looks out of the material with its loops
 /// round it.
@@ -232,13 +234,11 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     }
     read.charge(dec)?;
     if let Some(sides) = as_marked(&read, &regions, dec)? {
-        let folded = smooth(&read, &regions)
-            .into_iter()
-            .find(|table| !table.rows.iter().any(|row| !row.values().any(|part| *part)));
-        return Ok(match folded {
-            Some(table) => unsure(
-                table.face,
-                "as the file marks it, it folds back on the face beside it along their edge",
+        return Ok(match all_but_a_round(&read, &regions) {
+            Some(face) => unsure(
+                face,
+                "as the file marks it, it is all of its ball or ring but the round between \
+                 the faces beside it",
             ),
             None => sides,
         });
@@ -292,17 +292,20 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
             "it could be either part of its surface, and the marks of the file do not agree";
         unsure(face, WHY)
     };
-    // Where a choice is left, the file makes it if it is right as it stands: every face
-    // looks out of the material and every loop goes round its face. With one mark wrong,
-    // nothing says that the mark on which the choice hangs is not another.
+    // Lines leave some faces a choice. A mark of this file is wrong, and nothing says that
+    // it is not the one on which the choice hangs. So two things have to say the same:
+    // that the face runs on smoothly from the one beside it, and its own marks.
+    let left = |known: &BTreeMap<usize, bool>| -> Vec<usize> {
+        let open = |face: &usize| regions[*face].either && !known.contains_key(&(count + face));
+        (0..count).filter(open).collect()
+    };
+    let open = left(&known);
     tables.extend(smooth(lines.read, &regions));
     if let Some(face) = narrowed(&mut tables, &mut known) {
         return Ok(chosen(face));
     }
-    let open: Vec<usize> = (0..count)
-        .filter(|face| regions[*face].either && !known.contains_key(&(count + face)))
-        .collect();
-    for face in &open {
+    let untold = left(&known);
+    for face in &untold {
         known.entry(count + face).or_insert(false);
         if narrowed(&mut tables, &mut known).is_some() {
             return Ok(chosen(*face));
@@ -332,8 +335,9 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
                 .collect(),
         });
     }
-    if let Some(face) = open.first()
-        && turns.iter().any(|turn| !turn.is_none())
+    let wrong = |face: &&usize| !turns[**face].is_none();
+    if turns.iter().any(|turn| !turn.is_none())
+        && let Some(face) = untold.first().or(open.iter().find(wrong))
     {
         return Ok(chosen(*face));
     }
@@ -435,11 +439,71 @@ fn alone(probe: &mut Solid, regions: &mut [Region], dec: &mut Decider) -> Result
     Ok(())
 }
 
+/// Whether two faces that have one tangent plane all along an edge are on the same side of
+/// it. `None` where they meet at an angle.
+fn folded(read: &Read<'_>, edge: &Edge, pair: &[(usize, bool)]) -> Option<bool> {
+    /// The sine of the angle under which two tangent planes are one.
+    const ONE: f64 = 1e-3;
+    let [(a, way_a), (b, way_b)] = pair[..] else {
+        return None;
+    };
+    let at = |share: f64| {
+        let t = edge.range[0] + share * (edge.range[1] - edge.range[0]);
+        let (p, along) = (edge.curve.point(t), edge.curve.tangent(t)?);
+        let [m, n] = [a, b].map(|face| read.normal(face, p));
+        if norm(cross(m, n)) > ONE {
+            return None;
+        }
+        // Seen from outside a face is on the left of its loop.
+        let into = |normal: V, forward: bool| {
+            let left = cross(normal, along);
+            if forward { left } else { left.map(|x| -x) }
+        };
+        Some(dot(into(m, way_a), into(n, way_b)) > 0.0)
+    };
+    let first = at(0.5)?;
+    [0.23, 0.71]
+        .map(at)
+        .iter()
+        .all(|other| *other == Some(first))
+        .then_some(first)
+}
+
+/// A face that is marked as what a round leaves of its ball or ring.
+///
+/// A round is the part of a ball or ring that touches two faces or more, each along an
+/// edge, and runs on from each. The rest of it would fold back on all of them. No part is
+/// made so. A pocket in the end of a rod that is as round as the rod folds back on one.
+fn all_but_a_round(read: &Read<'_>, regions: &[Region]) -> Option<usize> {
+    let solid = read.solid;
+    (0..regions.len())
+        .filter(|face| regions[*face].either)
+        .find(|face| {
+            let beside: Vec<(usize, V)> = solid.faces[*face]
+                .loops
+                .iter()
+                .flatten()
+                .filter_map(|used| {
+                    let (edge, pair) = (&solid.edges[used.edge], &read.users[used.edge]);
+                    let other = pair
+                        .iter()
+                        .map(|(other, _)| *other)
+                        .find(|other| other != face)?;
+                    folded(read, edge, pair)?.then(|| (other, edge.curve.point(edge.middle())))
+                })
+                .collect();
+            // Two faces of one surface, such as the halves of a wall, are one here.
+            let off =
+                |other: usize, p: V| solid.faces[other].surface.foot(p, None).signed.abs() > 1e-5;
+            beside
+                .iter()
+                .any(|(a, p)| beside.iter().any(|(b, q)| off(*a, *q) || off(*b, *p)))
+        })
+}
+
 /// What the edges along which two faces touch smoothly say of a face that could be either
 /// part of its surface: the two run on across the edge.
 fn smooth(read: &Read<'_>, regions: &[Region]) -> Vec<Table> {
-    /// The sine of the angle under which two tangent planes are one.
-    const ONE: f64 = 1e-3;
     let (solid, count) = (read.solid, regions.len());
     let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); solid.edges.len()];
     for (face, own) in solid.faces.iter().enumerate().take(count) {
@@ -449,29 +513,13 @@ fn smooth(read: &Read<'_>, regions: &[Region]) -> Vec<Table> {
     }
     let mut out = Vec::new();
     for (edge, pair) in solid.edges.iter().zip(&users) {
-        let [(a, way_a), (b, way_b)] = pair[..] else {
+        let [(a, _), (b, _)] = pair[..] else {
             continue;
         };
         if a == b || !regions[a].either && !regions[b].either {
             continue;
         }
-        // Whether both faces are on one side of the edge, at some places of it.
-        let folded = |share: f64| {
-            let t = edge.range[0] + share * (edge.range[1] - edge.range[0]);
-            let (p, along) = (edge.curve.point(t), edge.curve.tangent(t)?);
-            let [m, n] = [a, b].map(|face| read.normal(face, p));
-            if norm(cross(m, n)) > ONE {
-                return None;
-            }
-            // Seen from outside a face is on the left of its loop.
-            let into = |normal: V, forward: bool| {
-                let left = cross(normal, along);
-                if forward { left } else { left.map(|x| -x) }
-            };
-            Some(dot(into(m, way_a), into(n, way_b)) > 0.0)
-        };
-        let places = [0.23, 0.5, 0.71].map(folded);
-        let (Some(folded), true) = (places[0], places.iter().all(|at| *at == places[0])) else {
+        let Some(folded) = folded(read, edge, pair) else {
             continue;
         };
         let rows = match (regions[a].either, regions[b].either) {

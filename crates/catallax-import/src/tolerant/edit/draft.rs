@@ -30,7 +30,7 @@ use catallax_recipe::FaceRef;
 use super::boolean::{Known, Stay, arrange, finish, through, touching};
 use super::gate::{self, Kept};
 use super::geom::{
-    Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mid, mul, norm, sub,
+    Bounds, Curve, Frame, Patch, Surface, Uv, V, add, along, cross, dist, dot, mid, mul, norm, sub,
     unit,
 };
 use super::level::{self, FIT};
@@ -573,7 +573,35 @@ impl<'a> Tilted<'a> {
     /// faces that go on into each other say little of where along them it is.
     /// Otherwise it is followed, and where that leads nowhere it is looked for on
     /// the curves that two of the faces share.
+    ///
+    /// A corner of a tilted wall and a face that it went on into is looked for from
+    /// where the wall comes down on that face now. "None" where it does not.
     fn met(
+        &self,
+        v: usize,
+        faces: &[usize],
+        dec: &mut Decider,
+    ) -> Result<Option<(V, f64)>, Refusal> {
+        let old = self.read.solid.vertices[v];
+        let mut best: Option<(V, f64)> = None;
+        for start in self.beginnings(v, faces) {
+            let Some(start) = start else {
+                continue;
+            };
+            let found = self.met_from(v, start, faces, dec)?;
+            let good = |off: f64| off <= self.give(old.tol);
+            let better = best.is_none_or(|(p, off)| match (good(found.1), good(off)) {
+                (true, true) => dist(found.0, old.p) < dist(p, old.p),
+                (new, own) => new && !own || new == own && found.1 < off,
+            });
+            if better {
+                best = Some(found);
+            }
+        }
+        Ok(best)
+    }
+
+    fn met_from(
         &self,
         v: usize,
         start: V,
@@ -667,9 +695,12 @@ impl<'a> Tilted<'a> {
         Ok(sections(a, b, &place, &[], dec)?.curves)
     }
 
-    /// Where the search for a corner starts.
-    fn beginning(&self, v: usize) -> Result<V, Refusal> {
+    /// Where the search for a corner of some faces starts: beside the old one, or
+    /// where a tilted wall comes down on a face that it went on into, for each such
+    /// face. "None" where it does not come down on one.
+    fn beginnings(&self, v: usize, faces: &[usize]) -> Vec<Option<V>> {
         let read = self.read;
+        let mut out = Vec::new();
         for (edge, e) in read.solid.edges.iter().enumerate() {
             let Some(k) = e.ends.iter().position(|own| *own == v) else {
                 continue;
@@ -677,15 +708,19 @@ impl<'a> Tilted<'a> {
             let [(a, _), (b, _)] = read.users[edge][..] else {
                 continue;
             };
-            if self.new.contains_key(&a) == self.new.contains_key(&b) || !self.smooth(edge, a, b) {
+            if ![a, b].iter().all(|f| faces.contains(f))
+                || self.new.contains_key(&a) == self.new.contains_key(&b)
+                || !self.smooth(edge, a, b)
+            {
                 continue;
             }
             let stays = if self.new.contains_key(&a) { b } else { a };
-            return self
-                .onto(edge, e.range[k], stays)
-                .ok_or_else(|| left(read.solid.vertices[v].p));
+            out.push(self.onto(edge, e.range[k], stays));
         }
-        Ok(read.solid.vertices[v].p)
+        if out.is_empty() {
+            out.push(Some(read.solid.vertices[v].p));
+        }
+        out
     }
 
     /// The faces round each corner of a vertex. A vertex at which the body touches
@@ -764,12 +799,10 @@ impl<'a> Tilted<'a> {
         let mut partings: BTreeMap<usize, Vec<Parting>> = BTreeMap::new();
         for &v in &moved {
             dec.charge_work(64)?;
-            let start = self.beginning(v)?;
             for (k, fan) in self.fans(v).into_iter().enumerate() {
                 let own = if k == 0 { Some(v) } else { None };
                 let mut parted = Vec::new();
-                let place = (v, start);
-                self.corner(place, fan, own, &mut out, &mut stands, &mut parted, dec)?;
+                self.corner(v, fan, own, &mut out, &mut stands, &mut parted, dec)?;
                 partings.entry(v).or_default().extend(parted);
             }
         }
@@ -872,7 +905,7 @@ impl<'a> Tilted<'a> {
     #[allow(clippy::too_many_arguments)]
     fn corner(
         &self,
-        (v, start): (usize, V),
+        v: usize,
         mut fan: Fan,
         mut own: Option<usize>,
         out: &mut Solid,
@@ -900,8 +933,9 @@ impl<'a> Tilted<'a> {
             Err(k) => partings[k].ends[1] = at,
         };
         loop {
-            let (p, off) = self.met(v, start, &fan.faces, dec)?;
-            // TRACE "corner {v} {} start {} -> {} off {off:.2e} faces {:?}", at(old.p), at(start), at(p), fan.faces
+            let met = self.met(v, &fan.faces, dec)?;
+            // TRACE "corner {v} {} -> {:?} faces {:?}", at(old.p), met, fan.faces
+            let (p, off) = met.unwrap_or((old.p, f64::INFINITY));
             let n = fan.faces.len();
             if off <= give || n <= 3 {
                 if off > give {
@@ -918,10 +952,15 @@ impl<'a> Tilted<'a> {
             let mut ear: Option<(f64, usize, V)> = None;
             for i in 0..n {
                 let [a, b, c] = [(i + n - 1) % n, i, (i + 1) % n].map(|k| fan.faces[k]);
-                let (p, off) = self.met(v, start, &[a, b, c], dec)?;
+                if a == c {
+                    continue;
+                }
+                let Some((p, off)) = self.met(v, &[a, b, c], dec)? else {
+                    continue;
+                };
                 let lean = norm(cross(self.normal(a, p), self.normal(c, p)));
-                let far = dist(p, start);
-                if off <= give && a != c && lean > SMOOTH && ear.is_none_or(|best| far < best.0) {
+                let far = dist(p, old.p);
+                if off <= give && lean > SMOOTH && ear.is_none_or(|best| far < best.0) {
                     ear = Some((far, i, p));
                 }
             }
@@ -1248,7 +1287,13 @@ struct Breaks {
     pairs: BTreeSet<(usize, usize)>,
 }
 
-fn breaks(cycle: &Cycle, read: &Read<'_>, dec: &mut Decider) -> Result<Breaks, Refusal> {
+/// Finds where the tilted boundary runs through itself. Two faces that did so in
+/// the body as it was given are left as they are: no tilt made them.
+fn breaks(
+    cycle: &Cycle,
+    [before, read]: [&Read<'_>; 2],
+    dec: &mut Decider,
+) -> Result<Breaks, Refusal> {
     let mut out = Breaks {
         faces: BTreeSet::new(),
         pairs: BTreeSet::new(),
@@ -1256,37 +1301,28 @@ fn breaks(cycle: &Cycle, read: &Read<'_>, dec: &mut Decider) -> Result<Breaks, R
     for edge in &cycle.folded {
         out.faces.extend(read.users[*edge].iter().map(|u| u.0));
     }
-    let mut pair = |out: &mut Breaks, a: usize, b: usize| {
+    let pair = |out: &mut Breaks, a: usize, b: usize| {
         if a != b {
             out.faces.extend([a, b]);
             out.pairs.insert((a.min(b), a.max(b)));
         }
-    };
-    // Two faces that go on into each other do not go through each other beside
-    // the edge where they do.
-    let goes_on = |a: usize, b: usize| {
-        let mut uses = read.solid.faces[a].loops.iter().flatten();
-        uses.any(|u| {
-            let e = &read.solid.edges[u.edge];
-            let p = e.curve.point(e.middle());
-            read.users[u.edge].iter().any(|user| user.0 == b)
-                && norm(cross(read.normal(a, p), read.normal(b, p))) < SMOOTH
-        })
     };
     for &a in &cycle.changed {
         for b in 0..read.solid.faces.len() {
             if b == a
                 || b < a && cycle.changed.contains(&b)
                 || !read.boxes[a].meets(&read.boxes[b])
-                || goes_on(a, b)
+                || goes_on(read, a, b)
             {
                 continue;
             }
-            if through(read, [a, b], &read.boxes[a], dec)?.is_some() {
+            if through(read, [a, b], &read.boxes[a], dec)?.is_some()
+                && through(before, [a, b], &before.boxes[a], dec)?.is_none()
+            {
                 pair(&mut out, a, b);
             }
         }
-        // Where two edges of a flat face cross, the faces beyond them do too.
+        // Where two edges of a face cross, the faces beyond them do too.
         for [e, g] in crossed(read, a) {
             out.faces.insert(a);
             let beyond = |edge: usize| {
@@ -1301,20 +1337,30 @@ fn breaks(cycle: &Cycle, read: &Read<'_>, dec: &mut Decider) -> Result<Breaks, R
     Ok(out)
 }
 
-/// The edges of a flat face that cross each other away from their corners.
+/// Whether two faces go on into each other along an edge. Beside it they do not go
+/// through each other, however near they stay.
+fn goes_on(read: &Read<'_>, a: usize, b: usize) -> bool {
+    let mut uses = read.solid.faces[a].loops.iter().flatten();
+    uses.any(|u| {
+        let e = &read.solid.edges[u.edge];
+        let p = e.curve.point(e.middle());
+        read.users[u.edge].iter().any(|user| user.0 == b)
+            && norm(cross(read.normal(a, p), read.normal(b, p))) < SMOOTH
+    })
+}
+
+/// The edges of a face that cross each other away from their corners.
 fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
-    let f = &read.solid.faces[face];
-    let Some(frame) = f.surface.plane_frame() else {
+    let Some(plan) = Plan::of(read, face) else {
         return Vec::new();
     };
-    let edges: Vec<usize> = f.loops.iter().flatten().map(|u| u.edge).collect();
-    let flat = |p: V| {
-        let l = frame.local(p);
-        [l[0], l[1]]
-    };
-    let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
-        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
-    };
+    let edges: Vec<usize> = read.solid.faces[face]
+        .loops
+        .iter()
+        .flatten()
+        .map(|u| u.edge)
+        .collect();
+    let side = |a: Uv, b: Uv, p: Uv| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
     let mut out = Vec::new();
     for (i, &e) in edges.iter().enumerate() {
         for &g in &edges[i + 1..] {
@@ -1327,9 +1373,11 @@ fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
             let common: Vec<V> = common.map(|v| read.solid.vertices[*v].p).collect();
             let near = 1e-5 + 4.0 * (c.sag + d.sag);
             let crosses = c.p.windows(2).any(|s| {
-                let [a, b] = [flat(s[0]), flat(s[1])];
+                let a = plan.flat(s[0], plan.seed);
+                let b = plan.flat(s[1], a);
                 d.p.windows(2).any(|w| {
-                    let [p, q] = [flat(w[0]), flat(w[1])];
+                    let p = plan.flat(w[0], a);
+                    let q = plan.flat(w[1], p);
                     side(a, b, p) * side(a, b, q) < 0.0
                         && side(p, q, a) * side(p, q, b) < 0.0
                         && !common.iter().any(|v| {
@@ -1346,59 +1394,137 @@ fn crossed(read: &Read<'_>, face: usize) -> Vec<[usize; 2]> {
     out
 }
 
-/// How often each place of a flat face's plane is in the face, by its outline
-/// alone: an outline that crosses itself has places it goes round the other way.
+/// A face's surface laid flat: a plane as it is, any other by its parameters, each
+/// in the length it has at the middle of the face.
+struct Plan {
+    surface: Arc<Surface>,
+    /// Whether the face looks the way of the surface's own normal.
+    same: bool,
+    scale: Uv,
+    /// How far the first goes in one turn.
+    turn: Option<f64>,
+    /// A place of the face, for the turn to count from.
+    seed: Uv,
+}
+
+impl Plan {
+    /// "None" where a parameter has no length, as at a tip.
+    fn of(read: &Read<'_>, face: usize) -> Option<Self> {
+        let f = &read.solid.faces[face];
+        let u = f.loops.first()?.first()?;
+        let e = &read.solid.edges[u.edge];
+        let uv = f.surface.foot(e.curve.point(e.middle()), None).uv;
+        let (_, du, dv) = f.surface.at(uv);
+        let scale = [norm(du), norm(dv)];
+        let turn = f.surface.periods()[0].map(|turn| turn * scale[0]);
+        scale.iter().all(|s| *s > 1e-6).then(|| Self {
+            surface: Arc::clone(&f.surface),
+            same: f.same,
+            scale,
+            turn,
+            seed: [uv[0] * scale[0], uv[1] * scale[1]],
+        })
+    }
+
+    /// The place of a point, on the turn that is nearest another place.
+    fn flat(&self, p: V, near: Uv) -> Uv {
+        let seed = [near[0] / self.scale[0], near[1] / self.scale[1]];
+        let uv = self.surface.foot(p, Some(seed)).uv;
+        [uv[0] * self.scale[0], uv[1] * self.scale[1]]
+    }
+
+    /// The way the face looks at a point of it.
+    fn normal(&self, p: V) -> V {
+        let n = self.surface.foot(p, None).normal;
+        if self.same { n } else { mul(n, -1.0) }
+    }
+}
+
+/// How often each place of a face's surface is in the face, by its outline alone:
+/// an outline that crosses itself has places it goes round the other way.
 struct Outline {
-    /// Up the face's outward normal.
-    frame: Frame,
-    /// The corners of each boundary's chords, and how near to the chord from each
-    /// nothing is told.
-    rows: Vec<Vec<([f64; 2], f64)>>,
+    plan: Plan,
+    /// The chords of the boundaries, and how near to each nothing is told.
+    chords: Vec<([Uv; 2], f64)>,
+    /// The least and the greatest of each parameter.
+    span: [Uv; 2],
 }
 
 impl Outline {
     fn of(read: &Read<'_>, face: usize) -> Option<Self> {
-        let f = &read.solid.faces[face];
-        let own = f.surface.plane_frame()?;
-        let up = if f.same { own.z } else { mul(own.z, -1.0) };
-        let frame = Frame::new(own.o, up, Some(own.x))?;
-        let rows = f.loops.iter().map(|row| {
-            let mut all = Vec::new();
+        let plan = Plan::of(read, face)?;
+        let mut chords = Vec::new();
+        let mut span = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for row in &read.solid.faces[face].loops {
+            let mut last = plan.seed;
             for u in row {
                 let e = &read.solid.edges[u.edge];
-                let (points, sag) = match &*e.curve {
-                    Curve::Line { .. } => (e.range.map(|t| e.curve.point(t)).to_vec(), 0.0),
-                    _ => {
-                        let fine = Chords::of(e, 1e-4);
-                        (fine.p, 2.0 * fine.sag)
-                    }
-                };
-                let near = 1e-6 + e.tol + sag;
-                let place = |p: &V| {
-                    let l = frame.local(*p);
-                    ([l[0], l[1]], near)
-                };
-                if u.forward {
-                    all.extend(points.iter().map(place));
+                let straight = matches!(*plan.surface, Surface::Plane(_))
+                    && matches!(*e.curve, Curve::Line { .. });
+                let (mut points, sag) = if straight {
+                    (e.range.map(|t| e.curve.point(t)).to_vec(), 0.0)
                 } else {
-                    all.extend(points.iter().rev().map(place));
+                    let fine = Chords::of(e, 1e-4);
+                    (fine.p, 2.0 * fine.sag)
+                };
+                if !u.forward {
+                    points.reverse();
                 }
+                let near = 1e-6 + e.tol + sag;
+                let mut from = plan.flat(points[0], last);
+                for p in &points[1..] {
+                    let to = plan.flat(*p, from);
+                    chords.push(([from, to], near));
+                    for i in 0..2 {
+                        span[0][i] = span[0][i].min(from[i].min(to[i]));
+                        span[1][i] = span[1][i].max(from[i].max(to[i]));
+                    }
+                    from = to;
+                }
+                last = from;
             }
-            all
-        });
-        let rows = rows.collect();
-        Some(Self { frame, rows })
+        }
+        // A face all the way round has its boundaries on any turn.
+        if let Some(turn) = plan.turn
+            && span[1][0] - span[0][0] > 0.9 * turn
+        {
+            let middle = 0.5 * (span[0][0] + span[1][0]);
+            span[0][0] = middle - 0.5 * turn;
+            span[1][0] = middle + 0.5 * turn;
+        }
+        Some(Self { plan, chords, span })
     }
 
-    /// How often the outline goes round a point of the plane, anticlockwise from
-    /// above. "None" beside the outline.
+    fn whole_turn(&self) -> bool {
+        let long = self.span[1][0] - self.span[0][0];
+        self.plan
+            .turn
+            .is_some_and(|turn| long >= turn * (1.0 - 1e-9))
+    }
+
+    /// How often the outline goes round a point of the surface, anticlockwise seen
+    /// from outside. "None" beside the outline.
+    ///
+    /// Counted along the second parameter, up from the point: a boundary passed
+    /// that runs back along the first one has the point on its left. So two rims
+    /// that go all the way round have what is between them.
     fn round(&self, p: V) -> Option<i32> {
-        let l = self.frame.local(p);
+        let l = self.plan.flat(p, self.plan.seed);
         let mut count = 0;
-        for row in &self.rows {
-            for (k, (a, near)) in row.iter().enumerate() {
-                let (b, _) = row[(k + 1) % row.len()];
-                let (d, e) = ([b[0] - a[0], b[1] - a[1]], [l[0] - a[0], l[1] - a[1]]);
+        for ([a, b], near) in &self.chords {
+            let turns = match self.plan.turn {
+                Some(turn) => {
+                    let first = ((a[0].min(b[0]) - near - l[0]) / turn).ceil();
+                    let last = ((a[0].max(b[0]) + near - l[0]) / turn).floor();
+                    (first as i32..=last as i32)
+                        .map(|k| f64::from(k) * turn)
+                        .collect()
+                }
+                None => vec![0.0],
+            };
+            for turn in turns {
+                let q = [l[0] + turn, l[1]];
+                let (d, e) = ([b[0] - a[0], b[1] - a[1]], [q[0] - a[0], q[1] - a[1]]);
                 let long = d[0] * d[0] + d[1] * d[1];
                 let s = if long > 0.0 {
                     ((e[0] * d[0] + e[1] * d[1]) / long).clamp(0.0, 1.0)
@@ -1409,14 +1535,123 @@ impl Outline {
                     return None;
                 }
                 let left = d[0] * e[1] - d[1] * e[0] > 0.0;
-                if a[1] <= l[1] && b[1] > l[1] && left {
+                if a[0] > q[0] && b[0] <= q[0] && left {
                     count += 1;
-                } else if a[1] > l[1] && b[1] <= l[1] && !left {
+                } else if a[0] <= q[0] && b[0] > q[0] && !left {
                     count -= 1;
                 }
             }
         }
-        Some(count)
+        Some(if self.plan.same { count } else { -count })
+    }
+
+    /// Where a line goes through the face's surface near its outline: how far
+    /// along, how often the outline goes round the place, and whether the line
+    /// leaves the material there. "None" where it grazes one or passes beside the
+    /// outline.
+    fn passes(
+        &self,
+        [o, way]: [V; 2],
+        far: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<(f64, i32, bool)>>, Refusal> {
+        let line = Curve::Line { o, d: way };
+        let mut out = Vec::new();
+        for hit in crossings(&line, [-far, far], &self.plan.surface, 1e-9, dec)? {
+            let p = line.point(hit.t);
+            let lean = dot(self.plan.normal(p), way);
+            let Some(round) = self.round(p) else {
+                return Ok(None);
+            };
+            if round == 0 {
+                continue;
+            }
+            if lean.abs() < 1e-3 {
+                return Ok(None);
+            }
+            out.push((hit.t, round, lean > 0.0));
+        }
+        Ok(Some(out))
+    }
+
+    /// The part of the surface that holds the outline, with some room: its corners
+    /// and edges go to a solid, and its boundaries are returned. "None" where a
+    /// side of it is a point.
+    fn sheet(&self, room: f64, out: &mut Solid) -> Option<Vec<Vec<Use>>> {
+        let Plan {
+            surface,
+            same,
+            scale,
+            ..
+        } = &self.plan;
+        let limits = match &**surface {
+            Surface::Patch(patch) => patch.domain(),
+            Surface::Revolution { range, .. } => [[f64::NEG_INFINITY, f64::INFINITY], *range],
+            Surface::Sphere { .. } => [[f64::NEG_INFINITY, f64::INFINITY], [-1.5, 1.5]],
+            _ => [[f64::NEG_INFINITY, f64::INFINITY]; 2],
+        };
+        let whole = self.whole_turn();
+        let [low, high] = [0, 1].map(|k| -> Uv {
+            std::array::from_fn(|i| {
+                let room = match (i, k) {
+                    (0, _) if whole => 0.0,
+                    (_, 0) => -room,
+                    _ => room,
+                };
+                ((self.span[k][i] + room) / scale[i]).clamp(limits[i][0], limits[i][1])
+            })
+        });
+        let mut edge = |out: &mut Solid, curve: Curve, range: Uv, ends: [usize; 2]| {
+            out.edges.push(Edge {
+                curve: Arc::new(curve),
+                range,
+                ends,
+                tol: 0.0,
+            });
+            out.edges.len() - 1
+        };
+        let mut vertex = |out: &mut Solid, uv: Uv| {
+            let p = surface.point(uv);
+            out.vertices.push(Vertex { p, tol: 1e-9 });
+            out.vertices.len() - 1
+        };
+        let along = [low[1], high[1]].map(|v| surface.iso(0, v));
+        let [Some(below), Some(above)] = along else {
+            return None;
+        };
+        let forward = |edge: usize, forward: bool| Use { edge, forward };
+        let mut rows = if whole {
+            let [a, b] = [low[1], high[1]].map(|v| vertex(out, [low[0], v]));
+            let below = edge(out, below, [low[0], high[0]], [a, a]);
+            let above = edge(out, above, [low[0], high[0]], [b, b]);
+            vec![vec![forward(below, true)], vec![forward(above, false)]]
+        } else {
+            let sides = [low[0], high[0]].map(|u| surface.iso(1, u));
+            let [Some(left), Some(right)] = sides else {
+                return None;
+            };
+            let [a, b, c, d] =
+                [low, [high[0], low[1]], high, [low[0], high[1]]].map(|uv| vertex(out, uv));
+            let below = edge(out, below, [low[0], high[0]], [a, b]);
+            let right = edge(out, right, [low[1], high[1]], [b, c]);
+            let above = edge(out, above, [low[0], high[0]], [d, c]);
+            let left = edge(out, left, [low[1], high[1]], [a, d]);
+            vec![vec![
+                forward(below, true),
+                forward(right, true),
+                forward(above, false),
+                forward(left, false),
+            ]]
+        };
+        if !same {
+            for row in &mut rows {
+                row.reverse();
+                for u in row {
+                    u.forward = !u.forward;
+                }
+            }
+        }
+        Some(rows)
     }
 }
 
@@ -1430,52 +1665,70 @@ struct Sides {
     turned: bool,
 }
 
+/// Directions to read both sides of a place along.
+fn ways() -> impl Iterator<Item = V> {
+    let own: Vec<V> = rays().collect();
+    let more: Vec<V> = (0..own.len())
+        .flat_map(|i| {
+            let next = own[(i + 2) % own.len()];
+            let own = own[i];
+            [0.61, -1.37].map(move |s| along(own, next, s))
+        })
+        .filter_map(unit)
+        .collect();
+    own.into_iter().chain(more)
+}
+
 /// Reads both sides of a place on a face along a line. "None" where no line tells.
 fn sides(
     read: &Read<'_>,
-    flats: &BTreeMap<usize, Outline>,
+    sheets: &BTreeMap<usize, Outline>,
     face: usize,
     p: V,
     dec: &mut Decider,
 ) -> Result<Option<Sides>, Refusal> {
     let near = 1e-5;
+    let far = 2.0 * read.bounds.size() + 1.0;
     let mut told: Option<Sides> = None;
-    'ways: for way in rays() {
-        let tame = (0..read.solid.faces.len()).filter(|f| !flats.contains_key(f));
+    let mut asked = 0;
+    'ways: for way in ways() {
+        // Every line is asked for a part that is turned over, as only some of them
+        // come to one, but no more than this many that tell.
+        if asked == 7 {
+            break;
+        }
+        let tame = (0..read.solid.faces.len()).filter(|f| !sheets.contains_key(f));
         let Some(passes) = read.passes_of(tame, p, way, f64::NEG_INFINITY, dec)? else {
             continue;
         };
-        let mut all: Vec<(f64, usize, i32)> = passes
+        // How far along, the face, how often it is there, and whether the line
+        // leaves the material there.
+        let mut all: Vec<(f64, usize, i32, bool)> = passes
             .iter()
-            .map(|pass| (pass.t, pass.face, if pass.lean > 0.0 { 1 } else { -1 }))
+            .map(|pass| (pass.t, pass.face, 1, pass.lean > 0.0))
             .collect();
-        for (f, outline) in flats {
-            let frame = &outline.frame;
-            let lean = dot(way, frame.z);
-            if lean.abs() < 1e-3 {
-                continue 'ways;
-            }
-            let t = dot(sub(frame.o, p), frame.z) / lean;
-            let Some(round) = outline.round(along(p, way, t)) else {
+        for (f, outline) in sheets {
+            let Some(passes) = outline.passes([p, way], far, dec)? else {
                 continue 'ways;
             };
-            if round != 0 {
-                all.push((t, *f, if lean > 0.0 { round } else { -round }));
-            }
+            all.extend(
+                passes
+                    .into_iter()
+                    .map(|(t, round, leaves)| (t, *f, round, leaves)),
+            );
         }
         let here: Vec<_> = all.iter().filter(|pass| pass.0.abs() <= near).collect();
-        let [(_, own, count)] = here[..] else {
+        let [&(_, own, _, leaves)] = here[..] else {
             continue;
         };
-        if *own != face {
+        if own != face {
             continue;
         }
-        let deep = |from: f64| -> i32 { all.iter().filter(|q| q.0 > from).map(|q| q.2).sum() };
-        let (before, after) = (deep(-near), deep(near));
-        let leaves = match flats.get(own) {
-            Some(outline) => dot(way, outline.frame.z) > 0.0,
-            None => *count > 0,
+        let deep = |from: f64| -> i32 {
+            let after = all.iter().filter(|q| q.0 > from);
+            after.map(|q| if q.3 { q.2 } else { -q.2 }).sum()
         };
+        let (before, after) = (deep(-near), deep(near));
         let deep = if leaves {
             [before, after]
         } else {
@@ -1487,11 +1740,8 @@ fn sides(
             .iter()
             .filter(|q| q.0 * inward > near)
             .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-        let turned = next.is_some_and(|(t, f, _)| {
-            let round = |outline: &Outline| outline.round(along(p, way, *t));
-            flats.get(f).and_then(round).is_some_and(|round| round < 0)
-        });
-        // Every line is asked, as only some of them come to such a part.
+        let turned = next.is_some_and(|q| q.2 < 0);
+        asked += 1;
         match &mut told {
             Some(told) => told.turned |= turned,
             None => told = Some(Sides { deep, turned }),
@@ -1505,60 +1755,28 @@ fn sides(
 
 /// What a boundary that runs through itself goes round once.
 ///
-/// A tilt may leave a flat face with an outline that crosses itself: the side of a
-/// box whose bevel is swallowed. So a changed flat face is cut out of its plane by
-/// all that meets it there, and its outline only says how often each part is in it.
+/// A tilt may leave a face with an outline that crosses itself: the side of a box
+/// whose bevel is swallowed. So a face that is cut or turned over is cut out of its
+/// surface by all that meets it there, and its outline only says how often each
+/// part is in it.
 fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Solid, Refusal> {
     let whole = read.solid;
-    let mut flats: BTreeMap<usize, Outline> = BTreeMap::new();
-    for &face in &breaks.faces {
-        if let Some(outline) = Outline::of(read, face) {
-            flats.insert(face, outline);
-        }
-    }
     let mut sheets = whole.clone();
-    for (face, outline) in &flats {
-        let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-        for (p, _) in outline.rows.iter().flatten() {
-            for i in 0..2 {
-                span[i] = [span[i][0].min(p[i]), span[i][1].max(p[i])];
-            }
+    let mut outlines: BTreeMap<usize, Outline> = BTreeMap::new();
+    for &face in &breaks.faces {
+        let Some(outline) = Outline::of(read, face) else {
+            continue;
+        };
+        let room = 0.05 + 1e-2 * read.boxes[face].size();
+        if let Some(rows) = outline.sheet(room, &mut sheets) {
+            sheets.faces[face].loops = rows;
+            sheets.faces[face].points.clear();
+            outlines.insert(face, outline);
         }
-        let wide = 0.05 + 1e-2 * read.boxes[*face].size();
-        let first = sheets.vertices.len();
-        for [i, j] in [[0, 0], [1, 0], [1, 1], [0, 1]] {
-            let out = |k: usize| if k == 0 { -wide } else { wide };
-            let p = outline
-                .frame
-                .point([span[0][i] + out(i), span[1][j] + out(j), 0.0]);
-            sheets.vertices.push(Vertex { p, tol: 0.0 });
-        }
-        let mut row = Vec::new();
-        for k in 0..4 {
-            let ends = [first + k, first + (k + 1) % 4];
-            let [a, b] = ends.map(|v| sheets.vertices[v].p);
-            let long = dist(a, b);
-            row.push(Use {
-                edge: sheets.edges.len(),
-                forward: true,
-            });
-            sheets.edges.push(Edge {
-                curve: Arc::new(Curve::Line {
-                    o: a,
-                    d: mul(sub(b, a), 1.0 / long),
-                }),
-                range: [0.0, long],
-                ends,
-                tol: 0.0,
-            });
-        }
-        let f = &mut sheets.faces[*face];
-        f.surface = Arc::new(Surface::Plane(outline.frame));
-        f.same = true;
-        f.loops = vec![row];
     }
-    // The edges a flat face shares with one that is no such sheet lie in it. The
-    // others are where two sheets cross.
+    // An edge between a sheet and a face that is none lies in the sheet. Two sheets
+    // cross in the edge between them, but for two that go on into each other: they
+    // share no curve that a search would find.
     let mut laid = Vec::new();
     let mut linked: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut beside: BTreeMap<(usize, usize), Known> = BTreeMap::new();
@@ -1586,12 +1804,14 @@ fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Sol
             if !edges.is_empty() {
                 linked.insert(pair);
             }
-            let sheet = [a, b].map(|f| flats.contains_key(&f));
-            if sheet == [true, true] || edges.is_empty() && sheet != [false, false] {
+            let sheet = [a, b].map(|f| outlines.contains_key(&f));
+            if sheet == [true, true] && !goes_on(read, a, b)
+                || edges.is_empty() && sheet != [false, false]
+            {
                 continue;
             }
-            for flat in [a, b].into_iter().filter(|f| flats.contains_key(f)) {
-                laid.extend(edges.iter().map(|edge| (*edge, flat)));
+            for sheet in [a, b].into_iter().filter(|f| outlines.contains_key(f)) {
+                laid.extend(edges.iter().map(|edge| (*edge, sheet)));
             }
             let known = Known {
                 edges,
@@ -1604,23 +1824,23 @@ fn once_round(read: &Read<'_>, breaks: &Breaks, dec: &mut Decider) -> Result<Sol
     // The others only share a corner, or nothing.
     let apart = |a: usize, b: usize| {
         let pair = (a.min(b), a.max(b));
-        !breaks.pairs.contains(&pair) && !linked.contains(&pair)
+        !breaks.pairs.contains(&pair)
+            && !linked.contains(&pair)
+            && !(breaks.faces.contains(&a) && breaks.faces.contains(&b))
     };
     let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<Stay, Refusal> {
         for p in inside.iter().take(12) {
             // A part of a sheet that its outline goes round as often as not is no
             // part of the face.
-            match flats.get(&face).map(|outline| outline.round(*p)) {
+            match outlines.get(&face).map(|outline| outline.round(*p)) {
                 Some(None) => continue,
                 Some(Some(0)) => return Ok(Stay::Gone),
                 _ => {}
             }
-            match sides(read, &flats, face, *p, dec)? {
-                None => {}
-                Some(Sides { deep, turned }) => {
-                    let stays = deep[0] >= 1 && deep[1] <= 0 && !turned;
-                    return Ok(if stays { Stay::Kept } else { Stay::Gone });
-                }
+            if let Some(Sides { deep, turned }) = sides(read, &outlines, face, *p, dec)? {
+                let stays = deep[0] >= 1 && deep[1] <= 0 && !turned;
+                // TRACE "part of {face} at {} deep {deep:?} turned {turned}", at(*p)
+                return Ok(if stays { Stay::Kept } else { Stay::Gone });
             }
         }
         Err(refuse(
@@ -1714,6 +1934,28 @@ fn kept(solid: Solid, law: &Law, keep: Option<&[V]>, dec: &mut Decider) -> Resul
     Ok(out)
 }
 
+/// The body with no seam on the chosen faces and on those they touch. A seam bounds
+/// nothing, and would have to be moved with them. The other faces keep theirs, so
+/// that they are written as they were.
+fn opened(given: &Solid, faces: &[FaceRef], dec: &mut Decider) -> Result<Solid, Refusal> {
+    let mut out = given.clone();
+    let corners = |face: usize| -> BTreeSet<usize> {
+        let f = &given.faces[face];
+        let uses = f.loops.iter().flatten();
+        let ends = uses.flat_map(|u| given.edges[u.edge].ends);
+        ends.chain(f.points.iter().copied()).collect()
+    };
+    let chosen = level::chosen(&Read::new(given, dec)?, faces)?;
+    let near: BTreeSet<usize> = chosen.iter().flat_map(|f| corners(*f)).collect();
+    let open = level::unseamed(given);
+    for (face, open) in open.faces.into_iter().enumerate() {
+        if !corners(face).is_disjoint(&near) {
+            out.faces[face] = open;
+        }
+    }
+    Ok(out)
+}
+
 /// The flat caps that round walls close over before they come to them, and the body
 /// with a tip in place of each. The rim that such a cap ends a wall with would be
 /// past the tip, where the wall's surface goes on as another cone.
@@ -1773,7 +2015,7 @@ pub(super) fn draft(
     let law = Law::new(draft)?;
     let mut given = source.clone();
     level::joined(&mut given);
-    let whole = level::unseamed(&given);
+    let whole = opened(&given, faces, dec)?;
     let mut own = whole.clone();
     let mut new = law.sides(&own, faces, dec)?;
     let (gone, tipped) = tips(&own, &new);
@@ -1830,7 +2072,7 @@ pub(super) fn draft(
         let judged = gate::written(&made, dec)?;
         Ok((made, judged))
     };
-    let breaks = breaks(&cycle, &after, dec)?;
+    let breaks = breaks(&cycle, [&read, &after], dec)?;
     // TRACE "breaks {:?} {:?}", breaks.faces, breaks.pairs
     let made = if breaks.faces.is_empty() {
         let mut made = cycle.solid.clone();

@@ -1,34 +1,39 @@
 name: branch check
-
 on:
   push:
     branches-ignore: [main, 'release/**']
-
 permissions:
   contents: read
-
 concurrency:
   group: branch-check-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
-
 jobs:
-  light:
+  quick:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: {opt: [0, 1]}
+    env:
+      RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
+      CATALLAX_TEST_OPT_LEVEL: ${{ matrix.opt }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-          step-name: Set up Rust toolchain
+        with: {toolchain: stable}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+        with: {shared-key: trial-release}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - run: cargo nextest run --locked --workspace --release --no-run --timings
+      - run: python3 -B ci/merge-tests.py run
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'junit-${{ matrix.opt }}', path: target/nextest/ci/junit.xml, retention-days: 7}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'timings-${{ matrix.opt }}', path: target/cargo-timings, retention-days: 7}

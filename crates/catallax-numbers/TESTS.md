@@ -35,7 +35,7 @@ The working-precision suite also encloses `1/3`, `sqrt(2)` and the real root of 
 Independent directed-rounding and Sturm-oracle checks run in default CI. To run the directed-rounding check separately:
 
 ```sh
-cargo test -p catallax-numbers --test enclosures oracle_directed_rounding_smoke
+cargo test -p catallax-numbers --test suite enclosures::oracle_directed_rounding_smoke
 ```
 
 The benchmark retains its explicit opt-in:

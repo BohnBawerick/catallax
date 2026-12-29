@@ -16,7 +16,7 @@ Run the wrapper through `control-catallax.py run` with `--source recipe`, `--sou
 
 Repeat field and comparison requests with `--workers 1`, `2` and `4`, separate outputs and `--fresh`. Compare manifests and work through the driver's `compare` command; also byte-compare the field OBJ files. Replay each exported `question.json` and require the same outputs and original allowance.
 
-`cargo test --release -p catallax-compare --test import_step` generates public box, cylinder, cone (45 degrees, other radian and degree angles, and pointed), sphere (including the `VERTEX_LOOP` form) and torus source fixtures. It checks names, queries, volume, comparison, recorded cone tolerances, nonconvex planar membership and refusals.
+`cargo test --release -p catallax-compare --test suite import_step::` generates public box, cylinder, cone (45 degrees, other radian and degree angles, and pointed), sphere (including the `VERTEX_LOOP` form) and torus source fixtures. It checks names, queries, volume, comparison, recorded cone tolerances, nonconvex planar membership and refusals.
 
 ## Coverage
 

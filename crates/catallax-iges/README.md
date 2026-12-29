@@ -159,7 +159,7 @@ The explicitly ignored test only generates files for the separate native checker
 
 ```sh
 CATALLAX_IGES_FIXTURES=/tmp/iges-fixtures cargo test --release -p catallax-iges \
-  --test contract write_readback_fixtures -- --ignored
+  --test suite contract::write_readback_fixtures -- --ignored
 python3 crates/catallax-iges/tests/readback.py /tmp/iges-fixtures
 ```
 

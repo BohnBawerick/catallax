@@ -28,6 +28,7 @@ use catallax_numbers::{Decider, Refusal};
 use catallax_recipe::FaceRef;
 
 use super::boolean::{Known, Stay, arrange, finish, through, touching};
+use super::gate::{self, Kept};
 use super::geom::{
     Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mid, mul, norm, sub, unit,
 };
@@ -35,7 +36,7 @@ use super::level::{self, FIT};
 use super::push::{Hold, Old, Run, STEPS, anew, settle, share};
 use super::section::sections;
 use super::sheet::JOINT;
-use super::solid::{Edge, Read, Solid, Use, Vertex, depth, rays, refuse};
+use super::solid::{Edge, Read, Solid, Use, Vertex, rays, refuse};
 
 /// Refusal code of a draft that has no result.
 pub(super) const CODE: &str = "tolerant.draft";
@@ -784,7 +785,7 @@ impl<'a> Tilted<'a> {
             });
             fan.tips[before] = Err(partings.len() - 1);
             fan.faces.remove(i);
-            fan.tips.remove(i);
+            let _ = fan.tips.remove(i);
         }
     }
 
@@ -938,7 +939,7 @@ impl<'a> Tilted<'a> {
         } else {
             self.followed(mid(ends[0], ends[1]), &[a, b]).0
         };
-        let limits = [2.0 * self.reach, self.give(e.tol)];
+        let limits = [2.0 * self.reach, JOINT + 4.0 * e.tol];
         let run = anew(&surfaces[0], &surfaces[1], &old, ends, near, limits, dec)?;
         let run = run.ok_or_else(missed)?;
         let turned = turned(&run, near);
@@ -1078,78 +1079,244 @@ fn crosses(cycle: &Cycle, dec: &mut Decider) -> Result<bool, Refusal> {
     Ok(false)
 }
 
-/// What a boundary that runs through itself goes round once.
-fn once_round(cycle: &Cycle, dec: &mut Decider) -> Result<Solid, Refusal> {
-    let mut sheets = cycle.solid.clone();
-    sheets.compact();
-    // An outline that goes round the other way is that of the same face seen from
-    // its other side.
-    for i in 0..sheets.faces.len() {
-        let Some(frame) = sheets.faces[i].surface.plane_frame().copied() else {
+/// How often each place of a flat face's plane is in the face, by its outline
+/// alone: an outline that crosses itself has places it goes round the other way.
+struct Outline {
+    /// Up the face's outward normal.
+    frame: Frame,
+    rows: Vec<Vec<[f64; 2]>>,
+    /// How near to the outline nothing is told.
+    near: f64,
+}
+
+impl Outline {
+    fn of(read: &Read<'_>, face: usize) -> Option<Self> {
+        let f = &read.solid.faces[face];
+        let own = f.surface.plane_frame()?;
+        let up = if f.same { own.z } else { mul(own.z, -1.0) };
+        let frame = Frame::new(own.o, up, Some(own.x))?;
+        let mut near = 1e-6f64;
+        let rows = f.loops.iter().map(|row| {
+            let mut all = Vec::new();
+            for u in row {
+                let chords = &read.chords[u.edge];
+                near = near.max(2.0 * (chords.sag + read.solid.edges[u.edge].tol));
+                let place = |p: &V| {
+                    let l = frame.local(*p);
+                    [l[0], l[1]]
+                };
+                if u.forward {
+                    all.extend(chords.p.iter().map(place));
+                } else {
+                    all.extend(chords.p.iter().rev().map(place));
+                }
+            }
+            all
+        });
+        let rows = rows.collect();
+        Some(Self { frame, rows, near })
+    }
+
+    /// How often the outline goes round a point of the plane, anticlockwise from
+    /// above. "None" beside the outline.
+    fn round(&self, p: V) -> Option<i32> {
+        let l = self.frame.local(p);
+        let mut count = 0;
+        for row in &self.rows {
+            for (k, a) in row.iter().enumerate() {
+                let b = row[(k + 1) % row.len()];
+                let (d, e) = ([b[0] - a[0], b[1] - a[1]], [l[0] - a[0], l[1] - a[1]]);
+                let long = d[0] * d[0] + d[1] * d[1];
+                let s = if long > 0.0 {
+                    ((e[0] * d[0] + e[1] * d[1]) / long).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if (e[0] - s * d[0]).hypot(e[1] - s * d[1]) <= self.near {
+                    return None;
+                }
+                let left = d[0] * e[1] - d[1] * e[0] > 0.0;
+                if a[1] <= l[1] && b[1] > l[1] && left {
+                    count += 1;
+                } else if a[1] > l[1] && b[1] <= l[1] && !left {
+                    count -= 1;
+                }
+            }
+        }
+        Some(count)
+    }
+}
+
+/// How deep a boundary is on both sides of a place on one of its faces: on the
+/// inner side and on the outer. "None" where no line tells.
+fn sides(
+    read: &Read<'_>,
+    flats: &BTreeMap<usize, Outline>,
+    face: usize,
+    p: V,
+    dec: &mut Decider,
+) -> Result<Option<[i32; 2]>, Refusal> {
+    let near = 1e-5;
+    'ways: for way in rays() {
+        let tame = (0..read.solid.faces.len()).filter(|f| !flats.contains_key(f));
+        let Some(passes) = read.passes_of(tame, p, way, f64::NEG_INFINITY, dec)? else {
             continue;
         };
-        let held = sheets.faces[i]
-            .loops
+        let mut all: Vec<(f64, usize, i32)> = passes
             .iter()
-            .map(|row| sheets.held(row, &frame));
-        let widest = held.max_by(|a, b| a.abs().total_cmp(&b.abs()));
-        let up = if sheets.faces[i].same { 1.0 } else { -1.0 };
-        if widest.is_some_and(|held| held * up < 0.0) {
-            sheets.faces[i].same = !sheets.faces[i].same;
+            .map(|pass| (pass.t, pass.face, if pass.lean > 0.0 { 1 } else { -1 }))
+            .collect();
+        for (f, outline) in flats {
+            let frame = &outline.frame;
+            let lean = dot(way, frame.z);
+            if lean.abs() < 1e-3 {
+                continue 'ways;
+            }
+            let t = dot(sub(frame.o, p), frame.z) / lean;
+            let Some(round) = outline.round(along(p, way, t)) else {
+                continue 'ways;
+            };
+            if round != 0 {
+                all.push((t, *f, if lean > 0.0 { round } else { -round }));
+            }
+        }
+        let here: Vec<_> = all.iter().filter(|pass| pass.0.abs() <= near).collect();
+        let [(_, own, count)] = here[..] else {
+            continue;
+        };
+        if *own != face {
+            continue;
+        }
+        let deep = |from: f64| -> i32 { all.iter().filter(|q| q.0 > from).map(|q| q.2).sum() };
+        let (before, after) = (deep(-near), deep(near));
+        let leaves = match flats.get(own) {
+            Some(outline) => dot(way, outline.frame.z) > 0.0,
+            None => *count > 0,
+        };
+        return Ok(Some(if leaves {
+            [before, after]
+        } else {
+            [after, before]
+        }));
+    }
+    Ok(None)
+}
+
+/// What a boundary that runs through itself goes round once.
+///
+/// A tilt may leave a flat face with an outline that crosses itself: the side of a
+/// box whose bevel is swallowed. So a changed flat face is cut out of its plane by
+/// all that meets it there, and its outline only says how often each part is in it.
+fn once_round(cycle: &Cycle, dec: &mut Decider) -> Result<Solid, Refusal> {
+    let mut whole = cycle.solid.clone();
+    whole.compact();
+    let read = Read::new(&whole, dec)?;
+    let mut flats: BTreeMap<usize, Outline> = BTreeMap::new();
+    for &face in &cycle.changed {
+        if let Some(outline) = Outline::of(&read, face) {
+            flats.insert(face, outline);
         }
     }
-    let read = Read::new(&sheets, dec)?;
-    let corners = |face: usize| -> BTreeSet<usize> {
-        let uses = sheets.faces[face].loops.iter().flatten();
-        uses.flat_map(|u| sheets.edges[u.edge].ends).collect()
-    };
+    let mut sheets = whole.clone();
+    for (face, outline) in &flats {
+        let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        for p in outline.rows.iter().flatten() {
+            for i in 0..2 {
+                span[i] = [span[i][0].min(p[i]), span[i][1].max(p[i])];
+            }
+        }
+        let wide = 0.05 + 1e-2 * read.boxes[*face].size();
+        let first = sheets.vertices.len();
+        for [i, j] in [[0, 0], [1, 0], [1, 1], [0, 1]] {
+            let out = |k: usize| if k == 0 { -wide } else { wide };
+            let p = outline
+                .frame
+                .point([span[0][i] + out(i), span[1][j] + out(j), 0.0]);
+            sheets.vertices.push(Vertex { p, tol: 0.0 });
+        }
+        let mut row = Vec::new();
+        for k in 0..4 {
+            let ends = [first + k, first + (k + 1) % 4];
+            let [a, b] = ends.map(|v| sheets.vertices[v].p);
+            let long = dist(a, b);
+            row.push(Use {
+                edge: sheets.edges.len(),
+                forward: true,
+            });
+            sheets.edges.push(Edge {
+                curve: Arc::new(Curve::Line {
+                    o: a,
+                    d: mul(sub(b, a), 1.0 / long),
+                }),
+                range: [0.0, long],
+                ends,
+                tol: 0.0,
+            });
+        }
+        let f = &mut sheets.faces[*face];
+        f.surface = Arc::new(Surface::Plane(outline.frame));
+        f.same = true;
+        f.loops = vec![row];
+    }
+    // The edges a flat face shares with one that is no such sheet lie in it. The
+    // others are where two sheets cross.
+    let mut laid = Vec::new();
     let mut beside: BTreeMap<(usize, usize), Known> = BTreeMap::new();
+    let corners = |face: usize| -> BTreeSet<usize> {
+        let uses = whole.faces[face].loops.iter().flatten();
+        uses.flat_map(|u| whole.edges[u.edge].ends).collect()
+    };
     for &a in &cycle.changed {
         let own = corners(a);
-        for b in (0..sheets.faces.len()).filter(|b| *b != a) {
+        for b in (0..whole.faces.len()).filter(|b| *b != a) {
+            let pair = (a.min(b), a.max(b));
+            if flats.contains_key(&a) && flats.contains_key(&b) || beside.contains_key(&pair) {
+                continue;
+            }
             let both: Vec<V> = corners(b)
                 .intersection(&own)
-                .map(|v| sheets.vertices[*v].p)
+                .map(|v| whole.vertices[*v].p)
                 .collect();
             if both.is_empty() {
                 continue;
             }
-            let edges = sheets.faces[a].loops.iter().flatten().map(|u| u.edge);
+            let edges = whole.faces[a].loops.iter().flatten().map(|u| u.edge);
             let edges = edges.filter(|edge| read.users[*edge].iter().any(|u| u.0 == b));
+            let edges: Vec<usize> = edges.collect();
+            if edges.is_empty() && (flats.contains_key(&a) || flats.contains_key(&b)) {
+                continue;
+            }
+            for flat in [a, b].into_iter().filter(|f| flats.contains_key(f)) {
+                laid.extend(edges.iter().map(|edge| (*edge, flat)));
+            }
             let known = Known {
-                edges: edges.collect(),
+                edges,
                 corners: both,
                 open: None,
             };
-            beside.insert((a.min(b), a.max(b)), known);
+            beside.insert(pair, known);
         }
     }
     let apart = |a: usize, b: usize| !cycle.changed.contains(&a) && !cycle.changed.contains(&b);
     let mut keep = |face: usize, inside: &[V], dec: &mut Decider| -> Result<Stay, Refusal> {
         for p in inside.iter().take(12) {
-            for way in rays() {
-                let Some(passes) = read.passes(*p, way, f64::NEG_INFINITY, dec)? else {
-                    continue;
-                };
-                let near = 1e-5;
-                let mut here = passes.iter().filter(|pass| pass.t.abs() <= near);
-                let (Some(own), None) = (here.next(), here.next()) else {
-                    continue;
-                };
-                if own.face != face {
-                    continue;
+            // A part of a sheet that its outline goes round as often as not is no
+            // part of the face.
+            match flats.get(&face).map(|outline| outline.round(*p)) {
+                Some(None) => continue,
+                Some(Some(0)) => return Ok(Stay::Gone),
+                _ => {}
+            }
+            match sides(&read, &flats, face, *p, dec)? {
+                None => {}
+                Some([inner, outer]) if inner >= 1 && outer <= 0 => return Ok(Stay::Kept),
+                Some([inner, outer]) if inner <= 0 && outer >= 1 => {
+                    return Err(stop(format!(
+                        "the tilt turns the body inside out near {}",
+                        at(*p)
+                    )));
                 }
-                let (before, after) = (depth(&passes, -near), depth(&passes, near));
-                let (inner, outer) = if own.lean > 0.0 {
-                    (before, after)
-                } else {
-                    (after, before)
-                };
-                return Ok(if inner == 1 && outer == 0 {
-                    Stay::Kept
-                } else {
-                    Stay::Gone
-                });
+                Some(_) => return Ok(Stay::Gone),
             }
         }
         Err(refuse(
@@ -1160,7 +1327,7 @@ fn once_round(cycle: &Cycle, dec: &mut Decider) -> Result<Solid, Refusal> {
             ),
         ))
     };
-    let made = arrange(&sheets, &apart, &beside, &[], &[], &mut keep, dec)?;
+    let made = arrange(&sheets, &apart, &beside, &laid, &[], &mut keep, dec)?;
     made.map(|made| made.solid).ok_or_else(|| {
         refuse(
             "draft.reversed-solid",
@@ -1250,7 +1417,7 @@ pub(super) fn draft(
     draft: &Draft,
     keep: Option<&[V]>,
     dec: &mut Decider,
-) -> Result<Solid, Refusal> {
+) -> Result<(Solid, Kept), Refusal> {
     let law = Law::new(draft)?;
     let mut given = source.clone();
     level::joined(&mut given);
@@ -1264,17 +1431,12 @@ pub(super) fn draft(
         }
     }
     if new.is_empty() {
-        return kept(source.clone(), &law, keep, dec);
+        let same = kept(source.clone(), &law, keep, dec)?;
+        let judged = gate::written(&same, dec)?;
+        return Ok((same, judged));
     }
     let tilted = Tilted::new(&read, new);
     let cycle = tilted.cycle(dec)?;
-    let mut made = if cycle.folded || crosses(&cycle, dec)? {
-        once_round(&cycle, dec)?
-    } else {
-        let mut made = cycle.solid;
-        finish(&mut made, dec)?;
-        made
-    };
     // Nothing differs but beside a chosen face, between its old place and its new.
     let beside: Vec<_> = tilted
         .new
@@ -1290,16 +1452,30 @@ pub(super) fn draft(
             room.holds(x) && a.max(b) <= dist_of(old, new, x) + JOINT
         })
     };
-    if let Some((_, x)) = super::wedge::differs(&own, &made, &within, dec)? {
-        return Err(stop(format!(
-            "the body would change away from the tilted walls, near {}",
-            at(x)
-        )));
+    let done = |mut made: Solid, dec: &mut Decider| {
+        if let Some((_, x)) = super::wedge::differs(&own, &made, &within, dec)? {
+            return Err(stop(format!(
+                "the body would change away from the tilted walls, near {}",
+                at(x)
+            )));
+        }
+        made = kept(made, &law, keep, dec)?;
+        let near = source.touches.iter().map(|p| vec![*p]).collect();
+        touching(&mut made, near, dec)?;
+        let judged = gate::written(&made, dec)?;
+        Ok((made, judged))
+    };
+    if !cycle.folded && !crosses(&cycle, dec)? {
+        let mut made = cycle.solid.clone();
+        let made = finish(&mut made, dec).and_then(|()| done(made, dec));
+        match made {
+            // An outline that crosses itself shows in the file alone.
+            Err(why) if why.undecided().is_none() && why.code == "tolerant.gate" => {}
+            made => return made,
+        }
     }
-    made = kept(made, &law, keep, dec)?;
-    let near = source.touches.iter().map(|p| vec![*p]).collect();
-    touching(&mut made, near, dec)?;
-    Ok(made)
+    let made = once_round(&cycle, dec)?;
+    done(made, dec)
 }
 
 /// How far the new place of a wall is from its old one at a point's foot.

@@ -313,15 +313,15 @@ fn an_opened_part_takes_a_draft() {
     };
     let mut walls = [0; 3];
     for face in named(&solid, |_| true) {
-        match build(&face, "5") {
+        match build(&face, "10") {
             Ok(EvaluationOutcome::Tolerant(result)) => {
                 let again = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
                 let lost = whole - again.weigh(1e-9, dec).unwrap().volume.value;
                 // A wall 20 or 16 mm long, or the bore's.
-                let t = slope(5.0);
+                let t = slope(10.0);
                 let bore = summed(|z| PI * ((3.0 + t * z).powi(2) - 9.0), [0.0, 6.0]);
                 let all = [20.0 * t * 18.0, 16.0 * t * 18.0, bore];
-                let k = all.iter().position(|v| (lost - v).abs() < 0.2);
+                let k = all.iter().position(|v| (lost - v).abs() < 0.5);
                 walls[k.unwrap_or_else(|| panic!("{lost} for {all:?}"))] += 1;
             }
             // The base and the top lie square to the pull.

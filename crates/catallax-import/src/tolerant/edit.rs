@@ -489,8 +489,7 @@ impl EditSolid {
         keep: Option<&[[f64; 3]]>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let solid = draft::draft(&self.solid, faces, draft, keep, dec)?;
-        let kept = gate::written(&solid, dec)?;
+        let (solid, kept) = draft::draft(&self.solid, faces, draft, keep, dec)?;
         Ok(Self {
             solid,
             kept: Some(std::sync::Arc::new(kept)),

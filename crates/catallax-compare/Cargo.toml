@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 catallax-numbers.workspace = true
@@ -22,6 +23,9 @@ catallax-measure.workspace = true
 catallax-import.workspace = true
 catallax-step.workspace = true
 serde_json = "1"
+
+[[test]]
+name = "suite"
 
 [lints]
 workspace = true

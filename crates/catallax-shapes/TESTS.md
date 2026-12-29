@@ -93,8 +93,8 @@ and derivative checks supplement the checked producer's whole-domain proof.
 Focused commands:
 
 ```sh
-cargo test -p catallax-shapes --test bspline mixed_degree_rational_constructor_returns_queryable_boundaries_in_both_axes -- --exact
-cargo test -p catallax-features --test certified_prism offset_constructor_returns_queryable_shared_rings_with_complete_certificate_scope -- --exact
+cargo test -p catallax-shapes --test suite bspline::mixed_degree_rational_constructor_returns_queryable_boundaries_in_both_axes -- --exact
+cargo test -p catallax-features --test suite certified_prism::offset_constructor_returns_queryable_shared_rings_with_complete_certificate_scope -- --exact
 ```
 
 

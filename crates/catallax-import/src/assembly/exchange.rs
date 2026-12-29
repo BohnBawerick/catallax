@@ -179,8 +179,7 @@ fn refs(params: &[Param], out: &mut Vec<u64>) {
     for param in params {
         match param {
             Param::Ref(id) => out.push(*id),
-            Param::List(list) => refs(list, out),
-            Param::Typed(typed) => refs(&typed.values, out),
+            Param::List(list) | Param::Typed(_, list) => refs(list, out),
             _ => {}
         }
     }
@@ -680,7 +679,7 @@ fn file_name(bytes: &[u8]) -> String {
         let rest = &text[text.find("FILE_NAME")?..];
         let rest = &rest[rest.find('\'')? + 1..];
         let raw = &rest[..rest.find('\'')?];
-        assembly_name(Some(&Param::Str(raw.into())))
+        assembly_name(Some(&Param::Str(raw.to_owned())))
     });
     let name = name.unwrap_or_default();
     let stem = name.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -887,18 +886,17 @@ fn encode(value: &str) -> String {
 }
 
 fn text(value: &str) -> Param {
-    Param::Str(encode(value).into())
+    Param::Str(encode(value))
 }
 
 fn step_real(value: f64) -> Param {
     let value = if value == 0. { 0. } else { value };
     let written = format!("{value:?}");
-    let written = match written.split_once('e') {
+    Param::Number(match written.split_once('e') {
         Some((mantissa, exponent)) if mantissa.contains('.') => format!("{mantissa}E{exponent}"),
         Some((mantissa, exponent)) => format!("{mantissa}.E{exponent}"),
         None => written,
-    };
-    Param::Number(written.into())
+    })
 }
 
 /// The document being composed.
@@ -913,7 +911,7 @@ impl Document {
         self.next += 1;
         let parts = parts
             .into_iter()
-            .map(|(kind, params)| (kind.into(), params))
+            .map(|(kind, params)| (kind.to_owned(), params))
             .collect();
         self.graph.insert(self.next, Entity { parts });
         self.next
@@ -1062,8 +1060,7 @@ fn renumber(params: &mut [Param], offset: u64) -> Option<()> {
     for param in params {
         match param {
             Param::Ref(id) => *id = moved(*id, offset)?,
-            Param::List(list) => renumber(list, offset)?,
-            Param::Typed(typed) => renumber(&mut typed.values, offset)?,
+            Param::List(list) | Param::Typed(_, list) => renumber(list, offset)?,
             _ => {}
         }
     }

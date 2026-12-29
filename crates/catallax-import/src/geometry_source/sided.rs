@@ -140,7 +140,7 @@ fn number(name: &str) -> Option<EntityId> {
 }
 
 /// The last value of a face or a bound, which is its flag.
-fn flag(entity: &mut Entity) -> Option<&mut Text> {
+fn flag(entity: &mut Entity) -> Option<&mut String> {
     entity
         .parts
         .iter_mut()

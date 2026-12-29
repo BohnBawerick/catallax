@@ -26,13 +26,12 @@ pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub(crate) use sided::face_name;
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use tolerant_step::{
-    StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
-    write_instance,
+    StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
 };
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
-use crate::part21::{Entity, Graph, Param, Text};
+use crate::part21::{Entity, Graph, Param};
 use catallax_numbers::Decider;
 use std::sync::Arc;
 

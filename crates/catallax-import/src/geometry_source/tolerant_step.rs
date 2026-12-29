@@ -14,50 +14,6 @@ pub(crate) enum StepGraphKind {
     Selected,
 }
 
-/// Entities already in their Part 21 form, with every reference checked. A
-/// file of several million entities takes many times its text to hold as
-/// parameters, so what is finished is kept as the text it ends as.
-pub(crate) struct Written {
-    ids: std::ops::Range<u64>,
-    text: String,
-}
-
-impl Written {
-    /// The entities of `part`, whose names fill `ids`. A reference is to one
-    /// of them or to one that `source` has.
-    pub(crate) fn new(
-        part: Graph,
-        ids: std::ops::Range<u64>,
-        source: &Graph,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let mut text = String::with_capacity(part.len() * 80);
-        let bound = |id: &u64| ids.contains(id) || source.contains_key(id);
-        for (&id, entity) in &part {
-            write_checked(&mut text, id, entity, &bound, dec)?;
-        }
-        Ok(Self { ids, text })
-    }
-}
-
-fn write_checked(
-    output: &mut String,
-    id: u64,
-    entity: &Entity,
-    bound: &impl Fn(&u64) -> bool,
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    dec.check_deadline()?;
-    dec.charge_work(1)?;
-    for (_, parameters) in &entity.parts {
-        for parameter in parameters {
-            validate(parameter, bound, dec)?;
-        }
-    }
-    write_instance(output, id, entity);
-    Ok(())
-}
-
 impl ParsedStep {
     /// Immutable declarations for the native tolerant topology mapper.
     pub(crate) fn source_graph(&self) -> &Graph {
@@ -66,20 +22,17 @@ impl ParsedStep {
 
     /// Serialize actual parsed geometry and repaired topology, not input bytes.
     /// The evidence travels in ignored report comments; no exact authority is inferred.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_step_graph(
         &self,
         changes: &Graph,
         schemas: &[String],
         evidence_json: &str,
         ids: Option<BTreeSet<u64>>,
-        written: Vec<Written>,
         kind: StepGraphKind,
         dec: &mut Decider,
     ) -> Result<Vec<u8>, Refusal> {
         let ids = ids.unwrap_or_else(|| self.graph.keys().chain(changes.keys()).copied().collect());
-        let after: usize = written.iter().map(|part| part.text.len()).sum();
-        let mut output = String::with_capacity(evidence_json.len() + ids.len() * 80 + after);
+        let mut output = String::with_capacity(evidence_json.len() + ids.len() * 80);
         output.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((");
         let (description, file_name) = match kind {
             StepGraphKind::Native => (
@@ -126,21 +79,15 @@ impl ParsedStep {
             remaining = &remaining[end..];
         }
         output.push_str("DATA;\n");
-        let bound = |id: &u64| {
-            self.graph.contains_key(id)
-                || changes.contains_key(id)
-                || written.iter().any(|part| part.ids.contains(id))
-        };
         for id in ids {
+            dec.check_deadline()?;
+            dec.charge_work(1)?;
             let entity = changes
                 .get(&id)
                 .or_else(|| self.graph.get(&id))
                 .expect("union key");
-            write_checked(&mut output, id, entity, &bound, dec)?;
-        }
-        // Each part's text goes as soon as the file has it.
-        for part in written {
-            output.push_str(&part.text);
+            validate(entity, &self.graph, changes, dec)?;
+            write_instance(&mut output, id, entity);
         }
         output.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         dec.charge_work(output.len() as u64)?;
@@ -188,16 +135,10 @@ pub(crate) fn step_extend_reachable(
         dec.charge_work(1)?;
         match value {
             Param::Ref(id) => pending.push(*id),
-            Param::List(values) => {
-                return values
-                    .iter()
-                    .try_for_each(|value| references(value, pending, dec));
-            }
-            Param::Typed(typed) => {
-                return typed
-                    .values
-                    .iter()
-                    .try_for_each(|value| references(value, pending, dec));
+            Param::List(values) | Param::Typed(_, values) => {
+                for value in values {
+                    references(value, pending, dec)?;
+                }
             }
             _ => {}
         }
@@ -280,25 +221,40 @@ pub(crate) fn product_representations(
 }
 
 fn validate(
-    value: &Param,
-    bound: &impl Fn(&u64) -> bool,
+    entity: &Entity,
+    source: &Graph,
+    changes: &Graph,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    dec.charge_work(1)?;
-    match value {
-        Param::Ref(id) if !bound(id) => Err(Refusal::new(
-            "import.tolerant-broken-reference",
-            format!("repaired STEP references absent entity #{id}"),
-        )),
-        Param::List(values) => values
-            .iter()
-            .try_for_each(|value| validate(value, bound, dec)),
-        Param::Typed(typed) => typed
-            .values
-            .iter()
-            .try_for_each(|value| validate(value, bound, dec)),
-        _ => Ok(()),
+    fn visit(
+        value: &Param,
+        source: &Graph,
+        changes: &Graph,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        dec.charge_work(1)?;
+        match value {
+            Param::Ref(id) if !source.contains_key(id) && !changes.contains_key(id) => {
+                Err(Refusal::new(
+                    "import.tolerant-broken-reference",
+                    format!("repaired STEP references absent entity #{id}"),
+                ))
+            }
+            Param::List(values) | Param::Typed(_, values) => {
+                for value in values {
+                    visit(value, source, changes, dec)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
+    for (_, parameters) in &entity.parts {
+        for parameter in parameters {
+            visit(parameter, source, changes, dec)?;
+        }
+    }
+    Ok(())
 }
 
 fn quoted(output: &mut String, value: &str) {
@@ -333,46 +289,13 @@ fn parameters_text(output: &mut String, values: &[Param]) {
                 output.push('.');
             }
             Param::List(values) => parameters_text(output, values),
-            Param::Typed(typed) => {
-                output.push_str(&typed.kind);
-                parameters_text(output, &typed.values);
+            Param::Typed(name, values) => {
+                output.push_str(name);
+                parameters_text(output, values);
             }
             Param::Unset => output.push('$'),
             Param::Derived => output.push('*'),
         }
     }
     output.push(')');
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn point(parameters: Vec<Param>) -> Entity {
-        Entity {
-            parts: vec![("VERTEX_POINT".into(), parameters)],
-        }
-    }
-
-    /// Entities kept as text come out as they would from the graph, and refer
-    /// only to what the finished file has.
-    #[test]
-    fn written_entities_end_as_the_graph_would_write_them() {
-        let dec = &mut Decider::default();
-        let source = Graph::from([(1, point(vec![Param::Unset]))]);
-        let part = |to| {
-            Graph::from([
-                (7, point(vec![Param::Str("a'b".into()), Param::Ref(1)])),
-                (8, point(vec![Param::List(vec![Param::Ref(to)])])),
-            ])
-        };
-        let mut expected = String::new();
-        for (&id, entity) in &part(7) {
-            write_instance(&mut expected, id, entity);
-        }
-        let written = Written::new(part(7), 7..9, &source, dec).unwrap();
-        assert_eq!(written.text, expected);
-        let refused = Written::new(part(9), 7..9, &source, dec).err().unwrap();
-        assert_eq!(refused.code, "import.tolerant-broken-reference");
-    }
 }

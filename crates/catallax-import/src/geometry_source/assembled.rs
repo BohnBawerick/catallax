@@ -66,8 +66,9 @@ impl Units {
                             write(graph, values, depth + 1, out);
                         }
                     }
-                    Param::List(values) => write(graph, values, depth, out),
-                    Param::Typed(typed) => write(graph, &typed.values, depth, out),
+                    Param::List(values) | Param::Typed(_, values) => {
+                        write(graph, values, depth, out);
+                    }
                     Param::Number(text) | Param::Str(text) | Param::Enum(text) => {
                         out.push(' ');
                         out.push_str(text);
@@ -670,7 +671,7 @@ impl Placing<'_> {
                         pending.push(curve);
                         continue;
                     }
-                    let own = |(kind, _): &(Text, Vec<Param>)| {
+                    let own = |(kind, _): &(String, Vec<Param>)| {
                         kind == "PCURVE" || kind.ends_with("_REPLICA")
                     };
                     let angles = group.motion.angle != Rational::one();
@@ -870,8 +871,8 @@ impl Placing<'_> {
         let trims = self.graph.get_mut(&id);
         if let Some(Param::List(trims)) = trims.and_then(|e| slot(e, "TRIMMED_CURVE", index)) {
             for trim in trims {
-                if let Param::Typed(typed) = trim
-                    && let [value] = typed.values.as_mut_slice()
+                if let Param::Typed(_, values) = trim
+                    && let [value] = values.as_mut_slice()
                 {
                     *value = real(&(&decode::number(value, id)? * by));
                 }
@@ -1035,7 +1036,7 @@ impl Placing<'_> {
             parts: vec![(
                 AXES.into(),
                 vec![
-                    Param::Str("".into()),
+                    Param::Str(String::new()),
                     origin,
                     Param::Ref(axis),
                     Param::Ref(reference),
@@ -1315,7 +1316,7 @@ impl Placing<'_> {
                 parts: vec![(
                     AXES.into(),
                     vec![
-                        Param::Str("".into()),
+                        Param::Str(String::new()),
                         Param::Ref(origin),
                         Param::Unset,
                         Param::Unset,
@@ -1355,7 +1356,7 @@ impl Placing<'_> {
             entity.parts = vec![(RELATED.into(), args)];
         }
         for ends in mapped.values() {
-            let text = || Param::Str("".into());
+            let text = || Param::Str(String::new());
             let mut args = vec![text(), text()];
             args.extend(ends.iter().map(|&id| Param::Ref(id)));
             self.add(Entity {

@@ -258,7 +258,7 @@ impl ParsedStep {
         bodies: &mut Option<BTreeSet<EntityId>>,
         dec: &mut Decider,
     ) -> Result<Kind, ImportRefusal> {
-        let topology = |(kind, _): &(Text, Vec<Param>)| {
+        let topology = |(kind, _): &(String, Vec<Param>)| {
             ["_FACE", "_SHELL", "_BREP", "_LOOP", "_EDGE"]
                 .iter()
                 .any(|end| kind.ends_with(end))

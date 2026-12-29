@@ -1015,8 +1015,8 @@ impl<'a> Reader<'a> {
                         return Ok(None);
                     };
                     match items.as_slice() {
-                        [Param::Typed(typed)] if typed.kind == "PARAMETER_VALUE" => {
-                            typed.values.first().map(number).transpose()
+                        [Param::Typed(name, value)] if name == "PARAMETER_VALUE" => {
+                            value.first().map(number).transpose()
                         }
                         _ => Ok(None),
                     }
@@ -1137,21 +1137,20 @@ pub(crate) fn placement_reference(axis: &Vec3, reference: Option<Vec3>) -> Optio
 }
 
 pub(crate) fn length_measure(value: &Param) -> Option<(&str, Rational)> {
-    let Param::Typed(typed) = value else {
+    let Param::Typed(kind, fields) = value else {
         return None;
     };
-    let [scalar] = typed.values.as_slice() else {
+    let [scalar] = fields.as_slice() else {
         return None;
     };
     let value = number(scalar).ok()?;
-    let kind = typed.kind.as_str();
-    let valid = match kind {
+    let valid = match kind.as_str() {
         "LENGTH_MEASURE" => true,
         "POSITIVE_LENGTH_MEASURE" => value > Rational::zero(),
         "NON_NEGATIVE_LENGTH_MEASURE" => value >= Rational::zero(),
         _ => false,
     };
-    valid.then_some((kind, value))
+    valid.then_some((kind.as_str(), value))
 }
 
 /// The number of a length given with its unit. Some writers leave its type out,

@@ -1193,9 +1193,15 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
     let tolerance = solid.tolerance() + 1e-12;
+    let moved = solid.moved();
+    let note = if moved > 0.0 {
+        format!(",'{}'", crate::recorded::moved_note(moved))
+    } else {
+        String::new()
+    };
     let mut out = Text {
         text: format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
             format!("{tolerance:?}")
         ),
         next: 1,
@@ -1205,7 +1211,7 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     let steradian = out.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
     let uncertainty = out.add(&format!(
         "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{length},'distance_accuracy_value','')",
-        number(tolerance.max(1e-7))
+        number(tolerance.max(moved).max(1e-7))
     ));
     let context = out.add(&format!(
         "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{steradian}))REPRESENTATION_CONTEXT('',''))"

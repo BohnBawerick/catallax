@@ -1076,6 +1076,7 @@ mod tests {
             points: Vec::new(),
             origins: Vec::new(),
             tol: 0.0,
+            moved: 0.0,
             body: 0,
         });
         solid

@@ -17,6 +17,11 @@
 //! The stamp's own `source_tolerance_mm` is the limit the body was built
 //! under. It is for a person, and a file with the stamp alone is measured.
 //!
+//! A third string may follow: how far healing moved a corner of the part from where its
+//! first file had it. That is no gap between an edge and its faces, which meet as closely
+//! as the record says. It is what the whole shape is known to, so the weight's error and
+//! the tolerance that is told hold it, and nothing else reads it.
+//!
 //! The scale of a scaled export is not read from the header at all. Such a
 //! file writes the model's millimetre values under a larger length unit, and
 //! its record is one of those values. The reader takes it in the file's own
@@ -34,17 +39,41 @@ const STAMP: &str = "catallax numerical approximate";
 /// description string of its header.
 const RECORD: &str = "catallax recorded tolerance";
 
-/// A recorded tolerance as the header writes it, in the file's length unit.
+/// What the string begins with that says how far healing moved a corner.
+const MOVED: &str = "catallax moved corners";
+
+/// What a header records, in the file's length unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WrittenTolerance(Rational);
+pub(crate) struct WrittenTolerance {
+    tolerance: Option<Rational>,
+    moved: Option<Rational>,
+}
 
 impl WrittenTolerance {
     /// The tolerance in millimetres, in a file whose length unit is
     /// `mm_per_unit` millimetres.
     pub(crate) fn in_millimetres(&self, mm_per_unit: &Rational) -> Option<Rational> {
-        let tolerance_mm = &self.0 * mm_per_unit;
+        let tolerance_mm = self.tolerance.as_ref()? * mm_per_unit;
         (tolerance_mm.sign() == Sign::Positive).then_some(tolerance_mm)
     }
+    /// How far healing had moved a corner of the part, in millimetres.
+    pub(crate) fn moved_in_millimetres(&self, mm_per_unit: &Rational) -> Option<Rational> {
+        let moved_mm = self.moved.as_ref()? * mm_per_unit;
+        (moved_mm.sign() == Sign::Positive).then_some(moved_mm)
+    }
+}
+
+/// The header's string for a part of which healing moved a corner so far, in the
+/// file's length unit.
+pub(crate) fn moved_note(moved: f64) -> String {
+    format!("{MOVED};moved_mm={moved:?}")
+}
+
+fn moved_field(note: &str) -> Option<Rational> {
+    let value = note.strip_prefix(MOVED)?.strip_prefix(";moved_mm=")?;
+    Rational::parse(value)
+        .ok()
+        .filter(|moved| moved.sign() == Sign::Positive)
 }
 
 /// The record's tolerance: every field of the string is one of the writer's
@@ -70,22 +99,25 @@ fn record_field(record: &str) -> Option<Rational> {
     tolerance
 }
 
-/// The tolerance a file's header records, in the file's length unit, or
+/// What a file's header records, in the file's length unit, or
 /// none: a file another system wrote, a header this reader cannot take as
 /// one writer's, or a tolerance that is not positive.
 ///
 /// Only the header is read. Every caller here has charged the file's bytes
 /// before it asks.
 pub(crate) fn written_tolerance(bytes: &[u8]) -> Option<WrittenTolerance> {
-    let description = crate::part21::header_description(bytes);
-    let [stamp, record] = description.as_slice() else {
-        return None;
-    };
-    if stamp.split(';').next()? != STAMP {
-        return None;
+    let mut description = crate::part21::header_description(bytes);
+    let moved = description.last().and_then(|note| moved_field(note));
+    if moved.is_some() {
+        description.pop();
     }
-    let value = record_field(record)?;
-    (value.sign() == Sign::Positive).then_some(WrittenTolerance(value))
+    let tolerance = match description.as_slice() {
+        [stamp, record] if stamp.split(';').next() == Some(STAMP) => {
+            record_field(record).filter(|value| value.sign() == Sign::Positive)
+        }
+        _ => None,
+    };
+    (tolerance.is_some() || moved.is_some()).then_some(WrittenTolerance { tolerance, moved })
 }
 
 /// The tolerance recorded in a file, in millimetres as a reader takes the
@@ -172,6 +204,28 @@ mod tests {
         ] {
             let read = recorded_tolerance(&file(&format!("{stamp},{record}"))).expect(stamp);
             assert_eq!(read, q("3e-7"), "{stamp}");
+        }
+    }
+
+    /// How far healing moved a corner stands beside the record or alone, in the file's
+    /// length unit.
+    #[test]
+    fn a_moved_corner_is_read_beside_the_record_and_without_one() {
+        let record = "'catallax numerical approximate;source=part','catallax recorded tolerance;rounding_error_mm=0;recorded_tolerance_mm=2e-6'";
+        let note = moved_note(0.003);
+        for (description, tolerance) in [
+            (format!("{record},'{note}'"), Some(q("2e-6"))),
+            (format!("'another writer','{note}'"), None),
+            (format!("'{note}'"), None),
+        ] {
+            let bytes = file(&description);
+            let written = written_tolerance(&bytes).expect("a note");
+            assert_eq!(written.moved_in_millimetres(&q("10")), Some(q("0.03")));
+            assert_eq!(recorded_tolerance(&bytes), tolerance, "{description}");
+        }
+        for wrong in ["moved_mm=0", "moved_mm=-1", "moved_mm=far", "moved=1"] {
+            let bytes = file(&format!("'catallax moved corners;{wrong}'"));
+            assert_eq!(written_tolerance(&bytes), None, "{wrong}");
         }
     }
 

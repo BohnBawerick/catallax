@@ -162,6 +162,17 @@ impl ParsedStep {
             .in_millimetres(scale)
     }
 
+    /// How far healing had moved a corner of the part before the file was written.
+    pub(crate) fn recorded_moved(
+        &self,
+        scale: &catallax_numbers::Rational,
+    ) -> Option<catallax_numbers::Rational> {
+        self.source
+            .written_tolerance
+            .as_ref()?
+            .moved_in_millimetres(scale)
+    }
+
     pub(crate) fn schemas(&self) -> Result<&[String], ImportRefusal> {
         match &self.source.schema_error {
             Some(detail) => Err(ImportRefusal::Malformed {

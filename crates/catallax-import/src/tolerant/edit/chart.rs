@@ -294,8 +294,13 @@ impl Chart {
                     let middle = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
                     dist(surface.point(middle), surface.point(there))
                 };
+                let middle = read(0.5, at[at.len() - 1]);
+                // A pole has every angle, and a piece from there leaves it at its own.
+                let tip = at.len() == 1 && out.at_pole(at[0]);
+                if tip {
+                    at[0][0] = middle[0];
+                }
                 let from = at[at.len() - 1];
-                let middle = read(0.5, from);
                 let end = read(1.0, middle);
                 // Halved chords are four times closer. A writer's curve has a knot at
                 // every point it was fitted to, and hardly bends between two.
@@ -314,12 +319,12 @@ impl Chart {
                     t.push(if k == 8 { pair[1] } else { own(s) });
                     at.push(read(s, at[at.len() - 1]));
                 }
+                if tip {
+                    at[0][0] = at[1][0];
+                }
                 for k in (first..first + 8).step_by(2) {
                     off = off.max(far(at[k], at[k + 2], at[k + 1]) / 4.0);
                 }
-            }
-            if out.at_pole(at[0]) {
-                at[0][0] = at[1][0];
             }
             let (_, du, dv) = surface.at(at[at.len() / 2]);
             out.scale[0] = out.scale[0].max(norm(du));
@@ -748,6 +753,11 @@ impl Chart {
     pub fn within(&self, p: V, sides: &BTreeSet<Side>, near: f64) -> Option<bool> {
         let foot = self.surface.foot(p, None);
         if foot.signed.abs() > near || self.room(foot.uv) <= near {
+            return None;
+        }
+        // Where a profile touches its axis with both its ends, the place is on either side
+        // of every boundary.
+        if self.surface.ends_meet(p, near) {
             return None;
         }
         let seen = self.told(|exact| self.seen_by(p, sides, exact))?;

@@ -742,12 +742,14 @@ fn opened_body(
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
+        let own = filled.model.faces_of_body(filled.body);
+        let at = |face: usize| names[&own[face]];
         let look = |dec: &mut Decider| {
             let sides = sides::settle(&solid, dec)?;
             let wrong = sides.turns.iter().position(|turn| !turn.is_none());
             Ok(match (sides.unsure, wrong) {
-                (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
-                (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
+                (Some(own), _) => Some(format!("face {}: {}", at(own.face), own.why)),
+                (None, Some(face)) => Some(format!("face {}: {}", at(face), super::opened::TURNED)),
                 (None, None) => None,
             })
         };

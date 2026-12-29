@@ -37,6 +37,11 @@ use crate::geometry_source::{
 /// as the reader has it.
 const HALVES_MM: f64 = 1e-6;
 
+/// How far apart the two sides of a spline may be, in millimetres, at a knot that the file
+/// repeats more often than it can: they were joined before its knots lost their digits.
+/// Any wider, the spline is torn.
+const JOINED_MM: f64 = 1e-3;
+
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]
 pub(super) struct Stored<T> {
@@ -380,6 +385,7 @@ impl<'a> Shapes<'a> {
                     .spline_curve_of(written, &self.lengths(), dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
+                let (spline, off) = spline.healed(JOINED_MM, dec)?;
                 let mut curve = spline.to_curve(dec)?;
                 if let Some(at) = at {
                     curve = BSplineCurve::new(
@@ -390,7 +396,9 @@ impl<'a> Shapes<'a> {
                         dec,
                     )?;
                 }
-                Stored::new(Curve::BSpline(curve), false)
+                let mut stored = Stored::new(Curve::BSpline(curve), false);
+                stored.off = grown(at, off);
+                stored
             }
             SourceCurve::SurfaceCurve(parent, ..) => self.curve_at(parent, at, depth + 1, dec)?,
             SourceCurve::Trimmed(parent, _, same_sense, _) => {
@@ -515,6 +523,7 @@ impl<'a> Shapes<'a> {
                     .spline_surface_of(&written, &length, dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
+                let (spline, off) = spline.healed(JOINED_MM, dec)?;
                 let mut surface = spline.to_surface(dec)?;
                 if let Some(at) = at {
                     let count = spline.control_count();
@@ -527,7 +536,10 @@ impl<'a> Shapes<'a> {
                         dec,
                     )?;
                 }
-                Stored::new(charted(ChartedSurface::Spline(Arc::new(surface))), false)
+                let mut stored =
+                    Stored::new(charted(ChartedSurface::Spline(Arc::new(surface))), false);
+                stored.off = grown(at, off);
+                stored
             }
             SourceSurface::Extrusion(profile, along) => {
                 let Geometry::Vector(direction, magnitude) = self.source.geometry(along, dec)?

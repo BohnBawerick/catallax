@@ -1685,6 +1685,14 @@ impl Surface {
             _ => [Some(TAU), None],
         }
     }
+    /// Whether both ends of a turned profile are at a place on the axis.
+    pub fn ends_meet(&self, p: V, near: f64) -> bool {
+        let Self::Revolution { curve, f, range } = self else {
+            return false;
+        };
+        let end = |v: f64| on_axis(curve, f, v) && dist(curve.point(v), p) <= near;
+        range.iter().all(|v| end(*v))
+    }
     /// What each parameter comes back to its start after: the period where it has one,
     /// and all of a spline that ends where it starts.
     pub fn turns(&self) -> [Option<f64>; 2] {
@@ -1698,9 +1706,11 @@ impl Surface {
                 let whole = || {
                     let [from, to] = range.map(|v| curve.point(v));
                     let closes = range[1] > range[0] && dist(from, to) < 1e-6;
-                    (closes && !on_axis(curve, f, range[0])).then(|| range[1] - range[0])
+                    closes.then(|| range[1] - range[0])
                 };
-                [round, along.or_else(whole)]
+                // No face goes on over the axis: the point there is an end on both sides.
+                let ends = on_axis(curve, f, range[0]);
+                [round, along.or_else(whole).filter(|_| !ends)]
             }
             _ => self.periods(),
         }

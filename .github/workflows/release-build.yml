@@ -101,7 +101,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
       - name: Install pinned cargo-dist on Unix
@@ -221,7 +220,6 @@ jobs:
           github-token: ${{ github.token }}
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: taiki-e/install-action@v2
         with:

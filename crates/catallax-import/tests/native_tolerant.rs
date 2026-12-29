@@ -893,18 +893,48 @@ fn a_part_closed_at_a_pole_says_how_far_its_edges_are_from_its_faces() {
     assert!((widest - 1e-5).abs() < 1e-7, "{widest}");
 }
 
+/// A result states its widest gap as the accuracy of its file, with some room. The
+/// solid weighs as surely as its edges are measured to be. An accuracy that no gap
+/// explains counts for all of it.
+#[test]
+fn an_accuracy_stated_for_the_widest_gap_makes_no_weight_less_sure() {
+    let source = include_str!("fixtures/rod-loose-corner-occt.step");
+    let volume = |file: &opened::OpenedStep| {
+        let weight = tolerant::edit::weigh_opened(file, 0, 1e-9, &mut Decider::default());
+        weight.unwrap().0.volume
+    };
+    let plain = open(source);
+    let gaps = plain.gaps(0).unwrap().iter();
+    let gaps = gaps.flat_map(|edge| edge.faces.iter().map(|face| face.widest).chain(edge.corner));
+    let widest = gaps.map(|gap| gap.gap_mm).fold(0.0, f64::max);
+    let own = volume(&plain);
+    for (stated, as_sure) in [(1.1 * widest, true), (0.05, false)] {
+        let found = volume(&open(&stating(source, &format!("{stated:?}"))));
+        assert!((found.value - own.value).abs() < 1e-9, "{found:?} {own:?}");
+        assert_eq!(found.error < 1.01 * own.error, as_sure, "{found:?} {own:?}");
+    }
+}
+
+/// A file as a result writes it, with the accuracy it states.
+fn stating(source: &str, stated: &str) -> String {
+    let (before, header) = source.split_once("FILE_DESCRIPTION").unwrap();
+    let (_, after) = header.split_once("FILE_NAME").unwrap();
+    let (start, rest) = after.split_once("LENGTH_MEASURE(").unwrap();
+    let (_, rest) = rest.split_once(')').unwrap();
+    format!(
+        "{before}FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
+         rounding_error_mm=0.0000001;recorded_tolerance_mm={stated}'),'2;1');\n\
+         FILE_NAME{start}LENGTH_MEASURE({stated}){rest}"
+    )
+}
+
 #[test]
 fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     let (first, saved) = counts_and_saved(&half_ball());
     let (again, saved_again) = counts_and_saved(&saved);
     assert_eq!(first, again);
     // The same from a file taken as written, at the tolerance it records.
-    let (before, header) = saved.split_once("FILE_DESCRIPTION").unwrap();
-    let (_, after) = header.split_once("FILE_NAME").unwrap();
-    let recorded = format!(
-        "{before}FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
-         rounding_error_mm=0.0000001;recorded_tolerance_mm=0.00001'),'2;1');\nFILE_NAME{after}"
-    );
+    let recorded = stating(&saved, "0.00001");
     let opened = open(&recorded);
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         panic!("a tolerant solid");

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_topology::{BodyId, BodyKind, FaceId, FaceStyle, Model, numerical as n};
+use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
 
@@ -67,6 +67,7 @@ pub use drill::DrillBand;
 pub use split::EditSheet;
 pub use start::HoleStart;
 
+use super::gaps::{EdgeGap, Gap};
 use solid::{Solid, refuse};
 
 /// A closed solid of one or more separate lumps, in binary64, with a
@@ -654,6 +655,9 @@ impl EditSolid {
     }
 }
 
+/// How much more than its widest gap a result may state: its corners have a tenth of room.
+const ROOM: f64 = 1.2;
+
 /// What one body of an opened file weighs, over its own faces
 /// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
 pub fn weigh_opened(
@@ -670,7 +674,34 @@ pub fn weigh_opened(
     if let Some(side) = opened.unsure_side(index) {
         return Err(refuse("measure.side-not-sure", why(side)));
     }
-    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    let (mut solid, sources) = opened_body_named(opened, index, &named, dec)?;
+    // A file states one accuracy, and a result states its own widest gap. That is no
+    // accuracy of the other edges, each of which was measured, nor of their faces. One
+    // that no gap explains says how near the shapes are to what they stand for, and holds
+    // for all of them.
+    if let Some(gaps) = opened.gaps(index) {
+        let widest = |gap: &EdgeGap, corner: Option<Gap>| {
+            let faces = gap.faces.iter().map(|face| face.widest);
+            let all = faces.chain(corner).map(|gap| gap.gap_mm);
+            all.reduce(f64::max)
+        };
+        let most = gaps.iter().filter_map(|gap| widest(gap, gap.corner));
+        let most = most.fold(0.0, f64::max);
+        let stated = opened.stated_accuracy_mm();
+        let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
+        if (most..=ROOM * most).contains(&stated) {
+            let edges = &opened.solid(index, dec).map_err(from_import)?.edges;
+            let own: BTreeMap<_, _> = edges.iter().zip(gaps).collect();
+            let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
+            for (edge, source) in solid.edges.iter_mut().zip(sources) {
+                // A corner that is off counts at the corner.
+                if let Some(gap) = own.get(&Some(source)).and_then(|gap| widest(gap, None)) {
+                    edge.tol = edge.tol.min(1.1 * gap.max(floor));
+                }
+            }
+        }
+    }
+    let weight = solid.weigh(within, dec)?;
     Ok((weight, names.into_inner()))
 }
 
@@ -704,6 +735,16 @@ fn opened_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    opened_body_named(opened, index, origin, dec).map(|(solid, _)| solid)
+}
+
+/// [`opened_body`], and which edge of the model each edge is, or is a part of.
+fn opened_body_named(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let sheet = match opened.body(index) {
         Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
         Some(BodyView::Tolerant { import, body }) => {
@@ -724,7 +765,7 @@ fn opened_body(
         .map(|(name, face)| (*face, name.as_str()))
         .collect();
     let named = |face: FaceId| origin(names[&face]);
-    let mut solid = taken::taken(&filled.model, filled.body, &named, dec)?;
+    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, &named, dec)?;
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
@@ -736,7 +777,7 @@ fn opened_body(
             (None, None) => None,
         };
     }
-    Ok(solid)
+    Ok((solid, sources))
 }
 
 fn why(side: &crate::geometry_source::UnsureSide) -> String {

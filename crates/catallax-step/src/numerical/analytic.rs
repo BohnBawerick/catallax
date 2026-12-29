@@ -9,7 +9,7 @@ use catallax_topology::numerical::{self as n, NumericalDefinition};
 
 const BITS: u32 = 128;
 
-mod cones;
+pub(super) mod cones;
 mod ellipses;
 pub(super) use ellipses::rounded_ellipse;
 mod spheres;

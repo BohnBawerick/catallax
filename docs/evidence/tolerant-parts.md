@@ -334,15 +334,67 @@ They stand where they stood before the charge, within a few percent of the limit
 
 ## An exact body handed to a step
 
-A step within a tolerance may start from a body that is exact: a part that the exact import took, or the result of exact steps. The body is handed over edge by edge, and an edge that is no line or conic but the meeting of two surfaces is found again as a section of the two. One cut on one public part showed that this could refuse ("a tool edge runs against its surfaces"), where the same cut from the opened file worked. Two things were wrong, and the second gave a wrong body with nothing said.
+A step within a tolerance may start from a body that is exact: a part that the exact import took, or the result of exact steps. The body is handed over edge by edge. An edge that is no line or conic but the meeting of two surfaces has to be found again as a curve on both. One cut on one public part showed that this could refuse ("a tool edge runs against its surfaces"), where the same cut from the opened file worked. A review of the first repair then showed that the same reading could also give a wrong body with nothing said.
 
-**The edge's direction.** Such an edge runs the way the cross product of its two surfaces' normals points. The curve found for it is a line, a conic or a traced spline with a direction of its own, which may be either. An edge whose curve ran against it was refused. It is now travelled the other way along its curve. The two directions are held against each other at the clearest of the edge's ends and its own point, where the normals stand farthest apart, and an edge where they nowhere tell is refused in words.
+**What was wrong.** The curve was looked for inside a box, and what was found of it ended at the box. The box was a guess from loose points: the vertices read so far, one point of each edge's curve, grown by its own size and a millimetre. Three faults came from that one guess.
 
-**The box an edge is looked for in.** A section is followed inside a box, and what is found of it ends at the box. The box was the one about the vertices read so far and one point of the edge, grown by its own size and a millimetre. For the first such edge of a body with no vertex that is a box two millimetres wide, and an edge that goes all the way round was read as the piece inside it. The body still counts as closed, since that is a count of faces at edges, and its faces were then read wrong in places: a ball with a rod through it off its middle lost its ball along some lines and kept it along others. Now the edges with a curve of their own are read first, and the others inside the box of the whole body as far as it is known by then: its vertices, the edges read, a point of every edge still to read, and the balls and rings among its surfaces. An edge that goes all the way round must come back closed; where it ends at the box instead, a larger box is searched, and after three it is refused. Every edge and vertex keeps the place it had, so a body without such edges is read exactly as before.
+- An edge between two vertices was taken from whatever piece of the curve passed both. A piece cut off at the box can pass both by the wrong side of the loop, and the edge was then read as the arc it is not. The body still counts as closed, since that is a count of faces at edges. Whether it happened depended on things that have nothing to do with the edge, such as the length of a rod whose ends the loop never reaches.
+- An edge from a corner back to the same corner, as each lobe of a figure of eight, was followed whole and then refused, because a curve that ends at a corner is not "closed".
+- A loop wider than the box grown three times was refused, so the same body was read at one size and refused at another.
+
+Apart from these, an edge whose curve happened to run against the edge's own direction was refused; that was the first report.
+
+**How an edge is read now.** By what it is. An edge where two surfaces meet runs the way the cross product of their normals points, or against it, from its start vertex to its end vertex. A pair of surfaces with a line or a conic between them gives that curve whole, and the ends say where on it the edge lies. Any other edge is walked: from its start vertex, the way it runs, until the walk comes to its end vertex. With one vertex or none it is walked all the way round to where it started. A vertex where the two surfaces have one normal, or where one of them ends, gives no direction to leave it in; such an edge is walked from its other end, or from a point of its own both ways to its two ends. There is no box and no count of tries. The length of a step comes from how tightly the two surfaces bend where the edge starts and how far apart the edge's own points are, and the closeness of the fitted curve from the box of the walked curve itself. An edge that does not come to its end is refused in words.
+
+**One walk.** Rounds followed the edge between a strip and the face beside it with a walk of their own: from one end to the other, with its own steps and without the checks for a second branch close by or a corner of the curve. It is the same task, and it now uses the same walk. The rounds give the two ends and a point between, which says which way the curve leaves the first end and how long the way may be. The 875 tests of the opened parts, the rounds and the import pass with it as without it.
 
 **Class.** Every exact body that reaches a step within a tolerance: a tool of a recipe, an exact import, the result of exact steps.
 
-**Proof.** The exact import gives 137 exact bodies from the 422 public files. Four were refused with those words (aet-002, aet-004, aet-005, aet-006). With the direction put right all 137 are handed over, and each is the body that the opened file gives, along 300 lines. The second fault is in none of them: every public body has vertices. It is in a test of bodies built for it, which fails on the code before: two rods across each other either way round, a rod through a ball off its middle and through its side, and a ball on a rod, joined and cut, each held against its formula along 400 lines.
+**Proof.** The tests build exact bodies and hold what a step reads against a formula along 400 lines each:
+
+| Bodies | Cases | The code before | Now |
+|---|---|---|---|
+| The common part of two rods with its top cut off, so that the loop is one edge between two vertices: two sizes, four rod lengths, three cut heights, both orders | 48 | 34 wrong, with nothing said; 14 right | all right |
+| A rod that touches a ball from inside, joined and common part: three sizes, three rods, both orders | 36 | all refused | all right |
+| The common part of two rods at seven sizes from a tenth to forty times, both orders | 14 | 6 refused: twice, four times and forty times the size | all right |
+| Rods across each other with radii that differ by much and by little, a rod in a ball a hair inside and outside the touching place, a rod through a ring: joined, cut, common part | 18 | the same | each right or not built by the exact steps |
+| The cut body as a tool on an opened part, joined and taken out, at six places | 12 | all refused at the join or cut | all right |
+| Two rods across each other, a rod through a ball off its middle and through its side, a ball on a rod | 10 | all right | all right |
+| A rod leaning through a rod by the angle of a three, four, five triangle, through its axis and beside it, at the origin and far from it: joined, cut, common part | 12 | not run | all right |
+
+The exact import gives 137 exact bodies from the 422 public files. Before the first repair 133 were handed over and four refused (aet-002, aet-004, aet-005, aet-006). Now all 137 are handed over, and each is the body that the opened file gives along 300 lines. That the other 133 were read right before says something about these files and nothing about the old method: vertices do not protect an arc, as the first row of the table shows.
+
+## Opening a plate drawn from one spline face
+
+A tool opened from a file stopped being read: a plate that OpenCASCADE draws from one dented spline face, used to cut or to join. The opening spent the whole allowance of the operation and still handed back a body, so nothing was left to read it with. It began with the change that sent every pair of spline patches of a solid to the search for the curves the two share.
+
+**What was wrong.** Three things, each of its own.
+
+- The proof that two patches do not meet read a patch as one net of controls and gave up on a patch of more than one knot span. The plate's two faces are 21 spans by 21 each, five millimetres apart, and nothing was proved of them.
+- The search for shared curves does not certify a meeting along a patch border and refuses it. Where the border has several spans it has no end of its own before it does. A wall of the plate and the face it is drawn from share a whole border; the search ran out in a cell on that border after nine splits, at any allowance.
+- The check of a solid's faces is work an opening can do without, and may spend all the opening has left. Every other costly proof in it had a cap of its own. This one had none.
+
+**What is done.** A patch of several spans is proved apart span by span, halved between its spans first. Two patches written with one border curve are refused at once, with the search's own refusal. A pair of patches in the check of a solid's faces has the cap an edge has there, a twentieth of the operation's target, and what an undecided pair spent goes back.
+
+| Opening the plate of 24 by 24 controls | Work units | Time |
+|---|---|---|
+| Before patches were searched | 3,238,801 | 0.78 s |
+| After, at any allowance | all of it (2,000 million given) | 20 s |
+| Now | 3,238,801 | 0.72 s |
+
+The 36 cases with such a plate as tool or as part are as they were before: 27 right, 7 refused and 2 flagged, the same cases. On the code before, the 24 cases with the plate as tool stopped with no work left.
+
+**What is left.** The search itself still has no end of its own on a border of several spans that two patches share without being written with one curve, as where one of them has the border in another degree. Such a pair now stops at its cap in the check of a solid's faces, and the opening goes on. Outside that check nothing bounds the search but the operation's allowance, as before.
+
+## An edge on a seam, beside a pole
+
+A hollow that a spline ball leaves in a block stopped being built: "an edge does not follow its face closely enough", at a point on the ball's seam near its equator. The ball is one spline face, closed round its seam and collapsed to a point at each pole, as OpenCASCADE writes a ball when asked for splines.
+
+**What was wrong.** Where a body is written, each edge is followed in the parameters of its faces. On a closed face a point of the seam has two names, an angle of nothing and a whole turn, and the follower keeps the name of the point before by moving a foot whole turns towards it. On a spline patch it did so only if that brought the foot within a billionth of a turn of the border, and otherwise let the foot keep its own name. A foot is not known that closely. Beside a pole the angle moves the point by nothing: at the end of the ball's seam edge it changes the place by 1e-14 mm, and the foot's angle came out 6.5e-9 past the seam, where the slack was 6.28e-9. The path then had one end named nothing and the other a whole turn, the curve between the two ran half-way round the ball, 14 mm off, and no halving cures that. The place reported, near the equator, is only where the halving stopped. Every foot of the edge was on the seam to 1e-14 mm; the path did not step onto the back of the face. The nearest-point search has returned such angles since it takes Newton steps; before, they happened to stay inside the slack.
+
+**What is done.** Two values of a parameter name one place where they move the point by less than the path is held to the face, a thousandth of a micron: on a seam, at the start of a path on one, and where a whole turn brings a foot past a border. Where turns are counted round a pole a path can be finer than that in space, and there only what the point's own digits leave of the angle is taken for nothing.
+
+**Proof.** The test builds the hollow of a spline ball in a block, alone and with a ball, a rod or a ring joined inside it or a boss far from it, and holds each against its formula along 400 lines. All five are refused on the code before, with the reported words to the digit.
 
 ## What is left
 

@@ -148,7 +148,13 @@ struct Answer {
     volume: Option<f64>,
     within: f64,
     closed: &'static str,
+    /// The surface of the drawing.
+    area: f64,
 }
+
+/// How far a solid's surfaces may move, in millimetres, when they are read from
+/// the rounded numbers of a file as an exact solid.
+const FITTED: f64 = 1e-6;
 
 fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
     let chord_mm = chord.to_f64_nearest();
@@ -159,6 +165,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
         volume: Some(0.0),
         within: 0.0,
         closed: "closed",
+        area: 0.0,
     };
     for body in bodies {
         if !body.solid {
@@ -168,6 +175,7 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
         all.solids += 1;
         let mesh = draw(&body.view, chord);
         let seen = mesh.as_ref().ok().map(measured);
+        all.area += seen.map_or(0.0, |s| s.1);
         match (&mesh, seen) {
             (Err(_), _) => all.closed = "refused",
             (_, Some((_, _, false))) if all.closed == "closed" => all.closed = "open",
@@ -301,8 +309,9 @@ fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Ration
     if after.closed != "closed" && before.closed == "closed" {
         return after.closed.to_owned();
     }
+    let within = before.within + after.within + FITTED * after.area;
     match (before.volume, after.volume) {
-        (Some(a), Some(b)) if (a - b).abs() > before.within + after.within => format!("volume:{b}"),
+        (Some(a), Some(b)) if (a - b).abs() > within => format!("volume:{b}"),
         (Some(_), None) => "refused:volume".to_owned(),
         _ => after.kind().to_owned(),
     }
@@ -441,7 +450,8 @@ impl Part {
                     view: done.body(),
                     solid: true,
                 }],
-                None,
+                // Within a tolerance the step wrote the file that the app keeps.
+                done.stated().map(|stated| stated.bytes.clone()),
                 &self.chord,
                 keep,
             ),

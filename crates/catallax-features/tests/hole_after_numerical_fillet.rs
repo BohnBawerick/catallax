@@ -23,6 +23,11 @@ fn side(step: &str, segment: &str) -> Value {
 
 /// The pocket with its rim rounded, then `steps`.
 fn rounded_pocket(steps: Vec<Value>) -> Recipe {
+    rounded_on("pocket", Vec::new(), steps)
+}
+
+/// The pocket, then `first`, then its rim rounded on `body`, then `steps`.
+fn rounded_on(body: &str, first: Vec<Value>, steps: Vec<Value>) -> Recipe {
     let mut recipe: Value =
         serde_json::from_str(include_str!("fixtures/owner-curved-pocket.json")).unwrap();
     let rim: Vec<Value> = [
@@ -37,7 +42,8 @@ fn rounded_pocket(steps: Vec<Value>) -> Recipe {
     .map(|(blank, tool)| json!({"between": [side("blank", blank), side("pocket-tool", tool)]}))
     .collect();
     let all = recipe["steps"].as_array_mut().unwrap();
-    all.push(json!({"id": "round", "op": "fillet", "body": "pocket", "radius": "1", "edges": rim}));
+    all.extend(first);
+    all.push(json!({"id": "round", "op": "fillet", "body": body, "radius": "1", "edges": rim}));
     let result = steps
         .last()
         .map_or(json!("round"), |step| step["id"].clone());
@@ -130,6 +136,39 @@ fn a_hole_after_a_numerical_fillet_builds() {
     ] {
         assert!(parts(&result).contains(&part), "{part:?}");
     }
+}
+
+/// A part with a countersunk hole has a cone. It is written with its fitted
+/// rounds, and the file reads as the same solid.
+#[test]
+fn a_fitted_round_on_a_part_with_a_cone_is_written() {
+    let mut sunk = lengthwise(json!("through"));
+    sunk["id"] = json!("sunk");
+    sunk["target"] = json!("pocket");
+    sunk["head"] = json!({"countersink": {"diameter": "10", "angle": "90"}});
+    let Ok(EvaluationOutcome::Numerical(rounded)) =
+        build(&rounded_on("sunk", vec![sunk], Vec::new())).0
+    else {
+        panic!("the rim fillet is built by the rolling ball");
+    };
+    let dec = &mut Decider::default();
+    let written = catallax_step::numerical::build(rounded.body(), &Default::default(), dec);
+    let written = written.unwrap();
+    let text = std::str::from_utf8(written.bytes()).unwrap();
+    assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1);
+    let opened = catallax_import::tolerant::opened::open_step(
+        written.bytes(),
+        &catallax_import::sha256_hex(written.bytes()),
+        &catallax_recipe::StepId::new("part").unwrap(),
+        Default::default(),
+        dec,
+    )
+    .unwrap();
+    assert_eq!(opened.bodies().len(), 1);
+    let tier = opened.bodies()[0].tier();
+    assert_ne!(tier, catallax_import::tolerant::opened::Tier::SurfaceBody);
+    let faces = rounded.body().definition().faces.len();
+    assert_eq!(text.matches("ADVANCED_FACE(").count(), faces);
 }
 
 #[test]

@@ -170,6 +170,42 @@ fn exact<T>(answer: catallax_numbers::Answer<T>, what: &str) -> Result<T, NotVer
     }
 }
 
+/// What the proof of one pair of spline patches may spend in the check of a
+/// solid's faces: what one edge may there (`gap::EDGE_WORK`, a twentieth of
+/// an operation's target).
+///
+/// The check is work an opening can do without, and it may spend all the
+/// opening has left. Every other pair has a closed form or a chart cover
+/// with a cap of its own. Two patches are searched for the curves they
+/// share cell by cell, and that search has no end of its own where the
+/// patches share a border along several spans, as a plate's wall does with
+/// the face it is drawn from. Past the cap the pair is not decided, as it
+/// was before patches were searched at all, and what it spent goes back.
+const PATCH_PAIR_WORK: u64 = catallax_topology::numerical::gap::EDGE_WORK;
+
+/// [`pair_intersects`] in the check of a solid's faces: a pair of spline
+/// patches under its cap ([`PATCH_PAIR_WORK`]).
+pub(crate) fn pair_intersects_checked(
+    model: &mut Model,
+    fa: FaceId,
+    fb: FaceId,
+    dec: &mut Decider,
+) -> Result<bool, NotVerified> {
+    let patch = |face: FaceId| {
+        matches!(
+            model.geom().surface(model.face(face).surface),
+            catallax_shapes::Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
+        )
+    };
+    if !(patch(fa) && patch(fb)) {
+        return pair_intersects(model, fa, fb, dec);
+    }
+    catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(PATCH_PAIR_WORK);
+        pair_intersects(model, fa, fb, dec)
+    })
+}
+
 /// Whether the two faces' interiors intersect, `Err` when it cannot be decided.
 pub(crate) fn pair_intersects(
     model: &mut Model,

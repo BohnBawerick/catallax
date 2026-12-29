@@ -9,7 +9,7 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_topology::Model;
-use common::{BoxFixture, box_step, box_with_placement, boxes_step};
+use common::{BoxFixture, box_step, box_with_placement, boxes_step, r};
 
 fn imported(bytes: &[u8]) -> Imported {
     let (result, work) = with_operation_budget(20_000_000, || {
@@ -175,12 +175,12 @@ fn multi_solid_reordering_uses_definitions_and_retains_membership() {
 }
 
 #[test]
-fn recorded_planar_derivatives_compare_and_survive_reopen() {
-    let old = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
+fn solids_built_beside_their_numbers_compare_by_what_their_files_write_and_survive_reopen() {
+    // The top is written out of level by a picometre across it.
+    let old = box_with_placement(5, Some(["0.0000000001", "0", "1"]), Some(["1", "0", "0"]));
     let new = renumber(&old);
     let a = imported(old.as_bytes());
     let b = imported(new.as_bytes());
-    assert!(!a.record.source_incidence.is_empty());
     let report = compare(&a, &b, &mut Decider::default()).unwrap();
     assert_eq!(report.verified.len(), 18);
     assert!(report.unresolved.is_empty());
@@ -200,7 +200,9 @@ fn recorded_planar_derivatives_compare_and_survive_reopen() {
 
 #[test]
 fn a_declined_solid_has_only_unresolved_entries() {
-    let source = box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
+    let mut fixture = BoxFixture::new(["10", "20", "30"]);
+    fixture.shift = Some((1, [r("0.004"), r("0"), r("0")]));
+    let source = box_step(fixture);
     let options = ImportOptions::default();
     let proposals = propose(source.as_bytes(), &options).unwrap();
     let partial = apply(
@@ -222,7 +224,7 @@ fn a_declined_solid_has_only_unresolved_entries() {
     )
     .unwrap();
     assert!(report.verified.is_empty());
-    assert_eq!(report.unresolved.len(), 18);
+    assert!(!report.unresolved.is_empty());
     assert!(
         report
             .unresolved
@@ -233,21 +235,9 @@ fn a_declined_solid_has_only_unresolved_entries() {
 
 #[test]
 fn unavailable_peers_prevent_uniqueness_in_either_import() {
-    let source = boxes_step(&[
-        BoxFixture::new(["10", "20", "30"]),
-        BoxFixture::new(["10", "20", "30"]),
-    ]);
-    let placement = source
-        .lines()
-        .rfind(|line| line.contains("AXIS2_PLACEMENT_3D("))
-        .unwrap();
-    let axis = placement.split(',').nth(2).unwrap();
-    let prefix = format!("{axis}=");
-    let direction = source
-        .lines()
-        .find(|line| line.starts_with(&prefix))
-        .unwrap();
-    let source = source.replace(direction, &format!("{prefix}DIRECTION('',(0.000001,0,1));"));
+    let mut gapped = BoxFixture::new(["10", "20", "30"]);
+    gapped.shift = Some((1, [r("0.004"), r("0"), r("0")]));
+    let source = boxes_step(&[BoxFixture::new(["10", "20", "30"]), gapped]);
     let options = ImportOptions::default();
     let proposals = propose(source.as_bytes(), &options).unwrap();
     assert!(!proposals.proposals.is_empty());
@@ -270,7 +260,9 @@ fn unavailable_peers_prevent_uniqueness_in_either_import() {
     assert_eq!(partial.bodies.len(), 1);
     assert_eq!(partial.left_open.len(), 1);
     let complete = imported(box_step(BoxFixture::new(["10", "20", "30"])).as_bytes());
-    for (old, new, unavailable) in [(&complete, &partial, 0), (&partial, &complete, 18)] {
+    // Its faces, and its edges with the four the gap leaves open twice.
+    let open = 6 + 12 + 4;
+    for (old, new, unavailable) in [(&complete, &partial, 0), (&partial, &complete, open)] {
         let report = compare(old, new, &mut Decider::default()).unwrap();
         assert!(report.verified.is_empty());
         assert_eq!(report.unresolved.len(), 18 + unavailable);

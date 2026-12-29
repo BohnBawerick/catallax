@@ -2,8 +2,8 @@
 //! A retained surface representation supplies no exact-model or solid authority.
 
 use catallax_numbers::{
-    Decider, cap_attempt, capped_attempt, current_operation_work, operation_budget_active,
-    optional_work_leaving, with_operation_budget,
+    Decider, current_operation_work, operation_budget_active, optional_work_leaving,
+    with_operation_budget,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -69,6 +69,7 @@ pub struct BodyOutcome {
     first_blocker: Option<admission::NativeStage>,
     source_repairs: Vec<SourceRepair>,
     repaired_faces: Option<Arc<[crate::Face]>>,
+    moved: Vec<crate::FaceTolerance>,
 }
 impl BodyOutcome {
     fn retained() -> Self {
@@ -84,6 +85,7 @@ impl BodyOutcome {
             first_blocker: None,
             source_repairs: Vec::new(),
             repaired_faces: None,
+            moved: Vec::new(),
         }
     }
     fn publish_source_repairs(&mut self, original: &ImportRefusal, repairs: Vec<SourceRepair>) {
@@ -131,6 +133,11 @@ impl BodyOutcome {
     /// loops, a continued spline patch, or faces left out of a surface body.
     pub fn source_repairs(&self) -> &[SourceRepair] {
         &self.source_repairs
+    }
+    /// How far fitting this body's surfaces to each other moved each face, for an
+    /// exact body whose file wrote them apart by rounding. At most 1 nm.
+    pub fn moved(&self) -> &[crate::FaceTolerance] {
+        &self.moved
     }
     /// Named surface bodies separated from this solid. Their IDs refer to
     /// the same model as the primary certified body, not new source slots.
@@ -185,8 +192,30 @@ pub struct OpenedStep {
     file_admission_work_used: u64,
     native_admission_work_used: u64,
     checked_upgrade_work_used: u64,
+    /// The solids whose faces this opening proved not to cross.
+    proved: Vec<crate::intersect::Proved>,
 }
+
+/// While it lives, a build on this thread takes over what one opening proved
+/// ([`OpenedStep::known`]).
+#[must_use]
+pub struct Known {
+    _verdicts: crate::intersect::Verdicts,
+}
+
 impl OpenedStep {
+    /// Lets the builds on this thread reuse this opening's proofs that a solid's
+    /// faces do not cross, for as long as the result lives. A proof serves only
+    /// the same faces with the same numbers, so a build that reads the file again
+    /// answers as it would without, and spends less.
+    pub fn known(&self) -> Known {
+        let verdicts = crate::intersect::verdict_scope();
+        crate::intersect::trust(&self.proved);
+        Known {
+            _verdicts: verdicts,
+        }
+    }
+
     /// A file that only the native admission has read. No body of it has an
     /// exact or a numerical model.
     pub(super) fn of_native(native: admission::TolerantImport) -> Self {
@@ -212,6 +241,7 @@ impl OpenedStep {
             file_admission_work_used: 0,
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
+            proved: Vec::new(),
         }
     }
     /// Immutable original body definitions, before any repair.
@@ -264,7 +294,7 @@ impl OpenedStep {
         if let Storage::File(body) = &outcome.storage
             && let Some(StepImport::Certified(shared)) = &self.admission
         {
-            return shared.incidence_faces.get(body);
+            return shared.faces.get(body);
         }
         outcome.repaired_faces()
     }
@@ -387,73 +417,6 @@ fn strict_retry(
     strict_retry_in(&mut Model::new(), outcome, definition, step, dec, &[])
 }
 
-/// Work one body may spend on being rebuilt before its opening goes on to the
-/// checked and native admissions.
-const REBUILD_WORK: u64 = 200_000_000;
-
-/// [`strict_retry`] with rounded vertices and edges rebuilt on their exact
-/// carriers (`build::derived`), for a body whose strict build refused. Only
-/// a single solid with something to rebuild is built again, so a body with
-/// nothing rounded on a curved face pays only for finding that out.
-fn rebuilt_retry(
-    outcome: &mut BodyOutcome,
-    definition: &crate::StepFile,
-    step: &StepId,
-    dec: &mut Decider,
-) -> Result<bool, catallax_numbers::Refusal> {
-    let ([solid], []) = (
-        definition.solids.as_slice(),
-        definition.surface_models.as_slice(),
-    ) else {
-        return Ok(false);
-    };
-    if crate::build::derived::active() {
-        return Ok(false);
-    }
-    let _rebuild = crate::build::derived::scope();
-    let mut definition = std::borrow::Cow::Borrowed(definition);
-    if solid
-        .faces
-        .iter()
-        .any(|face| matches!(face.surface, crate::Surface::Retained(_)) || retained_edges(face))
-    {
-        let Some(read) = read_for_build(solid, dec) else {
-            return Ok(false);
-        };
-        definition.to_mut().solids[0] = read;
-    } else if crate::build::derived::for_faces(&solid.faces, dec.deadline()).is_none() {
-        return Ok(false);
-    }
-    Ok(strict_retry(outcome, &definition, step, dec)?.is_none())
-}
-
-fn retained_edges(face: &crate::Face) -> bool {
-    face.loops
-        .iter()
-        .flat_map(|bound| &bound.edges)
-        .any(|edge| matches!(edge.curve, crate::Curve::Retained(_)))
-}
-
-/// A solid with each carrier the checked admissions keep as its source read the
-/// way an exact build takes it, such as a hyperbola or a ring that touches
-/// itself. `None` when one has no such reading.
-fn read_for_build(solid: &crate::Solid, dec: &Decider) -> Option<crate::Solid> {
-    let mut read = solid.clone();
-    for face in &mut read.faces {
-        for edge in face.loops.iter_mut().flat_map(|bound| &mut bound.edges) {
-            if let crate::Curve::Retained(source) = &edge.curve {
-                edge.curve = source.built_curve(dec).ok()?;
-            }
-        }
-        if let crate::Surface::Retained(source) = &face.surface {
-            let (surface, opposite) = source.built_surface(&face.loops, dec).ok()?;
-            face.surface = surface;
-            face.same_sense = face.same_sense != opposite;
-        }
-    }
-    Some(read)
-}
-
 fn strict_retry_in(
     model: &mut Model,
     outcome: &mut BodyOutcome,
@@ -482,7 +445,8 @@ fn strict_retry_in(
             } else {
                 Tier::ValidSolid
             };
-            outcome.repaired_faces = built.incidence_faces.map(Arc::from);
+            outcome.repaired_faces = built.faces.map(Arc::from);
+            outcome.moved = built.moved;
             outcome.storage = Storage::Certified {
                 model: Box::new(std::mem::take(model)),
                 body,
@@ -524,7 +488,6 @@ pub fn open_step_placed(
     dec: &mut Decider,
 ) -> Result<OpenedStep, Error> {
     guarded(|| {
-        let _verdicts = crate::intersect::verdict_scope();
         let before = current_operation_work().used;
         let (parsed, source, angles) =
             admission::prepare_placed(bytes, expected_sha256, options, pose, dec)?;
@@ -539,6 +502,20 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
 }
 
 fn open_prepared(
+    step: &StepId,
+    parsed: Arc<ParsedStep>,
+    source: Arc<TolerantFile>,
+    angles: crate::geometry_source::AngleUnit,
+    read_work_used: u64,
+    dec: &mut Decider,
+) -> Result<OpenedStep, Error> {
+    let _verdicts = crate::intersect::verdict_scope();
+    let mut opened = admit_prepared(step, parsed, source, angles, read_work_used, dec)?;
+    opened.proved = crate::intersect::passed();
+    Ok(opened)
+}
+
+fn admit_prepared(
     step: &StepId,
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
@@ -562,6 +539,7 @@ fn open_prepared(
         file_admission_work_used: 0,
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
+        proved: Vec::new(),
     };
     let recorded = parsed
         .recorded_tolerance(&result.source.mm_per_unit)
@@ -795,6 +773,7 @@ pub fn open_checked_step(
             file_admission_work_used: 0,
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
+            proved: Vec::new(),
         };
         let mut spline = PendingSplines::default();
         let repairs = checked_admit(
@@ -808,6 +787,7 @@ pub fn open_checked_step(
         repair_refused(&parsed, &mut result, repairs, step, dec);
         admit_sheets(&mut result, &mut spline, dec);
         admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
+        result.proved = crate::intersect::passed();
         Ok(result)
     })
 }
@@ -1090,16 +1070,77 @@ fn checked_admit_under(
     let expected_sha256 = parsed.source_sha256();
     let numerical_options = upgrade_options(&result.source.options.maximum_mm);
     let recorded = parsed.recorded_tolerance(&result.source.mm_per_unit);
+    // Every body by itself first: whether it is exact depends on nothing else
+    // in the file.
+    let mut pending = Vec::new();
+    for index in 0..result.bodies.len() {
+        if current_operation_work().exhausted {
+            break;
+        }
+        let outcome = &mut result.bodies[index];
+        let mut refused_face = None;
+        let read = result
+            .source
+            .one_body(index, &mut refused_face, dec)
+            .and_then(|single| {
+                let definition = single.definition(dec)?;
+                Ok((single, definition))
+            });
+        let (single, definition) = match read {
+            Ok(body) => body,
+            Err(error) => {
+                if let (Some(face), Error::Source(refusal)) = (refused_face, &error) {
+                    repairs.push(RepairCandidate {
+                        index,
+                        definition: None,
+                        sheet: None,
+                        refusal: BuildRefusal {
+                            error: Box::new(refusal.clone()),
+                            sheet_boundary: None,
+                            face: Some(format!("#{face}").into_boxed_str()),
+                        },
+                    });
+                }
+                let stop = control_refusal(&error);
+                outcome.refusal = Some(error);
+                if stop {
+                    return repairs;
+                }
+                continue;
+            }
+        };
+        let mut model = Model::new();
+        match strict_retry_in(&mut model, outcome, &definition, step, dec, &[]) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => pending.push((index, single, definition, model, refusal)),
+            Err(error) => {
+                retain_surface(outcome, error.into());
+                return repairs;
+            }
+        }
+    }
+    // The parts of an assembly are admitted one by one. Together, one that is
+    // hard would cost the others their work.
+    let together =
+        pending.len() == result.bodies.len() && !(parsed.is_assembly() && result.bodies.len() > 1);
     let before = current_operation_work().used;
     let mut cap = numerical::EdgeCap {
         work: edge_work,
         refused: None,
     };
-    // The parts of an assembly are admitted one by one. Together, one that is not
-    // exact would cost the others their proof, and one that is hard their work.
-    let together = !(parsed.is_assembly() && result.bodies.len() > 1);
-    let admission = together
-        .then(|| numerical::import_document_under(&mut cap, parsed, step, &numerical_options, dec));
+    let admission = pending
+        .first()
+        .filter(|_| together && !current_operation_work().exhausted)
+        .map(|(.., refusal)| {
+            numerical::import_document_under(
+                &mut cap,
+                parsed,
+                step,
+                &numerical_options,
+                (*refusal.error).clone(),
+                dec,
+            )
+        });
     result.file_admission_work_used = current_operation_work().used.saturating_sub(before);
     match admission {
         None => {}
@@ -1152,85 +1193,13 @@ fn checked_admit_under(
     if result.first_refusal.as_ref().is_some_and(control_refusal) {
         return repairs;
     }
-    for index in 0..result.bodies.len() {
+    for (index, single, definition, model, strict_refusal) in pending {
         if current_operation_work().exhausted {
             break;
         }
         let outcome = &mut result.bodies[index];
         if outcome.refusal.as_ref().is_some_and(edge_work_cap) {
             continue;
-        }
-        let mut refused_face = None;
-        let read = result
-            .source
-            .one_body(index, &mut refused_face, dec)
-            .and_then(|single| {
-                let definition = single.definition(dec)?;
-                Ok((single, definition))
-            });
-        let (single, definition) = match read {
-            Ok(body) => body,
-            Err(error) => {
-                if let (Some(face), Error::Source(refusal)) = (refused_face, &error) {
-                    repairs.push(RepairCandidate {
-                        index,
-                        definition: None,
-                        sheet: None,
-                        refusal: BuildRefusal {
-                            error: Box::new(refusal.clone()),
-                            sheet_boundary: None,
-                            face: Some(format!("#{face}").into_boxed_str()),
-                        },
-                    });
-                }
-                let stop = control_refusal(&error);
-                outcome.refusal = Some(error);
-                if stop {
-                    return repairs;
-                }
-                continue;
-            }
-        };
-        let mut model = Model::new();
-        let strict_refusal = match strict_retry_in(&mut model, outcome, &definition, step, dec, &[])
-        {
-            Ok(None) => continue,
-            Ok(Some(error)) => error,
-            Err(error) => {
-                retain_surface(outcome, error.into());
-                return repairs;
-            }
-        };
-        // Rounded incidence on curved faces, such as an elliptic mitre whose
-        // semi-axes no decimal holds: built once more on the faces' exact
-        // carriers, as `apply_source` builds it, where there is something to
-        // rebuild.
-        // A solid this cannot build costs the body nothing: the attempt gives
-        // its work back, and one that would take too long stops at its cap.
-        let rebuilt = capped_attempt(|| {
-            cap_attempt(REBUILD_WORK);
-            if rebuilt_retry(outcome, &definition, step, dec)? {
-                Ok(())
-            } else {
-                Err(catallax_numbers::Refusal::new(
-                    "import.not-rebuilt",
-                    "the solid is not rebuilt from where its faces meet",
-                ))
-            }
-        });
-        match rebuilt.map(|()| true).or_else(|error| {
-            dec.check_deadline()?;
-            if current_operation_work().exhausted {
-                return Err(error);
-            }
-            Ok::<_, catallax_numbers::Refusal>(false)
-        }) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => {
-                retain_surface(outcome, error.into());
-                return repairs;
-            }
         }
         let error = (*strict_refusal.error).clone();
         outcome.refusal = Some(error.clone().into());
@@ -1486,7 +1455,7 @@ fn repaired_retry(
                 surfaces.push((source.name, built.body));
             }
             outcome.repaired_faces = Some(
-                core.incidence_faces
+                core.faces
                     .unwrap_or_else(|| split.solids.pop().expect("one core").faces)
                     .into(),
             );
@@ -1787,6 +1756,7 @@ pub(crate) fn assert_two_body_spline_pass(
         file_admission_work_used: 0,
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
+        proved: Vec::new(),
     };
     let checked = files
         .into_iter()
@@ -1864,7 +1834,7 @@ mod tests {
     }
 
     /// The quarter cylinder as a numerical export writes it, with one wall
-    /// moved by a nanometre and the export's stamp taken off, so the file is
+    /// moved by ten nanometres and the export's stamp taken off, so the file is
     /// measured as any import is.
     fn gapped_quarter() -> String {
         let text = quarter_step();
@@ -1885,7 +1855,7 @@ mod tests {
         let origin = first_reference(line(&first_reference(plane)));
         text.replace(
             line(&origin),
-            &format!("#{origin}=CARTESIAN_POINT('',(0.,0.000001,0.));"),
+            &format!("#{origin}=CARTESIAN_POINT('',(0.,0.00001,0.));"),
         )
         .replacen(
             "catallax numerical approximate;",
@@ -1922,10 +1892,7 @@ mod tests {
             &mut dec,
         )
         .unwrap();
-        assert!(matches!(
-            opened.admission(0),
-            Some(StepImport::Certified(_))
-        ));
+        assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
         let direct =
             crate::direct::DirectSolid::from_opened(Arc::new(opened), 0, &mut dec).unwrap();
         for (faces, z) in [
@@ -2056,23 +2023,22 @@ mod tests {
 
     /// Section 4.2 step 8 at the first boundary of a reopen: "A hard per-edge
     /// work cap refuses by name." A file of two bodies: a quarter cylinder
-    /// with a gap of a nanometre at one wall, then a box. The certified
-    /// reading refuses the file for the gap, so the numerical admission of
-    /// the whole file measures its solids in order, each edge under one
-    /// allowance.
+    /// with a gap of ten nanometres at one wall, then a box with a wall out
+    /// of true by as much. Neither is exact, so the numerical admission of the
+    /// whole file measures its solids in order, each edge under one allowance.
     ///
     /// Under the checker's cap the file is admitted. The least allowance
     /// that admits it is found by halving, and with one unit less the
     /// quarter's costliest edge spends its allowance. The refusal is one
     /// error for the file. The quarter is ended with it: it is not built,
     /// healed or measured again as a body of its own, and is not given to
-    /// the native admission. The box goes on and is taken exactly.
+    /// the native admission. The box goes on.
     #[test]
     fn a_solid_the_whole_file_admission_capped_is_ended_and_its_sibling_goes_on() {
-        use crate::incidence_features::common::{BoxFixture, box_step};
+        use crate::incidence_features::common::box_with_placement;
         let bytes = one_file(
             &gapped_quarter(),
-            &box_step(BoxFixture::new(["2", "3", "4"])),
+            &box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"])),
         );
         let sha = crate::sha256_hex(&bytes);
         let step = StepId::new("source").unwrap();
@@ -2097,6 +2063,7 @@ mod tests {
                     file_admission_work_used: 0,
                     native_admission_work_used: 0,
                     checked_upgrade_work_used: 0,
+                    proved: Vec::new(),
                 };
                 checked_admit_under(
                     edge_work,
@@ -2155,8 +2122,7 @@ mod tests {
         assert!(quarter.healed.is_none() && quarter.healing_failure.is_none());
         // Its sibling is tried as a body of its own.
         assert!(sibling.refusal.is_none(), "{:?}", sibling.refusal);
-        assert_eq!(sibling.tier, Tier::ValidSolid);
-        assert!(matches!(sibling.storage, Storage::Certified { .. }));
+        assert_eq!(sibling.tier, Tier::RepairedSolid);
         println!(
             "quarter and box: the file is admitted with {admitted} units for an edge and refused with {refused}"
         );

@@ -1,4 +1,4 @@
-//! Planar repair uses the same reserved exact arithmetic as spline repair.
+//! Reserved exact arithmetic for the numerical admission.
 
 use crate::incidence_arithmetic as a;
 use crate::{ImportRefusal, Vec3};
@@ -8,9 +8,6 @@ fn checked<T>(result: Result<T, String>) -> Result<T, ImportRefusal> {
     result.map_err(|_| ImportRefusal::ResourceLimit)
 }
 
-pub(crate) fn checkpoint(d: &mut Decider) -> Result<(), ImportRefusal> {
-    checked(a::checkpoint(d))
-}
 pub(crate) fn arithmetic(
     x: &Rational,
     y: &Rational,
@@ -25,9 +22,6 @@ pub(crate) fn compare(
     d: &mut Decider,
 ) -> Result<std::cmp::Ordering, ImportRefusal> {
     checked(a::compare(x, y, d))
-}
-pub(crate) fn same(x: &Vec3, y: &Vec3, d: &mut Decider) -> Result<bool, ImportRefusal> {
-    checked(a::same(x, y, d))
 }
 pub(crate) fn sub(x: &Vec3, y: &Vec3, d: &mut Decider) -> Result<Vec3, ImportRefusal> {
     checked(a::sub(x, y, d))

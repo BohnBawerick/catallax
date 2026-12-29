@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
@@ -29,6 +29,7 @@ use super::{
     admission,
     opened::{BodyView, OpenedStep},
 };
+use crate::geometry_source::AngleUnit;
 
 mod apart;
 mod blend;
@@ -44,6 +45,7 @@ mod level;
 mod outline;
 mod parts;
 mod profile;
+mod push;
 mod read;
 mod roll;
 mod roots;
@@ -123,9 +125,10 @@ impl EditSolid {
             }]
         };
         let mut solid = Solid::default();
+        let mut angles = None;
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                solid.append(&opened_body(opened, index, &origin, dec)?);
+                solid.append(&opened_body(opened, index, &origin, &mut angles, dec)?);
             }
         }
         if solid.faces.is_empty() {
@@ -471,6 +474,84 @@ impl EditSolid {
         })
     }
 
+    /// Moves a flat face by a distance along its outward normal, out of the
+    /// material where that is above zero. The faces beside it stay on their
+    /// surfaces, and roundings that touch it go along. `own` tells the face by
+    /// an origin. A new wall beside the face is named by `step` and the edge it
+    /// stands on. Returns the body and the origins of each of its faces that the
+    /// move changed.
+    ///
+    /// A refusal has the code `direct.move-face`, but where the distance is zero
+    /// or the work ran out. It says where the move stops and, where a shorter one
+    /// has a result, how far it can go: the move by that distance is made and
+    /// checked first.
+    pub fn move_flat_face(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<(Self, Vec<Vec<Origin>>), Refusal> {
+        let faces = &self.solid.faces;
+        let face = faces
+            .iter()
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        let given = push::Given::new(&self.solid, face, step, dec)?;
+        // The one answer to whether a move has a result, for the move that was
+        // asked for and for the one that a refusal offers.
+        let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
+            // Judged as it is written, as a round is: the faces it made, and
+            // what of the body read back from the bytes is not as it was before.
+            let judged = |solid: Solid, dec: &mut Decider| {
+                let (_, kept, back) =
+                    gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
+                if let Some(back) = &back {
+                    push::within(&self.solid, face, by, back, dec)?;
+                }
+                Ok(Self {
+                    solid,
+                    kept: kept.map(std::sync::Arc::new),
+                    copies: None,
+                })
+            };
+            given.moved(by, &judged, dec)
+        };
+        let start = current_operation_work().used;
+        let built = whole(by, dec).map_err(|why| {
+            let work = current_operation_work();
+            if work.exhausted || ["direct.no-change", "numbers.deadline"].contains(&why.code) {
+                return why;
+            }
+            let made = |by: f64, dec: &mut Decider| whole(by, dec).is_ok();
+            given.limited(by, why, work.used - start, &made, dec)
+        })?;
+        let changed = push::changed(&self.solid, &built.solid)
+            .into_iter()
+            .map(|face| built.solid.faces[face].origins.clone())
+            .collect();
+        Ok((built, changed))
+    }
+
+    /// Refuses a body that is not this one with a flat face moved, by what such
+    /// a move may change: the face has to be in its new place, and nothing may
+    /// differ outside the space that it and the roundings beside it pass.
+    /// [`Self::move_flat_face`] asks this of what it makes; a body from
+    /// elsewhere can be asked too.
+    pub fn moved_within(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        result: &Self,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let mut faces = self.solid.faces.iter();
+        let face = faces
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        push::within(&self.solid, face, by, &result.solid, dec)
+    }
+
     /// Refuses a body that is not this one with the chosen edges rounded or
     /// bevelled, by what such a step may change: only the wedge between each
     /// strip and the two faces beside its edge. [`Self::blend`] asks this of
@@ -560,11 +641,14 @@ impl EditSolid {
     }
 }
 
-/// Reads one body of an opened file, whichever way it was opened.
+/// Reads one body of an opened file, whichever way it was opened. `angles` is
+/// the file's plane-angle unit once a body has needed it: finding it reads the
+/// whole file, however many bodies there are.
 fn opened_body(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
+    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     match opened.body(index) {
@@ -578,11 +662,11 @@ fn opened_body(
         ),
         Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
             Err(refusal) if refusal.code == "tolerant.geometry" => {
-                source_part(opened, index, origin, dec)
+                source_part(opened, index, origin, angles, dec)
             }
             read => read,
         },
-        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, dec),
+        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, angles, dec),
         Some(BodyView::Surfaces { .. }) | None => Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
@@ -620,8 +704,9 @@ pub fn write_iges<W: std::io::Write>(
     let mut bodies = Vec::new();
     // No reader keeps a resolution finer than this.
     let mut tolerance = 1e-9f64;
+    let mut angles = None;
     for index in 0..opened.bodies().len() {
-        let solid = opened_body(opened, index, &origin, dec)?;
+        let solid = opened_body(opened, index, &origin, &mut angles, dec)?;
         tolerance = tolerance.max(solid.tolerance());
         bodies.push(iges::body(
             &solid,
@@ -654,18 +739,22 @@ fn source_part(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
+    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let parsed = opened
         .parsed_source()
         .ok_or_else(|| refuse("tolerant.open", "the file's own geometry was not kept"))?;
-    let (_, _, contexts) = parsed
-        .native_inventory(dec)
-        .map_err(|e| from_import(e.into()))?;
-    let angles = admission::source_angles(&contexts).map_err(from_import)?;
+    if angles.is_none() {
+        let (_, _, contexts) = parsed
+            .native_inventory(dec)
+            .map_err(|e| from_import(e.into()))?;
+        *angles = Some(admission::source_angles(&contexts).map_err(from_import)?);
+    }
+    let angles = angles.as_ref().expect("just read");
     let source = opened.source();
     let body = source.bodies()[index]
         .materialize(dec)
         .map_err(from_import)?;
-    read::source_body(&body, parsed, source.mm_per_unit(), &angles, origin, dec)
+    read::source_body(&body, parsed, source.mm_per_unit(), angles, origin, dec)
 }

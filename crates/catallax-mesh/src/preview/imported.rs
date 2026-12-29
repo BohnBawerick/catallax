@@ -11,18 +11,21 @@
 
 use super::{
     region::{
-        Limits, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional, turns_far,
+        Limits, OUT_OF_STEP, Region, TURN_DEPTH, bends, draw, draw_other, fewest_chords, optional,
+        turns_far,
     },
     shell::settle,
     sides::Shared,
     tolerant::NativeChart,
     turning::{Chord, Closure, Corners, Turning, closes},
+    untie::Untied,
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_import::{
     Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
 };
 use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_shapes::binary64::Net;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
     Torus, TorusSheet, Vector3,
@@ -110,8 +113,8 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 pub(super) enum SourceChart {
     /// With the limits of its latitude, if it is a ball's.
     Analytic(Box<chart::Chart>, Limits),
-    /// With the axes along which it closes on itself.
-    Spline(BSplineSurface, [bool; 2]),
+    /// With the axes along which it closes on itself, and its reading in binary64.
+    Spline(BSplineSurface, [bool; 2], Box<Net>),
     /// A kind with no chart of its own here, as the file has it.
     Retained(NativeChart),
 }
@@ -125,15 +128,17 @@ impl SourceChart {
                 return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
             Surface::BSpline(s) => {
-                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2]);
+                let surface = s.geometry.to_surface(dec)?;
+                let net = Box::new(Net::read(&surface, dec)?);
+                let open = Self::Spline(surface, [false; 2], net);
                 let mut closed = [false; 2];
                 for (axis, closed) in closed.iter_mut().enumerate() {
                     *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
                 }
-                let Self::Spline(surface, _) = open else {
+                let Self::Spline(surface, _, net) = open else {
                     unreachable!("made as a spline")
                 };
-                return Ok(Self::Spline(surface, closed));
+                return Ok(Self::Spline(surface, closed, net));
             }
             Surface::Plane(p) => GeomSurface::Plane(Plane {
                 origin: real_point(&p.origin),
@@ -215,7 +220,7 @@ impl SourceChart {
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
-            Self::Spline(_, closed) => closed.map(|turns| turns.then_some(1.0)),
+            Self::Spline(_, closed, _) => closed.map(|turns| turns.then_some(1.0)),
             Self::Retained(chart) => chart.periods(),
         }
     }
@@ -245,7 +250,7 @@ impl SourceChart {
         match self {
             Self::Retained(chart) => chart.position(uv, dec),
             Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -261,7 +266,7 @@ impl SourceChart {
                 .filtered_normal(c.canonical(uv))
                 .map(|(n, _)| n.map(|v| v.mid()))
                 .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -281,7 +286,7 @@ impl SourceChart {
         tolerance: f64,
         dec: &mut Decider,
     ) -> Result<Uv, Refusal> {
-        let (s, closed) = match self {
+        let (s, closed, net) = match self {
             Self::Analytic(c, _) => {
                 let uv = c.project(p);
                 return if uv.iter().all(|v| v.is_finite()) {
@@ -304,45 +309,34 @@ impl SourceChart {
                     )))
                 };
             }
-            Self::Spline(s, closed) => (s, *closed),
+            Self::Spline(s, closed, net) => (s, *closed, net),
         };
-        let previous = previous.map(|uv| Self::wrap(uv, closed));
         let domain = s.domain();
-        let scale = domain.map(|d| (d[1] - d[0]).to_f64_nearest());
-        let seeds = previous
-            .into_iter()
-            .chain((0..3).flat_map(|i| (0..3).map(move |j| [i as f64 * 0.5, j as f64 * 0.5])));
-        for mut uv in seeds {
-            for _ in 0..24 {
-                dec.check_deadline()?;
-                let u = parameter(uv[0], domain[0])?;
-                let v = parameter(uv[1], domain[1])?;
-                let jet = s.jet_box([&u, &u], [&v, &v], BITS, dec)?;
-                let residual = sub(p, chart::position(&jet.value)?);
-                if norm(residual) <= tolerance {
-                    return Ok(uv);
-                }
-                let a = chart::position(&jet.first[0])?.map(|x| x * scale[0]);
-                let b = chart::position(&jet.first[1])?.map(|x| x * scale[1]);
-                let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
-                let det = aa * bb - ab * ab;
-                if !det.is_finite() || det <= 0.0 {
-                    break;
-                }
-                let (ra, rb) = (dot(residual, a), dot(residual, b));
-                let step = [(ra * bb - rb * ab) / det, (rb * aa - ra * ab) / det];
-                let next = Self::wrap(std::array::from_fn(|i| uv[i] + step[i]), closed);
-                let next = next.map(|value| value.clamp(0.0, 1.0));
-                // Parameter identity detects stagnation, not geometric equality.
-                if chart::key(next) == chart::key(uv) {
-                    break;
-                }
-                uv = next;
-            }
+        let ends = domain.map(|d| d.map(Rational::to_f64_nearest));
+        let seed = previous.map(|uv| -> Uv {
+            let uv = Self::wrap(uv, closed);
+            std::array::from_fn(|i| ends[i][0] + uv[i] * (ends[i][1] - ends[i][0]))
+        });
+        let Some(found) = net.nearest(p, seed, closed, || dec.check_deadline().is_ok()) else {
+            return Err(dec
+                .check_deadline()
+                .expect_err("a search ends early only unpaid"));
+        };
+        let uv: Uv = std::array::from_fn(|i| {
+            let [low, high] = ends[i];
+            ((found.at.uv[i] - low) / (high - low)).clamp(0.0, 1.0)
+        });
+        let u = parameter(uv[0], domain[0])?;
+        let v = parameter(uv[1], domain[1])?;
+        let on = chart::position(&s.evaluate_box([&u, &u], [&v, &v], BITS, dec)?)?;
+        let off = norm(sub(p, on));
+        if off <= tolerance {
+            Ok(uv)
+        } else {
+            Err(failure(format!(
+                "a trim point is {off:e} mm off its surface"
+            )))
         }
-        Err(failure(
-            "spline trim projection did not converge within the preview work limit",
-        ))
     }
 }
 
@@ -529,7 +523,12 @@ fn edge_segment(
         norm(sub(*p, chord)) <= target
     });
     let coarse = depth < TURN_DEPTH && turns_far([a, b], p[1], [p[0], p[2]]);
-    if small && !coarse && 1 << depth >= pieces {
+    let mut fine = small && !coarse && 1 << depth >= pieces;
+    if fine {
+        let between = curve.value(range[0] + OUT_OF_STEP * (range[1] - range[0]), dec)?;
+        fine = off_chord(between, [a, b]) <= target;
+    }
+    if fine {
         nodes.push((range[1], ends[1]));
         return Ok(());
     }
@@ -692,6 +691,12 @@ pub(super) trait SurfaceSamples {
     fn reach(&self) -> Uv {
         [f64::INFINITY; 2]
     }
+    /// The place of a chart's grid next to one. A triangulation is exact, and points
+    /// meant to lie in one line that differ in their last digit would have triangles
+    /// of no height between them, which no further point cures.
+    fn on_grid(&self, uv: Uv) -> Uv {
+        uv
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -759,6 +764,18 @@ pub(super) fn seed_rectangles(
             error = error.max(bow[along]);
         }
         if error <= target {
+            // The ends and the middle of a thread of whole turns are in one line.
+            for (axis, ends) in [
+                (0, [places[1][0], places[1][2]]),
+                (1, [places[0][1], places[2][1]]),
+            ] {
+                let mut at = mid;
+                at[axis] = lo[axis] + (hi[axis] - lo[axis]) * OUT_OF_STEP;
+                bow[axis] = bow[axis].max(off_chord(chart.position(at, dec)?, ends));
+                error = error.max(bow[axis]);
+            }
+        }
+        if error <= target {
             // One cell for a whole face still gets its middle: a corner drawn
             // off a flat face by the body's tolerance then tilts only the part
             // beside it.
@@ -767,6 +784,7 @@ pub(super) fn seed_rectangles(
                 .into_iter()
                 .zip(corners);
             for (uv, point) in corners.chain(whole) {
+                let uv = chart.on_grid(uv);
                 let within = |axis: usize| bounds[0][axis] < uv[axis] && uv[axis] < bounds[1][axis];
                 let key = chart::key(uv);
                 if within(0) && within(1) && !seeded.contains(&key) && trims.inside(uv) {
@@ -1182,23 +1200,28 @@ fn off_triangle(point: P, [a, b, c]: [P; 3]) -> f64 {
 ///
 /// Uneven parameters slide the sample along the surface, which is no gap. Along
 /// the side it then reads the gap lower than in the middle, by the square of
-/// the way. A slide that is long against the side, or sideways against the
-/// height of the triangle, counts in full: beside a pole it could lay two
-/// triangles over each other.
+/// the way. A slide that is long against the side counts in full, and one that is
+/// sideways against the height of the triangle counts sideways: beside a pole it
+/// could lay two triangles over each other. A triangle of no height has only that:
+/// how far the sample is from the line of its side.
 fn gap_over_side(offset: P, ends: [P; 2], normal: P, height: f64) -> f64 {
     let side = sub(ends[1], ends[0]);
     let across = cross(normal, side);
     let out = cross(side, across);
     let [length, wide, high] = [side, across, out].map(norm);
-    if length == 0.0 || wide == 0.0 || high == 0.0 {
+    if length == 0.0 {
         return norm(offset);
     }
-    let along = dot(offset, side).abs() / (length * length);
-    let sideways = dot(offset, across).abs() / wide;
-    if along > 0.25 || sideways > height * 0.25 {
+    let along = dot(offset, side) / (length * length);
+    if along.abs() > 0.25 {
         return norm(offset);
     }
-    dot(offset, out).abs() / high / (1.0 - 4.0 * along * along)
+    let least = 1.0 - 4.0 * along * along;
+    if wide == 0.0 || high == 0.0 || dot(offset, across).abs() / wide > height * 0.25 {
+        let from_line: P = std::array::from_fn(|i| offset[i] - along * side[i]);
+        return norm(from_line) / least;
+    }
+    dot(offset, out).abs() / high / least
 }
 
 /// What a face's drawn triangles cover, against the carrier under them.
@@ -1272,6 +1295,8 @@ pub(super) struct FaceOutput<'a> {
     pub name: &'a str,
     pub same_sense: bool,
     pub shared: &'a mut Shared,
+    /// Where the boundary crosses itself, how it was cut.
+    pub untied: Option<Untied>,
 }
 
 /// What a triangle was found to be. It stays so for as long as it stands, and
@@ -1469,14 +1494,59 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             };
         }
         let cover = Cover::of(drawn, p, middles, chord)?;
-        let mut vertices = nodes.map(|n| n.mesh);
-        if !self.same_sense {
-            vertices.swap(1, 2);
-        }
-        let first = (0..3).min_by_key(|&i| vertices[i]).unwrap();
-        vertices.rotate_left(first);
+        let vertices = facing(nodes.map(|n| n.mesh), self.same_sense);
         Ok(Found::Drawn(vertices, cover))
     }
+
+    /// A triangle that the boundary goes round backwards, where two edges of the face
+    /// have changed sides: see [`super::untie`]. It is drawn facing back, and is to be
+    /// no wider than what the drawing can show, across the edge that it lies on.
+    fn flap(
+        &mut self,
+        triangle: FaceHandle<'_, InnerTag, Node, (), CdtEdge<()>, ()>,
+        mesh: &PreviewMesh<String, String>,
+        dec: &mut Decider,
+    ) -> Result<Found, Refusal> {
+        let nodes = triangle.vertices().map(|v| *v.data());
+        let drawn = nodes.map(|n| mesh.positions[n.mesh]);
+        let mut off = 0.0f64;
+        for (point, handle) in drawn.iter().zip(triangle.vertices()) {
+            off = off.max(norm(sub(*point, self.carried(handle, dec)?)));
+        }
+        let long = |i: usize| norm(sub(drawn[(i + 1) % 3], drawn[i]));
+        let on_edges = (triangle.adjacent_edges().into_iter().enumerate())
+            .filter(|(_, side)| side.is_constraint_edge())
+            .map(|(i, _)| long(i))
+            .fold(0.0, f64::max);
+        let across = if on_edges > 0.0 {
+            on_edges
+        } else {
+            (0..3).map(long).fold(0.0, f64::max)
+        };
+        let doubled = norm(cross(sub(drawn[1], drawn[0]), sub(drawn[2], drawn[0])));
+        if doubled > (self.chord + off) * across {
+            return Err(failure("the face's boundary crosses itself"));
+        }
+        let [a, b, c] = nodes.map(|n| n.mesh);
+        if a == b || b == c || c == a {
+            return Ok(Found::Nothing);
+        }
+        Ok(Found::Drawn(
+            facing([a, b, c], !self.same_sense),
+            Cover::default(),
+        ))
+    }
+}
+
+/// A triangle of a chart by its points, facing as its face does and from its lowest
+/// point on.
+fn facing(mut vertices: [usize; 3], same_sense: bool) -> [usize; 3] {
+    if !same_sense {
+        vertices.swap(1, 2);
+    }
+    let first = (0..3).min_by_key(|&i| vertices[i]).unwrap_or(0);
+    vertices.rotate_left(first);
+    vertices
 }
 
 pub(super) fn finish_face(
@@ -1502,7 +1572,9 @@ pub(super) fn finish_face(
     };
     // What was found of each triangle, by its place, with its nodes.
     let mut found: Vec<Option<([usize; 3], Found)>> = Vec::new();
-    for _ in 0..256 {
+    // Each round adds a point or is the last. A long strip takes many, as the points
+    // that one asks for spread along it.
+    loop {
         let mut pending = BTreeMap::new();
         let mut triangles = Vec::new();
         let mut cover = Cover::default();
@@ -1510,6 +1582,7 @@ pub(super) fn finish_face(
         // A trim that runs straight in the chart carries rounding, so hairline
         // triangles lie between it and the chart's hull, and a test of their
         // centres against the trim's own coordinates picks a side at random.
+        let turns = output.untied.as_ref().map(|untied| untied.turns(&cdt));
         let labels = crate::float::trim::label_triangles(&cdt).ok();
         dec.charge_traversal(cdt.num_inner_faces() as u64)?;
         found.resize(cdt.num_all_faces(), None);
@@ -1529,10 +1602,14 @@ pub(super) fn finish_face(
                             inside(center, loops)
                         }
                     };
-                    let new = if within {
-                        judge.find(triangle, mesh, dec)?
-                    } else {
-                        Found::Nothing
+                    let new = match turns.as_ref().map(|turns| turns[at]) {
+                        None if within => judge.find(triangle, mesh, dec)?,
+                        Some(1) => judge.find(triangle, mesh, dec)?,
+                        Some(-1) => judge.flap(triangle, mesh, dec)?,
+                        None | Some(0) => Found::Nothing,
+                        Some(_) => {
+                            return Err(failure("the face's boundary crosses itself"));
+                        }
                     };
                     found[at] = Some((nodes, new));
                     new
@@ -1545,7 +1622,7 @@ pub(super) fn finish_face(
                 }
                 Found::Drawn(vertices, share) => {
                     cover.add(share);
-                    triangles.push((vertices, triangle.fix()));
+                    triangles.push((vertices, Some(triangle.fix())));
                 }
             }
         }
@@ -1553,6 +1630,8 @@ pub(super) fn finish_face(
             if triangles.is_empty() {
                 return Err(failure("source face has no previewable interior"));
             }
+            let fill = output.untied.iter().flat_map(|untied| &untied.fill);
+            triangles.extend(fill.map(|vertices| (facing(*vertices, output.same_sense), None)));
             triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
             // One point in space is many in the chart along a pole's line, so
             // two triangles can end on the same three points, facing opposite
@@ -1572,7 +1651,9 @@ pub(super) fn finish_face(
                 triangles.retain(|triangle| twins.binary_search(triangle).is_err());
             }
             let count = cdt.num_vertices();
+            let places: Vec<_> = places.into_iter().flatten().collect();
             for uv in output.shared.doubled(&cdt, &places) {
+                let uv = chart.on_grid(uv);
                 seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
             }
             if cdt.num_vertices() > count {
@@ -1591,11 +1672,15 @@ pub(super) fn finish_face(
             });
             return Ok(());
         }
+        let count = cdt.num_vertices();
         for uv in pending.into_values() {
+            let uv = chart.on_grid(uv);
             seed(&mut cdt, uv, chart.position(uv, dec)?, mesh, options)?;
         }
+        if cdt.num_vertices() == count {
+            return Err(failure("source triangle preview refinement limit reached"));
+        }
     }
-    Err(failure("source triangle preview refinement limit reached"))
 }
 
 /// Reads exact STEP source data and previews every face with one shared sample
@@ -1762,7 +1847,7 @@ pub fn preview_step(
 
 #[cfg(test)]
 mod refinement_tests {
-    use super::{needs_point, sliver};
+    use super::{P, gap_over_side, needs_point, sliver};
 
     #[test]
     fn a_sample_off_the_carrier_is_refined_however_short_the_sides() {
@@ -1799,5 +1884,16 @@ mod refinement_tests {
         // A bound that is no angle at all gives no sliver either.
         assert!(!sliver(0.5, 1.0, chord, Some(0.0)));
         assert!(!sliver(0.5, 1.0, chord, Some(f64::NAN)));
+    }
+
+    /// Uneven parameters slide a sample along the side of a triangle with no height.
+    /// That is no gap, and what is off the line of the side is.
+    #[test]
+    fn a_slide_along_a_flat_triangle_is_no_gap() {
+        let side = [[0.0; 3], [8.0, 0.0, 0.0]];
+        let gap = |offset: P| gap_over_side(offset, side, [0.0; 3], 0.0);
+        assert!(gap([0.3, 0.0, 0.0]) < 1e-15);
+        assert!((gap([0.3, 0.02, 0.0]) - 0.02).abs() < 1e-3);
+        assert!((gap([3.0, 0.0, 0.0]) - 3.0).abs() < 1e-15);
     }
 }

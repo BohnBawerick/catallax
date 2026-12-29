@@ -24,7 +24,7 @@ use super::exchange::AXES;
 use super::place::PlaceNumbers;
 use super::{Place, RepresentationLinks, representation_scale};
 use crate::geometry_source::ParsedStep;
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Param, Text};
 use crate::pmi::assembly_name;
 
 /// One `PRODUCT_DEFINITION`.
@@ -209,7 +209,7 @@ impl Homes {
 
 /// Whether the entity is a shape, and not a drawing that shows one.
 pub(crate) fn is_shape(entity: &Entity) -> bool {
-    let shape = |(kind, _): &(String, Vec<Param>)| kind.ends_with("SHAPE_REPRESENTATION");
+    let shape = |(kind, _): &(Text, Vec<Param>)| kind.ends_with("SHAPE_REPRESENTATION");
     entity.parts.iter().any(shape) && entity.part("DRAUGHTING_MODEL").is_none()
 }
 

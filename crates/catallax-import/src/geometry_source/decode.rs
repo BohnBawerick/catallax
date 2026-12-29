@@ -71,7 +71,7 @@ pub(super) fn integer(a: &[Param], i: usize, id: EntityId) -> Result<usize, Impo
 }
 fn enumeration(a: &[Param], i: usize, id: EntityId) -> Result<String, ImportRefusal> {
     match arg(a, i, id)? {
-        Param::Enum(s) => Ok(s.clone()),
+        Param::Enum(s) => Ok(s.to_string()),
         _ => Err(malformed(id, "expected an enumeration")),
     }
 }
@@ -104,8 +104,8 @@ fn trim(a: &[Param], i: usize, id: EntityId) -> Result<Vec<TrimSelect>, ImportRe
         .iter()
         .map(|p| match p {
             Param::Ref(r) => Ok(TrimSelect::Point(*r)),
-            Param::Typed(kind, values) if kind == "PARAMETER_VALUE" && values.len() == 1 => {
-                number(&values[0], id).map(TrimSelect::Parameter)
+            Param::Typed(typed) if typed.kind == "PARAMETER_VALUE" && typed.values.len() == 1 => {
+                number(&typed.values[0], id).map(TrimSelect::Parameter)
             }
             _ => Err(malformed(
                 id,
@@ -155,7 +155,8 @@ pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal>
         dec.charge_work(work)
             .map_err(|_| ImportRefusal::ResourceLimit)?;
         match p {
-            Param::List(v) | Param::Typed(_, v) => pending.extend(v),
+            Param::List(v) => pending.extend(v),
+            Param::Typed(typed) => pending.extend(&typed.values),
             _ => {}
         }
     }

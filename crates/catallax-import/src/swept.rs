@@ -276,9 +276,9 @@ impl Reader<'_> {
                 return Ok(None);
             };
             for item in items {
-                if let Param::Typed(name, value) = item
-                    && name == "PARAMETER_VALUE"
-                    && let Some(value) = value.first()
+                if let Param::Typed(typed) = item
+                    && typed.kind == "PARAMETER_VALUE"
+                    && let Some(value) = typed.values.first()
                 {
                     return Ok(Some(number(value)?.to_f64_nearest()));
                 }

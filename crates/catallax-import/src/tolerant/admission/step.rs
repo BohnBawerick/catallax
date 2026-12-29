@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use catallax_numbers::{Decider, Rational};
 
 use crate::geometry_source::{ParsedStep, Topology};
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Param, Text};
 use crate::{Curve, Placement, Surface, Vec3};
 
 use super::{Error, TolerantSolid, invalid};
@@ -19,7 +19,7 @@ impl Builder<'_> {
     fn add(&mut self, kind: &str, parameters: Vec<Param>) -> Result<u64, Error> {
         self.complex(vec![(kind.into(), parameters)])
     }
-    fn complex(&mut self, parts: Vec<(String, Vec<Param>)>) -> Result<u64, Error> {
+    fn complex(&mut self, parts: Vec<(Text, Vec<Param>)>) -> Result<u64, Error> {
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or_else(|| {
             invalid(
@@ -182,7 +182,7 @@ fn decimal(value: &Rational) -> Result<Param, Error> {
             "non-finite tolerant STEP coordinate",
         ));
     }
-    Ok(Param::Number(format!("{number:.17e}")))
+    Ok(Param::Number(format!("{number:.17e}").into()))
 }
 
 pub(super) struct Rebuilt {

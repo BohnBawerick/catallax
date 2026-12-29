@@ -650,7 +650,7 @@ impl<'a> Writer<'a> {
             "B_SPLINE_CURVE_WITH_KNOTS",
             vec![
                 text(""),
-                Param::Number(copy.degree.to_string()),
+                Param::Number(copy.degree.to_string().into()),
                 references(controls),
                 Param::Enum("UNSPECIFIED".into()),
                 Param::Enum("U".into()),
@@ -658,7 +658,7 @@ impl<'a> Writer<'a> {
                 Param::List(
                     multiplicities
                         .into_iter()
-                        .map(|count| Param::Number(count.to_string()))
+                        .map(|count| Param::Number(count.to_string().into()))
                         .collect(),
                 ),
                 Param::List(knots),
@@ -778,8 +778,13 @@ impl<'a> Writer<'a> {
                             *id = *replacement;
                         }
                     }
-                    Param::List(values) | Param::Typed(_, values) => {
+                    Param::List(values) => {
                         for value in values {
+                            rebind(value, replacements);
+                        }
+                    }
+                    Param::Typed(typed) => {
+                        for value in &mut typed.values {
                             rebind(value, replacements);
                         }
                     }

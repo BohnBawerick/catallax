@@ -25,12 +25,13 @@ pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use tolerant_step::{
-    StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
+    StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
+    write_instance,
 };
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Param, Text};
 use catallax_numbers::Decider;
 use std::sync::Arc;
 

@@ -4,26 +4,38 @@ use std::collections::BTreeMap;
 
 use crate::ImportRefusal;
 
+// The census example includes this file by its path.
+#[path = "part21/text.rs"]
+mod text;
+pub(crate) use text::Text;
+
 /// One STEP parameter.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Param {
     Ref(u64),
     /// Integer or real, kept as written text. A pose can move a coordinate to
     /// a value no decimal has: it is then `n/d`, which the writer rounds.
-    Number(String),
-    Str(String),
-    Enum(String),
+    Number(Text),
+    Str(Text),
+    Enum(Text),
     List(Vec<Param>),
     /// A typed value such as `LENGTH_MEASURE(1.)`.
-    Typed(String, Vec<Param>),
+    Typed(Box<Typed>),
     Unset,
     Derived,
+}
+
+/// The type name and the parameters of a typed value.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Typed {
+    pub kind: Text,
+    pub values: Vec<Param>,
 }
 
 /// One entity instance. A complex instance has several parts, in file order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Entity {
-    pub parts: Vec<(String, Vec<Param>)>,
+    pub parts: Vec<(Text, Vec<Param>)>,
 }
 
 impl Entity {
@@ -106,7 +118,7 @@ pub(crate) fn parse_document(bytes: &[u8]) -> Result<Document, ImportRefusal> {
                         if let Param::List(names) = value {
                             for name in names {
                                 if let Param::Str(name) = name {
-                                    schemas.push(name);
+                                    schemas.push(name.into());
                                 } else {
                                     schema_error =
                                         Some("FILE_SCHEMA contains a non-string name".into());
@@ -215,7 +227,7 @@ pub(crate) fn header_description(bytes: &[u8]) -> Vec<String> {
                         return strings
                             .into_iter()
                             .filter_map(|value| match value {
-                                Param::Str(text) => Some(text),
+                                Param::Str(text) => Some(text.into()),
                                 _ => None,
                             })
                             .collect();
@@ -318,7 +330,7 @@ impl<'a> Cursor<'a> {
         self.s[start..self.i].to_ascii_uppercase()
     }
     /// `TYPE(args)` or `( TYPE(args) TYPE(args) ... )`.
-    fn entity_parts(&mut self) -> Result<Vec<(String, Vec<Param>)>, ImportRefusal> {
+    fn entity_parts(&mut self) -> Result<Vec<(Text, Vec<Param>)>, ImportRefusal> {
         self.skip_space();
         if self.peek() == Some('(') {
             self.i += 1;
@@ -333,7 +345,7 @@ impl<'a> Cursor<'a> {
                 if name.is_empty() {
                     return Err(malformed(format!("bad complex entity `{}`", self.s)));
                 }
-                parts.push((name, self.args()?));
+                parts.push((name.into(), self.args()?));
             }
             if parts.is_empty() {
                 return Err(malformed("empty complex entity"));
@@ -344,7 +356,7 @@ impl<'a> Cursor<'a> {
             if name.is_empty() {
                 return Err(malformed(format!("missing entity type in `{}`", self.s)));
             }
-            Ok(vec![(name, self.args()?)])
+            Ok(vec![(name.into(), self.args()?)])
         }
     }
     fn args(&mut self) -> Result<Vec<Param>, ImportRefusal> {
@@ -375,6 +387,8 @@ impl<'a> Cursor<'a> {
                 Some(',') => self.i += 1,
                 Some(')') => {
                     self.i += 1;
+                    // A document keeps millions of these lists.
+                    out.shrink_to_fit();
                     return Ok(out);
                 }
                 _ => return Err(malformed(format!("bad parameter list in `{}`", self.s))),
@@ -415,7 +429,7 @@ impl<'a> Cursor<'a> {
                                 self.i += 1;
                                 out.push('\'');
                             } else {
-                                return Ok(Param::Str(out));
+                                return Ok(Param::Str(out.into()));
                             }
                         }
                         Some(c) => {
@@ -433,7 +447,7 @@ impl<'a> Cursor<'a> {
                 }
                 let word = self.s[start..self.i].to_ascii_uppercase();
                 self.expect('.')?;
-                Ok(Param::Enum(word))
+                Ok(Param::Enum(word.into()))
             }
             Some('(') => {
                 self.i += 1;
@@ -448,12 +462,12 @@ impl<'a> Cursor<'a> {
                 {
                     self.i += 1;
                 }
-                Ok(Param::Number(self.s[start..self.i].to_string()))
+                Ok(Param::Number(self.s[start..self.i].into()))
             }
-            Some(c) if c.is_ascii_alphabetic() => {
-                let name = self.keyword();
-                Ok(Param::Typed(name, self.args()?))
-            }
+            Some(c) if c.is_ascii_alphabetic() => Ok(Param::Typed(Box::new(Typed {
+                kind: self.keyword().into(),
+                values: self.args()?,
+            }))),
             _ => Err(malformed(format!("unreadable parameter in `{}`", self.s))),
         }
     }

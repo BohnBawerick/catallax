@@ -8,7 +8,9 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use super::{BodyView, OpenedStep, Storage, Tier, admission, admission::TolerantImport};
-use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
+use crate::geometry_source::{
+    ParsedStep, StepGraphKind, Written, product_representations, step_reachable,
+};
 use crate::part21::{Entity, Graph, Param};
 
 /// Binding between one source prototype and its actual selected STEP geometry.
@@ -101,8 +103,13 @@ fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Resu
                 .get(id)
                 .ok_or_else(|| bad("selected geometry has an unbound reference"))?
         }
-        Param::List(values) | Param::Typed(_, values) => {
+        Param::List(values) => {
             for value in values {
+                remap(value, ids, dec)?;
+            }
+        }
+        Param::Typed(typed) => {
+            for value in &mut typed.values {
                 remap(value, ids, dec)?;
             }
         }
@@ -111,14 +118,17 @@ fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Resu
     Ok(())
 }
 
-fn insert_prototype(
+/// The entities of one body's file under new names, as text, and the mapped
+/// item that takes the place of `source_entity`.
+fn prototype(
     source: &ParsedStep,
     bytes: &[u8],
     source_entity: u64,
-    changes: &mut Graph,
     next: &mut u64,
     dec: &mut Decider,
-) -> Result<(Vec<u64>, [usize; 3]), Refusal> {
+) -> Result<(Written, Entity, Vec<u64>, [usize; 3]), Refusal> {
+    let start = *next;
+    let mut part = Graph::new();
     let written = ParsedStep::read(bytes, dec).map_err(source_error)?;
     let roots: Vec<_> = written
         .model_declarations(dec)
@@ -181,42 +191,42 @@ fn insert_prototype(
                 remap(value, &ids, dec)?;
             }
         }
-        changes.insert(ids[&old], entity);
+        part.insert(ids[&old], entity);
     }
     let origin = add(
-        changes,
+        &mut part,
         next,
         "CARTESIAN_POINT",
         vec![
-            Param::Str(String::new()),
+            Param::Str("".into()),
             Param::List(vec![Param::Number("0.".into()); 3]),
         ],
     )?;
     let frame = add(
-        changes,
+        &mut part,
         next,
         "AXIS2_PLACEMENT_3D",
         vec![
-            Param::Str(String::new()),
+            Param::Str("".into()),
             Param::Ref(origin),
             Param::Unset,
             Param::Unset,
         ],
     )?;
     let map = add(
-        changes,
+        &mut part,
         next,
         "REPRESENTATION_MAP",
         vec![Param::Ref(frame), Param::Ref(ids[&representation])],
     )?;
     let transform = add(
-        changes,
+        &mut part,
         next,
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
         vec![
-            Param::Str(String::new()),
-            Param::Str(String::new()),
-            Param::Str(String::new()),
+            Param::Str("".into()),
+            Param::Str("".into()),
+            Param::Str("".into()),
             Param::Unset,
             Param::Unset,
             Param::Ref(origin),
@@ -231,17 +241,19 @@ fn insert_prototype(
         .and_then(|(_, parameters)| parameters.first())
         .filter(|value| matches!(value, Param::Str(_)))
         .cloned()
-        .unwrap_or_else(|| Param::Str(String::new()));
-    changes.insert(
-        source_entity,
+        .unwrap_or_else(|| Param::Str("".into()));
+    drop(written);
+    Ok((
+        Written::new(part, start..*next, source.source_graph(), dec)?,
         Entity {
             parts: vec![(
                 "MAPPED_ITEM".into(),
                 vec![name, Param::Ref(map), Param::Ref(transform)],
             )],
         },
-    );
-    Ok((roots.into_iter().map(|root| ids[&root]).collect(), counts))
+        roots.into_iter().map(|root| ids[&root]).collect(),
+        counts,
+    ))
 }
 
 impl OpenedStep {
@@ -290,6 +302,7 @@ impl OpenedStep {
             ));
         }
         let mut changes = Graph::new();
+        let mut written = Vec::new();
         let source_entities: Vec<u64> = self
             .source()
             .bodies()
@@ -320,11 +333,10 @@ impl OpenedStep {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
-        let write_body = |index: usize,
-                          measured: Option<(&TolerantImport, usize)>,
-                          changes: &mut Graph,
-                          next: &mut u64,
-                          dec: &mut Decider| {
+        let mut write_body = |index: usize,
+                              measured: Option<(&TolerantImport, usize)>,
+                              next: &mut u64,
+                              dec: &mut Decider| {
             let source_entity = source_entities[index];
             let (view, tier) = match measured {
                 Some((import, body)) => (
@@ -377,8 +389,9 @@ impl OpenedStep {
                     unreachable!("all source bodies were checked before writing")
                 }
             };
-            let (roots, counts) =
-                insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
+            let (part, item, roots, counts) = prototype(source, &bytes, source_entity, next, dec)?;
+            changes.insert(source_entity, item);
+            written.push(part);
             Ok::<_, Refusal>(SelectedStepBody {
                 source_index: index,
                 source_entity,
@@ -394,7 +407,7 @@ impl OpenedStep {
         let mut bodies = Vec::with_capacity(source_entities.len());
         for (index, body) in self.bodies().iter().enumerate() {
             if matches!(body.storage, Storage::Tolerant(_)) {
-                bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
+                bodies.push(write_body(index, None, &mut next, dec)?);
                 continue;
             }
             // One body's exact form can have no STEP form. That must not cost
@@ -402,23 +415,19 @@ impl OpenedStep {
             // the reader measured of it. The refused attempt is refunded and
             // leaves no records behind.
             let start = next;
-            let written =
-                refund_on_refusal(
-                    || match write_body(index, None, &mut changes, &mut next, dec) {
-                        Err(error) if measured_allowed(&error) => Err(error),
-                        result => Ok(result),
-                    },
-                );
+            let written = refund_on_refusal(|| match write_body(index, None, &mut next, dec) {
+                Err(error) if measured_allowed(&error) => Err(error),
+                result => Ok(result),
+            });
             bodies.push(match written {
                 Ok(result) => result?,
                 Err(error) => {
                     dec.check_deadline_if_set()?;
-                    drop(changes.split_off(&start));
                     next = start;
                     let Some((import, slot)) = self.measured_again(index, dec)? else {
                         return Err(error);
                     };
-                    write_body(index, Some((&import, slot)), &mut changes, &mut next, dec)?
+                    write_body(index, Some((&import, slot)), &mut next, dec)?
                 }
             });
         }
@@ -450,6 +459,7 @@ impl OpenedStep {
             source.schemas().map_err(source_error)?,
             &evidence,
             None,
+            written,
             StepGraphKind::Selected,
             dec,
         )?;

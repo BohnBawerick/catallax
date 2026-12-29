@@ -31,7 +31,7 @@ use catallax_recipe::Pose;
 
 use super::*;
 use crate::Vec3;
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Param, Text};
 
 const POINT: &str = "CARTESIAN_POINT";
 pub(super) const DIRECTION: &str = "DIRECTION";
@@ -88,17 +88,18 @@ pub(super) fn unit(axis: usize) -> Vec3 {
 /// A coordinate as a STEP real, or as `n/d` where no decimal is equal to it.
 /// The writer rounds the second kind.
 pub(super) fn real(value: &Rational) -> Param {
-    Param::Number(match value.to_decimal_exact() {
+    let written = match value.to_decimal_exact() {
         Some(text) if text.contains('.') => text,
         Some(text) => text + ".",
         None => value.to_string(),
-    })
+    };
+    Param::Number(written.into())
 }
 
 pub(super) fn written(kind: &str, value: &Vec3) -> Entity {
     let numbers = Param::List(value.iter().map(real).collect());
     Entity {
-        parts: vec![(kind.into(), vec![Param::Str(String::new()), numbers])],
+        parts: vec![(kind.into(), vec![Param::Str("".into()), numbers])],
     }
 }
 
@@ -162,7 +163,7 @@ pub(super) fn is_placed(entity: &Entity) -> bool {
 
 /// Whether the entity is tessellated geometry with a frame of its own.
 pub(super) fn is_repositioned(entity: &Entity) -> bool {
-    let kind = |(kind, _): &(String, Vec<Param>)| kind.starts_with(REPOSITIONED);
+    let kind = |(kind, _): &(Text, Vec<Param>)| kind.starts_with(REPOSITIONED);
     entity.parts.iter().any(kind)
 }
 
@@ -171,7 +172,8 @@ pub(super) fn references(values: &mut [Param], visit: &mut impl FnMut(&mut Entit
     for value in values {
         match value {
             Param::Ref(id) => visit(id),
-            Param::List(inner) | Param::Typed(_, inner) => references(inner, visit),
+            Param::List(inner) => references(inner, visit),
+            Param::Typed(typed) => references(&mut typed.values, visit),
             _ => {}
         }
     }
@@ -183,7 +185,8 @@ pub(super) fn all_references(entity: &Entity) -> Vec<EntityId> {
     while let Some(value) = pending.pop() {
         match value {
             Param::Ref(id) => found.push(*id),
-            Param::List(inner) | Param::Typed(_, inner) => pending.extend(inner),
+            Param::List(inner) => pending.extend(inner),
+            Param::Typed(typed) => pending.extend(&typed.values),
             _ => {}
         }
     }

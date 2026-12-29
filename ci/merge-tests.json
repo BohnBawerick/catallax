@@ -58,6 +58,17 @@
    ]
   },
   {
+   "item": "A moved face takes its neighbours along, and nothing else",
+   "proof": "A flat face moved out and in beside roundings, a side turned from a curve, bosses, holes and ground",
+   "truth": "Formulas, at points along random lines",
+   "tests": [
+    "catallax-features tolerant_parts::roundings_go_along_with_a_moved_face",
+    "catallax-features tolerant_parts::a_turned_side_goes_on_along_its_curve",
+    "catallax-features tolerant_parts::a_moved_face_takes_in_what_ends_on_the_way",
+    "catallax-features tolerant_parts::a_boss_does_not_take_its_ground_with_it"
+   ]
+  },
+  {
    "item": "Turned, swept, bent and copied bodies have their volume and place",
    "proof": "Full and part turns, sweeps, bends and twists, rows, rings and mirror images",
    "truth": "Pappus, and formulas",

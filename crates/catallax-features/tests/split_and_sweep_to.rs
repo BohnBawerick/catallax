@@ -169,6 +169,31 @@ fn a_plane_parts_a_part_into_two_that_make_up_the_whole() {
     assert_eq!(refusal(&[nothing]), "tolerant.empty");
 }
 
+/// A turned part has its poles on its axis, and a plane through the axis takes
+/// both halves of it to them.
+#[test]
+fn a_plane_through_the_axis_halves_a_turned_part() {
+    let dome = Curve(vec![[6.0, 4.0], [4.0, 7.0], [2.0, 8.0], [0.0, 8.0]]);
+    let drawn = Drawn(vec![To([6.0, 0.0]), dome, To([0.0, 0.0])]);
+    let part = drawn.imported(None);
+    // The volume by the cuts of cones that short steps of the dome turn.
+    let whole: f64 = drawn
+        .steps(true)
+        .iter()
+        .map(|[a, b]| (b[1] - a[1]) * (a[0] * a[0] + a[0] * b[0] + b[0] * b[0]) * PI / 3.0)
+        .sum();
+    let dec = &mut Decider::default();
+    for angle in [0.0f64, 0.4, 1.3] {
+        let normal = [angle.sin(), 0.0, angle.cos()];
+        for above in [true, false] {
+            let half = part
+                .split_by_plane([0.0; 3], normal, above, &[], dec)
+                .unwrap();
+            near(volume_of(&half), 0.5 * whole);
+        }
+    }
+}
+
 #[test]
 fn a_sheet_parts_a_part_into_two_that_make_up_the_whole() {
     let split = |path: &Value, keep: &str| {

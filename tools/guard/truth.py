@@ -506,6 +506,7 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
 def anew(rows, *args):
     """Computes every volume that OpenCASCADE gave again, as after a change of the judge. One that it
     does not give this time stays. Returns the lines where it moved, and what add_truths returns."""
+    order = {key: list(row) for key, row in rows.items()}
     old = {key: row.pop('truth') for key, row in rows.items() if row.get('truth_by') == 'occt'}
     differ = add_truths(rows, *args)
     moved = []
@@ -515,6 +516,8 @@ def anew(rows, *args):
             moved.append(f"{' '.join(key)}: {before} -> {now}")
         else:
             rows[key]['truth'] = before
+        # Each line keeps its order, so that only those that moved differ.
+        rows[key].update({name: rows[key].pop(name) for name in order[key]})
     return moved, differ
 
 

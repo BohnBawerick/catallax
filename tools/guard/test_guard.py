@@ -114,6 +114,7 @@ class Anew(unittest.TestCase):
         with mock.patch.object(truth, 'add_truths', judge):
             moved, _ = truth.anew(rows)
         self.assertEqual(moved, ['moved open: 990.0 -> 1000.0'])
+        self.assertEqual(list(rows['same', 'open']), ['part', 'step', 'answer', 'truth', 'truth_by'])
         self.assertEqual({part: row['truth'] for (part, _), row in rows.items()},
                          {'moved': 1000.0, 'same': 990.0, 'lost': 990.0, 'ours': 990.0})
 

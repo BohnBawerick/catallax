@@ -3,31 +3,20 @@
 mod common;
 
 use catallax_import::{
-    Decision, ImportOptions, ImportRefusal, Imported, RepairRecord, SourceFormat, apply,
-    apply_source, rebuild, rebuild_source, sha256_hex,
+    FaceTolerance, ImportRefusal, Imported, RepairRecord, SourceFormat, apply, apply_source,
+    rebuild, rebuild_source,
 };
 use catallax_numbers::Rational;
 use catallax_topology::Model;
 use common::*;
 
-fn text(origin: [&str; 3], unit: Unit, by: &str) -> String {
-    let mut b = BoxFixture::new(["10", "12", "14"]);
-    b.origin = origin.map(r);
-    b.unit = unit;
-    b.shift = Some((1, [r(by), Rational::zero(), Rational::zero()]));
-    box_step(b)
+/// A box with one flat that leans by a trace, so that its corners are placed.
+fn leaning() -> String {
+    box_with_placement(5, Some(["0.0000000001", "0", "1"]), Some(["1", "0", "0"]))
 }
 
-fn first(text: &str, decisions: &[Decision]) -> Imported {
-    apply(
-        &mut Model::new(),
-        text.as_bytes(),
-        "p.step",
-        &ImportOptions::default(),
-        decisions,
-        None,
-    )
-    .unwrap()
+fn first(text: &str) -> Result<Imported, ImportRefusal> {
+    apply(&mut Model::new(), text.as_bytes(), "p.step", None)
 }
 
 fn reopen(record: &RepairRecord) -> RepairRecord {
@@ -35,141 +24,67 @@ fn reopen(record: &RepairRecord) -> RepairRecord {
 }
 
 fn again(text: &str, record: &RepairRecord) -> Result<Imported, ImportRefusal> {
-    rebuild(
-        &mut Model::new(),
-        text.as_bytes(),
-        &ImportOptions::default(),
-        record,
-        None,
-    )
+    rebuild(&mut Model::new(), text.as_bytes(), record, None)
 }
 
 #[test]
-fn a_forged_derivative_does_not_mutate_the_destination_model() {
-    let source = box_step(BoxFixture::new(["1", "1", "1"]));
-    let mut record = first(&source, &[]).record;
-    record.derivative = Some(catallax_import::DerivativeRef {
-        sha256: "0".repeat(64),
-    });
-    let mut model = Model::new();
-    let before = format!("{model:?}");
-    let result = rebuild(
-        &mut model,
-        source.as_bytes(),
-        &ImportOptions::default(),
-        &record,
-        None,
-    );
-    assert!(matches!(result, Err(ImportRefusal::HashMismatch { .. })));
-    assert_eq!(format!("{model:?}"), before);
-}
-
-#[test]
-fn an_approved_record_survives_reopen_and_reproduces_the_derivative() {
-    let t = text(["0", "0", "0"], Unit::Millimetre, "0.02");
-    let done = first(
-        &t,
-        &[Decision::Accept {
-            id: "g0".into(),
-            tolerance_mm: "0.02".into(),
-            approver: "jev".into(),
-        }],
-    );
+fn a_saved_record_gives_the_same_import() {
+    let source = leaning();
+    let done = first(&source).unwrap();
     let record = reopen(&done.record);
     assert_eq!(record, done.record);
-    let rebuilt = again(&t, &record).unwrap();
-    assert_eq!(rebuilt.derivative, done.derivative);
+    let rebuilt = again(&source, &record).unwrap();
     assert_eq!(rebuilt.record, done.record);
     assert_eq!(rebuilt.bodies.len(), 1);
 }
 
 #[test]
-fn automatic_and_declined_records_rebuild_too() {
-    let t = text(["0", "0", "0"], Unit::Millimetre, "0.004");
-    let done = first(&t, &[]);
-    assert_eq!(
-        again(&t, &reopen(&done.record)).unwrap().derivative,
-        done.derivative
-    );
-    let declined = first(&t, &[Decision::Decline { id: "g0".into() }]);
-    let back = again(&t, &reopen(&declined.record)).unwrap();
-    assert!(back.bodies.is_empty() && back.derivative.is_none());
-}
-
-#[test]
-fn other_bytes_or_a_forged_record_are_refused() {
-    let t = text(["0", "0", "0"], Unit::Millimetre, "0.004");
-    let record = first(&t, &[]).record;
-    let other = t.replace("'box'", "'bax'");
+fn other_bytes_or_a_forged_record_are_refused_and_change_no_model() {
+    let source = leaning();
+    let record = first(&source).unwrap().record;
+    let other = source.replace("'box'", "'bax'");
     assert!(matches!(
         again(&other, &record).unwrap_err(),
         ImportRefusal::HashMismatch { .. }
     ));
     let mut forged = record.clone();
-    forged.derivative.as_mut().unwrap().sha256 = sha256_hex(b"x");
-    assert!(matches!(
-        again(&t, &forged).unwrap_err(),
-        ImportRefusal::HashMismatch { expected, .. } if expected == sha256_hex(b"x")
-    ));
-    let mut moved = record.clone();
-    moved.changes[0].max_movement_mm = "0.001".into();
-    assert!(matches!(
-        again(&t, &moved).unwrap_err(),
-        ImportRefusal::ValidationFailed { .. }
-    ));
+    forged.face_tolerances.push(FaceTolerance {
+        solid: "#1".into(),
+        face: "#2".into(),
+        deviation_lower_mm: "0".into(),
+        deviation_upper_mm: "0".into(),
+        approved_tolerance_mm: "0.01".into(),
+        feature_size_squared_mm2: "1".into(),
+    });
+    let mut model = Model::new();
+    let before = format!("{model:?}");
+    let refused = rebuild(&mut model, source.as_bytes(), &forged, None).unwrap_err();
+    assert!(matches!(refused, ImportRefusal::ValidationFailed { .. }));
+    assert_eq!(format!("{model:?}"), before);
     let mut format = record;
     format.format = "catallax-import-repair/9".into();
     assert!(matches!(
-        again(&t, &format).unwrap_err(),
+        again(&source, &format).unwrap_err(),
         ImportRefusal::Malformed { .. }
     ));
 }
 
+/// A gap is no exact solid, however small. Opening the file sews it and says how
+/// wide it was.
 #[test]
-fn moved_scaled_and_threaded_copies_repair_the_same_way() {
-    // A translated copy and an inch copy of the same part repair by the same movement.
-    let far = text(["100.5", "-30", "7"], Unit::Millimetre, "0.004");
-    assert_eq!(first(&far, &[]).record.changes[0].max_movement_mm, "0.004");
-    // 0.004 mm is 0.004/25.4 inch, a terminating decimal 0.00015748...: use an exact inch shift.
-    let inch = text(["0", "0", "0"], Unit::Inch, "0.0001");
-    let done = first(&inch, &[]);
-    assert_eq!(done.record.changes[0].max_movement_mm, "0.00254");
-    // Four threads give byte-identical derivatives and hashes.
-    let t = text(["0", "0", "0"], Unit::Millimetre, "0.004");
-    let runs: Vec<_> = (0..4)
-        .map(|_| {
-            let t = t.clone();
-            std::thread::spawn(move || first(&t, &[]).derivative.unwrap())
-        })
-        .collect();
-    let all: Vec<_> = runs.into_iter().map(|h| h.join().unwrap()).collect();
-    assert!(all.windows(2).all(|w| w[0] == w[1]));
-}
-
-#[test]
-fn ties_at_the_cap_repair_and_just_above_ask() {
-    let at = first(&text(["0", "0", "0"], Unit::Millimetre, "0.01"), &[]);
-    assert_eq!(at.record.changes[0].max_movement_mm, "0.01");
-    let t = text(["0", "0", "0"], Unit::Millimetre, "0.010001");
-    assert!(matches!(
-        apply(
-            &mut Model::new(),
-            t.as_bytes(),
-            "p.step",
-            &ImportOptions::default(),
-            &[],
-            None
-        )
-        .unwrap_err(),
-        ImportRefusal::InvalidDecision { .. }
-    ));
+fn a_solid_with_a_gap_is_not_imported_exactly() {
+    for by in ["0.000001", "0.004", "0.02"] {
+        let mut gapped = BoxFixture::new(["10", "12", "14"]);
+        gapped.shift = Some((1, [r(by), Rational::zero(), Rational::zero()]));
+        let refused = first(&box_step(gapped)).unwrap_err();
+        assert!(matches!(refused, ImportRefusal::NotSolid { .. }), "{by}");
+    }
 }
 
 /// A hand-made IGES unit cube. The x=1 face owns copies of its four vertices
-/// and edges, translated by `by` in x, so its four seams are open by exactly that
-/// distance; the other five faces share one vertex list and one edge list, as a
+/// and edges, translated by `by` in x; the other five faces share one vertex list and one edge list, as a
 /// closed cube's do.
-fn gapped_cube_iges(by: &str) -> Vec<u8> {
+fn cube_iges(by: &str) -> Vec<u8> {
     const CORNERS: [[&str; 3]; 8] = [
         ["0", "0", "0"],
         ["1", "0", "0"],
@@ -348,30 +263,21 @@ fn gapped_cube_iges(by: &str) -> Vec<u8> {
 
 #[test]
 fn iges_sources_rebuild_from_their_records() {
-    let bytes = gapped_cube_iges("0.004");
-    let done = apply_source(
-        &mut Model::new(),
-        SourceFormat::Iges,
-        &bytes,
-        "gap.igs",
-        &ImportOptions::default(),
-        &[],
-        None,
-    )
-    .unwrap();
-    assert_eq!(done.record.changes.len(), 1);
-    assert_eq!(done.record.changes[0].max_movement_mm, "0.004");
-    assert!(done.record.derivative.is_some());
+    let bytes = cube_iges("0");
+    let import = |bytes: &[u8]| {
+        let mut model = Model::new();
+        apply_source(&mut model, SourceFormat::Iges, bytes, "cube.igs", None)
+    };
+    let done = import(&bytes).unwrap();
     let rebuilt = rebuild_source(
         &mut Model::new(),
         SourceFormat::Iges,
         &bytes,
-        &ImportOptions::default(),
         &reopen(&done.record),
         None,
     )
     .unwrap();
-    assert_eq!(rebuilt.derivative, done.derivative);
     assert_eq!(rebuilt.record, done.record);
     assert_eq!(rebuilt.bodies.len(), 1);
+    assert!(import(&cube_iges("0.004")).is_err());
 }

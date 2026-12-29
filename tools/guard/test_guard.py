@@ -24,11 +24,20 @@ class Worse(unittest.TestCase):
             changed(volume=1001.5),
             changed(volume=None),
             changed(reopen='approx'),
+            changed(reopen='request'),
+            changed(**{'is': 'approx'}, request='exact'),
             changed(reopen='refused:step.open'),
             changed(reopen='volume:900.0'),
         ):
             with self.subTest(new=new):
                 self.assertTrue(guard.worse(SOLID, new))
+
+    def test_exact_on_request_stands_between(self):
+        asked = changed(**{'is': 'approx'}, request='exact', reopen='request')
+        self.assertEqual(guard.worse(asked, SOLID), [])
+        self.assertEqual(guard.worse(asked, asked), [])
+        self.assertTrue(guard.worse(asked, changed(**{'is': 'approx'}, reopen='request')))
+        self.assertTrue(guard.worse(asked, {**asked, 'reopen': 'approx'}))
 
     def test_what_is_not_worse(self):
         self.assertEqual(guard.worse(SOLID, changed(volume=1000.9)), [])

@@ -165,104 +165,6 @@ impl Revolution {
             SourceFormat::Step,
         )
     }
-
-    pub(crate) fn sweep_shape(&self) -> ([usize; 2], [usize; 2]) {
-        (
-            [REVOLUTION_DEGREE, self.profile.geometry.degree()],
-            [REVOLUTION_ROWS, self.profile.geometry.controls().len()],
-        )
-    }
-
-    /// A strip whose normal at its first row is the revolution's starting
-    /// normal. A pole at a profile end uses the continuous limit of that
-    /// normal from the same meridian half-plane.
-    pub(crate) fn meridian_strip(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<Option<RationalSplineSurface>, ImportRefusal> {
-        use crate::planar_arithmetic as a;
-
-        let profile = &self.profile.geometry;
-        let points = profile.controls();
-        let radial = a::sub(&points[0], &self.origin, dec)?;
-        let mut tangent = a::cross(&self.axis, &radial, dec)?;
-        if tangent.iter().all(Rational::is_zero) {
-            let radial = a::sub(&points[1], &self.origin, dec)?;
-            tangent = a::cross(&self.axis, &radial, dec)?;
-        }
-        let scale = tangent.iter().map(Rational::abs).max().unwrap();
-        if scale.is_zero() {
-            return Ok(None);
-        }
-        for (index, p) in points.iter().enumerate() {
-            let radial = a::sub(p, &self.origin, dec)?;
-            let plane = a::dot(&radial, &tangent, dec)?;
-            if !plane.is_zero() {
-                return Ok(None);
-            }
-            let azimuth = a::cross(&self.axis, &radial, dec)?;
-            let side = a::dot(&azimuth, &tangent, dec)?.sign();
-            if side == catallax_numbers::Sign::Negative
-                || (side == catallax_numbers::Sign::Zero && index != 0 && index + 1 != points.len())
-            {
-                return Ok(None);
-            }
-        }
-        let mut direction = tangent;
-        for value in &mut direction {
-            *value = a::arithmetic(value, &scale, '/', dec)?;
-        }
-        dec.charge_work(profile.controls().len() as u64)
-            .map_err(spline::source_error)?;
-        let mut controls = Vec::with_capacity(2 * profile.controls().len());
-        controls.extend(profile.controls().iter().cloned());
-        for p in profile.controls() {
-            controls.push([
-                a::arithmetic(&p[0], &direction[0], '+', dec)?,
-                a::arithmetic(&p[1], &direction[1], '+', dec)?,
-                a::arithmetic(&p[2], &direction[2], '+', dec)?,
-            ]);
-        }
-        let weights = [profile.weights(), profile.weights()].concat();
-        let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
-        RationalSplineSurface::new(
-            [1, profile.degree()],
-            [knots, profile.knots().to_vec()],
-            [2, profile.controls().len()],
-            controls,
-            weights,
-            dec,
-        )
-        .map(Some)
-        .map_err(spline::source_error)
-    }
-
-    /// The same rotations preserve the distance from the certified offset of
-    /// the strip's first row. The order of the surface parameters is unchanged.
-    pub(crate) fn sweep_fit(
-        mut self,
-        strip: &RationalSplineSurface,
-        dec: &Decider,
-    ) -> Result<RationalSplineSurface, ImportRefusal> {
-        let length = strip.control_count()[1];
-        self.profile.geometry = RationalSplineCurve::new(
-            strip.degrees()[1],
-            strip.knots()[1].to_vec(),
-            strip.controls()[..length].to_vec(),
-            strip.weights()[..length].to_vec(),
-            dec,
-        )
-        .map_err(spline::source_error)?;
-        Ok(self.surface(dec)?.geometry)
-    }
-}
-
-/// The exact source frame of an axial ellipse extrusion, before any
-/// numerical trim admission. A negative sweep reverses the source normal.
-pub(crate) struct AxialEllipse {
-    pub(crate) frame: Placement,
-    pub(crate) axes: [Rational; 2],
-    pub(crate) reversed: bool,
 }
 
 impl Reader<'_> {
@@ -270,8 +172,10 @@ impl Reader<'_> {
     /// outward normal is opposite to the revolution's. `None` when the profile
     /// is not a circle.
     ///
-    /// The arc must lie exactly in a plane through the axis. Its centre's
-    /// distance from the axis, taken towards the arc's own side, is the ring's
+    /// The arc must lie in a plane through the axis, to within the last digits a
+    /// file leaves of a tilted one. What they move is for the solid's own fit.
+    /// Its centre's distance from the axis, taken towards the arc's own side, is
+    /// the ring's
     /// major radius. An arc past the axis from its centre sweeps the inner part
     /// of a ring that crosses itself, which has a point on the axis and no
     /// smooth surface there; it stays unsupported.
@@ -290,15 +194,23 @@ impl Reader<'_> {
         };
         let (origin, axis) = self.axis(reference(args, 2)?)?;
         let arm = sub(&circle.origin, &origin);
-        if !dot(&circle.axis, &axis).is_zero() || !dot(&circle.axis, &arm).is_zero() {
-            return Err(refused(
-                "its arc is not exactly in a plane through the axis",
-            ));
+        // How far the arc's plane leans from the axis, and how far it passes it,
+        // against the numbers they come from.
+        let places = circle.origin.iter().chain(&origin).chain([&radius]);
+        let rounding = crate::exact::rounding(places);
+        let size = |v: &Vec3| dot(v, v).to_f64_nearest().sqrt();
+        let off = |v: &Vec3| dot(&circle.axis, v).to_f64_nearest().abs() / size(&circle.axis);
+        if off(&axis) > crate::exact::rounding(&axis) || off(&arm) > rounding {
+            return Err(refused("its arc is not in a plane through the axis"));
         }
         let height = &dot(&arm, &axis) / &dot(&axis, &axis);
         let offset: Vec3 = std::array::from_fn(|i| &arm[i] - &(&axis[i] * &height));
-        let distance = crate::exact::rational_sqrt(&dot(&offset, &offset))
-            .ok_or_else(|| refused("its major radius is not rational"))?;
+        // A centre on the axis but for its last digits is a ball's.
+        let distance = if size(&offset) <= rounding {
+            Rational::zero()
+        } else {
+            crate::exact::root_near(&dot(&offset, &offset))
+        };
         // Which side of the axis the arc is on: its middle point's.
         let outwards = cross(&circle.axis, &axis);
         let side = if kind == "TRIMMED_CURVE" {
@@ -316,7 +228,8 @@ impl Reader<'_> {
             };
             dot(&offset, &outwards).to_f64_nearest()
                 + radius.to_f64_nearest()
-                    * (middle.cos() * unit(&circle.ref_dir) + middle.sin() * unit(&across))
+                    * (libm::cos(middle) * unit(&circle.ref_dir)
+                        + libm::sin(middle) * unit(&across))
         } else if distance > radius {
             dot(&offset, &outwards).to_f64_nearest()
         } else {
@@ -339,7 +252,7 @@ impl Reader<'_> {
         };
         if distance.is_zero() {
             return Ok(Some((
-                Surface::Sphere(frame(circle.origin)?, radius),
+                Surface::Sphere(frame(sub(&circle.origin, &offset))?, radius),
                 opposite,
             )));
         }
@@ -423,42 +336,6 @@ impl Reader<'_> {
             origin,
             axis,
         })
-    }
-
-    pub(super) fn axial_ellipse(&self, id: u64) -> Result<Option<AxialEllipse>, ImportRefusal> {
-        use crate::planar_arithmetic as a;
-        use catallax_numbers::Sign;
-
-        let args = self.args(id, "SURFACE_OF_LINEAR_EXTRUSION")?;
-        let Curve::Ellipse(frame, first, second) = self.curve(reference(args, 1)?)? else {
-            return Ok(None);
-        };
-        if first == second {
-            return Ok(None);
-        }
-        let vector = self.args(reference(args, 2)?, "VECTOR")?;
-        let direction = self.direction(reference(vector, 1)?)?;
-        let magnitude = self.length(vector, 2)?;
-        if magnitude.is_zero() {
-            return Err(malformed("extrusion vector must not be zero"));
-        }
-        let mut meter = Decider::new(*self.dec.policy());
-        meter.set_deadline(self.dec.deadline());
-        if a::cross(&direction, &frame.axis, &mut meter)?
-            .iter()
-            .any(|x| !x.is_zero())
-        {
-            return Ok(None);
-        }
-        let alignment = a::dot(&direction, &frame.axis, &mut meter)?.sign();
-        if alignment == Sign::Zero {
-            return Err(malformed("extrusion direction must not be zero"));
-        }
-        Ok(Some(AxialEllipse {
-            frame,
-            axes: [first, second],
-            reversed: alignment != magnitude.sign(),
-        }))
     }
 
     pub(super) fn linear_extrusion(
@@ -595,69 +472,6 @@ mod tests {
             closed: Some(false),
             self_intersect: Some(false),
         }
-    }
-
-    #[test]
-    fn signed_meridian_offset_follows_the_oriented_revolution() {
-        let mut dec = Decider::default();
-        let one = Rational::one();
-        let zero = Rational::zero();
-        let quarter = Rational::from_ratio(1, 4).unwrap();
-        for distance in [&quarter, &-&quarter] {
-            let source = Revolution {
-                profile: meridian(),
-                origin: [(); 3].map(|_| zero.clone()),
-                axis: [zero.clone(), zero.clone(), one.clone()],
-            };
-            let strip = source.meridian_strip(&mut dec).unwrap().unwrap();
-            let fitted = catallax_topology::numerical::surface::certified_offset(
-                &strip,
-                distance.clone(),
-                &quarter,
-                &mut dec,
-            )
-            .unwrap();
-            let bound = fitted.error_upper_mm();
-            assert!(bound < &Rational::from_ratio(1, 1000).unwrap());
-            let surface = source
-                .sweep_fit(fitted.net(), &dec)
-                .unwrap()
-                .to_surface(&mut dec)
-                .unwrap();
-            let radius = &one + distance;
-            for (span, u, x) in [(2, zero.clone(), radius.clone()), (6, 2.into(), -radius)] {
-                let actual = surface
-                    .rational_point_on_span([span, surface.degrees()[1]], [&u, &quarter], &mut dec)
-                    .unwrap();
-                let error = sub(&actual, &[x, zero.clone(), quarter.clone()]);
-                assert!(dot(&error, &error) <= bound * bound);
-            }
-        }
-    }
-
-    #[test]
-    fn a_skew_profile_does_not_have_a_meridian_certificate() {
-        let mut dec = Decider::default();
-        let zero = Rational::zero();
-        let one = Rational::one();
-        let mut profile = meridian();
-        profile.geometry = RationalSplineCurve::new(
-            1,
-            profile.geometry.knots().to_vec(),
-            vec![
-                [one.clone(), zero.clone(), zero.clone()],
-                [one.clone(), one.clone(), one.clone()],
-            ],
-            profile.geometry.weights().to_vec(),
-            &dec,
-        )
-        .unwrap();
-        let source = Revolution {
-            profile,
-            origin: [zero.clone(), zero.clone(), zero.clone()],
-            axis: [zero.clone(), zero, one],
-        };
-        assert!(source.meridian_strip(&mut dec).unwrap().is_none());
     }
 
     #[test]

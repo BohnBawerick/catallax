@@ -1048,29 +1048,36 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
                 / 9.0,
         )
     }
-    // Pieces are halved until halving no longer changes their length.
+    // Pieces are halved until halving no longer changes their length. The rule
+    // gains five powers of two in a share of the length each time. A curve is
+    // read with rounding of its own, and once the change is that rounding it
+    // stays the same share however short the piece is.
     const PANELS: usize = 16;
     const DEPTH: usize = 40;
-    let mut pending: Vec<(f64, f64, f64, usize)> = Vec::new();
+    const MOST: usize = 4096;
+    const NEAR: f64 = 1e-9;
+    let mut pending: Vec<(f64, f64, f64, f64, usize)> = Vec::new();
     for i in (0..PANELS).rev() {
         let (a, b) = (i as f64 / PANELS as f64, (i + 1) as f64 / PANELS as f64);
-        pending.push((a, b, piece(&f, a, b)?, 0));
+        pending.push((a, b, piece(&f, a, b)?, f64::INFINITY, 0));
     }
     // The start of each piece and the length before it, with the end last.
     let mut table = vec![(0.0, 0.0)];
     let mut total = 0.0;
-    while let Some((a, b, whole, depth)) = pending.pop() {
+    while let Some((a, b, whole, before, depth)) = pending.pop() {
         let middle = 0.5 * (a + b);
         let (left, right) = (piece(&f, a, middle)?, piece(&f, middle, b)?);
-        if !(left + right).is_finite() {
+        if !(left + right).is_finite() || table.len() > MOST {
             return None;
         }
-        if (left + right - whole).abs() <= 1e-13 * (left + right) || depth >= DEPTH {
+        let change = (left + right - whole).abs() / (left + right);
+        let rounding = change <= NEAR && change > before / 4.0;
+        if change.is_nan() || change <= 1e-13 || rounding || depth >= DEPTH {
             total += left + right;
             table.push((b, total));
         } else {
-            pending.push((middle, b, right, depth + 1));
-            pending.push((a, middle, left, depth + 1));
+            pending.push((middle, b, right, change, depth + 1));
+            pending.push((a, middle, left, change, depth + 1));
         }
     }
     if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -2629,6 +2636,31 @@ mod tests {
 
     const TOP: &str = "top";
     const ROUND: &str = "right-round";
+
+    #[test]
+    fn a_length_is_found_though_the_curve_is_read_with_rounding() {
+        // A quarter circle whose slope is off by two parts in a million million,
+        // now up and now down: more than halving can ever settle to rounding.
+        let reads = std::cell::Cell::new(0u64);
+        let quarter = |s: f64| {
+            reads.set(reads.get() + 1);
+            let angle = s * std::f64::consts::FRAC_PI_2;
+            let off = 1.0 + 2e-12 * libm::sin(1e9 * s);
+            let speed = 3.0 * std::f64::consts::FRAC_PI_2 * off;
+            let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+            Some((
+                [3.0 * cos, 3.0 * sin, 0.0],
+                [-speed * sin, speed * cos, 0.0],
+            ))
+        };
+        let even = by_length(quarter).expect("a length");
+        let (point, slope) = even(1.0 / 3.0).unwrap();
+        assert!(
+            (point[1] - 1.5).abs() < 1e-9
+                && (norm(slope) - 1.5 * std::f64::consts::PI).abs() < 1e-9
+        );
+        assert!(reads.get() < 100_000, "{}", reads.get());
+    }
 
     #[test]
     fn a_nearby_parallel_wall_does_not_prove_a_tangent_junction() {

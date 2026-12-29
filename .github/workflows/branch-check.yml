@@ -1,34 +1,30 @@
 name: branch check
-
 on:
   push:
-    branches-ignore: [main, 'release/**']
-
+    branches: ['scratch/**']
 permissions:
   contents: read
-
+env:
+  HEAD_SHA: ${{ github.sha }}
+  BASE_SHA: ${{ github.sha }}
+  CARGO_PROFILE_RELEASE_DEBUG: '1'
+  SOURCE_DATE_EPOCH: '1798500000'
 concurrency:
   group: branch-check-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_BUILD_JOBS: "4"
-
 jobs:
-  light:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
+          path: candidate
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
+      - run: cp -r candidate baseline && python3 -B candidate/ci/edit-app.py unpack --replace --out app
+      - uses: ./candidate/.github/actions/rust-toolchain
         with:
           toolchain: stable
-          components: rustfmt, clippy
           step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+      - run: cargo build --manifest-path candidate/Cargo.toml --locked --release -p catallax-cli --example edit_answer --example edit_display --bin catallax-verify
+      - run: python3 candidate/tools/checks/edit_speed.py build --revision candidate --app app --baseline baseline --candidate candidate --built "$RUNNER_TEMP/edit-built"

@@ -205,7 +205,6 @@ fn replacing_an_iges_file_rewrites_every_reference() {
             name: "replacement.igs".into(),
             sha256: sha256_hex(&new),
         },
-        decisions: BTreeMap::new(),
         faces,
         repair: None,
     };
@@ -234,15 +233,12 @@ fn gapped_box() -> Vec<u8> {
     .to_vec()
 }
 
-/// An import of \`bytes\` with \`repair\` and \`decisions\` added to the step.
-fn repaired(bytes: &[u8], repair: Value, decisions: Value) -> Result<Recipe, String> {
-    let mut step = json!({"id": "source", "op": "import_iges",
+/// An import of `bytes` with `repair` added to the step.
+fn repaired(bytes: &[u8], repair: Value) -> Result<Recipe, String> {
+    let step = json!({"id": "source", "op": "import_iges",
         "file": {"name": "box.igs", "sha256": sha256_hex(bytes)},
         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
         "repair": repair});
-    if !decisions.is_null() {
-        step["decisions"] = decisions;
-    }
     Recipe::parse(
         &json!({"format": "catallax-recipe/5", "name": "IGES repair", "steps": [step],
             "result": "source"})
@@ -262,7 +258,7 @@ fn an_import_step_repairs_only_under_its_saved_policy() {
     let bytes = gapped_box();
     let files = ImportFiles::from([(sha256_hex(&bytes), &bytes[..])]);
     let id = StepId::new("source").unwrap();
-    let recipe = repaired(&bytes, policy(json!(["close_trim_gaps"])), Value::Null).unwrap();
+    let recipe = repaired(&bytes, policy(json!(["close_trim_gaps"]))).unwrap();
     // The policy is saved with the step and survives the recipe's text.
     assert_eq!(Recipe::parse(&recipe.to_text()).unwrap(), recipe);
     let built = evaluate_with_files(&recipe, &files, &mut Decider::default())
@@ -276,7 +272,7 @@ fn an_import_step_repairs_only_under_its_saved_policy() {
     assert_eq!(iges.components.len(), 1);
     assert_eq!(iges.policy.approver, "test");
     // Without the policy, or with one that selects nothing, the file refuses.
-    let strict = repaired(&bytes, policy(json!([])), Value::Null).unwrap();
+    let strict = repaired(&bytes, policy(json!([]))).unwrap();
     assert!(evaluate_with_files(&strict, &files, &mut Decider::default()).is_err());
     let plain = recipe_without_repair(&bytes);
     assert!(evaluate_with_files(&plain, &files, &mut Decider::default()).is_err());
@@ -295,32 +291,18 @@ fn recipe_without_repair(bytes: &[u8]) -> Recipe {
 }
 
 #[test]
-fn a_repair_policy_is_checked_and_never_combined_with_decisions() {
+fn a_repair_policy_is_checked() {
     let bytes = gapped_box();
     let files = ImportFiles::from([(sha256_hex(&bytes), &bytes[..])]);
-    let digest = &sha256_hex(&bytes)[..12];
-    let both = repaired(
-        &bytes,
-        policy(json!(["close_trim_gaps"])),
-        json!({format!("repair:{digest}:g0"): "decline"}),
-    )
-    .unwrap();
-    let Err(error) = evaluate_with_files(&both, &files, &mut Decider::default()) else {
-        panic!("a policy with decisions must refuse");
-    };
-    assert!(
-        error.to_string().contains("import.iges-repair-decisions"),
-        "{error}"
-    );
     // An unknown policy format is a recipe error, before any geometry.
     let mut wrong = policy(json!(["close_trim_gaps"]));
     wrong["format"] = json!("catallax-iges-repair-policy/0");
-    let unknown = repaired(&bytes, wrong, Value::Null);
+    let unknown = repaired(&bytes, wrong);
     let checked = unknown.and_then(|recipe| recipe.check().map_err(|e| e.to_string()));
     assert!(checked.is_err());
     // A limit above rule T3's largest opt-in is the importer's refusal.
     let mut wide = policy(json!(["close_trim_gaps"]));
     wide["source_displacement_mm"] = json!("0.2");
-    let recipe = repaired(&bytes, wide, Value::Null).unwrap();
+    let recipe = repaired(&bytes, wide).unwrap();
     assert!(evaluate_with_files(&recipe, &files, &mut Decider::default()).is_err());
 }

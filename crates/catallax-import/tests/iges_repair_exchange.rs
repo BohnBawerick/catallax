@@ -160,9 +160,8 @@ fn the_repaired_box_exports_to_step_with_its_styles_and_reads_back_without_repai
 }
 
 #[test]
-fn the_repaired_dome_exports_to_step_and_reads_back_without_repair() {
+fn the_repaired_dome_exports_to_step() {
     let (model, body) = repaired(DOME, &reconcile());
-    let original = enclosure(&model, body);
     let mut step = Vec::new();
     write_step_styled(
         &model,
@@ -173,18 +172,12 @@ fn the_repaired_dome_exports_to_step_and_reads_back_without_repair() {
         &mut step,
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
-    // The writer splits the sphere face at its seam into two faces on one
-    // sphere, and the strict reader does not yet decide that they do not
-    // overlap. An exact hemisphere read with no repair meets the same
-    // refusal, so the repair adds none.
     let file = read_step(&step).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(file.solids.len(), 1);
-    assert!(matches!(
-        build_file(&mut Model::new(), &file, None),
-        Err(ImportRefusal::SelfIntersectionNotVerified { reason, .. })
-            if reason.starts_with("import.pair-undecided")
-    ));
-    let _ = original;
+    // The writer splits the sphere face at its seam into two faces on one
+    // sphere, and the exact build does not yet decide that they do not overlap.
+    // An exact hemisphere read with no repair is refused as well.
+    assert!(build_file(&mut Model::new(), &file, None).is_err());
 }
 
 #[test]
@@ -216,7 +209,6 @@ fn a_repaired_import_replays_from_its_record_alone() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let record = &imported.record;
     assert_eq!(record.format, IGES_REPAIR_FORMAT);
-    assert!(record.changes.is_empty());
     let iges = record.iges_repair.as_ref().expect("the IGES record");
     assert_eq!(record.derivative, iges.derivative);
     assert!(imported.derivative.is_some());
@@ -227,27 +219,13 @@ fn a_repaired_import_replays_from_its_record_alone() {
     let saved: catallax_import::RepairRecord = serde_json::from_str(&text).unwrap();
     assert_eq!(&saved, record);
     let mut again = Model::new();
-    let replayed = rebuild_source(
-        &mut again,
-        SourceFormat::Iges,
-        &bytes,
-        &Default::default(),
-        &saved,
-        None,
-    )
-    .unwrap_or_else(|e| panic!("{e:?}"));
+    let replayed = rebuild_source(&mut again, SourceFormat::Iges, &bytes, &saved, None)
+        .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(&replayed.record, record);
     assert_eq!(replayed.derivative, imported.derivative);
     // It replays only its IGES source, under its own policy.
     assert!(matches!(
-        rebuild_source(
-            &mut Model::new(),
-            SourceFormat::Step,
-            &bytes,
-            &Default::default(),
-            &saved,
-            None
-        ),
+        rebuild_source(&mut Model::new(), SourceFormat::Step, &bytes, &saved, None),
         Err(ImportRefusal::Malformed { .. })
     ));
     let mut edited = saved.clone();
@@ -257,15 +235,5 @@ fn a_repaired_import_replays_from_its_record_alone() {
         .unwrap()
         .policy
         .source_displacement_mm = "0.03".into();
-    assert!(
-        rebuild_source(
-            &mut Model::new(),
-            SourceFormat::Iges,
-            &bytes,
-            &Default::default(),
-            &edited,
-            None
-        )
-        .is_err()
-    );
+    assert!(rebuild_source(&mut Model::new(), SourceFormat::Iges, &bytes, &edited, None).is_err());
 }

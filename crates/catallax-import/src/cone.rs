@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use catallax_numbers::{Ball, Rational, Real, Sign};
 
 use crate::build::{chains, seam_points};
+use crate::exact::{auto_cap, decimal};
 use crate::exact::{cross, dot, is_zero, sub, unit};
-use crate::gap::{auto_cap, decimal};
 use crate::{Curve, Face, FaceTolerance, ImportRefusal, SemiAngle, Solid, Surface, Vec3};
 
 /// Working precision of the deviation enclosure, in bits.
@@ -90,6 +90,20 @@ pub(crate) fn rim_cone(face: &Face) -> Result<Option<RimCone>, ImportRefusal> {
     let axis_norm2 = dot(&axis, &axis);
     if axis_norm2.is_zero() {
         return Err(unsupported(face, "axis is zero"));
+    }
+    if let Some(slope) = &angle.slope {
+        // Settled with the rest of the solid: the rims follow from it.
+        let up = radius
+            .checked_div(slope)
+            .ok_or_else(|| unsupported(face, "slope is zero"))?;
+        return Ok(Some(RimCone {
+            apex: std::array::from_fn(|i| &p.origin[i] - &(&axis[i] * &up)),
+            axis,
+            slope: slope.clone(),
+            axis_norm2,
+            deviation: (Rational::zero(), Rational::zero()),
+            feature2: Rational::one(),
+        }));
     }
     let (tan, cos) = tangent(face, angle)?;
     let norm = Ball::from_rational(&axis_norm2, BITS)
@@ -429,6 +443,7 @@ mod tests {
                 SemiAngle {
                     value: q(angle),
                     degrees,
+                    slope: None,
                 },
             ),
             same_sense: true,

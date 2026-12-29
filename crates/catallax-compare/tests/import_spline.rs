@@ -40,7 +40,6 @@ fn recipe(bytes: &[u8], pose: Pose) -> Recipe {
                     sha256: catallax_import::sha256_hex(bytes),
                 },
                 pose,
-                decisions: Default::default(),
             },
         }],
         id,

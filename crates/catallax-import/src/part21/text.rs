@@ -83,7 +83,7 @@ pub(crate) struct Number(Digits);
 #[derive(Clone, PartialEq, Eq)]
 enum Digits {
     Held { count: u8, signs: [u8; HELD / 2] },
-    Long(Box<String>),
+    Long(Box<Text>),
 }
 
 /// The text of a [`Number`], spelt out.
@@ -97,9 +97,9 @@ impl Number {
         match &self.0 {
             Digits::Held { count, signs } => {
                 let mut out = [0; HELD];
-                for (pair, two) in out.chunks_exact_mut(2).zip(signs) {
-                    pair[0] = SIGNS[usize::from(two >> 4)];
-                    pair[1] = SIGNS[usize::from(two & 15)];
+                for (at, sign) in out.iter_mut().enumerate() {
+                    let two = signs[at / 2];
+                    *sign = SIGNS[usize::from(if at % 2 == 0 { two >> 4 } else { two & 15 })];
                 }
                 Spelt::Held(out, usize::from(*count))
             }
@@ -145,7 +145,7 @@ impl From<&str> for Number {
                 signs,
             }
         } else {
-            Digits::Long(Box::new(text.to_owned()))
+            Digits::Long(Box::new(text.into()))
         })
     }
 }

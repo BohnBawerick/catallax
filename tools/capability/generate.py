@@ -677,7 +677,7 @@ def import_family(name, truth_file):
         lo, hi = box_of(pts, 0.0)
         request = {'source': 'recipe', 'problem': {'format': 'catallax-import-recipe/1',
                    'recipe': recipe(f'X2-{name}', [{'id': 'imp', 'op': 'import_step', 'file': {'name': f'{name}.step', 'sha256': digest},
-                                                    'pose': v.place(None), 'decisions': {}}], 'imp'),
+                                                    'pose': v.place(None)}], 'imp'),
                    'files': {digest: {'path': f'{CONFORMANCE}/{name}.step'}}}}
         return {'request': request, 'moments': v.moments(m), 'shape': v.shape(shape), 'box': variant_box(v, lo, hi),
                 'solids': len(specs), 'reimport': True}

@@ -97,23 +97,14 @@ pub(super) fn source_geometry(
     source: &TolerantBody,
     candidate: &TolerantBody,
     plan: &mut Plan,
-    bounds: IncidenceBounds,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let (point_check, point_cause, plane_check, plane_cause) = match bounds {
-        IncidenceBounds::Tight => (
-            "original-source-point-to-original-line-carrier",
-            "healing.original-source-vertex-incidence",
-            "original-finite-line-segment-to-original-plane",
-            "healing.original-source-finite-line-incidence",
-        ),
-        IncidenceBounds::CapCertified => (
-            "original-source-point-to-original-line-carrier.exact-squared-cap-upper-bound",
-            "healing.cap-certified-original-source-vertex-incidence",
-            "original-finite-line-segment-to-original-plane.exact-squared-cap-upper-bound",
-            "healing.cap-certified-original-source-finite-line-incidence",
-        ),
-    };
+    let (point_check, point_cause, plane_check, plane_cause) = (
+        "original-source-point-to-original-line-carrier",
+        "healing.original-source-vertex-incidence",
+        "original-finite-line-segment-to-original-plane",
+        "healing.original-source-finite-line-incidence",
+    );
     // The log contains changes for every body. Prepay the complete visited span,
     // including foreign-body entries rejected by the filter.
     dec.charge_work(plan.changes.len() as u64)?;
@@ -180,7 +171,7 @@ pub(super) fn source_geometry(
         for (end, vertex) in edge.vertices.iter().enumerate() {
             let point = &source.vertices[*vertex].source.point;
             let projection = project_line(point, origin, direction, dec)?;
-            let upper = bounds.upper(
+            let upper = distance_upper(
                 &distance_squared(point, &projection, dec)?,
                 &source.options.maximum_mm,
                 dec,
@@ -218,7 +209,7 @@ pub(super) fn source_geometry(
                             direction,
                             dec,
                         )?;
-                        let upper = bounds.upper(
+                        let upper = distance_upper(
                             &plane_squared(&point, plane, dec)?,
                             &source.options.maximum_mm,
                             dec,
@@ -401,23 +392,14 @@ pub(super) fn faces(
     body_index: usize,
     body: &mut TolerantBody,
     plan: &mut Plan,
-    bounds: IncidenceBounds,
     dec: &mut Decider,
 ) -> Result<(), Error> {
-    let (point_check, point_cause, plane_check, plane_cause) = match bounds {
-        IncidenceBounds::Tight => (
-            "point-to-retained-line-carrier",
-            "healing.measured-vertex-curve-incidence",
-            "complete-line-segment-between-projected-endpoints-to-plane",
-            "healing.measured-finite-line-plane-incidence",
-        ),
-        IncidenceBounds::CapCertified => (
-            "point-to-retained-line-carrier.exact-squared-cap-upper-bound",
-            "healing.cap-certified-vertex-curve-incidence",
-            "complete-line-segment-between-projected-endpoints-to-plane.exact-squared-cap-upper-bound",
-            "healing.cap-certified-finite-line-plane-incidence",
-        ),
-    };
+    let (point_check, point_cause, plane_check, plane_cause) = (
+        "point-to-retained-line-carrier",
+        "healing.measured-vertex-curve-incidence",
+        "complete-line-segment-between-projected-endpoints-to-plane",
+        "healing.measured-finite-line-plane-incidence",
+    );
     let uses = usage(body, dec)?;
     for (index, edge) in body
         .edges
@@ -429,7 +411,7 @@ pub(super) fn faces(
             for (end, vertex) in edge.vertices.iter().enumerate() {
                 let point = &body.vertices[*vertex].source.point;
                 let projected = project_line(point, origin, direction, dec)?;
-                let upper = bounds.upper(
+                let upper = distance_upper(
                     &distance_squared(point, &projected, dec)?,
                     &body.options.maximum_mm,
                     dec,
@@ -504,7 +486,7 @@ pub(super) fn faces(
                             direction,
                             dec,
                         )?;
-                        let upper = bounds.upper(
+                        let upper = distance_upper(
                             &plane_squared(&point, plane, dec)?,
                             &body.options.maximum_mm,
                             dec,
@@ -656,6 +638,83 @@ fn outer_boundary(
     Ok(largest.filter(|_| !tied).map(|(b, _)| b))
 }
 
+/// Leaves out of a solid's shells the faces that no closed part of a shell can
+/// hold. An edge used once cannot be inside a closed part, so its face is not in
+/// one; without that face its other edges may be used once in turn. Which of the
+/// owners of an edge used more than twice belong together is not decided here:
+/// where that is still open in the end, and where nothing or everything goes, the
+/// shell stays as it is.
+fn leave_out_strays(
+    body: &mut TolerantBody,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    if !body.declared_solid {
+        return Ok(());
+    }
+    for shell in &mut body.shells {
+        let edges = |face: usize| {
+            shell.faces[face]
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .map(|usage| usage.edge)
+        };
+        // How often each edge is used, and its users' numbers combined, so that
+        // the last one is left when the others go.
+        let mut uses = BTreeMap::<usize, (usize, usize)>::new();
+        for face in 0..shell.faces.len() {
+            for edge in edges(face) {
+                dec.charge_work(1)?;
+                let (count, owners) = uses.entry(edge).or_default();
+                *count += 1;
+                *owners ^= face;
+            }
+        }
+        let mut queue: Vec<usize> = uses
+            .values()
+            .filter_map(|&(count, owner)| (count == 1).then_some(owner))
+            .collect();
+        let mut stray = vec![false; shell.faces.len()];
+        while let Some(face) = queue.pop() {
+            if std::mem::replace(&mut stray[face], true) {
+                continue;
+            }
+            for edge in edges(face) {
+                dec.charge_work(1)?;
+                let (count, owners) = uses.get_mut(&edge).expect("a counted edge");
+                *count -= 1;
+                *owners ^= face;
+                if *count == 1 {
+                    queue.push(*owners);
+                }
+            }
+        }
+        if !stray.contains(&true)
+            || !stray.contains(&false)
+            || uses.values().any(|(count, _)| *count > 2)
+        {
+            continue;
+        }
+        let (left, kept) = std::mem::take(&mut shell.faces)
+            .into_iter()
+            .zip(stray)
+            .partition::<Vec<_>, _>(|(_, stray)| *stray);
+        shell.faces = kept.into_iter().map(|(face, _)| face).collect();
+        plan.changes.push(HealingChange::FacesLeftOut {
+            body: body.name.clone(),
+            faces: left
+                .into_iter()
+                .map(|(face, _)| LeftOutFace {
+                    face: face.name,
+                    why: "it is no part of a closed shell".into(),
+                })
+                .collect(),
+        });
+    }
+    Ok(())
+}
+
 /// Takes a declared shell for as many as its shared edges make of it, where
 /// each of them closes. A file can write a solid's hollows, or its separate
 /// pieces, as the faces of one shell.
@@ -712,6 +771,7 @@ pub(super) fn shells(
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
+    leave_out_strays(body, plan, dec)?;
     separate(body, plan, dec)?;
     let uses = usage(body, dec)?;
     for s in 0..body.shells.len() {
@@ -895,14 +955,7 @@ mod tests {
             });
         }
         let (result, work) = with_operation_budget(512, || {
-            source_geometry(
-                0,
-                &body,
-                &body,
-                &mut changes,
-                IncidenceBounds::Tight,
-                &mut Decider::default(),
-            )
+            source_geometry(0, &body, &body, &mut changes, &mut Decider::default())
         });
         assert!(work.exhausted);
         assert!(matches!(result, Err(Error::Numerical(r)) if r.code == "numbers.operation-budget"));

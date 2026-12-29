@@ -284,6 +284,7 @@
   "catallax-features crossings_left_out::a_groove_goes_round_a_hole_at_its_short_side": 8.2,
   "catallax-features crossings_left_out::slices_of_a_flange_end_anywhere_along_it": 2.4,
   "catallax-features curved_end_conditions::complete_curved_build_and_step_bytes_keep_work_at_one_two_and_four_workers": 7.5,
+  "catallax-features cuts_along_an_axis::halves_of_round_parts_are_drawn_saved_and_opened_whole": 4.9,
   "catallax-features disjoint_bezier::near_touching_spline_prisms_are_told_apart_exactly": 3.1,
   "catallax-features draft_annular_clearance::steep_narrow_annulus_bounds_cross_height_separation_before_xyz_rounding": 8.3,
   "catallax-features drawing_basic_shapes::full_revolve_sphere_at_drawing_precision": 4.8,

@@ -710,6 +710,7 @@ impl Exporter<'_> {
             } => self.segment_curve(patch, fixed, &at, &ends, [&start, &end])?,
         };
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(start.id, end.id, curve, same),
             bounds,
         });

@@ -63,7 +63,7 @@ and fails on a weakened line, a changed step or a new `"fault"` mark without a
 new `"why"`. To get the new answers, take the job's `check-guard-answers-*`
 files, or run:
 
-    pip install cadquery-ocp==8.0.1.1.0
+    pip install cadquery-ocp==8.0.1.2.0
     cargo build --release -p catallax-features --example guard_probe
     python3 tools/guard/guard.py run --probe target/release/examples/guard_probe --parts NAME --out answers.jsonl
 

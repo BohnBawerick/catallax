@@ -188,8 +188,6 @@ impl ParsedStep {
 
     /// Read one geometry declaration without replacing its wrappers or units.
     pub fn geometry(&self, id: EntityId, dec: &mut Decider) -> Result<Geometry, ImportRefusal> {
-        dec.charge_work(1)
-            .map_err(|_| ImportRefusal::ResourceLimit)?;
         decode::geometry(self, id, dec)
     }
 

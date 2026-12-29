@@ -18,6 +18,7 @@ pub use crate::numerical::ImportError as Error;
 pub mod admission;
 /// Features on an opened body, within its stored tolerances.
 pub mod edit;
+mod filled;
 /// What was measured between the edges of a body and its faces.
 pub mod gaps;
 /// Measured, transactional repair of source topology.
@@ -27,11 +28,13 @@ pub mod native;
 /// Per-body admission with retained surface representations on solid refusal.
 pub mod opened;
 pub(crate) mod plain;
+mod stored;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
     geometry_source::ParsedStep,
 };
 use catallax_topology::numerical::tolerance::{self, EntityKind};
+pub use filled::Filled;
 
 /// Initial numerical uncertainty and the maximum healing tolerance, in mm.
 /// These are topology controls, not a source-to-result deviation certificate.

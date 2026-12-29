@@ -23,6 +23,16 @@ pub enum SurfaceKind {
     EllipticCylinder,
     /// Certified finite B-spline support.
     BSpline,
+    /// Spline surface as it was given.
+    Spline,
+    /// A curve turned about an axis.
+    Revolved,
+    /// A curve swept along a vector.
+    Extruded,
+    /// A surface beside another.
+    Offset,
+    /// Inside of a ring that crosses its own axis.
+    TorusInside,
 }
 
 /// The domain of a surface parameter.
@@ -414,6 +424,8 @@ pub enum Surface {
     EllipticCylinder(EllipticCylinder),
     /// Genuine finite B-spline carrier with its producer's checked chart family.
     BSpline(SplineSupport),
+    /// A surface known by its parameters alone.
+    Charted(crate::ChartedSurface),
 }
 
 impl Surface {
@@ -428,6 +440,28 @@ impl Surface {
             Self::TorusSheet(_) => SurfaceKind::TorusSheet,
             Self::EllipticCylinder(_) => SurfaceKind::EllipticCylinder,
             Self::BSpline(_) => SurfaceKind::BSpline,
+            Self::Charted(surface) => surface.kind(),
+        }
+    }
+
+    /// Which parameters the image of a place under a reflection has with the
+    /// other sign. The chart of a plane or a round surface stays right-handed
+    /// in a mirror, so an angle or a width runs the other way there. Every
+    /// other surface keeps its parameters, and the normal they give changes
+    /// side instead.
+    pub fn mirrored_parameters(&self) -> [bool; 2] {
+        match self {
+            Self::Plane(_) => [false, true],
+            Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_)
+            | Self::TorusSheet(_)
+            | Self::EllipticCylinder(_)
+            | Self::Charted(crate::ChartedSurface::TorusInside(_)) => [true, false],
+            Self::BSpline(_) => [false; 2],
+            Self::Charted(crate::ChartedSurface::Offset(s)) => s.basis().mirrored_parameters(),
+            Self::Charted(_) => [false; 2],
         }
     }
 
@@ -441,7 +475,7 @@ impl Surface {
             Self::Torus(s) => [Some(&s.major), Some(&s.minor)],
             Self::TorusSheet(s) => [Some(&s.major), Some(&s.minor)],
             Self::EllipticCylinder(s) => [Some(&s.major_sq), Some(&s.minor_sq)],
-            Self::BSpline(_) => return None,
+            Self::BSpline(_) | Self::Charted(_) => return None,
         };
         Some([
             Some(&origin.x),
@@ -463,6 +497,9 @@ impl Surface {
         if let Self::BSpline(spline) = self {
             return spline.carrier().has_rational_definition();
         }
+        if let Self::Charted(surface) = self {
+            return surface.has_rational_definition();
+        }
         self.definition_fields().is_some_and(|fields| {
             fields
                 .into_iter()
@@ -479,6 +516,9 @@ impl Surface {
         }
         if let (Self::BSpline(a), Self::BSpline(b)) = (self, other) {
             return a.carrier().same_definition(b.carrier());
+        }
+        if let (Self::Charted(a), Self::Charted(b)) = (self, other) {
+            return a.same_definition(b);
         }
         match (self.definition_fields(), other.definition_fields()) {
             (Some(a), Some(b)) => a.into_iter().zip(b).all(|(a, b)| match (a, b) {
@@ -499,6 +539,9 @@ impl Surface {
         }
         if let (Self::BSpline(a), Self::BSpline(b)) = (self, other) {
             return a.shares_definition_nodes(b);
+        }
+        if let (Self::Charted(a), Self::Charted(b)) = (self, other) {
+            return a.shares_definition(b);
         }
         match (self.definition_fields(), other.definition_fields()) {
             (Some(a), Some(b)) => a.into_iter().zip(b).all(|(a, b)| match (a, b) {
@@ -545,7 +588,7 @@ impl Surface {
                     + (&b * &b).scale(&(&Real::one() / &(&s.minor_sq * &second.norm_squared())))
                     - constant(Real::one())
             }
-            Self::BSpline(_) => return None,
+            Self::BSpline(_) | Self::Charted(_) => return None,
         })
     }
 
@@ -586,7 +629,7 @@ impl Surface {
                     )
                     .scaled(&two)
             }
-            Self::BSpline(_) => return None,
+            Self::BSpline(_) | Self::Charted(_) => return None,
         })
     }
 
@@ -647,6 +690,7 @@ impl Surface {
                 minor_sq: s.minor_sq.clone(),
             }),
             Self::BSpline(spline) => Self::BSpline(spline.transformed(pose)),
+            Self::Charted(_) => crate::Isometry::from(pose).surface(self),
         }
     }
 
@@ -659,6 +703,33 @@ impl Surface {
             Self::Sphere(_) => [ParamKind::Periodic, ParamKind::Latitude],
             Self::Torus(_) | Self::TorusSheet(_) => [ParamKind::Periodic, ParamKind::Periodic],
             Self::BSpline(spline) => spline.param_kinds(),
+            // What a given surface has at its ends is measured on its binary64
+            // form (`binary64::SurfaceForm::sides`), not proved.
+            Self::Charted(surface) => {
+                // A curve beside another has the parameter of that one.
+                let of = |mut curve: &crate::Curve| {
+                    while let crate::Curve::Charted(crate::ChartedCurve::Offset(offset)) = curve {
+                        curve = offset.basis();
+                    }
+                    match curve.kind() {
+                        crate::CurveKind::Circle | crate::CurveKind::Ellipse => ParamKind::Periodic,
+                        crate::CurveKind::BSpline => ParamKind::Finite,
+                        _ => ParamKind::Line,
+                    }
+                };
+                match surface {
+                    crate::ChartedSurface::Spline(_) => [ParamKind::Finite; 2],
+                    crate::ChartedSurface::Revolved(s) if s.part().is_some() => {
+                        [ParamKind::Periodic, ParamKind::Finite]
+                    }
+                    crate::ChartedSurface::Revolved(s) => [ParamKind::Periodic, of(s.curve())],
+                    crate::ChartedSurface::Extruded(s) => [of(s.curve()), ParamKind::Line],
+                    crate::ChartedSurface::Offset(s) => s.basis().domain(),
+                    crate::ChartedSurface::TorusInside(_) => {
+                        [ParamKind::Periodic, ParamKind::Finite]
+                    }
+                }
+            }
         }
     }
 
@@ -666,6 +737,9 @@ impl Surface {
     pub fn evaluate(&self, u: &Ball, v: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         if let Self::BSpline(spline) = self {
             return spline.carrier().evaluate(u, v, dec);
+        }
+        if let Self::Charted(surface) = self {
+            return surface.evaluate(u, v, dec);
         }
         let precision = u.precision().max(v.precision());
         let (origin, axis, reference) = self.definition_frame().ok_or_else(no_global_equation)?;
@@ -702,6 +776,7 @@ impl Surface {
                 v.clone(),
             ],
             Self::BSpline(spline) => return spline.carrier().evaluate(u, v, dec),
+            Self::Charted(surface) => return surface.evaluate(u, v, dec),
         };
         let offset = math::add(
             &math::add(
@@ -725,6 +800,9 @@ impl Surface {
     ) -> Result<[[Ball; 3]; 2], Refusal> {
         if let Self::BSpline(spline) = self {
             return spline.carrier().derivatives(u, v, dec);
+        }
+        if let Self::Charted(crate::ChartedSurface::Spline(surface)) = self {
+            return surface.derivatives(u, v, dec);
         }
         let precision = u.precision().max(v.precision());
         let (_, axis, reference) = self.definition_frame().ok_or_else(no_global_equation)?;
@@ -787,6 +865,7 @@ impl Surface {
                 ]
             }
             Self::BSpline(spline) => return spline.carrier().derivatives(u, v, dec),
+            Self::Charted(_) => return Err(no_global_equation()),
         })
     }
 
@@ -890,7 +969,7 @@ impl Surface {
             Self::Torus(s) => (&s.center, &s.axis, &s.ref_dir),
             Self::TorusSheet(s) => (&s.center, &s.axis, &s.ref_dir),
             Self::EllipticCylinder(s) => (&s.origin, &s.axis, &s.major_dir),
-            Self::BSpline(_) => return None,
+            Self::BSpline(_) | Self::Charted(_) => return None,
         })
     }
 
@@ -921,7 +1000,7 @@ impl Surface {
                     + &(&d.dot(&second).square() / &(&s.minor_sq * &second.norm_squared()))
                     - Real::one()
             }
-            Self::BSpline(_) => return None,
+            Self::BSpline(_) | Self::Charted(_) => return None,
         })
     }
 
@@ -972,7 +1051,7 @@ impl Surface {
                 }
             }
             Self::EllipticCylinder(_) => {}
-            Self::BSpline(_) => return Err(no_global_equation()),
+            Self::BSpline(_) | Self::Charted(_) => return Err(no_global_equation()),
         }
         let bound = Real::from(b.clone());
         let value = match self {
@@ -983,7 +1062,7 @@ impl Surface {
             Self::Torus(s) => &bound / &(&s.minor * &(&s.major.square() - &s.minor.square())),
             Self::TorusSheet(s) => &bound / &(s.minor.square() - s.major.square()).sqrt(),
             Self::EllipticCylinder(s) => &bound * &s.major_sq.sqrt(),
-            Self::BSpline(_) => return Err(no_global_equation()),
+            Self::BSpline(_) | Self::Charted(_) => return Err(no_global_equation()),
         };
         if let Some(value) = value.as_rational() {
             return Ok(value);

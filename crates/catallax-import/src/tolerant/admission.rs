@@ -518,6 +518,40 @@ impl TolerantImport {
     pub fn bodies(&self) -> &[TolerantSolid] {
         &self.bodies
     }
+    /// One of [`Self::bodies`] as the one solid model: the file's own geometry,
+    /// with each edge's part of its curve, its copy on each face and the
+    /// tolerances found.
+    pub fn filled(&self, index: usize, dec: &mut Decider) -> Result<super::Filled, Error> {
+        let stated = self
+            .bodies
+            .get(index)
+            .and_then(TolerantSolid::recorded_tolerance_mm);
+        self.filled_with(index, stated, dec)
+    }
+    /// [`Self::filled`] with the tolerance that the file states, whether or not
+    /// the body was taken with it.
+    pub(super) fn filled_with(
+        &self,
+        index: usize,
+        stated: Option<&Rational>,
+        dec: &mut Decider,
+    ) -> Result<super::Filled, Error> {
+        let body = self
+            .bodies
+            .get(index)
+            .ok_or_else(|| invalid("import.tolerant-broken-reference", "no such body"))?;
+        super::filled::fill(
+            &self.parsed,
+            &self.source.mm_per_unit,
+            &self.carriers.angles,
+            &body.body,
+            super::filled::Asked {
+                stated,
+                ..super::filled::Asked::KEPT
+            },
+            dec,
+        )
+    }
     /// Typed body-local failures. Successful siblings remain usable.
     pub fn body_failures(&self) -> impl Iterator<Item = (usize, &NativeBodyFailure)> {
         self.body_errors
@@ -896,6 +930,7 @@ pub fn import_step(
         angles,
         AdmissionPolicy::Repair,
         recorded.as_ref(),
+        &mut |_, _| Ok(()),
         dec,
     )?;
     if imported.bodies.is_empty() {
@@ -1226,20 +1261,23 @@ fn over_rounds<T>(
 }
 
 /// `recorded_mm` is the tolerance the file recorded at export, if any
-/// ([`crate::recorded`]).
+/// ([`crate::recorded`]). An opening calls `taken` with the bodies it has, first
+/// before the recorded pass and again after it. What it does the first time is
+/// part of the opening, and that pass cannot use up its share.
 pub(crate) fn admit(
     parsed: Arc<ParsedStep>,
     source: Arc<TolerantFile>,
     angles: AngleUnit,
     policy: AdmissionPolicy<'_>,
     recorded_mm: Option<&Rational>,
+    taken: &mut dyn FnMut(&TolerantImport, &mut Decider) -> Result<(), Error>,
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
     // Every enclosing sample of a circular carrier divides the terms of its
     // sine and cosine series by the same integers. Their reciprocals are the
     // same balls each time, so they are kept for the admission.
     catallax_numbers::Ball::with_series_reciprocals(|| {
-        let mut run = |rounds: &[Round], needed: Option<&[bool]>, recorded_mm| {
+        let run = |rounds: &[Round], needed: Option<&[bool]>, recorded_mm, dec: &mut Decider| {
             admit_rounds(
                 Arc::clone(&parsed),
                 Arc::clone(&source),
@@ -1253,22 +1291,26 @@ pub(crate) fn admit(
         };
         let needed = match policy {
             AdmissionPolicy::Repair if recorded_mm.is_none() => {
-                return run(&[Round::Measured], None, None);
+                return run(&[Round::Measured], None, None, dec);
             }
             AdmissionPolicy::Repair => {
-                return run(&[Round::Recorded, Round::Measured], None, recorded_mm);
+                return run(&[Round::Recorded, Round::Measured], None, recorded_mm, dec);
             }
             AdmissionPolicy::Opening(needed) => needed,
         };
         // Every body has its solid before the recorded pass, which can cost
         // the whole allowance, spends any of it.
-        let mut opened = run(&[Round::Plain], Some(needed), None)?;
+        let mut opened = run(&[Round::Plain], Some(needed), None, dec)?;
+        taken(&opened, dec)?;
         if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
             let recorded = catallax_numbers::optional_work(|| {
-                run(&[Round::Recorded], Some(needed), recorded_mm)
+                run(&[Round::Recorded], Some(needed), recorded_mm, dec)
             });
             match recorded.0 {
-                Ok(recorded) => opened.take_over(recorded),
+                Ok(recorded) => {
+                    opened.take_over(recorded);
+                    taken(&opened, dec)?;
+                }
                 Err(error) if super::native::control(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -1295,6 +1337,7 @@ pub(crate) fn admit_again(
         angles,
         AdmissionPolicy::Opening(needed),
         recorded.as_ref(),
+        &mut |_, _| Ok(()),
         dec,
     )
 }

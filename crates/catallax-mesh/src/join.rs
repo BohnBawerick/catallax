@@ -46,7 +46,7 @@ fn spacing(p: P) -> f64 {
 fn one(a: P, b: P) -> bool {
     let [x, y] = [a, b].map(|p| p.map(|v| v as f32));
     let apart = sub(a, b).iter().fold(0.0f64, |most, x| most.max(x.abs()));
-    x.iter().zip(y).all(|(x, y)| *x == y) || apart <= 1e-3 * spacing(a)
+    x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 0.0) || apart <= 1e-3 * spacing(a)
 }
 
 /// Whether a triangle has no area in 32 bit numbers.

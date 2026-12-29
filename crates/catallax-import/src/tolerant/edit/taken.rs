@@ -890,8 +890,9 @@ fn facing(
 /// Moves the borders of closed patches off their faces. A file may let a face
 /// run across them, but a path on a patch stops at its borders.
 ///
-/// A border may stand where no edge crosses it: in a gap between the edges,
-/// or at a corner that edges start from, where a loop goes all the way round.
+/// A border stands on the seam of a face that has one. Otherwise it may stand where
+/// no edge crosses it: in a gap between the edges, or at a corner that edges start
+/// from, where a loop goes all the way round.
 /// Where every place has an edge across it, those edges are cut there. Returns the
 /// edge that each new one was cut from.
 pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
@@ -962,19 +963,32 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 }
                 (crossed, clear)
             };
-            if read(from).0 == 0 {
-                continue;
-            }
             let into = |x: f64| from + (x - from).rem_euclid(turn);
+            // A face that is cut open already has its seam at one value of this
+            // parameter, as near as the file's tolerance lets it. The border goes
+            // there and nowhere else: from anywhere else it would cut the face.
+            let near = 1e-3 * turn;
+            let seam = uses.iter().zip(&paths).find_map(|(edge, path)| {
+                let low = path.iter().copied().fold(f64::INFINITY, f64::min);
+                let high = path.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let twice = uses.iter().filter(|other| *other == edge).count() == 2;
+                (twice && high - low <= near).then(|| into(0.5 * (low + high)))
+            });
+            match seam {
+                Some(seam) if (seam - from).min(to - seam) <= near => continue,
+                None if read(from).0 == 0 => continue,
+                _ => {}
+            }
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
             let gaps = all.windows(2).map(|w| 0.5 * (w[0] + w[1]));
             let corners = paths.iter().map(|path| into(path[0]));
-            let Some(((crossed, _), cut)) = gaps
+            let best = gaps
                 .chain(corners)
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
-            else {
+                .map(|((crossed, _), cut)| (crossed, cut));
+            let Some((crossed, cut)) = seam.map(|seam| (0, seam)).or(best) else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();

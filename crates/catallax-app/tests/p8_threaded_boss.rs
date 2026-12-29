@@ -504,6 +504,20 @@ fn threaded_boss_display_fits_100m() {
     assert_eq!(work.refunded, 0, "{work:?}");
 }
 
+// The plate cuts 16 of the spring's wall patches, whose edges follow traced
+// sections. Reading a trace rounds rational coefficients and weights, and with
+// a decision's charge on each of those the mesh cost 140M even with local bounds.
+#[test]
+fn whole_part_display_fits_100m() {
+    let (built, work) = build(prefix("part"), 100_000_000);
+    let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let work = assert_display_fits_100m(&part);
+    assert!(
+        work.refunded > 0,
+        "the whole-span mesh must be tried first: {work:?}"
+    );
+}
+
 /// The threaded boss as SolidDraft writes it: the plate and the boss are
 /// sketches extruded, with the sketch planes it emits.
 fn extruded_threaded() -> Value {

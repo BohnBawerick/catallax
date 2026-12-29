@@ -501,6 +501,8 @@ const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
 /// Since parts that fit count as touching, a pair is first asked how deep and how
 /// far apart its boundaries are. That is charged as well, also where it settles
 /// nothing.
+/// A section's trace charges nothing for an enclosure of a rational, so the pair
+/// of parts 4 and 9 costs less than it did.
 #[rustfmt::skip]
 const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 0, 4, Exact("24"), 71_549),
@@ -517,7 +519,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (3_000_000, 4, 6, Near("40.07440918"), 77_826),
     (3_000_000, 4, 7, Exact("129"), 25_864),
     (3_000_000, 4, 8, Exact("281/2"), 67_634),
-    (3_000_000, 4, 9, Near("155.7150114"), 67_336),
+    (3_000_000, 4, 9, Near("155.7150114"), 64_783),
     (3_000_000, 4, 10, Near("141.3374531"), 21_973),
     (3_000_000, 4, 12, Near("45.72163382"), 27_941),
     (3_000_000, 5, 6, Clash { marked: true }, 1_008_107),
@@ -549,7 +551,7 @@ const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
     (10_000_000, 4, 6, Near("40.07440918"), 77_826),
     (10_000_000, 4, 7, Exact("129"), 25_864),
     (10_000_000, 4, 8, Exact("281/2"), 67_634),
-    (10_000_000, 4, 9, Near("155.7150114"), 67_336),
+    (10_000_000, 4, 9, Near("155.7150114"), 64_783),
     (10_000_000, 4, 10, Near("141.3374531"), 21_973),
     (10_000_000, 4, 12, Near("45.72163382"), 27_941),
     (10_000_000, 5, 6, Clash { marked: true }, 1_008_107),

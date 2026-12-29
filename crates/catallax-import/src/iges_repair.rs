@@ -486,24 +486,19 @@ pub(crate) fn imported(
         format: IGES_REPAIR_FORMAT.into(),
         source: opened.record.source.clone(),
         derivative: opened.record.derivative.clone(),
-        changes: Vec::new(),
         face_tolerances: Vec::new(),
-        source_incidence: Vec::new(),
-        cylinder_radius: Vec::new(),
+        solid: None,
         iges_repair: Some(Box::new(opened.record.clone())),
     };
     let comparison = crate::correspondence::SourceSnapshot::new(
         record.source.sha256.clone(),
         opened.file.clone(),
         &bodies,
-        &[],
-        &std::collections::BTreeSet::new(),
         &candidate,
     );
     *model = candidate;
     Ok(crate::Imported {
         bodies,
-        left_open: Vec::new(),
         record,
         derivative: opened.derivative,
         comparison,
@@ -521,15 +516,9 @@ fn build_opened(
     }
     crate::check_self_intersection(&opened.file)?;
     let mut candidate = model.clone();
-    let bodies = crate::build::build_file_labelled(
-        &mut candidate,
-        &opened.file,
-        step,
-        None,
-        &[],
-        &opened.labels,
-    )
-    .map_err(|failure| *failure.error)?;
+    let bodies =
+        crate::build::build_file_labelled(&mut candidate, &opened.file, step, None, &opened.labels)
+            .map_err(|failure| *failure.error)?;
     if catallax_numbers::current_operation_work().exhausted {
         return Err(ImportRefusal::ResourceLimit);
     }

@@ -39,7 +39,7 @@ pub(super) fn check(solid: &Solid, deadline: Option<Instant>) -> Result<(), Buil
             voids: Vec::new(),
         };
         let mut model = Model::new();
-        let body = build_solid_exact(&mut model, &part, None, &MarkLog::new(), deadline)?;
+        let body = build_solid_exact(&mut model, &part, None, &MarkLog::new(), deadline, true)?;
         let filled = volume(&model, body, &Accuracy::default(), &mut dec)
             .is_ok_and(|measured| measured.value.lo.sign() == Sign::Positive);
         if !filled {

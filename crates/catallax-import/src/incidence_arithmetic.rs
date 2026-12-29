@@ -42,17 +42,6 @@ pub(super) fn compare(a: &Rational, b: &Rational, dec: &mut Decider) -> Result<O
     Ok(a.cmp(b))
 }
 
-pub(super) fn same(a: &Vec3, b: &Vec3, dec: &mut Decider) -> Result<bool, String> {
-    for i in 0..3 {
-        dec.reserve_uncounted_arithmetic(&a[i], &b[i], false)
-            .map_err(failure)?;
-        if a[i] != b[i] {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 pub(super) fn minimum(a: Rational, b: Rational, dec: &mut Decider) -> Result<Rational, String> {
     Ok(if compare(&a, &b, dec)?.is_gt() { b } else { a })
 }
@@ -102,23 +91,6 @@ pub(super) fn equal(a: &Rational, b: &Rational, dec: &mut Decider) -> Result<boo
     dec.reserve_uncounted_arithmetic(a, b, false)
         .map_err(failure)?;
     Ok(a == b)
-}
-
-pub(super) fn same_sequence(
-    a: &[Rational],
-    b: &[Rational],
-    dec: &mut Decider,
-) -> Result<bool, String> {
-    if a.len() != b.len() {
-        return Ok(false);
-    }
-    for (x, y) in a.iter().zip(b) {
-        checkpoint(dec)?;
-        if !equal(x, y, dec)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 pub(super) fn integer_arithmetic(
@@ -194,16 +166,6 @@ pub(super) fn binomial(n: usize, k: usize, dec: &mut Decider) -> Result<Rational
     Ok(value)
 }
 
-pub(super) fn vector_compare(a: &Vec3, b: &Vec3, dec: &mut Decider) -> Result<Ordering, String> {
-    for i in 0..3 {
-        let order = compare(&a[i], &b[i], dec)?;
-        if order != Ordering::Equal {
-            return Ok(order);
-        }
-    }
-    Ok(Ordering::Equal)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,7 +183,7 @@ mod tests {
             let q = Rational::parse(text).unwrap();
             let (result, work) =
                 with_operation_budget(20_000_000, || sqrt_enclosure(&q, &mut Decider::default()));
-            assert_eq!(result.unwrap(), crate::gap::sqrt_enclosure(&q));
+            assert_eq!(result.unwrap(), crate::exact::sqrt_enclosure(&q));
             assert!(work.used > 0);
             assert!(!work.exhausted);
         }

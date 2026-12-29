@@ -2568,7 +2568,7 @@ mod tests {
     /// on it, leaves no exact arithmetic off the meter.
     #[test]
     fn the_exact_arithmetic_of_faces_and_corners_is_charged() {
-        use crate::incidence_features::common::{Caps, Soup};
+        use crate::fixtures::{Caps, Soup};
         use catallax_numbers::with_operation_budget;
 
         let mut source = Soup::new();

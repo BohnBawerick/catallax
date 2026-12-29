@@ -898,7 +898,7 @@ pub(crate) fn build(
         for [a, b] in crossings {
             draft.wishes.split(a, b);
         }
-        return Err(failure("boundary polylines cross at this display accuracy"));
+        return Err(failure(crate::preview::CROSSED));
     }
     let mut points = BTreeMap::<usize, Position>::new();
     let mut loops = Vec::new();

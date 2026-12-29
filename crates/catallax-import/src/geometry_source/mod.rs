@@ -123,12 +123,6 @@ impl ParsedStep {
         Arc::unwrap_or_clone(self.graph)
     }
 
-    /// Whether the file places parts in an assembly, so that its bodies are
-    /// separate parts.
-    pub(crate) fn is_assembly(&self) -> bool {
-        self.source.assembly
-    }
-
     /// Immutable input identity shared by native and certified source views.
     pub fn source_sha256(&self) -> &str {
         &self.source.sha256
@@ -146,12 +140,6 @@ impl ParsedStep {
             .written_tolerance
             .as_ref()?
             .in_millimetres(scale)
-    }
-
-    pub(crate) fn recorded_tolerance_for_recognition(
-        &self,
-    ) -> Option<crate::recorded::RecordedTolerance> {
-        crate::recorded::in_graph(self.source.written_tolerance.as_ref()?, &self.graph)
     }
 
     pub(crate) fn schemas(&self) -> Result<&[String], ImportRefusal> {
@@ -227,51 +215,6 @@ impl ParsedStep {
         let e = self.entity(id)?;
         decode::charge(e, dec)?;
         topology::read(e, id)
-    }
-
-    /// Whether the file gives the edge a u/v curve on the face's surface: a
-    /// `PCURVE` on that surface in the edge's `SURFACE_CURVE` or
-    /// `SEAM_CURVE`. Both are named as the recognised definition names them.
-    pub(crate) fn gives_uv_curve(
-        &self,
-        face: &str,
-        edge: &str,
-        dec: &mut Decider,
-    ) -> Result<bool, ImportRefusal> {
-        let id = |name: &str| name.strip_prefix('#')?.parse::<EntityId>().ok();
-        let (Some(face), Some(edge)) = (id(face), id(edge)) else {
-            return Ok(false);
-        };
-        let Topology::Face {
-            surface: Some(surface),
-            ..
-        } = self.topology(face, dec)?
-        else {
-            return Ok(false);
-        };
-        let Topology::Edge {
-            curve: Some(mut curve),
-            ..
-        } = self.topology(edge, dec)?
-        else {
-            return Ok(false);
-        };
-        for _ in 0..32 {
-            let Geometry::Curve(Curve::SurfaceCurve(parent, associated, ..)) =
-                self.geometry(curve, dec)?
-            else {
-                return Ok(false);
-            };
-            for entity in associated {
-                if let Geometry::Curve(Curve::Pcurve(basis, _)) = self.geometry(entity, dec)?
-                    && basis == surface
-                {
-                    return Ok(true);
-                }
-            }
-            curve = parent;
-        }
-        Ok(false)
     }
 
     /// Read representation maps and transformation relationships.
@@ -425,15 +368,6 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
     }
 }
 
-pub(crate) enum OffsetBasis {
-    Spline {
-        geometry: catallax_shapes::spline_tools::RationalSplineSurface,
-        entity: EntityId,
-    },
-    Revolution(Box<crate::recognize::Revolution>),
-    Other,
-}
-
 /// An unmapped or unresolved source reference, retaining its graph and length units.
 /// It supplies no native incidence or material certificate.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -555,107 +489,6 @@ impl RetainedGeometry {
         )
     }
 
-    pub(crate) fn offset_revolution(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<Option<(crate::recognize::Revolution, catallax_numbers::Rational)>, ImportRefusal>
-    {
-        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
-            self.source.geometry(self.entity, dec)?
-        else {
-            return Ok(None);
-        };
-        Ok(self
-            .revolution_basis(basis, dec)?
-            .map(|source| (source, &distance * &self.length_mm)))
-    }
-
-    pub(crate) fn is_revolution_basis(&self, basis: EntityId) -> Result<bool, ImportRefusal> {
-        Ok(self
-            .source
-            .entity(basis)?
-            .part("SURFACE_OF_REVOLUTION")
-            .is_some())
-    }
-
-    fn revolution_basis(
-        &self,
-        basis: EntityId,
-        dec: &mut Decider,
-    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
-        if !self.is_revolution_basis(basis)? {
-            return Ok(None);
-        }
-        crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
-            .map(Some)
-    }
-
-    pub(crate) fn is_ellipse_extrusion(&self) -> bool {
-        self.source
-            .graph
-            .get(&self.entity)
-            .and_then(|entity| entity.part("SURFACE_OF_LINEAR_EXTRUSION"))
-            .and_then(|args| args.get(1))
-            .and_then(|profile| match profile {
-                Param::Ref(id) => self.source.graph.get(id),
-                _ => None,
-            })
-            .is_some_and(|profile| profile.part("ELLIPSE").is_some())
-    }
-
-    pub(crate) fn elliptic_extrusion(
-        &self,
-        dec: &Decider,
-    ) -> Result<Option<crate::recognize::AxialEllipse>, ImportRefusal> {
-        if !self.is_ellipse_extrusion() {
-            return Ok(None);
-        }
-        crate::recognize::source_axial_ellipse(
-            &self.source.graph,
-            self.entity,
-            &self.length_mm,
-            dec,
-        )
-    }
-
-    /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
-    /// A revolution keeps its profile and axis for a meridian certificate.
-    pub(crate) fn offset_basis(
-        &self,
-        loops: &[crate::FaceLoop],
-        meridian: bool,
-        dec: &mut Decider,
-    ) -> Result<Option<(OffsetBasis, catallax_numbers::Rational)>, ImportRefusal> {
-        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
-            self.source.geometry(self.entity, dec)?
-        else {
-            return Ok(None);
-        };
-        if meridian && let Some(source) = self.revolution_basis(basis, dec)? {
-            return Ok(Some((
-                OffsetBasis::Revolution(Box::new(source)),
-                &distance * &self.length_mm,
-            )));
-        }
-        let surface = crate::recognize::source_surface(
-            &self.source.graph,
-            basis,
-            loops,
-            &self.length_mm,
-            self.body,
-            dec,
-        )?;
-        Ok(Some((
-            match surface {
-                crate::Surface::BSpline(spline) => OffsetBasis::Spline {
-                    geometry: spline.geometry,
-                    entity: basis,
-                },
-                _ => OffsetBasis::Other,
-            },
-            &distance * &self.length_mm,
-        )))
-    }
     pub(crate) fn recognized_line(
         &self,
         dec: &mut Decider,

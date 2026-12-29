@@ -2,8 +2,8 @@
 
 use catallax_numbers::{Rational, Sign};
 
+use crate::exact::sqrt_enclosure;
 use crate::exact::{cross, dot};
-use crate::gap::sqrt_enclosure;
 use crate::{Placement, Vec3};
 
 /// The range of `direction . point` over the arc between two points of the

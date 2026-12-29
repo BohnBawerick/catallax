@@ -120,7 +120,7 @@ fn a_mixed_import_collects_boundaries_as_surfaces_without_claiming_solid_materia
         .next()
         .unwrap()
         .replace('#', "#9009000");
-    let solid = include_str!("fixtures/block-seam-4um.step");
+    let solid = include_str!("fixtures/block.step");
     let source = solid.replace(
         "ENDSEC;\nEND-ISO-10303-21;",
         &format!("{surface_data}ENDSEC;\nEND-ISO-10303-21;"),

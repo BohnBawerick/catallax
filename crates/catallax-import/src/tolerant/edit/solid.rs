@@ -11,6 +11,7 @@ use super::chart::{Chart, Side, Visits};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
+use crate::tolerant::gaps::Gap;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
@@ -1283,6 +1284,17 @@ impl Solid {
         fresh: &dyn Fn(usize) -> bool,
         dec: &mut Decider,
     ) -> Result<f64, Refusal> {
+        self.measure_told(fresh, &mut |_, _, _| (), dec)
+    }
+
+    /// [`Self::measure`], which also tells each gap it finds: the edge, the face it
+    /// is from, or `None` for a corner at its end, and where it is widest.
+    pub fn measure_told(
+        &mut self,
+        fresh: &dyn Fn(usize) -> bool,
+        told: &mut dyn FnMut(usize, Option<usize>, Gap),
+        dec: &mut Decider,
+    ) -> Result<f64, Refusal> {
         let mut users = vec![Vec::new(); self.edges.len()];
         for (i, face) in self.faces.iter().enumerate() {
             for u in face.loops.iter().flatten() {
@@ -1300,22 +1312,42 @@ impl Solid {
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
-                if let Some(whole) = super::bound::whole_gap(&e.curve, e.range, surface) {
-                    gap = gap.max(whole);
+                if let Some((gap_mm, at_mm)) =
+                    super::bound::whole_gap_at(&e.curve, e.range, surface)
+                {
+                    told(i, Some(face), Gap { gap_mm, at_mm });
+                    gap = gap.max(gap_mm);
                     continue;
                 }
                 let mut seed = None;
+                let mut widest = (0.0, e.range[0]);
                 for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);
                     }
-                    gap = gap.max(foot.signed.abs());
+                    if foot.signed.abs() > widest.0 {
+                        widest = (foot.signed.abs(), t);
+                    }
                 }
+                gap = gap.max(widest.0);
+                let at_mm = e.curve.point(widest.1);
+                told(
+                    i,
+                    Some(face),
+                    Gap {
+                        gap_mm: widest.0,
+                        at_mm,
+                    },
+                );
             }
             let ends: [f64; 2] = std::array::from_fn(|k| {
                 dist(e.curve.point(e.range[k]), self.vertices[e.ends[k]].p)
             });
+            for (gap_mm, end) in ends.into_iter().zip(e.ends) {
+                let at_mm = self.vertices[end].p;
+                told(i, None, Gap { gap_mm, at_mm });
+            }
             let tol = (1.1 * gap + 1e-12).max(1e-9);
             let ends_at = e.ends;
             self.edges[i].tol = tol.max(if gap <= self.edges[i].tol {

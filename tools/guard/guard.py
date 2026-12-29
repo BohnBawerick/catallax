@@ -443,28 +443,57 @@ def full(args):
 TIMED, TIMED_PARTS = range(6, 21), 16
 
 
+def alike(old, new):
+    """Whether two probes did the same work for a step: both answers say the same, or both refuse alike."""
+    return (old['is'] == new['is'] and old.get('code') == new.get('code')
+            and not worse(old, new) and not worse(new, old))
+
+
+def least(probes, job):
+    """The least processor seconds of three runs on each of two probes, and the steps left out.
+
+    Each probe is built with its own engine, and only steps that both answer alike are timed: a step
+    that one refuses and the other carries out is more work, not slower work."""
+    runs = [probe(binary, job) for binary in probes]
+    old, new = ({line['step']: line['answer'] for line in lines} for lines, _, _ in runs)
+    both = {step: do for step, do in job['steps'].items()
+            if step in old and step in new and alike(old[step], new[step])}
+    left = [step for step in job['steps'] if step not in both]
+    if 'open' not in both:
+        return None, left
+    best = [float('inf')] * 2 if left else [used for _, _, used in runs]
+    for turn in range(0 if left else 1, 3):
+        for side in ((0, 1), (1, 0))[turn % 2]:
+            best[side] = min(best[side], probe(probes[side], {**job, 'steps': both})[2])
+    return best, left
+
+
 def speed(args):
     """Fails where this probe is slower than the base's: each part alone, three times on each."""
     parts = by_part(read_list(args.list.read_text()))
     args.cache.mkdir(parents=True, exist_ok=True)
     fits = [name for name, rows in sorted(parts.items()) if rows[0].get('seconds') in TIMED]
     fits = fits[::max(1, len(fits) // TIMED_PARTS)][:TIMED_PARTS]
-    slower, total = [], [0.0, 0.0]
+    slower, other, total, timed = [], [], [0.0, 0.0], 0
     for name in fits:
         head = next(row for row in parts[name] if row['step'] == 'open')
         steps = {row['step']: row.get('do') for row in parts[name]}
         job = {'file': str(source(head, args.cache)), 'chord': head['chord'], 'steps': steps, 'tools': tools_of(steps)}
-        best = [float('inf')] * 2
-        for turn in range(3):
-            for side in ((0, 1), (1, 0))[turn % 2]:
-                best[side] = min(best[side], probe((args.base_probe, args.probe)[side], job)[2])
+        best, left = least((args.base_probe, args.probe), job)
+        if left:
+            other.append(f"not timed, the two answer differently: {name}, {', '.join(left)}")
+        if best is None:
+            continue
+        timed += 1
         total = [a + b for a, b in zip(total, best)]
         print(f'{name}: {best[0]:.2f} to {best[1]:.2f} s', flush=True)
         if best[1] > 1.25 * best[0] and best[1] > best[0] + 0.5:
             slower.append(f'slower: {name}, {best[0] * 1000:.0f} to {best[1] * 1000:.0f} ms')
     if total[1] > 1.1 * total[0]:
-        slower.append(f'slower: all {len(fits)} parts, {total[0] * 1000:.0f} to {total[1] * 1000:.0f} ms')
-    say('\n'.join([f'{len(fits)} parts: {total[0]:.1f} s before, {total[1]:.1f} s now.', *slower]))
+        slower.append(f'slower: all {timed} parts, {total[0] * 1000:.0f} to {total[1] * 1000:.0f} ms')
+    if 2 * timed < len(fits):
+        slower.append(f'only {timed} of {len(fits)} parts could be timed')
+    say('\n'.join([f'{timed} parts: {total[0]:.1f} s before, {total[1]:.1f} s now.', *slower, *other]))
     return 1 if slower else 0
 
 

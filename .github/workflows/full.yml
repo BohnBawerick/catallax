@@ -186,10 +186,10 @@ jobs:
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: The same probe on both
+      # Each with its own probe: today's may call what the older engine does not have.
+      - name: The probe of each
         run: |
           cargo build --locked --release -p catallax-features --example guard_probe
-          cp crates/catallax-features/examples/guard_probe.rs "$RUNNER_TEMP/base/crates/catallax-features/examples/"
           cargo build --locked --release --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$RUNNER_TEMP/target-base" \
             -p catallax-features --example guard_probe
       - name: Time public parts on both

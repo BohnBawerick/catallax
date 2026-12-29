@@ -122,3 +122,10 @@ public source, the turned parts and everything `make_parts.py` writes, on a
 base and on the branch, judges both by OpenCASCADE and reports each answer that
 is worse on the branch. It needs no recorded list. On a Sunday the base is main of a week before. Start it by hand before a
 release and when a change is large.
+
+## The speed
+
+`guard speed` (each night, `full.yml`) times 16 parts on the last good night's engine and on today's. Each engine
+is built with its own probe, so a probe may use what the older engine does not have. Only steps that both answer
+alike are timed: a step that one refuses and the other carries out is more work, not slower work. The report names
+the steps left out.

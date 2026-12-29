@@ -38,12 +38,12 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
+      # Each with its own probe: today's may call what the older engine does not have.
       - name: Runner on this branch and on the base
         run: |
           cargo build --release --locked -p catallax-features --example guard_probe
           mkdir probes
           cp target/release/examples/guard_probe probes/head
-          cp crates/catallax-features/examples/guard_probe.rs .guard-base/crates/catallax-features/examples/
           cargo build --release --locked --manifest-path .guard-base/Cargo.toml --target-dir target-base \
             -p catallax-features --example guard_probe
           cp target-base/release/examples/guard_probe probes/base

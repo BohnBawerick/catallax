@@ -8,7 +8,7 @@
 //! itself.
 
 use super::*;
-use catallax_shapes::binary64::Law;
+use catallax_shapes::binary64::{Law, SetOff};
 
 /// A part of a curve as a spline, and how its parameter is read.
 #[derive(Debug)]
@@ -16,8 +16,8 @@ pub(super) struct Run {
     strand: Strand,
     /// The part of the spline there is.
     range: [f64; 2],
-    /// The least and the most the curve is set off from the spline.
-    off: [f64; 2],
+    /// How far the curve is set off from the spline.
+    off: SetOff,
     /// The conic it is, with what one of the file's parameters is in its own.
     conic: Option<(Conic, f64)>,
     /// The composites that hold it, the innermost first, with the period of
@@ -26,6 +26,22 @@ pub(super) struct Run {
 }
 
 impl Run {
+    /// The spline's parameter at one of the curve's, which rises or falls with
+    /// it. `None` where the run has no such place.
+    fn place(&self, t: f64) -> Option<f64> {
+        let [mut low, mut high] = self.range;
+        let [from, to] = [low, high].map(|x| self.parameter(x));
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let middle = 0.5 * (low + high);
+            if (self.parameter(middle) < t) == (from < to) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let x = 0.5 * (low + high);
+        ((self.parameter(x) - t).abs() <= 1e-9 * (to - from).abs()).then_some(x)
+    }
     /// The curve's parameter at one of the spline's.
     fn parameter(&self, x: f64) -> f64 {
         let mut t = x;
@@ -45,8 +61,12 @@ impl Run {
 }
 
 /// A length set off by another, whichever way.
-fn set_off([least, most]: [f64; 2], by: f64) -> [f64; 2] {
-    [(least - by).max(by - most).max(0.0), most + by]
+fn set_off(off: SetOff, by: f64) -> SetOff {
+    let [least, most] = off.by;
+    SetOff {
+        by: [(least - by).max(by - most).max(0.0), most + by],
+        ..off
+    }
 }
 
 /// A place that is only the nearest one known, where the search stopped with
@@ -75,7 +95,7 @@ impl PlainCurve {
             let run = strand.map(|strand| Run {
                 range: strand.domain(),
                 strand,
-                off: [0.0; 2],
+                off: SetOff::default(),
                 conic,
                 on: Vec::new(),
             });
@@ -126,7 +146,10 @@ impl PlainCurve {
                 let size = motion.size.abs();
                 let mut runs = curve.runs(within, far / size);
                 runs.retain_mut(|run| {
-                    run.off = run.off.map(|off| off * size);
+                    run.off = SetOff {
+                        by: run.off.by.map(|off| off * size),
+                        square: run.off.square.map(|way| motion.frame.vector(way)),
+                    };
                     match run.strand.moved(|p| motion.point(p)) {
                         Some(strand) => {
                             run.strand = strand;
@@ -137,11 +160,12 @@ impl PlainCurve {
                 });
                 runs
             }
-            CurveForm::Offset(curve, _, distance) => {
+            CurveForm::Offset(curve, reference, distance) => {
                 let by = distance.abs();
                 let mut runs = curve.runs(within, far + 2.0 * by);
                 for run in &mut runs {
                     run.off = set_off(run.off, by);
+                    run.off.square = Some(*reference);
                 }
                 runs
             }
@@ -196,15 +220,19 @@ impl PlainCurve {
                         return None;
                     }
                     let gap = law.gap(run.strand.point(uv[0]));
-                    let gap = (gap - off[1]).max(off[0] - gap);
+                    let gap = (gap - off.by[1]).max(off.by[0] - gap);
                     if least.is_some_and(|least| gap >= least) {
                         return Some(None);
                     }
                     let found = reach(run.parameter(uv[0]), meter);
                     paid = found.is_some();
                     // The strand of a spline has the curve's own parameters.
-                    let same = run.conic.is_none() && run.on.is_empty();
-                    found.map(|found| Some((found, same.then_some([found.uv[0], 0.0]))))
+                    let place = |t: f64| match (run.conic, &*run.on) {
+                        (None, []) => Some(t),
+                        _ if off.by[1] > 0.0 => run.place(t),
+                        _ => None,
+                    };
+                    found.map(|found| Some((found, place(found.uv[0]).map(|x| [x, 0.0]))))
                 },
             );
             if !paid {
@@ -277,8 +305,16 @@ impl PlainSurface {
         let mut best = None;
         if let Some(seed) = seed {
             let found = self.climb(target, seed, meter)?;
-            // One that ended any distance off may have missed another part.
-            if found.settled && found.gap <= SURE_MM {
+            // One that ended any distance off may have missed another part. Beside
+            // a pole any distance is much: where all of a turn moves the place by
+            // no more than about what it is off, the steps have not found the
+            // turn, and they end at the pole from a start on the wrong side.
+            let turns = |axis: usize| {
+                let limits = self.limits()[axis].map(|[low, high]| high - low);
+                let wide = limits.or(self.periods()[axis]);
+                wide.is_some_and(|wide| norm(found.d[axis]) * wide <= 8.0 * found.gap)
+            };
+            if found.settled && found.gap <= SURE_MM && !turns(0) && !turns(1) {
                 return Some(found);
             }
             best = Some(found);
@@ -294,7 +330,8 @@ impl PlainSurface {
                 let price = self.price;
                 let own = |found: Climb| (found, Some(found.uv));
                 let best = best.map(own);
-                let found = net.search(&law, [off; 2], net.domain(), best, slack, |uv, least| {
+                let set = set_off(SetOff::default(), off);
+                let found = net.search(&law, set, net.domain(), best, slack, |uv, least| {
                     if !meter.take(price) {
                         return None;
                     }

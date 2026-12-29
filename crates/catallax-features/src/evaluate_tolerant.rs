@@ -6,7 +6,7 @@
 use super::*;
 use catallax_import::tolerant::{
     admission::TolerantImport,
-    edit::{self, DrillBand, EditSolid},
+    edit::{self, DrillBand, EditSolid, HoleStart},
     opened::{BodyView, OpenedStep},
 };
 use catallax_recipe::{HoleDepth, HoleHead, HolePart, HoleTip, Origin, Step};
@@ -290,9 +290,23 @@ impl numerical_fillet::Context {
         {
             return Ok(false);
         }
+        self.take(step, opened, only, pose, dec)
+    }
+
+    /// Takes an opened part as a solid with a tolerance, exact or not.
+    fn take(
+        &mut self,
+        step: &Step,
+        opened: &Arc<OpenedStep>,
+        only: Option<&str>,
+        pose: &catallax_recipe::Pose,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
         let map = crate::profile::placement(pose, dec)?;
         let still = map.same_motion(&catallax_shapes::Pose::identity(), dec)?;
-        let whole = still && chosen.len() == opened.bodies().len();
+        let whole = still
+            && (opened.source().bodies().iter())
+                .all(|body| only.is_none_or(|name| name == body.name()));
         let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
         if !still {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;
@@ -308,16 +322,23 @@ impl numerical_fillet::Context {
         Ok(true)
     }
 
-    /// Whether a step rounds, bevels, hollows, grows or shrinks a body that came
-    /// from a file the caller has opened, by way of any steps.
+    /// Whether a step that the construction within a tolerance has works on a
+    /// body that came from a file the caller has opened, by way of any steps.
     pub(super) fn goes_on_from_file(&self, step: &Step, recipe: &Recipe) -> bool {
+        if let Operation::ImportStep { file, .. } = &step.op {
+            return self.opened.contains_key(&file.sha256);
+        }
         let inputs = step.op.inputs();
         if self.opened.is_empty()
             || inputs.iter().any(|(id, _)| self.edits.contains_key(*id))
             || !matches!(
                 step.op,
-                Operation::Fillet { .. }
+                Operation::Boolean { .. }
+                    | Operation::Hole { .. }
+                    | Operation::Fillet { .. }
                     | Operation::Chamfer { .. }
+                    | Operation::Pattern { .. }
+                    | Operation::Mirror { .. }
                     | Operation::Shell { .. }
                     | Operation::Offset { .. }
             )
@@ -347,7 +368,21 @@ impl numerical_fillet::Context {
         angles: &crate::AnglePlan,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
+        self.tried = Some(step.id.clone());
         let built = match &step.op {
+            // A part that opened exact and that the exact importer has no answer
+            // for is a solid like any other.
+            Operation::ImportStep {
+                file,
+                source_solid,
+                pose,
+                ..
+            } => {
+                let Some(opened) = self.opened.get(&file.sha256).cloned() else {
+                    return Ok(false);
+                };
+                return self.take(step, &opened, source_solid.as_deref(), pose, dec);
+            }
             Operation::Boolean { kind, target, tool } => {
                 let a = self.solid_of(target, bodies, model, dec)?;
                 let b = self.solid_of(tool, bodies, model, dec)?;
@@ -368,6 +403,8 @@ impl numerical_fillet::Context {
             } => {
                 let mut solid = self.solid_of(target, bodies, model, dec)?;
                 crate::hole::validate(diameter.value(), depth, tip, head.as_ref())?;
+                // Every hole starts on the body the step was given.
+                let given = Arc::clone(&solid);
                 for placement in at {
                     let [point, axis] = [&placement.point.0, &placement.direction.0]
                         .map(|v| v.each_ref().map(|x| x.value().to_f64_nearest()));
@@ -377,16 +414,49 @@ impl numerical_fillet::Context {
                     let reach = (0..3)
                         .map(|i| (low[i] - point[i]).abs().max((high[i] - point[i]).abs()))
                         .sum::<f64>();
-                    let bands = bands(diameter, depth, tip, head.as_ref(), reach, &|part| Origin {
+                    let mouth = mouth(diameter, head.as_ref());
+                    let origin = |part| Origin {
                         step: step.id.clone(),
                         role: Role::Hole {
                             at: placement.id.clone(),
                             part,
                         },
-                    });
-                    let drill = EditSolid::drill(point, axis, &bands).ok_or_else(|| {
-                        Refusal::new("hole.zero-direction", "drilling direction must not be zero")
-                    })?;
+                    };
+                    let start = given.hole_start(point, axis, mouth, dec)?;
+                    let above = match start {
+                        HoleStart::Beyond | HoleStart::Behind { .. } => 1.1 * reach,
+                        HoleStart::Height(height) => height,
+                        HoleStart::Flush { point: on, normal } => {
+                            let along = |v: [f64; 3]| (0..3).map(|i| v[i] * normal[i]).sum::<f64>();
+                            along(on) - along(point)
+                        }
+                    };
+                    let bands = bands(
+                        diameter,
+                        depth,
+                        tip,
+                        head.as_ref(),
+                        [above, 1.1 * reach],
+                        &origin,
+                    );
+                    let flat = match start {
+                        HoleStart::Height(_) | HoleStart::Flush { .. } => {
+                            vec![origin(HolePart::Start)]
+                        }
+                        _ => Vec::new(),
+                    };
+                    let mut drill =
+                        EditSolid::drill(point, axis, &bands, &flat).ok_or_else(|| {
+                            Refusal::new(
+                                "hole.zero-direction",
+                                "drilling direction must not be zero",
+                            )
+                        })?;
+                    if let HoleStart::Behind { point: on, normal } = start {
+                        let room = [2.0 * mouth + 1.0, 1.2 * reach + 1.0];
+                        let flat = [origin(HolePart::Start)];
+                        drill = drill.drill_behind(point, axis, [on, normal], room, &flat, dec)?;
+                    }
                     let mut cut = solid.boolean(&drill, edit::BooleanKind::Subtract, dec)?;
                     // One wall runs above the placement point and below it.
                     // It keeps the names of the parts it has.
@@ -525,38 +595,44 @@ impl numerical_fillet::Context {
     }
 }
 
-/// A hole's tool as bands about its axis, from above the body down
-/// (RECIPE.md section 4.2). `reach` is farther than any part of the body is
-/// from the placement point.
+/// The radius of a hole at its placement point.
+fn mouth(diameter: &catallax_recipe::Number, head: Option<&HoleHead>) -> f64 {
+    let widest = match head {
+        Some(HoleHead::Counterbore { diameter, .. } | HoleHead::Countersink { diameter, .. }) => {
+            diameter
+        }
+        None => diameter,
+    };
+    0.5 * widest.value().to_f64_nearest()
+}
+
+/// A hole's tool as bands about its axis, from its start down (RECIPE.md
+/// section 4.3). `above` is how far it goes above the placement point, and
+/// `far` is past every part of the body below it.
 fn bands(
     diameter: &catallax_recipe::Number,
     depth: &HoleDepth,
     tip: &HoleTip,
     head: Option<&HoleHead>,
-    reach: f64,
+    [above, far]: [f64; 2],
     origin: &dyn Fn(HolePart) -> Origin,
 ) -> Vec<DrillBand> {
     let size = |n: &catallax_recipe::Number| n.value().to_f64_nearest();
     // The radius a full angle gains over a unit of depth.
     let slope = |angle: &catallax_recipe::Number| libm::tan(0.5 * size(angle).to_radians());
     let r = 0.5 * size(diameter);
-    let far = 1.1 * reach;
     let bottom = match depth {
         HoleDepth::Through => far,
         HoleDepth::Blind(h) => size(h),
     };
-    let entry = head.map_or(r, |head| match head {
-        HoleHead::Counterbore { diameter, .. } | HoleHead::Countersink { diameter, .. } => {
-            0.5 * size(diameter)
-        }
-    });
+    let entry = mouth(diameter, head);
     let band = |depth, radius, part| DrillBand {
         depth,
         radius,
         wall: vec![origin(part)],
         end: Vec::new(),
     };
-    let mut bands = vec![band([-far, 0.0], [entry, entry], HolePart::Entry)];
+    let mut bands = vec![band([-above, 0.0], [entry, entry], HolePart::Entry)];
     let mut at = 0.0;
     if let Some(head) = head {
         let (whole, narrows, part) = match head {
@@ -597,6 +673,11 @@ fn bands(
                 ));
             }
         }
+    }
+    // A start this near the placement point is at it: no band is that short.
+    if above.abs() <= 1e-6 && bands[0].depth[1] <= 0.0 {
+        bands.remove(0);
+        bands[0].depth[0] = -above;
     }
     bands
 }

@@ -33,18 +33,6 @@ use crate::{Curve, Face as StepFace, OrientedEdge, Placement, Surface, Vec3};
 
 type Balls = [Ball; 3];
 
-/// Whether a solid has an edge or face that only this module can place exactly.
-fn applies(faces: &[StepFace]) -> bool {
-    faces.iter().any(|face| {
-        matches!(face.surface, Surface::Torus(..) | Surface::TorusSheet(..))
-            || face
-                .loops
-                .iter()
-                .flat_map(|bound| &bound.edges)
-                .any(|edge| matches!(edge.curve, Curve::Ellipse(..) | Curve::Hyperbola(..)))
-    })
-}
-
 /// One edge of the solid, without its seams, and the two faces it joins.
 struct Joint<'f> {
     edge: &'f OrientedEdge,
@@ -57,8 +45,6 @@ struct Joint<'f> {
 
 #[derive(Clone)]
 enum Built {
-    /// A curve already proved on both faces and through both written ends.
-    Held(GeomCurve),
     Closed(GeomCurve),
     Section(Section),
 }
@@ -72,26 +58,9 @@ impl Joint<'_> {
     fn holds(&self, p: &Vec3) -> bool {
         match &self.built {
             None => on_written_curve(&self.edge.curve, p),
-            Some(Built::Held(_)) => true,
             Some(_) => false,
         }
     }
-}
-
-/// The solid a rebuild starts from.
-pub(in crate::build) struct Given<'f> {
-    pub faces: &'f [StepFace],
-    /// The built carrier of each face.
-    pub carriers: Vec<Carrier>,
-    /// Edges already proved on both their faces: `None` as written, or the
-    /// curve through both written ends that replaces the written one.
-    pub held: BTreeMap<&'f str, Option<GeomCurve>>,
-}
-
-/// A rebuilt solid, and how far each rebuilt edge lies from its written one.
-pub(in crate::build) struct Rebuilt {
-    pub derived: Derived,
-    pub moved: BTreeMap<String, Rational>,
 }
 
 /// The edges of a solid that join two different faces. `None` for a solid with
@@ -126,15 +95,18 @@ fn joints(faces: &[StepFace]) -> Option<BTreeMap<&str, (&OrientedEdge, Vec<usize
         .then_some(joints)
 }
 
-pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Derived>, Refusal> {
-    if !applies(faces) || super::cleanup_suffices(faces) {
-        return Ok(None);
-    }
+/// Places every edge that does not lie on both its faces as written, then
+/// every corner off its edges. `None` when there is nothing to place, or when
+/// one of them has no one place.
+pub(in crate::build) fn derive(
+    faces: &[StepFace],
+    dec: &mut Decider,
+) -> Result<Option<Derived>, Refusal> {
     let Some(found) = joints(faces) else {
         return Ok(None);
     };
     dec.charge_work(found.len() as u64)?;
-    let held: BTreeMap<&str, Option<GeomCurve>> = found
+    let held: BTreeSet<&str> = found
         .iter()
         .filter(|(_, (edge, users))| {
             matches!(edge.curve, Curve::Line(..) | Curve::Circle(..))
@@ -142,58 +114,18 @@ pub(super) fn derive(faces: &[StepFace], dec: &mut Decider) -> Result<Option<Der
                     .iter()
                     .all(|&index| check_on_surface(&faces[index], edge).is_ok())
         })
-        .map(|(name, _)| (*name, None))
+        .map(|(name, _)| *name)
         .collect();
     if found
         .iter()
-        .all(|(name, (edge, _))| held.contains_key(name) && on_written(edge))
+        .all(|(name, (edge, _))| held.contains(name) && on_written(edge))
     {
         return Ok(None);
     }
     let Some(carriers) = carriers(faces) else {
         return Ok(None);
     };
-    let given = Given {
-        faces,
-        carriers,
-        held,
-    };
-    Ok(rebuild(given, dec)?.map(|rebuilt| rebuilt.derived))
-}
-
-/// Whether both written ends of an edge lie on its written line or circle.
-fn on_written(edge: &OrientedEdge) -> bool {
-    [&edge.start.point, &edge.end.point]
-        .iter()
-        .all(|p| on_written_curve(&edge.curve, p))
-}
-
-/// Each face's own carrier.
-pub(in crate::build) fn carriers(faces: &[StepFace]) -> Option<Vec<Carrier>> {
     let mut model = Model::new();
-    let mut builder = Builder::with_deadline(&mut model, true, None);
-    faces
-        .iter()
-        .map(|face| builder.surface(face).ok())
-        .collect()
-}
-
-/// Rebuilds every edge that is not held where its two faces meet, then every
-/// corner that a rebuilt edge moved.
-pub(in crate::build) fn rebuild(
-    given: Given<'_>,
-    dec: &mut Decider,
-) -> Result<Option<Rebuilt>, Refusal> {
-    let Given {
-        faces,
-        carriers,
-        held,
-    } = given;
-    let Some(found) = joints(faces) else {
-        return Ok(None);
-    };
-    let mut model = Model::new();
-    let mut moved: BTreeMap<String, Rational> = BTreeMap::new();
     let surfaces: Vec<SurfaceId> = carriers
         .iter()
         .map(|carrier| model.geom_mut().add_surface(carrier.clone()))
@@ -202,22 +134,14 @@ pub(in crate::build) fn rebuild(
     let mut joints: BTreeMap<&str, Joint> = BTreeMap::new();
     for (name, (edge, users)) in found {
         let pair = [users[0], users[1]];
-        let (curve, built) = match held.get(name) {
-            Some(None) => {
-                let geometry = written_geometry(&edge.curve).expect("a line or circle");
-                (model.geom_mut().add_curve(geometry), None)
-            }
-            Some(Some(geometry)) => (
-                model.geom_mut().add_curve(geometry.clone()),
-                Some(Built::Held(geometry.clone())),
-            ),
-            None => match meeting(&mut model, faces, &surfaces, edge, pair, dec)? {
-                Some((curve, built, distance)) => {
-                    moved.insert(name.to_owned(), distance);
-                    (curve, Some(built))
-                }
+        let (curve, built) = if held.contains(name) {
+            let geometry = written_geometry(&edge.curve).expect("a line or circle");
+            (model.geom_mut().add_curve(geometry), None)
+        } else {
+            match meeting(&mut model, faces, &surfaces, edge, pair, dec)? {
+                Some((curve, built)) => (curve, Some(built)),
                 None => return Ok(None),
-            },
+            }
         };
         joints.insert(
             name,
@@ -238,12 +162,18 @@ pub(in crate::build) fn rebuild(
         let edge = joint.edge;
         if joint.ring() {
             marks.insert(&edge.start.point);
-            if joint.built.is_none() && !on_written(edge) {
-                let geometry = written_geometry(&edge.curve).expect("a line or circle");
+            // It has to be near the ring all the same, whether the ring stays as
+            // written or is built where its faces meet.
+            if !on_written(edge) {
+                let Some(geometry) = written_geometry(&edge.curve) else {
+                    return Ok(None);
+                };
                 if near_curve(&geometry, &edge.start.point, dec)? != Near::Within {
                     return Ok(None);
                 }
-                joint.built = Some(Built::Closed(geometry));
+                if joint.built.is_none() {
+                    joint.built = Some(Built::Closed(geometry));
+                }
             }
             continue;
         }
@@ -271,15 +201,6 @@ pub(in crate::build) fn rebuild(
         let Some(position) = corner(&mut model, &surfaces, &at, p, dec)? else {
             return Ok(None);
         };
-        let Some(slid) = length(&minus(&enclose(&position, dec)?, &exact(p))) else {
-            return Ok(None);
-        };
-        for name in names {
-            let most = moved
-                .entry((*name).to_owned())
-                .or_insert_with(Rational::zero);
-            *most = most.clone() + slid.hi();
-        }
         points.insert(p.clone(), position);
         touched.extend(at.iter().flat_map(|joint| joint.faces));
     }
@@ -289,7 +210,6 @@ pub(in crate::build) fn rebuild(
         surfaces: BTreeMap::new(),
         curves: BTreeMap::new(),
         sections: BTreeMap::new(),
-        whole: true,
         faces: BTreeSet::new(),
     };
     for (name, joint) in joints {
@@ -298,7 +218,7 @@ pub(in crate::build) fn rebuild(
         };
         touched.extend(joint.faces);
         match built {
-            Built::Held(geometry) | Built::Closed(geometry) => {
+            Built::Closed(geometry) => {
                 derived.curves.insert(name.to_owned(), geometry);
             }
             Built::Section(section) => {
@@ -315,12 +235,28 @@ pub(in crate::build) fn rebuild(
         .into_iter()
         .map(|index| faces[index].name.clone())
         .collect();
-    Ok(Some(Rebuilt { derived, moved }))
+    Ok(Some(derived))
+}
+
+/// Whether both written ends of an edge lie on its written line or circle.
+fn on_written(edge: &OrientedEdge) -> bool {
+    [&edge.start.point, &edge.end.point]
+        .iter()
+        .all(|p| on_written_curve(&edge.curve, p))
+}
+
+/// Each face's own carrier.
+fn carriers(faces: &[StepFace]) -> Option<Vec<Carrier>> {
+    let mut model = Model::new();
+    let mut builder = Builder::with_deadline(&mut model, true, None);
+    faces
+        .iter()
+        .map(|face| builder.surface(face).ok())
+        .collect()
 }
 
 /// The one component of two faces' intersection that stays within 1 nm of the
-/// written edge, running the way the edge's written curve runs, and a bound on
-/// how far it lies from the written edge.
+/// written edge, running the way the edge's written curve runs.
 fn meeting(
     model: &mut Model,
     faces: &[StepFace],
@@ -328,7 +264,7 @@ fn meeting(
     edge: &OrientedEdge,
     [a, b]: [usize; 2],
     dec: &mut Decider,
-) -> Result<Option<(CurveId, Built, Rational)>, Refusal> {
+) -> Result<Option<(CurveId, Built)>, Refusal> {
     let answer = match catallax_intersect::intersect_surfaces(
         model.geom_mut(),
         surfaces[a],
@@ -348,14 +284,14 @@ fn meeting(
             continue;
         };
         let form = catallax_intersect::curve_form(model.geom(), curve, dec)?;
-        let Some((same, distance)) = beside(edge, &form, dec)? else {
+        let Some(same) = beside(edge, &form, dec)? else {
             continue;
         };
-        if found.replace((curve, form, same, distance)).is_some() {
+        if found.replace((curve, form, same)).is_some() {
             return Ok(None);
         }
     }
-    let Some((curve, form, same, distance)) = found else {
+    let Some((curve, form, same)) = found else {
         return Ok(None);
     };
     if let GeomCurve::Intersection(branch) = model.geom().curve(curve).clone() {
@@ -378,7 +314,7 @@ fn meeting(
                     faces: order.map(|index| faces[index].name.clone()),
                     witness,
                 };
-                return Ok(Some((curve, Built::Section(section), distance)));
+                return Ok(Some((curve, Built::Section(section))));
             }
         }
         return Ok(None);
@@ -421,7 +357,7 @@ fn meeting(
         }),
         _ => return Ok(None),
     };
-    Ok(Some((curve, Built::Closed(built), distance)))
+    Ok(Some((curve, Built::Closed(built))))
 }
 
 /// Whether a direction along the built curve at one of its points is the
@@ -652,21 +588,16 @@ fn axis_gap(a: &Balls, b: &Balls) -> Option<(Ball, bool)> {
 }
 
 /// Whether a component stays within 1 nm of the written edge along all of the
-/// edge. Then whether both run the same way, and a bound on the distance.
+/// edge, and then whether both run the same way.
 /// `None` when it does not, or when that is not decided.
-fn beside(
-    edge: &OrientedEdge,
-    form: &CurveForm,
-    dec: &Decider,
-) -> Result<Option<(bool, Rational)>, Refusal> {
+fn beside(edge: &OrientedEdge, form: &CurveForm, dec: &Decider) -> Result<Option<bool>, Refusal> {
     let radius = |squared: &Real| Ok::<_, Refusal>(root(&dec.enclose_at(squared, BITS)?));
     let ball = |q: &Rational| Ball::from_rational(q, BITS);
     let one = ball(&Rational::one());
     // The centre's movement and each axis vector's, times the most its
     // coefficient reaches on the arc, bound every point's movement.
     let bound = |center: Ball, x: Ball, y: Ball, reach: &Ball| {
-        let distance = (&center + &(&(&x + &y) * reach)).hi();
-        (distance < gap()).then_some(distance)
+        ((&center + &(&(&x + &y) * reach)).hi() < gap()).then_some(())
     };
     Ok(match (&edge.curve, form) {
         (Curve::Line(_, direction), CurveForm::Line { origin, dir }) => {
@@ -675,23 +606,19 @@ fn beside(
                 dir: dir.clone(),
             });
             let direct = enclose_vector(dir, dec)?;
-            let mut most = Rational::zero();
+            // The ends lie on the built line, and the line the file writes
+            // passes them. Two lines are furthest apart at an end.
+            let written = written_geometry(&edge.curve).expect("a line");
             for end in [&edge.start.point, &edge.end.point] {
-                if near_curve(&line, end, dec)? != Near::Within {
-                    return Ok(None);
+                for line in [&line, &written] {
+                    if near_curve(line, end, dec)? != Near::Within {
+                        return Ok(None);
+                    }
                 }
-                let arm = cross(&minus(&exact(end), &enclose(origin, dec)?), &direct);
-                let distance = length(&arm)
-                    .zip(length(&direct))
-                    .and_then(|(arm, along)| arm.checked_div(&along));
-                let Some(distance) = distance else {
-                    return Ok(None);
-                };
-                most = most.max(distance.hi());
             }
             dot(&direct, &exact(direction))
                 .sign()
-                .map(|sign| (sign == StrictSign::Positive, most))
+                .map(|sign| sign == StrictSign::Positive)
         }
         (
             Curve::Circle(p, r),
@@ -721,8 +648,7 @@ fn beside(
             };
             let change = &s - &ball(r);
             let change = root(&change.square()).unwrap_or(change);
-            bound(center, change, &turn * &ball(r), &one)
-                .map(|distance| (sign == StrictSign::Positive, distance))
+            bound(center, change, &turn * &ball(r), &one).map(|()| sign == StrictSign::Positive)
         }
         (
             Curve::Circle(p, r),
@@ -760,7 +686,7 @@ fn beside(
             ) else {
                 return Ok(None);
             };
-            bound(center, x, y, &one).map(|distance| (sign == StrictSign::Positive, distance))
+            bound(center, x, y, &one).map(|()| sign == StrictSign::Positive)
         }
         (
             Curve::Ellipse(p, first, second),
@@ -798,7 +724,7 @@ fn beside(
             ) else {
                 return Ok(None);
             };
-            bound(center, x, y, &one).map(|distance| (sign == StrictSign::Positive, distance))
+            bound(center, x, y, &one).map(|()| sign == StrictSign::Positive)
         }
         (
             Curve::Hyperbola(p, first, second),
@@ -842,7 +768,7 @@ fn beside(
             if facing != (*branch == StrictSign::Positive) {
                 return Ok(None);
             }
-            bound(center, x, y, &reach).map(|distance| (same, distance))
+            bound(center, x, y, &reach).map(|()| same)
         }
         _ => None,
     })

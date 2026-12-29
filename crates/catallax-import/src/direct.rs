@@ -249,9 +249,8 @@ impl DirectSolid {
         match opened.body(index) {
             Some(BodyView::Certified { model, body })
                 if model.body(body).kind == catallax_topology::BodyKind::Solid => {}
-            Some(BodyView::Numerical(body))
-                if body.kind() == catallax_topology::BodyKind::Solid => {}
-            Some(BodyView::Tolerant { .. }) => {}
+            Some(BodyView::Tolerant { import, body })
+                if import.bodies()[body].kind() == catallax_topology::BodyKind::Solid => {}
             _ => {
                 return Err(bad(
                     "direct.not-solid",
@@ -271,21 +270,6 @@ impl DirectSolid {
                 .map(|body| (import, body))
         }) {
             Arc::<[Face]>::from(source_solid(import.body_definition(body, dec)?, dec)?.faces)
-        } else if let Some(healed) = opened.bodies()[index].healing() {
-            let mut definition = healed.definition(dec)?;
-            if definition.solids.len() != 1 || !definition.surface_models.is_empty() {
-                return Err(bad(
-                    "direct.body-kind",
-                    "retained source healing must describe one solid",
-                ));
-            }
-            Arc::<[Face]>::from(
-                definition
-                    .solids
-                    .pop()
-                    .expect("checked one healed solid")
-                    .faces,
-            )
         } else {
             faces.clone()
         };
@@ -317,8 +301,8 @@ impl DirectSolid {
         &self.source.faces
     }
     /// Complete current derivative definitions.
-    /// A certified body from a source repair retry uses the faces that passed
-    /// the build, including any bounded incidence projection.
+    /// An exact body has the faces it was built from, fitted where the file's
+    /// numbers were rounded.
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }

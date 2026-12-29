@@ -23,9 +23,15 @@
 //! carrier round the point as bends little enough ([`Slopes::grows_from`]).
 //! For a smaller part its own controls say it more closely
 //! ([`Piece::grows_from`]).
+//!
+//! What is set off from a spline by a length has the normals to go by as well
+//! ([`Aside`]). They keep the points set off from a part near one place on each
+//! side, thin toward a target that lies along the normal. And where the part
+//! bends less than the length allows, each such point is just that length away
+//! from the part.
 
-use super::{Frame, Jet, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
-use std::{cmp::Ordering, collections::BinaryHeap, sync::OnceLock};
+use super::{Frame, Jet, Knot, Net, UNIT_ROUNDOFF, Uv, basis::bernstein, vector::*};
+use std::{cmp::Ordering, collections::BinaryHeap, rc::Rc, sync::OnceLock};
 
 /// Room for some numbers on the stack, or on the heap where there are many.
 macro_rules! room {
@@ -562,6 +568,341 @@ impl Slopes {
     }
 }
 
+/// How far what is searched is set off from the spline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetOff {
+    /// The least and the most length, to either side.
+    pub by: [f64; 2],
+    /// What a curve is set off square to, beside its own slope.
+    pub square: Option<V>,
+}
+
+/// One length set off to either side, seen where the distance is measured.
+///
+/// A target close to what is set off is as far from a whole ring of the spline
+/// as from its nearest place, so the distance from the spline closes nothing
+/// there. The normals tell the places of the ring apart.
+struct Aside {
+    arm: f64,
+    /// What points and slopes have no part along: a sweep's way, the way a
+    /// point turns, or what a curve is set off square to.
+    square: Option<V>,
+    /// Whether the distance along that counts too.
+    lifted: bool,
+    /// The target. For a turned curve that is in the plane of the curve, and
+    /// again across the axis.
+    targets: [Option<V>; 2],
+    /// A point of the axis and the way out from it.
+    axis: Option<(V, V)>,
+}
+
+impl Aside {
+    /// `None` where the length is not one, or where a curve and what it is set
+    /// off along are not in one plane.
+    fn new(net: &Net, law: &Law, off: &SetOff, slack: f64) -> Option<Self> {
+        let [least, most] = off.by;
+        if !(most > 0.0 && most - least <= 1e-12 * most) {
+            return None;
+        }
+        let along_it = |way: V| {
+            off.square
+                .is_none_or(|own| length(cross(own, way)) <= 1e-9 * length(own))
+        };
+        let own = Self {
+            arm: most,
+            square: None,
+            lifted: false,
+            targets: [None; 2],
+            axis: None,
+        };
+        match law {
+            Law::Own(target) => {
+                let curve = net.degree().contains(&0);
+                if curve != off.square.is_some() {
+                    return None;
+                }
+                Some(Self {
+                    square: match off.square {
+                        Some(own) => Some(unit(own)?),
+                        None => None,
+                    },
+                    lifted: curve,
+                    targets: [Some(*target), None],
+                    ..own
+                })
+            }
+            Law::Swept(target, way) => along_it(*way).then_some(Self {
+                square: Some(*way),
+                targets: [Some(*target), None],
+                ..own
+            }),
+            Law::Turned(f, [out, up]) => {
+                let points = || {
+                    net.controls().iter().map(|c| {
+                        let [x, y, _] = f.local(scaled([c[0], c[1], c[2]], 1.0 / c[3]));
+                        [x, y]
+                    })
+                };
+                let [x, y] =
+                    points().max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])))?;
+                let [e, g, _] = unit([x, y, 0.0])?;
+                if points().any(|[x, y]| (y * e - x * g).abs() > slack) {
+                    return None;
+                }
+                let ahead = add(scaled(f.x, e), scaled(f.y, g));
+                let square = cross(f.z, ahead);
+                let at = |out: f64| along(along(f.o, f.z, *up), ahead, out);
+                along_it(square).then_some(Self {
+                    square: Some(square),
+                    targets: [Some(at(*out)), Some(at(-out))],
+                    axis: Some((f.o, ahead)),
+                    ..own
+                })
+            }
+        }
+    }
+    /// A vector without its part along [`Self::square`].
+    fn flat(&self, d: V) -> V {
+        self.square.map_or(d, |way| along(d, way, -dot(d, way)))
+    }
+    /// The least distance of anything set off from a part, and about how near
+    /// the middle of it is. `foot` is a place of the spline whose own point is
+    /// the nearest known.
+    fn floor(
+        &self,
+        net: &Net,
+        foot: &Option<(Uv, Jet)>,
+        (part, hold, piece): (&[[f64; 2]; 2], &Hold, Option<&Piece>),
+        slopes: &Slopes,
+        slack: f64,
+    ) -> Option<[f64; 2]> {
+        let (arm, degree) = (self.arm, net.degree());
+        // Everything is taken about the target, which lies in the plane.
+        let from = self.targets[0]?;
+        let flat = |p: V| add(from, self.flat(sub(p, from)));
+        let seen = Slopes {
+            about: flat(slopes.about),
+            first: slopes.first.map(|(d, far, w)| (self.flat(d), far, w)),
+            second: slopes.second.map(|(d, far, w)| (self.flat(d), far, w)),
+            weight: slopes.weight,
+        };
+        let middle = flat(hold.middle);
+        let within = hold.far + length(sub(middle, seen.about));
+        let lean = seen.lean(degree, within, self.square)?;
+        let inside = foot
+            .as_ref()
+            .filter(|(place, _)| (0..2).all(|i| place[i] >= part[i][0] && place[i] <= part[i][1]));
+        let far = hold.far + arm * std::f64::consts::SQRT_2 * lean.off;
+        let wide = [0, 1].map(|i| seen.wide(i, within));
+        let keeps = [arm, -arm].map(|arm| inside.is_some() && seen.keeps_off(&lean, within, arm));
+        let (mut least, mut near) = (f64::INFINITY, f64::INFINITY);
+        for (across, target) in self.targets.iter().enumerate() {
+            let Some(target) = *target else { continue };
+            // Which side of the axis all of it is on.
+            if let Some((o, ahead)) = self.axis {
+                let out = dot(sub(middle, o), ahead);
+                let out = if across == 0 { -out } else { out };
+                if out - hold.far > arm {
+                    continue;
+                }
+            }
+            // At a place that is nearest, nothing of the part is nearer to the
+            // target, so what is set off is no less than the rest away.
+            let known = inside.map_or(0.0, |known| {
+                let gap = length(sub(target, flat(known.1.p)));
+                let grows = || {
+                    net.beside(known, part).is_some_and(|(place, at)| {
+                        let (p, d) = (flat(at.p), at.d.map(|d| self.flat(d)));
+                        let at = Jet {
+                            p,
+                            d,
+                            ..Jet::default()
+                        };
+                        seen.grows_from(part, degree, &(place, at), target, 0.25 * slack)
+                    })
+                };
+                if gap > arm && grows() {
+                    gap - arm - 0.25 * slack
+                } else {
+                    0.0
+                }
+            });
+            for (side, keeps) in [arm, -arm].into_iter().zip(keeps) {
+                let away = sub(along(middle, lean.normal, side), target);
+                let there = length(away);
+                // How far the part is along the line from the target. What is set
+                // off runs square to its normal, so where the target lies along
+                // that, the part takes of it no more than its size squared.
+                let ahead = unit(away).map_or(0.0, |e| {
+                    let own = piece.map_or_else(
+                        || {
+                            let wide = (0..3).map(|x| dot(hold.axes[x], e).abs() * hold.half[x]);
+                            dot(sub(middle, target), e) - wide.sum::<f64>()
+                        },
+                        |piece| piece.ahead(target, e),
+                    );
+                    let up = 1.0 - (1.0 - lean.off * lean.off).sqrt();
+                    let normal = dot(e, lean.normal);
+                    own + side * normal - arm * (lean.aside(e, wide) + up * normal.abs())
+                });
+                let ahead = ahead.max(there - far);
+                near = near.min(0.75 * there + 0.25 * ahead);
+                let mut own = ahead.max(known);
+                // Each point set off has the one it comes from for its nearest,
+                // so it is as far from the target as the length is more than
+                // the target's own distance.
+                if let (true, Some((_, at))) = (keeps, inside) {
+                    own = own.max(arm - length(sub(target, flat(at.p))));
+                }
+                least = least.min(own);
+            }
+        }
+        if let (true, Some(way)) = (self.lifted, self.square) {
+            let wide: f64 = (0..3)
+                .map(|x| dot(hold.axes[x], way).abs() * hold.half[x])
+                .sum();
+            let up = (dot(sub(hold.middle, from), way).abs() - wide).max(0.0);
+            least = least.max(0.0).hypot(up);
+            near = near.max(0.0).hypot(up);
+        }
+        Some([least, near])
+    }
+}
+
+/// How the normals of a part lie.
+struct Lean {
+    /// The normal that is square to the middles of the slopes.
+    normal: V,
+    /// The most that a unit normal of the part has along those middles.
+    off: f64,
+    /// The middles that count, one for a curve.
+    ways: [Option<V>; 2],
+}
+impl Lean {
+    /// The most that a vector has along a normal on the side `side` is the sign
+    /// of, for every normal of the part. Below zero where it lies against them.
+    fn along(&self, d: V, far: [f64; 2], side: f64) -> f64 {
+        let up = side.signum() * dot(d, self.normal);
+        let up = if up > 0.0 {
+            up
+        } else {
+            up * (1.0 - self.off * self.off).sqrt()
+        };
+        up + self.aside(d, far)
+    }
+    /// The most that a vector has along what a normal of the part has beside the
+    /// middle one. That lies along the middles of the slopes, and a normal has
+    /// no more along one of them than the slopes are off it.
+    fn aside(&self, d: V, far: [f64; 2]) -> f64 {
+        match self.ways {
+            [Some(a), Some(b)] => {
+                let (aa, ab, bb) = (dot(a, a), dot(a, b), dot(b, b));
+                let whole = aa * bb - ab * ab;
+                let (p, q) = (dot(d, a), dot(d, b));
+                ((p * bb - q * ab) / whole).abs() * far[0]
+                    + ((q * aa - p * ab) / whole).abs() * far[1]
+            }
+            [Some(a), None] => (dot(d, a) / dot(a, a)).abs() * far[0],
+            [None, Some(b)] => (dot(d, b) / dot(b, b)).abs() * far[1],
+            [None, None] => 0.0,
+        }
+    }
+}
+
+impl Slopes {
+    /// How far any slope is from the middle of them, once a point of the part
+    /// is taken for the one the part is seen from. `within` is how far any is
+    /// from the one the slopes were taken about.
+    fn wide(&self, i: usize, within: f64) -> f64 {
+        let (_, far, weight) = self.first[i];
+        far + weight * within
+    }
+    /// Those of a part of the one these are of: what the spline has at the
+    /// middle of it, and as far to each side as the second derivatives allow.
+    fn part(&self, net: &Net, part: &[[f64; 2]; 2]) -> Self {
+        let half = part.map(|[low, high]| 0.5 * (high - low));
+        let (about, first) = net.raised(part.map(|[low, high]| low + 0.5 * (high - low)));
+        let moved = length(sub(about, self.about));
+        let second = self
+            .second
+            .map(|(middle, far, weight)| (middle, far + weight * moved, weight));
+        let most = second.map(|(middle, far, _)| length(middle) + far);
+        let far = [
+            half[0] * most[0] + half[1] * most[1],
+            half[0] * most[1] + half[1] * most[2],
+        ];
+        Self {
+            about,
+            first: std::array::from_fn(|i| (first[i], far[i], self.first[i].2)),
+            second,
+            weight: self.weight,
+        }
+    }
+    /// `None` where the normals of the part turn too far to say anything.
+    fn lean(&self, degree: [usize; 2], within: f64, square: Option<V>) -> Option<Lean> {
+        let (a, b) = (self.first[0].0, self.first[1].0);
+        let [far_a, far_b] = [0, 1].map(|i| self.wide(i, within));
+        let (long_a, long_b) = (length(a), length(b));
+        // A unit vector square to a slope has no more along the middle of the
+        // slopes than the slope is off it.
+        let (normal, off, ways) = match degree {
+            [_, 0] => (cross(square?, a), far_a / long_a, [Some(a), None]),
+            [0, _] => (cross(square?, b), far_b / long_b, [None, Some(b)]),
+            _ => {
+                let (aa, bb, ab) = (long_a * long_a, long_b * long_b, dot(a, b));
+                let whole = aa * bb - ab * ab;
+                if !(whole > SURE * aa * bb) {
+                    return None;
+                }
+                let most = far_a * far_a * bb + 2.0 * far_a * far_b * ab.abs() + far_b * far_b * aa;
+                (cross(a, b), (most / whole).sqrt(), [Some(a), Some(b)])
+            }
+        };
+        let normal = unit(normal)?;
+        (off < 0.7).then_some(Lean { normal, off, ways })
+    }
+    /// Whether every point set off by `arm` from a point of the part, along its
+    /// normal on the side the sign gives, has that point for its nearest in the
+    /// part, and so is just `arm` away from the part.
+    ///
+    /// This is [`Self::grows_from`] for all of them at once. The way to such a
+    /// point is square to the slopes, so nothing pulls, and of a second
+    /// derivative only what lies along the normal counts.
+    fn keeps_off(&self, lean: &Lean, within: f64, arm: f64) -> bool {
+        let [light, heavy] = self.weight;
+        let far = [0, 1].map(|i| self.wide(i, within));
+        let own = |i: usize| {
+            let (middle, wide, weight) = self.second[2 * i];
+            let bend = (lean.along(middle, far, arm) + wide + weight * within) * arm.abs();
+            let bend = bend * if bend > 0.0 { heavy } else { light };
+            let least = length(self.first[i].0) - far[i];
+            if least > 0.0 {
+                least * least - bend
+            } else {
+                -1.0
+            }
+        };
+        match lean.ways {
+            [Some(_), None] => own(0) > 0.0,
+            [None, Some(_)] => own(1) > 0.0,
+            _ => {
+                let (a, b) = (self.first[0].0, self.first[1].0);
+                let (middle, wide, weight) = self.second[1];
+                let twist = lean
+                    .along(middle, far, arm)
+                    .max(lean.along(middle, far, -arm));
+                let mixed = dot(a, b).abs()
+                    + length(a) * far[1]
+                    + length(b) * far[0]
+                    + far[0] * far[1]
+                    + heavy * arm.abs() * (twist + wide + weight * within);
+                let (x, y) = (own(0), own(1));
+                x > 0.0 && y > 0.0 && x * y - mixed * mixed > SURE * x * y
+            }
+        }
+    }
+}
+
 /// A piece with its halves, which one search after another asks for.
 #[derive(Clone, Debug)]
 pub(super) struct Kept {
@@ -957,6 +1298,44 @@ impl Hold {
     }
 }
 
+/// A piece that is not kept.
+pub(super) struct Loose {
+    pub piece: Piece,
+    /// The slopes of the larger piece it is a part of, once it is small.
+    from: Option<Rc<Slopes>>,
+    /// How often it was halved since it was cut.
+    depth: u8,
+}
+impl Loose {
+    pub fn new(piece: Piece) -> Self {
+        Self {
+            piece,
+            from: None,
+            depth: 0,
+        }
+    }
+    /// How its slopes vary. Those of a small piece are not read from differences
+    /// of its controls, which are mostly rounding there.
+    fn slopes(&self, net: &Net) -> Option<Slopes> {
+        match &self.from {
+            Some(from) => Some(from.part(net, &self.piece.part)),
+            None => self.piece.slopes(),
+        }
+    }
+    fn halves(self, set_off: bool) -> [Self; 2] {
+        let depth = self.depth.saturating_add(1).min(KEPT);
+        let from = match self.from {
+            None if set_off && depth == KEPT => self.piece.slopes().map(Rc::new),
+            from => from,
+        };
+        self.piece.halves().map(|piece| Self {
+            piece,
+            from: from.clone(),
+            depth,
+        })
+    }
+}
+
 /// A part still to look at.
 pub(super) enum Part<'a> {
     /// A group of spans of the net's tree.
@@ -964,7 +1343,7 @@ pub(super) enum Part<'a> {
     /// A piece of the tree.
     Kept(&'a Kept),
     /// One too small to keep, or cut by the border of the region.
-    Loose(Piece),
+    Loose(Loose),
 }
 /// How often a span is halved before the bound of the square is asked.
 const LATE: u8 = 2;
@@ -982,7 +1361,7 @@ impl Part<'_> {
         match self {
             Self::Group(_) => None,
             Self::Kept(kept) => Some(&kept.piece),
-            Self::Loose(piece) => Some(piece),
+            Self::Loose(loose) => Some(&loose.piece),
         }
     }
 }
@@ -1042,7 +1421,7 @@ fn grown<'a>(
 pub(super) fn search(
     net: &Net,
     law: &Law,
-    off: [f64; 2],
+    off: SetOff,
     region: [[f64; 2]; 2],
     mut best: Option<Found>,
     slack: f64,
@@ -1050,7 +1429,31 @@ pub(super) fn search(
 ) -> Option<Nearest> {
     let tree = net.tree();
     // A point set off by a distance is at least the difference away.
+    let aside = Aside::new(net, law, &off, slack);
+    let off = off.by;
     let set_off = off[1] > 0.0;
+    // What the normals of a part say of what is set off from it.
+    let beside = |foot: &Option<(Uv, Jet)>, part: &Part| -> Option<[f64; 2]> {
+        let aside = aside.as_ref()?;
+        let own;
+        let (range, hold, slopes) = match part {
+            Part::Group(index) => {
+                let group = &tree.groups[*index];
+                (&group.part, &group.hold, tree.slopes(net, *index)?)
+            }
+            Part::Kept(kept) => (&kept.piece.part, &kept.piece.hold, kept.slopes()?),
+            Part::Loose(loose) => {
+                own = loose.slopes(net)?;
+                (&loose.piece.part, &loose.piece.hold, &own)
+            }
+        };
+        aside.floor(net, foot, (range, hold, part.piece()), slopes, slack)
+    };
+    // The place of the spline that the best point is set off from.
+    let stands = |best: &Option<Found>| -> Option<(Uv, Jet)> {
+        let place = best.as_ref().filter(|_| aside.is_some())?.1?;
+        Some((place, net.slopes(place, Knot::Starts)))
+    };
     let bound = |near: f64, far: f64| {
         if set_off {
             (near - off[1]).max(off[0] - far).max(0.0)
@@ -1116,6 +1519,7 @@ pub(super) fn search(
         }
     }
     let mut own = known(&best);
+    let mut foot = stands(&best);
     heap.push(Waiting {
         floor: round(&tree.groups[0].hold),
         tried: 0,
@@ -1140,6 +1544,13 @@ pub(super) fn search(
             Part::Loose(_) => false,
         };
         if closed {
+            continue;
+        }
+        // The best point may have come since the part did.
+        if set_off
+            && let Some([least, _]) = beside(&foot, &part)
+            && enough(&best, least)
+        {
             continue;
         }
         looked += 1;
@@ -1169,7 +1580,10 @@ pub(super) fn search(
                         if !meets(&tree.groups[half].part) {
                             continue;
                         }
-                        let floor = floor.max(round(&tree.groups[half].hold));
+                        let mut floor = floor.max(round(&tree.groups[half].hold));
+                        if set_off && let Some([least, _]) = beside(&foot, &Part::Group(half)) {
+                            floor = floor.max(least);
+                        }
                         if !enough(&best, floor) {
                             turn += 1;
                             heap.push(Waiting {
@@ -1186,15 +1600,32 @@ pub(super) fn search(
             },
             Part::Kept(kept) => match kept.halves() {
                 Some(halves) => halves.each_ref().map(|half| Some(Part::Kept(half))),
-                None => kept.piece.halves().map(|half| Some(Part::Loose(half))),
+                None => {
+                    let from = kept.slopes().filter(|_| set_off).cloned().map(Rc::new);
+                    kept.piece.halves().map(|piece| {
+                        let from = from.clone();
+                        Some(Part::Loose(Loose {
+                            piece,
+                            from,
+                            depth: KEPT,
+                        }))
+                    })
+                }
             },
-            Part::Loose(piece) => piece.halves().map(|half| Some(Part::Loose(half))),
+            Part::Loose(loose) => loose.halves(set_off).map(|half| Some(Part::Loose(half))),
         };
         for part in parts.into_iter().flatten() {
             let piece = part.piece().expect("a piece");
             let mut floor = floor.max(round(&piece.hold));
             if enough(&best, floor) || settles(&best, piece) {
                 continue;
+            }
+            let mut near = 0.0;
+            if set_off && let Some([least, there]) = beside(&foot, &part) {
+                (floor, near) = (floor.max(least), there);
+                if enough(&best, floor) {
+                    continue;
+                }
             }
             let far = law.gap(piece.hold.middle) + piece.hold.far;
             // The plane square to the way to the piece's middle costs a product
@@ -1217,8 +1648,14 @@ pub(super) fn search(
             let mut tried = answers;
             // A point is only worked out where the part may well have a nearer one.
             let thin = piece.hold.half[2];
-            let may =
-                best.is_none_or(|(at, _)| set_off || law.gap(piece.hold.middle) - thin < at.gap);
+            let may = best.is_none_or(|(at, _)| {
+                let there = if set_off {
+                    near
+                } else {
+                    law.gap(piece.hold.middle) - thin
+                };
+                there < at.gap
+            });
             if may
                 && let Some(found) = reach(piece.middle(), best.map(|(at, _)| at.gap))?
                 && best.is_none_or(|(at, _)| found.0.gap < at.gap)
@@ -1226,6 +1663,7 @@ pub(super) fn search(
                 best = Some(found);
                 answers += 1;
                 own = known(&best);
+                foot = stands(&best);
                 if enough(&best, floor) || settles(&best, piece) {
                     continue;
                 }

@@ -8,7 +8,7 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId, numerical as n};
 
-use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, cross, dist, dot, norm};
+use super::geom::{Bounds, Curve, Frame, Patch, Spline, Surface, V, dist, dot};
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
 use crate::geometry_source::{self as source, AngleUnit, EntityId, ParsedStep, rules};
@@ -62,7 +62,13 @@ fn edge_between(
     let curve = match curve {
         Curve::Spline(s) if range[1] > s.domain()[1] + 1e-9 * (range[1] - range[0]) => {
             let [low, high] = s.domain();
-            let start = low + (range[0] - low).rem_euclid(high - low);
+            let turn = high - low;
+            let mut start = low + (range[0] - low).rem_euclid(turn);
+            // The end of the curve is its start. An edge from there runs from
+            // the start, and has nothing of the curve past the end.
+            if high - start <= 1e-9 * turn {
+                start = low;
+            }
             range = [start, start + range[1] - range[0]];
             Curve::Spline(s.rolled(start))
         }
@@ -97,6 +103,20 @@ pub(crate) fn source_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    source_body_named(body, parsed, mm_per_unit, angles, origin, dec).map(|(solid, _)| solid)
+}
+
+/// [`source_body`], and which edge of the body each edge of the solid is, or is a
+/// part of.
+pub(crate) fn source_body_named(
+    body: &TolerantBody,
+    parsed: &ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &AngleUnit,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<usize>), Refusal> {
+    let mut sources = Vec::new();
     let mut carriers = PlainReader::new(parsed, mm_per_unit, angles);
     let mut meter = Meter::default();
     let mut solid = Solid {
@@ -198,6 +218,7 @@ pub(crate) fn source_body(
                         }
                         slot.insert(Some((solid.edges.len(), along)));
                         solid.edges.push(edge);
+                        sources.push(usage.edge);
                     }
                 }
                 if let Some((edge, along)) = places[&usage.edge] {
@@ -237,8 +258,10 @@ pub(crate) fn source_body(
     settle(&mut solid)?;
     // A fitted carrier is off the file's own by the error of its fit.
     solid.measure(&|edge| fitted.contains(&edge), dec)?;
-    seams(&mut solid, dec)?;
-    Ok(solid)
+    for whole in seams(&mut solid, dec)? {
+        sources.push(sources[whole]);
+    }
+    Ok((solid, sources))
 }
 
 /// Whether a surface's own normal is the one its file means, read at the
@@ -284,8 +307,10 @@ fn facing(
 ///
 /// A border may stand where no edge crosses it: in a gap between the edges,
 /// or at a corner that edges start from, where a loop goes all the way round.
-/// Where every place has an edge across it, those edges are cut there.
-pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// Where every place has an edge across it, those edges are cut there. Returns the
+/// edge that each new one was cut from.
+pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+    let mut parents = Vec::new();
     for f in 0..solid.faces.len() {
         for i in 0..2 {
             let edges = &solid.edges;
@@ -388,11 +413,13 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
             }
             for (edge, places) in cuts {
+                let before = solid.edges.len();
                 split(solid, edge, places);
+                parents.extend((before..solid.edges.len()).map(|_| edge));
             }
         }
     }
-    Ok(())
+    Ok(parents)
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.
@@ -572,7 +599,7 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
             if !spline.is_sound() {
                 return Err(unread("a spline edge has knots too close to tell apart"));
             }
-            Curve::Spline(spline)
+            Curve::Spline(spline.ended())
         }
         _ => return Err(unread("a tool edge has no finite curve")),
     })
@@ -604,7 +631,7 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
         };
         patch
             .sound()
-            .map(Surface::Patch)
+            .map(|patch| Surface::Patch(patch.ended()))
             .ok_or_else(|| unread("a spline face has knots too close to tell apart"))
     };
     Ok(match surface {
@@ -741,162 +768,62 @@ pub(crate) fn model(
             tol: 0.0,
         });
     }
-    // The surfaces of the faces, read once: an edge may be where two of them
-    // meet, and a ball or a ring says how far the body can reach.
-    let mut surfaces: BTreeMap<FaceId, Arc<Surface>> = BTreeMap::new();
-    for id in model.faces_of_body(body) {
-        let surface = exact_surface(geometry.surface(model.face(id).surface), dec)?;
-        surfaces.insert(id, Arc::new(surface));
-    }
-    // Each edge's ends. An edge that goes all the way round with no vertex
-    // on it gets one where its curve starts, and its place among the
-    // vertices now, in the order of the edges.
-    let ids: Vec<EdgeId> = model.edges_of_body(body).into_iter().collect();
-    let mut slots: Vec<(Vec<usize>, [usize; 2], bool)> = Vec::with_capacity(ids.len());
-    for id in &ids {
+    let mut edges: BTreeMap<EdgeId, (usize, bool)> = BTreeMap::new();
+    for id in model.edges_of_body(body) {
         dec.charge_work(4)?;
-        let e = model.edge(*id);
+        let e = model.edge(id);
+        let with = e.sense == Sense::Same;
         let known: Vec<usize> = [e.start, e.end]
             .into_iter()
             .flatten()
             .map(|v| vertices[&v])
             .collect();
-        let slot = match known[..] {
-            [a, b] => (known, [a, b], false),
+        // An edge that is no line or conic but the meeting of two surfaces
+        // is followed from its start to its end ([`super::section::edge`]).
+        let (curve, range, with) = match geometry.curve(e.curve) {
+            shapes::Curve::Intersection(cut) => {
+                let pair = cut
+                    .surfaces
+                    .map(|s| exact_surface(geometry.surface(s), dec));
+                let [a, b] = pair;
+                let (a, b) = (a?, b?);
+                let own = point3(&geometry.position(cut.witness), dec)?;
+                let ends = match known[..] {
+                    [s, e] => [Some(solid.vertices[s].p), Some(solid.vertices[e].p)],
+                    _ => [None, None],
+                };
+                let read = super::section::edge(&a, &b, ends, own, with, dec)?;
+                (read.curve, read.range, read.along)
+            }
+            other => (exact_curve(other, dec)?, None, with),
+        };
+        let ends = match known[..] {
+            [a, b] => [a, b],
             _ => {
-                let p = [f64::NAN; 3];
-                solid.vertices.push(Vertex { p, tol: 0.0 });
-                (known, [solid.vertices.len() - 1; 2], true)
+                // A full turn without a vertex starts at its parameter zero.
+                let at = match &curve {
+                    Curve::Spline(s) => curve.point(s.domain()[0]),
+                    _ => curve.point(0.0),
+                };
+                solid.vertices.push(Vertex { p: at, tol: 0.0 });
+                [solid.vertices.len() - 1; 2]
             }
         };
-        slots.push(slot);
-    }
-    let finish = |solid: &mut Solid, k: usize, curve: Curve, with: bool| {
-        let (_, ends, own) = &slots[k];
-        if *own {
-            // A full turn without a vertex starts at its parameter zero.
-            solid.vertices[ends[0]].p = match &curve {
-                Curve::Spline(s) => curve.point(s.domain()[0]),
-                _ => curve.point(0.0),
-            };
-        }
-        edge_between(curve, *ends, with, &solid.vertices, 0.0)
-    };
-    // The edges with a curve of their own first, each into its place.
-    let mut made: Vec<Option<(Edge, bool)>> = vec![None; ids.len()];
-    for (k, id) in ids.iter().enumerate() {
-        let e = model.edge(*id);
-        let curve = match geometry.curve(e.curve) {
-            shapes::Curve::Intersection(_) => continue,
-            other => exact_curve(other, dec)?,
-        };
-        made[k] = Some(finish(&mut solid, k, curve, e.sense == Sense::Same)?);
-    }
-    // An edge where two surfaces meet is followed inside a box, and what is
-    // found of it ends at the box. So the box must hold the whole edge: it
-    // is the box of the body as far as it is known by now, which is its
-    // vertices, the edges read above, a point of every edge still to read,
-    // and the balls and rings among its surfaces, grown by its own size. A
-    // box about the vertices read so far, as it was, is a millimetre wide
-    // for the first edge of a body with no vertex, and the edge was read as
-    // the piece inside it.
-    let mut place = Bounds::EMPTY;
-    for v in solid.vertices.iter().filter(|v| v.p[0].is_finite()) {
-        place.take(v.p);
-    }
-    for (edge, _) in made.iter().flatten() {
-        for t in edge.curve.samples(edge.range) {
-            place.take(edge.curve.point(t));
-        }
-    }
-    for id in &ids {
-        if let shapes::Curve::Intersection(cut) = geometry.curve(model.edge(*id).curve) {
-            place.take(point3(&geometry.position(cut.witness), dec)?);
-        }
-    }
-    for surface in surfaces.values() {
-        let (o, reach) = match &**surface {
-            Surface::Sphere { f, r } => (f.o, *r),
-            Surface::Torus { f, major, minor } => (f.o, major + minor),
-            _ => continue,
-        };
-        place.take(o.map(|x| x - reach));
-        place.take(o.map(|x| x + reach));
-    }
-    let place = place.grown(1.0 + place.size());
-    for (k, id) in ids.iter().enumerate() {
-        let e = model.edge(*id);
-        let shapes::Curve::Intersection(cut) = geometry.curve(e.curve) else {
-            continue;
-        };
-        let pair = cut
-            .surfaces
-            .map(|s| exact_surface(geometry.surface(s), dec));
-        let [a, b] = pair;
-        let (a, b) = (a?, b?);
-        let witness = point3(&geometry.position(cut.witness), dec)?;
-        let (known, ends, _) = &slots[k];
-        let mut through: Vec<V> = known.iter().map(|v| solid.vertices[*v].p).collect();
-        through.push(witness);
-        let round = ends[0] == ends[1];
-        // An edge that goes all the way round is read whole or not at all.
-        // Where the curve found for it ends at the box, the box is too
-        // small for it, and a larger one is searched.
-        let mut wide = place;
-        let mut tries = 0;
-        let curve = loop {
-            let found = super::section::sections(&a, &b, &wide, &through, dec)?;
-            let hit = found.curves.into_iter().find(|s| {
-                through
-                    .iter()
-                    .all(|p| dist(s.curve.point(s.curve.project(*p, 0.0)), *p) < 1e-5)
-            });
-            match hit {
-                None => return Err(unread("a tool edge could not be followed")),
-                Some(section) if section.closed || !round => break section.curve,
-                Some(_) if tries == 3 => {
-                    return Err(unread(
-                        "an edge that goes all the way round could not be followed all the way",
-                    ));
-                }
-                Some(_) => {
-                    tries += 1;
-                    wide = wide.grown(wide.size());
-                }
+        let (edge, along) = match range {
+            // A walked edge is all of its curve, from its start to its end.
+            Some(range) => {
+                let ends = if with { ends } else { [ends[1], ends[0]] };
+                let edge = Edge {
+                    curve: Arc::new(curve),
+                    range,
+                    ends,
+                    tol: 0.0,
+                };
+                (edge, with)
             }
+            None => edge_between(curve, ends, with, &solid.vertices, 0.0)?,
         };
-        // The edge's own direction is the cross product of its two
-        // surfaces' normals. The curve found for it is a line, a conic or a
-        // traced spline with a direction of its own, which may be either:
-        // where it runs against the edge's, the edge is travelled the other
-        // way along it. The two are held against each other where the
-        // normals stand farthest apart, of the edge's ends and its witness:
-        // where the surfaces come near to touching, their product says
-        // little.
-        let mut told: Option<(f64, bool)> = None;
-        for p in &through {
-            let way = cross(a.foot(*p, None).normal, b.foot(*p, None).normal);
-            let Some(d) = curve.tangent(curve.project(*p, 0.0)) else {
-                continue;
-            };
-            if told.is_none_or(|(clear, _)| norm(way) > clear) {
-                told = Some((norm(way), dot(d, way) < 0.0));
-            }
-        }
-        let with = match told {
-            Some((clear, against)) if clear > 1e-9 => (e.sense == Sense::Same) != against,
-            _ => {
-                return Err(unread(
-                    "an edge lies where its two surfaces touch, and neither tells which way it runs",
-                ));
-            }
-        };
-        made[k] = Some(finish(&mut solid, k, curve, with)?);
-    }
-    let mut edges: BTreeMap<EdgeId, (usize, bool)> = BTreeMap::new();
-    for (id, read) in ids.iter().zip(made) {
-        let (edge, along) = read.expect("every edge is read in one of the two rounds");
-        edges.insert(*id, (solid.edges.len(), along));
+        edges.insert(id, (solid.edges.len(), along));
         solid.edges.push(edge);
     }
     for id in model.faces_of_body(body) {
@@ -922,7 +849,7 @@ pub(crate) fn model(
             }
         }
         solid.faces.push(Face {
-            surface: Arc::clone(&surfaces[&id]),
+            surface: Arc::new(exact_surface(geometry.surface(face.surface), dec)?),
             same: face.sense == Sense::Same,
             loops,
             points,

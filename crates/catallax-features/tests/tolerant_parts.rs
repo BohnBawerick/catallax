@@ -30,6 +30,10 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
+/// The tolerance in millimetres that a result of either block states: the corner is
+/// put where its three flats meet.
+const STATED: std::ops::Range<f64> = 0.0..1e-6;
+
 struct Part {
     bytes: &'static [u8],
     sha256: String,
@@ -73,10 +77,18 @@ impl Part {
     }
 
     fn build(&self, steps: &[Value]) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
+        self.build_within(steps, 20_000_000)
+    }
+
+    fn build_within(
+        &self,
+        steps: &[Value],
+        allowance: u64,
+    ) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
         let recipe = self.recipe(steps);
         let files = ImportFiles::from([(self.sha256.clone(), self.bytes)]);
         let opened = OpenedFiles::from([(self.sha256.clone(), Arc::clone(&self.opened))]);
-        with_operation_budget(20_000_000, || {
+        with_operation_budget(allowance, || {
             evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
         })
     }
@@ -111,8 +123,32 @@ fn edge(faces: [&str; 2]) -> Value {
 }
 
 /// The volume inside the display mesh, which is close on these parts.
+/// Every edge of a result says how far it is from its faces, and none is farther
+/// than the result states.
+fn told(opened: &OpenedStep) {
+    for i in 0..opened.bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+            continue;
+        };
+        let body = import.bodies()[body].definition();
+        let most = 1.5 * body.maximum_tolerance_mm().to_f64_nearest() + 1e-6;
+        let gaps = opened.gaps(i).expect("what the step measured");
+        assert_eq!(gaps.len(), body.edges().len());
+        for (gap, edge) in gaps.iter().zip(body.edges()) {
+            assert_eq!(gap.edge, edge.name);
+            assert_eq!(gap.faces.is_empty(), edge.degenerate, "{gap:?}");
+            let widest = gap.faces.iter().map(|face| &face.widest);
+            assert!(
+                widest.chain(&gap.corner).all(|g| g.gap_mm <= most),
+                "{gap:?}"
+            );
+        }
+    }
+}
+
 fn volume(result: &TolerantEvaluation) -> f64 {
     let opened = result.opened();
+    told(opened);
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..Default::default()
@@ -151,11 +187,8 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ("sampled", SAMPLED, SAMPLED_FACES),
     ] {
         let part = part(bytes);
-        assert!(match part.opened.body(0) {
-            Some(BodyView::Numerical(_)) => which == "numerical",
-            Some(BodyView::Tolerant { .. }) => which == "sampled",
-            _ => false,
-        });
+        // Opening puts the corner where its flats meet, and says so.
+        assert_eq!(part.opened.bodies()[0].changes().len(), 1);
         let cut = [
             block("tool", [5, -9, 3], [3, 4, 4]),
             boolean("cut", "subtract", "part", "tool"),
@@ -191,10 +224,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(
-                (0.0029..0.01).contains(&tolerance),
-                "{which} {name}: {tolerance}"
-            );
+            assert!(STATED.contains(&tolerance), "{which} {name}: {tolerance}");
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -1627,7 +1657,8 @@ fn a_hole_goes_where_a_person_puts_it() {
             }
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
-            assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
+            let tolerance = result.tolerance_mm().to_f64_nearest();
+            assert!(STATED.contains(&tolerance), "{name}: {tolerance}");
             let solid =
                 EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
             let found = whole - volume_along(&solid);
@@ -1906,7 +1937,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!((0.0029..0.01).contains(&report.tolerance_mm));
+        assert!(STATED.contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -1915,13 +1946,12 @@ fn a_loose_part_writes_iges() {
     }
 }
 
-/// An exact part opened by the caller is built as it always was.
-#[test]
-fn an_exact_part_stays_exact() {
+/// A part of one step, opened from the file it is written to.
+fn exact_part(step: Value) -> Part {
     let recipe = Recipe::parse(
         &json!({
             "format": catallax_recipe::FORMAT, "name": "part",
-            "steps": [block("a", [0, 0, 0], [2, 3, 4])], "result": "a",
+            "result": step["id"], "steps": [step],
         })
         .to_string(),
     )
@@ -1936,8 +1966,46 @@ fn an_exact_part_stays_exact() {
         &mut bytes,
     )
     .unwrap();
-    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-    let part = part(bytes);
+    let part = part(Box::leak(bytes.into_boxed_slice()));
+    assert!(matches!(
+        part.opened.body(0),
+        Some(BodyView::Certified { .. })
+    ));
+    part
+}
+
+#[test]
+fn a_cut_with_no_exact_form_goes_on_within_a_tolerance() {
+    // A flat beside a ring's axis cuts it in a curve of the fourth degree.
+    let part = exact_part(ring("0", "5"));
+    let cut = [
+        block("side", [3, -10, -10], [20, 20, 20]),
+        boolean("cut", "subtract", "part", "side"),
+    ];
+    let left = volume(&part.tolerant("a flat beside the axis", &cut));
+    // What a disc of radius `r` has past the flat, and the ring's own discs one
+    // height after another.
+    let past = |r: f64| r * r * (3.0 / r).acos() - 3.0 * (r * r - 9.0).sqrt();
+    let layers = 20_000;
+    let gone: f64 = (0..layers)
+        .map(|i| {
+            let z = (f64::from(i) + 0.5) / f64::from(layers) * 2.0 - 1.0;
+            let half = (1.0 - z * z).sqrt();
+            (past(5.0 + half) - past(5.0 - half)) * 2.0 / f64::from(layers)
+        })
+        .sum();
+    let whole = 10.0 * std::f64::consts::PI.powi(2);
+    assert!(
+        (left / (whole - gone) - 1.0).abs() < 2e-3,
+        "{left} for {}",
+        whole - gone
+    );
+}
+
+/// An exact part opened by the caller is built as it always was.
+#[test]
+fn an_exact_part_stays_exact() {
+    let part = exact_part(block("a", [0, 0, 0], [2, 3, 4]));
     let steps = [
         block("tool", [1, 1, 1], [5, 5, 5]),
         boolean("cut", "subtract", "part", "tool"),
@@ -1952,7 +2020,9 @@ fn an_exact_part_stays_exact() {
     else {
         panic!("an exact part gives an exact result");
     };
-    assert_eq!(work.used, plain.used);
+    // What the opening proved of the part is not proved again.
+    let all = |work: OperationWork| work.used + work.uncharged;
+    assert!(all(work) < all(plain), "{work:?} {plain:?}");
     assert_eq!(
         with.built().model.counts(with.built().result),
         without.built().model.counts(without.built().result)
@@ -2313,16 +2383,21 @@ fn a_round_says_where_its_body_touches_itself() {
 }
 
 /// An import that no step changed is its file as it opened, whatever kind
-/// its bodies are: every body, every edge and every face of the file has its
-/// entry, and a face that the opening joined from several of the file's has
-/// one for each of them.
+/// its bodies are: every body and every face of the file has its entry, as every
+/// edge has of a body that is not exact, and a face that the opening joined from
+/// several of the file's has one for each of them.
 #[test]
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
         assert_eq!(result.views().count(), 1, "{which}");
         assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
-        assert_eq!(result.edge_names().count(), edges, "{which}");
+        let named = if result.bodies().next().is_some() {
+            edges
+        } else {
+            0
+        };
+        assert_eq!(result.edge_names().count(), named, "{which}");
         assert_eq!(result.face_origins().len(), 7, "{which}");
     }
     // A ball on a block is written in parts, which open as one face.
@@ -2885,6 +2960,417 @@ fn an_exact_body_with_edges_where_surfaces_meet_is_read_as_it_is() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A number of a recipe, as short as it is.
+fn num(x: f64) -> String {
+    let text = format!("{x:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
+}
+
+fn place(at: [f64; 3]) -> [String; 3] {
+    at.map(num)
+}
+
+/// A rod along z, up from a place.
+fn zrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
+    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+/// A rod along y, back from a place: a quarter turn about x.
+fn yrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
+    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
+        "pose": {"rotation": ["1", "1", "0", "0"], "translation": place(at)}})
+}
+
+fn slab(id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
+    json!({"id": id, "op": "block", "size": place(size),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
+}
+
+fn round_ball(id: &str, radius: f64) -> Value {
+    json!({"id": id, "op": "sphere", "radius": num(radius),
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}})
+}
+
+/// An exact body of a recipe as a step reads it, held against a formula
+/// along lines through a box. "Ok(false)" where the exact steps build no
+/// body, and the reason where the body read is not the one built.
+fn handed_over(
+    steps: Vec<Value>,
+    around: [[f64; 3]; 2],
+    inside: impl Fn([f64; 3]) -> f64,
+) -> Result<bool, String> {
+    let result = steps.last().unwrap()["id"].clone();
+    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "made",
+        "steps": steps, "result": result});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let Ok(built) = catallax_features::evaluate(&recipe, dec) else {
+        return Ok(false);
+    };
+    let read =
+        EditSolid::of_model(&built.model, built.result, dec).map_err(|why| format!("{why:?}"))?;
+    match wrong_place(&read, around, inside) {
+        Some(why) => Err(why),
+        None => Ok(true),
+    }
+}
+
+/// An edge between two vertices is the arc of its curve that it is, and no
+/// other arc that passes the same two points. The common part of two rods
+/// meets along a loop; a block takes the top of it away, and what is left of
+/// the loop is one edge from one vertex round the long way to the other. It
+/// is read by following it from its start to its end, so nothing about the
+/// rest of the body decides which arc is taken: not the length of a rod
+/// whose ends the loop never reaches, nor the size of the part, nor which
+/// rod is named first.
+#[test]
+fn an_edge_between_two_vertices_is_the_arc_it_is() {
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for scale in [1.0, 0.1] {
+        for half in [31.0, 33.0, 35.0, 40.0] {
+            for cut in [25.0, 26.0, 26.3] {
+                for swap in [false, true] {
+                    let s = |x: f64| x * scale;
+                    let a = zrod("a", s(50.0), [0.0, 0.0, s(-40.0)], s(80.0));
+                    let b = yrod("b", s(40.0), [s(80.0), s(half), 0.0], s(2.0 * half));
+                    let [first, second] = if swap { ["b", "a"] } else { ["a", "b"] };
+                    let steps = vec![
+                        a,
+                        b,
+                        boolean("i", "intersect", first, second),
+                        slab("k", [0.0, s(-60.0), s(cut)], [s(120.0), s(120.0), s(100.0)]),
+                        boolean("made", "subtract", "i", "k"),
+                    ];
+                    let around = [[s(35.0), s(-32.0), s(-28.0)], [s(52.0), s(32.0), s(28.0)]];
+                    let name = format!("size {scale}, rod to {half}, cut at {cut}, swapped {swap}");
+                    match handed_over(steps, around, |p| {
+                        let a = (s(50.0) - p[0].hypot(p[1])).min(s(40.0) - p[2].abs());
+                        let b = (s(40.0) - (p[0] - s(80.0)).hypot(p[2])).min(s(half) - p[1].abs());
+                        a.min(b).min(s(cut) - p[2])
+                    }) {
+                        Ok(true) => read += 1,
+                        Ok(false) => wrong.push(format!("{name}: no exact body")),
+                        Err(why) => wrong.push(format!("{name}: {why}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
+}
+
+/// An edge may leave a corner and come back to it. A rod that touches a ball
+/// from inside meets it along a figure of eight, and each of its two lobes
+/// is one edge from the crossing point back to the crossing point. At that
+/// point the two surfaces have one normal and the curve has no one direction,
+/// so the lobe is followed from a point of its own, both ways to the corner.
+#[test]
+fn an_edge_from_a_corner_back_to_itself_is_read() {
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for scale in [1.0, 0.1, 4.0] {
+        for (centre, radius) in [(3.0, 2.0), (2.5, 2.5), (4.0, 1.0)] {
+            for kind in ["union", "intersect"] {
+                for swap in [false, true] {
+                    let s = |x: f64| x * scale;
+                    let ball = round_ball("a", s(5.0));
+                    let rod = zrod("b", s(radius), [s(centre), 0.0, s(-10.0)], s(20.0));
+                    let [first, second] = if swap { ["b", "a"] } else { ["a", "b"] };
+                    let steps = vec![ball, rod, boolean("made", kind, first, second)];
+                    let around = [[s(-6.0), s(-6.0), s(-11.0)], [s(6.0), s(6.0), s(11.0)]];
+                    let name = format!(
+                        "size {scale}, rod of {radius} at {centre}, {kind}, swapped {swap}"
+                    );
+                    match handed_over(steps, around, |p| {
+                        let ball = s(5.0) - (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                        let rod =
+                            (s(radius) - (p[0] - s(centre)).hypot(p[1])).min(s(10.0) - p[2].abs());
+                        if kind == "union" {
+                            ball.max(rod)
+                        } else {
+                            ball.min(rod)
+                        }
+                    }) {
+                        Ok(true) => read += 1,
+                        Ok(false) => wrong.push(format!("{name}: no exact body")),
+                        Err(why) => wrong.push(format!("{name}: {why}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
+}
+
+/// Whether an exact body is read does not depend on how large it is. The
+/// common part of two rods has no vertex, no ball and no ring, only the loop
+/// the two walls meet along; it is the same body at every size, and is read
+/// at every size.
+#[test]
+fn an_exact_body_is_read_at_any_size() {
+    let mut wrong = Vec::new();
+    for scale in [0.1, 0.5, 1.0, 1.5, 2.0, 4.0, 40.0] {
+        for swap in [false, true] {
+            let s = |x: f64| x * scale;
+            let a = zrod("a", s(50.0), [0.0, 0.0, s(-40.0)], s(80.0));
+            let b = yrod("b", s(40.0), [s(80.0), s(40.0), 0.0], s(80.0));
+            let [first, second] = if swap { ["b", "a"] } else { ["a", "b"] };
+            let steps = vec![a, b, boolean("made", "intersect", first, second)];
+            let around = [[s(35.0), s(-42.0), s(-42.0)], [s(52.0), s(42.0), s(42.0)]];
+            match handed_over(steps, around, |p| {
+                let a = (s(50.0) - p[0].hypot(p[1])).min(s(40.0) - p[2].abs());
+                let b = (s(40.0) - (p[0] - s(80.0)).hypot(p[2])).min(s(40.0) - p[1].abs());
+                a.min(b)
+            }) {
+                Ok(true) => {}
+                Ok(false) => wrong.push(format!("size {scale}, swapped {swap}: no exact body")),
+                Err(why) => wrong.push(format!("size {scale}, swapped {swap}: {why}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// More exact bodies with edges where surfaces meet, each read as it is or
+/// not built by the exact steps at all: rods across each other through one
+/// point with radii that differ by much and by little, a rod through a ball
+/// a hair inside and a hair outside the place where it would touch from
+/// inside, and a rod through the tube of a ring.
+#[test]
+fn exact_bodies_near_a_touch_are_read_as_they_are() {
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let mut cases: Vec<(String, Value, Value, Inside, Inside)> = Vec::new();
+    for radius in [2.0, 2.9, 2.999] {
+        cases.push((
+            format!("rods of 3 and {radius}"),
+            zrod("a", 3.0, [0.0, 0.0, -10.0], 20.0),
+            yrod("b", radius, [0.0, 10.0, 0.0], 20.0),
+            Box::new(|p| (3.0 - p[0].hypot(p[1])).min(10.0 - p[2].abs())),
+            Box::new(move |p| (radius - p[0].hypot(p[2])).min(10.0 - p[1].abs())),
+        ));
+    }
+    for centre in [2.999, 3.001] {
+        cases.push((
+            format!("a rod in a ball at {centre}"),
+            round_ball("a", 5.0),
+            zrod("b", 2.0, [centre, 0.0, -10.0], 20.0),
+            Box::new(|p| 5.0 - (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()),
+            Box::new(move |p| (2.0 - (p[0] - centre).hypot(p[1])).min(10.0 - p[2].abs())),
+        ));
+    }
+    cases.push((
+        "a rod through a ring".into(),
+        json!({"id": "a", "op": "torus", "major": "6", "minor": "2",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+        zrod("b", 1.0, [6.0, 0.0, -10.0], 20.0),
+        Box::new(|p| 2.0 - (p[0].hypot(p[1]) - 6.0).hypot(p[2])),
+        Box::new(|p| (1.0 - (p[0] - 6.0).hypot(p[1])).min(10.0 - p[2].abs())),
+    ));
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for (name, a, b, in_a, in_b) in &cases {
+        for kind in ["union", "subtract", "intersect"] {
+            let steps = vec![a.clone(), b.clone(), boolean("made", kind, "a", "b")];
+            let around = [[-9.0, -11.0, -11.0], [9.0, 11.0, 11.0]];
+            match handed_over(steps, around, |p| match kind {
+                "union" => in_a(p).max(in_b(p)),
+                "subtract" => in_a(p).min(-in_b(p)),
+                _ => in_a(p).min(in_b(p)),
+            }) {
+                Ok(true) => read += 1,
+                Ok(false) => {}
+                Err(why) => wrong.push(format!("{name}, {kind}: {why}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
+    // Most of them are built: the test is of bodies, not of refusals.
+    assert!(read >= 9, "{read}");
+}
+
+/// Where an exact body stands does not decide how it is read. A rod of 2
+/// leans through a rod of 3, by the angle of a three, four, five triangle,
+/// through its axis and beside it, at the origin and far from it. Nothing
+/// here lies along an axis of the frame, and the bodies are read as they are.
+#[test]
+fn an_exact_body_is_read_in_any_position() {
+    let lean = [0.0, -0.8, 0.6];
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    for far in [[0.0, 0.0, 0.0], [1000.0, -2000.0, 500.0]] {
+        for beside in [0.0, 0.5] {
+            for kind in ["union", "subtract", "intersect"] {
+                let at = |p: [f64; 3]| [p[0] + far[0], p[1] + far[1], p[2] + far[2]];
+                let a = zrod("a", 3.0, at([0.0, 0.0, -10.0]), 20.0);
+                let b = json!({"id": "b", "op": "cylinder", "radius": "2", "height": "20",
+                    "pose": {"rotation": ["2", "1", "0", "0"],
+                        "translation": place(at([beside, 8.0, -6.0]))}});
+                let steps = vec![a, b, boolean("made", kind, "a", "b")];
+                let around = [at([-5.0, -10.0, -11.0]), at([5.0, 10.0, 11.0])];
+                let name = format!("{kind}, beside by {beside}, at {far:?}");
+                match handed_over(steps, around, |p| {
+                    let q = [p[0] - far[0], p[1] - far[1], p[2] - far[2]];
+                    let in_a = (3.0 - q[0].hypot(q[1])).min(10.0 - q[2].abs());
+                    let q = [q[0] - beside, q[1], q[2]];
+                    let high = q[0] * lean[0] + q[1] * lean[1] + q[2] * lean[2];
+                    let off = [0, 1, 2].map(|i| q[i] - high * lean[i]);
+                    let from_axis = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+                    let in_b = (2.0 - from_axis).min(10.0 - high.abs());
+                    match kind {
+                        "union" => in_a.max(in_b),
+                        "subtract" => in_a.min(-in_b),
+                        _ => in_a.min(in_b),
+                    }
+                }) {
+                    Ok(true) => read += 1,
+                    Ok(false) => wrong.push(format!("{name}: no exact body")),
+                    Err(why) => wrong.push(format!("{name}: {why}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{read} read, {wrong:#?}");
+}
+
+/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
+/// for splines: one face, closed round its seam, with a side collapsed to a
+/// point at each pole.
+const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
+
+/// A hollow that a spline ball leaves in a block is a body like any other:
+/// it is written, read again and is the block without the ball, alone and
+/// with something joined inside it or far from it. Its one face has an edge
+/// along its seam from pole to pole, and that edge follows the face.
+#[test]
+fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
+    let ball = part(SPLINE_BALL);
+    let step = StepId::new("part").unwrap();
+    let centre = [30.0, 30.0, 20.0];
+    let from_centre = move |p: [f64; 3]| {
+        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
+    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
+    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
+        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+        (
+            "a ball inside",
+            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
+            Box::new(move |p| 2.0 - from_centre(p)),
+        ),
+        (
+            "a rod inside",
+            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
+            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+        ),
+        (
+            "a ring inside",
+            Some(
+                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
+                "pose": at(["30", "30", "20"])}),
+            ),
+            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+        ),
+        (
+            "a boss far from it",
+            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
+            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, island, inside) in &joined {
+        let mut steps = vec![
+            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
+            boolean("hollow", "subtract", "b", "part"),
+        ];
+        if let Some(island) = island {
+            steps.push(island.clone());
+            steps.push(boolean("made", "union", "hollow", "i"));
+        }
+        let result = match ball.build(&steps).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let made =
+            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
+        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
+            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
+            block.min(from_centre(p) - 7.0).max(inside(p))
+        });
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A body cut from two rods is a tool like any other. It is joined to an
+/// opened part and taken out of it, inside the part, through its walls,
+/// through its top and through its base, and each result is the part with
+/// the tool joined or taken out along lines.
+#[test]
+fn a_cut_exact_body_is_a_tool_like_any_other() {
+    let step = StepId::new("part").unwrap();
+    let part = part(SAMPLED);
+    let mut wrong = Vec::new();
+    for shift in [
+        [0.0, 0.0, 3.0],
+        [3.0, 0.0, 3.0],
+        [5.5, 0.0, 3.0],
+        [0.0, 5.5, 3.0],
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 1.0],
+    ] {
+        for kind in ["union", "subtract"] {
+            let at = |p: [f64; 3]| [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]];
+            let steps = [
+                zrod("a", 5.0, at([0.0, 0.0, -4.0]), 8.0),
+                yrod("b", 4.0, at([8.0, 3.1, 0.0]), 6.2),
+                boolean("i", "intersect", "a", "b"),
+                slab("k", at([0.0, -6.0, 2.6]), [12.0, 12.0, 10.0]),
+                boolean("tool", "subtract", "i", "k"),
+                boolean("made", kind, "part", "tool"),
+            ];
+            let name = format!("{kind} at {shift:?}");
+            let result = match part.build(&steps).0 {
+                Ok(EvaluationOutcome::Tolerant(result)) => result,
+                other => {
+                    wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                    continue;
+                }
+            };
+            let made = EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default())
+                .unwrap();
+            let low = at([3.0, -4.0, -3.5]);
+            let high = at([6.0, 4.0, 3.5]);
+            let why = wrong_place(&made, [low, high], |p| {
+                let q = [p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]];
+                let a = (5.0 - q[0].hypot(q[1])).min(4.0 - q[2].abs());
+                let b = (4.0 - (q[0] - 8.0).hypot(q[2])).min(3.1 - q[1].abs());
+                let tool = a.min(b).min(2.6 - q[2]);
+                let block =
+                    within(p, [-10.0, -8.0, 0.0], [10.0, 8.0, 6.0]).min(p[0].hypot(p[1]) - 3.0);
+                if kind == "union" {
+                    block.max(tool)
+                } else {
+                    block.min(-tool)
+                }
+            });
+            wrong.extend(why.map(|why| format!("{name}: {why}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A second lump that stands along a chosen edge has an edge of its own on the
 /// same points: a block along the top edge, a plug on the rim of the bore.
 /// The chosen edge is the one between its two faces, and it alone is rounded
@@ -3207,7 +3693,17 @@ fn an_exact_part_goes_on_within_a_tolerance() {
         .collect();
     let round = json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
         "edges": [{"between": [names[6], names[0]]}]});
-    let result = part.tolerant("round", &[round]);
+    let steps = [round];
+    let result = part.tolerant("round", &steps);
+    // The exact attempt may take the whole allowance and leaves it all: what the
+    // step costs in the end is enough for both.
+    let (_, work) = part.build(&steps);
+    assert!(work.refunded > 0, "{work:?}");
+    let (short, spent) = part.build_within(&steps, work.used);
+    assert!(
+        matches!(short, Ok(EvaluationOutcome::Tolerant(_))),
+        "{spent:?}"
+    );
     // Two sides of 10.0125 mm, less what the corner of 5.7 degrees shares.
     let long = 2.0 * 10.0f64.hypot(0.5);
     let gone = 20.0 * 9.0 * 6.0 + 30.0 - volume(&result);
@@ -3791,106 +4287,143 @@ fn a_round_changes_nothing_outside_its_wedge() {
     }
 }
 
-/// A rod along z, up from a place.
-fn zrod(id: &str, radius: f64, at: [f64; 3], long: f64) -> Value {
-    json!({"id": id, "op": "cylinder", "radius": num(radius), "height": num(long),
-        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
-}
-
-fn slab(id: &str, at: [f64; 3], size: [f64; 3]) -> Value {
-    json!({"id": id, "op": "block", "size": place(size),
-        "pose": {"rotation": ["1", "0", "0", "0"], "translation": place(at)}})
-}
-
-/// A number of a recipe, as short as it is.
-fn num(x: f64) -> String {
-    let text = format!("{x:.6}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" {
-        "0".into()
-    } else {
-        text.into()
-    }
-}
-
-fn place(at: [f64; 3]) -> [String; 3] {
-    at.map(num)
-}
-
-/// A ball of radius 7 about (30, 30, 20) as OpenCASCADE writes it when asked
-/// for splines: one face, closed round its seam, with a side collapsed to a
-/// point at each pole.
-const SPLINE_BALL: &[u8] = include_bytes!("fixtures/spline-ball-occt.step");
-
-/// A hollow that a spline ball leaves in a block is a body like any other:
-/// it is written, read again and is the block without the ball, alone and
-/// with something joined inside it or far from it. Its one face has an edge
-/// along its seam from pole to pole, and that edge follows the face.
+/// A wall of no thickness holds nothing together. A bore as wide as its block,
+/// a row of bores that together are, and a slot that leaves a body only its
+/// contact with an older bore each make two pieces. A bore that touches one wall
+/// leaves one piece, and says where it touches, whatever edge ran along the
+/// contact before.
 #[test]
-fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
-    let ball = part(SPLINE_BALL);
-    let step = StepId::new("part").unwrap();
-    let centre = [30.0, 30.0, 20.0];
-    let from_centre = move |p: [f64; 3]| {
-        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+fn a_body_falls_apart_where_only_a_contact_holds_it() {
+    use std::f64::consts::PI;
+    let dec = &mut Decider::default();
+    let plate = |high: f64| {
+        let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]];
+        read(&prism(&outline, [0.0, high]))
     };
-    let at = |x: [&str; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": x});
-    type Inside = Box<dyn Fn([f64; 3]) -> f64>;
-    let joined: Vec<(&str, Option<Value>, Inside)> = vec![
-        ("nothing", None, Box::new(|_| f64::NEG_INFINITY)),
+    let bore = |radius: &str, at: [f64; 2]| rod_at(radius, "20", STILL, [at[0], at[1], -5.0]);
+    let box_at = |low: [i32; 3], size: [i32; 3]| tool_solid(&block("tool", low, size));
+    for (name, tools, pieces, taken) in [
         (
-            "a ball inside",
-            Some(json!({"id": "i", "op": "sphere", "radius": "2", "pose": at(["30", "30", "20"])})),
-            Box::new(move |p| 2.0 - from_centre(p)),
+            "as wide as the block",
+            vec![bore("8", [15.0, 8.0])],
+            2,
+            64.0 * PI,
         ),
         (
-            "a rod inside",
-            Some(zrod("i", 1.4, [30.0, 30.0, 18.0], 4.0)),
-            Box::new(|p| (1.4 - (p[0] - 30.0).hypot(p[1] - 30.0)).min(2.0 - (p[2] - 20.0).abs())),
+            "two bores side by side",
+            vec![bore("4", [15.0, 4.0]), bore("4", [15.0, 12.0])],
+            2,
+            32.0 * PI,
         ),
         (
-            "a ring inside",
-            Some(
-                json!({"id": "i", "op": "torus", "major": "1", "minor": "0.37",
-                "pose": at(["30", "30", "20"])}),
-            ),
-            Box::new(|p| 0.37 - ((p[0] - 30.0).hypot(p[1] - 30.0) - 1.0).hypot(p[2] - 20.0)),
+            "a bore, then a slot",
+            vec![bore("4", [15.0, 4.0]), box_at([13, 4, -1], [4, 13, 12])],
+            2,
+            16.0 * PI + 48.0 - under_slot(),
         ),
         (
-            "a boss far from it",
-            Some(zrod("i", 3.0, [10.0, 10.0, 38.0], 6.0)),
-            Box::new(|p| (3.0 - (p[0] - 10.0).hypot(p[1] - 10.0)).min(3.0 - (p[2] - 41.0).abs())),
+            "against one wall",
+            vec![bore("4", [15.0, 4.0])],
+            1,
+            16.0 * PI,
         ),
-    ];
-    let mut wrong = Vec::new();
-    for (name, island, inside) in &joined {
-        let mut steps = vec![
-            slab("b", [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]),
-            boolean("hollow", "subtract", "b", "part"),
-        ];
-        if let Some(island) = island {
-            steps.push(island.clone());
-            steps.push(boolean("made", "union", "hollow", "i"));
+        (
+            "against an older bore",
+            vec![bore("3", [10.0, 8.0]), bore("3", [16.0, 8.0])],
+            1,
+            18.0 * PI,
+        ),
+    ] {
+        let mut body = plate(10.0);
+        for tool in &tools {
+            body = body
+                .boolean(tool, BooleanKind::Subtract, dec)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
-        let result = match ball.build(&steps).0 {
-            Ok(EvaluationOutcome::Tolerant(result)) => result,
-            other => {
-                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
-                continue;
-            }
-        };
-        let made =
-            EditSolid::of_opened(result.opened(), &step, None, &mut Decider::default()).unwrap();
-        let why = wrong_place(&made, [[-1.0, -1.0, -1.0], [61.0, 61.0, 46.0]], |p| {
-            let block = within(p, [0.0, 0.0, 0.0], [60.0, 60.0, 40.0]);
-            block.min(from_centre(p) - 7.0).max(inside(p))
-        });
-        wrong.extend(why.map(|why| format!("{name}: {why}")));
+        let made = body
+            .publish(dec)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(made.opened.bodies().len(), pieces, "{name}");
+        assert!(!made.touches.is_empty(), "{name}");
+        let volume = volume_of(&body, 160);
+        let expected = 10.0 * (480.0 - taken);
+        assert!(
+            (volume / expected - 1.0).abs() < 2e-3,
+            "{name}: {volume}, not {expected}"
+        );
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The part of a slot 4 wide from the middle of a bore 8 across that the bore
+/// took before.
+fn under_slot() -> f64 {
+    2.0 * (0.5 * 2.0 * 12f64.sqrt() + 8.0 * 0.5f64.asin())
+}
+
+/// A strip that rests nowhere on a wall beside its edge is wider than that wall
+/// and is refused, by the code the exact way has for it. It may come to the
+/// wall's far border, and a hole in the wall may take part of its contact away.
+#[test]
+fn a_strip_wider_than_the_wall_beside_its_edge_is_refused() {
+    let dec = &mut Decider::default();
+    let step = StepId::new("strip").unwrap();
+    let plate = prism(
+        &[[0.0, 0.0], [30.0, 0.0], [30.0, 16.0], [0.0, 16.0]],
+        [0.0, 6.0],
+    );
+    // The wall x = 16 stands 6 high over a ledge, and x = 26 over a slope.
+    let outline = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 5.0],
+        [16.0, 5.0],
+        [16.0, 11.0],
+        [0.0, 11.0],
+    ];
+    let ledge = prism(&outline, [0.0, 20.0]);
+    let slope = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [26.0, 6.0],
+        [26.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let slope = prism(&slope, [0.0, 20.0]);
+    let drilled = read(&plate)
+        .boolean(
+            &rod_at("1", "8", LAID, [15.0, 4.0, 3.0]),
+            BooleanKind::Subtract,
+            dec,
+        )
+        .unwrap();
+    for (name, body, face, other, size, fits) in [
+        ("plate", read(&plate), 5, 0, 5.0, true),
+        ("plate", read(&plate), 5, 0, 6.0, true),
+        ("plate", read(&plate), 5, 0, 6.001, false),
+        ("plate", read(&plate), 5, 0, 9.0, false),
+        ("ledge", read(&ledge), 3, 4, 5.0, true),
+        ("ledge", read(&ledge), 3, 4, 7.0, false),
+        ("slope", read(&slope), 2, 3, 5.0, true),
+        ("slope", read(&slope), 2, 3, 7.0, false),
+        ("over a hole in the wall", drilled, 5, 0, 3.0, true),
+    ] {
+        let edges = edges_of(&body, face, &[other]);
+        for blend in [Blend::Round(size), Blend::Bevel([size, size])] {
+            let made = body.blend(&edges, blend, false, &step, dec);
+            let code = match blend {
+                Blend::Round(_) => "fillet.radius-too-large",
+                Blend::Bevel(_) => "chamfer.tolerant-clearance",
+            };
+            match made {
+                Ok(_) => assert!(fits, "{name}: {blend:?} is wider than the wall"),
+                Err(refusal) => {
+                    assert!(!fits, "{name}: {blend:?}: {refusal:?}");
+                    assert_eq!(refusal.code, code, "{name}: {blend:?}: {refusal:?}");
+                }
+            }
+        }
+    }
+}
 /// The proofs that follow a file's solid may take all they are given, and the
 /// solid can still be read, whatever the allowance was.
 #[test]

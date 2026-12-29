@@ -115,9 +115,7 @@ The numerical curved writer emits an admitted axial elliptic wall as a
 `SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE`. Each rim's pcurve is a line
 wrapped in a `TRIMMED_CURVE` with finite selectors. The writer checks that
 the emitted selectors cover the complete turn, including for small ellipses
-where a short turn could still pass a distance check. See the
-[import admission limits](08-step-import-repair.md#spline-retries-in-opened-step).
-
+where a short turn could still pass a distance check. 
 Before winding or rounding, the writer resolves each bound spline pcurve to
 its face, loop, edge and edge use. It rejects duplicate bindings to the same
 use and reapplies admission's finite interval, curve pairing and endpoint
@@ -129,7 +127,7 @@ turn and a closed seam on the exact carrier and finite pcurve. It repeats the
 proof on the rounded carrier with the finite selectors it emits. A knot
 extended outward to cover the rim's interval must pass that written proof.
 Full-turn spline pcurves on `RationalPatch` and unproved atlas winding refuse
-in standalone export. See [selected export](08-step-import-repair.md#per-body-opening-tiers-and-source-replay)
+in standalone export. See [selected export](08-step-import-repair.md#opening-a-file)
 for when a native prototype can still be written.
 
 A face on a turned spline span (`SplineSupport::SplineRevolution`) is written

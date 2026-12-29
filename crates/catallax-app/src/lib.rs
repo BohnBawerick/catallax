@@ -320,6 +320,26 @@ impl ApplicationBody {
         })
     }
 
+    /// Requests the mass properties one after another, the volume first, each
+    /// with at most `each` units of work. One that runs out refuses alone and
+    /// leaves the others proven, where [`Self::mass_properties`] refuses all.
+    pub fn properties_in_turn(
+        &self,
+        accuracy: &catallax_measure::Accuracy,
+        each: u64,
+        decider: &mut Decider,
+    ) -> Result<catallax_measure::PropertiesInTurn, catallax_numbers::Refusal> {
+        measured(|| {
+            catallax_measure::properties_in_turn(
+                &self.built.model,
+                self.built.result,
+                accuracy,
+                each,
+                decider,
+            )
+        })
+    }
+
     /// Requests only centroidal unit-density inertia.
     pub fn inertia(
         &self,

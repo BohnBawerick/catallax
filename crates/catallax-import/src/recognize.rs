@@ -19,7 +19,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
-pub(crate) use swept::{AxialEllipse, Revolution, revolved};
+pub(crate) use swept::revolved;
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -93,6 +93,9 @@ pub struct SemiAngle {
     /// Degrees when the representation context of the body's geometry assigns a
     /// degree unit, otherwise radians.
     pub degrees: bool,
+    /// The exact radius the cone gains along each length of its axis, where
+    /// the fit of its solid has settled it. A file only writes the angle.
+    pub slope: Option<Rational>,
 }
 
 /// A supported curve.
@@ -456,6 +459,36 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     Reader::new(source.source_graph(), dec)?.file()
 }
 
+/// Reads one solid or surface model of a Part 21 file, by its name, as
+/// [`read_step`] reads it. What else is in the file is not read.
+pub(crate) fn read_step_solid(
+    bytes: &[u8],
+    name: &str,
+    dec: &Decider,
+) -> Result<StepFile, ImportRefusal> {
+    let mut meter = Decider::new(*dec.policy());
+    meter.set_deadline(dec.deadline());
+    let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
+    let source = source.assembled(None, false, &mut meter)?;
+    let reader = Reader::new(source.source_graph(), dec)?;
+    let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
+    let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
+    let entity = reader.entity(id)?;
+    let reader = reader.for_body(id);
+    let mut file = StepFile {
+        mm_per_unit: reader.scale.clone(),
+        solids: Vec::new(),
+        surface_models: Vec::new(),
+    };
+    match entity.type_name() {
+        "MANIFOLD_SOLID_BREP" => file.solids.push(reader.solid(id)?),
+        "BREP_WITH_VOIDS" => file.solids.push(reader.hollow_solid(id)?),
+        "SHELL_BASED_SURFACE_MODEL" => file.surface_models.push(reader.surface_model(id)?),
+        _ => return Err(unsupported(id, entity)),
+    }
+    Ok(file)
+}
+
 /// Reads only what the checked and numerical admissions take.
 pub(crate) fn read_graph(graph: &Graph, dec: &Decider) -> Result<StepFile, ImportRefusal> {
     let reader = Reader {
@@ -534,38 +567,6 @@ pub(crate) fn source_placement(
         built: false,
     }
     .placement(id)
-}
-
-pub(crate) fn source_revolution(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Revolution, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .revolution_source(id)
-}
-
-pub(crate) fn source_axial_ellipse(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Option<AxialEllipse>, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .axial_ellipse(id)
 }
 
 /// Reads one surface of `body`, the model whose representation context sets the
@@ -952,7 +953,15 @@ impl<'a> Reader<'a> {
                     if radius.sign() == catallax_numbers::Sign::Negative {
                         return Err(malformed("cone radius must not be negative"));
                     }
-                    Surface::Cone(pl()?, radius, SemiAngle { value, degrees })
+                    Surface::Cone(
+                        pl()?,
+                        radius,
+                        SemiAngle {
+                            value,
+                            degrees,
+                            slope: None,
+                        },
+                    )
                 }
             }
             _ => return Err(unsupported(id, e)),
@@ -1157,9 +1166,7 @@ pub(crate) fn number(p: &Param) -> Result<Rational, ImportRefusal> {
     } else {
         fixed
     };
-    Rational::parse(&fixed)
-        .map(|value| crate::clean::adjust(text, value))
-        .map_err(|_| malformed(format!("unreadable number `{text}`")))
+    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable number `{text}`")))
 }
 
 /// Longest chain of conversion-based units followed before the file is refused. It
@@ -1308,30 +1315,6 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
         .filter(|value| *value > Rational::zero())
         .ok_or_else(|| unknown_unit(&name))?;
     Ok(&value * &unit_millimetres(g, *base, depth + 1)?)
-}
-
-/// The smallest length uncertainty the file states for its geometry, in
-/// millimetres: the distance its writer takes as no distance at all. `None`
-/// when it states none.
-pub(crate) fn stated_tolerance_mm(bytes: &[u8]) -> Option<Rational> {
-    let graph = parse(bytes).ok()?;
-    graph
-        .values()
-        .filter_map(|e| {
-            let own = e.part("UNCERTAINTY_MEASURE_WITH_UNIT")?;
-            let measure = if own.len() == 4 {
-                own
-            } else {
-                e.part("MEASURE_WITH_UNIT")?
-            };
-            let value = length_factor(measure.first()?)?;
-            let Param::Ref(unit) = measure.get(1)? else {
-                return None;
-            };
-            Some(&value * &unit_millimetres(&graph, *unit, 0).ok()?)
-        })
-        .filter(|value| *value > Rational::zero())
-        .min()
 }
 
 /// True when a semi-angle parameter is exactly 45 in a degree context, or pi/4 is

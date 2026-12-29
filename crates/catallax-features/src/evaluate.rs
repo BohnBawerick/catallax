@@ -623,7 +623,7 @@ fn numerical_hole_impl(
             ));
         }
         crate::hole::validate(diameter.value(), depth, tip, head.as_ref())?;
-        let span = crate::hole::HoleTool::new(
+        let tool = crate::hole::HoleTool::new(
             &at[0],
             diameter.value(),
             depth,
@@ -632,9 +632,15 @@ fn numerical_hole_impl(
             &source.radius,
             &crate::AnglePlan::of(recipe, dec)?,
             dec,
-        )?
-        .cylinder_span()
-        .ok_or_else(|| {
+        )?;
+        // This construction goes through the whole body from outside it.
+        if !matches!(
+            crate::hole::tool_start(model, source.body, &tool, dec)?,
+            crate::hole::ToolStart::Beyond
+        ) {
+            return Ok(None);
+        }
+        let span = tool.cylinder_span().ok_or_else(|| {
             Refusal::new(
                 "hole.numerical-cylinder",
                 "compiled Hole has no constant-radius span",
@@ -1047,13 +1053,11 @@ fn evaluate_impl(
 pub(crate) fn import_refusal(error: catallax_import::ImportRefusal) -> Refusal {
     use catallax_import::ImportRefusal;
     let code = match &error {
-        ImportRefusal::PlanarRepairNotVerified { .. } => "import.planar-repair-not-verified",
         ImportRefusal::Malformed { .. } => "import.malformed",
         ImportRefusal::Unsupported { .. } => "import.unsupported",
         ImportRefusal::UnknownUnit { .. } => "import.unknown-unit",
         ImportRefusal::HashMismatch { .. } => "import.hash-mismatch",
         ImportRefusal::NotSolid { .. } => "import.not-solid",
-        ImportRefusal::IncidenceGap { .. } => "import.incidence-gap",
         ImportRefusal::InvalidDecision { .. } => "import.invalid-decision",
         ImportRefusal::ValidationFailed { .. } => "import.validation-failed",
         ImportRefusal::SelfIntersecting { .. } => "import.self-intersecting",

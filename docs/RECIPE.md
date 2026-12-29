@@ -570,19 +570,37 @@ A profile with Bezier segments turns through 360 degrees only; other angles refu
 
 **Definition.** For one placement let `ŵ = w / |w|`. A point `x` has depth `z = (x − p) · ŵ` and distance `ρ` from the axis. The tool is `T = { x : ρ <= r(z) }`, where `r(z)` is:
 
-- for `z < 0`, the entry: `r = r0`, the radius at depth 0. That is `Dc/2` with a counterbore, `Dk/2` with a countersink, and `D/2` otherwise;
+- for `z < 0`, the entry: `r = r0`, the radius at depth 0, and only where `x` lies behind the start face, as defined below. `r0` is `Dc/2` with a counterbore, `Dk/2` with a countersink, and `D/2` otherwise;
 - with a counterbore: `Dc/2` for `0 <= z <= hc`, then `D/2` down to `h`;
 - with a countersink: `max(D/2, Dk/2 − z tan(β/2))` for `0 <= z <= h`;
 - with no head: `D/2` for `0 <= z <= h`;
 - below a blind hole with a cone tip: `D/2 − (z − h) tan(α/2)` while that is positive. With a flat tip, nothing below `h`;
 - for `"through"`, `h` is infinite and there is no tip.
 
-The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement.
+The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement. Every tool starts on the body `S` the step was given, not on what an earlier placement left.
+
+**The start face.** A hole starts on a face and goes one way. Its start face is the nearest to `p` of the faces that the axis crosses, in the face or in an opening of it, and that the drilling direction enters there. `p` is a number somebody wrote, and a point a little above or under a slanted face means that face. So the rule asks which face is nearest and never whether `p` is on one:
+
+- a face within 0.001 mm of `p` along the axis is the start face;
+- for `p` inside the material it is the first face met on the way back from `p` against `ŵ`;
+- otherwise a face below `p` counts always, and one above `p` only where `p` is in an opening of it and the material round the opening goes up to it from the level of `p` without a break. A roof over `p` is no start face.
+
+Faces that meet at the place, as the two sides of a groove, start the hole together. Where no face is found, nothing above depth 0 is cut.
+
+Above depth 0 the tool takes, on each line along the axis within `r0`, the points between depth 0 and the start face, where the start face rises above depth 0. A plane counts beyond its trims. A curved start face goes on over smooth and outward edges. Everything else above depth 0 stays:
+
+- a flat start face square to the axis has nothing above depth 0 to clear when `p` is on it;
+- a slanted or curved one loses the lip that rises within the mouth;
+- what stands in front of the start face, across open space, is never cut;
+- a wall beside the mouth is cut below the start face and not above it, so a head wider than its pocket leaves the pocket's walls standing.
+
+Where nothing stands in front of the start face, this is the same cut as that of a tool without an upper end, and it is built that way.
 
 **Names.** `{"hole": {"at": <placement id>, "part": <part>}}` with part:
 
 | `part` | Surface |
 |---|---|
+| `start` | the flat the tool starts with, where a wall beside the mouth leaves some of it |
 | `entry` | the cylinder of radius `r0` above depth 0 |
 | `counterbore_wall`, `counterbore_floor` | the counterbore's cylinder and its flat floor at `hc` |
 | `countersink` | the countersink cone |
@@ -590,7 +608,7 @@ The result is `S −* (T_1 ∪ T_2 ∪ ...)`, one tool per placement.
 | `floor` | the flat floor at `h` for a flat tip, or the planar annular ledge at `h` where the head's remaining radius exceeds the cone tip's starting radius |
 | `tip` | the point cone, cone tip only |
 
-A part exists only where it bounds the result. `entry` appears only where material lies above the placement point within `r0` of the axis. Faces of `S` keep their origins. The structural check rejects parts a hole cannot make, such as `floor` on a through hole.
+A part exists only where it bounds the result. `entry` appears only where the start face rises above the placement point within `r0` of the axis. Faces of `S` keep their origins. The structural check rejects parts a hole cannot make, such as `floor` on a through hole.
 
 For a blind hole whose countersink or counterbore has not narrowed to `D/2` at `h`, the cone tip still starts at radius `D/2` as defined above. The planar annulus between those radii carries `floor`, including when `tip` is a cone. This records the naming decision without changing the tool's point set.
 
@@ -598,11 +616,11 @@ For a blind hole whose countersink or counterbore has not narrowed to `D/2` at `
 
 Choices:
 
-- **The tool continues above the placement point.** A hole started on a slanted or curved face then leaves no lip of material above its start plane. The alternative is a tool that starts exactly at depth 0. That is more local, but every hole on a non-flat face needs its start point placed by hand above the surface.
+- **The tool goes above the placement point as far as its start face does.** A hole started on a slanted or curved face then leaves no lip, and a hole on a pocket floor or between two plates leaves what stands in front. A tool that starts exactly at depth 0 needs its start point placed by hand above every face that is not flat. A tool without an upper end would also drill whatever stands in front of the start face. To drill several plates, start on the first one.
 - **Placements are points and directions, not positions on a named face.** A hole then depends on no face's frame, and moving the face does not move the hole by surprise. The alternative is a face reference plus 2D coordinates. The hole would follow its face, but the language would need a rule for each face's 2D frame.
 - **One step holds several placements, each with an id.** A bolt circle is one feature, and deleting one hole keeps the others' names. The alternative is one step per hole. That is simpler, but a bolt circle of twelve holes becomes twelve steps.
 
-Both kernels implement the named hole operation from these axial bands, including through holes, flat and conical blind tips, counterbores, countersinks and their surviving origins. The B-rep uses finite construction caps excluded by the target's defining bound. Strictly disjoint parallel tools can be subtracted as one compound; other placements are subtracted successively. The field compiles the same defining bands into independent analytic cells, not a B-rep. Inherited general cone/torus intersection gaps remain unfinished work.
+Both kernels implement the named hole operation from these axial bands, including through holes, flat and conical blind tips, counterbores, countersinks and their surviving origins. The B-rep first bounds every face over the mouth. Where none stands in front of the start face it uses a finite construction cap excluded by the target's defining bound. Otherwise the tool starts in the open space between the lip and what stands in front, which is the same cut, and where a wall beside the mouth leaves none, on the plane of a flat start face. A curved start face with a wall beside it within `r0` refuses with `hole.start-beside-wall`. The field finds the same start face from its own values: along a pattern of lines over the mouth its value can change sides only where a line crosses the surface of one of its faces, so one value between each two crossings tells the line. It refuses with `field.hole-start` where a start face that is not one plane has something in front. Strictly disjoint parallel tools can be subtracted as one compound; other placements are subtracted successively. The field compiles the same defining bands into independent analytic cells, not a B-rep. Inherited general cone/torus intersection gaps remain unfinished work.
 
 Standard 118-degree blind drill points and 82- and 100-degree countersinks build at the exact slopes of [section 1.3.2](#132-wall-slopes) within the unchanged 100,000,000 request allowance. Construction retains the defining meridian stations and coaxial circular sections, including real annular floors when a head is shorter than its transition depth. Planar first-hit extrusions and separated single-branch stock-quadric caps are implemented; general non-planar limits remain an unfinished reduction.
 
@@ -1404,19 +1422,18 @@ The definition reads true distances. A field kernel that holds only a bound on d
 |---|---|
 | `file` | `name` and `sha256` of the file's bytes |
 | `pose` | placement |
-| `decisions` | saved answers to import questions, by question id |
 
-**Definition.** The solid the file's B-rep bounds, after applying the saved decisions, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Per PRD section 3.6 the decisions are Jev's saved answers, such as whether a small gap is intended. Saving them in the recipe makes a rebuild give the same body offline.
+**Definition.** The solid the file's B-rep bounds, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Nothing is asked about a small gap: a file with one is no exact solid, and a caller that has opened the file builds on within its stated tolerance.
 
 **Names.** `{"imported": {"key": "#1234"}}`, the entity name of the face's `ADVANCED_FACE` in that file.
 
-**Impossible.** A file that, after the decisions, bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
+**Impossible.** A file that bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
 
 - **Names are the file's entity names.** The hash fixes the file, so its entity names are fixed too, and they are exact. The alternative is keys built from each face's geometry. Those survive a re-export from the source CAD tool, but two faces on the same surface collide. Section 7.10 covers replacing the file.
 
 #### 4.18.1 Replacing an imported file
 
-Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, resolves import decisions for those bytes, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. Decisions whose question ids depend on old bytes are not carried forward without validation. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
+Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
 
 A replacement map is an editorial relation from old face keys to sets of new keys. One-to-one matches rewrite directly. Several old faces may map to one new face; an old edge between them then vanishes and its reference must be edited or fail. A split maps one old face to several new keys. An editor may expand a list selection to those keys only after verifying the intended selection. A single reference or nested `of`/edge name that cannot express the split needs an explicit user selection or fails. Unmatched old keys never bind to a numerically identical key by accident: each match must be confirmed against the old and new file hashes.
 
@@ -1424,9 +1441,9 @@ The new import's origin is still `{step: import_id, role: {imported: {key: new_k
 
 #### 4.18.2 IGES import
 
-`import_iges` takes the same parameters as `import_step`: `file`, `pose` and `decisions`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, after applying the saved decisions, placed by `pose`, with lengths converted to millimetres exactly. Reading, repair, decisions, multiple solids and refusals are those of section 4.18; a repaired derivative is a STEP file.
+`import_iges` takes the same parameters as `import_step`: `file` and `pose`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, placed by `pose`, with lengths converted to millimetres exactly. Reading, multiple solids and refusals are those of section 4.18.
 
-An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8 instead of the repair decisions, which must then be absent (`import.iges-repair-decisions`). A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is an invalid decision. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
+An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8. A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is refused with `import.invalid-decision`. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
 
 ```json
 {
@@ -1454,13 +1471,13 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a fillet or chamfer that has no exact form.
+An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a cut, a join, a hole, a fillet, a chamfer, a shell, an offset, a mirror or a pattern that has no exact form or none within the allowance. That step and those after it then build within a tolerance. What the exact attempt spent is not charged to it. The import itself goes on the same way. Where it names one solid of the file, only that solid is read and built if the whole file has no exact form.
 
 **What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `shell`, `offset`, `mirror` and `pattern`, one after another. Split, thicken and draft refuse with `features.tolerant-input`. The same steps run on every body with stored tolerances, whatever step made it: a form, a bend or twist, a fitted corner. Only a round, a bevel, and a cut or union with an exact tool after a numerical fillet have constructions of their own.
 
 Which way a file's loops run is read from the areas they go round on its flat faces, each edge by its own curve. So it does not depend on how a rim is cut into edges, and a tube with a thin wall opens the same with its rim in one circle or in several arcs. Every area that a boundary holds is summed this way, wherever one decides: on opening, in the choice of the boundary that goes round a face, and in the two readings of a written face in the parameters of its surface. In a plane the sum is exact, and it takes in the straight way across a corner where two edges end a little apart. A curve that a file writes in the parameters is summed exactly as a line, and as a spline by Gauss's rule between its knots. Where the kernel reads an edge's path in the parameters of a curved surface itself, the path has no form to sum, and its readings are summed by Romberg's rule, which leaves less than a thousand-millionth of the area round a whole circle where chords leave a two-thousandth.
 
-A step may also start from a body that is exact, such as a part the exact import took. It is handed over with every edge it has. An edge that is the meeting of two surfaces is followed again inside the box of the whole body, travelled the way its two surfaces give it whichever way the curve found for it runs, and one that goes all the way round is read whole or refused.
+A step may also start from a body that is exact, such as a part the exact import took. It is handed over with every edge it has. An edge that is the meeting of two surfaces is a line or a conic where the pair has one, and is otherwise walked on both surfaces from its start vertex, the way the two surfaces give it, to its end vertex, or all the way round where it has one vertex or none. Nothing but the edge bounds the walk, so the edge read is the arc between its vertices that it is, at any size of the part. An edge that does not come to its end is refused. The edge that a round's strip shares with a face beside it is walked the same way, from its one end to its other.
 
 **The result.** `EvaluationOutcome::Tolerant`: one body for each lump, with a stated tolerance, never exact. The tolerance is the largest gap between an edge or corner and its faces, with a tenth more. From a plane, a cylinder, a cone, a ball or a ring the gap is a bound over the whole edge. From a spline or a turned surface it is read at four points in every smooth piece of the edge, and is a measurement and no proved bound. The body is written as STEP with that tolerance and read from those bytes, so it is an opened file like any other. A face that goes round its surface is written cut open along a seam: its boundaries then close in the surface's own parameters, one of them goes round the face, and a reader that works in those parameters has nothing to add or to guess. A seam is one edge used twice with two curves in those parameters, and a file does not say which curve is for which use. OpenCASCADE's reader tells them apart by their direction and where they start, and sets them again at each use of the seam, so the last use listed decides. So a seam's lines are written exactly along one parameter, the second as the first moved by one turn, and each boundary lists the seam's uses in the order that reader needs: on a cylinder, a cone, a ball or a ring the use that goes the seam's way last, which reads valid with and without that reader's repair, and on a turned or a spline surface the other one, which is what reads valid with the repair ([what was measured](evidence/tolerant-parts.md#a-seam-as-another-reader-takes-it)).
 
@@ -1475,14 +1492,16 @@ A ball has no axis of its own, and a seam that ends at a pole is what that reade
 | edge in a face | The edge cuts the face where it runs from boundary to boundary. A piece with a free end separates nothing and is dropped. |
 | face on face, in one surface | The part they share is kept once, by a union on the same side and by a cut on opposite sides, and dropped otherwise. |
 | faces that cross | They are cut along the curve they share: a line, circle or ellipse where it is one, and otherwise a curve walked on both and fitted until it reads within 0.000002 mm of both at three points in every span. That is a measurement. |
-| faces that touch at a point, along a line, round a circle, or over a strip or an area | No cut. Surfaces that keep within 0.000002 mm of each other all over a strip or an area only touch. So do two of which one goes into the other by less than the two bodies are known to: what their edges and faces are off by, and no less than 0.00000005 mm, half of the least any file states. Faces drawn to touch, as a rounded edge and its wall, miss by the last digits of their file and stay a touch. |
+| faces that touch at a point, along a line, round a circle, or over a strip or an area | No cut, unless the body falls apart by it, as told below. Surfaces that keep within 0.000002 mm of each other all over a strip or an area only touch. So do two of which one goes into the other by less than the two bodies are known to: what their edges and faces are off by, and no less than 0.00000005 mm, half of the least any file states. Faces drawn to touch, as a rounded edge and its wall, miss by the last digits of their file and stay a touch. |
 | a face that goes into another by more than that, however little | Cut along the two curves they share, where the curves are more than 0.000016 mm apart. A bore that breaks through a wall by 0.0000001 mm opens it, by a slot about 0.0015 mm wide. Each edge that passes there goes through the other face twice and gets a corner on each curve. Between the two curves each face is on the other side of the other body from its parts beside them, and is placed by that. This holds where the shared curves are lines or circles. Other pairs still take a depth under 0.000002 mm for a touch. |
 | edges of two faces that touch, such as the rims of two holes, or of a hole and a wall | One corner, at the point where the two are nearest. A closed edge whose only corner is such a touch gets a second corner on its far side, so every boundary of a face is a simple loop and two boundaries meet only at a corner they share. |
 | a line of touch that is an edge of one face, such as the seam of a hole's wall | The other face is cut along it, and each wedge of material gets its own copy of the edge. |
 | faces whose shared curves cross each other or themselves, such as two bores of one size or a ball that touches the wall of a bore | A corner where both faces have one normal. The curves end there. |
 | a cone whose tip is on a face | A corner at the tip. |
 
-A union joins the tool to the bodies of the part that it meets itself. The part's other bodies stay as they are, also where they run into those. Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line.
+A union joins the tool to the bodies of the part that it meets itself. The part's other bodies stay as they are, also where they run into those. Bodies that share no more than points, lines or circles stay separate lumps. A body that touches itself along an edge or at a corner gets one copy of the edge or corner for each wedge of material, so its boundary stays closed. `TolerantEvaluation::touches` gives one point for each place where a wall or a gap has no thickness left, such as two bores that meet along a line. A place is one when separate sheets of the boundary meet there. A sheet is what edges and corners join at the place, so one face can have a part in two sheets, as the wall of a bore has where another bore touches it along the wall's own seam.
+
+A wall of no thickness holds nothing together. Where a cut or an intersection leaves a body with faces that touch along a line or a circle, it is also tried with both faces cut along that contact, and along those the two bodies had before. Where that makes more separate shells, the body has fallen apart, and the pieces are the result: a bore as wide as its block leaves two. Otherwise the body stays one piece with its faces whole, and the contact is listed. Contacts along any other curve are not cut.
 
 **How shared curves are found.** One of the two surfaces is cut into parts inside the box where the faces can meet, and every part gets an answer. It is clear of the other surface when its middle is farther off than the part reaches. The distance from the other surface is also written as a polynomial over the part, with a bound on what the polynomial leaves out. Where that distance grows one way all over the part, or no normal of the part is along a normal of the other surface near it, no closed curve and no touch lies inside, so every curve leaves through a side, and the sides are searched as edges are. Where the distance keeps within 0.000002 mm all over the part, the part is one contact at any size. Any other part is halved. A curve goes through a contact only if the surfaces go deeper than that on both sides of it. No size of tool is assumed, so a tool a thousandth of the wall is found like any other. The work follows the box and what is in it, and faces that agree closely over a strip take no more of it than faces that cross.
 
@@ -1522,7 +1541,9 @@ A run of edges that go on from one another without a corner has one bevel, with 
 | The ball rests on two places of one side at once | The strips before and after end on one arc of that ball, between the two places. No line of the joint may leave a face or a strip by more than 0.005 mm, and how far it does is stored. |
 | Two chosen edges meet | The strips end on each other, along the curve their surfaces share. Two that miss each other by no more than 0.005 mm share a corner. The gap is stored, and so is how far the shared curve is off either strip. |
 | Three rounded edges meet, all hollow or none | They end on the ball that touches all three faces. A bevelled corner ends in the curves the bevels share. |
-| A face is narrower than the strip | The strip goes over it, and the face is gone. |
+| The strip's contact rests nowhere on a wall beside its edge, or on what goes on from that wall without a crease | The step refuses with `fillet.radius-too-large` or `chamfer.tolerant-clearance`, as the exact way does. The wall is lower than the strip is wide, and what is left would be no round between the two faces. |
+| The contact runs along the far border of a wall | The wall is gone, and the strip ends on the border. |
+| The contact leaves the wall over part of its length, as over a hole | The strip is cut off there. |
 | A wall stands closer than the strip is wide | The strip goes round it, and the wall goes on down to the strip. |
 | A boss, a rib or a hole stands wholly within the strip's width | It stays, and its walls go on to the strip. |
 | The run ends at open air | The strip runs out over the end. |
@@ -1999,7 +2020,7 @@ The example uses version 4 syntax, also accepted unchanged under version 5. `cra
 
 - lists keys in the order this document's tables list them, which the version 4 data model must follow, and leaves out optional keys that are absent or empty;
 - writes every number in canonical form: a plain decimal when the value has a terminating one, `"0.0025"`, otherwise a fraction in lowest terms, `"1/3"`. `"-0"` is `"0"`;
-- writes edge and vertex names in canonical order (section 3.3), and saved decisions in key order. Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
+- writes edge and vertex names in canonical order (section 3.3). Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
 - indents by two spaces and puts each object member, and each element of an array of objects or arrays, on its own line. An array of strings or numbers stays on one line, as `["1", "0"]`. A colon and one space follow each key;
 - ends with one newline.
 
@@ -2334,7 +2355,7 @@ Settled in section 4.13.1 as saved expansion into ordinary steps, with explicit 
 
 ### 7.10 Replacing an imported file
 
-Settled in section 4.18.1 as an explicit transactional edit of file hash, decisions and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
+Settled in section 4.18.1 as an explicit transactional edit of file hash and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
 
 ### 7.11 Open scans
 

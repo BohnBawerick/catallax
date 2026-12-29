@@ -83,8 +83,8 @@ pub(super) fn turned_line(f: &Frame, o: V, d: V) -> Option<Surface> {
     })
 }
 
-/// A circle turned about an axis in its own plane: a ball, or a ring where it
-/// keeps clear of the axis.
+/// A circle turned about an axis in its own plane: a ball, or a ring where it does
+/// not go over the axis. One that only touches the axis is a ring to the last digit.
 pub(super) fn turned_circle(f: &Frame, circle: &Curve) -> Option<Surface> {
     let (Curve::Ellipse { f: own, .. }, Some(r)) = (circle, circle.radius()) else {
         return None;
@@ -101,5 +101,27 @@ pub(super) fn turned_circle(f: &Frame, circle: &Curve) -> Option<Surface> {
     if major <= 1e-9 {
         return Some(Surface::Sphere { f, r });
     }
-    (r < major - 1e-9).then_some(Surface::Torus { f, major, minor: r })
+    (r <= major + 1e-9).then_some(Surface::Torus { f, major, minor: r })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file may write a ring whose tube is as wide as the ring, the two a last
+    /// digit apart. As a turned circle it touches its axis there and is still a
+    /// ring. One that goes over the axis is not.
+    #[test]
+    fn a_circle_that_touches_its_axis_is_a_ring() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
+        let turned = |major: f64, r: f64| {
+            let across = Frame::new([major, 0.0, 7.0], [0.0, 1.0, 0.0], None).unwrap();
+            turned_circle(&f, &Curve::circle(across, r))
+        };
+        for major in [2.5, 2.499_999_999_999_985, 2.6] {
+            let ring = turned(major, 2.5);
+            assert!(matches!(ring, Some(Surface::Torus { .. })), "{ring:?}");
+        }
+        assert!(turned(2.4, 2.5).is_none());
+    }
 }

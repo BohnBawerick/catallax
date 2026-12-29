@@ -22,16 +22,8 @@ use step_file::{DOWN, File, P, X, Z, flag};
 /// Imports under the ordinary 20M allowance.
 fn import(source: &[u8]) -> (Model, Result<Imported, ImportRefusal>) {
     let mut model = Model::new();
-    let (result, work) = with_operation_budget(20_000_000, || {
-        apply(
-            &mut model,
-            source,
-            "part.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-    });
+    let (result, work) =
+        with_operation_budget(20_000_000, || apply(&mut model, source, "part.step", None));
     assert!(
         !work.exhausted,
         "the import must fit the ordinary allowance"
@@ -60,9 +52,9 @@ fn close(measured: f64, expected: f64) {
     );
 }
 
-/// Whether opening the file gives a certified solid.
+/// Whether the file's solid is exact, once asked for where opening left the proof.
 fn opens_certified(source: &[u8]) -> bool {
-    let opened = opened::open_step(
+    let mut opened = opened::open_step(
         source,
         &sha256_hex(source),
         &StepId::new("import").unwrap(),
@@ -70,6 +62,9 @@ fn opens_certified(source: &[u8]) -> bool {
         &mut Decider::default(),
     )
     .unwrap();
+    if opened.bodies()[0].proof_left() {
+        opened.prove(0, &mut Decider::default()).unwrap();
+    }
     matches!(opened.body(0), Some(BodyView::Certified { .. }))
 }
 

@@ -37,7 +37,6 @@ fn run(old: &[u8], new: &[u8], dec: &mut Decider) -> Result<Value, Refusal> {
             name: "replacement.step".into(),
             sha256: sha256_hex(new),
         },
-        decisions: BTreeMap::new(),
     };
     let steps = source
         .solids

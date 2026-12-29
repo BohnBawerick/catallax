@@ -34,7 +34,7 @@ const CONTACT: f64 = 1e-5;
 const FARTHEST: f64 = 1e9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind {
+pub(in crate::build) enum Kind {
     Flat,
     Cylinder,
     Cone,
@@ -42,9 +42,79 @@ pub(super) enum Kind {
     Ring,
 }
 
+/// A surface as written, in binary64: its place, its axis or normal, its radius, a
+/// ring's major radius and a cone's half angle. A cone's place is its apex.
+pub(in crate::build) struct Written {
+    pub kind: Kind,
+    pub o: V,
+    pub a: V,
+    pub r: f64,
+    pub big: f64,
+    pub angle: f64,
+}
+
+impl Written {
+    /// `None` for a surface with no such numbers, or with some past any part.
+    pub(in crate::build) fn read(surface: &Surface) -> Option<Self> {
+        let (kind, p, radius, major) = match surface {
+            Surface::Plane(p) => (Kind::Flat, p, None, None),
+            Surface::Cylinder(p, r) => (Kind::Cylinder, p, Some(r), None),
+            Surface::Cone45(p, r) | Surface::Cone(p, r, _) => (Kind::Cone, p, Some(r), None),
+            Surface::Sphere(p, r) => (Kind::Ball, p, Some(r), None),
+            Surface::Torus(p, major, r) | Surface::TorusSheet(p, major, r) => {
+                (Kind::Ring, p, Some(r), Some(major))
+            }
+            Surface::BSpline(_) | Surface::Retained(_) => return None,
+        };
+        let angle = match surface {
+            Surface::Cone45(..) => std::f64::consts::FRAC_PI_4,
+            Surface::Cone(_, _, half) => match &half.slope {
+                Some(slope) => libm::atan(slope.to_f64_nearest()),
+                None if half.degrees => half.value.to_f64_nearest().to_radians(),
+                None => half.value.to_f64_nearest(),
+            },
+            _ => 0.0,
+        };
+        let r = radius.map_or(0.0, Rational::to_f64_nearest);
+        let a = axis_of(p);
+        // An axis of no length has no direction, and numbers past any part
+        // overflow what is worked out from them.
+        let sound = |value: f64| value.abs() < FARTHEST;
+        let big = major.map_or(0.0, Rational::to_f64_nearest);
+        if !(near(&p.origin).into_iter().chain(a).all(sound) && sound(r) && sound(big)) {
+            return None;
+        }
+        let mut o = near(&p.origin);
+        if kind == Kind::Cone {
+            o = add64(o, a, -r / libm::tan(angle));
+        }
+        Some(Self {
+            kind,
+            o,
+            a,
+            r,
+            big,
+            angle,
+        })
+    }
+
+    /// How far a point lies off the surface.
+    pub(in crate::build) fn off(&self, p: V) -> f64 {
+        let w = add64(p, self.o, -1.0);
+        let h = dot64(w, self.a);
+        let across = length64(add64(w, self.a, -h));
+        match self.kind {
+            Kind::Flat => h,
+            Kind::Ball => length64(w) - self.r,
+            Kind::Cylinder => across - self.r,
+            Kind::Cone => across * libm::cos(self.angle) - h * libm::sin(self.angle),
+            Kind::Ring => libm::hypot(across - self.big, h) - self.r,
+        }
+    }
+}
+
 /// One surface of the solid, which several faces may share.
 pub(super) struct Wall {
-    pub kind: Kind,
     pub face: usize,
     /// The unknowns: a point of the surface's axis (a cone's apex, a flat's
     /// point), its radius and a ring's major radius.
@@ -55,12 +125,14 @@ pub(super) struct Wall {
     pub axis: Option<usize>,
     /// The cosine and sine of a cone's half angle.
     pub half: Option<[Rational; 2]>,
-    /// The written surface in binary64.
-    pub o: V,
-    pub a: V,
-    pub r: f64,
-    pub big: f64,
-    pub angle: f64,
+    pub written: Written,
+}
+
+impl std::ops::Deref for Wall {
+    type Target = Written;
+    fn deref(&self) -> &Written {
+        &self.written
+    }
 }
 
 impl Wall {
@@ -87,20 +159,6 @@ impl Wall {
             Kind::Ring => unit64(add64(w, e, -self.big)),
             _ => e,
         })
-    }
-
-    /// How far a point lies off the surface.
-    fn off(&self, p: V) -> f64 {
-        let w = add64(p, self.o, -1.0);
-        let h = dot64(w, self.a);
-        let across = length64(add64(w, self.a, -h));
-        match self.kind {
-            Kind::Flat => h,
-            Kind::Ball => length64(w) - self.r,
-            Kind::Cylinder => across - self.r,
-            Kind::Cone => across * libm::cos(self.angle) - h * libm::sin(self.angle),
-            Kind::Ring => libm::hypot(across - self.big, h) - self.r,
-        }
     }
 
     /// The unit direction from the axis to a point.
@@ -333,60 +391,35 @@ impl<'f> Body<'f> {
     }
 
     fn wall(&mut self, face: usize) -> Option<usize> {
-        let (kind, p, radius, major) = match &self.faces[face].surface {
-            Surface::Plane(p) => (Kind::Flat, p, None, None),
-            Surface::Cylinder(p, r) => (Kind::Cylinder, p, Some(r), None),
-            Surface::Cone45(p, r) | Surface::Cone(p, r, _) => (Kind::Cone, p, Some(r), None),
-            Surface::Sphere(p, r) => (Kind::Ball, p, Some(r), None),
+        let surface = &self.faces[face].surface;
+        let written = Written::read(surface)?;
+        let (p, radius, major) = match surface {
+            Surface::Plane(p) => (p, None, None),
+            Surface::Cylinder(p, r) | Surface::Sphere(p, r) => (p, Some(r), None),
+            Surface::Cone45(p, _) | Surface::Cone(p, ..) => (p, None, None),
             Surface::Torus(p, major, r) | Surface::TorusSheet(p, major, r) => {
-                (Kind::Ring, p, Some(r), Some(major))
+                (p, Some(r), Some(major))
             }
             Surface::BSpline(_) | Surface::Retained(_) => return None,
         };
-        let angle = match &self.faces[face].surface {
-            Surface::Cone45(..) => std::f64::consts::FRAC_PI_4,
-            Surface::Cone(_, _, half) => match &half.slope {
-                Some(slope) => libm::atan(slope.to_f64_nearest()),
-                None if half.degrees => half.value.to_f64_nearest().to_radians(),
-                None => half.value.to_f64_nearest(),
-            },
-            _ => 0.0,
-        };
-        let r = radius.map_or(0.0, Rational::to_f64_nearest);
-        let a = axis_of(p);
-        // An axis of no length has no direction, and numbers past any part
-        // overflow what is worked out from them.
-        let sound = |value: f64| value.abs() < FARTHEST;
-        let big = major.map_or(0.0, Rational::to_f64_nearest);
-        if !(near(&p.origin).into_iter().chain(a).all(sound) && sound(r) && sound(big)) {
-            return None;
-        }
-        let mut o = near(&p.origin);
+        let (kind, a, angle) = (written.kind, written.a, written.angle);
         let at = if kind == Kind::Cone {
-            o = add64(o, a, -r / libm::tan(angle));
-            o.map(|value| self.unknown(None, value, true))
+            written.o.map(|value| self.unknown(None, value, true))
         } else {
-            std::array::from_fn(|i| self.unknown(Some(&p.origin[i]), o[i], true))
+            std::array::from_fn(|i| self.unknown(Some(&p.origin[i]), written.o[i], true))
         };
         let wall = Wall {
-            kind,
             face,
             at,
-            radius: radius
-                .filter(|_| kind != Kind::Cone)
-                .map(|value| self.unknown(Some(value), r, true)),
-            major: major.map(|value| self.unknown(Some(value), value.to_f64_nearest(), true)),
+            radius: radius.map(|value| self.unknown(Some(value), written.r, true)),
+            major: major.map(|value| self.unknown(Some(value), written.big, true)),
             axis: match kind {
                 Kind::Flat => Some(self.directions.add(a, true)),
                 Kind::Ball => None,
                 _ => Some(self.directions.round(a)),
             },
             half: (kind == Kind::Cone).then(|| circle(libm::cos(angle), libm::sin(angle))),
-            o,
-            a,
-            r,
-            big,
-            angle,
+            written,
         };
         self.walls.push(wall);
         Some(self.walls.len() - 1)

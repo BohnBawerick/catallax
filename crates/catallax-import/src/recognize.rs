@@ -19,7 +19,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
-pub(crate) use swept::{AxialEllipse, Revolution, revolved};
+pub(crate) use swept::revolved;
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -567,38 +567,6 @@ pub(crate) fn source_placement(
         built: false,
     }
     .placement(id)
-}
-
-pub(crate) fn source_revolution(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Revolution, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .revolution_source(id)
-}
-
-pub(crate) fn source_axial_ellipse(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Option<AxialEllipse>, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .axial_ellipse(id)
 }
 
 /// Reads one surface of `body`, the model whose representation context sets the

@@ -23,7 +23,7 @@ const CLIMB_STEPS: usize = 12;
 
 /// A parameter of the edge, the surface's nearest point there and how far
 /// off it is, with what binary64 loses in both.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(in super::super) struct Place {
     pub t: f64,
     pub uv: [f64; 2],
@@ -34,8 +34,29 @@ pub(in super::super) struct Place {
 #[derive(Clone, Copy, Debug, Default)]
 pub(in super::super) struct Widest {
     pub gap: f64,
+    /// The parameter of the edge where it is that wide.
+    pub t: f64,
     /// How many places it added.
     pub places: usize,
+}
+
+impl Widest {
+    /// The widest of the places that were looked at.
+    pub(in super::super) fn of(places: &[Place]) -> Self {
+        let mut widest = Self {
+            t: places.first().map_or(0.0, |place| place.t),
+            ..Self::default()
+        };
+        for place in places {
+            widest.take(place);
+        }
+        widest
+    }
+    fn take(&mut self, place: &Place) {
+        if place.gap > self.gap {
+            (self.gap, self.t) = (place.gap, place.t);
+        }
+    }
 }
 
 /// The knots strictly inside a range, each with how often it is repeated.
@@ -263,8 +284,8 @@ pub(in super::super) fn widest(
         places.insert(after, there);
     }
     let mut widest = Widest {
-        gap: places.iter().map(|place| place.gap).fold(0.0, f64::max),
         places: places.len() - given,
+        ..Widest::of(&places)
     };
     if widest.gap <= floor {
         return widest;
@@ -285,7 +306,8 @@ pub(in super::super) fn widest(
         let mut left = look(high - golden * (high - low), places[top], meter);
         let mut right = look(low + golden * (high - low), places[top], meter);
         for _ in 0..CLIMB_STEPS {
-            widest.gap = widest.gap.max(left.gap).max(right.gap);
+            widest.take(&left);
+            widest.take(&right);
             if left.gap > right.gap {
                 (high, right) = (right.t, left);
                 left = look(high - golden * (high - low), right, meter);
@@ -294,7 +316,8 @@ pub(in super::super) fn widest(
                 right = look(low + golden * (high - low), left, meter);
             }
         }
-        widest.gap = widest.gap.max(left.gap).max(right.gap);
+        widest.take(&left);
+        widest.take(&right);
         widest.places += CLIMB_STEPS + 2;
     }
     widest

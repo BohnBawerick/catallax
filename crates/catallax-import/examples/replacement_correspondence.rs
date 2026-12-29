@@ -17,14 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut costs = BTreeMap::new();
     for (stage, source) in ["old_import", "new_import"].into_iter().zip(&sources) {
         let (result, work) = with_operation_budget(20_000_000, || {
-            apply(
-                &mut Model::new(),
-                source,
-                "source.step",
-                &Default::default(),
-                &[],
-                None,
-            )
+            apply(&mut Model::new(), source, "source.step", None)
         });
         costs.insert(stage, work.used);
         let result = if work.exhausted {

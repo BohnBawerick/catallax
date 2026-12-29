@@ -103,6 +103,20 @@ pub(crate) fn source_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    source_body_named(body, parsed, mm_per_unit, angles, origin, dec).map(|(solid, _)| solid)
+}
+
+/// [`source_body`], and which edge of the body each edge of the solid is, or is a
+/// part of.
+pub(crate) fn source_body_named(
+    body: &TolerantBody,
+    parsed: &ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &AngleUnit,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<usize>), Refusal> {
+    let mut sources = Vec::new();
     let mut carriers = PlainReader::new(parsed, mm_per_unit, angles);
     let mut meter = Meter::default();
     let mut solid = Solid {
@@ -204,6 +218,7 @@ pub(crate) fn source_body(
                         }
                         slot.insert(Some((solid.edges.len(), along)));
                         solid.edges.push(edge);
+                        sources.push(usage.edge);
                     }
                 }
                 if let Some((edge, along)) = places[&usage.edge] {
@@ -243,8 +258,10 @@ pub(crate) fn source_body(
     settle(&mut solid)?;
     // A fitted carrier is off the file's own by the error of its fit.
     solid.measure(&|edge| fitted.contains(&edge), dec)?;
-    seams(&mut solid, dec)?;
-    Ok(solid)
+    for whole in seams(&mut solid, dec)? {
+        sources.push(sources[whole]);
+    }
+    Ok((solid, sources))
 }
 
 /// Whether a surface's own normal is the one its file means, read at the
@@ -290,8 +307,10 @@ fn facing(
 ///
 /// A border may stand where no edge crosses it: in a gap between the edges,
 /// or at a corner that edges start from, where a loop goes all the way round.
-/// Where every place has an edge across it, those edges are cut there.
-pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// Where every place has an edge across it, those edges are cut there. Returns the
+/// edge that each new one was cut from.
+pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, Refusal> {
+    let mut parents = Vec::new();
     for f in 0..solid.faces.len() {
         for i in 0..2 {
             let edges = &solid.edges;
@@ -394,11 +413,13 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal>
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
             }
             for (edge, places) in cuts {
+                let before = solid.edges.len();
                 split(solid, edge, places);
+                parents.extend((before..solid.edges.len()).map(|_| edge));
             }
         }
     }
-    Ok(())
+    Ok(parents)
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.

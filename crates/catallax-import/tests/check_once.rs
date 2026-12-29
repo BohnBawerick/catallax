@@ -17,12 +17,11 @@ use catallax_import::{
         opened::{BodyView, OpenedStep, open_step},
     },
 };
-use catallax_numbers::{Decider, NumericalCheck, OperationWork, Rational, with_operation_budget};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_step::numerical::{self, LengthScale, NumericalStepOptions};
 use catallax_topology::numerical::{
-    self as n, NumericalBody, NumericalOptions,
-    tolerance::{RECORDED_USE, RECORDED_VERTEX, ReceiverProfile},
+    self as n, NumericalBody, NumericalOptions, tolerance::ReceiverProfile,
 };
 use fixture::{q, quarter};
 use topped_tube::{spline_topped_tube, unstamped, with_one_uv_curve_at_another_speed, written};
@@ -119,21 +118,9 @@ fn with_spline_edges(text: &str) -> String {
     out
 }
 
-fn names(body: &NumericalBody) -> Vec<&str> {
-    body.evidence()
-        .checks()
-        .iter()
-        .filter_map(|check| match check {
-            NumericalCheck::Samples { name, .. } => Some(name.as_str()),
-            NumericalCheck::Passed { .. } | NumericalCheck::ProvedRange { .. } => None,
-        })
-        .collect()
-}
-
 /// The quarter cylinder with one of its side planes ten nanometres off the
 /// edges that bound it. With every face on its edges the written file is
-/// exact and the certified import takes it; this one has a real gap, so the
-/// numerical import takes it.
+/// exact; this one has a real gap, so it opens with its tolerance.
 fn gapped_quarter() -> NumericalBody {
     gapped_quarter_named(&quarter().name)
 }
@@ -154,101 +141,27 @@ fn gapped_quarter_named(name: &str) -> NumericalBody {
     n::build(definition, options(), &mut Decider::default()).unwrap()
 }
 
-/// The numerical import of a file, under the default allowance.
-fn import(bytes: &[u8]) -> (NumericalBody, OperationWork) {
-    let (imported, work) = with_operation_budget(20_000_000, || {
-        catallax_import::numerical::import_step(
-            bytes,
-            &sha256_hex(bytes),
-            &StepId::new("import").unwrap(),
-            &options(),
-            &mut Decider::default(),
-        )
-    });
-    let catallax_import::numerical::StepImport::Numerical(imported) = imported.unwrap() else {
-        panic!("the gapped quarter is a numerical body");
+/// The tolerances of the one body of a file, as it opens, and what it recorded.
+fn stored(bytes: &[u8]) -> (Vec<f64>, Option<Rational>) {
+    let (opened, _) = open(bytes);
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a body with a gap: {:?}", opened.bodies()[0]);
     };
-    assert!(!work.exhausted);
-    (imported.bodies()[0].1.clone(), work)
+    let held = import.evidence().tolerances.iter();
+    let held: Vec<f64> = held.map(|entity| entity.tolerance_mm).collect();
+    assert!(!held.is_empty());
+    (held, import.bodies()[body].recorded_tolerance_mm().cloned())
 }
 
 #[test]
 fn an_analytic_file_is_reopened_with_the_tolerance_it_records() {
-    let body = gapped_quarter();
-    let (bytes, recorded) = written(&body);
+    let (bytes, recorded) = written(&gapped_quarter());
     assert!(recorded > q("0.00001"), "{recorded}");
-    let read = recorded_tolerance(&bytes).unwrap();
-    assert_eq!(read.tolerance_mm, recorded);
-    assert_eq!(read.field, RecordedField::Recorded);
-
-    let (reopened, work) = import(&bytes);
-    // Every edge end and every edge use holds the recorded tolerance under
-    // its own name, and nothing was measured.
-    let names = names(&reopened);
-    let uses: usize = reopened
-        .definition()
-        .faces
-        .iter()
-        .map(|face| face.loops.iter().map(Vec::len).sum::<usize>())
-        .sum();
-    assert_eq!(
-        names.iter().filter(|name| **name == RECORDED_USE).count(),
-        uses
-    );
-    assert_eq!(
-        names
-            .iter()
-            .filter(|name| **name == RECORDED_VERTEX)
-            .count(),
-        reopened.definition().edges.len()
-    );
-    assert!(
-        names
-            .iter()
-            .all(|name| *name == RECORDED_USE || *name == RECORDED_VERTEX),
-        "{names:?}"
-    );
-    // The recorded tolerance is taken as it is: rule T4's margin is not
-    // applied to it a second time.
-    for entity in &reopened.tolerances().entities {
-        assert_eq!(entity.tolerance_mm, recorded, "{entity:?}");
-    }
-    assert!(reopened.tolerances().warnings.is_empty());
-
-    // The control is measured: its records are distances, with no recorded
-    // name among them, and it costs more.
-    let (control, measured) = import(&unstamped(&bytes));
-    let control = self::names(&control);
-    assert!(control.contains(&"trim.edge-surface-distance"));
-    assert!(!control.contains(&RECORDED_USE) && !control.contains(&RECORDED_VERTEX));
-    assert!(
-        work.used < measured.used,
-        "recorded {} and measured {}",
-        work.used,
-        measured.used
-    );
-    println!(
-        "analytic quarter: imported with its record in {} work, measured in {} work",
-        work.used, measured.used
-    );
-
-    // Opened as the application opens a file, the same body comes back.
-    let opened = open_step(
-        &bytes,
-        &sha256_hex(&bytes),
-        &StepId::new("import").unwrap(),
-        Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let Some(BodyView::Numerical(reopened)) = opened.body(0) else {
-        panic!(
-            "the quarter reopens as a numerical body: {:?}, {:?}",
-            opened.bodies()[0].tier(),
-            opened.first_refusal()
-        );
-    };
-    assert!(self::names(reopened).contains(&RECORDED_USE));
+    reopened_at(&bytes, &recorded, "the quarter");
+    // Without its record the file is measured, and states the gap it has.
+    let (held, record) = stored(&unstamped(&bytes));
+    assert_eq!(record, None);
+    assert!(held.iter().any(|mm| (1e-5..2e-5).contains(mm)), "{held:?}");
 }
 
 #[test]
@@ -599,7 +512,7 @@ fn a_file_uv_curve_the_gap_rule_does_not_read_is_never_kept() {
 /// November 2026: no binding and no fingerprint). A file whose wall was
 /// moved by hand after export still opens with the tolerance it records, as
 /// an XT file opens with the tolerances it stores. Without its stamp the
-/// same file is measured, and a cap under the moved wall's gap refuses it.
+/// same file is measured, and states the gap.
 #[test]
 fn nothing_binds_the_record_to_the_geometry_under_it() {
     let body = n::build(quarter(), options(), &mut Decider::default()).unwrap();
@@ -632,26 +545,10 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
         )
         .into_bytes();
     assert_ne!(moved, bytes);
-    let import = |bytes: &[u8]| {
-        catallax_import::numerical::import_step(
-            bytes,
-            &sha256_hex(bytes),
-            &StepId::new("import").unwrap(),
-            &NumericalOptions {
-                tolerance_mm: q("0.0000002"),
-                vertex_tolerance_mm: None,
-            },
-            &mut Decider::default(),
-        )
-    };
-    let catallax_import::numerical::StepImport::Numerical(trusted) = import(&moved).unwrap() else {
-        panic!("the moved quarter is a numerical body");
-    };
-    for entity in &trusted.bodies()[0].1.tolerances().entities {
-        assert_eq!(entity.tolerance_mm, recorded);
-    }
-    let refusal = import(&unstamped(&moved)).unwrap_err();
-    assert!(format!("{refusal:?}").contains("tolerance"), "{refusal:?}");
+    reopened_at(&moved, &recorded, "the moved quarter");
+    let (held, record) = stored(&unstamped(&moved));
+    assert_eq!(record, None);
+    assert!(held.iter().any(|mm| *mm >= 1e-5), "{held:?}");
 }
 
 /// Every tolerance of a body reopened from a file, which must all be the one
@@ -660,12 +557,10 @@ fn reopened_at(bytes: &[u8], recorded: &Rational, what: &str) {
     let read = recorded_tolerance(bytes).unwrap_or_else(|| panic!("{what}: no record"));
     assert_eq!(&read.tolerance_mm, recorded, "{what}");
     assert_eq!(read.field, RecordedField::Recorded, "{what}");
-    let (reopened, _) = import(bytes);
-    let entities = &reopened.tolerances().entities;
-    assert!(!entities.is_empty(), "{what}");
-    for entity in entities {
-        assert_eq!(&entity.tolerance_mm, recorded, "{what}: {entity:?}");
-    }
+    let (held, record) = stored(bytes);
+    assert_eq!(record.as_ref(), Some(recorded), "{what}");
+    let recorded = recorded.to_f64_nearest().to_bits();
+    assert!(held.iter().all(|mm| mm.to_bits() == recorded), "{what}");
 }
 
 /// The stamp names the body and the receiver, and both names are a caller's

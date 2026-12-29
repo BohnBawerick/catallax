@@ -1026,6 +1026,12 @@ impl Patch {
         if cut >= to - near {
             return self.a_turn_on(i, to - from);
         }
+        // So is a knot a last digit beside the cut: it is where the cut goes.
+        let cut = self.knots[i]
+            .iter()
+            .copied()
+            .find(|knot| (knot - cut).abs() <= near)
+            .unwrap_or(cut);
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
@@ -3240,7 +3246,8 @@ mod tests {
     }
 
     /// A closed curve or surface that starts elsewhere goes on from there for one
-    /// turn and is the same all the way, also from a last digit beside its border.
+    /// turn and is the same all the way, also from a last digit beside its border or
+    /// an inner knot. No knot is there more often than a reader takes.
     #[test]
     fn a_closed_spline_goes_on_from_wherever_it_is_cut() {
         let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
@@ -3257,7 +3264,11 @@ mod tests {
         let curve = Spline::hermite(&nodes);
         let net = turned_patch(&Curve::Spline(curve.clone()), &f, [[0.0, 1.5], [low, high]]);
         let net = net.unwrap();
+        let inner = curve.knots[curve.knots.len() / 2];
         for cut in [
+            inner.next_down(),
+            inner,
+            inner.next_up(),
             low,
             low + 1e-15,
             low + 1e-9,
@@ -3268,6 +3279,16 @@ mod tests {
             high,
         ] {
             let (one, two) = (curve.rolled(cut), net.rolled(1, cut));
+            for (knots, p) in [(&one.knots, one.degree), (&two.knots[1], two.degree[1])] {
+                assert!(knots.is_sorted(), "{cut}: {knots:?}");
+                let [from, to] = [knots[0], knots[knots.len() - 1]];
+                for k in knots {
+                    let times = knots.iter().filter(|x| (*x - k).abs() < 1e-12).count();
+                    let border = [from, to].iter().any(|end| end.total_cmp(k).is_eq());
+                    let most = if border { p + 1 } else { p };
+                    assert!(times <= most, "{cut}: {k} is there {times} times");
+                }
+            }
             for [a, b] in [one.domain(), two.domain()[1]] {
                 assert!(
                     (a - cut).abs() < 1e-11 && (b - a - TAU).abs() < 1e-11,

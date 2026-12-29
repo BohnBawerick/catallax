@@ -30,16 +30,9 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
-/// The tolerance in millimetres that a result of either block states. The corner
-/// of the one is put where its three flats meet. The other keeps it, 0.003 mm off
-/// them, and says so.
-fn stated(which: &str) -> std::ops::Range<f64> {
-    if which == "numerical" {
-        0.0..1e-6
-    } else {
-        0.0029..0.01
-    }
-}
+/// The tolerance in millimetres that a result of either block states: the corner is
+/// put where its three flats meet.
+const STATED: std::ops::Range<f64> = 0.0..1e-6;
 
 struct Part {
     bytes: &'static [u8],
@@ -130,8 +123,32 @@ fn edge(faces: [&str; 2]) -> Value {
 }
 
 /// The volume inside the display mesh, which is close on these parts.
+/// Every edge of a result says how far it is from its faces, and none is farther
+/// than the result states.
+fn told(opened: &OpenedStep) {
+    for i in 0..opened.bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+            continue;
+        };
+        let body = import.bodies()[body].definition();
+        let most = 1.5 * body.maximum_tolerance_mm().to_f64_nearest() + 1e-6;
+        let gaps = opened.gaps(i).expect("what the step measured");
+        assert_eq!(gaps.len(), body.edges().len());
+        for (gap, edge) in gaps.iter().zip(body.edges()) {
+            assert_eq!(gap.edge, edge.name);
+            assert_eq!(gap.faces.is_empty(), edge.degenerate, "{gap:?}");
+            let widest = gap.faces.iter().map(|face| &face.widest);
+            assert!(
+                widest.chain(&gap.corner).all(|g| g.gap_mm <= most),
+                "{gap:?}"
+            );
+        }
+    }
+}
+
 fn volume(result: &TolerantEvaluation) -> f64 {
     let opened = result.opened();
+    told(opened);
     let options = catallax_mesh::preview::PreviewOptions {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..Default::default()
@@ -170,11 +187,8 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ("sampled", SAMPLED, SAMPLED_FACES),
     ] {
         let part = part(bytes);
-        assert!(match part.opened.body(0) {
-            Some(BodyView::Numerical(_)) => which == "numerical",
-            Some(BodyView::Tolerant { .. }) => which == "sampled",
-            _ => false,
-        });
+        // Opening puts the corner where its flats meet, and says so.
+        assert_eq!(part.opened.bodies()[0].changes().len(), 1);
         let cut = [
             block("tool", [5, -9, 3], [3, 4, 4]),
             boolean("cut", "subtract", "part", "tool"),
@@ -210,10 +224,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(
-                stated(which).contains(&tolerance),
-                "{which} {name}: {tolerance}"
-            );
+            assert!(STATED.contains(&tolerance), "{which} {name}: {tolerance}");
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
             let ratio = volume(&result) / expected;
             assert!((ratio - 1.0).abs() < 3e-4, "{which} {name}: {ratio}");
@@ -1647,7 +1658,7 @@ fn a_hole_goes_where_a_person_puts_it() {
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
             let tolerance = result.tolerance_mm().to_f64_nearest();
-            assert!(stated(which).contains(&tolerance), "{name}: {tolerance}");
+            assert!(STATED.contains(&tolerance), "{name}: {tolerance}");
             let solid =
                 EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
             let found = whole - volume_along(&solid);
@@ -1926,7 +1937,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!(stated("numerical").contains(&report.tolerance_mm));
+        assert!(STATED.contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -2372,16 +2383,21 @@ fn a_round_says_where_its_body_touches_itself() {
 }
 
 /// An import that no step changed is its file as it opened, whatever kind
-/// its bodies are: every body, every edge and every face of the file has its
-/// entry, and a face that the opening joined from several of the file's has
-/// one for each of them.
+/// its bodies are: every body and every face of the file has its entry, as every
+/// edge has of a body that is not exact, and a face that the opening joined from
+/// several of the file's has one for each of them.
 #[test]
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
         assert_eq!(result.views().count(), 1, "{which}");
         assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
-        assert_eq!(result.edge_names().count(), edges, "{which}");
+        let named = if result.bodies().next().is_some() {
+            edges
+        } else {
+            0
+        };
+        assert_eq!(result.edge_names().count(), named, "{which}");
         assert_eq!(result.face_origins().len(), 7, "{which}");
     }
     // A ball on a block is written in parts, which open as one face.

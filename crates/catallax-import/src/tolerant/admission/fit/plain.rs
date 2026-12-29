@@ -14,6 +14,7 @@
 //! unmeasured (decision Q9): every trace comes from the 3D curve.
 
 use super::*;
+use crate::tolerant::gaps::{EdgeGap, Gap};
 use crate::tolerant::plain::{Meter, Place, PlainCurve, PlainReader, PlainSurface, Widest, widest};
 
 struct Edge {
@@ -308,14 +309,14 @@ fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &m
         .any(|trace| surface.on_axis(trace.points[0].point_mm))
 }
 
-/// [`super::check_body`] for the plain pass.
+/// [`super::check_body`] for the plain pass, with each edge's gaps.
 pub(in super::super) fn check_body(
     context: &mut Context<'_>,
     reader: &mut PlainReader<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
     dec: &mut Decider,
-) -> Result<TolerantCounts, Error> {
+) -> Result<(TolerantCounts, Vec<EdgeGap>), Error> {
     context.stage = super::super::NativeStage::ManifoldIncidence;
     let counts = manifold(body, dec)?;
     context.stage = super::super::NativeStage::CurveFit;
@@ -323,6 +324,9 @@ pub(in super::super) fn check_body(
     let mut tolerances = Tolerances::of(body)?;
     let vertices = tolerances.points.clone();
     let mut edges = Vec::with_capacity(body.edges.len());
+    let mut gaps: Vec<EdgeGap> = (body.edges.iter())
+        .map(|edge| EdgeGap::unmeasured(&edge.name))
+        .collect();
     for index in 0..body.edges.len() {
         if !tolerances.active[index] {
             edges.push(None);
@@ -336,6 +340,10 @@ pub(in super::super) fn check_body(
         }
         for (end, vertex) in [0, STATIONS].into_iter().zip(body.edges[index].vertices) {
             let residual = gap(read.points[end].1, vertices[vertex]);
+            gaps[index].ends(Gap {
+                gap_mm: residual,
+                at_mm: vertices[vertex].point_mm,
+            });
             accumulator.measure(residual)?;
             tolerances.vertices[vertex].measure(residual)?;
         }
@@ -423,6 +431,10 @@ pub(in super::super) fn check_body(
                         .map(|end| {
                             let vertex = body.edges[usage.edge].vertices[end];
                             let residual = gap(there, vertices[vertex]);
+                            gaps[usage.edge].ends(Gap {
+                                gap_mm: residual,
+                                at_mm: vertices[vertex].point_mm,
+                            });
                             tolerances.vertices[vertex].measure(residual)?;
                             Ok::<_, Error>(residual)
                         })
@@ -443,10 +455,7 @@ pub(in super::super) fn check_body(
                     });
                 }
                 let widest = if side {
-                    Widest {
-                        gap: places.iter().map(|place| place.gap).fold(0.0, f64::max),
-                        places: 0,
-                    }
+                    Widest::of(&places)
                 } else {
                     widest(
                         &edge.curve,
@@ -458,6 +467,13 @@ pub(in super::super) fn check_body(
                 };
                 meter.charge(dec)?;
                 let residual = widest.gap;
+                gaps[usage.edge].meets(
+                    &face.name,
+                    Gap {
+                        gap_mm: residual,
+                        at_mm: edge.curve.point(widest.t, &mut meter).0,
+                    },
+                );
                 tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;
                 fit_residual = fit_residual.max(residual);
                 tolerances.edges[usage.edge].samples += widest.places;
@@ -512,5 +528,6 @@ pub(in super::super) fn check_body(
             "The tolerances are the widest gaps measured, at {measured} points of the body's edges. Nothing is proved between the points."
         ),
     });
-    tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)
+    let counts = tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)?;
+    Ok((counts, gaps))
 }

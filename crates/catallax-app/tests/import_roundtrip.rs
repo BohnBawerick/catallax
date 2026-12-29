@@ -1,7 +1,7 @@
 //! Self-authored STEP bytes through the same import and recipe entries as SolidDraft.
 use catallax_app::build_incremental_with_files;
 use catallax_features::ImportFiles;
-use catallax_import::{ImportOptions, apply, propose, read_step, rebuild, sha256_hex};
+use catallax_import::{apply, read_step, rebuild, sha256_hex};
 use catallax_measure::{Accuracy, bounding_box, volume};
 use catallax_mesh::MeshOptions;
 use catallax_numbers::{Decider, Outcome, Rational};
@@ -19,8 +19,7 @@ fn recipe(hash: &str) -> Recipe {
             "steps": [{
                 "id": "part", "op": "import_step",
                 "file": {"name": "self.step", "sha256": hash},
-                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
-                "decisions": {}
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}
             }],
             "result": "part"
         })
@@ -42,24 +41,16 @@ fn roundtrip(original: &Model, body: BodyId, faces: usize, diagonal: f64) {
     .value;
     assert!(export.max_deviation <= StepOptions::default().curve_tolerance);
     let hash = sha256_hex(&source);
-    let options = ImportOptions::default();
-    let proposals = propose(&source, &options).unwrap();
-    assert!(
-        proposals.proposals.is_empty(),
-        "a clean export needs no repair"
-    );
     let mut model = Model::new();
     let step = StepId::new("part").unwrap();
-    let imported = apply(&mut model, &source, "self.step", &options, &[], Some(&step)).unwrap();
-    assert!(imported.left_open.is_empty());
+    let imported = apply(&mut model, &source, "self.step", Some(&step)).unwrap();
     assert_eq!(imported.bodies.len(), 1);
-    assert!(imported.record.changes.is_empty());
     assert!(
         imported.derivative.is_none(),
         "an exact import must not move geometry"
     );
     let record = serde_json::from_str(&serde_json::to_string(&imported.record).unwrap()).unwrap();
-    let reopened = rebuild(&mut Model::new(), &source, &options, &record, Some(&step)).unwrap();
+    let reopened = rebuild(&mut Model::new(), &source, &record, Some(&step)).unwrap();
     assert_eq!(reopened.record, imported.record);
 
     let definition = recipe(&hash);
@@ -225,17 +216,8 @@ fn roundtrip(original: &Model, body: BodyId, faces: usize, diagonal: f64) {
     let written = read_step(&output).unwrap();
     assert_eq!(written.solids.len(), 1);
     assert_eq!(written.solids[0].faces.len(), faces);
-    let checked = apply(
-        &mut Model::new(),
-        &output,
-        "reexport.step",
-        &options,
-        &[],
-        None,
-    )
-    .unwrap();
+    let checked = apply(&mut Model::new(), &output, "reexport.step", None).unwrap();
     assert_eq!(checked.bodies.len(), 1);
-    assert!(checked.left_open.is_empty());
 }
 
 #[test]

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
+use catallax_topology::{BodyId, BodyKind, FaceStyle, Model, numerical as n};
 
 use super::{
     admission,
@@ -572,8 +572,26 @@ fn opened_body(
     angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    match opened.body(index) {
-        Some(BodyView::Tolerant { import, body }) => read::source_body(
+    let view = opened.body(index);
+    let sheet = match &view {
+        Some(BodyView::Certified { model, body }) => model.body(*body).kind == BodyKind::Surface,
+        Some(BodyView::Tolerant { import, body }) => {
+            import.bodies()[*body].kind() == BodyKind::Surface
+        }
+        _ => true,
+    };
+    if sheet {
+        return Err(refuse(
+            "tolerant.open",
+            "the imported body is not a closed solid",
+        ));
+    }
+    let read = match view {
+        Some(BodyView::Tolerant { import, body }) => Some((import, body)),
+        _ => opened.read_otherwise(index),
+    };
+    match read {
+        Some((import, body)) => read::source_body(
             import.bodies()[body].definition(),
             import.parsed_source(),
             import.source().mm_per_unit(),
@@ -581,17 +599,7 @@ fn opened_body(
             origin,
             dec,
         ),
-        Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
-            Err(refusal) if refusal.code == "tolerant.geometry" => {
-                source_part(opened, index, origin, angles, dec)
-            }
-            read => read,
-        },
-        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, angles, dec),
-        Some(BodyView::Surfaces { .. }) | None => Err(refuse(
-            "tolerant.open",
-            "the imported body is not a closed solid",
-        )),
+        _ => source_part(opened, index, origin, angles, dec),
     }
 }
 

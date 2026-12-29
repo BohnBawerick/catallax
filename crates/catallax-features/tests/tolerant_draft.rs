@@ -1,0 +1,357 @@
+//! Draft on a part that is not exact (RECIPE.md section 4.10).
+//!
+//! Every volume is worked out by hand: the area of the section at each height,
+//! summed over the height.
+use catallax_features::{
+    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
+};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, Draft, EditSolid};
+use catallax_import::tolerant::opened::open_step;
+use catallax_numbers::Decider;
+use catallax_recipe::{EdgeSelection, FaceRef, Recipe, StepId};
+use serde_json::{Value, json};
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+#[path = "../../catallax-import/tests/common/step_file.rs"]
+mod step_file;
+
+/// A 20 x 16 x 6 mm block with a 6 mm bore, one corner 0.003 mm off its faces.
+const LOOSE: &[u8] = include_bytes!("fixtures/bored-block.step");
+
+/// The solid of one recipe step, with its faces' names.
+fn made(step: &Value) -> EditSolid {
+    let recipe = json!({"format": catallax_recipe::FORMAT, "name": "made",
+        "steps": [step], "result": step["id"]});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    EditSolid::of_model(&built.model, built.result, dec).unwrap()
+}
+
+fn block(id: &str, at: [&str; 3], size: [&str; 3]) -> EditSolid {
+    made(&json!({"id": id, "op": "block", "size": size,
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}}))
+}
+
+fn rod(id: &str, at: [&str; 3], radius: &str, height: &str) -> EditSolid {
+    made(
+        &json!({"id": id, "op": "cylinder", "radius": radius, "height": height,
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": at}}),
+    )
+}
+
+/// The faces of a body whose names, written out, a rule takes.
+fn named(solid: &EditSolid, takes: impl Fn(&str) -> bool) -> Vec<FaceRef> {
+    let mut all = Vec::new();
+    for origins in solid.origins() {
+        let origin = serde_json::to_value(&origins[0]).unwrap();
+        if takes(&origin.to_string()) {
+            all.push(serde_json::from_value(json!({"face": origin})).unwrap());
+        }
+    }
+    assert!(!all.is_empty());
+    all
+}
+
+fn sides(solid: &EditSolid) -> Vec<FaceRef> {
+    named(solid, |name| {
+        !name.contains("start") && !name.contains("end")
+    })
+}
+
+/// Up from a plane square to the pull at a height.
+fn up(z: f64, degrees: f64) -> Draft {
+    Draft {
+        pull: [0.0, 0.0, 1.0],
+        neutral: [[0.0, 0.0, z], [0.0, 0.0, 1.0]],
+        degrees,
+    }
+}
+
+/// The volume of a drafted body, read from the file it is written to.
+fn volume(solid: &EditSolid) -> f64 {
+    let dec = &mut Decider::default();
+    let published = solid.publish(dec).unwrap();
+    assert!(published.tolerance_mm.to_f64_nearest() < 1e-4);
+    let step = StepId::new("again").unwrap();
+    let again = EditSolid::of_opened(&published.opened, &step, None, dec).unwrap();
+    again.weigh(1e-9, dec).unwrap().volume.value
+}
+
+/// The sum of a section's area over the height, by Simpson's rule in many steps.
+fn summed(area: impl Fn(f64) -> f64, [low, high]: [f64; 2]) -> f64 {
+    let n = 20_000;
+    let h = (high - low) / f64::from(n);
+    let one = |k: i32| {
+        let z = low + f64::from(k) * h;
+        (area(z) + 4.0 * area(z + 0.5 * h) + area(z + h)) * h / 6.0
+    };
+    (0..n).map(one).sum()
+}
+
+fn near(name: &str, found: f64, right: f64) {
+    assert!(
+        (found - right).abs() <= 1e-6 * right.abs(),
+        "{name}: {found} for {right}"
+    );
+}
+
+fn drafted(solid: &EditSolid, faces: &[FaceRef], draft: &Draft) -> EditSolid {
+    solid
+        .draft(faces, draft, None, &mut Decider::default())
+        .unwrap_or_else(|why| panic!("{draft:?}: {why:?}"))
+}
+
+fn slope(degrees: f64) -> f64 {
+    degrees.to_radians().tan()
+}
+
+/// Straight and round walls, about a plane below, through and above the part.
+#[test]
+fn walls_lean_about_the_neutral_plane() {
+    let plain = block("box", ["0", "0", "0"], ["20", "16", "6"]);
+    let bored = plain
+        .boolean(
+            &rod("bore", ["10", "8", "-1"], "3", "8"),
+            BooleanKind::Subtract,
+            &mut Decider::default(),
+        )
+        .unwrap();
+    for (height, degrees) in [
+        (0.0, 5.0),
+        (3.0, 5.0),
+        (6.0, 5.0),
+        (0.0, -5.0),
+        (3.0, -12.5),
+    ] {
+        let t = slope(degrees);
+        let draft = up(height, degrees);
+        let name = format!("{degrees} degrees from {height}");
+        let block = |z: f64| {
+            let d = t * (z - height);
+            (20.0 - 2.0 * d) * (16.0 - 2.0 * d)
+        };
+        let all = sides(&bored);
+        let outside = named(&bored, |name| name.contains("box") && name.contains("side"));
+        let bore = named(&bored, |name| name.contains("bore"));
+        let straight = summed(|z| block(z) - 9.0 * PI, [0.0, 6.0]);
+        near(&name, volume(&drafted(&bored, &outside, &draft)), straight);
+        // The bore's wall leans into the material too.
+        let cone = |z: f64| PI * (3.0 + t * (z - height)).powi(2);
+        let both = summed(|z| block(z) - cone(z), [0.0, 6.0]);
+        near(&name, volume(&drafted(&bored, &all, &draft)), both);
+        let alone = summed(|z| 320.0 - cone(z), [0.0, 6.0]);
+        near(&name, volume(&drafted(&bored, &bore, &draft)), alone);
+    }
+}
+
+/// Walls that go on into each other through rounded corners still do.
+#[test]
+fn rounded_corners_go_along_with_their_walls() {
+    let dec = &mut Decider::default();
+    let plain = block("box", ["0", "0", "0"], ["20", "16", "6"]);
+    let names: Vec<Value> = sides(&plain)
+        .iter()
+        .map(|face| serde_json::to_value(face).unwrap()["face"].clone())
+        .collect();
+    assert_eq!(names.len(), 4);
+    let mut pairs = Vec::new();
+    for i in 0..4 {
+        for j in 0..i {
+            pairs.push(json!([{"between": [names[i], names[j]]}]));
+        }
+    }
+    // Two of the six pairs are opposite walls, which share no edge.
+    let mut round = plain;
+    let mut corners = 0;
+    for pair in pairs {
+        let edges: EdgeSelection = serde_json::from_value(pair).unwrap();
+        let step = StepId::new(format!("round{corners}")).unwrap();
+        if let Ok(next) = round.blend(&edges, Blend::Round(3.0), false, &step, dec) {
+            round = next;
+            corners += 1;
+        }
+    }
+    assert_eq!(corners, 4);
+    let walls = named(&round, |name| {
+        name.contains("blend") || !name.contains("start") && !name.contains("end")
+    });
+    assert_eq!(walls.len(), 8);
+    for degrees in [3.0, -3.0] {
+        let area = |z: f64| {
+            let d = slope(degrees) * z;
+            (20.0 - 2.0 * d) * (16.0 - 2.0 * d) - (4.0 - PI) * (3.0 - d).powi(2)
+        };
+        let found = volume(&drafted(&round, &walls, &up(0.0, degrees)));
+        near("rounded", found, summed(area, [0.0, 6.0]));
+    }
+}
+
+/// A bevel that a wall passes is gone, and so is a top that four walls close over.
+#[test]
+fn what_a_wall_passes_is_gone() {
+    let dec = &mut Decider::default();
+    let t: f64 = 0.3;
+    let plain = block("box", ["0", "0", "0"], ["20", "16", "6"]);
+    let top = named(&plain, |name| name.contains("end"));
+    let front = sides(&plain);
+    let edge = json!([{"between": [
+        serde_json::to_value(&top[0]).unwrap()["face"],
+        serde_json::to_value(&front[0]).unwrap()["face"]]}]);
+    let edge: EdgeSelection = serde_json::from_value(edge).unwrap();
+    let step = StepId::new("bevel").unwrap();
+    let bevelled = plain
+        .blend(&edge, Blend::Bevel([1.0, 1.0]), false, &step, dec)
+        .unwrap();
+    let found = volume(&drafted(
+        &bevelled,
+        &front[..1],
+        &up(0.0, t.atan().to_degrees()),
+    ));
+    // The wall is one of the two kinds of side.
+    let right = [20.0, 16.0].map(|long| 1920.0 - long * t * 18.0);
+    assert!(
+        right.iter().any(|v| (found - v).abs() < 1e-3),
+        "{found} for {right:?}"
+    );
+
+    let cube = block("cube", ["0", "0", "0"], ["10", "10", "6"]);
+    let tip = drafted(&cube, &sides(&cube), &up(0.0, 45.0));
+    near("pyramid", volume(&tip), 500.0 / 3.0);
+    // Four walls meet at the tip. Where one of them leans otherwise, they meet in
+    // two corners with an edge between.
+    let walls = sides(&tip);
+    for degrees in [50.0, 40.0] {
+        let c = slope(degrees);
+        let end = (10.0 / (1.0 + c)).min(5.0);
+        let area = |z: f64| (10.0 - 2.0 * z) * (10.0 - z - c * z);
+        let found = volume(&drafted(&tip, &walls[..1], &up(0.0, degrees)));
+        near("one wall of four", found, summed(area, [0.0, end]));
+    }
+}
+
+/// A wall that goes through a bore behind it opens the bore.
+#[test]
+fn a_wall_opens_the_bore_behind_it() {
+    let bored = block("box", ["0", "0", "0"], ["20", "20", "6"])
+        .boolean(
+            &rod("bore", ["2.5", "10", "-1"], "2", "8"),
+            BooleanKind::Subtract,
+            &mut Decider::default(),
+        )
+        .unwrap();
+    let degrees = 0.2f64.atan().to_degrees();
+    let mut found: Vec<f64> = named(&bored, |name| name.contains("box") && name.contains("side"))
+        .iter()
+        .map(|wall| {
+            volume(&drafted(
+                &bored,
+                std::slice::from_ref(wall),
+                &up(0.0, degrees),
+            ))
+        })
+        .collect();
+    found.sort_by(f64::total_cmp);
+    // Three walls keep clear of the bore. What the fourth takes away it takes from
+    // the bore too.
+    let clear = 6.0 * (400.0 - 4.0 * PI) - 20.0 * 0.2 * 18.0;
+    let passed = summed(
+        |z| {
+            let h: f64 = 2.5 - 0.2 * z;
+            if h >= 2.0 {
+                return 0.0;
+            }
+            4.0 * (h / 2.0).acos() - h * (4.0 - h * h).sqrt()
+        },
+        [0.0, 6.0],
+    );
+    for v in &found[..3] {
+        near("clear of the bore", *v, clear);
+    }
+    near("into the bore", found[3], clear + passed);
+}
+
+/// About a plane that is not square to the pull a round wall is no cone.
+#[test]
+fn a_round_wall_leans_about_a_slanted_plane() {
+    let disc = rod("disc", ["0", "0", "0"], "8", "2");
+    let draft = Draft {
+        pull: [0.0, 0.0, 1.0],
+        neutral: [[0.0, 0.0, 1.0], [1.0, 2.0, 8.0]],
+        degrees: 45.0,
+    };
+    // From the axis the wall is 9 - z - cos u - 2 sin u away.
+    let found = volume(&drafted(&disc, &sides(&disc), &draft));
+    near("slanted", found, 401.0 * PI / 3.0);
+}
+
+/// A recipe goes on from an opened part with a loose corner, and the result opens
+/// again from its own file.
+#[test]
+fn an_opened_part_takes_a_draft() {
+    let dec = &mut Decider::default();
+    let sha256 = catallax_import::sha256_hex(LOOSE);
+    let step = StepId::new("part").unwrap();
+    let opened = Arc::new(open_step(LOOSE, &sha256, &step, Default::default(), dec).unwrap());
+    let solid = EditSolid::of_opened(&opened, &step, None, dec).unwrap();
+    let whole = volume(&solid);
+    let build = |face: &FaceRef, angle: &str| {
+        let recipe = json!({
+            "format": catallax_recipe::FORMAT, "name": "part", "result": "draft",
+            "steps": [
+                {"id": "part", "op": "import_step",
+                    "file": {"name": "part.step", "sha256": sha256},
+                    "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+                {"id": "draft", "op": "draft", "body": "part", "faces": [face],
+                    "pull": ["0", "0", "1"], "angle": angle,
+                    "neutral": {"point": ["0", "0", "0"], "normal": ["0", "0", "1"]}}]});
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let files = ImportFiles::from([(sha256.clone(), LOOSE)]);
+        let opened = OpenedFiles::from([(sha256.clone(), Arc::clone(&opened))]);
+        evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
+    };
+    let mut walls = [0; 3];
+    for face in named(&solid, |_| true) {
+        match build(&face, "5") {
+            Ok(EvaluationOutcome::Tolerant(result)) => {
+                let again = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
+                let lost = whole - again.weigh(1e-9, dec).unwrap().volume.value;
+                // A wall 20 or 16 mm long, or the bore's.
+                let t = slope(5.0);
+                let bore = summed(|z| PI * ((3.0 + t * z).powi(2) - 9.0), [0.0, 6.0]);
+                let all = [20.0 * t * 18.0, 16.0 * t * 18.0, bore];
+                let k = all.iter().position(|v| (lost - v).abs() < 0.2);
+                walls[k.unwrap_or_else(|| panic!("{lost} for {all:?}"))] += 1;
+            }
+            // The base and the top lie square to the pull.
+            Err(why) => assert!(
+                format!("{why:?}").contains("parallel-face-normal"),
+                "{why:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(walls, [2, 2, 1]);
+}
+
+/// A draft with no result says why in terms of the part.
+#[test]
+fn a_draft_that_has_no_shape_is_refused() {
+    let plain = block("box", ["0", "0", "0"], ["20", "16", "6"]);
+    let dec = &mut Decider::default();
+    let mut code =
+        |faces: &[FaceRef], draft: &Draft| plain.draft(faces, draft, None, dec).unwrap_err().code;
+    let walls = sides(&plain);
+    let base = named(&plain, |name| name.contains("start"));
+    assert_eq!(code(&base, &up(0.0, 5.0)), "draft.parallel-face-normal");
+    assert_eq!(code(&walls, &up(0.0, 90.0)), "draft.angle");
+    // No part of the body comes to the plane, so none is kept.
+    assert_eq!(code(&walls, &up(-3.0, 5.0)), "tolerant.empty");
+    let beside = Draft {
+        pull: [0.0, 0.0, 1.0],
+        neutral: [[-5.0, -5.0, 0.0], [1.0, 0.0, 0.0]],
+        degrees: 5.0,
+    };
+    assert_eq!(code(&walls, &beside), "draft.missing-neutral");
+}

@@ -101,9 +101,11 @@ struct Rim {
 }
 
 /// A surface that a corner stays on, and how far it has been moved.
-struct Hold {
+pub(super) struct Hold {
     surface: Arc<Surface>,
     shift: V,
+    /// How far from the surface the corner stays, on the side of its normal.
+    rest: f64,
     /// Where the last foot was: the next one is beside it.
     seed: Cell<Option<Uv>>,
 }
@@ -113,7 +115,15 @@ impl Hold {
         Self {
             surface: Arc::clone(surface),
             shift,
+            rest: 0.0,
             seed: Cell::new(None),
+        }
+    }
+    /// A surface that a corner stays a distance from.
+    pub fn beside(surface: &Arc<Surface>, rest: f64) -> Self {
+        Self {
+            rest,
+            ..Self::new(surface, [0.0; 3])
         }
     }
     fn off(&self, p: V) -> (f64, V) {
@@ -121,7 +131,7 @@ impl Hold {
         if matches!(*self.surface, Surface::Patch(_)) {
             self.seed.set(Some(foot.uv));
         }
-        (foot.signed, foot.normal)
+        (foot.signed - self.rest, foot.normal)
     }
 }
 
@@ -129,7 +139,7 @@ impl Hold {
 /// far it is off them. Along what they share the point stays where it is, and
 /// so it does between two that are nearly level with each other, as long as it
 /// can be on both without going far.
-fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
+pub(super) fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
     let off = |p: V| {
         let all = holds.iter().map(|hold| hold.off(p).0.abs());
         all.fold(0.0, f64::max)
@@ -1186,23 +1196,23 @@ struct Step {
 }
 
 /// In how many steps a corner is followed.
-const STEPS: i32 = 8;
+pub(super) const STEPS: i32 = 8;
 
-fn share(k: i32) -> f64 {
+pub(super) fn share(k: i32) -> f64 {
     f64::from(k) / f64::from(STEPS)
 }
 
 /// An edge where it is now: its curve and the parameters at the start and the
 /// end of the way the moved face goes along it.
 #[derive(Clone)]
-struct Run {
-    curve: Arc<Curve>,
-    from: f64,
-    to: f64,
+pub(super) struct Run {
+    pub curve: Arc<Curve>,
+    pub from: f64,
+    pub to: f64,
 }
 
 impl Run {
-    fn of(e: &Edge, forward: bool) -> Self {
+    pub fn of(e: &Edge, forward: bool) -> Self {
         let [from, to] = if forward {
             e.range
         } else {
@@ -1239,14 +1249,14 @@ enum Other {
 }
 
 /// An edge, or some one after another on one curve, that is placed anew.
-struct Old {
-    run: Run,
-    tol: f64,
-    closed: bool,
+pub(super) struct Old {
+    pub run: Run,
+    pub tol: f64,
+    pub closed: bool,
 }
 
 impl Old {
-    fn middle(&self) -> f64 {
+    pub fn middle(&self) -> f64 {
         0.5 * (self.run.from + self.run.to)
     }
     fn samples(&self) -> Vec<f64> {
@@ -1257,6 +1267,86 @@ impl Old {
         at.extend(self.run.curve.samples([from.min(to), from.max(to)]));
         at
     }
+}
+
+/// The curve that two surfaces share in the new place of an old edge, from one of
+/// its new ends to the other, by way of a point beside the middle. A closed one
+/// is looked for as far round the old one as `room` says and starts within
+/// `give` of its corner. `None` where they share none.
+pub(super) fn anew(
+    own: &Surface,
+    other: &Surface,
+    old: &Old,
+    ends: [V; 2],
+    near: V,
+    [room, give]: [f64; 2],
+    dec: &mut Decider,
+) -> Result<Option<Run>, Refusal> {
+    let mut place = super::geom::Bounds::EMPTY;
+    if old.closed {
+        for t in &old.samples() {
+            place.take(old.run.curve.point(*t));
+        }
+        place.take(near);
+        place.take(ends[0]);
+        let place = place.grown(room + 0.5 * place.size());
+        let found = sections(own, other, &place, &[], dec)?.curves;
+        let best = found
+            .into_iter()
+            .filter(|s| s.closed)
+            .map(|s| {
+                let t = s.curve.project(ends[0], 0.5 * (s.range[0] + s.range[1]));
+                (dist(s.curve.point(t), ends[0]), t, s)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, t, s)) = best.filter(|best| best.0 <= give) else {
+            return Ok(None);
+        };
+        let turn = s.range[1] - s.range[0];
+        let (next, start) = match s.curve {
+            Curve::Spline(c) => {
+                let [low, high] = c.domain();
+                let inside = t > low + 1e-9 * turn && t < high - 1e-9 * turn;
+                let c = if inside { c.rolled(t) } else { c };
+                let start = c.domain()[0];
+                (Curve::Spline(c), start)
+            }
+            next => (next, t),
+        };
+        let same = next
+            .tangent(next.project(near, start))
+            .zip(old.run.curve.tangent(old.middle()))
+            .is_none_or(|(a, b)| dot(a, b) > 0.0);
+        let run = if same == (old.run.to > old.run.from) {
+            [start, start + turn]
+        } else {
+            [start + turn, start]
+        };
+        return Ok(Some(Run {
+            curve: Arc::new(next),
+            from: run[0],
+            to: run[1],
+        }));
+    }
+    for p in [ends[0], ends[1], near] {
+        place.take(p);
+    }
+    let place = place.grown(0.5 * place.size() + 1e-3);
+    let mut found = None;
+    if has_closed_form(own, other, &place) {
+        found = shared(own, other, ends, near, dec)?.map(|(curve, range, turned)| {
+            let [a, b] = if turned { [range[1], range[0]] } else { range };
+            (curve, a, b)
+        });
+    }
+    if found.is_none() {
+        found = between(own, other, ends, near, dec)?.map(|s| (s.curve, s.range[0], s.range[1]));
+    }
+    Ok(found.map(|(curve, from, to)| Run {
+        curve: Arc::new(curve),
+        from,
+        to,
+    }))
 }
 
 /// Rims one after another beside one face, with one new edge.
@@ -2043,78 +2133,12 @@ impl Build<'_, '_> {
             ];
             near = settle(near, &holds, self.of.far()).0;
         }
-        if old.closed {
-            // An edge that has gone through one point is the other way round.
-            if dot(sub(near, ends[0]), sub(middle, starts[0])) <= 0.0 {
-                return Err(closes());
-            }
-            let mut place = super::geom::Bounds::EMPTY;
-            for t in &samples {
-                place.take(curve.point(*t));
-            }
-            place.take(near);
-            place.take(ends[0]);
-            let place = place.grown(2.0 * self.of.by.abs() + 0.5 * place.size());
-            let found = sections(own, &other, &place, &[], dec)?.curves;
-            let best = found
-                .into_iter()
-                .filter(|s| s.closed)
-                .map(|s| {
-                    let t = s.curve.project(ends[0], 0.5 * (s.range[0] + s.range[1]));
-                    (dist(s.curve.point(t), ends[0]), t, s)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            let Some((_, t, s)) = best.filter(|best| best.0 <= self.of.give()) else {
-                return Err(missed());
-            };
-            let turn = s.range[1] - s.range[0];
-            let (next, start) = match s.curve {
-                Curve::Spline(c) => {
-                    let [low, high] = c.domain();
-                    let inside = t > low + 1e-9 * turn && t < high - 1e-9 * turn;
-                    let c = if inside { c.rolled(t) } else { c };
-                    let start = c.domain()[0];
-                    (Curve::Spline(c), start)
-                }
-                next => (next, t),
-            };
-            let same = next
-                .tangent(next.project(near, start))
-                .zip(curve.tangent(old.middle()))
-                .is_none_or(|(a, b)| dot(a, b) > 0.0);
-            let run = if same == (to > from) {
-                [start, start + turn]
-            } else {
-                [start + turn, start]
-            };
-            return Ok(Run {
-                curve: Arc::new(next),
-                from: run[0],
-                to: run[1],
-            });
+        // An edge that has gone through one point is the other way round.
+        if old.closed && dot(sub(near, ends[0]), sub(middle, starts[0])) <= 0.0 {
+            return Err(closes());
         }
-        let mut place = super::geom::Bounds::EMPTY;
-        for p in [ends[0], ends[1], near] {
-            place.take(p);
-        }
-        let place = place.grown(0.5 * place.size() + 1e-3);
-        let mut found = None;
-        if has_closed_form(own, &other, &place) {
-            found = shared(own, &other, ends, near, dec)?.map(|(curve, range, turned)| {
-                let [a, b] = if turned { [range[1], range[0]] } else { range };
-                (curve, a, b)
-            });
-        }
-        if found.is_none() {
-            found =
-                between(own, &other, ends, near, dec)?.map(|s| (s.curve, s.range[0], s.range[1]));
-        }
-        let (curve, from, to) = found.ok_or_else(missed)?;
-        Ok(Run {
-            curve: Arc::new(curve),
-            from,
-            to,
-        })
+        let room = 2.0 * self.of.by.abs();
+        anew(own, &other, old, ends, near, [room, self.of.give()], dec)?.ok_or_else(missed)
     }
 
     /// The edges of some rims as one, where they lie on one curve.

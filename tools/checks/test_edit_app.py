@@ -116,6 +116,41 @@ class ReleasedSourceTests(unittest.TestCase):
             self.assertTrue(runner.load_known_over_budget(runner.KNOWN_OVER_BUDGET))
 
 
+    def test_a_revision_brings_the_patches_its_interface_needs(self):
+        patches = sorted((ROOT / 'ci/edit-app/patches').glob('*.patch'))
+        for patch in patches:
+            change = ROOT / 'docs/interface-changes' / f'{patch.stem}.md'
+            self.assertIn(f'../../ci/edit-app/patches/{patch.name}', change.read_text(), patch.name)
+        with tempfile.TemporaryDirectory() as directory:
+            app, main = Path(directory) / 'app', Path(directory) / 'main'
+            shutil.copytree(self.app, app)
+            main.mkdir()
+            original = edit_speed.prepare(app, 1_800_000_000)
+            edit_speed.depend_on(app, original, main, 'a' * 40)
+            plain = git(app, 'diff')
+            # Main has no patch before the change lands: the application stays as it is.
+            self.assertEqual(edit_speed.adapt(app, main), [])
+            self.assertEqual(git(app, 'diff'), plain)
+            self.assertEqual(edit_speed.adapt(app, ROOT), [patch.name for patch in patches])
+            self.assertEqual(git(app, 'diff') == plain, not patches)
+
+    def test_a_patch_that_no_longer_fits_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app, root = Path(directory) / 'app', Path(directory) / 'root'
+            shutil.copytree(self.app, app)
+            (root / 'ci/edit-app/patches').mkdir(parents=True)
+            (root / 'ci/edit-app/patches/2026-01-01-gone.patch').write_text(
+                '--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1 +1 @@\n-not in the file\n+anything\n')
+            run = subprocess.run
+
+            def quiet(*args, **kwargs):
+                return run(*args, **kwargs, stderr=subprocess.DEVNULL)
+
+            with mock.patch.object(edit_speed.subprocess, 'run', quiet):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    edit_speed.adapt(app, root)
+
+
 class RefusedPackTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

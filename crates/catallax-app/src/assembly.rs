@@ -17,7 +17,8 @@ use catallax_numbers::{
 use catallax_topology::Model;
 
 use crate::queries::{
-    BodyRelation, MaterialBounds, QueryRefusal, query, query_refusal, relation_within_bounds,
+    BodyRelation, MaterialBounds, QueryRefusal, contact_tolerance, material_relation, query,
+    query_refusal,
 };
 
 /// Which proven queries supplied the reported mass.
@@ -337,6 +338,10 @@ pub struct PairRelation {
 /// costly pair cannot starve the others and the report is the same on every
 /// machine. Inside a caller's allowance every pair shares that allowance
 /// instead.
+///
+/// Parts touch where they share or miss nothing thicker than
+/// [`contact_tolerance`], since parts that are made to fit are placed in binary64
+/// ([`crate::queries::body_relation_within`]).
 pub fn interference(
     model: &Model,
     parts: &[MaterialBounds],
@@ -347,10 +352,11 @@ pub fn interference(
     for first in 0..parts.len() {
         for second in first + 1..parts.len() {
             let run = || {
-                relation_within_bounds(
+                material_relation(
                     model,
                     &parts[first],
                     &parts[second],
+                    &contact_tolerance(),
                     accuracy,
                     &mut Decider::default(),
                 )

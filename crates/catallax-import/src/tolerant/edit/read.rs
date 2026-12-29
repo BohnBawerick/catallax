@@ -62,7 +62,13 @@ fn edge_between(
     let curve = match curve {
         Curve::Spline(s) if range[1] > s.domain()[1] + 1e-9 * (range[1] - range[0]) => {
             let [low, high] = s.domain();
-            let start = low + (range[0] - low).rem_euclid(high - low);
+            let turn = high - low;
+            let mut start = low + (range[0] - low).rem_euclid(turn);
+            // The end of the curve is its start. An edge from there runs from
+            // the start, and has nothing of the curve past the end.
+            if high - start <= 1e-9 * turn {
+                start = low;
+            }
             range = [start, start + range[1] - range[0]];
             Curve::Spline(s.rolled(start))
         }
@@ -572,7 +578,7 @@ fn exact_curve(curve: &shapes::Curve, dec: &mut Decider) -> Result<Curve, Refusa
             if !spline.is_sound() {
                 return Err(unread("a spline edge has knots too close to tell apart"));
             }
-            Curve::Spline(spline)
+            Curve::Spline(spline.ended())
         }
         _ => return Err(unread("a tool edge has no finite curve")),
     })
@@ -604,7 +610,7 @@ fn exact_surface(surface: &shapes::Surface, dec: &mut Decider) -> Result<Surface
         };
         patch
             .sound()
-            .map(Surface::Patch)
+            .map(|patch| Surface::Patch(patch.ended()))
             .ok_or_else(|| unread("a spline face has knots too close to tell apart"))
     };
     Ok(match surface {

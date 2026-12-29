@@ -293,6 +293,9 @@ def run(args):
     failures, better, results, times = [], [], [], {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for name, (found, seconds) in pool.map(one, names):
+            if args.until_worse and failures:
+                pool.shutdown(wait=False, cancel_futures=True)
+                break
             times[name] = seconds
             for row in parts[name]:
                 step, old, new = row['step'], row['answer'], found[row['step']]
@@ -470,6 +473,7 @@ def main():
         command.add_argument('--out', type=Path, required=name == 'record')
         if name == 'run':
             command.add_argument('--parts', help='only these parts, comma separated')
+            command.add_argument('--until-worse', action='store_true', help='stop at the first worse answer')
         elif name != 'speed':
             command.add_argument('--sources', type=Path, required=True)
         if name in ('full', 'speed'):

@@ -2329,6 +2329,11 @@ impl Outline {
     fn turned(&self) -> bool {
         // By the first parameter alone, as rims all the way round do not close.
         let part = |[a, b]: &[Uv; 2]| 0.5 * (a[1] + b[1]) * (a[0] - b[0]);
+        // One rim alone goes round a tip, and says nothing.
+        let round: f64 = self.chords.iter().map(|([a, b], _)| b[0] - a[0]).sum();
+        if self.plan.turn.is_some_and(|turn| round.abs() > 0.5 * turn) {
+            return false;
+        }
         let area: f64 = self.chords.iter().map(|(chord, _)| part(chord)).sum();
         if self.plan.same {
             area < 0.0
@@ -3065,6 +3070,15 @@ fn tips(solid: &Solid, new: &BTreeMap<usize, Side>) -> ([BTreeSet<usize>; 2], So
             }
             closed.insert(*face);
             out.faces[*face].points.push(solid.run(*first)[0]);
+            if out.faces[*face]
+                .loops
+                .iter()
+                .enumerate()
+                .all(|(i, row)| i == k || row.is_empty())
+            {
+                // It has closed before it begins, so there is nothing of it.
+                gone.insert(*face);
+            }
             // Taken out below, when no later boundary is counted any more.
             out.faces[*face].loops[k].clear();
         }
@@ -3169,6 +3183,10 @@ fn lump_drafted(
     let ([gone, closed], tipped) = tips(&own, &new);
     // Where each face was, however much of it a tip has taken.
     let mut places = Read::new(&whole, dec)?.boxes.clone();
+    let vanished: Vec<(usize, Side, Bounds)> = closed
+        .intersection(&gone)
+        .map(|f| (*f, new[f].clone(), places[*f]))
+        .collect();
     let mut numbers: Vec<usize> = (0..own.faces.len()).collect();
     if !closed.is_empty() {
         let left: Vec<usize> = (0..own.faces.len()).filter(|f| !gone.contains(f)).collect();
@@ -3193,6 +3211,7 @@ fn lump_drafted(
         places: &places,
         numbers: &numbers,
         closed: !closed.is_empty(),
+        vanished: &vanished,
         normal: law.normal,
     };
     // Where faces are passed one after the other, those beside them meet. Walls that
@@ -3218,6 +3237,9 @@ struct Given<'a> {
     numbers: &'a [usize],
     /// Whether a round wall has closed to a tip.
     closed: bool,
+    /// The round walls that have closed before they begin: the number of each in the
+    /// lump, where it would be, and where it was.
+    vanished: &'a [(usize, Side, Bounds)],
     /// The way that the neutral plane looks.
     normal: V,
 }
@@ -3248,6 +3270,10 @@ impl Given<'_> {
                 let room = room.grown(2.0 * tilted.reach + JOINT);
                 (&own.faces[*face].surface, surface, room)
             })
+            .chain(self.vanished.iter().map(|(face, (surface, _), room)| {
+                let old = &self.whole.faces[*face].surface;
+                (old, surface, room.grown(JOINT))
+            }))
             .collect();
         let within = |x: V| {
             beside.iter().any(|(old, new, room)| {
@@ -3291,11 +3317,17 @@ impl Given<'_> {
                 places: [(&*old.surface, old.same), (&**surface, *same)],
             }
         });
-        let walls: Vec<Wall<'_>> = walls.collect();
+        let vanished = self.vanished.iter().map(|(face, (surface, same), _)| {
+            let old = &self.whole.faces[*face];
+            Wall {
+                face: *face,
+                places: [(&*old.surface, old.same), (&**surface, *same)],
+            }
+        });
+        let walls: Vec<Wall<'_>> = walls.chain(vanished).collect();
         if let Some(x) = missed(self.whole, &made, &walls, self.normal, dec)? {
             return Err(stop(format!(
-                "the tilted walls meet each other near {} before they come to their ends, and no \
-             body with them was found",
+                "no body was found in which only what the tilted walls pass has changed, near {}",
                 at(x)
             )));
         }

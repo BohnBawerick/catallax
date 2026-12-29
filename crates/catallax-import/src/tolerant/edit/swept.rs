@@ -12,7 +12,8 @@
 //!   outside it. So the point is in the part of the plane that the wall bounds, or that
 //!   a face bounds which the wall passes on its way, as a bevel at its end.
 //! - **A point that was swept changed.** Straight from the wall to its new place, with
-//!   nothing between, there is no other wall that could have stopped it.
+//!   nothing between, no other wall could have stopped it. A face beside the wall trims
+//!   it as it goes, and past that face's own surface, carried on, nothing is said.
 //!
 //! The points are beside the faces that the result has new, and beside those that it
 //! has lost, on both sides. A wrong piece is bounded by such faces.
@@ -146,7 +147,7 @@ pub(super) fn missed(
                 continue;
             }
             let points = reads[k].points_in(face);
-            for p in points.into_iter().take(6) {
+            for p in points.into_iter().take(4) {
                 let looks = reads[k].normal(face, p);
                 for side in [BESIDE, -BESIDE] {
                     let x = along(p, looks, side);
@@ -192,12 +193,29 @@ fn wrong(
         let clear = passes.is_some_and(|passes| passes.iter().all(|p| p.t > far - CLEAR));
         Ok(clear.then_some(from))
     };
+    // Whether the way from the wall to the point goes over a face beside the wall,
+    // carried on, where it is before or after the draft.
+    let trimmed = |beside: &BTreeSet<usize>, from: V| {
+        beside.iter().any(|face| {
+            let own = &reads[0].solid.faces[*face];
+            let now = walls.iter().find(|wall| wall.face == *face);
+            let [a, b] = [from, x].map(|p| {
+                let old = Wall {
+                    face: *face,
+                    places: [(&*own.surface, own.same); 2],
+                };
+                now.map_or_else(|| old.out(p), |wall| wall.out(p))
+            });
+            (0..2).any(|k| a[k].min(b[k]) < CLEAR && a[k].max(b[k]) > -CLEAR)
+        })
+    };
     if was == is {
         let way = if was { Way::Cleared } else { Way::Filled };
-        for wall in walls {
+        for (wall, beside) in walls.iter().zip(beside) {
             if wall.between(x, way, -CLEAR)
                 && let Some(from) = straight(wall, dec)?
                 && reads[0].beside(wall.face, from, 1e-6) == Place::In
+                && !trimmed(beside, from)
             {
                 return Ok(true);
             }
@@ -218,21 +236,40 @@ fn wrong(
             over.push((wall, beside));
         }
     }
-    Ok(over.is_empty() || !bounded(&reads[0], &over, normal, x, way, dec)?)
+    if over.is_empty() {
+        return Ok(true);
+    }
+    Ok(!bounded(&reads[0], &over, normal, x, way, dec)?)
 }
 
-/// Whether one of some walls, or a face that it passes, bounds the part of a plane that
-/// a point is in: the material or the hollow round it, in the plane through it that a
-/// normal is square to.
+/// Whether one of some walls, or a face beside it, bounds the part of a plane that a
+/// point is in: the material or the hollow round it, in the plane through it that a
+/// normal is square to. A plane that runs along a face says nothing, and then one a
+/// little higher or lower is taken, as far as the way there is clear.
 fn bounded(
     read: &Read<'_>,
     walls: &[(&Wall<'_>, &BTreeSet<usize>)],
     normal: V,
-    x: V,
+    at: V,
     way: Way,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    for normal in [normal, mul(normal, -1.0)] {
+    if seen(read, walls, normal, at, dec)? {
+        return Ok(true);
+    }
+    for (rise, up) in [0.0, 0.011, -0.011, 0.07, -0.07]
+        .into_iter()
+        .flat_map(|rise| [(rise, 1.0), (rise, -1.0)])
+    {
+        let x = along(at, normal, rise);
+        if rise.abs() > 0.0 {
+            let there = mul(normal, rise.signum());
+            let passes = read.passes(at, there, 0.0, dec)?;
+            if passes.is_none_or(|passes| passes.iter().any(|p| p.t < rise.abs() + CLEAR)) {
+                continue;
+            }
+        }
+        let normal = mul(normal, up);
         let block = half_space(x, normal, &read.bounds, &[])?;
         let part = match boolean(read.solid, &block, Kind::Intersect, dec) {
             Ok(part) => part,
@@ -314,11 +351,66 @@ fn bounded(
                 && read.beside(face, p, 1e-5) != Place::Out
         };
         return Ok(places.any(|p| {
-            walls.iter().any(|(wall, beside)| {
-                on(wall.face, p)
-                    || wall.between(p, way, CLEAR) && beside.iter().any(|face| on(*face, p))
-            })
+            walls
+                .iter()
+                .any(|(wall, beside)| on(wall.face, p) || beside.iter().any(|face| on(*face, p)))
         }));
+    }
+    Ok(false)
+}
+
+/// Whether a straight way from a point to one of some walls, or to a face beside it, is
+/// clear in the plane through the point that a normal is square to.
+fn seen(
+    read: &Read<'_>,
+    walls: &[(&Wall<'_>, &BTreeSet<usize>)],
+    normal: V,
+    x: V,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let mut faces: Vec<usize> = Vec::new();
+    for (wall, beside) in walls {
+        for face in std::iter::once(&wall.face).chain(*beside) {
+            if faces.len() < 24 && !faces.contains(face) {
+                faces.push(*face);
+            }
+        }
+    }
+    for face in faces {
+        let own = &read.solid.faces[face];
+        // Where the plane goes over the face's boundary.
+        let mut ends: Vec<V> = Vec::new();
+        for u in own.loops.iter().flatten() {
+            for pair in read.chords[u.edge].p.windows(2) {
+                let [a, b] = [pair[0], pair[1]].map(|p| dot(sub(p, x), normal));
+                if (a > 0.0) != (b > 0.0) {
+                    ends.push(along(pair[0], sub(pair[1], pair[0]), a / (a - b)));
+                }
+            }
+        }
+        let middles = (0..ends.len())
+            .flat_map(|i| (0..i).map(move |j| (i, j)))
+            .take(6);
+        let places: Vec<V> = middles
+            .map(|(i, j)| {
+                let p = along(ends[i], sub(ends[j], ends[i]), 0.5);
+                own.surface.point(own.surface.foot(p, None).uv)
+            })
+            .collect();
+        for p in places {
+            if read.beside(face, p, 1e-6) != Place::In {
+                continue;
+            }
+            let far = dist(x, p);
+            let Some(way) = unit(sub(p, x)) else {
+                return Ok(true);
+            };
+            dec.charge_work(4)?;
+            let passes = read.passes(x, way, 0.0, dec)?;
+            if passes.is_some_and(|passes| passes.iter().all(|p| p.t > far - 1e-3)) {
+                return Ok(true);
+            }
+        }
     }
     Ok(false)
 }

@@ -709,7 +709,7 @@ fn trace(
     }
     // Each round halves what is not close enough, down to any corner.
     for _ in 0..24 {
-        let fit = Spline::hermite(&settled(&nodes, |t| e.curve.point(inside(t))));
+        let fit = Spline::hermite(&moving(settled(&nodes, |t| e.curve.point(inside(t)))));
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
         for pair in nodes.windows(2) {
@@ -900,6 +900,38 @@ fn settled(nodes: &[Node<2>], at: impl Fn(f64) -> V) -> Vec<Node<2>> {
 
 /// A stretch of an edge this short, in millimetres, has no length to speak of.
 const SHORT: f64 = 1e-4;
+
+/// The nodes of a path without a stretch over which it does not move. A piece
+/// of a curve that is one point has no direction, and where it follows a
+/// corner of the curve OpenCASCADE finds the boundary open and calls the face
+/// invalid ([`super::gate`] has the measurement). The edge's own curve may
+/// have a break a hair before its end, and a slope held to nothing over that
+/// hair made the node before it a corner. So two neighbouring nodes at one
+/// place are one node. The path's end stays, and the node that stays is left
+/// the way the one that goes was.
+fn moving(mut nodes: Vec<Node<2>>) -> Vec<Node<2>> {
+    let same = |a: Uv, b: Uv| (0..2).all(|i| (a[i] - b[i]).abs() <= STILL * a[i].abs().max(1.0));
+    let mut k = 1;
+    while nodes.len() > 2 && k < nodes.len() {
+        if !same(nodes[k - 1].p, nodes[k].p) {
+            k += 1;
+        } else if k + 1 == nodes.len() {
+            nodes[k].d[0] = nodes[k - 1].d[0];
+            nodes.remove(k - 1);
+            k = (k - 1).max(1);
+        } else {
+            nodes[k - 1].d[1] = nodes[k].d[1];
+            nodes.remove(k);
+        }
+    }
+    nodes
+}
+
+/// A path that moves no more than this between two nodes, as a share of its
+/// parameter's size or of 1, stands still there. It is far above the last
+/// digits, which a turn of the path to another round of its surface shifts,
+/// and far below what any reader tells apart.
+const STILL: f64 = 1e-12;
 
 fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
     path.iter()

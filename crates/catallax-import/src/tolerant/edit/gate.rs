@@ -315,6 +315,48 @@ fn own_turn(between: [f64; 2], period: Option<f64>) -> [f64; 2] {
     }
 }
 
+/// Where a curve in the parameters is one point all the way from one of its
+/// corners to the next, or from a corner to an end, if it is so anywhere. A
+/// corner is a knot the curve may turn at, written three times or more.
+///
+/// OpenCASCADE takes a curve apart at its corners, and a piece that is one
+/// point leaves the boundary open for it: it calls the face and the shell
+/// invalid ("BRepCheck_NotClosed" on the wire). Measured on a spline cone whose
+/// top circle was written with a corner 3.6e-14 before its end and four equal
+/// controls after it: invalid so, and with the knots farther apart; valid with
+/// the piece 1e-12 of the parameter long or more, and without the corner. A
+/// piece three last digits long after a corner it reads as valid too, so only
+/// one that is a point to the last digits is refused. The writer leaves none
+/// shorter than 1e-12 ("write::moving").
+fn stands_still(s: &Spline<2>) -> Option<[f64; 2]> {
+    let (first, last) = (*s.knots.first()?, *s.knots.last()?);
+    let mut breaks = vec![first];
+    let mut k = 0;
+    while k < s.knots.len() {
+        let knot = s.knots[k];
+        let many = s.knots[k..]
+            .iter()
+            .take_while(|x| x.total_cmp(&knot).is_eq())
+            .count();
+        if many >= s.degree && knot > first && knot < last {
+            breaks.push(knot);
+        }
+        k += many;
+    }
+    breaks.push(last);
+    breaks.windows(2).find_map(|pair| {
+        let at = |share: f64| s.at(pair[0] + share * (pair[1] - pair[0])).0;
+        let from = at(0.0);
+        let still = pair[1] > pair[0]
+            && [0.25, 0.5, 0.75, 1.0].into_iter().all(|share| {
+                let p = at(share);
+                (0..2)
+                    .all(|i| (p[i] - from[i]).abs() <= 4.0 * f64::EPSILON * from[i].abs().max(1.0))
+            });
+        still.then_some(from)
+    })
+}
+
 /// A boundary in a surface's parameters, as the file writes it: a line, or a
 /// spline with its knots written out. These are the two forms the writer
 /// gives one.
@@ -573,6 +615,15 @@ fn copies(
                     continue;
                 };
                 dec.charge_work(2)?;
+                // Between two of its corners a curve has length.
+                if let Flat::Spline(s) = &flat
+                    && let Some(at) = stands_still(s)
+                {
+                    return Err(failed(format!(
+                        "a curve of a boundary of a face stands still between two of its corners in the parameters near {}, where a reader finds the boundary open",
+                        place(surface.point(at, &mut meter))
+                    )));
+                }
                 // A spline is written over its edge. A line goes on, and is
                 // read between the edge's corners.
                 let [low, high] = flat.range().unwrap_or(between);
@@ -3817,17 +3868,36 @@ mod tests {
         written(&part, dec).expect("the file as written");
     }
 
-    /// Where two curves of a boundary meet, they end at one place of the
-    /// parameters. A rod's flat end and its wall both cut a spline ellipsoid,
-    /// and the two cuts meet on it at two corners. The file as written
-    /// passes. With one end of a fitted curve moved by about the corner's
-    /// own width, the file is refused: OpenCASCADE puts an edge of no length
-    /// between two such ends and then loses half the body in its mesh.
-    #[test]
-    fn two_curves_end_at_one_place_at_their_corner() {
+    /// An entity of a file by its number.
+    fn entity<'a>(text: &'a str, id: &str) -> &'a str {
+        text.lines()
+            .find(|line| line.starts_with(&format!("{id}=")))
+            .expect("an entity of the file")
+    }
+
+    /// The entities a line of a file names, in order.
+    fn named(line: &str) -> Vec<String> {
+        let body = &line[line.find('=').expect("an entity") + 1..];
+        body.split(|c: char| !(c == '#' || c.is_ascii_digit()))
+            .filter(|part| part.starts_with('#') && part.len() > 1)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The file of a rod with a spline ellipsoid cut out of it, a reading of
+    /// a changed copy of it by the check, and each fitted curve the file has
+    /// in the parameters of the spline surface. The rod's flat end and its
+    /// wall both cut the ellipsoid, and the two cuts meet on it at two
+    /// corners. The file as written passes.
+    fn rod_less_ellipsoid(
+        dec: &mut Decider,
+    ) -> (
+        String,
+        impl Fn(&str, &mut Decider) -> Result<(), Refusal> + use<>,
+        Vec<String>,
+    ) {
         const PART: &[u8] =
             include_bytes!("../../../tests/fixtures/spline-ellipsoid-scaled-occt.step");
-        let dec = &mut Decider::default();
         let id = catallax_recipe::StepId::new("part").expect("a name");
         let opened = crate::tolerant::opened::open_step(
             PART,
@@ -3846,7 +3916,20 @@ mod tests {
         let cut = boolean(&rod, &part, Kind::Subtract, dec).expect("a hollow");
         let written = super::super::write::step(&cut, dec).expect("a file");
         let text = String::from_utf8(written.bytes.clone()).expect("text");
-        let read = |text: &str, dec: &mut Decider| -> Result<(), Refusal> {
+        let mut fitted = Vec::new();
+        for edge in text.lines().filter(|line| line.contains("=SURFACE_CURVE(")) {
+            for copy in &named(edge)[1..] {
+                let parts = named(entity(&text, copy));
+                if !entity(&text, &parts[0]).contains("B_SPLINE_SURFACE") {
+                    continue;
+                }
+                let curve = entity(&text, &named(entity(&text, &parts[1]))[0]);
+                if curve.contains("=B_SPLINE_CURVE") {
+                    fitted.push(curve.to_owned());
+                }
+            }
+        }
+        let read = move |text: &str, dec: &mut Decider| -> Result<(), Refusal> {
             let (back, names, probes, kept) =
                 read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec)?;
             let stated = crate::recorded::recorded_tolerance(&kept.bytes)
@@ -3854,35 +3937,21 @@ mod tests {
             agree(&Read::new(&back, dec)?, &names, &probes, stated, dec)
         };
         read(&text, dec).expect("the file as written");
-        let entity = |id: &str| {
-            text.lines()
-                .find(|line| line.starts_with(&format!("{id}=")))
-                .expect("an entity of the file")
-        };
-        let named = |line: &str| -> Vec<String> {
-            let body = &line[line.find('=').expect("an entity") + 1..];
-            body.split(|c: char| !(c == '#' || c.is_ascii_digit()))
-                .filter(|part| part.starts_with('#') && part.len() > 1)
-                .map(str::to_owned)
-                .collect()
-        };
-        // The first control of each fitted curve in the parameters of the
-        // spline surface.
-        let mut starts = Vec::new();
-        for edge in text.lines().filter(|line| line.contains("=SURFACE_CURVE(")) {
-            for copy in &named(edge)[1..] {
-                let parts = named(entity(copy));
-                if !entity(&parts[0]).contains("B_SPLINE_SURFACE") {
-                    continue;
-                }
-                let curve = entity(&named(entity(&parts[1]))[0]);
-                if curve.contains("=B_SPLINE_CURVE") {
-                    starts.push(named(curve)[0].clone());
-                }
-            }
-        }
-        assert!(starts.len() >= 2, "{} fitted curves", starts.len());
-        let point = entity(&starts[0]);
+        (text, read, fitted)
+    }
+
+    /// Where two curves of a boundary meet, they end at one place of the
+    /// parameters. With one end of a fitted curve moved by about the corner's
+    /// own width, the file is refused: OpenCASCADE puts an edge of no length
+    /// between two such ends and then loses half the body in its mesh.
+    #[test]
+    fn two_curves_end_at_one_place_at_their_corner() {
+        let dec = &mut Decider::default();
+        let (text, read, fitted) = rod_less_ellipsoid(dec);
+        assert!(fitted.len() >= 2, "{} fitted curves", fitted.len());
+        // The first control of a fitted curve.
+        let start = named(&fitted[0])[0].clone();
+        let point = entity(&text, &start);
         let inside =
             &point[point.rfind('(').expect("a list") + 1..point.find(')').expect("a list")];
         let (first, second) = inside.split_once(',').expect("two numbers");
@@ -3892,7 +3961,7 @@ mod tests {
         let mut refused = Vec::new();
         for by in [3e-9, 1e-8, 3e-8, 1e-7, 3e-7, 1e-6] {
             let moved = first.parse::<f64>().expect("a number") + by;
-            let off = format!("{}=CARTESIAN_POINT('',({moved:?},{second}));", starts[0]);
+            let off = format!("{start}=CARTESIAN_POINT('',({moved:?},{second}));");
             if let Err(refusal) = read(&text.replace(point, &off), dec) {
                 assert!(refusal.detail.contains("at their corner"), "{refusal:?}");
                 refused.push(by);
@@ -3902,6 +3971,35 @@ mod tests {
             !refused.is_empty(),
             "no end moved off its corner is refused"
         );
+    }
+
+    /// Between two corners of a curve in the parameters, or a corner and an
+    /// end, the curve has length. A fitted curve of the same file is given a
+    /// corner at its last knot and its last piece made one point, as a fit
+    /// through two nodes at one place wrote it: OpenCASCADE finds the
+    /// boundary open there and calls the face invalid.
+    #[test]
+    fn a_curve_has_length_between_two_corners() {
+        let dec = &mut Decider::default();
+        let (text, read, fitted) = rod_less_ellipsoid(dec);
+        let curve = fitted
+            .iter()
+            .find(|curve| curve.contains(",2,4),(") && named(curve).len() >= 6)
+            .expect("a fitted curve of several pieces");
+        let controls = named(curve);
+        let end = controls[controls.len() - 1].clone();
+        let mut stood = controls[..controls.len() - 3].to_vec();
+        stood.extend(std::iter::repeat_n(end, 4));
+        let still = curve
+            .replace(
+                &format!("({})", controls.join(",")),
+                &format!("({})", stood.join(",")),
+            )
+            .replace(",2,4),(", ",3,4),(");
+        assert_ne!(&still, curve);
+        let refusal = read(&text.replace(curve.as_str(), &still), dec)
+            .expect_err("a piece that is one point");
+        assert!(refusal.detail.contains("stands still"), "{refusal:?}");
     }
 
     /// A row of bodies joined one after another is judged once, against all

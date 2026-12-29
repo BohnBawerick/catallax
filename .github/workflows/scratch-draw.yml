@@ -50,6 +50,39 @@ jobs:
         run: cargo test --release --locked -p catallax-mesh --test creases --no-fail-fast -- --nocapture
       - if: matrix.part == 'mesh'
         run: cargo test --release --locked -p catallax-mesh --no-fail-fast
+  faults:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [main, unjoined, uncharged]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tests-creases
+      - if: matrix.fault == 'main'
+        run: |
+          git checkout 3d8a779e600f32ae3a42dc66ce544639d3ec6759 -- $(git ls-tree -d --name-only 3d8a779e600f32ae3a42dc66ce544639d3ec6759 crates/ | sed 's#$#/src#')
+      - if: matrix.fault == 'unjoined'
+        run: |
+          sed -i 's/&& cdt.can_add_constraint(a, b) {/\&\& cdt.can_add_constraint(a, b) \&\& false {/' crates/catallax-mesh/src/preview/crease.rs
+          grep -c '&& false' crates/catallax-mesh/src/preview/crease.rs
+      - if: matrix.fault == 'uncharged'
+        run: |
+          sed -i 's/dec.charge_traversal(/dec.charge_traversal(0 * /; s/dec.charge_work(1)/dec.charge_work(0)/' crates/catallax-mesh/src/preview/*.rs
+          git diff --stat
+      - name: The tests have to fail
+        run: |
+          cargo test --release --locked -p catallax-mesh --test creases --no-run
+          if cargo test --release --locked -p catallax-mesh --test creases --no-fail-fast > found.txt 2>&1; then
+            cat found.txt; echo "the fault was not caught"; exit 1
+          fi
+          cut -c1-300 found.txt | tail -80
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 40

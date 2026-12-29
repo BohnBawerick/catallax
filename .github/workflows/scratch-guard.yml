@@ -1,0 +1,122 @@
+name: scratch guard
+on:
+  push:
+    branches: ['scratch/cx-draw-runaway-mac']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  probes:
+    if: contains(github.event.head_commit.message, 'parts list')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        side: [head, base]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.side == 'base' && '3d8a779e600f32ae3a42dc66ce544639d3ec6759' || github.sha }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: guard
+      - run: |
+          cargo build --release --locked -p catallax-features --example guard_probe
+          mkdir probes
+          cp target/release/examples/guard_probe probes/${{ matrix.side }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guard-${{ matrix.side }}
+          path: probes
+  made:
+    if: contains(github.event.head_commit.message, 'parts list')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          cat > "$RUNNER_TEMP/creased.py" <<'PY'
+          import sys
+          sys.path.insert(0, 'tools/guard')
+          import make_parts
+          for name in ('walls', 'pole', 'ellipsoids', 'cuts'):
+              setattr(make_parts, name, lambda: [])
+          make_parts.DENTS = []
+          make_parts.main()
+          PY
+          "$RUNNER_TEMP/occt/bin/python" -B "$RUNNER_TEMP/creased.py" made
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/kinds.py made/*.step | tee made/kinds.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: made
+          path: made
+  record:
+    needs: [probes, made]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: guard-*
+          merge-multiple: true
+          path: probes
+      - uses: actions/download-artifact@v4
+        with:
+          name: made
+          path: made
+      - run: |
+          chmod +x probes/*
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          mkdir out
+          cp made/*.step tools/guard/parts/
+          sed -E 's#"file": "[^"]*/([^/"]*)"#"file": "tools/guard/parts/\1"#' made/made.jsonl > sources.jsonl
+          cat sources.jsonl
+          for side in head base; do
+            "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py record --probe probes/$side --sources sources.jsonl --out out/$side.jsonl
+            cat out/$side.jsonl
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recorded
+          path: out
+  list:
+    needs: probes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: guard-head
+          path: probes
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/catallax-guard
+          key: guard-files-${{ matrix.shard }}-${{ hashFiles('tools/guard/list.jsonl') }}
+          restore-keys: guard-files-${{ matrix.shard }}-
+      - run: |
+          chmod +x probes/*
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe probes/head --shard "${{ matrix.shard }}/6" --out answers.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: answers-${{ matrix.shard }}
+          path: answers.jsonl

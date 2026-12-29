@@ -142,6 +142,15 @@ impl ParsedStep {
         self.source.marks.unsure.values().next()
     }
 
+    /// A reading of this file, with each solid told which of its faces is not sure.
+    pub(crate) fn noted(&self, mut file: crate::StepFile) -> crate::StepFile {
+        for solid in &mut file.solids {
+            let side = number(&solid.name).and_then(|id| self.unsure_side(id));
+            solid.unsure = side.cloned();
+        }
+        file
+    }
+
     /// The file with the marks of every solid put right. `false` beside it where a solid
     /// could not be read yet.
     pub(super) fn sided(self, dec: &mut Decider) -> Result<(Self, bool), ImportRefusal> {

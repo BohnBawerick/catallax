@@ -324,6 +324,9 @@ pub struct Solid {
     /// Where in `faces` each hollow's shell starts. Empty for a solid with one
     /// shell.
     pub voids: Vec<usize>,
+    /// A face whose material side nothing tells for sure, if it has one. The solid can be
+    /// looked at, and no exact body is built of it.
+    pub unsure: Option<crate::geometry_source::UnsureSide>,
 }
 
 impl Solid {
@@ -347,6 +350,7 @@ impl Solid {
             name,
             faces: Vec::new(),
             voids: Vec::new(),
+            unsure: None,
         };
         for shell in shells {
             if !solid.faces.is_empty() {
@@ -456,8 +460,8 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
     let source = source.in_place(&mut meter)?.settled(None, &mut meter)?;
-    sure(source.first_unsure())?;
-    Reader::new(source.source_graph(), dec)?.file()
+    let file = Reader::new(source.source_graph(), dec)?.file()?;
+    Ok(source.noted(file))
 }
 
 /// Refuses a solid whose faces could bound another one as well, and whose file does not say
@@ -484,7 +488,6 @@ pub(crate) fn read_step_solid(
     let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
     let source = source.in_place(&mut meter)?.settled(Some(id), &mut meter)?;
     let reader = Reader::new(source.source_graph(), dec)?;
-    sure(source.unsure_side(id))?;
     let entity = reader.entity(id)?;
     let reader = reader.for_body(id);
     let mut file = StepFile {
@@ -498,7 +501,7 @@ pub(crate) fn read_step_solid(
         "SHELL_BASED_SURFACE_MODEL" => file.surface_models.push(reader.surface_model(id)?),
         _ => return Err(unsupported(id, entity)),
     }
-    Ok(file)
+    Ok(source.noted(file))
 }
 
 /// Reads only what the checked and numerical admissions take.
@@ -776,6 +779,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces: self.closed_shell(reference(args, 1)?)?,
             voids: Vec::new(),
+            unsure: None,
         })
     }
 
@@ -810,6 +814,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces,
             voids,
+            unsure: None,
         })
     }
 

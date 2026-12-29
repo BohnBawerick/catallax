@@ -1028,6 +1028,7 @@ fn source_pair(
         name: solid.to_owned(),
         faces: vec![a.clone(), b.clone()],
         voids: Vec::new(),
+        unsure: None,
     })
     .map_err(Into::into)
 }
@@ -1645,6 +1646,7 @@ pub(super) fn surface_sheet(
             name: model.name.clone(),
             faces: shell.faces.clone(),
             voids: Vec::new(),
+            unsure: None,
         }],
         surface_models: Vec::new(),
     }))

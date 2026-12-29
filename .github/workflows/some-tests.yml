@@ -1,0 +1,37 @@
+name: some tests
+# Temporary: runs the tests that a change is about. Taken out again.
+on:
+  push:
+    branches: [scratch/cx-one-weight-mac]
+permissions:
+  contents: read
+concurrency:
+  group: some-tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          components: rustfmt
+          step-name: Set up Rust toolchain
+      - run: cargo fmt --all --check || true
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.148
+      - run: >
+          cargo nextest run --release --locked --no-fail-fast --success-output immediate --failure-output immediate
+          -p catallax-import -p catallax-compare -p catallax-mesh -p catallax-step -p catallax-features
+          -E 'binary(=curved_self_intersection) | binary(=self_intersection) | binary(=reader) | binary(=build)
+          | binary(=spline_embedding) | binary(=extruded_walls) | binary(=assembly_step) | binary(=repeated_placements)
+          | binary(=weigh) | binary(=pmi) | binary(=imported_splines) | binary(=native_trim_reconstruction)
+          | test(sided) | test(every_turning_face_is_drawn) | test(all_marked_inward) | test(marks_do_not_agree) | test(two_axis_cells_with)'

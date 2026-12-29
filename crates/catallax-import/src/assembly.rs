@@ -56,7 +56,6 @@ pub fn read_step_assembly(
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
     // Each part once, where its own file has it, with every face marked as it lies.
     let source = source.settled(None, dec)?;
-    crate::recognize::sure(source.first_unsure())?;
     let graph = source.source_graph();
     dec.charge_work(graph.len() as u64)
         .map_err(crate::recognize::source_error)?;
@@ -226,7 +225,7 @@ pub fn read_step_assembly(
                 }
                 local.insert(entity, entry.clone());
             }
-            let geometry = read_graph(&local, dec)?;
+            let geometry = source.noted(read_graph(&local, dec)?);
             if geometry.solids.is_empty()
                 || geometry.solids.len() != geometry_items.len()
                 || !geometry.surface_models.is_empty()

@@ -29,7 +29,10 @@ pub(super) struct Crease {
 /// Whether it was a side before, or is none now.
 fn join(cdt: &mut Cdt, [a, b]: [FixedVertexHandle; 2]) -> bool {
     let side = cdt.get_edge_from_neighbors(a, b);
-    let [is_side, held] = [side.is_some(), side.is_some_and(|side| side.is_constraint_edge())];
+    let [is_side, held] = [
+        side.is_some(),
+        side.is_some_and(|side| side.is_constraint_edge()),
+    ];
     if held || !cdt.can_add_constraint(a, b) {
         return true;
     }

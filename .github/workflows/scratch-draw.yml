@@ -70,7 +70,7 @@ jobs:
           git checkout 3d8a779e600f32ae3a42dc66ce544639d3ec6759 -- $(git ls-tree -d --name-only 3d8a779e600f32ae3a42dc66ce544639d3ec6759 crates/ | sed 's#$#/src#')
       - if: matrix.fault == 'unjoined'
         run: |
-          sed -i 's/&& cdt.can_add_constraint(a, b) {/\&\& cdt.can_add_constraint(a, b) \&\& false {/' crates/catallax-mesh/src/preview/crease.rs
+          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs; ! git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs
           grep -c '&& false' crates/catallax-mesh/src/preview/crease.rs
       - if: matrix.fault == 'uncharged'
         run: |
@@ -117,7 +117,7 @@ jobs:
           python3 scratch/trace.py .
           cargo build --release -p catallax-features --example draw_time
           mkdir out
-          for f in scratch/cut.step scratch/bows.step scratch/cases/v-groove-ball-s-2.step; do
+          for f in scratch/steps.step scratch/groove.step scratch/bows.step; do
             n=$(basename $f .step)
             timeout 20 target/release/examples/draw_time $f 0.01 1 100000000 0 2> out/$n.trace > out/$n.out || echo "$f ended $?"
           done
@@ -153,7 +153,7 @@ jobs:
           cargo build --release -p catallax-features --example draw_time --example guard_probe
           cp target/release/examples/draw_time probes/head
           cp target/release/examples/guard_probe probes/guard
-          sed -i 's/&& cdt.can_add_constraint(a, b) {/\&\& cdt.can_add_constraint(a, b) \&\& false {/' crates/catallax-mesh/src/preview/crease.rs
+          sed -i 's/cdt.can_add_constraint(a, b)/false/' crates/catallax-mesh/src/preview/crease.rs; ! git diff --quiet -- crates/catallax-mesh/src/preview/crease.rs
           cargo build --release -p catallax-features --example draw_time
           cp target/release/examples/draw_time probes/unjoined
           chmod +x probes/*

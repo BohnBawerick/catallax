@@ -1906,7 +1906,12 @@ impl Filling {
             self.turns = Some(match &output.untied {
                 Some(untied) => untied.turns(cdt),
                 None => crate::float::trim::label_triangles(cdt, on_trim)
-                    .map(|labels| labels.iter().map(|at| i32::from(*at == Some(true))).collect())
+                    .map(|labels| {
+                        labels
+                            .iter()
+                            .map(|at| i32::from(*at == Some(true)))
+                            .collect()
+                    })
                     .unwrap_or_default(),
             });
             self.coarse.clear();

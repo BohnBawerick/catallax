@@ -425,7 +425,10 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
             preview_tolerant_body(import, body, &options, dec)
         }
         Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
-        _ => Err(Refusal::new("test.opening", "neither approximate nor numerical")),
+        _ => Err(Refusal::new(
+            "test.opening",
+            "neither approximate nor numerical",
+        )),
     })
 }
 

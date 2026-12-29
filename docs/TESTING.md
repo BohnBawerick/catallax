@@ -10,6 +10,8 @@ Tests protect what must never break: files open, shapes are right, volumes are t
 | Every night on `main`, each push to a release branch, or by hand | The merge test, and every other test: all written files, the target parts and their edits, exports at one, two and four workers, the deep capability jobs, both processor kinds, macOS, USD, and the speed against the last good night | [`full.yml`](../.github/workflows/full.yml) |
 | Every Sunday, before a release, or by hand for a large change | Every public source and every made part, against an earlier main | [`guard-full.yml`](../.github/workflows/guard-full.yml) |
 
+The heavy Linux jobs run on [Boat](https://docs.boat.dev/ci.md), a paid runner, while the repository variable `USE_BOAT` is `true`: four starts for a merge, eleven for a full test. Only runs that the owner started on a branch of this repository ask for it, and `ci/test_boat.py` holds every workflow to that. Nothing moves a job back by itself: when Boat does not answer, run `gh variable set USE_BOAT --body false`, cancel the run and start it again.
+
 A test is quick when it takes two seconds or less. `ci/slow-tests.json` names the others. A new test counts as quick until it is there, so keep it quick or record it. To record the times again, download the `junit-*` files of a full run and run `python3 ci/merge-tests.py times junit-*/junit.xml`.
 
 Quick tests run on every merge although many repeat each other: they cost four minutes and see mistakes nobody thought of. Tests picked by hand see the faults their author had in mind.

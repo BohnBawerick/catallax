@@ -26,7 +26,8 @@ pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub(crate) use sided::face_name;
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use tolerant_step::{
-    StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
+    StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
+    write_instance,
 };
 pub use units::ContextUnits;
 

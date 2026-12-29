@@ -923,12 +923,14 @@ fn meeting(
         let Some(index) = faces.iter().position(|face| *face == shared) else {
             return Ok(None);
         };
-        let proportional = match (&definition.edge, &definition.supports[1 - index]) {
-            (Curve::Line(_), Surface::Plane(_)) => true,
-            (Curve::Circle(_), Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)) => true,
-            _ => false,
-        };
-        if !proportional {
+        if !matches!(
+            (&definition.edge, &definition.supports[1 - index]),
+            (Curve::Line(_), Surface::Plane(_))
+                | (
+                    Curve::Circle(_),
+                    Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+                )
+        ) {
             return Ok(None);
         }
         sides.push((&definition.edge, &definition.contacts[index]));

@@ -1257,7 +1257,7 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
         let mut places: Vec<f64> = cuts.iter().filter(|c| c.0 == edge).map(|c| c.1).collect();
         places.sort_by(f64::total_cmp);
         let first = solid.vertices.len();
-        super::read::split(solid, edge, places.clone());
+        super::taken::split(solid, edge, places.clone());
         if solid.vertices.len() != first + places.len() {
             let e = &solid.edges[edge];
             return Err(untraced(

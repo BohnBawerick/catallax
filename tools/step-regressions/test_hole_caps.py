@@ -36,8 +36,8 @@ class HoleCapOracles(unittest.TestCase):
             environment = dict(os.environ)
             environment['CATALLAX_CAP_PROOF'] = str(proof)
             subprocess.run([
-                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'hole_caps',
-                'shell::skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell',
+                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'suite',
+                'hole_caps::shell::skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell',
                 '--', '--exact', '--nocapture',
             ], cwd=ROOT, env=environment, check=True, timeout=600)
             center = [23.5, 5, -7]

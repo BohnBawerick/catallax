@@ -22,7 +22,7 @@ class M10TopCutAnswers(M10Outcomes, unittest.TestCase):
     def test_kernel_top_cuts_with_forced_replay(self):
         subprocess.run([
             'cargo', 'test', '--release', '--locked', '-p', 'catallax-features',
-            '--test', 'm10_box_loft_workers', 'top_cuts_match_the_serial_answers_with_forced_replay',
+            '--test', 'suite', 'm10_box_loft_workers::top_cuts_match_the_serial_answers_with_forced_replay',
             '--', '--exact', '--ignored',
         ], cwd=ROOT, check=True)
 

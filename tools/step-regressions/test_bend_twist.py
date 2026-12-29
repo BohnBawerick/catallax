@@ -124,8 +124,8 @@ class BendTwistOracles(unittest.TestCase):
             environment = dict(os.environ)
             environment['CATALLAX_DEFORM_PROOF'] = str(proof)
             subprocess.run([
-                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'bend_twist',
-                '--', '--nocapture',
+                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'suite',
+                'bend_twist::', '--', '--nocapture',
             ], cwd=ROOT, env=environment, check=True, timeout=1200)
             for name, (volume, faces, probes) in CASES.items():
                 with self.subTest(file=name):

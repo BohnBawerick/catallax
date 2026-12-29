@@ -150,7 +150,7 @@ class WindingRims(unittest.TestCase):
             step_package = ROOT / 'crates' / 'catallax-step'
             evidence = os.path.relpath(output, step_package)
             subprocess.run(['cargo', 'test', '--release', '--locked', '-p', 'catallax-step',
-                            '--test', 'numerical_periodic', 'p22_proved_winding_exports_after_handover'],
+                            '--test', 'suite', 'numerical_periodic::p22_proved_winding_exports_after_handover'],
                            cwd=ROOT, env={**os.environ, 'CATALLAX_ANALYTIC_EVIDENCE': evidence},
                            check=True)
             for axis in range(2):

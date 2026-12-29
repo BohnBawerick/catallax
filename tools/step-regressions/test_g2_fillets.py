@@ -347,8 +347,8 @@ class G2FilletOracles(unittest.TestCase):
         cls.proof = Path(directory.name)
         environment = dict(os.environ, CATALLAX_G2_PROOF=str(cls.proof))
         subprocess.run([
-            'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
-            '--', '--nocapture',
+            'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'suite',
+            'g2_fillets::', '--', '--nocapture',
         ], cwd=ROOT, env=environment, check=True, timeout=2400)
 
     def test_g2_fillets_read_raw_as_valid_with_volume_and_zero_rail_curvature(self):

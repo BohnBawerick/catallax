@@ -665,14 +665,23 @@ pub fn weigh_opened(
     within: f64,
     dec: &mut Decider,
 ) -> Result<(catallax_measure::weigh::Weight, Vec<String>), Refusal> {
+    if let Some(side) = opened.unsure_side(index) {
+        return Err(refuse("measure.side-not-sure", why(side)));
+    }
+    opened.weighed(index, within, |dec| weigh_body(opened, index, within, dec), dec)
+}
+
+fn weigh_body(
+    opened: &OpenedStep,
+    index: usize,
+    within: f64,
+    dec: &mut Decider,
+) -> Result<super::opened::Weighed, Refusal> {
     let names = std::cell::RefCell::new(Vec::new());
     let named = |name: &str| {
         names.borrow_mut().push(name.to_owned());
         Vec::new()
     };
-    if let Some(side) = opened.unsure_side(index) {
-        return Err(refuse("measure.side-not-sure", why(side)));
-    }
     let weight = opened_body(opened, index, &named, &mut None, dec)?.weigh(within, dec)?;
     // A body read a second way was named from the start again.
     let mut names = names.into_inner();
@@ -712,13 +721,16 @@ fn opened_body(
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
-        let sides = sides::settle(&solid, dec)?;
-        let wrong = sides.turns.iter().position(|turn| !turn.is_none());
-        solid.unsure = match (sides.unsure, wrong) {
-            (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
-            (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
-            (None, None) => None,
+        let look = |dec: &mut Decider| {
+            let sides = sides::settle(&solid, dec)?;
+            let wrong = sides.turns.iter().position(|turn| !turn.is_none());
+            Ok(match (sides.unsure, wrong) {
+                (Some(own), _) => Some(format!("face {}: {}", own.face + 1, own.why)),
+                (None, Some(face)) => Some(format!("face {}: {}", face + 1, super::opened::TURNED)),
+                (None, None) => None,
+            })
         };
+        solid.unsure = opened.unsure_as_sewn(index, look, dec)?;
     }
     Ok(solid)
 }

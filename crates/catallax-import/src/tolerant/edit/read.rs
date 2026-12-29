@@ -185,7 +185,8 @@ fn as_marked(
     // Each source edge's place in the table, and whether it is travelled with
     // its own parameter. A collapsed edge has none.
     let mut places: BTreeMap<usize, Option<(usize, bool)>> = BTreeMap::new();
-    let mut surfaces: BTreeMap<EntityId, (Arc<PlainSurface>, Arc<Surface>)> = BTreeMap::new();
+    let mut surfaces: BTreeMap<EntityId, (Arc<PlainSurface>, Option<Arc<Surface>>)> =
+        BTreeMap::new();
     // Every surface reaches as far as the body can.
     let mut place = Bounds::EMPTY;
     for v in &solid.vertices {
@@ -210,21 +211,20 @@ fn as_marked(
         else {
             return Err(unread(format!("face {} has no surface", face.name)));
         };
+        let refused = || {
+            unread(format!(
+                "#{carrier} is a surface that could not be followed closely enough to edit"
+            ))
+        };
         if let std::collections::btree_map::Entry::Vacant(slot) = surfaces.entry(carrier) {
-            let refused = || {
-                unread(format!(
-                    "#{carrier} is a surface that could not be followed closely enough to edit"
-                ))
-            };
             let plain = carriers
                 .surface(carrier, dec)
                 .map_err(super::from_import)?
                 .ok_or_else(refused)?;
             let surface = plain.carried(&place, &mut meter);
             meter.charge(dec).map_err(super::from_import)?;
-            slot.insert((plain, Arc::new(surface.ok_or_else(refused)?)));
+            slot.insert((plain, surface.map(Arc::new)));
         }
-        let (plain, surface) = &surfaces[&carrier];
         let mut loops = Vec::new();
         let mut points = Vec::new();
         for boundary in &face.loops {
@@ -290,7 +290,29 @@ fn as_marked(
                 loops.push(row);
             }
         }
-        let same = facing(plain, surface, &solid, &loops, &mut meter)
+        let (plain, surface) = &surfaces[&carrier];
+        let surface = match surface {
+            Some(surface) => Arc::clone(surface),
+            // What lies round this face alone may still be followed.
+            None => {
+                let along = |row: &Vec<Use>| {
+                    let points = row.iter().flat_map(|used| {
+                        let edge = &solid.edges[used.edge];
+                        let mut at = edge.curve.samples(edge.range);
+                        if !used.forward {
+                            at.reverse();
+                        }
+                        at.into_iter().map(|t| edge.curve.point(t))
+                    });
+                    points.collect::<Vec<V>>()
+                };
+                let round: Vec<Vec<V>> = loops.iter().map(along).collect();
+                let own = plain.carried_over(&place, Some(&round), &mut meter);
+                meter.charge(dec).map_err(super::from_import)?;
+                Arc::new(own.ok_or_else(refused)?)
+            }
+        };
+        let same = facing(plain, &surface, &solid, &loops, &mut meter)
             .ok_or_else(|| unread(format!("face {} has no normal", face.name)))?
             == face.same_sense;
         meter.charge(dec).map_err(super::from_import)?;
@@ -298,7 +320,7 @@ fn as_marked(
             fitted.extend(loops.iter().flatten().map(|u| u.edge));
         }
         solid.faces.push(Face {
-            surface: Arc::clone(surface),
+            surface,
             same,
             loops,
             points,

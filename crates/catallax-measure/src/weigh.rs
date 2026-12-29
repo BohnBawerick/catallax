@@ -61,6 +61,15 @@ pub trait Carrier {
     fn ways(&self) -> [Way; 2];
     /// The point with its first and second derivatives, at a place inside the limits.
     fn jet(&self, uv: Uv) -> Jet;
+    /// [`Self::jet`] at some places along a line, where the parameter `across` changes
+    /// and the other is `at`. A surface that can share work between them does so.
+    fn jets(&self, across: usize, at: f64, places: &[f64], each: &mut dyn FnMut(Jet)) {
+        for place in places {
+            let mut uv = [at; 2];
+            uv[across] = *place;
+            each(self.jet(uv));
+        }
+    }
     /// The place of the nearest point. `near` is a place close by, where the search may
     /// start.
     fn foot(&self, p: V, near: Option<Uv>) -> Uv;
@@ -72,6 +81,9 @@ impl<T: Carrier + ?Sized> Carrier for &T {
     }
     fn jet(&self, uv: Uv) -> Jet {
         (**self).jet(uv)
+    }
+    fn jets(&self, across: usize, at: f64, places: &[f64], each: &mut dyn FnMut(Jet)) {
+        (**self).jets(across, at, places, each);
     }
     fn foot(&self, p: V, near: Option<Uv>) -> Uv {
         (**self).foot(p, near)
@@ -254,10 +266,12 @@ impl face::Share {
         };
         // The outward areas of a closed boundary sum to nothing. A face read the wrong
         // way round, or on the wrong side of its edges, leaves something.
+        // No sum of areas is known any better than the area itself, which the tolerances of
+        // the edges leave open by a strip along each.
         let area = of(face::AREA);
         let open: V = std::array::from_fn(|i| self.value[face::NORMAL + i]);
         let allowed: V = std::array::from_fn(|i| self.error[face::NORMAL + i]);
-        if length(open) > length(allowed) + 1e-7 * area.value {
+        if length(open) > length(allowed) + area.error + 1e-7 * area.value {
             return Err(refuse(
                 "measure.open-boundary",
                 format!(
@@ -267,7 +281,9 @@ impl face::Share {
                 ),
             ));
         }
-        let volume = of(face::VOLUME);
+        // By as much as the boundary is open the volume hangs on where it is summed about.
+        let mut volume = of(face::VOLUME);
+        volume.error += length(open) * reach / 3.0;
         if volume.value <= volume.error {
             return Err(refuse(
                 "measure.no-volume",

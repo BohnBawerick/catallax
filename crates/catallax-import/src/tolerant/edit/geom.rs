@@ -869,6 +869,7 @@ pub(crate) struct Samples {
     cells: std::sync::OnceLock<Vec<Cell>>,
     closed: std::sync::OnceLock<[bool; 2]>,
     poles: std::sync::OnceLock<Vec<V>>,
+    size: std::sync::OnceLock<f64>,
     held: Arc<Mutex<Readings>>,
 }
 
@@ -1854,6 +1855,19 @@ impl Surface {
             }
         }
     }
+    /// [`Self::jet`] at some places along a line, where the parameter `across` changes
+    /// and the other is `at`.
+    pub fn jets(&self, across: usize, at: f64, places: &[f64], each: &mut dyn FnMut(Jet)) {
+        if let Self::Patch(patch) = self {
+            let places = places.iter().copied();
+            return patch.net().jets_along(across, at, places, each);
+        }
+        for place in places {
+            let mut uv = [at; 2];
+            uv[across] = *place;
+            each(self.jet(uv));
+        }
+    }
     /// The point with its first and second derivatives.
     pub fn jet(&self, uv: Uv) -> Jet {
         match self {
@@ -2135,13 +2149,14 @@ impl Surface {
     /// A length typical of a spline surface.
     pub fn scale(&self) -> f64 {
         match self {
-            Self::Patch(p) => {
+            // Every nearest point asks for it.
+            Self::Patch(p) => *p.samples.size.get_or_init(|| {
                 let mut bounds = Bounds::EMPTY;
                 for q in p.controls.iter().flatten() {
                     bounds.take(*q);
                 }
                 bounds.size()
-            }
+            }),
             _ => 1.0,
         }
     }

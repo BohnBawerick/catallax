@@ -1194,6 +1194,7 @@ fn regions(
         used,
         sides,
         &corners,
+        &|piece| pieces[piece].tol,
         &read.visits,
     ));
     let bounds: Vec<Vec<Side>> = cycles

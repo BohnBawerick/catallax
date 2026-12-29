@@ -10,6 +10,9 @@ use super::*;
 
 /// How far a fitted curve or surface may stray, in millimetres.
 const FIT: f64 = 2e-6;
+/// The share of the last fit's error that halving its pieces leaves at most, unless the
+/// surface is torn.
+const TORN: f64 = 0.6;
 /// The most pieces of a fit in one direction.
 const MOST: usize = 512;
 
@@ -274,6 +277,18 @@ impl PlainSurface {
         place: &Bounds,
         meter: &mut Meter,
     ) -> Option<g::Surface> {
+        self.carried_over(place, None, meter)
+    }
+
+    /// The same, and of one that has to be fitted only what some loops on it go round.
+    /// An offset of a surface that comes to a point is torn there, and no cubic keeps to
+    /// it. A face may well end before that.
+    pub(in crate::tolerant) fn carried_over(
+        &self,
+        place: &Bounds,
+        loops: Option<&[Vec<V3>]>,
+        meter: &mut Meter,
+    ) -> Option<g::Surface> {
         Some(match &self.form {
             SurfaceForm::Round(f, Round::Plane) => g::Surface::Plane(framed(f)),
             SurfaceForm::Round(f, Round::Cylinder(r)) => g::Surface::Cylinder {
@@ -376,16 +391,20 @@ impl PlainSurface {
                 for corner in place.corners() {
                     own.take(motion.back(corner));
                 }
-                map.surface(&surface.carried(&own, meter)?.scaled(size)).0
+                let back = |row: &Vec<V3>| row.iter().map(|p| motion.back(*p)).collect();
+                let loops: Option<Vec<Vec<V3>>> =
+                    loops.map(|loops| loops.iter().map(back).collect());
+                let inside = surface.carried_over(&own, loops.as_deref(), meter)?;
+                map.surface(&inside.scaled(size)).0
             }
             SurfaceForm::Offset(surface, distance) => {
                 let inside = surface.carried(&place.grown(distance.abs()), meter)?;
                 match self.offset_alike(surface, &inside, *distance, meter) {
                     Some(offset) => offset,
-                    None => self.fitted(place, meter)?,
+                    None => self.fitted(place, loops, meter)?,
                 }
             }
-            SurfaceForm::Patches(_) => self.fitted(place, meter)?,
+            SurfaceForm::Patches(_) => self.fitted(place, loops, meter)?,
         })
     }
 
@@ -427,6 +446,16 @@ impl PlainSurface {
         })
     }
 
+    /// The parameters of the nearest point. That of an offset is on one normal with that of
+    /// the surface it is offset from, which is far easier to find.
+    fn foot_of(&self, p: V3, meter: &mut Meter) -> [f64; 2] {
+        match &self.form {
+            SurfaceForm::Moved(surface, motion) => surface.foot_of(motion.back(p), meter),
+            SurfaceForm::Offset(surface, _) => surface.foot_of(p, meter),
+            _ => self.project(p, None, meter).uv,
+        }
+    }
+
     /// Where the surface may change its law in each parameter, over what it
     /// has or a place needs.
     fn cells(&self, place: &Bounds, meter: &mut Meter) -> Option<[Vec<f64>; 2]> {
@@ -453,11 +482,9 @@ impl PlainSurface {
         }
         let known = whole(inside);
         let (limits, periods) = (self.limits(), self.periods());
-        let near: Vec<[f64; 2]> = place
-            .corners()
-            .into_iter()
-            .map(|c| self.project(c, None, meter).uv)
-            .collect();
+        // The corners of a place are far from the surface, and the nearest point to one is
+        // dear to find. Only a parameter that goes on for ever ends where they are.
+        let mut near: Option<Vec<[f64; 2]>> = None;
         let mut out = [Vec::new(), Vec::new()];
         for (axis, cells) in out.iter_mut().enumerate() {
             *cells = match (&known[axis], limits[axis], periods[axis]) {
@@ -465,6 +492,10 @@ impl PlainSurface {
                 (None, Some(ends), _) => even(ends, 4),
                 (None, None, Some(turn)) => even([0.0, turn], 8),
                 (None, None, None) => {
+                    let near = near.get_or_insert_with(|| {
+                        let corners = place.corners().into_iter();
+                        corners.map(|c| self.foot_of(c, meter)).collect()
+                    });
                     let ends = near.iter().map(|uv| uv[axis]);
                     let low = ends.clone().fold(f64::INFINITY, f64::min);
                     let high = ends.fold(f64::NEG_INFINITY, f64::max);
@@ -475,10 +506,79 @@ impl PlainSurface {
         Some(out)
     }
 
+    /// What of the cells some loops bound, and a little more. `None` where that leaves
+    /// nothing out, or where they do not bound the face on every side.
+    fn round(
+        &self,
+        loops: &[Vec<V3>],
+        cells: [Vec<f64>; 2],
+        meter: &mut Meter,
+    ) -> Option<[Vec<f64>; 2]> {
+        let ends = [0, 1].map(|i| [cells[i][0], cells[i][cells[i].len() - 1]]);
+        let long = |[low, high]: [f64; 2]| high - low;
+        // Whether the two sides at the ends of a parameter are one line.
+        let closes = [0, 1].map(|i| {
+            let j = 1 - i;
+            [0.2, 0.5, 0.8].iter().all(|s| {
+                let at = |end: usize| {
+                    let mut uv = [0.0; 2];
+                    (uv[i], uv[j]) = (ends[i][end], ends[j][0] + s * long(ends[j]));
+                    uv
+                };
+                let [a, b] = [0, 1].map(|end| self.evaluate(at(end), meter)[0]);
+                norm(sub(a, b)) < 1e-6
+            })
+        });
+        let mut wide = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+        let mut wound = [0.0; 2];
+        for row in loops {
+            let mut last: Option<[f64; 2]> = None;
+            for p in row.iter().chain(row.first()) {
+                let uv = self.project(*p, last, meter).uv;
+                for i in 0..2 {
+                    wide[i] = [wide[i][0].min(uv[i]), wide[i][1].max(uv[i])];
+                    let turns = last.map_or(0.0, |last| (uv[i] - last[i]) / long(ends[i]));
+                    wound[i] += turns - turns.round();
+                }
+                last = Some(uv);
+            }
+        }
+        // A face between two loops that go round is between them. With one of them alone
+        // it goes on.
+        if (0..2).any(|i| closes[i] && wound[i].abs() > 0.5) {
+            return None;
+        }
+        if wide.iter().flatten().any(|x| !x.is_finite()) {
+            return None;
+        }
+        let mut less = false;
+        let out = [0, 1].map(|i| {
+            let more = 1e-3 * long(wide[i]);
+            let [low, high] = [
+                (wide[i][0] - more).max(ends[i][0]),
+                (wide[i][1] + more).min(ends[i][1]),
+            ];
+            less |= high - low < (1.0 - 1e-6) * long(ends[i]);
+            let inner = cells[i].iter().copied().filter(|x| *x > low && *x < high);
+            std::iter::once(low).chain(inner).chain([high]).collect()
+        });
+        less.then_some(out)
+    }
+
     /// Bicubic pieces through points of the surface, with more of them until
     /// they keep to it. Neighbours share the points of the side between them.
-    fn fitted(&self, place: &Bounds, meter: &mut Meter) -> Option<g::Surface> {
+    fn fitted(
+        &self,
+        place: &Bounds,
+        loops: Option<&[Vec<V3>]>,
+        meter: &mut Meter,
+    ) -> Option<g::Surface> {
         let [mut us, mut vs] = self.cells(place, meter)?;
+        if let Some(loops) = loops {
+            [us, vs] = self.round(loops, [us, vs], meter)?;
+        }
+        // How far the last fit was off, and how often halving hardly helped.
+        let (mut before, mut stuck) = (f64::INFINITY, 0);
         // The controls of the cubic through four even points.
         let cubic = |p: [V3; 4]| -> [V3; 4] {
             let mix = |w: [f64; 4]| {
@@ -545,6 +645,7 @@ impl PlainSurface {
             // Between the points along one parameter, on the points of the
             // other: that parameter's own error.
             let mut split = [vec![false; us.len() - 1], vec![false; vs.len() - 1]];
+            let mut most = 0.0f64;
             for (i, u) in us.windows(2).enumerate() {
                 for (j, v) in vs.windows(2).enumerate() {
                     for (a, b) in [
@@ -564,6 +665,7 @@ impl PlainSurface {
                         {
                             let gap = norm(sub(fit.at(uv).0, self.evaluate(uv, meter)[0]));
                             split[axis][[i, j][axis]] |= gap.is_nan() || gap > 0.5 * FIT;
+                            most = most.max(gap);
                         }
                     }
                 }
@@ -571,6 +673,13 @@ impl PlainSurface {
             if split.iter().flatten().all(|split| !split) {
                 return Some(g::Surface::Patch(fit));
             }
+            // A cubic over half a piece is sixteen times closer, and even at a corner
+            // twice. Where it is neither, the surface is torn and no fit gets there.
+            stuck = if most > TORN * before { stuck + 1 } else { 0 };
+            if stuck == 3 {
+                return None;
+            }
+            before = most;
             for (cells, split) in [&mut us, &mut vs].into_iter().zip(split) {
                 let mut more = Vec::with_capacity(cells.len());
                 for (pair, split) in cells.windows(2).zip(split) {

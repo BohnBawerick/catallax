@@ -45,6 +45,8 @@ struct Row {
     at: Vec<Uv>,
     /// How far the chords leave the piece, in millimetres.
     off: f64,
+    /// How far the piece may be off the surface.
+    loose: f64,
     /// The parameters that all its points lie within, and those of each
     /// stretch of [`STRETCH`] chords: a path or a point that is clear of a
     /// box is clear of every chord in it, and none of them is read.
@@ -60,6 +62,10 @@ const STRETCH: usize = 8;
 /// cross the path, and could only add that the path is told eight times
 /// over, where every reader of a path takes four times for as good as any.
 const CLEAR: f64 = 8.0;
+
+/// How far two chords may leave the piece between two of its stations, in shares of its
+/// length, before eight are read.
+const FLAT: f64 = 1e-6;
 
 /// How near a pole or an apex a place counts as at it, in millimetres, as in
 /// [`Shape::pole_at`]. A corner that misses the tip by a rounding has any angle at all.
@@ -241,6 +247,7 @@ impl Chart {
         pieces: impl Iterator<Item = (usize, Arc<Curve>, [f64; 2])>,
         sides: BTreeSet<Side>,
         corners: &dyn Fn(usize) -> [usize; 2],
+        loose: &dyn Fn(usize) -> f64,
         visits: &Visits,
     ) -> Self {
         let pieces: Vec<(usize, Arc<Curve>, [f64; 2])> = pieces.collect();
@@ -274,14 +281,42 @@ impl Chart {
                     dist(at(k), at(k + 1))
                 })
                 .sum();
-            let mut t: Vec<f64> = Vec::new();
+            let mut t = vec![range[0]];
+            // Near its own tolerance a piece is as near as it gets to the surface, and no
+            // other place of the surface is looked for.
+            let tol = loose(id);
+            let mut at = vec![out.uv(curve.point(range[0]), None, tol)];
+            let mut off = 0.0f64;
             for pair in curve.stations(range, 1e-3 * length).windows(2) {
-                t.extend((0..8).map(|k| pair[0] + (pair[1] - pair[0]) * f64::from(k) / 8.0));
-            }
-            t.push(range[1]);
-            let mut at: Vec<Uv> = Vec::with_capacity(t.len());
-            for t in &t {
-                at.push(out.uv(curve.point(*t), at.last().copied()));
+                let own = |s: f64| pair[0] + (pair[1] - pair[0]) * s;
+                let read = |s: f64, near: Uv| out.uv(curve.point(own(s)), Some(near), tol);
+                let far = |a: Uv, b: Uv, there: Uv| {
+                    let middle = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+                    dist(surface.point(middle), surface.point(there))
+                };
+                let from = at[at.len() - 1];
+                let middle = read(0.5, from);
+                let end = read(1.0, middle);
+                // Halved chords are four times closer. A writer's curve has a knot at
+                // every point it was fitted to, and hardly bends between two.
+                let near = far(from, end, middle) / 4.0;
+                if near <= FLAT * length {
+                    off = off.max(near);
+                    t.extend([own(0.5), own(1.0)]);
+                    at.extend([middle, end]);
+                    continue;
+                }
+                // Every other point against the chord past it, then the chords
+                // through all of them are four times closer.
+                let first = at.len() - 1;
+                for k in 1..=8 {
+                    let s = f64::from(k) / 8.0;
+                    t.push(if k == 8 { pair[1] } else { own(s) });
+                    at.push(read(s, at[at.len() - 1]));
+                }
+                for k in (first..first + 8).step_by(2) {
+                    off = off.max(far(at[k], at[k + 2], at[k + 1]) / 4.0);
+                }
             }
             if out.at_pole(at[0]) {
                 at[0][0] = at[1][0];
@@ -289,20 +324,12 @@ impl Chart {
             let (_, du, dv) = surface.at(at[at.len() / 2]);
             out.scale[0] = out.scale[0].max(norm(du));
             out.scale[1] = out.scale[1].max(norm(dv));
-            // Every other point against the chord past it, then the chords
-            // through all of them are four times closer.
-            let off = (2..at.len())
-                .step_by(2)
-                .map(|k| {
-                    let middle = std::array::from_fn(|i| 0.5 * (at[k - 2][i] + at[k][i]));
-                    dist(surface.point(middle), surface.point(at[k - 1])) / 4.0
-                })
-                .fold(0.0, f64::max);
             let (span, stretches) = ([[0.0; 2]; 2], Vec::new());
             let row = Row {
                 t,
                 at,
                 off,
+                loose: tol,
                 span,
                 stretches,
             };
@@ -368,10 +395,10 @@ impl Chart {
     }
 
     /// The parameters of a point, on the turn nearest another's.
-    fn uv(&self, p: V, near: Option<Uv>) -> Uv {
+    fn uv(&self, p: V, near: Option<Uv>, tol: f64) -> Uv {
         // On a spline the point before leads to the next.
         let seed = near.filter(|_| matches!(*self.surface, Surface::Patch(_)));
-        let uv = self.surface.foot_on(p, seed, 0.0).uv;
+        let uv = self.surface.foot_on(p, seed, tol).uv;
         near.map_or(uv, |near| {
             let uv = self.onto(uv, near);
             // An apex or a pole has every angle, and a curve that ends there
@@ -480,6 +507,7 @@ impl Chart {
                 at: row,
                 off,
                 span,
+                loose: _,
                 stretches,
             } = own;
             let reach = 4.0 * off + LAST;
@@ -528,7 +556,7 @@ impl Chart {
                 };
                 // A point of the piece itself, near one of its chords' ends.
                 let on = |t: f64, near: usize| {
-                    let p = self.uv(self.pieces[&piece].point(t), Some(row[near]));
+                    let p = self.uv(self.pieces[&piece].point(t), Some(row[near]), own.loose);
                     split(flat([p[0] + su, p[1] + sv]))
                 };
                 // Two parameters between which the piece crosses the path.
@@ -728,7 +756,7 @@ impl Chart {
 
     fn seen_by(&self, p: V, sides: &BTreeSet<Side>, exact: bool) -> Option<Option<Side>> {
         let pieces: Vec<usize> = self.rows.keys().copied().collect();
-        let own = self.uv(p, None);
+        let own = self.uv(p, None, 0.0);
         // Past the apex is the other half of a cone, which no face is on.
         let limits = self.limits();
         if (0..2).any(|i| own[i] < limits[i][0] - 1e-9 || own[i] > limits[i][1] + 1e-9) {
@@ -1300,7 +1328,8 @@ mod tests {
         });
         let sides = uses().map(|u| (u.edge, u.forward)).collect();
         let corners = |edge: usize| solid.edges[edge].ends;
-        Chart::new(&solid.faces[face], pieces, sides, &corners, visits)
+        let loose = |edge: usize| solid.edges[edge].tol;
+        Chart::new(&solid.faces[face], pieces, sides, &corners, &loose, visits)
     }
 
     /// A path reads the chords its line comes near and tells what it tells
@@ -1404,7 +1433,7 @@ mod tests {
             };
             let sides = mine.iter().copied().collect();
             let visits = Visits::default();
-            let chart = Chart::new(f, pieces.into_iter(), sides, &corners, &visits);
+            let chart = Chart::new(f, pieces.into_iter(), sides, &corners, &|_| 0.0, &visits);
             let found = chart.interiors(&mine);
             assert!(!found.is_empty(), "face {face}, boundary {first} cut");
             for [x, y, z] in found {

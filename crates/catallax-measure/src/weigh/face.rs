@@ -28,7 +28,7 @@
 //! stretch ends where the boundary crosses a knot, so every rule sees a function
 //! that is smooth.
 
-use super::rules::{Rule, kronrod, rules};
+use super::rules::{MOST, Rule, kronrod, rules};
 use super::{Carrier, Edge, Face, Way, refuse};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub};
@@ -64,11 +64,16 @@ const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2,
 const HALVED: usize = 4096;
 /// How often one stretch is halved at most. It is down to its rounding long before.
 const DEEP: u32 = 40;
+/// The share of an edge's tolerance under which a stretch of it is halved no more.
+const FINE: f64 = 0.1;
 /// Places at which one edge is cut because it leaves a stretch of the parameters, besides
 /// four for each stretch there is. An edge that would need more runs along a knot and to
 /// and fro over it. From there on each of its places is read in the stretch it is in, and
 /// the kinks cost halvings as any other.
 const CUTS: usize = 64;
+/// How often the way along an edge is refined to follow its turns. Where the nearest place
+/// jumps to and fro between two sheets of a surface no refining makes it smooth.
+const REFINED: usize = 4096;
 /// How many knots of an edge a stretch begins with. Most are where a writer had a point of
 /// a smooth curve, and the curve runs on over them. A stretch that is not good enough is
 /// halved at the knot next to its middle.
@@ -205,6 +210,8 @@ struct Inner<'a> {
     /// The parameter that runs across.
     across: usize,
     grids: [Grid; 2],
+    /// The stretches of each parameter that are read as one where nothing hangs on them.
+    wider: [Vec<f64>; 2],
     /// Where every integral starts.
     base: f64,
     rule: &'a Rule,
@@ -222,11 +229,17 @@ impl<'a> Inner<'a> {
         plan: &Plan,
         rule: &'a Rule,
     ) -> Self {
+        let grids = ways.each_ref().map(|way| Grid::new(way, rule.halved));
+        let wider = grids.each_ref().map(|grid| match grid.ends[..] {
+            [] => Vec::new(),
+            ref ends => grouped(ends),
+        });
         Self {
             surface,
             about,
             across: plan.across,
-            grids: ways.each_ref().map(|way| Grid::new(way, rule.halved)),
+            grids,
+            wider,
             base: plan.base,
             rule,
             tables: HashMap::new(),
@@ -235,14 +248,7 @@ impl<'a> Inner<'a> {
         }
     }
     /// The densities at a place.
-    fn density(&mut self, along: f64, across: f64) -> Sums {
-        self.read += 1;
-        let uv = if self.across == 1 {
-            [along, across]
-        } else {
-            [across, along]
-        };
-        let jet = self.surface.jet(uv);
+    fn density(&self, jet: &Jet) -> Sums {
         let (p, n) = (sub(jet.p, self.about), cross(jet.d[0], jet.d[1]));
         let mut out = [0.0; COUNT];
         let size = length(n);
@@ -263,13 +269,21 @@ impl<'a> Inner<'a> {
     fn stretch(&mut self, along: f64, [from, to]: [f64; 2]) -> Sums {
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut out = [0.0; COUNT];
-        for k in 0..self.rule.gauss.len() {
-            let [x, w] = self.rule.gauss[k];
-            let own = self.density(along, middle + half * x);
-            for (sum, value) in out.iter_mut().zip(own) {
-                *sum += half * w * value;
-            }
+        let gauss = &self.rule.gauss;
+        let mut places = [0.0; MOST];
+        for (place, [x, _]) in places.iter_mut().zip(gauss) {
+            *place = middle + half * x;
         }
+        let mut weights = gauss.iter().map(|[_, w]| half * w);
+        let mut each = |jet: Jet| {
+            let weight = weights.next().expect("a weight for each place");
+            for (sum, value) in out.iter_mut().zip(self.density(&jet)) {
+                *sum += weight * value;
+            }
+        };
+        let places = &places[..gauss.len()];
+        self.surface.jets(self.across, along, places, &mut each);
+        self.read += gauss.len() as u64;
         out
     }
     /// A whole stretch across at the places along one stretch.
@@ -333,16 +347,15 @@ impl<'a> Inner<'a> {
     }
     /// How far places may be apart that are read in the same stretches. Along the face a
     /// stretch only matters where whole ones across it are read between its places. Else
-    /// the parameter runs on to where it comes back, or for ever.
+    /// some go together.
     fn ranges(&self, cells: [i64; 2]) -> [Option<[f64; 2]>; 2] {
         let (i, j) = (1 - self.across, self.across);
         let mut out = [0, 1].map(|k| self.grids[k].range(cells[k]));
         if self.grids[j].end(self.base) == cells[j] && !self.grids[i].ends.is_empty() {
-            let grid = &self.grids[i];
-            let (_, shift) = grid.own(cells[i]);
-            out[i] = grid
-                .closes
-                .then(|| [grid.ends[0], grid.ends[grid.count()]].map(|end| end + shift));
+            let (own, shift) = self.grids[i].own(cells[i]);
+            let (at, wider) = (self.grids[i].ends[own], &self.wider[i]);
+            let after = wider.partition_point(|end| *end <= at);
+            out[i] = Some([wider[after - 1], wider[after]].map(|end| end + shift));
         }
         out
     }
@@ -749,6 +762,7 @@ impl Follower<'_> {
         let ends = [0, 1].map(|end| run.legs[end].map_or(run.ends[end], |leg| leg.from));
         let ahead = (to - from).signum();
         goals.retain(|t| ahead * (t - ends[0]) > 0.0 && ahead * (ends[1] - t) >= 0.0);
+        let mut refined = 0;
         for goal in goals {
             let mut steps = vec![goal];
             while let Some(t) = steps.last().copied() {
@@ -761,7 +775,8 @@ impl Follower<'_> {
                     let told = 0.5 * (node.rate[i] + last.1.rate[i]) * (t - last.0);
                     went.abs() <= 0.2 * turn && (went - told).abs() <= 0.2 * turn
                 });
-                if smooth || steps.len() > 40 {
+                refined += usize::from(!smooth);
+                if smooth || steps.len() > 40 || refined > REFINED {
                     run.stations.push((t, node.uv));
                     last = (t, node);
                     steps.pop();
@@ -934,6 +949,8 @@ impl Piece<'_> {
 /// One closed boundary, and how often it goes round each parameter.
 struct Outline<'a> {
     pieces: Vec<Piece<'a>>,
+    /// The squares of how far two edges that follow each other miss each other, summed.
+    slips: f64,
     wound: [i64; 2],
 }
 
@@ -1106,7 +1123,12 @@ pub(super) fn share(
             let apart: Sums = std::array::from_fn(|k| (part.value[k] - before.value[k]).abs());
             let settled = (0..GROWTH).all(|k| apart[k] <= allowed[k].max(1e-13 * part.size[k]));
             if settled || at + 1 == rules().len() {
-                let share = stated(face, edges, reach, &part, &apart);
+                let mut share = stated(face, edges, reach, &part, &apart);
+                // Between the ends of the edges at a corner the strips leave a gap.
+                let slips: f64 = outlines.iter().map(|own| own.slips).sum();
+                for k in NORMAL..NORMAL + 3 {
+                    share.error[k] += slips;
+                }
                 if share.area() < -share.error[AREA] {
                     return Err(open("its boundary runs the wrong way round it"));
                 }
@@ -1230,6 +1252,16 @@ fn outline<'a>(
         runs[k].held[1] = widest;
         runs[next].held[0] = widest;
     }
+    let slips = (0..runs.len())
+        .map(|k| {
+            let [own, next] = [&runs[k], &runs[(k + 1) % runs.len()]];
+            let ends = [
+                own.edge.path.at(own.ends[1])[0],
+                next.edge.path.at(next.ends[0])[0],
+            ];
+            length(sub(ends[1], ends[0])).powi(2)
+        })
+        .sum();
     settle(&mut runs);
     // It starts away from a pole, where both parameters have a value.
     if let Some(start) = runs.iter().position(|run| run.held[0].is_none()) {
@@ -1286,7 +1318,11 @@ fn outline<'a>(
         by.turn(i)
             .map_or(0, |turn| ((onto[i] - start[i]) / turn).round() as i64)
     });
-    Ok(Outline { pieces, wound })
+    Ok(Outline {
+        pieces,
+        slips,
+        wound,
+    })
 }
 
 /// Makes one visit to a pole of the parts that never leave it: their ends are two places
@@ -1579,6 +1615,31 @@ fn pair(
     Ok(())
 }
 
+/// Takes stretches together, up to [`KNOTS`] of them, where they are about as long as each
+/// other. One that is far shorter than those beside it would have no place of a rule in it,
+/// and what happens there would go unseen.
+fn grouped(ends: &[f64]) -> Vec<f64> {
+    let long = |k: usize| (ends[k + 1] - ends[k]).abs();
+    let last = ends.len() - 1;
+    let mut out = vec![ends[0]];
+    let mut from = 0;
+    while from < last {
+        let mut to = from + 1;
+        let (mut least, mut most) = (long(from), long(from));
+        while to < last && to - from < KNOTS {
+            least = least.min(long(to));
+            most = most.max(long(to));
+            if most > 2.0 * least {
+                break;
+            }
+            to += 1;
+        }
+        out.push(ends[to]);
+        from = to;
+    }
+    out
+}
+
 /// Adds the integral along one part of a boundary.
 fn round(
     piece: &mut Piece<'_>,
@@ -1602,12 +1663,12 @@ fn round(
         Piece::Run(run) => run.legs.iter().any(Option::is_some) || !run.beside.is_empty(),
         Piece::Line(..) => true,
     };
+    let loose = match piece {
+        Piece::Run(run) => run.edge.tolerance,
+        Piece::Line(..) => 0.0,
+    };
     let last = ends.len() - 1;
-    let first: Vec<f64> = (0..last)
-        .step_by(if told { 1 } else { KNOTS })
-        .chain([last])
-        .map(|k| ends[k])
-        .collect();
+    let first = if told { ends.clone() } else { grouped(&ends) };
     let mut stack: Vec<([f64; 2], u32)> = first
         .windows(2)
         .rev()
@@ -1676,7 +1737,9 @@ fn round(
         }
         let turn = if j == 1 { -1.0 } else { 1.0 };
         let mut values = Vec::with_capacity(rule.len());
-        for (_, node) in &nodes {
+        // The integrals across, before they are taken along.
+        let mut across = [[0.0; COUNT]; 3];
+        for (place, (_, node)) in nodes.iter().enumerate() {
             let own = if cuts < most {
                 cells
             } else {
@@ -1684,6 +1747,9 @@ fn round(
             };
             let mut value = inner.up_to(own, node.uv);
             value[PLACE] = node.uv[j] - inner.base;
+            if place % 7 == 0 {
+                across[place / 7] = value;
+            }
             for k in 0..COUNT {
                 value[k] = turn * node.rate[i] * value[k] + node.strip[k];
             }
@@ -1703,6 +1769,24 @@ fn round(
             depth,
             ..Stretch::default()
         };
+        // Where the edge goes over the end of its surface, or its nearest place jumps from
+        // one sheet to another, the speed is wrong on a piece that no place of the rule
+        // may be in. So each stretch is held to where it does end. What it misses that by
+        // counts with what is across it there, and is as sure as that is the same all
+        // along the stretch.
+        let missed = {
+            let ends = [piece.at(from, by)?.uv[i], piece.at(to, by)?.uv[i]];
+            let went = rule.iter().zip(&nodes);
+            let went: f64 = went.map(|([_, w, _], (_, node))| w * node.rate[i]).sum();
+            let missed = ends[1] - ends[0] - half * went;
+            if missed.is_finite() { missed } else { 0.0 }
+        };
+        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
+            own.part.long += half.abs() * w * node.speed;
+            own.part.gap = own.part.gap.max(node.gap);
+        }
+        // A piece of an edge that is shorter than the edge is loose says nothing more.
+        let short = own.part.long <= FINE * loose;
         let mut bad = 0.0_f64;
         for k in 0..COUNT {
             let sum = |at: usize| -> f64 {
@@ -1727,21 +1811,19 @@ fn round(
             } else {
                 0.0
             };
-            let error = half.abs() * error;
-            own.part.value[k] = half * fine;
+            let [first, middle, end] = across.map(|own| own[k]);
+            let unsure = (first - middle).abs().max((end - middle).abs());
+            let error = half.abs() * error + (missed * unsure).abs();
+            own.part.value[k] = half * fine + turn * missed * middle;
             own.part.error[k] = error + noise;
             own.part.size[k] = half.abs() * whole;
             size[k] += own.part.size[k];
             // What is down to its rounding gets no better, so nothing waits for it.
-            if depth < DEEP && error > noise.max(1e-14 * own.part.size[k]) {
+            if depth < DEEP && !short && error > noise.max(1e-14 * own.part.size[k]) {
                 own.left[k] = error;
                 left[k] += error;
                 bad = bad.max(error / allowed[k]);
             }
-        }
-        for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
-            own.part.long += half.abs() * w * node.speed;
-            own.part.gap = own.part.gap.max(node.gap);
         }
         if bad > 0.0 {
             worst.push(Worst(bad, done.len()));

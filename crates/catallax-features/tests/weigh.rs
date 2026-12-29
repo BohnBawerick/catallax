@@ -461,6 +461,71 @@ fn a_part_weighs_the_same_whichever_marks_of_its_file_are_wrong() {
     }
 }
 
+/// A file may be careless and leave no doubt all the same. Each of these is one kind that
+/// public files have.
+#[test]
+fn a_careless_file_weighs_what_its_formula_says() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../catallax-import/tests/fixtures/careless/",
+                $name,
+                ".step"
+            ))
+        };
+    }
+    // Half of a tube of 1 mm in a wall of 5 mm, turned about the axis (Pappus).
+    let groove = PI * PI * (5.0 + 4.0 / (3.0 * PI));
+    for (what, text, volume) in [
+        // All the edge there is of it is one vertex, and its profile is a closed spline.
+        (
+            "ring of one face",
+            file!("ring-of-one-face"),
+            Some(72.0 * PI),
+        ),
+        // Its wall is a piece of 4 mm of a cone that the file gives 20 km of.
+        (
+            "frustum on a line of 20 km",
+            file!("frustum-on-a-line-of-20-km"),
+            Some(76.0 / 3.0 * PI),
+        ),
+        // The two ends of its slit are 5e-6 mm wide, and two edges of each miss each other
+        // by as much at the corner that they share.
+        (
+            "frame with a slit",
+            file!("frame-with-a-slit"),
+            Some(3.0 * (6.5 * 6.25 - 6.0 * (6.0 - 5e-6) - 4.5 * 5e-6)),
+        ),
+        // The groove is more of its ring than a round would be. Its marks say so, and a
+        // vertex on its own says it again.
+        (
+            "slab with a groove",
+            file!("slab-with-a-groove"),
+            Some(78.0 * PI - groove),
+        ),
+        // The marks alone are one witness.
+        (
+            "slab without the vertex",
+            file!("slab-with-a-groove-untold"),
+            None,
+        ),
+    ] {
+        let dec = &mut Decider::default();
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let first = edit::weigh_opened(&opened, 0, WITHIN, dec);
+        // Asked again it is the same answer.
+        assert_eq!(first, edit::weigh_opened(&opened, 0, WITHIN, dec), "{what}");
+        match (first, volume) {
+            (Ok((found, _)), Some(volume)) => holds(what, found.volume, volume, 1e-5 * volume),
+            (Err(refusal), None) => assert_eq!(refusal.code, "measure.side-not-sure", "{what}"),
+            (found, _) => panic!("{what}: {found:?}"),
+        }
+    }
+}
+
 /// A surface model whose faces close is taken for a solid, so its marks are looked at as
 /// those of one. Where the faces share no edge, that is after they are sewn.
 #[test]

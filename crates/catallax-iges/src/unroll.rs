@@ -10,10 +10,28 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Ball, Outcome, Rational, Real, Sign};
-use catallax_shapes::{Curve, Point3, RVector3, Surface};
+use catallax_shapes::{Circle, Curve, Point3, RVector3, Surface};
 use catallax_topology::{EdgeId, Face, Loop, Sense, VertexId};
 
 use super::{Exporter, IgesError, Value, ex, text};
+
+/// Where a rim meets the seam.
+#[derive(Clone)]
+enum Reach {
+    /// At the corner that the run at this place starts from.
+    Corner(End, usize),
+    /// Inside the arc at this place, cut in these two parts.
+    Cut(usize, [Run; 2]),
+}
+
+impl Reach {
+    fn end(&self) -> End {
+        match self {
+            Self::Corner(end, _) => *end,
+            Self::Cut(_, halves) => halves[1].ends[0],
+        }
+    }
+}
 
 /// The surface's own frame.
 struct Axial {
@@ -388,8 +406,9 @@ impl Exporter<'_> {
         }))
     }
 
-    /// The two rims, each turned to start at a corner of one clear generator. A
-    /// ring that is not written yet takes its vertex on the generator.
+    /// The two rims, each turned to start on one clear generator. A rim
+    /// reaches it at a corner of its own; a ring that is not written yet takes
+    /// its vertex there; an arc that is not written yet is cut there.
     fn seam(
         &mut self,
         frame: &Axial,
@@ -398,102 +417,126 @@ impl Exporter<'_> {
         corners: &mut BTreeMap<End, Corner>,
         free: &[EdgeId],
     ) -> Result<Option<[Vec<Run>; 2]>, IgesError> {
-        let movable = |rim: &[Run]| matches!(rim, [run] if matches!(run.ends[0], End::Ring(id) if free.contains(&id)));
-        // The corner that stays put comes first.
-        let swapped = movable(&rims[0]) && !movable(&rims[1]);
-        let [a, b] = &rims;
-        let (fixed, other) = if swapped { (b, a) } else { (a, b) };
-        // Where the seam may start: at a corner of the first rim, or, where
-        // both rims are rings still to be written, at any of a few angles.
-        let turns = if movable(fixed) {
-            let back = |v: &[Rational; 3]| v.clone().map(|x| -x);
-            let mut angles = vec![
-                None,
-                Some(frame.transverse.clone()),
-                Some(back(&frame.reference)),
-                Some(back(&frame.transverse)),
-            ];
-            angles.extend(corners.values().map(|corner| Some(back(&corner.radial))));
-            angles.into_iter().map(|angle| (0, angle)).collect()
-        } else {
-            (0..fixed.len())
-                .map(|start| (start, None))
-                .collect::<Vec<_>>()
-        };
-        for (start, angle) in turns {
-            if let (Some(way), End::Ring(ring)) = (angle, fixed[start].ends[0])
-                && !self.move_ring(frame, ring, &way, corners)?
-            {
-                continue;
-            }
-            let from = corners[&fixed[start].ends[0]].clone();
-            let found = if movable(other) {
-                let End::Ring(ring) = other[0].ends[0] else {
-                    unreachable!("a movable rim is a ring")
-                };
-                if !self.settles(self.apart(&from, &corners[&other[0].ends[0]]))
-                    && !self.move_ring(frame, ring, &from.radial, corners)?
+        let angles = self.angles(frame, corners)?;
+        // Corners that are there already, before any arc is cut.
+        for cuts in [false, true] {
+            for (u, way) in &angles {
+                let first = self.reach(frame, &rims[0], u, way, corners, free, cuts)?;
+                if first.is_empty() {
+                    continue;
+                }
+                let second = self.reach(frame, &rims[1], u, way, corners, free, cuts)?;
+                for (a, b) in first
+                    .iter()
+                    .flat_map(|a| second.iter().map(move |b| (a, b)))
                 {
-                    continue;
+                    let [from, to] = [a, b].map(|reach| corners[&reach.end()].clone());
+                    let all = rims.iter().chain(holes).flatten();
+                    if self.blocked(&from, &to, all, corners) {
+                        continue;
+                    }
+                    self.settles(self.apart(&from, &to));
+                    let (a, b) = (a.clone(), b.clone());
+                    let [one, other] = rims;
+                    return Ok(Some([self.turned(one, a)?, self.turned(other, b)?]));
                 }
-                vec![0]
-            } else {
-                (0..other.len())
-                    .filter(|&k| self.apart(&from, &corners[&other[k].ends[0]]) <= self.slack())
-                    .collect()
-            };
-            for k in found {
-                let to = corners[&other[k].ends[0]].clone();
-                let all = rims.iter().chain(holes).flatten();
-                if self.blocked(&from, &to, all, corners) {
-                    continue;
-                }
-                self.settles(self.apart(&from, &to));
-                let turned = |rim: &[Run], at: usize| {
-                    let mut rim = rim.to_vec();
-                    rim.rotate_left(at);
-                    rim
-                };
-                let (fixed, other) = (turned(fixed, start), turned(other, k));
-                return Ok(Some(if swapped {
-                    [other, fixed]
-                } else {
-                    [fixed, other]
-                }));
-            }
-        }
-        // No two corners share a clear generator. The second rim's arc is cut
-        // where the generator through a corner of the first one meets it.
-        for start in 0..fixed.len() {
-            let from = corners[&fixed[start].ends[0]].clone();
-            for k in 0..other.len() {
-                let Some(halves) = self.cut_arc(frame, &other[k], &from, corners)? else {
-                    continue;
-                };
-                let to = corners[&halves[1].ends[0]].clone();
-                let all = rims.iter().chain(holes).flatten();
-                if self.blocked(&from, &to, all, corners) {
-                    continue;
-                }
-                let halves = self.write_cut(&other[k], halves)?;
-                let mut cut = other.to_vec();
-                cut.splice(k..=k, halves);
-                cut.rotate_left(k + 1);
-                let mut fixed = fixed.to_vec();
-                fixed.rotate_left(start);
-                return Ok(Some(if swapped { [cut, fixed] } else { [fixed, cut] }));
             }
         }
         Ok(None)
     }
 
-    /// The two parts of an arc that the generator through `from` crosses, before
+    /// The angles a seam may stand at, each with a way from the axis: those of
+    /// the corners, and between each two neighbouring ones. A clear generator,
+    /// where there is one, stands at one of them.
+    fn angles(
+        &mut self,
+        frame: &Axial,
+        corners: &BTreeMap<End, Corner>,
+    ) -> Result<Vec<(Rational, [Rational; 3])>, IgesError> {
+        let mut at: Vec<&Corner> = corners.values().collect();
+        at.sort_by(|a, b| a.u.cmp(&b.u));
+        at.dedup_by(|a, b| a.u == b.u);
+        let mut angles: Vec<_> = at.iter().map(|c| (c.u.clone(), c.radial.clone())).collect();
+        for (k, a) in at.iter().enumerate() {
+            let b = at[(k + 1) % at.len()];
+            let gap = wrapped(&(&b.u - &a.u));
+            // The sum of two ways points midway, or opposite where the gap is
+            // more than half a turn.
+            let mut way: [Rational; 3] = std::array::from_fn(|i| &a.radial[i] + &b.radial[i]);
+            if gap.is_zero() || gap > Rational::from_i64(180) {
+                way = way.map(|x| -x);
+            }
+            if ex::dot(&way, &way).is_zero() {
+                way = ex::cross(&frame.axis, &a.radial);
+            }
+            let x = ex::dot(&way, &frame.reference);
+            let y = ex::dot(&way, &frame.transverse);
+            let (u, _) = ex::degrees(&x, &y, self.dec)?;
+            angles.push((u, way));
+        }
+        Ok(angles)
+    }
+
+    /// The ways a rim can stand at the angle `u`.
+    #[allow(clippy::too_many_arguments)]
+    fn reach(
+        &mut self,
+        frame: &Axial,
+        rim: &[Run],
+        u: &Rational,
+        way: &[Rational; 3],
+        corners: &mut BTreeMap<End, Corner>,
+        free: &[EdgeId],
+        cuts: bool,
+    ) -> Result<Vec<Reach>, IgesError> {
+        let near = |exporter: &Self, corner: &Corner| {
+            let turn = wrapped(&(&corner.u - u));
+            let turn = turn.clone().min(&whole() - &turn);
+            &(&corner.radius * &turn) / &Rational::from_i64(50) <= exporter.slack()
+        };
+        if let [run] = rim
+            && let End::Ring(ring) = run.ends[0]
+            && free.contains(&ring)
+        {
+            let there =
+                near(self, &corners[&run.ends[0]]) || self.move_ring(frame, ring, way, corners)?;
+            return Ok(there
+                .then(|| Reach::Corner(run.ends[0], 0))
+                .into_iter()
+                .collect());
+        }
+        let mut reached = Vec::new();
+        for (k, run) in rim.iter().enumerate() {
+            if near(self, &corners[&run.ends[0]]) {
+                reached.push(Reach::Corner(run.ends[0], k));
+            } else if cuts && let Some(halves) = self.cut_arc(frame, run, u, way, corners)? {
+                reached.push(Reach::Cut(k, halves));
+            }
+        }
+        Ok(reached)
+    }
+
+    /// The rim from the place the seam reaches it, its cut arc written.
+    fn turned(&mut self, mut rim: Vec<Run>, reach: Reach) -> Result<Vec<Run>, IgesError> {
+        match reach {
+            Reach::Corner(_, k) => rim.rotate_left(k),
+            Reach::Cut(k, halves) => {
+                let halves = self.write_cut(&rim[k], halves)?;
+                rim.splice(k..=k, halves);
+                rim.rotate_left(k + 1);
+            }
+        }
+        Ok(rim)
+    }
+
+    /// The two parts of an arc that the generator at `u` crosses, before
     /// anything is written. The corner between them is `End::Cut`.
     fn cut_arc(
         &mut self,
         frame: &Axial,
         run: &Run,
-        from: &Corner,
+        u: &Rational,
+        way: &[Rational; 3],
         corners: &mut BTreeMap<End, Corner>,
     ) -> Result<Option<[Run; 2]>, IgesError> {
         let Of::Edge(id) = run.of else {
@@ -511,9 +554,9 @@ impl Exporter<'_> {
         let a = &corners[&run.ends[0]];
         let forwards = run.turn.sign() == Sign::Positive;
         let past = if forwards {
-            wrapped(&(&from.u - &a.u))
+            wrapped(&(u - &a.u))
         } else {
-            wrapped(&(&a.u - &from.u))
+            wrapped(&(&a.u - u))
         };
         if past.is_zero() || past >= run.turn.abs() {
             return Ok(None);
@@ -522,15 +565,11 @@ impl Exporter<'_> {
         let Curve::Circle(circle) = curve.clone() else {
             return Ok(None);
         };
-        let reach = &a.radius / &from.radius;
-        let [x, y, z] = std::array::from_fn(|i| ex::terminating(&(&from.radial[i] * &reach)));
-        let point: Point3 = circle
-            .center
-            .plus(&RVector3::new(x?.0, y?.0, z?.0).to_real());
-        let p = self.position(&point)?;
-        let Some(corner) = self.corner(frame, &p)? else {
+        let radius = a.radius.clone();
+        let Some((point, corner)) = self.on_ring(frame, &circle, way, &radius)? else {
             return Ok(None);
         };
+        let p = self.position(&point)?;
         corners.insert(End::Cut(id), corner);
         self.cut_points.insert(id, p);
         let first = if forwards { past } else { -past };
@@ -645,25 +684,37 @@ impl Exporter<'_> {
         let Curve::Circle(circle) = curve.clone() else {
             return Ok(false);
         };
-        // `way` is a unit direction or another point's way from the axis, so
-        // its length is one or a radius.
+        let radius = corners[&End::Ring(ring)].radius.clone();
+        let Some((start, corner)) = self.on_ring(frame, &circle, way, &radius)? else {
+            return Ok(false);
+        };
+        self.starts.insert(ring, start);
+        corners.insert(End::Ring(ring), corner);
+        Ok(true)
+    }
+
+    /// The point of a circle about the axis, of the given radius, that lies
+    /// `way` from the axis.
+    fn on_ring(
+        &mut self,
+        frame: &Axial,
+        circle: &Circle,
+        way: &[Rational; 3],
+        radius: &Rational,
+    ) -> Result<Option<(Point3, Corner)>, IgesError> {
+        // Only the way counts, so its length is taken to any close decimal.
         let length = self
             .dec
             .enclose_at(&Real::from(ex::dot(way, way)).sqrt(), 128)?;
         let (length, _) = length.mid().to_decimal_bounds(25);
         let length = Rational::parse(&length).expect("decimal from the number library");
-        let reach = &corners[&End::Ring(ring)].radius / &length;
+        let reach = radius / &length;
         let [x, y, z] = std::array::from_fn(|i| ex::terminating(&(&way[i] * &reach)));
-        let start: Point3 = circle
+        let point: Point3 = circle
             .center
             .plus(&RVector3::new(x?.0, y?.0, z?.0).to_real());
-        self.starts.insert(ring, start.clone());
-        let p = self.position(&start)?;
-        let Some(corner) = self.corner(frame, &p)? else {
-            return Ok(false);
-        };
-        corners.insert(End::Ring(ring), corner);
-        Ok(true)
+        let p = self.position(&point)?;
+        Ok(self.corner(frame, &p)?.map(|corner| (point, corner)))
     }
 
     /// The start or end vertex of an edge row, at place 2 or 4.

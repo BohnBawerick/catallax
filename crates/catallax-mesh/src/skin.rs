@@ -217,7 +217,7 @@ pub fn skin_body(model: &Model, body: BodyId) -> Result<Skin, Refusal> {
 /// be read is named and the others stay.
 pub fn skin_numerical_body(body: &NumericalBody) -> Result<Skin<String>, Refusal> {
     let mut unread = Vec::new();
-    let description = describe_readable_numerical(body, &reading(), &mut unread)?;
+    let description = describe_readable_numerical(body, &reading(), &[], &mut unread)?;
     let mut skin = from_description(description);
     skin.unread.extend(unread.into_iter().map(|(face, _)| face));
     let faces = &body.definition().faces;

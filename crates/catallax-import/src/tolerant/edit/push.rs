@@ -198,7 +198,8 @@ fn rise(surface: &Surface, from: V, up: V, to: f64, wide: f64) -> (V, Option<End
     let mut p = from;
     for _ in 0..64 {
         let left = to - dot(p, up);
-        if left <= 1e-9 * wide {
+        // Much more than the least step below, or the last of the way looks like an end.
+        if left <= 1e-6 * wide {
             return (p, None);
         }
         let foot = surface.foot(p, None);
@@ -216,7 +217,7 @@ fn rise(surface: &Surface, from: V, up: V, to: f64, wide: f64) -> (V, Option<End
         // As far as it goes on rising about as it does here.
         let mut step = left / slope;
         loop {
-            if step < 1e-7 * wide {
+            if step < 1e-9 * wide {
                 return (p, Some(end));
             }
             let q = surface.point(surface.foot(along(p, way, step), Some(foot.uv)).uv);

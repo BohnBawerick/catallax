@@ -123,8 +123,7 @@ struct Prototype<'a> {
 
 /// The body in a file of its own.
 fn read_prototype(bytes: &[u8], dec: &mut Decider) -> Result<Prototype<'static>, Refusal> {
-    // Its writer has only just written it: every body is in its place and every face
-    // is marked as it lies, so nothing asks that of the file again.
+    // It was proved as it is marked, so nothing asks again on which side its faces lie.
     dec.charge_work((bytes.len() as u64).div_ceil(4))?;
     let written = ParsedStep::from_graph(crate::part21::parse(bytes).map_err(source_error)?);
     let roots: Vec<_> = written

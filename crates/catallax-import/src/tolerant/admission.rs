@@ -8,7 +8,7 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use serde::Serialize;
 
 use crate::ImportRefusal;
-use crate::geometry_source::{AngleUnit, ParsedStep, step_extend_reachable};
+use crate::geometry_source::{AngleUnit, ParsedStep, step_extend_reachable, step_reachable};
 
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
 
@@ -656,6 +656,21 @@ impl TolerantImport {
             &built.body_roots[0],
             dec,
         )?;
+        // A body that closes only once it is sewn has the marks of its file still. On
+        // which side its faces lie can be told now, and must be before it is given out.
+        let unread = (body.name().strip_prefix('#'))
+            .and_then(|id| id.parse().ok())
+            .is_some_and(|id| self.parsed.sides_unread(id));
+        if unread && body.kind() == catallax_topology::BodyKind::Solid {
+            let source = self.parsed.source_graph();
+            let reached = step_reachable(source, &built.changes, &[root], dec)?;
+            let own = reached.into_iter().map(|id| {
+                let new = built.changes.remove(&id);
+                (id, new.unwrap_or_else(|| source[&id].clone()))
+            });
+            let alone = ParsedStep::from_graph(own.collect());
+            built.changes = alone.in_place(dec)?.into_graph();
+        }
         Ok((built, [root, representation]))
     }
 

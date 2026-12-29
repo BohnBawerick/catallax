@@ -53,15 +53,18 @@ mod section;
 mod series;
 mod sheet;
 mod solid;
+mod split;
 mod start;
 mod strip;
 mod turned;
+mod upto;
 mod wedge;
 mod write;
 
 pub use blend::Blend;
 pub use boolean::Kind as BooleanKind;
 pub use drill::DrillBand;
+pub use split::EditSheet;
 pub use start::HoleStart;
 
 use solid::{Solid, refuse};

@@ -310,7 +310,6 @@ dependencies = [
  "catallax-shapes",
  "catallax-topology",
  "libm",
- "sha2",
  "spade",
 ]
 

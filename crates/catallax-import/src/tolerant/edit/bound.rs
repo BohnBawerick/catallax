@@ -723,19 +723,53 @@ fn from_fitted(sheet: &Sheet, o: V, other: &Surface, uv: Uv, near: &Near) -> Opt
     }
 }
 
-/// How far two spline surfaces on the same knots are from each other at the
-/// same parameters, from their controls: at most, anywhere. `None` for two
-/// that are not on the same knots.
-pub(crate) fn same_knots_gap(a: &Surface, b: &Surface) -> Option<f64> {
+/// Whether a spline surface is within a length of another at the same parameters,
+/// anywhere on the first: one carried on past its borders is there the surface it was
+/// made from. Over a part that no knot of either goes through each is one polynomial,
+/// and the controls of the two hold their difference. No where the second lacks
+/// parameters that the first has.
+pub(crate) fn agree(a: &Surface, b: &Surface, within: f64) -> bool {
+    /// Parts to compare before the two are left to a search.
+    const MOST: usize = 4096;
     let (Surface::Patch(p), Surface::Patch(q)) = (a, b) else {
-        return None;
+        return false;
     };
-    if p.degree != q.degree || p.knots != q.knots {
-        return None;
+    if p.degree != q.degree {
+        return false;
     }
     let o = p.controls[0][0];
-    let own = |p: &Patch| moved(p.homogeneous(), o);
-    Some(differ(&own(p), &own(q), [0.0; 2])?.0)
+    let near = |a: Vec<Vec<Point>>, b: Vec<Vec<Point>>| {
+        let gap = differ(&moved(a, o), &moved(b, o), [0.0; 2]);
+        gap.is_some_and(|(gap, _)| gap <= within)
+    };
+    if p.knots == q.knots {
+        return near(p.homogeneous(), q.homogeneous());
+    }
+    let (own, other) = (p.domain(), q.domain());
+    if (0..2).any(|i| other[i][0] > own[i][0] || other[i][1] < own[i][1]) {
+        return false;
+    }
+    let breaks: [Vec<f64>; 2] = std::array::from_fn(|i| {
+        let knots = p.knots[i].iter().chain(&q.knots[i]).copied();
+        let mut all: Vec<f64> = knots
+            .filter(|k| (own[i][0]..=own[i][1]).contains(k))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        all
+    });
+    let [us, vs] = breaks.each_ref().map(|all| all.windows(2));
+    us.len() * vs.len() <= MOST
+        && us.into_iter().all(|u| {
+            vs.clone().all(|v| {
+                let part = [[u[0], u[1]], [v[0], v[1]]];
+                let net = |p: &Patch| {
+                    let middle = part.map(|[a, b]| 0.5 * (a + b));
+                    p.net4(std::array::from_fn(|i| p.span_at(i, middle[i])), part)
+                };
+                near(net(p), net(q))
+            })
+        })
 }
 
 /// The orders to which the parameters of the nearest points are worked out, one

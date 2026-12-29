@@ -1,9 +1,11 @@
 name: guard full
 
-# The guard's full run, by hand: every public source and every made part, one
-# step of each kind, on the chosen base and on this branch. It takes hours of
-# runner time, so no push starts it (docs/PART-CHECK.md).
+# Every public source and every made part, one step of each kind, on the chosen base and on this
+# branch (docs/PART-CHECK.md). It takes hours of machine time, so it runs once a week, main against
+# main of a week before, and by hand before a release or for a large change.
 on:
+  schedule:
+    - cron: '13 9 * * 0'
   workflow_dispatch:
     inputs:
       base:
@@ -24,22 +26,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.base }}
-          path: .guard-base
-          persist-credentials: false
+      - name: The base beside it
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base=${BASE:-$(git rev-list -1 --before='7 days ago' HEAD)}
+          # A commit given by its hash need not be on a branch any more.
+          at=$(git rev-parse --verify --quiet "origin/$base" || echo "$base")
+          git cat-file -e "$at^{commit}" 2>/dev/null || git fetch --no-tags origin "$at"
+          git worktree add --detach .guard-base "$at"
       - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
       - uses: Swatinem/rust-cache@v2
+      # Each with its own probe: today's may call what the older engine does not have.
       - name: Runner on this branch and on the base
         run: |
           cargo build --release --locked -p catallax-features --example guard_probe
           mkdir probes
           cp target/release/examples/guard_probe probes/head
-          cp crates/catallax-features/examples/guard_probe.rs .guard-base/crates/catallax-features/examples/
           cargo build --release --locked --manifest-path .guard-base/Cargo.toml --target-dir target-base \
             -p catallax-features --example guard_probe
           cp target-base/release/examples/guard_probe probes/base

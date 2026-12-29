@@ -239,23 +239,13 @@ fn as_marked(
                     if e.degenerate {
                         slot.insert(None);
                     } else {
-                        let id = entity(&e.name)
-                            .ok_or_else(|| unread(format!("edge {} has no source", e.name)))?;
-                        let source::Topology::Edge {
-                            curve: Some(carrier),
-                            ..
-                        } = parsed
-                            .topology(id, dec)
-                            .map_err(|error| unread(format!("{}: {error:?}", e.name)))?
-                        else {
-                            return Err(unread(format!("edge {} has no curve", e.name)));
-                        };
-                        let plain = carriers.curve(carrier, dec).map_err(super::from_import)?;
+                        let plain = carriers.curve_of(e, dec).map_err(super::from_import)?;
                         let curve = plain.as_ref().and_then(|plain| plain.carried(&mut meter));
                         meter.charge(dec).map_err(super::from_import)?;
                         let (Some(plain), Some(curve)) = (plain, curve) else {
                             return Err(unread(format!(
-                                "#{carrier} is a curve that could not be followed closely enough to edit"
+                                "edge {} has a curve that could not be followed closely enough to edit",
+                                e.name
                             )));
                         };
                         let (edge, along) = edge_between(
@@ -785,6 +775,29 @@ pub(crate) fn model(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    let mut solid = faces_of(model, body, origin, dec)?;
+    settle(&mut solid)?;
+    Ok(solid)
+}
+
+/// Reads the faces of an exact body that need not close.
+pub(crate) fn sheet(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
+    let mut solid = faces_of(model, body, origin, dec)?;
+    own_halves(&mut solid);
+    Ok(solid)
+}
+
+fn faces_of(
+    model: &Model,
+    body: BodyId,
+    origin: &dyn Fn(FaceId) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Solid, Refusal> {
     let geometry = model.geom();
     let mut solid = Solid::default();
     let mut vertices: BTreeMap<VertexId, usize> = BTreeMap::new();
@@ -886,6 +899,5 @@ pub(crate) fn model(
             body: 0,
         });
     }
-    settle(&mut solid)?;
     Ok(solid)
 }

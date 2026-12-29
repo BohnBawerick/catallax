@@ -250,7 +250,7 @@ impl Writer<'_> {
             }
             let usage = &boundary.edges[0];
             let edge = &body.edges[usage.edge];
-            let Some(curve) = builder.source_curve(&edge.name, dec)? else {
+            let Some(curve) = edge.source_curve(builder.parsed, dec)? else {
                 return Ok(());
             };
             if edge.vertices[0] != edge.vertices[1]

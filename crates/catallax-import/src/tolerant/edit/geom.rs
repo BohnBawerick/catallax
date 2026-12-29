@@ -2490,7 +2490,7 @@ impl Patch {
 }
 
 /// The turn about an axis by an angle, as a placement.
-fn turn_about(f: &Frame, angle: f64) -> Map {
+pub(super) fn turn_about(f: &Frame, angle: f64) -> Map {
     let (s, c) = libm::sincos(angle);
     let image = |v: V| {
         let l = f.vector_local(v);
@@ -3048,6 +3048,10 @@ impl Surface {
     }
 }
 
+/// How near its axis a turned side is carried on, as a share of how far from it the
+/// side ends.
+pub(super) const NEAR_AXIS: f64 = 0.01;
+
 /// The curve a surface is turned from, and the range of it, carried on by a
 /// length at both ends: on the curve itself as far as it goes, and past the end
 /// of a spline as a patch is ([`Patch::carried_on`]). It stops short of the
@@ -3092,13 +3096,27 @@ fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curv
         } else {
             wide[i]
         };
-        // The last of some places on the way that is still on this side.
-        let steps = (1..=64).map(|k| range[i] + (limit - range[i]) * f64::from(k) / 64.0);
-        let on_this_side = |t: &f64| {
-            let q = f.local(whole.point(*t));
-            (q[0] * l[0] + q[1] * l[1]) / out > 0.01 * out
+        // As far as it stays on this side of the axis.
+        let at = |k: i32| range[i] + (limit - range[i]) * f64::from(k) / 64.0;
+        let on_this_side = |t: f64| {
+            let q = f.local(whole.point(t));
+            (q[0] * l[0] + q[1] * l[1]) / out > NEAR_AXIS * out
         };
-        wide[i] = steps.take_while(on_this_side).last().unwrap_or(range[i]);
+        wide[i] = match (1..=64).find(|k| !on_this_side(at(*k))) {
+            None => at(64),
+            Some(k) => {
+                let (mut here, mut past) = (at(k - 1), at(k));
+                for _ in 0..40 {
+                    let middle = 0.5 * (here + past);
+                    if on_this_side(middle) {
+                        here = middle;
+                    } else {
+                        past = middle;
+                    }
+                }
+                here
+            }
+        };
     }
     if let Curve::Spline(s) = &whole {
         let [low, high] = s.domain();

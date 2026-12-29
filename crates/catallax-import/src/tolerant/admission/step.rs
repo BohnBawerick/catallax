@@ -124,15 +124,6 @@ impl Builder<'_> {
         }
         Ok(uses)
     }
-    fn source_curve(&self, name: &str, dec: &mut Decider) -> Result<Option<u64>, Error> {
-        let Some(entity) = name.strip_prefix('#').and_then(|value| value.parse().ok()) else {
-            return Ok(None);
-        };
-        Ok(match self.parsed.topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        })
-    }
     fn source_surface(&self, name: &str, dec: &mut Decider) -> Result<Option<u64>, Error> {
         let Some(entity) = name.strip_prefix('#').and_then(|value| value.parse().ok()) else {
             return Ok(None);
@@ -322,7 +313,7 @@ pub(super) fn rebuild(
             let endpoints = edge
                 .vertices
                 .map(|vertex| vertices[vertex].expect("active endpoint"));
-            let curve = match builder.source_curve(&edge.name, dec)? {
+            let curve = match edge.source_curve(builder.parsed, dec)? {
                 Some(curve) => curve,
                 None => match &edge.curve {
                     Curve::Line(origin, direction) => {

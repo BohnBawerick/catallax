@@ -22,7 +22,9 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::boolean::JOIN;
-use super::geom::{Patch, Profile, Surface, Uv, V, dist, mul, norm, on_axis, sub, unit};
+use super::geom::{
+    Curve, Patch, Profile, Surface, Uv, V, cross, dist, dot, mul, norm, on_axis, sub, unit,
+};
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
 
 /// How a surface's parameters close: the period of each that comes back to
@@ -356,7 +358,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         .map(|u| {
             let e = &solid.edges[u.edge];
             match &*e.curve {
-                super::geom::Curve::Line { .. } => 0.0,
+                Curve::Line { .. } => 0.0,
                 curve => 1e-3 * curve.length(e.range) / 8.0,
             }
         })
@@ -374,7 +376,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         }
         for s in path.samples.iter().step_by(3) {
             let (_, du, dv) = f.surface.at(s.uv);
-            let scale = [super::geom::norm(du), super::geom::norm(dv)];
+            let scale = [norm(du), norm(dv)];
             let inside = turns(0).into_iter().any(|a| {
                 turns(1).into_iter().any(|b| {
                     let p = [s.uv[0] + a, s.uv[1] + b];
@@ -403,11 +405,98 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
                 })
             });
             if !inside {
-                return Err("a hole of a face lies outside the boundary that goes round the face");
+                return Err(OUTSIDE);
             }
         }
     }
+    if pokes_out(solid, f, around) {
+        return Err(OUTSIDE);
+    }
     Ok(())
+}
+
+const OUTSIDE: &str = "a hole of a face lies outside the boundary that goes round the face";
+
+/// Whether a hole of a plane face passes a straight edge of the boundary round
+/// it, as a hole does that is taken to touch the edge. The edge ends where the
+/// hole touches it, so its ends count.
+///
+/// Where a hole of a plane is past such an edge by more than 1e-9 mm,
+/// OpenCASCADE takes it for material: it reads a plate with a bore of 283 mm3
+/// as 565 mm3 too heavy. From 1e-10 mm it calls the face invalid. At a round
+/// edge, and on a round surface, it reads the hole as it is.
+fn pokes_out(solid: &Solid, face: &super::solid::Face, around: usize) -> bool {
+    /// Half of what makes the face invalid, far above the last digits of a hole
+    /// that touches.
+    const ON: f64 = 5e-11;
+    /// A hole farther past the line of an edge is beside another part of the
+    /// face, or is found by its readings.
+    const FAR: f64 = 1e-5;
+    let Some(frame) = face.surface.plane_frame() else {
+        return false;
+    };
+    let normal = mul(frame.z, if face.same { 1.0 } else { -1.0 });
+    let edge = |u: &Use| &solid.edges[u.edge];
+    let straight = face.loops[around].iter().filter_map(|u| {
+        let e = edge(u);
+        let Curve::Line { .. } = &*e.curve else {
+            return None;
+        };
+        let [a, b] = e.range.map(|t| e.curve.point(t));
+        let (from, to) = if u.forward { (a, b) } else { (b, a) };
+        // The face is on the left.
+        let way = unit(sub(to, from))?;
+        Some((from, way, dist(from, to), cross(way, normal)))
+    });
+    let holes = || {
+        let rows = face.loops.iter().enumerate();
+        rows.filter(|(k, _)| *k != around).flat_map(|(_, row)| row)
+    };
+    for (from, way, long, out) in straight {
+        for u in holes() {
+            let e = edge(u);
+            let past = |t: f64| dot(sub(e.curve.point(t), from), out);
+            let ts = e.curve.stations(e.range, 1e-3 * e.curve.length(e.range));
+            let last = ts.len() - 1;
+            for k in 0..ts.len() {
+                let (before, after) = (ts[k.saturating_sub(1)], ts[(k + 1).min(last)]);
+                // The deepest place between two readings is beside the deepest
+                // reading.
+                let here = past(ts[k]);
+                if here < past(before) || here < past(after) {
+                    continue;
+                }
+                let t = deepest(&past, [before, after]);
+                let p = sub(e.curve.point(t), from);
+                let deep = dot(p, out);
+                let along = dot(p, way);
+                let size = norm(e.curve.point(t));
+                if deep > ON + 8.0 * f64::EPSILON * size
+                    && deep <= FAR
+                    && along > -JOIN
+                    && along < long + JOIN
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Where a function of one parameter is greatest between two values, where it
+/// rises to one place and falls from it.
+fn deepest(at: &dyn Fn(f64) -> f64, [mut low, mut high]: [f64; 2]) -> f64 {
+    for _ in 0..60 {
+        let third = (high - low) / 3.0;
+        let (a, b) = (low + third, high - third);
+        if at(a) < at(b) {
+            low = a;
+        } else {
+            high = b;
+        }
+    }
+    0.5 * (low + high)
 }
 
 fn untraced(detail: &str, p: V) -> Refusal {
@@ -882,6 +971,45 @@ fn planned(
     }))
 }
 
+/// A face's surface with its shape and the face's boundaries in its parameters.
+type Laid = (Arc<Surface>, Shape, Vec<(usize, Flat)>);
+
+/// The same for a closed patch that starts at a line clear of the boundaries,
+/// where one runs along the line it starts at. Any other surface is as it was, and
+/// so is a patch that has no such line.
+fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
+    let clear = |(surface, shape, paths): &Laid| {
+        let Surface::Patch(patch) = &**surface else {
+            return true;
+        };
+        let start = patch.domain()[way][0];
+        crossings(solid, surface, paths, shape, way, start).is_some()
+    };
+    let Surface::Patch(patch) = &*laid.0 else {
+        return laid;
+    };
+    if clear(&laid) {
+        return laid;
+    }
+    let f = &solid.faces[face];
+    let [low, high] = patch.domain()[way];
+    // No two of these are a simple part of a turn apart, as a part's own lines
+    // may be.
+    let other = (1..=8).map(|k| (0.381_966 * f64::from(k)).fract());
+    let mut other = other.map(|share| {
+        let surface = Arc::new(Surface::Patch(
+            patch.rolled(way, low + share * (high - low)),
+        ));
+        let shape = Shape::of(&surface);
+        let paths = laid.2.iter().zip(&f.loops);
+        let paths = paths
+            .map(|((row, _), uses)| (*row, flat(solid, &surface, f.same, uses, &shape)))
+            .collect();
+        (surface, shape, paths)
+    });
+    other.find(clear).unwrap_or(laid)
+}
+
 /// The lines to cut the faces of a solid open along, one way of the
 /// parameters.
 fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
@@ -933,8 +1061,12 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         if !round && f.loops.is_empty() && !f.points.is_empty() && shape.poles.is_empty() {
             continue;
         }
-        // A patch is cut along its own border, which no edge crosses. Any
-        // other surface along a line that is clear of its corners.
+        // A patch is cut along its own border, which no edge crosses. Where a
+        // boundary of the face runs along the border or touches it, the patch is
+        // taken from another of its lines on. Any other surface is cut along a
+        // line that is clear of its corners.
+        let laid = (Arc::clone(&surface), shape.clone(), paths.clone());
+        let (surface, shape, paths) = clear_border(solid, face, way, laid);
         let values: Vec<f64> = match &*surface {
             Surface::Patch(patch) => vec![patch.domain()[way][0]],
             _ => (0..8)
@@ -1089,8 +1221,8 @@ fn beside(solid: &Solid, u: Use, arrives: bool, reach: f64) -> (V, V) {
 }
 
 /// Whether two uses are of one line travelled both ways: one edge, or two
-/// edges with one curve between the same two corners, as a face has where
-/// another touches it along a line.
+/// edges on one stretch of a curve between the same two corners, as a face has
+/// where another touches it along a line.
 fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
     if a.edge == b.edge {
         return a.forward != b.forward;
@@ -1101,7 +1233,7 @@ fn both_ways(solid: &Solid, a: Use, b: Use) -> bool {
         dist(v.p, w.p) <= v.tol + w.tol + JOIN
     };
     let (from, to) = (solid.run(a), solid.run(b));
-    *e.curve == *o.curve && same(from[0], to[1]) && same(from[1], to[0])
+    e.one_stretch(o) && same(from[0], to[1]) && same(from[1], to[0])
 }
 
 /// The boundaries of a face from its uses alone.

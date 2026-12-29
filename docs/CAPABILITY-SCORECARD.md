@@ -147,7 +147,7 @@ The nightly tier adds the slow Steinmetz intersection, the spline STEP imports a
 
 Two SSI cases state a nominal answer that their written input does not have. For `c2n_quartic_contact_parabola` the oracle proves it: both written sheets are graphs over the same affine grid, and after dyadic splits every Bernstein coefficient of their exact rational gap is positive, the smallest being 2263/409600000000000000000. Only an empty answer passes that job. For `y23_t6_ex4_tangential_point` the written patches are about 5.9e-17 apart, which no sampled check here can settle, so the manifest marks the case disputed and its checks stay indeterminate. Runner input refusals, such as closed spline directions whose written end rows differ, are also unjudged, never passed.
 
-The fast tier is a shadow check. It does not block a merge, and the paired comparison with the latest main run is shown in the job summary. It qualifies to become a required check after ten consecutive main runs in which every control behaves, every job keeps its verdict and the run stays within its budget. A maintainer makes it required; the suite does not.
+Every merge runs the fast tier. A wrong answer or a crash stops the merge. The nightly tier is compared with the night before, and a lost pass there turns the full test red.
 
 ```sh
 cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case

@@ -22,7 +22,8 @@ Every closed solid, whatever made it: exact, fitted, freeform, opened or edited,
 - **Followed edges.** An edge where two surfaces meet is followed in steps that start from the size of all other edges and from how the surfaces bend. Where the surfaces touch at both ends of it, it is followed from a point between. Every step is charged.
 - **Faces to edges.** By the divergence theorem every property is a sum over the faces. By Green's theorem the share of a face is an integral along its edges, in the parameters of its surface (Gonzalez-Ochoa, McCammon and Peters 1998; Gunderman, Weiss and Evans 2021). Whole stretches between knots are summed once and read by interpolation in Chebyshev points.
 - **Edges by their nearest points.** The place of an edge on a face, and how fast it moves, come from the shared evaluator. A boundary that goes round a pole, a tip or a ring is put together from its turns.
-- **Adaptive quadrature.** Gauss and Kronrod with 7 and 15 points, with QUADPACK's estimate. A stretch ends where an edge crosses a knot.
+- **Beside a pole.** The parameter that goes round a pole says nothing of where a point is, so an edge that misses the pole by a rounding goes half round it. Such an edge is followed only to where the surface is many times wider than the miss. From there the boundary goes to the pole with that parameter standing still, and the strip between this way and the edge is summed too. All of an edge that stays at a pole counts as one visit. Which way round a pole a face lies can stay open there by one turn. A face is no less than nothing and no more than its whole surface, and that tells.
+- **Adaptive quadrature.** Gauss and Kronrod with 7 and 15 points, with QUADPACK's estimate. Of all stretches of an edge the worst is halved first, until the edge as a whole is good enough (Piessens and others, QUADPACK, 1983, routine QAG). A stretch that is down to its rounding is left alone, since halving makes it no better. A stretch ends where an edge crosses a knot.
 - **Loose edges.** Where an edge is off its faces, the strip from each face to the edge is summed too. The boundary then closes, and the result does not depend on where the part stands.
 - **The stated error** is what two rules of different order differ by, plus what the tolerance of a face or its edges allows. The volume moves by the area times the tolerance. The area moves along the rim, and by the curvature all over the face (Steiner's formula). A fitted face counts the distance of its fit.
 - **Against the whole.** A centre is one vector and an inertia one tensor. Each number is asked for against the size of the whole, which a turn keeps.
@@ -104,7 +105,7 @@ The two are a groove whose ring face is turned alone, and half a ring with both 
 
 The exact import reads the same marks. Of the 5,589 files it gives 3,175 the right volume and refuses 2,413, for their marks or for a shape it does not take. The one it gives another volume is the groove above.
 
-1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take 500,000 units for a file, a fortieth of what a request has by default. A body past that is looked at when it is weighed, and before an exact or fitted import, an assembly reader or a note on a face takes it.
+1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take 500,000 units for a file, a fortieth of what a request has by default. A body past that is looked at when it is weighed or proved, and before an exact import, an assembly reader or a note on a face takes it.
 
 After main at `3d8a779e6` was merged, the marked files gave the same table, and all 1,279 public files were weighed again. No volume changed and no weight is lost.
 
@@ -113,9 +114,41 @@ After main at `3d8a779e6` was merged, the marked files gave the same table, and 
 - 22 bodies more have a weight. They were refused as not closed. OpenCASCADE closes ten of them, and its fixed rule agrees with nine within the stated error. The tenth is the mirror image of one of the nine. For seven of the nine its two adaptive results differ from each other by more than that error. In the other twelve OpenCASCADE leaves faces out, such as those set off from a swept surface. With patches in the openings `00009509` and `00009511` agree within the stated error, and `00005860` within 2.4 %. The other nine have no second source. Five of them are in `00009206` and state an error of 1 to 6 %.
 - 12 bodies more open as a solid and are still not weighed: nine take more work than a request has, and three are refused with the face or surface that is the reason.
 
-**One loss.** The saved copy of `nir-237`, a thin part of 289 faces, opens as approximate and was exact. The volume is the same. Looking at its marks takes 352,000 units: 118,000 to read the body, 73,000 for its edges and 162,000 for lines through its faces. With more allowance the copy is exact at 19.7 million, but a proof has to leave enough of the 20 million to read the solid after it. Its mirror image `nir-238` is over the limit when it is first opened. The body is read a second time for its proofs. Reading it once would win back a third of the work.
+The saved copy of `nir-237`, a thin part of 289 faces, is exact on request, as every part is whose proof takes much. The volume is the same.
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
+
+### Edges beside a pole
+
+A third review turned parts in space and wrote their axes with fewer digits. An edge drawn through the pole of a ball then passes beside it, by 1e-10 to 1e-4 mm. The weigher took the edge as going through the pole and still summed its half turn round it. A slice of the ball was counted wrong, or the faces did not close and there was no weight. A corner just beside a pole had a second fault: both its edges pass near the pole, each took the other's side as its own, and a whole ball was added.
+
+| Part | Right | Before |
+| --- | ---: | ---: |
+| Slice of a ball, axis with 10 digits | 2,933.33 mm³ | 3,719 mm³ |
+| The same, turned, with 8 digits | 2,933.33 mm³ | 4,791.7 mm³, give or take 1,434.6 |
+| Block of 30 x 20 x 12 mm, all edges rounded by 2 mm, turned, with 5 digits | 6,997.83 mm³ | 7,031.34 mm³ |
+| Ball with a bore beside its middle, turned | 3,716.94 mm³ | no weight |
+| The same, 50 times smaller | 0.0297355 mm³ | no weight |
+
+All five weigh right now within the error they state. [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps them. Two tests beside the weigher move the pole of a ball, the tip of a cone and the point where a ring touches its axis by 1e-12 to 0.1 mm, and lay corners of 90 degrees down to a third of a degree beside a pole.
+
+110,000 corners of a ball with random angles and a pole at a random place near them were weighed as well. None is a turn out. One is out by 7e-9 mm³ where 4e-9 was stated. 31 thin slivers have no weight, since their tolerance could hold more than they do.
+
+### Edges along the border of a surface
+
+An edge often runs along the border of its surface and passes it many times by a rounding, 1e-10 to 1e-6 mm to either side. The face ends at the border, so the sums have a corner at every pass. When each stretch had its own share of the allowed error, the share got smaller with every halving, and near such a corner it got smaller as fast as the error. Each corner was halved to the end, and five public solids ran out of the 20 million units that a request has. Now the error of the whole edge counts.
+
+| File | Volume, mm³ | Units of work |
+| --- | ---: | ---: |
+| `00000023` | 3,786.49 | 3.4 million |
+| `00000225` | 392,010.66 | 7.1 million |
+| `00004544` | 37,799.49 | 3.4 million |
+| `00009509` | 66,985.10 | 11.9 million |
+| `00009511` | 59,906.27 | 12.1 million |
+
+The volumes are those of an earlier version of the weigher that summed these five. Of all 3,732 public solids 3,680 have a weight, no volume changed and no stated error is wider.
+
+A test beside the weigher keeps a cube whose edges weave over the borders of its sides. With 5e-8 mm it ran out of 20 million units, and it takes 153,000 now.
 
 ### Proofs
 
@@ -140,7 +173,7 @@ What is left in this table is the area of the trimmed spline faces, 16 to 90 mil
 
 - **Same accuracy, other digits:** 92 of the 477 recorded answers, all in the centre. It is summed until it is good for the size of the part, not further.
 - **Closer:** one, which missed the accuracy before.
-- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for ([trade-offs](../../tools/checks/trade-offs.json)).
+- **Worse:** one centre is known to 2.5e-11 mm instead of 1e-21 mm on a part of 100 mm. That is what is asked for.
 - **Opened solids:** hollows that a file marks the other way round are empty now. They were material. A solid whose file turns every normal inwards opens as the solid it is. Rounds on a ring face with a wrong flag are the round and not the rest of the ring, also in what is built on them and saved. A file that wrote a face the wrong way round is not given out as a result.
 
 ## Limits

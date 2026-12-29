@@ -40298,7 +40298,7 @@
       47.564453125,
       41.20654296875
     ],
-    "node": "blade-omarchy",
+    "node": "shared-development-host",
     "system": "Linux-7.2.15-1-omarchy-x86_64-with-glibc2.44"
   },
   "observation_runs": [
@@ -40657,7 +40657,7 @@
           47.564453125,
           41.20654296875
         ],
-        "node": "blade-omarchy",
+        "node": "shared-development-host",
         "system": "Linux-7.2.15-1-omarchy-x86_64-with-glibc2.44"
       },
       "observer_sha256": "e5edda2fb3589a8aae552ea986da696f49570d0fff810524207e6d82e1bc54bd",
@@ -41080,7 +41080,7 @@
           26.7939453125,
           33.169921875
         ],
-        "node": "blade-omarchy",
+        "node": "shared-development-host",
         "system": "Linux-7.2.15-1-omarchy-x86_64-with-glibc2.44"
       },
       "observer_sha256": "e5edda2fb3589a8aae552ea986da696f49570d0fff810524207e6d82e1bc54bd",

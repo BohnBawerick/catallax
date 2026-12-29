@@ -3063,7 +3063,7 @@
  "source": {
   "path": "data/kernel-compare-runs/2026-11-10-v0.1.5.json",
   "ref": "main",
-  "sha256": "e6829fa4e7b4deb84e909f1c9a7a741c60e97c3050b637a7fdf9769a0015bdae"
+  "sha256": "97b354443e27d2b5180de61593493791a25b91e5eecd28c1382645c5daeba7f9"
  },
  "source_revision": "76cdf97f3e85d22ea74868b77d849498ebdfcf1c",
  "source_tag": "v0.1.5",

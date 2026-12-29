@@ -53,6 +53,9 @@ fn drawn<F: std::fmt::Debug, E: std::fmt::Debug>(
     mesh: PreviewMesh<F, E>,
     name: impl Fn(&F) -> String,
 ) -> Drawn {
+    if std::env::var_os("GP_SIDES").is_some() {
+        for o in &mesh.omitted { eprintln!("OMITTED {o:?}"); }
+    }
     Drawn {
         left_out: !mesh.omitted.is_empty(),
         triangles: mesh
@@ -130,6 +133,21 @@ fn measured(mesh: &Drawn) -> (f64, f64, bool) {
                 *sides.entry(side).or_default() += 1;
             }
         }
+    }
+    if std::env::var_os("GP_SIDES").is_some() {
+        let mut shown = 0;
+        for (t, face) in &mesh.triangles {
+            let [a, b, c] = t.map(|i| ids[i]);
+            if a == b || b == c || c == a { continue; }
+            for (k, (p, q)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+                if (sides[&(p, q)] != 1 || sides.get(&(q, p)) != Some(&1)) && shown < 30 {
+                    shown += 1;
+                    let at = |i: usize| mesh.at[t[i % 3]];
+                    eprintln!("SIDE {face} {:?} {:?} times {} back {:?}", at(k), at(k + 1), sides[&(p, q)], sides.get(&(q, p)));
+                }
+            }
+        }
+        eprintln!("SIDES left_out {} shown {shown}", mesh.left_out);
     }
     let closed = !mesh.left_out
         && !sides.is_empty()
@@ -277,6 +295,21 @@ fn open(bytes: &[u8]) -> Result<(OpenedStep, bool), String> {
     .0
 }
 
+/// Whether every solid is exact once the proofs that opening left are asked for,
+/// each under an allowance of its own.
+fn exact_on_request(opened: &OpenedStep) -> bool {
+    let mut opened = opened.clone();
+    for i in 0..opened.bodies().len() {
+        if opened.bodies()[i].proof_left() {
+            let _ = with_operation_budget(STEP, || opened.prove(i, &mut Decider::default()));
+        }
+    }
+    bodies(&opened)
+        .iter()
+        .filter(|body| body.solid)
+        .all(|body| matches!(body.view, BodyView::Certified { .. }))
+}
+
 /// Opens what was saved and compares it with what was saved from.
 fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Rational) -> String {
     let files = match files {
@@ -304,6 +337,7 @@ fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Ration
     match (before.volume, after.volume) {
         (Some(a), Some(b)) if (a - b).abs() > before.within + after.within => format!("volume:{b}"),
         (Some(_), None) => "refused:volume".to_owned(),
+        _ if !after.exact && opened.iter().all(exact_on_request) => "request".to_owned(),
         _ => after.kind().to_owned(),
     }
 }
@@ -522,6 +556,9 @@ fn main() {
                 let mut found = result(&found, None, &part.chord, &keep);
                 if found["is"] != "refused" {
                     found["read"] = room.into();
+                    if found["is"] == "approx" && exact_on_request(&part.opened) {
+                        found["request"] = "exact".into();
+                    }
                 }
                 found
             }),

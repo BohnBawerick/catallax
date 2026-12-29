@@ -1,6 +1,6 @@
-//! Binary-noise cleanup through the repair entry, for STEP files.
+//! Corners written a last digit off their edges, in STEP files.
 
-use catallax_import::{ImportRefusal, apply, build_file, read_step};
+use catallax_import::{ImportRefusal, apply};
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Pose, RVector3, Rotation, Surface};
 use catallax_step::{StepOptions, write_step};
@@ -34,46 +34,24 @@ fn noisy(y: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_noisy_seam_vertex_imports_with_a_recorded_bound() {
-    let bytes = noisy("-7.3478807948841188E-16");
-    let mut exact = Model::new();
-    assert!(matches!(
-        build_file(&mut exact, &read_step(&bytes).unwrap(), None),
-        Err(ImportRefusal::NotSolid { .. })
-    ));
-    let mut m = Model::new();
-    let imported = apply(&mut m, &bytes, "noisy.step", &Default::default(), &[], None).unwrap();
-    assert_eq!(imported.bodies.len(), 1);
-    assert!(imported.derivative.is_some());
-    assert_eq!(imported.record.face_tolerances.len(), 3);
-    let limit = Rational::from_ratio(1, 1_000_000_000).unwrap();
-    for tolerance in &imported.record.face_tolerances {
-        assert!(Rational::parse(&tolerance.deviation_upper_mm).unwrap() < limit);
-    }
-}
-
-#[test]
-fn written_offsets_are_not_noise() {
-    let import = |y: &str| {
+fn a_corner_moves_onto_its_edge_by_what_it_was_off_and_no_surface_does() {
+    // Sideways by a trace, by the widest written offset that is still on the
+    // rim to 1 nm, and by one that is not.
+    for (y, most) in [
+        ("-7.3478807948841188E-16", Some("0.000000000001")),
+        ("0.0015", Some("0.000001")),
+        ("0.01", None),
+    ] {
+        let bytes = noisy(y);
         let mut m = Model::new();
-        apply(
-            &mut m,
-            &noisy(y),
-            "offset.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-        .map(|imported| (m, imported))
-    };
-    // A deliberate 1 nm offset written with ten digits is not snapped, and a
-    // short decimal never is. The cylinder is refitted through the vertex as
-    // written, inside the 1e-7 mm the file states, and nothing is cleaned.
-    for y in ["0.0000010000000000", "1E-15"] {
-        let (m, imported) = import(y).unwrap();
+        let imported = apply(&mut m, &bytes, "noisy.step", None);
+        let Some(most) = most else {
+            let error = imported.unwrap_err();
+            assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
+            continue;
+        };
+        let imported = imported.unwrap();
         assert!(imported.derivative.is_none(), "{y}");
-        let written = Rational::parse(y).unwrap();
-        let wall = &Rational::from_i64(4) + &(&written * &written);
         let radii: Vec<_> = m
             .faces_of_body(imported.bodies[0].1)
             .into_iter()
@@ -82,15 +60,15 @@ fn written_offsets_are_not_noise() {
                 _ => None,
             })
             .collect();
-        assert_eq!(radii, [wall], "{y}");
-        let limit = Rational::from_ratio(1, 10_000_000).unwrap();
+        assert_eq!(radii, [Rational::from_i64(4)], "{y}");
         for tolerance in &imported.record.face_tolerances {
-            assert!(Rational::parse(&tolerance.deviation_upper_mm).unwrap() <= limit);
+            let upper = Rational::parse(&tolerance.deviation_upper_mm).unwrap();
+            assert!(
+                upper <= Rational::parse(most).unwrap(),
+                "{y}: {tolerance:?}"
+            );
         }
     }
-    // Past the stated tolerance the exact refusal stands.
-    let error = import("0.0100000000000").unwrap_err();
-    assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
 }
 
 /// Two cylinders written as one file: the first exact at the origin, the
@@ -132,8 +110,8 @@ fn two_noisy(y: &str) -> Vec<u8> {
 }
 
 /// A caller body plus an exact first solid and a noisy second solid: the
-/// failed exact attempt may leave nothing behind, and the successful cleaned
-/// retry commits exactly the returned imported bodies.
+/// failed exact attempt may leave nothing behind, and the fitted one commits
+/// exactly the returned imported bodies.
 #[test]
 fn a_failed_exact_attempt_leaves_no_partial_geometry() {
     let bytes = two_noisy("-7.3478807948841188E-16");
@@ -145,7 +123,7 @@ fn a_failed_exact_attempt_leaves_no_partial_geometry() {
         &Pose::identity(),
     )
     .unwrap();
-    let imported = apply(&mut m, &bytes, "two.step", &Default::default(), &[], None).unwrap();
+    let imported = apply(&mut m, &bytes, "two.step", None).unwrap();
     assert_eq!(imported.bodies.len(), 2);
     assert!(m.check(caller).is_empty());
     for (i, (_, body)) in imported.bodies.iter().enumerate() {
@@ -158,8 +136,8 @@ fn a_failed_exact_attempt_leaves_no_partial_geometry() {
 /// exact attempt may remain in the caller's model.
 #[test]
 fn a_refused_retry_leaves_the_caller_model_unchanged() {
-    // The second solid's seam sits 0.01 mm off, which moves its wall past the
-    // tolerance the file states: the exact refusal stands.
+    // The second solid's seam sits 0.01 mm off its rim, further than the fit
+    // moves anything.
     let bytes = two_noisy("0.0100000000000");
     let mut m = Model::new();
     let caller = cylinder(
@@ -169,7 +147,7 @@ fn a_refused_retry_leaves_the_caller_model_unchanged() {
         &Pose::identity(),
     )
     .unwrap();
-    let error = apply(&mut m, &bytes, "two.step", &Default::default(), &[], None).unwrap_err();
+    let error = apply(&mut m, &bytes, "two.step", None).unwrap_err();
     assert!(matches!(error, ImportRefusal::NotSolid { .. }), "{error:?}");
     assert!(m.check(caller).is_empty());
     // The caller's body is still the last one in the model: the failed exact

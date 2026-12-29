@@ -40,7 +40,6 @@ fn a_trimmed_occt_step_solid_has_the_brep_sign_and_distance() {
                 },
                 pose: Pose::identity(),
                 source_solid: None,
-                decisions: Default::default(),
             },
         }],
         id,

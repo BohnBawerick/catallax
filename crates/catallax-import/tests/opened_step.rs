@@ -4,7 +4,6 @@ mod common;
 use catallax_import::{
     ImportRefusal,
     direct::{DirectSolid, Edit},
-    numerical::StepImport,
     sha256_hex,
     tolerant::{
         self,
@@ -26,17 +25,11 @@ fn open(source: &str) -> opened::OpenedStep {
     .unwrap()
 }
 
+/// What the reader changed so that the body closes.
 fn history(file: &opened::OpenedStep) -> serde_json::Value {
-    if let Some(BodyView::Tolerant { import, .. }) = file.body(0) {
-        return serde_json::to_value(import.evidence()).unwrap();
-    }
-    if let Some(healed) = file.bodies()[0].healing() {
-        return serde_json::json!({"healing":healed.report(),"tolerances":healed.tolerances()});
-    }
-    match file.admission(0).unwrap() {
-        StepImport::Numerical(admitted) => serde_json::to_value(admitted.record()).unwrap(),
-        _ => panic!("normal-gap repair must retain approximate history"),
-    }
+    let changes = file.bodies()[0].changes();
+    assert!(!changes.is_empty());
+    serde_json::to_value(changes).unwrap()
 }
 
 fn checked_artifact(file: &opened::OpenedStep) -> ((usize, usize, usize), Vec<u8>) {
@@ -49,17 +42,15 @@ fn checked_artifact(file: &opened::OpenedStep) -> ((usize, usize, usize), Vec<u8
                 .unwrap();
             ((counts.faces, counts.edges, counts.vertices), bytes)
         }
-        BodyView::Numerical(body) => {
-            let counts = body.counts();
-            let written =
-                catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap();
-            written.check_written(written.bytes(), &mut dec).unwrap();
+        BodyView::Tolerant { import, body } => {
+            let counts = import.bodies()[body].counts();
+            let written = import.export_body(body, &mut dec).unwrap();
             (
                 (counts.faces, counts.edges, counts.vertices),
-                written.bytes().to_vec(),
+                written.into_bytes(),
             )
         }
-        _ => panic!("stricter checked upgrade required"),
+        _ => panic!("a solid is required"),
     }
 }
 
@@ -96,7 +87,8 @@ fn a_good_sibling_remains_solid_while_an_open_body_retains_all_five_faces() {
     expected.sort_unstable();
     assert_eq!(names, expected);
     assert_eq!(opened.bodies()[1].tier(), Tier::SurfaceBody);
-    let Some(BodyView::Surfaces { source, .. }) = opened.body(1) else {
+    // It was declared a solid, so the reader does not take it for a sheet.
+    let Some(BodyView::Surfaces { source }) = opened.body(1) else {
         panic!("source surface representation required")
     };
     let source = source.materialize(&mut Decider::default()).unwrap();
@@ -105,22 +97,16 @@ fn a_good_sibling_remains_solid_while_an_open_body_retains_all_five_faces() {
 }
 
 #[test]
-fn malformed_source_and_wrong_hash_keep_the_public_refusal_order() {
-    let bytes = b"not a Part 21 document";
-    let step = StepId::new("source").unwrap();
-    let mut dec = Decider::default();
+fn a_malformed_source_is_refused_before_its_hash() {
+    let refused = opened::open_step(
+        b"not a Part 21 document",
+        "wrong",
+        &StepId::new("source").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    );
     assert!(matches!(
-        catallax_import::numerical::import_step(
-            bytes,
-            "wrong",
-            &step,
-            &Default::default(),
-            &mut dec
-        ),
-        Err(tolerant::Error::Source(ImportRefusal::HashMismatch { .. }))
-    ));
-    assert!(matches!(
-        opened::open_step(bytes, "wrong", &step, Default::default(), &mut dec),
+        refused,
         Err(tolerant::Error::Source(ImportRefusal::Malformed { .. }))
     ));
 }
@@ -144,17 +130,11 @@ fn admission_exhaustion_keeps_the_complete_prepaid_surface_representation() {
     assert_eq!(opened.source(), baseline.source());
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
     assert!(opened.first_refusal().is_some());
-    assert!(matches!(
-        opened.body(0),
-        Some(BodyView::Surfaces {
-            candidate: None,
-            ..
-        })
-    ));
+    assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
 }
 
 #[test]
-fn normal_gap_replays_from_saved_source_controls_with_approximate_history() {
+fn a_gap_that_was_sewn_replays_from_saved_controls_and_is_told() {
     let mut fixture = BoxFixture::new(["2", "3", "4"]);
     fixture.shift = Some((0, [r("0.001"), r("0"), r("0")]));
     let mut sheet = BoxFixture::new(["2", "3", "4"]);
@@ -179,16 +159,7 @@ fn normal_gap_replays_from_saved_source_controls_with_approximate_history() {
         assert!(file.bodies()[0].approximate());
         assert_eq!(file.bodies()[1].tier(), Tier::SurfaceBody);
     }
-    let retained = history(&original);
-    assert_eq!(retained, history(&replayed));
-    assert!(
-        retained.get("healing").is_some()
-            || ["repairs", "changes", "face_tolerances", "source_incidence"]
-                .iter()
-                .any(|key| retained[*key]
-                    .as_array()
-                    .is_some_and(|values| !values.is_empty()))
-    );
+    assert_eq!(history(&original), history(&replayed));
 }
 
 #[test]
@@ -323,191 +294,6 @@ fn a_placed_opening_moves_what_a_body_reaches_however_short_it_is_written() {
 }
 
 #[test]
-fn import_cap_proofs_stay_conservative_while_explicit_checked_bounds_stay_tight() {
-    use catallax_import::geometry_source::{Curve, Geometry, ParsedStep};
-    use catallax_import::tolerant::ToleranceEntity;
-    use std::fmt::Write;
-    let fixture = BoxFixture::new(["2", "3", "4"]);
-    let mut sheet = BoxFixture::new(["2", "3", "4"]);
-    sheet.origin = [r("5"), r("0"), r("0")];
-    sheet.omit = Some(0);
-    let source = boxes_step(&[fixture, sheet]);
-    let mut dec = Decider::default();
-    let parsed = ParsedStep::read(source.as_bytes(), &mut dec).unwrap();
-    let (line, vector) = parsed
-        .entities()
-        .find_map(|entity| {
-            let Geometry::Curve(Curve::Line(origin, vector)) =
-                parsed.geometry(entity, &mut dec).ok()?
-            else {
-                return None;
-            };
-            let Geometry::Point(point) = parsed.geometry(origin, &mut dec).ok()? else {
-                return None;
-            };
-            let Geometry::Vector(direction, _) = parsed.geometry(vector, &mut dec).ok()? else {
-                return None;
-            };
-            let Geometry::Direction(direction) = parsed.geometry(direction, &mut dec).ok()? else {
-                return None;
-            };
-            (point.len() == 3
-                && point.iter().all(|coordinate| coordinate.is_zero())
-                && direction.len() == 3
-                && !direction[0].is_zero()
-                && direction[1].is_zero()
-                && direction[2].is_zero())
-            .then_some((entity, vector))
-        })
-        .expect("the box has an X-directed edge through its origin");
-    let new_origin = parsed.entities().max().unwrap() + 1;
-    let prefix = format!("#{line}=");
-    let mut changed = String::with_capacity(source.len() + 128);
-    let mut data = false;
-    for row in source.lines() {
-        if row == "DATA;" {
-            data = true;
-        }
-        if data && row == "ENDSEC;" {
-            writeln!(changed, "#{new_origin}=CARTESIAN_POINT('',(0.,0.001,0.));").unwrap();
-            data = false;
-        }
-        if row.starts_with(&prefix) {
-            writeln!(changed, "#{line}=LINE('',#{new_origin},#{vector});").unwrap();
-        } else {
-            writeln!(changed, "{row}").unwrap();
-        }
-    }
-    let source = changed;
-    let hash = sha256_hex(source.as_bytes());
-    let step = StepId::new("bounded-incidence").unwrap();
-    let cap = r("0.005");
-    let options = tolerant::ToleranceOptions {
-        maximum_mm: cap.clone(),
-        ..Default::default()
-    };
-    let imported = opened::open_step(
-        source.as_bytes(),
-        &hash,
-        &step,
-        options.clone(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let checked = opened::open_checked_step(
-        source.as_bytes(),
-        &hash,
-        &step,
-        options,
-        &mut Decider::default(),
-    )
-    .unwrap();
-    for file in [&imported, &checked] {
-        assert_eq!(file.bodies()[0].tier(), Tier::RepairedSolid);
-        assert!(file.bodies()[0].approximate());
-        assert_eq!(checked_artifact(file).0, (6, 12, 8));
-        assert_eq!(file.bodies()[1].tier(), Tier::SurfaceBody);
-    }
-    let healed = imported.bodies()[0].healing().unwrap();
-    let import_report = healed.report();
-    let mut saw_conservative_cap = false;
-    for measurement in import_report.measurements.iter().filter(|measurement| {
-        measurement
-            .check
-            .ends_with(".exact-squared-cap-upper-bound")
-    }) {
-        let bound = r(&measurement.distance_upper_mm);
-        assert!(bound.is_zero() || bound == cap);
-        saw_conservative_cap |= bound == cap;
-    }
-    assert!(saw_conservative_cap);
-    assert!(import_report.measurements.iter().any(|measurement| {
-        measurement
-            .check
-            .ends_with(".exact-squared-cap-upper-bound")
-            && r(&measurement.distance_upper_mm).is_zero()
-    }));
-    let body = &healed.bodies()[0];
-    let ledger = healed.tolerances();
-    let record = ledger
-        .bodies
-        .iter()
-        .find(|record| record.name == body.name())
-        .unwrap();
-    let edge_change = record
-        .changes
-        .iter()
-        .find(|change| {
-            matches!(change.entity, ToleranceEntity::Edge(_))
-                && change.cause.starts_with("healing.cap-certified-")
-        })
-        .expect("a positive line-plane gap must grow an applied edge tolerance");
-    assert_eq!(r(&edge_change.after_mm), cap);
-    let ToleranceEntity::Edge(edge_name) = &edge_change.entity else {
-        unreachable!()
-    };
-    let edge = body
-        .edges()
-        .iter()
-        .find(|edge| &edge.name == edge_name)
-        .unwrap();
-    assert_eq!(edge.tolerance_mm(), &cap);
-    assert!(
-        record
-            .edges
-            .iter()
-            .any(|(name, value)| name == edge_name && r(value) == cap)
-    );
-    for index in edge.vertices {
-        let vertex = &body.vertices()[index];
-        assert_eq!(vertex.tolerance_mm(), &cap);
-        assert!(
-            record
-                .vertices
-                .iter()
-                .any(|(name, value)| { name == &vertex.source.name && r(value) == cap })
-        );
-        let propagation = record.changes.iter().find(|change| {
-            matches!(&change.entity, ToleranceEntity::Vertex(name) if name == &vertex.source.name)
-                && change.propagated_from_edge.as_ref() == Some(edge_name)
-        }).expect("the applied edge cap must propagate to both endpoints");
-        assert_eq!(r(&propagation.after_mm), cap);
-        assert!(propagation.cause.starts_with("healing.cap-certified-"));
-    }
-    let initial = r(&ledger.initial_mm);
-    assert!(
-        body.edges()
-            .iter()
-            .any(|edge| edge.tolerance_mm() == &initial)
-    );
-    assert!(
-        body.vertices()
-            .iter()
-            .any(|vertex| vertex.tolerance_mm() == &initial)
-    );
-    let strict_report = checked.bodies()[0].healing().unwrap().report();
-    assert!(!strict_report.measurements.iter().any(|measurement| {
-        measurement
-            .check
-            .ends_with(".exact-squared-cap-upper-bound")
-    }));
-    let tight = strict_report
-        .measurements
-        .iter()
-        .filter(|measurement| {
-            matches!(
-                measurement.check.as_str(),
-                "point-to-retained-line-carrier"
-                    | "complete-line-segment-between-projected-endpoints-to-plane"
-            )
-        })
-        .map(|measurement| r(&measurement.distance_upper_mm))
-        .max()
-        .unwrap();
-    assert!(tight > r("0") && tight < cap);
-}
-
-#[test]
 fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
     let mut fixture = BoxFixture::new(["2", "3", "4"]);
     fixture.shift = Some((0, [r("0.001"), r("0"), r("0")]));
@@ -555,8 +341,7 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
         );
         assert!(opened.source().bodies()[0].tolerance_changes().is_empty());
         if expected == Tier::SurfaceBody {
-            assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
-            assert!(opened.bodies()[0].refusal().is_some());
+            assert!(matches!(opened.body(0), Some(BodyView::Tolerant { .. })));
             continue;
         }
         let (counts, exported) = checked_artifact(&opened);
@@ -581,7 +366,7 @@ fn retained_surface_sewing_requires_closure_within_the_callers_cap() {
 }
 
 #[test]
-fn default_opening_preserves_checked_material_in_a_multi_body_document() {
+fn every_body_of_a_document_is_made_exact_within_one_allowance() {
     let fixtures = (0..24)
         .map(|index| {
             let mut fixture = BoxFixture::new(["2", "3", "4"]);
@@ -590,29 +375,10 @@ fn default_opening_preserves_checked_material_in_a_multi_body_document() {
         })
         .collect::<Vec<_>>();
     let source = boxes_step(&fixtures);
-    let hash = sha256_hex(source.as_bytes());
-    let (checked, checked_work) = with_operation_budget(20_000_000, || {
-        opened::open_checked_step(
-            source.as_bytes(),
-            &hash,
-            &StepId::new("source").unwrap(),
-            Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap()
-    });
-    assert!(!checked_work.exhausted);
-    let (default, default_work) = with_operation_budget(20_000_000, || open(&source));
-    assert!(!default_work.exhausted);
-    for index in 0..fixtures.len() {
-        assert_eq!(checked.bodies()[index].tier(), Tier::ValidSolid);
-        assert_eq!(
-            default.bodies()[index].tier(),
-            checked.bodies()[index].tier()
-        );
-        let Some(BodyView::Certified { model, body }) = default.body(index) else {
-            panic!("default opening downgraded previously checked material");
-        };
-        assert_eq!(model.body(body).kind, catallax_topology::BodyKind::Solid);
+    let (opened, work) = with_operation_budget(20_000_000, || open(&source));
+    assert!(!work.exhausted);
+    assert_eq!(opened.bodies().len(), 24);
+    for body in opened.bodies() {
+        assert_eq!(body.tier(), Tier::ValidSolid);
     }
 }

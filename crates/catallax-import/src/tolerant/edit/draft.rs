@@ -400,6 +400,16 @@ fn left(p: V) -> Refusal {
     ))
 }
 
+/// What a search found. One that came to no answer found nothing, and one that ran
+/// out of work or time is no answer at all.
+fn found<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(why) if why.undecided().is_some() => Err(why),
+        Err(_) => Ok(None),
+    }
+}
+
 /// An end of an edge: the edge, and which end.
 type Tip = (usize, usize);
 
@@ -712,7 +722,7 @@ impl<'a> Tilted<'a> {
         let mut near = f64::INFINITY;
         for (i, a) in all.iter().enumerate() {
             for (j, b) in all.iter().enumerate().skip(i + 1) {
-                for s in self.curves(a, b, start, dec)? {
+                for s in found(self.curves(a, b, start, dec))?.unwrap_or_default() {
                     let mut places = vec![s.near(start)];
                     for (k, c) in all.iter().enumerate() {
                         if k == i || k == j {
@@ -1045,26 +1055,24 @@ impl<'a> Tilted<'a> {
                 if off > give || lean <= SMOOTH {
                     continue;
                 }
-                let mut crossings = 0;
-                if n == 4 {
-                    let left = fan.faces[(i + 2) % n];
-                    let Some((q, off)) = self.met(v, &[c, left, a], dec)? else {
-                        continue;
+                let crossings = {
+                    let rest: Vec<usize> = (1..n).map(|k| fan.faces[(i + k) % n]).collect();
+                    let q = match self.met(v, &rest, dec)? {
+                        Some((q, off)) if off <= give => q,
+                        // They part once more, somewhere beside the old corner.
+                        _ if n > 4 => old.p,
+                        _ => continue,
                     };
-                    if off > give {
-                        continue;
-                    }
                     let tip = |k: usize| fan.tips[(i + k) % n].ok();
                     // Into each of the two faces, and out of it.
                     let ways = [
                         (a, (tip(n - 2), q), (tip(n - 1), p)),
                         (c, (tip(0), p), (tip(1), q)),
                     ];
-                    crossings = ways
-                        .into_iter()
+                    ways.into_iter()
                         .filter(|(face, come, go)| self.crossed_at(*face, *come, *go))
-                        .count();
-                }
+                        .count()
+                };
                 let rank = (crossings, dist(p, old.p));
                 let better =
                     ear.is_none_or(|(own, ..)| rank.0 < own.0 || rank.0 == own.0 && rank.1 < own.1);
@@ -1073,6 +1081,9 @@ impl<'a> Tilted<'a> {
                 }
             }
             let Some((_, i, p)) = ear else {
+                if met.is_none() {
+                    return Err(left(old.p));
+                }
                 return Err(stop(format!(
                     "the faces round the corner {} do not meet again, two and two ({off:.1e} mm \
                      apart)",
@@ -1482,65 +1493,59 @@ struct State {
 /// a narrow face, as a bevel or a rounding, or all the way round a ring, the face is
 /// gone and the faces on its two sides share an edge.
 ///
-/// Each event is tried and kept where fewer edges run the other way after it.
+/// An event may lead to the next one: a wall that has passed one rounding may have
+/// passed the face behind it too. So an event is kept where no more edges run the
+/// other way after it, and what is given out is the boundary with the fewest.
 struct Events<'e, 'a> {
     of: &'e Tilted<'a>,
     now: State,
 }
 
+/// Something that happens to a boundary.
+enum Event {
+    /// A ring is gone.
+    Ring(usize),
+    /// Narrow faces are gone.
+    Narrow(BTreeSet<usize>),
+    /// The two faces of an edge part.
+    Edge(usize),
+}
+
 impl Events<'_, '_> {
     fn run(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
-        // No event is tried twice between two that are kept.
+        let mut best = self.now.clone();
         for _ in 0..256 {
-            let before = self.now.clone();
-            if !self.next(&before, dec)? {
-                self.now = before;
+            if !self.next(dec)? {
                 break;
             }
+            if self.now.folded.len() < best.folded.len() || self.now.folded.is_empty() {
+                best = self.now.clone();
+            }
         }
+        self.now = best;
         Ok(())
     }
 
-    /// Takes the next event, if any does good.
-    fn next(&mut self, before: &State, dec: &mut Decider) -> Result<bool, Refusal> {
-        for face in self.rings() {
-            if self.tried(before, &mut |own, dec| own.close_ring(face, dec), dec)? {
+    /// Takes the next event. False where none is left that does good.
+    fn next(&mut self, dec: &mut Decider) -> Result<bool, Refusal> {
+        let before = self.now.clone();
+        let rings = self.rings().into_iter().map(Event::Ring);
+        let narrow = self.narrow().into_iter().map(Event::Narrow);
+        let edges = before.folded.iter().copied().map(Event::Edge);
+        let all: Vec<Event> = rings.chain(narrow).chain(edges).collect();
+        for event in all {
+            dec.charge_work(64)?;
+            let done = match &event {
+                Event::Ring(face) => self.close_ring(*face, dec),
+                Event::Narrow(faces) => self.close(faces, dec),
+                Event::Edge(edge) => self.flip(*edge, dec),
+            };
+            // TRACE "event done {:?} folded {:?} from {:?}", done.as_ref().map_err(|e| (e.code, e.detail.clone())), self.now.folded, before.folded
+            if found(done)? == Some(true) && self.now.folded.len() <= before.folded.len() {
                 return Ok(true);
             }
+            self.now = before.clone();
         }
-        for faces in self.narrow() {
-            if self.tried(before, &mut |own, dec| own.close(&faces, dec), dec)? {
-                return Ok(true);
-            }
-        }
-        for edge in before.folded.clone() {
-            if self.tried(before, &mut |own, dec| own.flip(edge, dec), dec)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether an event can be taken and leaves less that runs the other way.
-    fn tried(
-        &mut self,
-        before: &State,
-        event: &mut dyn FnMut(&mut Self, &mut Decider) -> Result<bool, Refusal>,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        dec.charge_work(64)?;
-        let faces = before.gone.len();
-        let done = match event(self, dec) {
-            Ok(done) => done,
-            Err(why) if why.undecided().is_some() => return Err(why),
-            Err(_) => false,
-        };
-        let less = self.now.folded.len() < before.folded.len()
-            || self.now.folded.len() == before.folded.len() && self.now.gone.len() > faces;
-        if done && less {
-            return Ok(true);
-        }
-        self.now = before.clone();
         Ok(false)
     }
 
@@ -1661,10 +1666,10 @@ impl Events<'_, '_> {
         }
         let points = ends.map(|v| self.now.out.vertices[v].p);
         let start = mid(points[0], points[1]);
-        let Some(p) = self.corner(start, &BTreeSet::from([a, c, d]), dec)? else {
-            return Ok(false);
-        };
-        let Some(q) = self.corner(start, &BTreeSet::from([b, c, d]), dec)? else {
+        let p = self.corner(start, &BTreeSet::from([a, c, d]), dec)?;
+        let q = self.corner(start, &BTreeSet::from([b, c, d]), dec)?;
+        // TRACE "flip {edge} at {} of {a} {b} for {c} {d}: {:?} {:?}", at(start), p.map(|v| at(self.now.out.vertices[v].p)), q.map(|v| at(self.now.out.vertices[v].p))
+        let (Some(p), Some(q)) = (p, q) else {
             return Ok(false);
         };
         let out = &mut self.now.out;
@@ -1718,7 +1723,7 @@ impl Events<'_, '_> {
     }
 
     /// Groups of narrow faces that the walls have passed: each has two edges along
-    /// it, and all its others run the other way.
+    /// it, and those at both of its ends run the other way.
     fn narrow(&self) -> Vec<BTreeSet<usize>> {
         let now = &self.now;
         let is_narrow = |f: &usize| {
@@ -1727,7 +1732,7 @@ impl Events<'_, '_> {
                 return false;
             };
             let folded = row.iter().filter(|u| now.folded.contains(&u.edge)).count();
-            folded > 0 && row.len() == folded + 2
+            folded > 1 && row.len() == folded + 2
         };
         let mut left: BTreeSet<usize> = (0..now.out.faces.len()).filter(is_narrow).collect();
         let mut out = Vec::new();
@@ -1782,7 +1787,9 @@ impl Events<'_, '_> {
             faces.append(&mut self.faces_at(ends[1]));
             faces.retain(|f| !group.contains(f));
             let points = ends.map(|v| self.now.out.vertices[v].p);
-            let Some(new) = self.corner(mid(points[0], points[1]), &faces, dec)? else {
+            let new = self.corner(mid(points[0], points[1]), &faces, dec)?;
+            // TRACE "close {group:?} at {} of {faces:?}: {:?}", at(points[0]), new.map(|v| at(self.now.out.vertices[v].p))
+            let Some(new) = new else {
                 return Ok(false);
             };
             for (k, e) in self.now.out.edges.iter_mut().enumerate() {

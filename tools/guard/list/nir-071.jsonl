@@ -10,4 +10,4 @@
 
 {"part":"nir-071","step":"move","do":{"body":0,"by":"0.17","face":"#230"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":45.83307308,"truth_by":"occt"}
 
-{"part":"nir-071","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#202"}},"step":"part"},{"role":{"imported":{"key":"#209"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.15"}],"answer":{"closed":"closed","is":"approx","reopen":"refused:step.numerical-unsupported","solids":1,"volume":43.89859183336441,"within":0.08966273133073514}}
+{"part":"nir-071","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#202"}},"step":"part"},{"role":{"imported":{"key":"#209"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.15"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":43.898591833144835,"within":0.08966273133042243,"file":43.89720026},"why":"saved and opened again within the allowance: a step on an exact part leaves less to read"}

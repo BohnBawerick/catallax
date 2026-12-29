@@ -7,6 +7,11 @@
 //! homogeneous controls, which keeps that property on each half. Only
 //! separation is proved; a pair that stays close is left undecided.
 //!
+//! A patch of several knot spans is one such net for each span, carried from
+//! the patch's controls in the same intervals. It is halved between its spans
+//! first, a block of spans lying in the hull of its spans' nets, and a span
+//! is halved in itself only once it stands alone.
+//!
 //! The nets start from each control's cached double enclosure and are
 //! carried in hardware intervals rounded outward, so the proof makes no
 //! decision and charges one deadline check per pair it visits.
@@ -14,6 +19,7 @@
 use super::RationalAtlas;
 use crate::{BSplineCurve, PatchSectionBranch, Point3, RationalPatch, Vector3};
 use catallax_numbers::{Decider, Interval, Rational, Real, RealPoly, Refusal};
+use std::sync::Arc;
 
 const MAX_PAIRS: usize = 1 << 16;
 const MAX_DEPTH: usize = 20;
@@ -71,6 +77,71 @@ impl Net {
             })
             .collect();
         Some(Self { degree, points })
+    }
+
+    /// The nets of a patch's knot spans that have a length, axis 1 fastest,
+    /// and how many there are each way.
+    ///
+    /// Each is carried from the controls' double enclosures by the blossom
+    /// of its span, in intervals rounded outward as the halving is. The
+    /// exact controls of a span are sums of products of the patch's own, and
+    /// a proof that makes no decision has no use for them.
+    fn spans(patch: &RationalPatch) -> Option<(Vec<Self>, [usize; 2])> {
+        let carrier = patch.carrier();
+        let degree = carrier.degrees();
+        let count = carrier.control_count();
+        let exact = carrier.knots();
+        let knots: [Vec<Interval>; 2] = std::array::from_fn(|axis| {
+            exact[axis]
+                .iter()
+                .map(|knot| Real::from_rational(knot.clone()).approx())
+                .collect()
+        });
+        let live: [Vec<usize>; 2] = std::array::from_fn(|axis| {
+            (degree[axis]..count[axis])
+                .filter(|&i| exact[axis][i] < exact[axis][i + 1])
+                .collect()
+        });
+        if live.iter().any(Vec::is_empty) {
+            return None;
+        }
+        let controls: Vec<[Interval; 4]> = carrier
+            .controls()
+            .iter()
+            .zip(carrier.weights())
+            .map(|(control, weight)| {
+                let weight = weight.approx();
+                [
+                    control.x.approx() * weight,
+                    control.y.approx() * weight,
+                    control.z.approx() * weight,
+                    weight,
+                ]
+            })
+            .collect();
+        let [p, q] = degree;
+        let mut nets = Vec::with_capacity(live[0].len() * live[1].len());
+        for &i in &live[0] {
+            for &j in &live[1] {
+                // Along axis 1 in each row of controls, then along axis 0.
+                let rows: Vec<Vec<[Interval; 4]>> = (i - p..=i)
+                    .map(|row| {
+                        let across: Vec<[Interval; 4]> =
+                            (j - q..=j).map(|k| controls[row * count[1] + k]).collect();
+                        span_controls(&across, &knots[1], j)
+                    })
+                    .collect();
+                let mut points = rows.concat();
+                for l in 0..=q {
+                    let column: Vec<[Interval; 4]> = rows.iter().map(|row| row[l]).collect();
+                    for (k, point) in span_controls(&column, &knots[0], i).into_iter().enumerate() {
+                        points[k * (q + 1) + l] = point;
+                    }
+                }
+                nets.push(Self { degree, points });
+            }
+        }
+        Some((nets, live.map(|spans| spans.len())))
     }
 
     /// A polynomial over a rectangle as a net of its values, in the first
@@ -250,6 +321,36 @@ impl Part {
     }
 }
 
+/// The Bezier controls of one knot span of a spline, from the controls that
+/// reach the span, the last of them the control `span`: the blossom of the
+/// span at its two ends, the first taken once less and the second once more
+/// from one control to the next (Ramshaw, "Blossoming: A Connect-the-Dots
+/// Approach to Splines", 1987).
+fn span_controls(
+    controls: &[[Interval; 4]],
+    knots: &[Interval],
+    span: usize,
+) -> Vec<[Interval; 4]> {
+    let degree = controls.len() - 1;
+    let [from, to] = [knots[span], knots[span + 1]];
+    (0..=degree)
+        .map(|k| {
+            let mut level = controls.to_vec();
+            for round in 1..=degree {
+                let at = if round <= degree - k { from } else { to };
+                for m in (round..=degree).rev() {
+                    let knot = span - degree + m;
+                    let [low, high] = [knots[knot], knots[knot + degree - round + 1]];
+                    let [before, after] = [(high - at) / (high - low), (at - low) / (high - low)];
+                    level[m] =
+                        std::array::from_fn(|c| level[m - 1][c] * before + level[m][c] * after);
+                }
+            }
+            level[degree]
+        })
+        .collect()
+}
+
 fn apart(a: &Hull, b: &Hull) -> bool {
     if (0..3)
         .any(|axis| a.bounds[axis][1] < b.bounds[axis][0] || b.bounds[axis][1] < a.bounds[axis][0])
@@ -279,6 +380,145 @@ fn apart(a: &Hull, b: &Hull) -> bool {
     })
 }
 
+/// A patch as the proof halves it: one net, or a block of the knot spans of
+/// a patch that has several.
+#[derive(Clone)]
+enum Piece {
+    Net(Net),
+    Block(Block),
+}
+
+/// Some of the knot spans of one patch: a rectangle of its grid of spans.
+#[derive(Clone)]
+struct Block {
+    /// The net of every span of the patch, axis 1 fastest.
+    nets: Arc<[Net]>,
+    /// How many spans the patch has along each axis.
+    count: [usize; 2],
+    /// The spans of the block along each axis, from one up to another.
+    range: [[usize; 2]; 2],
+}
+
+impl Block {
+    fn long(&self, axis: usize) -> usize {
+        self.range[axis][1] - self.range[axis][0]
+    }
+
+    fn net(&self, i: usize, j: usize) -> &Net {
+        &self.nets[i * self.count[1] + j]
+    }
+
+    /// The hull of the block: every control of its spans. Its direction is
+    /// taken across the block's four corner controls, as a net's is.
+    fn hull(&self) -> Option<Hull> {
+        let [[i0, i1], [j0, j1]] = self.range;
+        let mut points = Vec::new();
+        let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+        for i in i0..i1 {
+            for j in j0..j1 {
+                let hull = self.net(i, j).hull()?;
+                for (all, own) in bounds.iter_mut().zip(hull.bounds) {
+                    *all = [all[0].min(own[0]), all[1].max(own[1])];
+                }
+                points.extend(hull.points);
+            }
+        }
+        let [m, n] = self.net(i0, j0).degree;
+        let each = (m + 1) * (n + 1);
+        // The place of a span's control among the points gathered above.
+        let at = |i: usize, j: usize, k: usize, l: usize| -> [f64; 3] {
+            let span = (i - i0) * (j1 - j0) + (j - j0);
+            points[span * each + k * (n + 1) + l].map(|c| c.mid())
+        };
+        let along = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|c| b[c] - a[c]) };
+        let u = along(at(i0, j0, 0, 0), at(i1 - 1, j1 - 1, m, n));
+        let v = along(at(i1 - 1, j0, m, 0), at(i0, j1 - 1, 0, n));
+        let [x, y, z] = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+        .map(|c| Interval::point(if c.is_finite() { c } else { 0.0 }));
+        Some(Hull {
+            points,
+            bounds,
+            normal: [x?, y?, z?],
+        })
+    }
+}
+
+impl Piece {
+    /// A patch whole: its one net, or all of its spans as one block.
+    /// `None` where the patch has no net the proof can use.
+    fn of(patch: &RationalPatch) -> Option<Self> {
+        if let Some(net) = Net::chart(patch) {
+            return Some(Self::Net(net));
+        }
+        let (nets, count) = Net::spans(patch)?;
+        Some(Self::block(Block {
+            nets: nets.into(),
+            count,
+            range: [[0, count[0]], [0, count[1]]],
+        }))
+    }
+
+    /// A block of one span is that span's net.
+    fn block(block: Block) -> Self {
+        if block.long(0) == 1 && block.long(1) == 1 {
+            Self::Net(block.net(block.range[0][0], block.range[1][0]).clone())
+        } else {
+            Self::Block(block)
+        }
+    }
+
+    /// How many spans it holds.
+    fn spans(&self) -> usize {
+        match self {
+            Self::Net(_) => 1,
+            Self::Block(block) => block.long(0) * block.long(1),
+        }
+    }
+
+    fn hull(&self) -> Option<Hull> {
+        match self {
+            Self::Net(net) => net.hull(),
+            Self::Block(block) => block.hull(),
+        }
+    }
+
+    /// Its two halves, and whether a span was halved in itself. A block is
+    /// cut between its spans, across the direction it has more of. A net is
+    /// halved along its longer parameter direction, by turns.
+    fn halves(&self, depth: usize) -> ([Self; 2], bool) {
+        match self {
+            Self::Net(net) => {
+                let axis = usize::from(net.degree[1] > net.degree[0] || depth % 2 == 1);
+                let axis = if net.degree[axis] == 0 {
+                    1 - axis
+                } else {
+                    axis
+                };
+                (net.halves(axis).map(Self::Net), true)
+            }
+            Self::Block(block) => {
+                let axis = usize::from(block.long(1) > block.long(0));
+                let [from, to] = block.range[axis];
+                let middle = from + (to - from) / 2;
+                let part = |ends: [usize; 2]| {
+                    let mut range = block.range;
+                    range[axis] = ends;
+                    Self::block(Block {
+                        nets: block.nets.clone(),
+                        count: block.count,
+                        range,
+                    })
+                };
+                ([part([from, middle]), part([middle, to])], false)
+            }
+        }
+    }
+}
+
 /// Whether every patch of `first` is proved apart from every patch of
 /// `second`. `false` means only that no separation was proved.
 pub(crate) fn nets_apart(
@@ -286,17 +526,32 @@ pub(crate) fn nets_apart(
     second: &[Net],
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let mut pending: Vec<(Net, Net, usize)> = Vec::new();
+    let pieces = |nets: &[Net]| -> Vec<Piece> { nets.iter().cloned().map(Piece::Net).collect() };
+    pieces_apart(&pieces(first), &pieces(second), dec)
+}
+
+/// [`nets_apart`] of patches that may have several spans each.
+fn pieces_apart(first: &[Piece], second: &[Piece], dec: &mut Decider) -> Result<bool, Refusal> {
+    let mut pending: Vec<(Piece, Piece, usize)> = Vec::new();
     for a in first {
         for b in second {
             pending.push((a.clone(), b.clone(), 0));
         }
     }
+    // A patch of many spans is looked at as often for each of them as a
+    // patch of one span is in all.
+    let most = first
+        .iter()
+        .chain(second)
+        .map(Piece::spans)
+        .max()
+        .unwrap_or(1)
+        .saturating_mul(MAX_PAIRS);
     let mut visited = 0;
     while let Some((a, b, depth)) = pending.pop() {
         dec.check_deadline()?;
         visited += 1;
-        if visited > MAX_PAIRS || depth > MAX_DEPTH {
+        if visited > most || depth > MAX_DEPTH {
             return Ok(false);
         }
         let (Some(ha), Some(hb)) = (a.hull(), b.hull()) else {
@@ -305,23 +560,20 @@ pub(crate) fn nets_apart(
         if apart(&ha, &hb) {
             continue;
         }
-        // Halve the larger hull along its longer parameter direction.
+        // Halve the larger hull. Only the halving of a span in itself is a
+        // step closer to the surface; a cut between spans is none.
         let (larger, smaller, first_is_larger) = if Net::extent(&ha) >= Net::extent(&hb) {
             (a, b, true)
         } else {
             (b, a, false)
         };
-        let axis = usize::from(larger.degree[1] > larger.degree[0] || depth % 2 == 1);
-        let axis = if larger.degree[axis] == 0 {
-            1 - axis
-        } else {
-            axis
-        };
-        for part in larger.halves(axis) {
+        let (parts, closer) = larger.halves(depth);
+        let depth = depth + usize::from(closer);
+        for part in parts {
             if first_is_larger {
-                pending.push((part, smaller.clone(), depth + 1));
+                pending.push((part, smaller.clone(), depth));
             } else {
-                pending.push((smaller.clone(), part, depth + 1));
+                pending.push((smaller.clone(), part, depth));
             }
         }
     }
@@ -330,13 +582,14 @@ pub(crate) fn nets_apart(
 
 impl RationalPatch {
     /// Whether no point of this patch is a point of `other`, proved from the
-    /// convex hulls of their control nets, halved where they stay close.
-    /// `false` means only that no separation was proved.
+    /// convex hulls of their control nets, halved where they stay close: a
+    /// patch of several spans between its spans first. `false` means only
+    /// that no separation was proved.
     pub fn proves_apart_from(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
-        let (Some(first), Some(second)) = (Net::chart(self), Net::chart(other)) else {
+        let (Some(first), Some(second)) = (Piece::of(self), Piece::of(other)) else {
             return Ok(false);
         };
-        nets_apart(&[first], &[second], dec)
+        pieces_apart(&[first], &[second], dec)
     }
 }
 
@@ -595,7 +848,11 @@ impl PatchSectionBranch {
         atlas: &RationalAtlas,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        self.apart_from(atlas.nets(), dec)
+        let nets = atlas.nets();
+        self.apart_from(
+            nets.map(|nets| nets.into_iter().map(Piece::Net).collect()),
+            dec,
+        )
     }
 
     /// [`Self::proves_apart_from_atlas`] for a single patch.
@@ -604,28 +861,29 @@ impl PatchSectionBranch {
         patch: &RationalPatch,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        self.apart_from(Net::chart(patch).map(|net| vec![net]), dec)
+        self.apart_from(Piece::of(patch).map(|piece| vec![piece]), dec)
     }
 
-    fn apart_from(&self, second: Option<Vec<Net>>, dec: &mut Decider) -> Result<bool, Refusal> {
+    fn apart_from(&self, second: Option<Vec<Piece>>, dec: &mut Decider) -> Result<bool, Refusal> {
         let Some(second) = second else {
             return Ok(false);
         };
-        let enclose = |nets: Vec<([usize; 2], Vec<[Real; 4]>)>| -> Vec<Net> {
+        let enclose = |nets: Vec<([usize; 2], Vec<[Real; 4]>)>| -> Vec<Piece> {
             nets.into_iter()
-                .map(|(degree, controls)| Net::enclose(degree, &controls))
+                .map(|(degree, controls)| Piece::Net(Net::enclose(degree, &controls)))
                 .collect()
         };
         let cells = enclose(self.cell_nets(dec)?);
-        if nets_apart(&cells, &second, dec)? {
+        if pieces_apart(&cells, &second, dec)? {
             return Ok(true);
         }
         // A cell is a whole box round its piece of the branch, and can reach
         // the other surface where the branch does not.
         match self.close_parts(CLOSE_DEPTH) {
             Some(parts) => {
-                let close: Vec<Net> = parts.into_iter().map(|part| part.net).collect();
-                nets_apart(&close, &second, dec)
+                let close: Vec<Piece> =
+                    parts.into_iter().map(|part| Piece::Net(part.net)).collect();
+                pieces_apart(&close, &second, dec)
             }
             None => Ok(false),
         }

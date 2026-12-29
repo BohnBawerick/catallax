@@ -4,7 +4,7 @@
 
 {"part":"g-nball-island-torus-i","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["30","10","41.876166"]}],"depth":"through","diameter":"7.8","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":142089.42252410838,"within":166.2366770699354,"file":142088.655},"truth":142088.655,"truth_by":"occt"}
 
-{"part":"g-nball-island-torus-i","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#338"}},"step":"part"}}],"thickness":"1.9"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":23663.436000000074,"within":238.43243217680092,"file":23663.436},"truth":23663.436,"truth_by":"occt"}
+{"part":"g-nball-island-torus-i","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#338"}},"step":"part"}}],"thickness":"1.9"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":23663.436000000074,"within":238.43243217680092,"file":23663.436},"truth":23663.436,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 
 {"part":"g-nball-island-torus-i","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":144000,"within":157.9218240168,"file":144000},"truth":144000,"truth_by":"occt"}
 

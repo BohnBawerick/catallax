@@ -16,4 +16,4 @@ A hole with nothing in front of its start face keeps its shape and names.
 
 Refusals: `hole.start-beside-wall`, where the start face is curved and a wall stands within the mouth, and `hole.start-unclear`, where no start face is found. The field refuses with `field.hole-start`.
 
-Migration: handle `HolePart::Start` where the parts of a hole are matched. An application that made its own shorter tool to keep a drill out of an opposite wall can use the `hole` step again.
+Migration: handle `HolePart::Start` where the parts of a hole are matched. [The patch for the released application](../../ci/edit-app/patches/2026-12-28-where-a-hole-starts.patch), which the `edits` job builds with, shows it for SolidDraft. An application that made its own shorter tool to keep a drill out of an opposite wall can use the `hole` step again.

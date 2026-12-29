@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::{Decider, Integer, Rational};
+use catallax_numbers::{Decider, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
 use catallax_shapes::{Pose, RVector3, Rotation};
 use catallax_step::assembly::{Assembly, Occurrence, Product, ProductContent};
@@ -88,6 +88,25 @@ impl SourceFormat {
         match self {
             Self::Step => crate::read_step_with_decider(bytes, dec),
             Self::Iges => read_iges_with_decider(bytes, dec),
+        }
+    }
+
+    /// Reads one solid or surface model of `bytes` by its name. Another solid
+    /// that has no exact form does not refuse it. An IGES file is still read
+    /// whole, because its faces say only together which body they are of.
+    pub(crate) fn read_solid(self, bytes: &[u8], name: &str) -> Result<StepFile, ImportRefusal> {
+        let dec = Decider::default();
+        match self {
+            Self::Step => crate::recognize::read_step_solid(bytes, name, &dec),
+            Self::Iges => {
+                let mut file = read_iges_with_decider(bytes, &dec)?;
+                file.solids.retain(|solid| solid.name == name);
+                file.surface_models.retain(|model| model.name == name);
+                if file.solids.is_empty() && file.surface_models.is_empty() {
+                    return Err(malformed(format!("{name} is not a solid of the file")));
+                }
+                Ok(file)
+            }
         }
     }
 
@@ -571,9 +590,7 @@ fn real(token: &Token) -> Result<Rational, ImportRefusal> {
         body
     };
     fixed = format!("{}{body}", if sign == "-" { "-" } else { "" });
-    Rational::parse(&fixed)
-        .map(|value| crate::clean::adjust(text, value))
-        .map_err(|_| malformed(format!("unreadable IGES number `{text}`")))
+    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable IGES number `{text}`")))
 }
 
 fn integer(token: &Token) -> Result<usize, ImportRefusal> {
@@ -749,35 +766,6 @@ fn placement(origin: Vec3, axis: Vec3, ref_dir: Option<Vec3>) -> Result<Placemen
     })
 }
 
-/// The floor of the square root of a nonnegative integer, by Newton's method
-/// from above.
-fn isqrt(n: &Integer) -> Integer {
-    if n.is_zero() {
-        return Integer::zero();
-    }
-    let two = Integer::from_i64(2);
-    let mut x = Integer::one().mul_pow2(n.bit_length().div_ceil(2));
-    loop {
-        let (q, _) = n.div_rem_floor(&x).expect("nonzero divisor");
-        let (y, _) = (&x + &q).div_rem_floor(&two).expect("nonzero divisor");
-        if y >= x {
-            return x;
-        }
-        x = y;
-    }
-}
-
-/// The exact square root of a nonnegative rational, if it has one.
-fn exact_sqrt(q: &Rational) -> Option<Rational> {
-    if q.sign() == catallax_numbers::Sign::Negative {
-        return None;
-    }
-    let (n, d) = (isqrt(q.numerator()), isqrt(q.denominator()));
-    (&(&n * &n) == q.numerator() && &(&d * &d) == q.denominator())
-        .then(|| Rational::new(n, d))
-        .flatten()
-}
-
 fn source_error(error: catallax_numbers::Refusal) -> ImportRefusal {
     if error.code.starts_with("numbers.") {
         ImportRefusal::ResourceLimit
@@ -940,18 +928,26 @@ impl Reader<'_> {
                 }
             }
             // Only a frame with more digits than binary64 can state a turn this
-            // finely. A shorter one that is not exact holds binary noise, which
-            // the recorded cleanup removes.
+            // finely. A shorter one is a rounded turn, and is read as the exact
+            // turn nearest it.
             let fine = rows.iter().flatten().any(|value| {
                 let (lower, upper) = value.to_decimal_bounds(17);
                 lower != upper
             });
-            if !worst.is_zero() && (worst > *slack || !fine) {
-                return Err(unsupported(
-                    next,
-                    "IGES 124 (TRANSFORMATION MATRIX that is not exactly orthonormal)",
-                ));
-            }
+            let rows = if worst.is_zero() || (fine && worst <= *slack) {
+                rows
+            } else {
+                let rounding = Rational::from_ratio(1, 1_000_000_000_000).expect("nonzero");
+                (worst < rounding)
+                    .then(|| crate::build::exact_turn(&rows))
+                    .flatten()
+                    .ok_or_else(|| {
+                        unsupported(
+                            next,
+                            "IGES 124 (TRANSFORMATION MATRIX that is not exactly orthonormal)",
+                        )
+                    })?
+            };
             motion = Motion { rows, shift }.after(&motion);
             next = e.transform;
         }
@@ -1782,16 +1778,13 @@ impl Reader<'_> {
                     let (dx, dy) = (&q[0] - &centre[0], &q[1] - &centre[1]);
                     &dx * &dx + &dy * &dy
                 };
-                let radius = exact_sqrt(&squared(&start)).ok_or_else(|| {
-                    unsupported(
-                        sequence,
-                        "IGES 100 (CIRCULAR ARC whose radius is not rational)",
-                    )
-                })?;
+                let radius = crate::exact::root_near(&squared(&start));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
-                if squared(&end) != squared(&start) {
+                let other = crate::exact::root_near(&squared(&end));
+                let places = [&centre, &start, &end].into_iter().flat_map(|q| &q[..2]);
+                if (&other - &radius).abs().to_f64_nearest() > crate::exact::rounding(places) {
                     return Err(unsupported(
                         sequence,
                         "IGES 100 (CIRCULAR ARC whose end is not on its circle)",
@@ -2035,12 +2028,7 @@ impl Reader<'_> {
                 let centre = [self.length(p, 1)?, self.length(p, 2)?, z];
                 let dx = &self.length(p, 3)? - &centre[0];
                 let dy = &self.length(p, 4)? - &centre[1];
-                let radius = exact_sqrt(&(&dx * &dx + &dy * &dy)).ok_or_else(|| {
-                    unsupported(
-                        sequence,
-                        "IGES 100 (CIRCULAR ARC whose radius is not rational)",
-                    )
-                })?;
+                let radius = crate::exact::root_near(&(&dx * &dx + &dy * &dy));
                 if radius.is_zero() {
                     return Err(malformed(format!("D{sequence} is an arc of zero radius")));
                 }
@@ -2287,6 +2275,7 @@ impl Reader<'_> {
                         SemiAngle {
                             value: angle,
                             degrees: true,
+                            slope: None,
                         },
                     )
                 }

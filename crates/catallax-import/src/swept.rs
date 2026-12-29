@@ -270,8 +270,10 @@ impl Reader<'_> {
     /// outward normal is opposite to the revolution's. `None` when the profile
     /// is not a circle.
     ///
-    /// The arc must lie exactly in a plane through the axis. Its centre's
-    /// distance from the axis, taken towards the arc's own side, is the ring's
+    /// The arc must lie in a plane through the axis, to within the last digits a
+    /// file leaves of a tilted one. What they move is for the solid's own fit.
+    /// Its centre's distance from the axis, taken towards the arc's own side, is
+    /// the ring's
     /// major radius. An arc past the axis from its centre sweeps the inner part
     /// of a ring that crosses itself, which has a point on the axis and no
     /// smooth surface there; it stays unsupported.
@@ -290,15 +292,23 @@ impl Reader<'_> {
         };
         let (origin, axis) = self.axis(reference(args, 2)?)?;
         let arm = sub(&circle.origin, &origin);
-        if !dot(&circle.axis, &axis).is_zero() || !dot(&circle.axis, &arm).is_zero() {
-            return Err(refused(
-                "its arc is not exactly in a plane through the axis",
-            ));
+        // How far the arc's plane leans from the axis, and how far it passes it,
+        // against the numbers they come from.
+        let places = circle.origin.iter().chain(&origin).chain([&radius]);
+        let rounding = crate::exact::rounding(places);
+        let size = |v: &Vec3| dot(v, v).to_f64_nearest().sqrt();
+        let off = |v: &Vec3| dot(&circle.axis, v).to_f64_nearest().abs() / size(&circle.axis);
+        if off(&axis) > crate::exact::rounding(&axis) || off(&arm) > rounding {
+            return Err(refused("its arc is not in a plane through the axis"));
         }
         let height = &dot(&arm, &axis) / &dot(&axis, &axis);
         let offset: Vec3 = std::array::from_fn(|i| &arm[i] - &(&axis[i] * &height));
-        let distance = crate::exact::rational_sqrt(&dot(&offset, &offset))
-            .ok_or_else(|| refused("its major radius is not rational"))?;
+        // A centre on the axis but for its last digits is a ball's.
+        let distance = if size(&offset) <= rounding {
+            Rational::zero()
+        } else {
+            crate::exact::root_near(&dot(&offset, &offset))
+        };
         // Which side of the axis the arc is on: its middle point's.
         let outwards = cross(&circle.axis, &axis);
         let side = if kind == "TRIMMED_CURVE" {
@@ -316,7 +326,8 @@ impl Reader<'_> {
             };
             dot(&offset, &outwards).to_f64_nearest()
                 + radius.to_f64_nearest()
-                    * (middle.cos() * unit(&circle.ref_dir) + middle.sin() * unit(&across))
+                    * (libm::cos(middle) * unit(&circle.ref_dir)
+                        + libm::sin(middle) * unit(&across))
         } else if distance > radius {
             dot(&offset, &outwards).to_f64_nearest()
         } else {
@@ -339,7 +350,7 @@ impl Reader<'_> {
         };
         if distance.is_zero() {
             return Ok(Some((
-                Surface::Sphere(frame(circle.origin)?, radius),
+                Surface::Sphere(frame(sub(&circle.origin, &offset))?, radius),
                 opposite,
             )));
         }

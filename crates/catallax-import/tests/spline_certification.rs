@@ -408,11 +408,16 @@ fn a_spline_file_repairs_analytic_sibling_solids_independently() {
         ),
     );
     let (model, bodies) = import_marked(text.as_bytes(), "sibling-spline-import");
-    assert_eq!(bodies.len(), 2);
-    for body in bodies {
+    let [spline, sibling] = bodies[..] else {
+        panic!("two solids: {bodies:?}")
+    };
+    for body in [spline, sibling] {
         assert!(model.check(body).is_empty());
-        assert!(!model.body(body).marks.is_empty());
     }
+    // The spline's solid carries what its repair moved. The other's corner lies
+    // where its flats meet, and no surface of it moved.
+    assert!(!model.body(spline).marks.is_empty());
+    assert!(model.body(sibling).marks.is_empty());
 }
 
 #[test]

@@ -104,20 +104,6 @@ fn export_census_winding_face_on_its_written_atlas() {
     }
 }
 
-pub(super) fn eligible(error: &ImportRefusal) -> bool {
-    let ImportRefusal::PlanarRepairNotVerified { detail } = error else {
-        return false;
-    };
-    match detail.stage.as_str() {
-        "curved_dependency" | "source_cover" | "vertex_constraints" | "shared_edge"
-        | "plane_refit" => true,
-        // A missing certificate can take the numerical route. A measured,
-        // violated neighbouring-feature limit remains an honest refusal.
-        "nearest_feature" => detail.feature_size_squared_mm2.is_none(),
-        _ => false,
-    }
-}
-
 pub(super) fn coordinates(
     p: &Vec3,
     frame: &crate::Placement,
@@ -1348,12 +1334,14 @@ pub(super) fn import(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
+    // Rule T3: the automatic cap is 0.01 mm; a user may opt in up to 0.1 mm
+    // by stating a larger cap.
     if options.tolerance_mm.sign() != Sign::Positive
-        || options.tolerance_mm > crate::gap::auto_cap()
+        || options.tolerance_mm > n::tolerance::import_opt_in_limit_mm()
     {
         return Err(Refusal::new(
             "import.numerical-tolerance",
-            "source tolerance must be positive and at most 0.01 mm",
+            "source tolerance must be positive and at most the 0.1 mm a user may opt in to (rule T3)",
         )
         .into());
     }
@@ -1366,7 +1354,6 @@ pub(super) fn import(
         parsed.source_sha256(),
         refusal,
         options,
-        false,
         recorded,
         dec,
     )
@@ -1543,7 +1530,6 @@ pub(super) fn admit_definition(
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
-    permit_planar: bool,
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
@@ -1555,7 +1541,6 @@ pub(super) fn admit_definition(
         verified_sha256,
         refusal,
         options,
-        permit_planar,
         recorded,
         dec,
     )
@@ -1576,7 +1561,6 @@ pub(super) fn admit_definition_kind(
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
-    permit_planar: bool,
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
@@ -1599,7 +1583,6 @@ pub(super) fn admit_definition_kind(
                 verified_sha256,
                 refusal,
                 options,
-                permit_planar,
                 recorded,
                 Some((family, &mut *offsets)),
                 walls,
@@ -1621,7 +1604,6 @@ pub(super) fn admit_definition_kind(
         verified_sha256,
         refusal,
         options,
-        permit_planar,
         recorded,
         None,
         BTreeMap::new(),
@@ -1676,7 +1658,6 @@ fn admit_definition_inner(
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
-    permit_planar: bool,
     recorded: Option<&Rational>,
     mut spline: Option<(SplineFamily, &mut OffsetFits)>,
     mut walls: BTreeMap<usize, AxialWalls>,
@@ -1687,28 +1668,15 @@ fn admit_definition_inner(
             "numerical analytic continuation must retain every surface model and its surface body kind",
         ));
     }
-    if !permit_planar
-        && !file
-            .solids
-            .iter()
-            .flat_map(|solid| &solid.faces)
-            .any(|face| {
-                matches!(
-                    face.surface,
-                    crate::Surface::Cylinder(..)
-                        | crate::Surface::Cone(..)
-                        | crate::Surface::Torus(..)
-                ) || face
-                    .loops
-                    .iter()
-                    .flat_map(|bound| &bound.edges)
-                    .any(|edge| matches!(edge.curve, crate::Curve::Circle(..)))
-            })
-    {
-        // Keep the previous planar-only policy and its export controls until
-        // that separate family receives its own complete qualification.
-        return Err(refusal.into());
-    }
+    // A file that records how far off its corners are is read as it was saved.
+    let settled = match recorded {
+        Some(_) => None,
+        None => super::corners::settle(file, &options.tolerance_mm, dec)?,
+    };
+    let (file, moved) = match &settled {
+        Some((file, moved)) => (file, moved.as_slice()),
+        None => (file, [].as_slice()),
+    };
     let mut face_tolerances = file
         .solids
         .iter()
@@ -1726,6 +1694,8 @@ fn admit_definition_inner(
         )
         .into());
     }
+    // A corner's own move is within the limit by its making.
+    face_tolerances.extend_from_slice(moved);
     let continuation_options = cones::continuation_options(file, options, dec)?;
     let intersection_checks = intersection_checks(file, OPTIONAL_EXACT_WORK, dec)?;
     let mut bodies = Vec::new();
@@ -1747,8 +1717,9 @@ fn admit_definition_inner(
             dec,
         )?;
         // The recorded tolerance is that of the file's own entities. A cone
-        // or offset fitted to the source, a u/v curve or a seam this reader
-        // derived is not one of them, so such a body is measured.
+        // or offset fitted to the source, a corner put where its flats meet, a
+        // u/v curve or a seam this reader derived is not one of them, so such a
+        // body is measured.
         let recorded = recorded.filter(|_| {
             face_tolerances.is_empty()
                 && parts.native.is_empty()
@@ -1788,8 +1759,7 @@ fn admit_definition_inner(
         derivative: None,
         changes: Vec::new(),
         face_tolerances,
-        source_incidence: Vec::new(),
-        cylinder_radius: Vec::new(),
+        solid: None,
         iges_repair: None,
     };
     Ok(StepImport::Numerical(Box::new(NumericalImport {
@@ -1875,7 +1845,6 @@ fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
                     detail: "spline cap requires numerical admission".into(),
                 },
                 &options,
-                true,
                 None,
                 Some((family, &mut OffsetFits::default())),
                 walls,

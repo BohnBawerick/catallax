@@ -10,7 +10,7 @@ self-intersection, `apply_source` tries a cleaned reading of the same bytes. Eac
 decimal with at least ten significant digits becomes the simplest rational within
 a relative `1e-12`, when its denominator is at most 10,000. The cleaned file must
 pass every exact check of an ordinary import. Its whole-file movement is proven
-(see [piece 8](../../pieces/08-step-import-repair.md#binary-noise-cleanup)) and must
+(see [piece 8](../../pieces/08-step-import-repair.md)) and must
 fit the 0.01 mm automatic cap and a tenth of the file's conservative feature
 size. Every face is then recorded in `face_tolerances` with that bound, and the
 cleaned file is the derivative. `catallax_import` gains `rebuild_source`;

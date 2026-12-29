@@ -4,7 +4,7 @@
 
 {"part":"nir-095","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["0.343412","-0.170331","-0.408901"]}],"depth":"through","diameter":"0.57","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":135.20341403560494,"within":1.3520341403560494e-07,"file":135.203414},"truth":135.203414,"truth_by":"occt"}
 
-{"part":"nir-095","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#90"}},"step":"part"}}],"thickness":"0.41"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":67.92731493558303,"within":0.6683799875936809,"file":67.92559165},"truth":68.00488833,"truth_by":"occt"}
+{"part":"nir-095","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#90"}},"step":"part"}}],"thickness":"0.41"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":67.92731493558297,"within":0.668379987593681,"file":67.92559165},"truth":68.00488833,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 
 {"part":"nir-095","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":140.30693130136154,"within":1.4030693130136157e-07,"file":140.3069313},"truth":140.3069313,"truth_by":"occt"}
 

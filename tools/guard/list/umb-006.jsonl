@@ -8,6 +8,6 @@
 
 {"part":"umb-006","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":14923.285591582351,"within":44.20916567822716,"file":14923.12365},"truth":14923.12365,"truth_by":"occt"}
 
-{"part":"umb-006","step":"move","do":{"body":0,"by":"1.1","face":"#1506"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"umb-006","step":"move","do":{"body":0,"by":"1.1","face":"#1506"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":15824.017001818533,"within":45.47086742697601,"file":15823.85233},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"umb-006","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1311"}},"step":"part"},{"role":{"imported":{"key":"#1506"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.86"}],"answer":{"code":"fillet.radius-too-large","is":"refused"},"truth":14922.05834,"truth_by":"occt"}

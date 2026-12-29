@@ -8,4 +8,4 @@
 
 {"part":"nir-136","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":11.919987925883072,"within":1.1919987925883073e-08,"file":11.91998793},"truth":11.91998793,"truth_by":"occt"}
 
-{"part":"nir-136","step":"move","do":{"body":0,"by":"0.12","face":"#93"},"answer":{"code":"import.numerical-unsupported-family","is":"refused"}}
+{"part":"nir-136","step":"move","do":{"body":0,"by":"0.12","face":"#93"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":13.309602631278292,"within":0.019890230016792878,"file":13.30984108},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}

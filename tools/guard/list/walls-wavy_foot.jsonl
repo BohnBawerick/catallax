@@ -8,6 +8,6 @@
 
 {"part":"walls-wavy_foot","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":110720.54117023901,"within":239.57959041920765,"file":110720.5509},"truth":110720.5509,"truth_by":"occt","why":"built, where it was refused"}
 
-{"part":"walls-wavy_foot","step":"move","do":{"body":0,"by":"2.4","face":"#447"},"answer":{"code":"import.numerical-unsupported-family","is":"refused"},"truth":125840.5499,"truth_by":"occt"}
+{"part":"walls-wavy_foot","step":"move","do":{"body":0,"by":"2.4","face":"#447"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":125840.54117023913,"within":248.79568233997583,"file":125840.5509},"truth":125840.5499,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"walls-wavy_foot","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#398"}},"step":"part"},{"role":{"imported":{"key":"#447"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"2"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":110643.17097436507,"within":238.6315298200933,"file":110643.2943},"truth":110643.2943,"truth_by":"occt","why":"built, where it was refused"}

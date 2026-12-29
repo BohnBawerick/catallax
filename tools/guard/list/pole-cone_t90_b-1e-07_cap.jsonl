@@ -8,6 +8,6 @@
 
 {"part":"pole-cone_t90_b-1e-07_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":402.11603903306684,"within":0.8311503314963345,"file":402.1238651},"truth":402.1238651,"truth_by":"occt"}
 
-{"part":"pole-cone_t90_b-1e-07_cap","step":"move","do":{"body":0,"by":"0.43","face":"#152"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-cone_t90_b-1e-07_cap","step":"move","do":{"body":0,"by":"0.43","face":"#152"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":446.91093390043164,"within":0.8920268859004633,"file":446.9196972},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-cone_t90_b-1e-07_cap","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#108"}},"step":"part"},{"role":{"imported":{"key":"#152"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.36"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":401.673419805245,"within":0.8257605296672502,"file":401.6818862},"truth":401.6818867,"truth_by":"occt"}

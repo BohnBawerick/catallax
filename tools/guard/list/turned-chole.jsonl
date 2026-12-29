@@ -8,7 +8,7 @@
 
 {"part":"turned-chole","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1553.1204942602521,"within":2.805780523322329,"file":1553.153143},"truth":1553.166013,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 
-{"part":"turned-chole","step":"move","do":{"body":0,"by":"0.57","face":"#72"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":1730.264007,"truth_by":"occt"}
+{"part":"turned-chole","step":"move","do":{"body":0,"by":"0.57","face":"#72"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1730.199885893639,"within":2.920540433865715,"file":1730.249668},"truth":1730.264007,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"turned-chole","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#92"}},"step":"part"},{"role":{"imported":{"key":"#104"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.48"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1549.9903834900483,"within":2.767671107360827,"file":1550.079777},"truth":1550.093908,"truth_by":"occt"}
 

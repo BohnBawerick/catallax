@@ -8,6 +8,6 @@
 
 {"part":"fen-015","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":642112.5666117683,"within":0.0006421125666117684,"file":642112.5682},"truth":642112.5682,"truth_by":"occt","why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"fen-015","step":"move","do":{"body":0,"by":"10","face":"#543"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":821053.7189,"truth_by":"occt"}
+{"part":"fen-015","step":"move","do":{"body":0,"by":"10","face":"#543"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":821056.9904357988,"within":4579.744748864819,"file":821053.7175},"truth":821053.7189,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"fen-015","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#439"}},"step":"part"},{"role":{"imported":{"key":"#543"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"8.5"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":625561.1829507819,"within":3764.1264328263983,"file":625591.3357},"truth":625546.4269,"truth_by":"occt"}

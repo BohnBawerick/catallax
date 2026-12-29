@@ -8,7 +8,7 @@
 
 {"part":"turned-frustum","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":65.97108017339576,"within":0.09000038652902766,"file":65.97344573},"truth":65.97475214,"truth_by":"occt"}
 
-{"part":"turned-frustum","step":"move","do":{"body":0,"by":"0.19","face":"#29"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":71.4755793,"truth_by":"occt"}
+{"part":"turned-frustum","step":"move","do":{"body":0,"by":"0.19","face":"#29"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":71.47230061577994,"within":0.09491692951332796,"file":71.47416717},"truth":71.4755793,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"turned-frustum","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#29"}},"step":"part"},{"role":{"imported":{"key":"#49"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.16"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":65.74415356395336,"within":0.08727579997311086,"file":65.74837483},"truth":65.74969605,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 

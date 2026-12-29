@@ -10,6 +10,6 @@
 
 {"part":"nir-267","step":"mirror","do":[{"body":"part","id":"mirror","keep_original":false,"op":"mirror","plane":{"normal":["1","0","0"],"point":["1","0","0"]}}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":889.683951006344,"within":8.896839510063441e-07,"file":889.683951},"truth":889.683951,"truth_by":"occt","why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"nir-267","step":"move","do":{"body":0,"by":"2","face":"#4643"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":3439.823669,"truth_by":"occt"}
+{"part":"nir-267","step":"move","do":{"body":0,"by":"2","face":"#4643"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":3439.6949577201053,"within":34.91235064632691,"file":3439.823669},"truth":3439.823669,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"nir-267","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#4753"}},"step":"part"},{"role":{"imported":{"key":"#4914"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.48"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":889.2102633863796,"within":29.560544453923786,"file":889.2765589}}

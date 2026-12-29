@@ -8,7 +8,7 @@
 
 {"part":"turned-drilled","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3622.568973983567,"within":4.636192405764915,"file":3622.649029},"truth":3622.649029,"truth_by":"occt"}
 
-{"part":"turned-drilled","step":"move","do":{"body":0,"by":"0.61","face":"#45"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":3814.285854,"truth_by":"occt"}
+{"part":"turned-drilled","step":"move","do":{"body":0,"by":"0.61","face":"#45"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3814.1832467845916,"within":4.754995111682816,"file":3814.286181},"truth":3814.285854,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"turned-drilled","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#65"}},"step":"part"},{"role":{"imported":{"key":"#77"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.51"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3619.057227139619,"within":4.592907080018783,"file":3619.181837},"truth":3619.181813,"truth_by":"occt"}
 

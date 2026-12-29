@@ -8,6 +8,6 @@
 
 {"part":"pole-cone_t10_b1e-07_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":804.2477193668249,"within":8.042477193668249e-07,"file":804.2477194},"why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"pole-cone_t10_b1e-07_rest","step":"move","do":{"body":0,"by":"0.51","face":"#78"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-cone_t10_b1e-07_rest","step":"move","do":{"body":0,"by":"0.51","face":"#78"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":911.1820509193212,"within":1.5924069459824703,"file":911.2090594},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-cone_t10_b1e-07_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#78"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.43"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":797.1982441784388,"within":7.971982441784389e-07,"file":797.1982442},"why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}

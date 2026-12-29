@@ -8,6 +8,6 @@
 
 {"part":"pole-ball_t45_b-0.01_rest_p1_s7","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":1352799.9952994105,"within":0.0013527999952994106,"file":1352799.995},"truth":1352799.995,"truth_by":"occt","why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"pole-ball_t45_b-0.01_rest_p1_s7","step":"move","do":{"body":0,"by":"4.7","face":"#335"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-ball_t45_b-0.01_rest_p1_s7","step":"move","do":{"body":0,"by":"4.7","face":"#335"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1384822.120283036,"within":1397.6779288024388,"file":1385536.523},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-ball_t45_b-0.01_rest_p1_s7","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#335"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.9"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":1352691.0326478528,"within":0.0013526910326478528,"file":1352691.033},"why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}

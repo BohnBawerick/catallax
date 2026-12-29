@@ -8,6 +8,6 @@
 
 {"part":"pole-dome_t60_b0_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":367.93816045599175,"within":0.6973176497046427,"file":368.118618},"truth":368.1186338,"truth_by":"occt"}
 
-{"part":"pole-dome_t60_b0_cap","step":"move","do":{"body":0,"by":"0.4","face":"#507"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-dome_t60_b0_cap","step":"move","do":{"body":0,"by":"0.4","face":"#507"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":411.8386893057327,"within":0.7398695576604121,"file":412.0277561},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-dome_t60_b0_cap","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#507"}},"step":"part"},{"role":{"imported":{"key":"#531"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.33"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":367.84351582004956,"within":0.6961439662255109,"file":368.0245947},"truth":368.0246117,"truth_by":"occt"}

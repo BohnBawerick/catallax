@@ -8,6 +8,6 @@
 
 {"part":"pole-ball_t30_b0.01_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":53.01719850122029,"within":0.22616027137925193,"file":53.08686497},"truth":53.08814121,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 
-{"part":"pole-ball_t30_b0.01_cap","step":"move","do":{"body":0,"by":"0.28","face":"#331"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-ball_t30_b0.01_cap","step":"move","do":{"body":0,"by":"0.28","face":"#331"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":76.95532016961803,"within":0.2718000835105559,"file":77.0375027},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-ball_t30_b0.01_cap","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#173"}},"step":"part"},{"role":{"imported":{"key":"#331"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.23"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":48.64397489788341,"within":0.17271558322519948,"file":48.70130472},"why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}

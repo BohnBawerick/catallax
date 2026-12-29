@@ -8,7 +8,7 @@
 
 {"part":"turned-hourglass","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":2404.3229892384115,"within":3.4418469607685718,"file":2404.365578},"truth":2404.386738,"truth_by":"occt"}
 
-{"part":"turned-hourglass","step":"move","do":{"body":0,"by":"0.59","face":"#124"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":2571.366277,"truth_by":"occt"}
+{"part":"turned-hourglass","step":"move","do":{"body":0,"by":"0.59","face":"#124"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":2571.2801217237447,"within":3.570253008711903,"file":2571.343536},"truth":2571.366277,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"turned-hourglass","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#112"}},"step":"part"},{"role":{"imported":{"key":"#124"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.49"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":2401.081954432549,"within":3.402984044308351,"file":2401.163544},"truth":2401.186488,"truth_by":"occt"}
 

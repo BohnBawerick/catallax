@@ -8,6 +8,6 @@
 
 {"part":"tur-001","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"code":"tolerant.open","is":"refused"},"truth":832.3591087,"truth_by":"occt"}
 
-{"part":"tur-001","step":"move","do":{"body":136,"by":"2.3","face":"#267131"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"tur-001","step":"move","do":{"body":136,"by":"2.3","face":"#267131"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1181.1854866527485,"within":13.735789808167665,"file":1181.268923},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"tur-001","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#55461"}},"step":"part"},{"role":{"imported":{"key":"#55507"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.55"}],"answer":{"code":"tolerant.open","is":"refused"}}

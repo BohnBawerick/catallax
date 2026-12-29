@@ -8,6 +8,6 @@
 
 {"part":"pole-dome_t60_b0.0001_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":819.1124623309485,"within":1.4674353901427868,"file":819.4334892},"truth":819.4343086,"truth_by":"occt","why":"the edge runs round the pole as its curve does, so the edited part draws whole"}
 
-{"part":"pole-dome_t60_b0.0001_rest","step":"move","do":{"body":0,"by":"0.5","face":"#949"},"answer":{"code":"direct.neighbourhood","is":"refused"}}
+{"part":"pole-dome_t60_b0.0001_rest","step":"move","do":{"body":0,"by":"0.5","face":"#949"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":918.8075394000884,"within":1.5570785405028327,"file":919.1524127},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"pole-dome_t60_b0.0001_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#949"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.42"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":817.5646374706037,"within":1.454774494545083,"file":817.8283967},"why":"the edge runs round the pole as its curve does, so the edited part draws whole"}

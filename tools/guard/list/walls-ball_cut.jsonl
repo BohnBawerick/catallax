@@ -8,6 +8,6 @@
 
 {"part":"walls-ball_cut","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":51312.68000863329,"within":5.131268000863329e-05,"file":51312.68001},"truth":51312.68001,"truth_by":"occt","why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"walls-ball_cut","step":"move","do":{"body":0,"by":"1.6","face":"#79"},"answer":{"code":"direct.neighbourhood","is":"refused"},"truth":53866.90374,"truth_by":"occt"}
+{"part":"walls-ball_cut","step":"move","do":{"body":0,"by":"1.6","face":"#79"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":53842.01707734097,"within":57.57875838357174,"file":53866.91999},"truth":53866.90374,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
 
 {"part":"walls-ball_cut","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#79"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.3"}],"answer":{"closed":"closed","is":"exact","reopen":"approx","solids":1,"volume":51293.261167502096,"within":5.12932611675021e-05,"file":51293.26117},"truth":51293.26115,"truth_by":"occt","why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}

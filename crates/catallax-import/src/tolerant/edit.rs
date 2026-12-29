@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_topology::{BodyId, FaceStyle, Model, numerical as n};
 
@@ -45,6 +45,7 @@ mod level;
 mod outline;
 mod parts;
 mod profile;
+mod push;
 mod read;
 mod roll;
 mod roots;
@@ -471,6 +472,84 @@ impl EditSolid {
             kept: Some(std::sync::Arc::new(kept)),
             copies: None,
         })
+    }
+
+    /// Moves a flat face by a distance along its outward normal, out of the
+    /// material where that is above zero. The faces beside it stay on their
+    /// surfaces, and roundings that touch it go along. `own` tells the face by
+    /// an origin. A new wall beside the face is named by `step` and the edge it
+    /// stands on. Returns the body and the origins of each of its faces that the
+    /// move changed.
+    ///
+    /// A refusal has the code `direct.move-face`, but where the distance is zero
+    /// or the work ran out. It says where the move stops and, where a shorter one
+    /// has a result, how far it can go: the move by that distance is made and
+    /// checked first.
+    pub fn move_flat_face(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        step: &StepId,
+        dec: &mut Decider,
+    ) -> Result<(Self, Vec<Vec<Origin>>), Refusal> {
+        let faces = &self.solid.faces;
+        let face = faces
+            .iter()
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        let given = push::Given::new(&self.solid, face, step, dec)?;
+        // The one answer to whether a move has a result, for the move that was
+        // asked for and for the one that a refusal offers.
+        let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
+            // Judged as it is written, as a round is: the faces it made, and
+            // what of the body read back from the bytes is not as it was before.
+            let judged = |solid: Solid, dec: &mut Decider| {
+                let (_, kept, back) =
+                    gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
+                if let Some(back) = &back {
+                    push::within(&self.solid, face, by, back, dec)?;
+                }
+                Ok(Self {
+                    solid,
+                    kept: kept.map(std::sync::Arc::new),
+                    copies: None,
+                })
+            };
+            given.moved(by, &judged, dec)
+        };
+        let start = current_operation_work().used;
+        let built = whole(by, dec).map_err(|why| {
+            let work = current_operation_work();
+            if work.exhausted || ["direct.no-change", "numbers.deadline"].contains(&why.code) {
+                return why;
+            }
+            let made = |by: f64, dec: &mut Decider| whole(by, dec).is_ok();
+            given.limited(by, why, work.used - start, &made, dec)
+        })?;
+        let changed = push::changed(&self.solid, &built.solid)
+            .into_iter()
+            .map(|face| built.solid.faces[face].origins.clone())
+            .collect();
+        Ok((built, changed))
+    }
+
+    /// Refuses a body that is not this one with a flat face moved, by what such
+    /// a move may change: the face has to be in its new place, and nothing may
+    /// differ outside the space that it and the roundings beside it pass.
+    /// [`Self::move_flat_face`] asks this of what it makes; a body from
+    /// elsewhere can be asked too.
+    pub fn moved_within(
+        &self,
+        own: &dyn Fn(&Origin) -> bool,
+        by: f64,
+        result: &Self,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let mut faces = self.solid.faces.iter();
+        let face = faces
+            .position(|face| face.origins.iter().any(own))
+            .ok_or_else(|| refuse(push::CODE, "the face is not on the body any more"))?;
+        push::within(&self.solid, face, by, &result.solid, dec)
     }
 
     /// Refuses a body that is not this one with the chosen edges rounded or

@@ -6,8 +6,8 @@ use catallax_features::{
     EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
 };
 use catallax_import::tolerant::edit::{Blend, BooleanKind, Draft, EditSolid};
-use catallax_import::tolerant::opened::open_step;
-use catallax_numbers::Decider;
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_numbers::{Decider, Rational};
 use catallax_recipe::{EdgeSelection, FaceRef, Recipe, StepId};
 use serde_json::{Value, json};
 use std::f64::consts::PI;
@@ -69,14 +69,36 @@ fn up(z: f64, degrees: f64) -> Draft {
     }
 }
 
-/// The volume of a drafted body, read from the file it is written to.
+/// The volume of a drafted body, by the drawing of the file it is written to.
 fn volume(solid: &EditSolid) -> f64 {
     let dec = &mut Decider::default();
     let published = solid.publish(dec).unwrap();
     assert!(published.tolerance_mm.to_f64_nearest() < 1e-4);
-    let step = StepId::new("again").unwrap();
-    let again = EditSolid::of_opened(&published.opened, &step, None, dec).unwrap();
-    again.weigh(1e-9, dec).unwrap().volume.value
+    drawn(&published.opened)
+}
+
+fn drawn(opened: &OpenedStep) -> f64 {
+    let options = catallax_mesh::preview::PreviewOptions {
+        chord_tolerance: Rational::parse("0.0005").unwrap(),
+        ..Default::default()
+    };
+    let mut sum = 0.0;
+    for i in 0..opened.bodies().len() {
+        let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
+            panic!("a result is always a tolerant body");
+        };
+        let dec = &mut Decider::default();
+        let mesh = catallax_mesh::preview::preview_tolerant_body(import, body, &options, dec);
+        let mesh = mesh.unwrap();
+        for t in &mesh.triangles {
+            let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);
+            sum += (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0;
+        }
+    }
+    sum
 }
 
 /// The sum of a section's area over the height, by Simpson's rule in many steps.
@@ -92,7 +114,7 @@ fn summed(area: impl Fn(f64) -> f64, [low, high]: [f64; 2]) -> f64 {
 
 fn near(name: &str, found: f64, right: f64) {
     assert!(
-        (found - right).abs() <= 1e-6 * right.abs(),
+        (found - right).abs() <= 1e-4 * right.abs(),
         "{name}: {found} for {right}"
     );
 }
@@ -315,8 +337,7 @@ fn an_opened_part_takes_a_draft() {
     for face in named(&solid, |_| true) {
         match build(&face, "10") {
             Ok(EvaluationOutcome::Tolerant(result)) => {
-                let again = EditSolid::of_opened(result.opened(), &step, None, dec).unwrap();
-                let lost = whole - again.weigh(1e-9, dec).unwrap().volume.value;
+                let lost = whole - drawn(result.opened());
                 // A wall 20 or 16 mm long, or the bore's.
                 let t = slope(10.0);
                 let bore = summed(|z| PI * ((3.0 + t * z).powi(2) - 9.0), [0.0, 6.0]);

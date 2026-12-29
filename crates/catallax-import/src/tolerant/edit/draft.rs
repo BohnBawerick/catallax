@@ -36,7 +36,7 @@ use super::level::{self, FIT};
 use super::push::{Hold, Old, Run, STEPS, anew, settle, share};
 use super::section::sections;
 use super::sheet::JOINT;
-use super::solid::{Edge, Read, Solid, Use, Vertex, rays, refuse};
+use super::solid::{Chords, Edge, Read, Solid, Use, Vertex, rays, refuse};
 
 /// Refusal code of a draft that has no result.
 pub(super) const CODE: &str = "tolerant.draft";
@@ -1084,9 +1084,9 @@ fn crosses(cycle: &Cycle, dec: &mut Decider) -> Result<bool, Refusal> {
 struct Outline {
     /// Up the face's outward normal.
     frame: Frame,
-    rows: Vec<Vec<[f64; 2]>>,
-    /// How near to the outline nothing is told.
-    near: f64,
+    /// The corners of each boundary's chords, and how near to the chord from each
+    /// nothing is told.
+    rows: Vec<Vec<([f64; 2], f64)>>,
 }
 
 impl Outline {
@@ -1095,26 +1095,32 @@ impl Outline {
         let own = f.surface.plane_frame()?;
         let up = if f.same { own.z } else { mul(own.z, -1.0) };
         let frame = Frame::new(own.o, up, Some(own.x))?;
-        let mut near = 1e-6f64;
         let rows = f.loops.iter().map(|row| {
             let mut all = Vec::new();
             for u in row {
-                let chords = &read.chords[u.edge];
-                near = near.max(2.0 * (chords.sag + read.solid.edges[u.edge].tol));
+                let e = &read.solid.edges[u.edge];
+                let (points, sag) = match &*e.curve {
+                    Curve::Line { .. } => (e.range.map(|t| e.curve.point(t)).to_vec(), 0.0),
+                    _ => {
+                        let fine = Chords::of(e, 1e-4);
+                        (fine.p, 2.0 * fine.sag)
+                    }
+                };
+                let near = 1e-6 + e.tol + sag;
                 let place = |p: &V| {
                     let l = frame.local(*p);
-                    [l[0], l[1]]
+                    ([l[0], l[1]], near)
                 };
                 if u.forward {
-                    all.extend(chords.p.iter().map(place));
+                    all.extend(points.iter().map(place));
                 } else {
-                    all.extend(chords.p.iter().rev().map(place));
+                    all.extend(points.iter().rev().map(place));
                 }
             }
             all
         });
         let rows = rows.collect();
-        Some(Self { frame, rows, near })
+        Some(Self { frame, rows })
     }
 
     /// How often the outline goes round a point of the plane, anticlockwise from
@@ -1123,8 +1129,8 @@ impl Outline {
         let l = self.frame.local(p);
         let mut count = 0;
         for row in &self.rows {
-            for (k, a) in row.iter().enumerate() {
-                let b = row[(k + 1) % row.len()];
+            for (k, (a, near)) in row.iter().enumerate() {
+                let (b, _) = row[(k + 1) % row.len()];
                 let (d, e) = ([b[0] - a[0], b[1] - a[1]], [l[0] - a[0], l[1] - a[1]]);
                 let long = d[0] * d[0] + d[1] * d[1];
                 let s = if long > 0.0 {
@@ -1132,7 +1138,7 @@ impl Outline {
                 } else {
                     0.0
                 };
-                if (e[0] - s * d[0]).hypot(e[1] - s * d[1]) <= self.near {
+                if (e[0] - s * d[0]).hypot(e[1] - s * d[1]) <= *near {
                     return None;
                 }
                 let left = d[0] * e[1] - d[1] * e[0] > 0.0;
@@ -1147,16 +1153,26 @@ impl Outline {
     }
 }
 
-/// How deep a boundary is on both sides of a place on one of its faces: on the
-/// inner side and on the outer. "None" where no line tells.
+/// What a boundary has on both sides of a place on one of its faces.
+struct Sides {
+    /// How deep it is on the inner side and on the outer.
+    deep: [i32; 2],
+    /// Whether the way in from the place ends at a part of a face that the tilt
+    /// has turned over, such as a wall past the tip that it closes with others at.
+    /// What such parts go round has its material on their outer side, so it is none.
+    turned: bool,
+}
+
+/// Reads both sides of a place on a face along a line. "None" where no line tells.
 fn sides(
     read: &Read<'_>,
     flats: &BTreeMap<usize, Outline>,
     face: usize,
     p: V,
     dec: &mut Decider,
-) -> Result<Option<[i32; 2]>, Refusal> {
+) -> Result<Option<Sides>, Refusal> {
     let near = 1e-5;
+    let mut told: Option<Sides> = None;
     'ways: for way in rays() {
         let tame = (0..read.solid.faces.len()).filter(|f| !flats.contains_key(f));
         let Some(passes) = read.passes_of(tame, p, way, f64::NEG_INFINITY, dec)? else {
@@ -1193,13 +1209,31 @@ fn sides(
             Some(outline) => dot(way, outline.frame.z) > 0.0,
             None => *count > 0,
         };
-        return Ok(Some(if leaves {
+        let deep = if leaves {
             [before, after]
         } else {
             [after, before]
-        }));
+        };
+        // The next face on the inner side.
+        let inward = if leaves { -1.0 } else { 1.0 };
+        let next = all
+            .iter()
+            .filter(|q| q.0 * inward > near)
+            .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        let turned = next.is_some_and(|(t, f, _)| {
+            let round = |outline: &Outline| outline.round(along(p, way, *t));
+            flats.get(f).and_then(round).is_some_and(|round| round < 0)
+        });
+        // Every line is asked, as only some of them come to such a part.
+        match &mut told {
+            Some(told) => told.turned |= turned,
+            None => told = Some(Sides { deep, turned }),
+        }
+        if turned {
+            break;
+        }
     }
-    Ok(None)
+    Ok(told)
 }
 
 /// What a boundary that runs through itself goes round once.
@@ -1220,7 +1254,7 @@ fn once_round(cycle: &Cycle, dec: &mut Decider) -> Result<Solid, Refusal> {
     let mut sheets = whole.clone();
     for (face, outline) in &flats {
         let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-        for p in outline.rows.iter().flatten() {
+        for (p, _) in outline.rows.iter().flatten() {
             for i in 0..2 {
                 span[i] = [span[i][0].min(p[i]), span[i][1].max(p[i])];
             }
@@ -1309,14 +1343,10 @@ fn once_round(cycle: &Cycle, dec: &mut Decider) -> Result<Solid, Refusal> {
             }
             match sides(&read, &flats, face, *p, dec)? {
                 None => {}
-                Some([inner, outer]) if inner >= 1 && outer <= 0 => return Ok(Stay::Kept),
-                Some([inner, outer]) if inner <= 0 && outer >= 1 => {
-                    return Err(stop(format!(
-                        "the tilt turns the body inside out near {}",
-                        at(*p)
-                    )));
+                Some(Sides { deep, turned }) => {
+                    let stays = deep[0] >= 1 && deep[1] <= 0 && !turned;
+                    return Ok(if stays { Stay::Kept } else { Stay::Gone });
                 }
-                Some(_) => return Ok(Stay::Gone),
             }
         }
         Err(refuse(

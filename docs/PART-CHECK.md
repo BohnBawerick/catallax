@@ -28,7 +28,7 @@ For each, the list records:
 | `closed` | whether the drawing is a closed mesh |
 | `read` | on `open`: whether the opening left work to read the solid, in the one allowance a job on a file has |
 | `reopen` | what saving and opening again gave. An exact solid may be fitted by 1 nm to the rounded numbers of its file, so a volume that differs by no more than that over its surface is the same |
-| `file` | the volume OpenCASCADE reads in the saved file: the middle one of its adaptive integral, Gauss integral and mesh |
+| `file` | the volume OpenCASCADE reads in the saved file: what two of its adaptive, Gauss and Gauss-Kronrod integrals and its mesh agree on |
 | `mesh` | the volume of OpenCASCADE's mesh of the saved file, only where it is more than 0.5 % off `file` |
 
 Beside the answer, a line carries `truth`: the volume the step should give, from

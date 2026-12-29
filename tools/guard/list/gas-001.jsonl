@@ -8,6 +8,6 @@
 
 {"part":"gas-001","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":36,"volume":1612234.06978244,"within":35131.73483604598,"file":1612411.405,"mesh":0.0},"truth":1612411.361,"truth_by":"occt","fault":"OpenCASCADE reads the saved file right and meshes it wrong: other programs draw it wrong"}
 
-{"part":"gas-001","step":"move","do":{"body":0,"by":"9.5","face":"#6390"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1017114.1817221219,"within":11588.059011804738,"file":1017119.632},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+{"part":"gas-001","step":"move","do":{"body":0,"by":"9.5","face":"#6390"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1017114.1817221219,"within":11588.059011804738,"file":1017119.632,"mesh":0.0},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it. The saved file meshes wrong, as after the part's cut, hole and mirror.","fault":"OpenCASCADE reads the saved file right and meshes it wrong: other programs draw it wrong"}
 
 {"part":"gas-001","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#27939"}},"step":"part"},{"role":{"imported":{"key":"#27952"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

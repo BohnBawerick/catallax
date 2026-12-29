@@ -11,6 +11,7 @@ are printed: each is a fault of one of the two, to be looked at.
 """
 import argparse
 import concurrent.futures
+import itertools
 import json
 import math
 import re
@@ -107,15 +108,31 @@ def walk(shape, kind):
 # A mesh further than this share from the file's volume is meshed wrong. Its
 # own measures of one spline face differ by several parts in a thousand.
 MESH_OFF = 5e-3
+# An integral and a mesh this close need no third opinion.
+AGREE = 5e-4
 
 
-def consensus(integral, gauss, mesh):
-    """The volume a file holds: the middle of OpenCASCADE's adaptive integral,
-    its fixed Gauss integral and its mesh, each of which goes wrong on some
-    spline faces, seldom two at once. A mesh that could not be made counts as
-    nothing. The second value is the mesh's figure where the mesh is off."""
+def spread(pair):
+    a, b = pair
+    return abs(a - b) / max(abs(a), abs(b), 1e-30)
+
+
+def consensus(integral, gauss, mesh, kronrod):
+    """The volume a file holds. OpenCASCADE's adaptive integral, fixed Gauss
+    integral, Gauss-Kronrod integral and mesh each go wrong on some spline
+    faces, sometimes two at once, so the volume is what two of them agree on:
+    the adaptive integral where the mesh bears it out, else the closest pair,
+    else (none agree, or the file holds nothing) the middle one, with a mesh
+    that could not be made counting as nothing. `kronrod` is called only when
+    needed. The second value is the mesh's figure where the mesh is off."""
     meshed = mesh or 0.0
-    found = sorted((integral, gauss, meshed))[1]
+    if mesh is not None and spread((integral, mesh)) <= AGREE:
+        found = integral
+    else:
+        # In this order, so that of a pair the more exact one is given.
+        measured = [integral, kronrod(), gauss] + ([] if mesh is None else [mesh])
+        closest = min(itertools.combinations(measured, 2), key=spread)
+        found = closest[0] if spread(closest) <= MESH_OFF else sorted((integral, gauss, meshed))[1]
     off = mesh is None or abs(mesh - found) > MESH_OFF * abs(found)
     return found, meshed if off else None
 
@@ -125,14 +142,19 @@ def measures(shape):
     another one, the mesh's."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
-    integral = gauss = 0.0
-    for solid in walk(shape, 'SOLID'):
-        adaptive, fixed = GProp_GProps(), GProp_GProps()
-        BRepGProp.VolumeProperties_s(solid, adaptive, 1e-7, True)
-        BRepGProp.VolumeProperties_s(solid, fixed, True)
-        integral += adaptive.Mass()
-        gauss += fixed.Mass()
-    return consensus(integral, gauss, mesh_volume(shape))
+    def summed(measure):
+        total = 0.0
+        for solid in walk(shape, 'SOLID'):
+            found = GProp_GProps()
+            measure(solid, found)
+            total += found.Mass()
+        return total
+
+    return consensus(
+        summed(lambda solid, found: BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)),
+        summed(lambda solid, found: BRepGProp.VolumeProperties_s(solid, found, True)),
+        mesh_volume(shape),
+        lambda: summed(lambda solid, found: BRepGProp.VolumePropertiesGK_s(solid, found, 1e-6)))
 
 
 def volume(shape):

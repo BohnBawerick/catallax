@@ -204,14 +204,46 @@ fn one_side(
     ])
 }
 
+/// Where a face lies on a closed profile that is turned about an axis.
+#[derive(Clone, Copy)]
+struct Side {
+    /// The part of the profile that it is on.
+    range: [f64; 2],
+    /// Whether it reaches the axis.
+    tip: bool,
+}
+
+/// Whether a face has a corner on an axis, or all of its surface.
+fn reaches(
+    model: &Model,
+    face: FaceId,
+    axis: &binary64::Frame,
+    at: impl Fn(VertexId) -> Vertex,
+) -> bool {
+    let mut whole = true;
+    for boundary in &model.face(face).loops {
+        let corners: Vec<VertexId> = match model.loop_(*boundary) {
+            Loop::Vertex(v) => vec![*v],
+            Loop::Coedges(row) => {
+                whole = false;
+                let edges = row.iter().map(|c| model.edge(model.coedge(*c).edge));
+                edges.flat_map(|e| [e.start, e.end]).flatten().collect()
+            }
+        };
+        if corners.into_iter().map(&at).any(|v| {
+            let off = sub(v.p, axis.o);
+            norm(cross(off, axis.z)) <= 1e-6 + v.tol
+        }) {
+            return true;
+        }
+    }
+    whole
+}
+
 /// A surface from its form, wide enough for a place. Its normal may be either
-/// way. `part` is what a face has of a closed profile. `None` where it cannot be
+/// way. `side` is where a face lies on a closed profile. `None` where it cannot be
 /// followed closely enough.
-fn surface_of(
-    form: &SurfaceForm,
-    place: &Bounds,
-    part: Option<[f64; 2]>,
-) -> Option<Taken<Surface>> {
+fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<Taken<Surface>> {
     Some(own(match form {
         SurfaceForm::Round(f, round) => {
             let f = framed(f);
@@ -278,13 +310,13 @@ fn surface_of(
             let profile = curve_of(curve)?;
             let line = match &profile.shape {
                 Curve::Line { o, d } => swept::turned_line(&f, *o, *d),
-                curve => swept::turned_circle(&f, curve),
+                curve => swept::turned_circle(&f, curve, side.is_some_and(|side| side.tip)),
             };
             return Some(Taken {
                 fitted: profile.fitted,
                 shape: line.unwrap_or_else(|| {
-                    let range = match (&profile.shape, part) {
-                        (Curve::Ellipse { .. }, Some(part)) => part,
+                    let range = match (&profile.shape, side) {
+                        (Curve::Ellipse { .. }, Some(side)) => side.range,
                         (curve, _) => reach(curve, place),
                     };
                     Surface::Revolution {
@@ -296,7 +328,7 @@ fn surface_of(
             });
         }
         SurfaceForm::Offset(basis, distance) => {
-            let inside = surface_of(basis, &place.grown(distance.abs()), part)?;
+            let inside = surface_of(basis, &place.grown(distance.abs()), side)?;
             if let Some(shape) = alike(basis, &inside.shape, *distance) {
                 return Some(Taken {
                     shape,
@@ -528,22 +560,26 @@ pub(crate) fn taken(
         place.grown(place.size() + 1e-3)
     };
     // The surfaces, each once for every side of it that a face is on.
-    type Side = (shapes::SurfaceId, Option<[u64; 2]>);
-    let mut known: BTreeMap<Side, (Arc<Surface>, bool)> = BTreeMap::new();
+    type Key = (shapes::SurfaceId, Option<([u64; 2], bool)>);
+    let mut known: BTreeMap<Key, (Arc<Surface>, bool)> = BTreeMap::new();
     let mut surfaces: BTreeMap<FaceId, (Arc<Surface>, bool)> = BTreeMap::new();
     for id in model.faces_of_body(body) {
         dec.charge_work(4)?;
         let stored = model.face(id).surface;
         let form = geometry.surface_form(stored, dec)?;
-        let part = match (form, form.periods()[1]) {
-            (SurfaceForm::Revolved(CurveForm::Conic(..), _), Some(turn)) => {
-                Some(one_side(model, id, form, turn, dec)?)
-            }
+        let side = match (form, form.periods()[1]) {
+            (SurfaceForm::Revolved(CurveForm::Conic(..), axis), Some(turn)) => Some(Side {
+                range: one_side(model, id, form, turn, dec)?,
+                tip: reaches(model, id, axis, |v| solid.vertices[vertices[&v]]),
+            }),
             _ => None,
         };
-        let key = (stored, part.map(|part| part.map(f64::to_bits)));
+        let key = (
+            stored,
+            side.map(|side| (side.range.map(f64::to_bits), side.tip)),
+        );
         if let std::collections::btree_map::Entry::Vacant(slot) = known.entry(key) {
-            let surface = surface_of(form, &wide, part)
+            let surface = surface_of(form, &wide, side)
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             slot.insert((Arc::new(surface.shape), surface.fitted));
         }

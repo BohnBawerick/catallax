@@ -21,7 +21,7 @@ A file may list a solid's shells in any order, so the one that reaches farthest 
 
 `crates/catallax-topology/tests/numerical_shells.rs` puts a small box in, through and beside a dome whose face closes at a pole, at 16 places on the dome, and checks all 96 answers.
 
-`crates/catallax-import/tests/hollow_solids.rs` moves walls of blocks and bars and of the hollows in them, straight and turned to no particular angle, and reads the volume back from the saved file. A wall that would reach a hollow is refused, and so is one hollow moved into another.
+`crates/catallax-import/tests/hollow_solids.rs` moves walls of blocks and bars and of the hollows in them, straight and turned to no particular angle, and reads the volume back from the saved file. A wall that reaches a hollow opens it ([since 28 December](move-flat-face.md)), and its volume is checked by hand-worked figures.
 
 | Case | Before | Now |
 | --- | --- | --- |
@@ -76,4 +76,4 @@ One body is worse. Body 4 of `tur-009` was exact and now opens within a toleranc
 
 ## What still refuses
 
-Moving a flat face by 0.1 mm works on 245 of 2,020 sampled flat faces of these files, with a hollow or without. 1,129 refuse because the corners of the face are not ones the editor can rebuild, and 206 because a blend beside the face cannot follow. The flat faces sampled on the two hollow valve bodies refuse for such reasons too, so on those two parts the feature finder works and moving a flat face does not yet.
+At the time of these measurements, moving a flat face by 0.1 mm worked on 245 of 2,020 sampled flat faces of these files. That has changed since: see [moving a flat face](move-flat-face.md).

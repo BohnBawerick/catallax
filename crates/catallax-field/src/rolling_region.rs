@@ -90,6 +90,41 @@ pub(crate) fn moved_box(
     }
     moved.expect("eight corners")
 }
+/// How far apart the stations are that [`nearest_station`] looks at first.
+const STATION: f64 = 2.0 / 1024.0;
+
+/// Where in `[-1, 1]` a ball's middle comes nearest, by its squared distance:
+/// the two ends of what is left round the best of many stations, closed in on by
+/// a golden-section search. The middle of a ball on two supports is on no carrier
+/// that has an evaluator. The answer is a guess, and the caller's enclosures
+/// judge it. `None` where the path has no station.
+fn nearest_station(gap: impl Fn(f64) -> f64) -> Option<[f64; 2]> {
+    let mut best = (f64::INFINITY, 0.0);
+    let mut u = -1.0 + 0.5 * STATION;
+    while u < 1.0 {
+        let g = gap(u);
+        if g < best.0 {
+            best = (g, u);
+        }
+        u += STATION;
+    }
+    if !best.0.is_finite() {
+        return None;
+    }
+    let ratio = (5f64.sqrt() - 1.0) / 2.0;
+    let (mut lo, mut hi) = ((best.1 - STATION).max(-1.0), (best.1 + STATION).min(1.0));
+    for _ in 0..80 {
+        let a = hi - ratio * (hi - lo);
+        let b = lo + ratio * (hi - lo);
+        if gap(a) < gap(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    Some([lo, hi])
+}
+
 fn div(a: &Ball, b: &Ball) -> Result<Ball, Refusal> {
     a.checked_div(b)
         .ok_or_else(|| gap("rolling chart divisor is unresolved"))

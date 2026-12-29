@@ -576,8 +576,25 @@ impl Curve {
             _ => self.at(t).0,
         }
     }
+    /// The way the curve goes. A spline may slow to a stand, at an end most of
+    /// all, as one often does that a fit runs into a pole. What is left of its
+    /// derivative beside that place is rounding and points anywhere, so there it
+    /// is the way from a little before to a little after.
     pub fn tangent(&self, t: f64) -> Option<V> {
-        unit(self.at(t).1)
+        let Self::Spline(s) = self else {
+            return unit(self.at(t).1);
+        };
+        let [low, high] = s.domain();
+        let [_, d, bend] = self.jet(t);
+        // At a distance s from a stand of any order the derivative is at most s
+        // times the next one.
+        if norm(d) > 1e-5 * (high - low) * norm(bend) {
+            return unit(d);
+        }
+        let step = 1e-4 * (high - low);
+        let ends = [(t - step).max(low), (t + step).min(high)];
+        let [from, to] = ends.map(|t| self.point(t));
+        unit(sub(to, from)).or_else(|| unit(d))
     }
     pub fn period(&self) -> Option<f64> {
         matches!(self, Self::Ellipse { .. }).then_some(TAU)
@@ -1835,6 +1852,22 @@ impl Surface {
             _ => self.at(uv).0,
         }
     }
+    /// The surface carried on past its borders by a length. `None` where it has
+    /// none, as a plane or a whole ring.
+    pub fn carried_on(&self, by: f64) -> Option<Self> {
+        match self {
+            Self::Patch(patch) => Some(Self::Patch(patch.carried_on(by))),
+            Self::Revolution { curve, f, range } => {
+                let (curve, range) = turned_on(curve, f, *range, by)?;
+                Some(Self::Revolution {
+                    curve: Profile::from(curve),
+                    f: *f,
+                    range,
+                })
+            }
+            _ => None,
+        }
+    }
     /// The parts of a line in which it can be within `near` of the surface, in
     /// order and apart. Elsewhere no search need look.
     pub fn along_line(&self, line: (V, V), range: [f64; 2], near: f64) -> Vec<[f64; 2]> {
@@ -2996,6 +3029,82 @@ impl Surface {
     }
 }
 
+/// The curve a surface is turned from, and the range of it, carried on by a
+/// length at both ends: on the curve itself as far as it goes, and past the end
+/// of a spline as a patch is ([`Patch::carried_on`]). It stops short of the
+/// axis, where the surface would turn inside out, and of a whole turn. `None`
+/// where neither end can go on.
+fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curve, [f64; 2])> {
+    let long = range[1] - range[0];
+    let mut wide = range;
+    let whole = match curve {
+        Curve::Spline(s) => {
+            let domain = s.domain();
+            let patch = Patch::of_row(s).carried_on(by);
+            let [knots, _] = patch.knots;
+            let longer = Spline {
+                degree: s.degree,
+                knots,
+                controls: patch.controls.iter().map(|row| row[0]).collect(),
+                weights: patch.weights.map(|w| w.iter().map(|row| row[0]).collect()),
+                kept: Default::default(),
+            };
+            // The parameters stay what they were on the curve's own part.
+            let ends = longer.domain();
+            for i in 0..2 {
+                if (range[i] - domain[i]).abs() <= 1e-9 * long {
+                    wide[i] = ends[i];
+                }
+            }
+            Curve::Spline(longer)
+        }
+        curve => curve.clone(),
+    };
+    for (i, side) in [(0, -1.0), (1, 1.0)] {
+        let (p, d) = whole.at(range[i]);
+        let (l, speed) = (f.local(p), norm(d));
+        let out = l[0].hypot(l[1]);
+        if out <= 1e-6 || speed <= 0.0 {
+            wide[i] = range[i];
+            continue;
+        }
+        let limit = if wide[i].total_cmp(&range[i]).is_eq() {
+            range[i] + side * by / speed
+        } else {
+            wide[i]
+        };
+        // The last of some places on the way that is still on this side.
+        let steps = (1..=64).map(|k| range[i] + (limit - range[i]) * f64::from(k) / 64.0);
+        let on_this_side = |t: &f64| {
+            let q = f.local(whole.point(*t));
+            (q[0] * l[0] + q[1] * l[1]) / out > 0.01 * out
+        };
+        wide[i] = steps.take_while(on_this_side).last().unwrap_or(range[i]);
+    }
+    if let Curve::Spline(s) = &whole {
+        let [low, high] = s.domain();
+        wide = [wide[0].max(low), wide[1].min(high)];
+    }
+    if let Some(turn) = whole.period() {
+        // Round to itself it has no end to go on from.
+        let room = 0.5 * (0.999 * turn - long);
+        if room <= 0.0 {
+            return None;
+        }
+        wide = [wide[0].max(range[0] - room), wide[1].min(range[1] + room)];
+    }
+    if !(wide[0] < range[0] || wide[1] > range[1]) {
+        return None;
+    }
+    // A file has the whole of a curve that a surface is turned from. It may not go
+    // on through the axis at an end that stays.
+    let whole = match whole {
+        Curve::Spline(s) => Curve::Spline(s.stretch(wide)),
+        whole => whole,
+    };
+    Some((whole, wide))
+}
+
 /// A net of controls as the curve and axis it is turned from, where it is.
 ///
 /// About its axis every point of one parameter line is equally far out and
@@ -3351,6 +3460,42 @@ mod tests {
     /// The foot of a point as far off a round wall as the wall is round, or
     /// nearly at its middle, is where a formula says, though steps that take the
     /// wall for flat go as far past it as they came.
+    /// A cubic whose last controls are one point but for rounding comes to a
+    /// stand at its end. Its derivative there is that rounding.
+    #[test]
+    fn a_curve_that_slows_to_a_stand_keeps_its_direction() {
+        for noise in [[0.0; 3], [1e-12, -2e-12, 3e-12], [0.0, 0.0, -4e-9]] {
+            for back in [false, true] {
+                let mut controls = vec![
+                    [0.0, 0.0, 0.0],
+                    [4.0, 1.0, 0.0],
+                    [7.0, 5.0, 2.0],
+                    add([7.0, 5.0, 2.0], noise),
+                ];
+                if back {
+                    controls.reverse();
+                }
+                let curve = Curve::Spline(Spline::<3> {
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    controls,
+                    weights: None,
+                    kept: Default::default(),
+                });
+                let way = unit([3.0, 4.0, 2.0]).unwrap();
+                let way = mul(way, if back { -1.0 } else { 1.0 });
+                for near in [0.0, 1e-12, 1e-9, 1e-7, 1e-6, 1e-5] {
+                    let t = if back { near } else { 1.0 - near };
+                    let found = curve.tangent(t).unwrap();
+                    assert!(
+                        dist(found, way) < 1e-3,
+                        "{noise:?}, {near:e} from the stand: {found:?} for {way:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_foot_far_off_a_bent_spline_is_exact() {
         let w = std::f64::consts::FRAC_1_SQRT_2;

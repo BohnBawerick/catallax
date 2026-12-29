@@ -24,18 +24,17 @@
 //! The offset starts at the fit's rule T4 tolerance, or rule T1's floor for
 //! an exact generator, and doubles until the exact checks pass. Quadric and
 //! torus faces take the Boolean engine's rational witness
-//! (`surface_witness`); rational patch faces invert their patch by
-//! Gauss-Newton steps (Piegl and Tiller, "The NURBS Book", 2nd ed., section
-//! 6.1) from the nearest knot-span corner or middle, then evaluate it
-//! exactly at the rational parameters reached; an extruded profile takes its
-//! height along the extrusion and the nearest profile point.
+//! (`surface_witness`); rational patch faces take their nearest place
+//! ([`Net::nearest`]) and evaluate it exactly at the rational parameters it
+//! has; an extruded profile takes its height along the extrusion and the
+//! nearest profile point.
 
 use catallax_boolean::surface_witness;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_shapes::binary64::Net;
 use catallax_shapes::{Point3, RationalPatch, SplineSupport, Surface, Vector3};
 use catallax_topology::{FaceId, Model, RationalPatchFace, Sense};
 
-use super::cross::SOLVE_STEPS;
 use super::geo::{Box3, V3, box_distance, distance};
 use super::ray::contains as face_contains;
 use crate::queries::sign;
@@ -66,15 +65,11 @@ fn invert(
 ) -> Result<(f64, Point3), Refusal> {
     let carrier = patch.carrier();
     let domain = carrier.domain();
-    let bounds = domain.map(|[a, b]| [a.to_f64_nearest(), b.to_f64_nearest()]);
-    let starts = |axis: usize| -> Vec<f64> {
-        let mut out = Vec::new();
-        for [a, b] in carrier.spans(axis) {
-            let (a, b) = (a.to_f64_nearest(), b.to_f64_nearest());
-            out.extend([a, (a + b) / 2.0]);
-        }
-        out.push(bounds[axis][1]);
-        out
+    let net = Net::read(carrier, dec)?;
+    let Some(found) = net.nearest(target, None, [false; 2], || dec.check_deadline().is_ok()) else {
+        return Err(dec
+            .check_deadline()
+            .expect_err("a search ends early only unpaid"));
     };
     // Bounds rounded to binary64 can reach past the exact domain.
     let at = |u: f64, v: f64| -> Result<[Real; 2], Refusal> {
@@ -83,44 +78,7 @@ fn invert(
         };
         Ok([clamp(u, domain[0])?, clamp(v, domain[1])?])
     };
-    let mut best = (f64::INFINITY, bounds[0][0], bounds[1][0]);
-    for &u in &starts(0) {
-        for &v in &starts(1) {
-            dec.check_deadline()?;
-            let p = to64(&patch.point_at(&at(u, v)?, dec)?, floor, dec)?;
-            let gap = distance(p, target);
-            if gap < best.0 {
-                best = (gap, u, v);
-            }
-        }
-    }
-    let (_, mut u, mut v) = best;
-    for _ in 0..SOLVE_STEPS {
-        dec.check_deadline()?;
-        let parameters = at(u, v)?;
-        let p = to64(&patch.point_at(&parameters, dec)?, floor, dec)?;
-        let [du, dv] = patch.derivatives_at(&parameters, dec)?;
-        let (du, dv) = (to64v(&du, floor, dec)?, to64v(&dv, floor, dec)?);
-        let r = [target[0] - p[0], target[1] - p[1], target[2] - p[2]];
-        // Normal equations of the linearised least-squares step.
-        let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
-        let (e, f) = (dot(du, r), dot(dv, r));
-        let det = a * c - b * b;
-        if det == 0.0 || !det.is_finite() {
-            break;
-        }
-        let next = (
-            (u + (e * c - b * f) / det).clamp(bounds[0][0], bounds[0][1]),
-            (v + (a * f - b * e) / det).clamp(bounds[1][0], bounds[1][1]),
-        );
-        let resolution = |x: [f64; 2]| 2.0 * f64::EPSILON * x[0].abs().max(x[1].abs()).max(1.0);
-        let done = (next.0 - u).abs() <= resolution(bounds[0])
-            && (next.1 - v).abs() <= resolution(bounds[1]);
-        (u, v) = next;
-        if done {
-            break;
-        }
-    }
+    let [u, v] = found.at.uv;
     let q = patch.point_at(&at(u, v)?, dec)?;
     Ok((distance(to64(&q, floor, dec)?, target), q))
 }

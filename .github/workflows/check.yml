@@ -112,7 +112,7 @@ jobs:
       - name: OpenCASCADE, the outside judge
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - name: Public parts against their recorded answers
         run: |
           "$RUNNER_TEMP/occt/bin/python" -B tools/guard/guard.py run --probe target/release/examples/guard_probe \

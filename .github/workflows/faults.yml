@@ -62,7 +62,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - run: |
           mkdir -p target/release/examples
           cp "$RUNNER_TEMP/lab/catallax-verify" target/release/

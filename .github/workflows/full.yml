@@ -95,7 +95,7 @@ jobs:
       - name: OpenCASCADE, the outside judge
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - run: cargo build --locked --release -p catallax-cli --bins
       - name: Written files read by OpenCASCADE
         run: '"$RUNNER_TEMP/occt/bin/python" -B tools/checks/run_step_regressions.py --shard "$SHARD/2"'
@@ -118,7 +118,7 @@ jobs:
       - name: OpenCASCADE, the outside judge
         run: |
           python3 -m venv "$RUNNER_TEMP/occt"
-          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.2.0
       - run: cargo build --locked --release -p catallax-cli --bins --example predictor_corpus
       - name: The three programs answer
         run: for program in catallax exact-brep catallax-verify; do "target/release/$program" about; done

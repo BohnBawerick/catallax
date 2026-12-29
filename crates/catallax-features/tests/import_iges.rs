@@ -306,3 +306,119 @@ fn a_repair_policy_is_checked() {
     let recipe = repaired(&bytes, wide).unwrap();
     assert!(evaluate_with_files(&recipe, &files, &mut Decider::default()).is_err());
 }
+
+/// Cylinder faces with the outlines a part can give them, and solids with
+/// hollows, go out as IGES and come back as the same exact solid.
+#[test]
+fn outlines_and_hollows_come_back_from_iges() {
+    let pose = |at: [i32; 3]| json!({"rotation": ["1", "0", "0", "0"], "translation": at.map(|x| x.to_string())});
+    let rod = json!({"id": "part", "op": "cylinder", "radius": "5", "height": "10",
+        "pose": pose([0, 0, 0])});
+    let block = |id: &str, at: [i32; 3], size: [u32; 3]| json!({"id": id, "op": "block", "size": size.map(|x| x.to_string()), "pose": pose(at)});
+    let cut = |id: &str, target: &str, tool: &str| json!({"id": id, "op": "boolean", "kind": "subtract", "target": target, "tool": tool});
+    // What a plane 3 mm from the axis cuts off a circle of radius 5.
+    let segment = 25.0 * 0.6_f64.acos() - 12.0;
+    let pi = std::f64::consts::PI;
+    let cases = [
+        // A rim with a notch, so a face whose seam has to find its corner,
+        // above a whole ring that has to meet it there.
+        (
+            vec![
+                rod.clone(),
+                block("notch", [3, -6, 6], [8, 12, 6]),
+                cut("out", "part", "notch"),
+            ],
+            250.0 * pi - 4.0 * segment,
+            1,
+        ),
+        // A window: a hole in the unrolled face.
+        (
+            vec![
+                rod.clone(),
+                block("window", [3, -6, 3], [8, 12, 4]),
+                cut("out", "part", "window"),
+            ],
+            250.0 * pi - 4.0 * segment,
+            1,
+        ),
+        // Notches at both ends whose corners share no generator.
+        (
+            vec![
+                rod.clone(),
+                block("top", [3, -6, 6], [8, 12, 6]),
+                cut("one", "part", "top"),
+                block("bottom", [-11, -6, -2], [8, 12, 6]),
+                cut("out", "one", "bottom"),
+            ],
+            250.0 * pi - 8.0 * segment,
+            1,
+        ),
+        // A sealed hollow, and a ball shut in a block.
+        (
+            vec![
+                block("part", [0, 0, 0], [20, 16, 6]),
+                block("core", [1, 1, 1], [18, 14, 4]),
+                cut("out", "part", "core"),
+            ],
+            912.0,
+            2,
+        ),
+        (
+            vec![
+                block("part", [-10, -8, -4], [20, 16, 8]),
+                json!({"id": "ball", "op": "sphere", "radius": "3", "pose": pose([0, 0, 0])}),
+                cut("out", "part", "ball"),
+            ],
+            2560.0 - 36.0 * pi,
+            2,
+        ),
+    ];
+    for (case, (steps, expected, shells)) in cases.into_iter().enumerate() {
+        let made = Recipe::parse(
+            &json!({"format": "catallax-recipe/5", "name": "outline", "steps": steps,
+                "result": "out"})
+            .to_string(),
+        )
+        .unwrap();
+        let made = catallax_features::evaluate(&made, &mut Decider::default()).unwrap();
+        let mut bytes = Vec::new();
+        write_iges(
+            &made.model,
+            &[made.result],
+            &IgesOptions::default(),
+            &mut Decider::default(),
+            &mut bytes,
+        )
+        .unwrap_or_else(|e| panic!("{case}: {e}"));
+        let files = ImportFiles::from([(sha256_hex(&bytes), &bytes[..])]);
+        let back = evaluate_with_files(
+            &recipe(&bytes, vec![], "source"),
+            &files,
+            &mut Decider::default(),
+        )
+        .unwrap_or_else(|e| panic!("{case}: {e}"));
+        for built in [&made, &back] {
+            let body = built.model.body(built.result);
+            assert_eq!(body.lumps.len(), 1, "{case}");
+            assert_eq!(
+                built.model.lump(body.lumps[0]).shells.len(),
+                shells,
+                "{case}"
+            );
+            let (low, high) = measured(built);
+            let [low, high] = [low, high].map(|x| x.to_f64_nearest());
+            assert!(
+                (low - expected).abs() < 1e-8 && (high - expected).abs() < 1e-8,
+                "{case}: {low} {high} {expected}"
+            );
+        }
+        assert_eq!(
+            back.model.faces_of_body(back.result).len(),
+            made.model.faces_of_body(made.result).len(),
+            "{case}"
+        );
+        if let Ok(out) = std::env::var("ZZ") {
+            std::fs::write(format!("{out}/case{case}.igs"), &bytes).unwrap();
+        }
+    }
+}

@@ -214,6 +214,12 @@ impl NativeSurface {
     pub fn limits(&self) -> [Option<[f64; 2]>; 2] {
         self.plain.limits()
     }
+    /// The places along one parameter where the surface's own description lets it
+    /// turn sharply, all the way across: knots that hold no more than the point,
+    /// and the borders of patches. It need not turn there.
+    pub fn corners(&self, axis: usize) -> Vec<f64> {
+        self.plain.corners(axis)
+    }
     /// Angular period in the source's plane-angle unit.
     pub fn angular_period(&self) -> f64 {
         self.period

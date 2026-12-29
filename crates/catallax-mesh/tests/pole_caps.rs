@@ -684,7 +684,7 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
         }
     }
     for off in [0., 1e-7, -1e-7] {
-        for past in [0., 1e-6, 9e-5, 2e-3] {
+        for past in [0., 1e-6, 9e-5, 2e-3, 0.05] {
             for spline in [false, true] {
                 let name = format!("spiked {off} {past} {spline}");
                 parts.push((name, spiked_cap(off, past, spline)));

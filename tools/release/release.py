@@ -46,6 +46,17 @@ def check_evidence(directory, commit):
     print(f"Scoreboard matches {commit}: {len(recipes)} target recipes")
 
 
+def previous_tag(tag):
+    """The release before `tag` by version. Releases sit on their own branches, so none need be an
+    ancestor of the next."""
+    def version(name):
+        found = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", name)
+        return tuple(map(int, found.groups())) if found else None
+
+    earlier = [(version(name), name) for name in git("tag", "--list", "v*").splitlines() if version(name)]
+    return max(((at, name) for at, name in earlier if at < version(tag)), default=(None, ""))[1]
+
+
 def prepare(args):
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     commit = git("rev-parse", "HEAD")
@@ -57,7 +68,8 @@ def prepare(args):
         milestone = ROOT / "docs/archive/milestones" / f"M{version.split('.')[1]}.md"
         require(milestone.is_file(), "missing milestone note under docs/archive/milestones/MN.md")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
-        stream.write(f"tag={tag}\ncommit={commit}\nalpha={str(version.startswith('0.')).lower()}\n")
+        stream.write(f"tag={tag}\ncommit={commit}\nalpha={str(version.startswith('0.')).lower()}\n"
+                     f"previous={previous_tag(tag)}\n")
     print(f"{'Release' if args.publish else 'Dry run'} {tag} at {commit}")
 
 

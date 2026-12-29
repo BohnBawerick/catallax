@@ -60,6 +60,9 @@ impl Carrier for Skin<'_> {
             None => self.surface.foot(p, None).uv,
         }
     }
+    fn nearest(&self, p: V, near: Uv) -> Uv {
+        self.surface.foot_after(p, Some(near)).uv
+    }
 }
 
 struct Along<'a>(&'a Curve);

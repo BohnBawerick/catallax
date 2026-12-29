@@ -147,6 +147,11 @@ impl Carrier for NetSkin {
         };
         found.map_or([f64::NAN; 2], |found| found.uv)
     }
+    fn nearest(&self, p: V, near: Uv) -> Uv {
+        let round = self.ways.each_ref().map(|way| way.closes);
+        let found = self.net.nearest(p, Some(near), round, || true);
+        found.map_or([f64::NAN; 2], |found| found.at.uv)
+    }
 }
 
 /// A straight edge, from zero to one.

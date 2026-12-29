@@ -97,6 +97,9 @@ fn main() {
     match open_step(&bytes, &sha256_hex(&bytes), &step, Default::default(), dec) {
         Ok(opened) => {
             for i in 0..opened.bodies().len() {
+                if args.get(5).is_some_and(|only| *only != i.to_string()) {
+                    continue;
+                }
                 let Some(view) = opened.body(i) else { continue };
                 let kind = match &view {
                     BodyView::Certified { .. } => "exact",
@@ -124,6 +127,9 @@ fn main() {
             }
         }
         Err(_) => println!("{}", json!({"body": "open", "error": "refused"})),
+    }
+    if args.len() > 5 {
+        return;
     }
     say("file".to_owned(), &|| {
         let dec = &mut Decider::default();

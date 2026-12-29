@@ -27,6 +27,7 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
+    binary64::{Knot, Net},
     BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
     Torus, TorusSheet, Vector3,
 };
@@ -113,10 +114,19 @@ fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
 pub(super) enum SourceChart {
     /// With the limits of its latitude, if it is a ball's.
     Analytic(Box<chart::Chart>, Limits),
-    /// With the axes along which it closes on itself.
-    Spline(BSplineSurface, [bool; 2]),
+    /// With the axes along which it closes on itself, and the same in binary64 if it
+    /// has a knot inside at which it can turn a corner.
+    Spline(BSplineSurface, [bool; 2], Option<Net>),
     /// A kind with no chart of its own here, as the file has it.
     Retained(NativeChart),
+}
+/// The knots at which a spline can turn a corner along one axis.
+fn corners(surface: &BSplineSurface, axis: usize) -> impl Iterator<Item = &Rational> {
+    let degree = surface.degrees()[axis];
+    surface.knots()[axis]
+        .chunk_by(|a, b| a == b)
+        .filter(move |same| same.len() >= degree)
+        .map(|same| &same[0])
 }
 impl SourceChart {
     pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
@@ -128,15 +138,24 @@ impl SourceChart {
                 return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
             }
             Surface::BSpline(s) => {
-                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2]);
+                let open = Self::Spline(s.geometry.to_surface(dec)?, [false; 2], None);
                 let mut closed = [false; 2];
                 for (axis, closed) in closed.iter_mut().enumerate() {
                     *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
                 }
-                let Self::Spline(surface, _) = open else {
+                let Self::Spline(surface, ..) = open else {
                     unreachable!("made as a spline")
                 };
-                return Ok(Self::Spline(surface, closed));
+                let bent = (0..2).any(|axis| {
+                    let inside = surface.domain()[axis];
+                    corners(&surface, axis).any(|at| inside[0] < at && at < inside[1])
+                });
+                let net = if bent {
+                    Some(Net::read(&surface, dec)?)
+                } else {
+                    None
+                };
+                return Ok(Self::Spline(surface, closed, net));
             }
             Surface::Plane(p) => GeomSurface::Plane(Plane {
                 origin: real_point(&p.origin),
@@ -218,7 +237,7 @@ impl SourceChart {
     pub(super) fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
-            Self::Spline(_, closed) => closed.map(|turns| turns.then_some(1.0)),
+            Self::Spline(_, closed, _) => closed.map(|turns| turns.then_some(1.0)),
             Self::Retained(chart) => chart.periods(),
         }
     }
@@ -248,7 +267,7 @@ impl SourceChart {
         match self {
             Self::Retained(chart) => chart.position(uv, dec),
             Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -264,7 +283,7 @@ impl SourceChart {
                 .filtered_normal(c.canonical(uv))
                 .map(|(n, _)| n.map(|v| v.mid()))
                 .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s, closed) => {
+            Self::Spline(s, closed, _) => {
                 let uv = Self::wrap(uv, *closed);
                 let d = s.domain();
                 let u = parameter(uv[0], d[0])?;
@@ -307,7 +326,7 @@ impl SourceChart {
                     )))
                 };
             }
-            Self::Spline(s, closed) => (s, *closed),
+            Self::Spline(s, closed, _) => (s, *closed),
         };
         let previous = previous.map(|uv| Self::wrap(uv, closed));
         let domain = s.domain();
@@ -757,6 +776,11 @@ pub(super) trait SurfaceSamples {
     fn corners(&self, _axis: usize) -> Vec<f64> {
         Vec::new()
     }
+    /// The normal in binary64, where an enclosed one costs far more and only
+    /// where to put a side hangs on it.
+    fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        self.normal(uv, dec)
+    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
@@ -765,16 +789,28 @@ impl SurfaceSamples for SourceChart {
         match self {
             Self::Analytic(..) => Vec::new(),
             Self::Retained(chart) => chart.corners(axis),
-            Self::Spline(surface, _) => {
+            Self::Spline(surface, ..) => {
                 let [low, high] = surface.domain()[axis];
                 let width = high - low;
-                surface.knots()[axis]
-                    .chunk_by(|a, b| a == b)
-                    .filter(|same| same.len() >= surface.degrees()[axis])
-                    .map(|same| (&(&same[0] - low) / &width).to_f64_nearest())
+                corners(surface, axis)
+                    .map(|at| (&(at - low) / &width).to_f64_nearest())
                     .collect()
             }
         }
+    }
+    fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let Self::Spline(_, closed, Some(net)) = self else {
+            return self.normal(uv, dec);
+        };
+        dec.charge_traversal(1)?;
+        let uv = Self::wrap(uv, *closed);
+        let domain = net.domain();
+        let at = std::array::from_fn(|i| {
+            let [low, high] = domain[i];
+            low + (high - low) * uv[i]
+        });
+        let [u, v] = net.slopes(at, Knot::Starts).d;
+        Ok(cross(u, v))
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         SourceChart::position(self, uv, dec)

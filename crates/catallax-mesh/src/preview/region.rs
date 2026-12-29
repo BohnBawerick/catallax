@@ -588,7 +588,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             let mut normal = |by: f64| {
                 let mut uv = [at + by; 2];
                 uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                optional(self.carrier.normal(uv, dec))
+                optional(self.carrier.glance(uv, dec))
             };
             if let (Some(before), Some(after)) = (normal(-beside)?, normal(beside)?) {
                 let turn = norm(cross(before, after)).atan2(dot(before, after));

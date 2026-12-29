@@ -5201,6 +5201,39 @@ fn random_part(random: &mut Random) -> Option<(EditSolid, String)> {
     Some((solid, told))
 }
 
+/// A bore or a tapered hole that touches the side of a plate builds. One that is
+/// past the side by less than the two are known to is taken to touch it, and as
+/// written it lies outside its own face: OpenCASCADE reads the bore as a rod
+/// added to the plate. Such a result is refused. One that breaks through is not.
+#[test]
+fn a_hole_a_hair_past_the_side_of_a_plate_is_not_written() {
+    let plate = read(&blocks(&[[[0.0; 3], [60.0, 40.0, 10.0]]]));
+    let dec = &mut Decider::default();
+    for (at, builds) in [
+        ("3", true),
+        ("30000001/10000000", true),
+        ("2999999999/1000000000", false),
+        ("299999999/100000000", false),
+        ("2999999/1000000", true),
+    ] {
+        let bore = tool_solid(&rod(["20", at, "-1"], "3", "12"));
+        let taper = tool_solid(&cone(UP, ["20", at, "0"], ["3", "1", "5"]));
+        for (name, tool) in [("bore", bore), ("taper", taper)] {
+            let made = plate.boolean(&tool, BooleanKind::Subtract, dec);
+            match made {
+                Ok(_) => assert!(builds, "{name} at {at} builds"),
+                Err(why) => {
+                    assert!(!builds, "{name} at {at}: {why:?}");
+                    assert!(
+                        why.detail.contains("lies outside"),
+                        "{name} at {at}: {why:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A wall of no thickness holds nothing together. A bore as wide as its block,
 /// a row of bores that together are, and a slot that leaves a body only its
 /// contact with an older bore each make two pieces. A bore that touches one wall

@@ -835,17 +835,11 @@ pub(super) fn by_key<'a>(
 /// that `input` also has, by key and kind, is its own earlier tolerance; the
 /// input of a new entity is the largest tolerance of `input`. Each entity
 /// compared is charged.
-///
-/// An input with no recorded entities (a body read back from a layout that
-/// had no report) gives no warning: there is nothing to compare with.
 pub fn growth_warnings(
     input: &ToleranceReport,
     output: &ToleranceReport,
     dec: &mut Decider,
 ) -> Result<Vec<ToleranceWarning>, Refusal> {
-    if input.entities.is_empty() {
-        return Ok(Vec::new());
-    }
     let largest = input.largest_mm();
     let earlier = by_key(input, dec)?;
     let mut warnings = Vec::new();

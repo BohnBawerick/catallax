@@ -2873,6 +2873,57 @@ fn restate(face: &mut Face, edges: &[Edge], surface: Surface) {
     face.surface = Arc::new(surface);
 }
 
+/// Takes the seams out of a face that goes round its surface: the edges that
+/// one of its loops uses twice.
+pub(super) fn open_seams(solid: &Solid, face: &mut Face) {
+    let mut loops = Vec::new();
+    let mut points = std::mem::take(&mut face.points);
+    for row in std::mem::take(&mut face.loops) {
+        let seam = |u: &Use| row.iter().filter(|w| w.edge == u.edge).count() > 1;
+        if !row.iter().any(seam) {
+            loops.push(row);
+            continue;
+        }
+        // What is left between the seam's uses, joined at its corners.
+        let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        while !left.is_empty() {
+            let mut next = vec![left.remove(0)];
+            let start = solid.run(next[0])[0];
+            loop {
+                let end = solid.run(next[next.len() - 1])[1];
+                used.insert(end);
+                if end == start {
+                    break;
+                }
+                let Some(k) = left.iter().position(|u| solid.run(*u)[0] == end) else {
+                    break;
+                };
+                next.push(left.remove(k));
+            }
+            loops.push(next);
+        }
+        // Where the surface comes to its axis.
+        let axis = |f: &Frame, p: V| {
+            let l = f.local(p);
+            l[0].hypot(l[1])
+        };
+        let tip = |p: V| match &*face.surface {
+            Surface::Cone { f, r, slope } => dist(p, along(f.o, f.z, -r / slope)),
+            Surface::Revolution { f, .. } => axis(f, p),
+            _ => f64::INFINITY,
+        };
+        for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
+            let own = &solid.vertices[v];
+            if !used.contains(&v) && !points.contains(&v) && tip(own.p) <= 1e-6 + own.tol {
+                points.push(v);
+            }
+        }
+    }
+    face.loops = loops;
+    face.points = points;
+}
+
 /// The body with every turned face stated as one, and with no seam on the faces
 /// that go round their surface. A seam bounds
 /// nothing. Moved, it would lie on two borders of one surface that are the same
@@ -2894,52 +2945,7 @@ pub(super) fn unseamed(solid: &Solid) -> Solid {
         if !goes_round {
             continue;
         }
-        let mut loops = Vec::new();
-        let mut points = std::mem::take(&mut face.points);
-        for row in std::mem::take(&mut face.loops) {
-            let seam = |u: &Use| row.iter().filter(|w| w.edge == u.edge).count() > 1;
-            if !row.iter().any(seam) {
-                loops.push(row);
-                continue;
-            }
-            // What is left between the seam's uses, joined at its corners.
-            let mut left: Vec<Use> = row.iter().copied().filter(|u| !seam(u)).collect();
-            let mut used: BTreeSet<usize> = BTreeSet::new();
-            while !left.is_empty() {
-                let mut next = vec![left.remove(0)];
-                let start = solid.run(next[0])[0];
-                loop {
-                    let end = solid.run(next[next.len() - 1])[1];
-                    used.insert(end);
-                    if end == start {
-                        break;
-                    }
-                    let Some(k) = left.iter().position(|u| solid.run(*u)[0] == end) else {
-                        break;
-                    };
-                    next.push(left.remove(k));
-                }
-                loops.push(next);
-            }
-            // Where the surface comes to its axis.
-            let axis = |f: &Frame, p: V| {
-                let l = f.local(p);
-                l[0].hypot(l[1])
-            };
-            let tip = |p: V| match &*face.surface {
-                Surface::Cone { f, r, slope } => dist(p, along(f.o, f.z, -r / slope)),
-                Surface::Revolution { f, .. } => axis(f, p),
-                _ => f64::INFINITY,
-            };
-            for v in row.iter().filter(|u| seam(u)).flat_map(|u| solid.run(*u)) {
-                let own = &solid.vertices[v];
-                if !used.contains(&v) && !points.contains(&v) && tip(own.p) <= 1e-6 + own.tol {
-                    points.push(v);
-                }
-            }
-        }
-        face.loops = loops;
-        face.points = points;
+        open_seams(solid, face);
     }
     out
 }

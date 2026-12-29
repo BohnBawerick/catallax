@@ -90,19 +90,19 @@ A review found three faults that none of the sets above show, and two errors sta
 
 A second review turned single flags of flat faces and found wrong weights stated as sure. The rule of that time compared signed areas and let most faces decide. Lines replaced it.
 
-4,666 files of 39 kinds of part from OpenCASCADE: bosses, blind holes, rounded rims, feet and corners, grooves, rings, caps, hollows in hollows, turned splines and spline copies, each also mirrored or tilted. Every sense and every bound flag is turned alone on the plain parts, and in groups and at random on all. A part of the files has no seams.
+5,589 files of 39 kinds of part from OpenCASCADE: bosses, blind holes, rounded rims, feet and corners, grooves, rings, caps, hollows in hollows, turned splines, spline copies and rings written as turned circles, most also mirrored or tilted. Every sense and every bound flag is turned alone on the plain parts, and in groups and at random on all. A part of the files has no seams.
 
 | Files | Right | No sure weight | Wrong |
 | --- | ---: | ---: | ---: |
-| With seams, as written | 117 | 0 | 0 |
-| With seams, marks turned | 2,312 | 225 | 0 |
-| Without seams, flags right | 50 | 0 | 0 |
+| With seams, as written | 151 | 0 | 0 |
+| With seams, marks turned | 2,877 | 298 | 0 |
+| Without seams, flags right | 62 | 0 | 0 |
 | Without seams, flags as OpenCASCADE wrote them for the seams | 35 | 15 | 0 |
-| Without seams, marks turned | 925 | 984 | 3 |
+| Without seams, marks turned | 1,024 | 1,125 | 2 |
 
-The three are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
+The two are a groove whose ring face is turned alone, and half a ring with both marks of its flat face turned. Every mark is then right for a bead in place of the groove, and for the other half. OpenCASCADE reads the same volume, area and centre from them.
 
-1,279 public files with 3,732 solids: no volume changed. One body of the 161 of `tur-001` opens as loose surfaces now, at the limit of 20 million units. Looking at the marks may take a fortieth of what a request has. A body past that is looked at when it is weighed.
+1,279 public files with 3,732 solids: no volume changed and no weight is lost. One body more has a weight, since its edge is followed from the middle. Looking at the marks may take a fortieth of what a request has. A body past that is looked at when it is weighed.
 
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
 

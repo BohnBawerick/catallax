@@ -136,6 +136,9 @@ const MOST_TURNS: f64 = 4096.0;
 const FINER: u32 = 8;
 const FINEST: u32 = 3;
 
+/// Outlines by their place, each with some of its sides.
+type Sides = Vec<(usize, Vec<usize>)>;
+
 /// The outlines of all loops as somebody reads them.
 type Outlines<'o> = [Cow<'o, Outline>];
 
@@ -538,13 +541,8 @@ impl<'a> Region<'a> {
     /// How far a place is from the loops at least, in millimetres as the surface lies
     /// there, and which sides of which outlines may be within `room` of it: the
     /// straight sides leave a little out. `None` where one surely is.
-    fn near(
-        &self,
-        drawn: &Outlines<'_>,
-        uv: Uv,
-        room: f64,
-    ) -> Option<(f64, Vec<(usize, Vec<usize>)>)> {
-        let mut near: Vec<(usize, Vec<usize>)> = Vec::new();
+    fn near(&self, drawn: &Outlines<'_>, uv: Uv, room: f64) -> Option<(f64, Sides)> {
+        let mut near: Sides = Vec::new();
         let mut best = f64::INFINITY;
         if drawn.is_empty() {
             return Some((best, near));

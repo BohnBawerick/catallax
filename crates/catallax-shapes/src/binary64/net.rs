@@ -111,7 +111,7 @@ impl Tree {
     }
 }
 
-fn number(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
+pub(super) fn number(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
     match value.rational_ref() {
         Some(value) => Ok(value.to_f64_nearest()),
         None => Ok(dec.enclose_at(value, 128)?.mid().to_f64_nearest()),

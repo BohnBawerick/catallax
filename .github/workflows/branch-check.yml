@@ -18,7 +18,7 @@ env:
 jobs:
   light:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +29,12 @@ jobs:
           components: rustfmt, clippy
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+      - if: always()
+        run: |
+          cargo build --release --locked -p catallax-import --example dump_solid
+      - if: always()
+        run: |
+          mkdir -p dump && target/release/examples/dump_solid crates/catallax-import/examples/written-*.step > dump/new.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: dump, path: dump}

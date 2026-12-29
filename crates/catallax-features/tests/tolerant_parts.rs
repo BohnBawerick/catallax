@@ -191,8 +191,13 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
         ] {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
+            // The loose corner alone carries what it is off, and a round or a
+            // bevel along its edge takes the corner away. The sampled part says so
+            // by corner, the numerical one for every edge that ends there.
+            let gone = which == "sampled" && matches!(name, "fillet" | "chamfer");
+            let least = if gone { 0.0 } else { 0.0029 };
             assert!(
-                (0.0029..0.01).contains(&tolerance),
+                (least..0.01).contains(&tolerance),
                 "{which} {name}: {tolerance}"
             );
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");

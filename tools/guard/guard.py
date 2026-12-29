@@ -36,6 +36,10 @@ def built(answer):
     return answer['is'] in ('exact', 'approx')
 
 
+# How exact a body is. Opening proves what takes little, and the rest on request.
+EXACT = {'approx': 0, 'request': 1, 'exact': 2}
+NAMES = ('approximate', 'exact on request', 'exact')
+
 # How far OpenCASCADE's own volume may be off, as a share of it.
 TRUTH_SHARE = 2e-4
 
@@ -84,8 +88,10 @@ def worse(old, new, truth=None, fault=False):
     if not built(new):
         return [f"built -> refused ({new.get('code')})"]
     found = wrong
-    if old['is'] == 'exact' and new['is'] == 'approx':
-        found.append('exact -> approximate')
+    was, now = (EXACT[a['is'] if a['is'] == 'exact' else 'request' if 'request' in a else 'approx']
+                for a in (old, new))
+    if now < was:
+        found.append(f'{NAMES[was]} -> {NAMES[now]}')
     if old.get('read') and not new.get('read', True):
         found.append('opening leaves no work to read the solid')
     if old['solids'] != new['solids']:
@@ -99,11 +105,11 @@ def worse(old, new, truth=None, fault=False):
             found.append(f"volume {old['volume']:.9g} -> {new['volume']:.9g}, "
                          f"stated within {old['within']:.3g}")
     saved, again = old['reopen'], new['reopen']
-    if saved in ('exact', 'approx'):
-        if again not in ('exact', 'approx'):
+    if saved in EXACT:
+        if again not in EXACT:
             found.append(f'saved and reopened: {saved} -> {again}')
-        elif saved == 'exact' and again == 'approx':
-            found.append('saved and reopened: exact -> approximate')
+        elif EXACT[again] < EXACT[saved]:
+            found.append(f'saved and reopened: {NAMES[EXACT[saved]]} -> {NAMES[EXACT[again]]}')
     return found
 
 

@@ -531,6 +531,7 @@ pub(crate) fn sew(
                 name,
                 faces: group,
                 voids: Vec::new(),
+                unsure: None,
             });
         } else {
             surfaces.push(SurfaceModel {
@@ -555,6 +556,7 @@ fn inside_out(name: &str, faces: &[Face], dec: &Decider) -> Result<bool, ImportR
         name: name.to_string(),
         faces: faces.to_vec(),
         voids: Vec::new(),
+        unsure: None,
     };
     let mut scratch = Model::new();
     let mut local = Decider::new(*dec.policy());

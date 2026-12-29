@@ -563,7 +563,7 @@ fn arc_box(e: &OrientedEdge, c: &Placement, r: &Rational) -> Bounds {
             continue;
         }
         // Its length is also its reach along the axis.
-        let reach = r * &crate::gap::sqrt_enclosure(&dot(&up, &up)).1;
+        let reach = r * &crate::exact::sqrt_enclosure(&dot(&up, &up)).1;
         // The rest of the circle runs on from the arc's end to its start.
         let passes = |v: &Vec3| {
             if start == end {

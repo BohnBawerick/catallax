@@ -1,6 +1,6 @@
 # STEP import repairs (P4)
 
-See the [import contract](../../pieces/08-step-import-repair.md#exact-source-repairs-after-a-strict-refusal) for when the openers try these repairs. The base fixtures come from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open the three fixtures in `crates/catallax-import/tests/fixtures/repairs`. Run the script into an empty folder to get the rest.
+These repairs were stages of an opening that is [one reading](../../pieces/08-step-import-repair.md#opening-a-file) now. What they did for a file is kept there; the figures below are history. The base fixtures come from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open three of the fixtures, in `crates/catallax-import/tests/fixtures/reading`. Run the script into an empty folder to get the rest.
 
 The historical comparison below is recorded in `d7eac730`. Both the main baseline and that P4 revision used the default opener through the census observer (`opened_import`, 20M work allowance). The work figures and raw OpenCASCADE 8.0.1 checks (`opened_import_census.py raw`) refer to that run.
 
@@ -28,7 +28,7 @@ The two-axis roof is short by 1/62 of each end span in both parameters. Projecti
 
 Extension charges for the control net, knot scans and missing-multiplicity blends before extraction, including initial clamping. It borrows an already clamped full span. Both conversions between Cartesian and homogeneous controls draw on the same work allowance.
 
-The [projected pocket regression](../../../crates/catallax-import/tests/source_repairs.rs) raises the bottom support by 0.000001 mm and expresses a bottom edge as a straight spline. The checked opener joins the rim and projects the bottom vertices. The editor sees the projected bottom in `faces()` and the original bottom in `source_faces()`.
+The [projected pocket regression](../../../crates/catallax-import/tests/one_reading.rs) raises the bottom support by 0.000001 mm and expresses a bottom edge as a straight spline. The checked opener joins the rim and projects the bottom vertices. The editor sees the projected bottom in `faces()` and the original bottom in `source_faces()`.
 
 | Opener | Replica fixture | Outcome |
 | --- | --- | --- |
@@ -137,7 +137,7 @@ The 47 that do not meet it, by named refusal:
 | 2 | 00006503 | `step.numerical-rounding-topology` | Numerical spline sheets that open, but whose written atlas no longer has the original charts, so the writer refuses them. |
 | 3 | 00007084 | `numerical.invalid-trim` | Closed shells in surface models that native admission opens as sampled bodies. The numerical upgrade refuses a face without a loop. Unchanged from main. |
 
-Rounded rims are also accepted where their anchors share a generatrix. A rim's radius difference, its centre's distance from the axis and its tilt times its radius may each be up to the admission tolerance. The anchors may sit off one generatrix by the same distance. None of the 27 files needs this. The [tube band regression](../../../crates/catallax-import/tests/source_repairs.rs) covers it.
+Rounded rims are also accepted where their anchors share a generatrix. A rim's radius difference, its centre's distance from the axis and its tilt times its radius may each be up to the admission tolerance. The anchors may sit off one generatrix by the same distance. None of the 27 files needs this. The [tube band regression](../../../crates/catallax-import/tests/one_reading.rs) covers it.
 
 The 822 census controls, the [P1 baseline](../step-census-phase-6/README.md) passes, ran under the same protocol, paired with main. All 822 pass on both, and no body changes tier or proof. Their combined opening and export work rises from 2,926,809,587,971 to 2,926,858,822,971 (0.0017%). Work changes in 391 files. The largest rise is 5.9% (`00009184`); none passes 10%. The extra work is the healing check's outer-bound pass and faces built again one turn up.
 

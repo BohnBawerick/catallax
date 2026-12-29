@@ -1422,19 +1422,18 @@ The definition reads true distances. A field kernel that holds only a bound on d
 |---|---|
 | `file` | `name` and `sha256` of the file's bytes |
 | `pose` | placement |
-| `decisions` | saved answers to import questions, by question id |
 
-**Definition.** The solid the file's B-rep bounds, after applying the saved decisions, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Per PRD section 3.6 the decisions are Jev's saved answers, such as whether a small gap is intended. Saving them in the recipe makes a rebuild give the same body offline.
+**Definition.** The solid the file's B-rep bounds, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Nothing is asked about a small gap: a file with one is no exact solid, and a caller that has opened the file builds on within its stated tolerance.
 
 **Names.** `{"imported": {"key": "#1234"}}`, the entity name of the face's `ADVANCED_FACE` in that file.
 
-**Impossible.** A file that, after the decisions, bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
+**Impossible.** A file that bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
 
 - **Names are the file's entity names.** The hash fixes the file, so its entity names are fixed too, and they are exact. The alternative is keys built from each face's geometry. Those survive a re-export from the source CAD tool, but two faces on the same surface collide. Section 7.10 covers replacing the file.
 
 #### 4.18.1 Replacing an imported file
 
-Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, resolves import decisions for those bytes, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. Decisions whose question ids depend on old bytes are not carried forward without validation. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
+Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
 
 A replacement map is an editorial relation from old face keys to sets of new keys. One-to-one matches rewrite directly. Several old faces may map to one new face; an old edge between them then vanishes and its reference must be edited or fail. A split maps one old face to several new keys. An editor may expand a list selection to those keys only after verifying the intended selection. A single reference or nested `of`/edge name that cannot express the split needs an explicit user selection or fails. Unmatched old keys never bind to a numerically identical key by accident: each match must be confirmed against the old and new file hashes.
 
@@ -1442,9 +1441,9 @@ The new import's origin is still `{step: import_id, role: {imported: {key: new_k
 
 #### 4.18.2 IGES import
 
-`import_iges` takes the same parameters as `import_step`: `file`, `pose` and `decisions`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, after applying the saved decisions, placed by `pose`, with lengths converted to millimetres exactly. Reading, repair, decisions, multiple solids and refusals are those of section 4.18; a repaired derivative is a STEP file.
+`import_iges` takes the same parameters as `import_step`: `file` and `pose`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, placed by `pose`, with lengths converted to millimetres exactly. Reading, multiple solids and refusals are those of section 4.18.
 
-An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8 instead of the repair decisions, which must then be absent (`import.iges-repair-decisions`). A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is an invalid decision. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
+An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8. A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is refused with `import.invalid-decision`. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
 
 ```json
 {
@@ -2021,7 +2020,7 @@ The example uses version 4 syntax, also accepted unchanged under version 5. `cra
 
 - lists keys in the order this document's tables list them, which the version 4 data model must follow, and leaves out optional keys that are absent or empty;
 - writes every number in canonical form: a plain decimal when the value has a terminating one, `"0.0025"`, otherwise a fraction in lowest terms, `"1/3"`. `"-0"` is `"0"`;
-- writes edge and vertex names in canonical order (section 3.3), and saved decisions in key order. Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
+- writes edge and vertex names in canonical order (section 3.3). Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
 - indents by two spaces and puts each object member, and each element of an array of objects or arrays, on its own line. An array of strings or numbers stays on one line, as `["1", "0"]`. A colon and one space follow each key;
 - ends with one newline.
 
@@ -2356,7 +2355,7 @@ Settled in section 4.13.1 as saved expansion into ordinary steps, with explicit 
 
 ### 7.10 Replacing an imported file
 
-Settled in section 4.18.1 as an explicit transactional edit of file hash, decisions and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
+Settled in section 4.18.1 as an explicit transactional edit of file hash and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
 
 ### 7.11 Open scans
 

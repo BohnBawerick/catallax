@@ -157,7 +157,7 @@ def reread_request(step_path, out, max_work):
     problem = {'format': 'catallax-import-recipe/1',
                'recipe': {'format': 'catallax-recipe/6', 'name': 'reread', 'result': 'imp',
                           'steps': [{'id': 'imp', 'op': 'import_step', 'file': {'name': 'answer.step', 'sha256': digest},
-                                     'pose': {'rotation': ['1', '0', '0', '0'], 'translation': ['0', '0', '0']}, 'decisions': {}}]},
+                                     'pose': {'rotation': ['1', '0', '0', '0'], 'translation': ['0', '0', '0']}}]},
                'files': {digest: text}}
     return {'format': 'catallax-request/1', 'source': 'recipe', 'problem': problem, 'out': str(out), 'max_work': max_work}
 

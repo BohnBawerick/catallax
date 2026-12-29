@@ -28,7 +28,7 @@ jobs:
 
   tests:
     name: all tests (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository_owner == github.actor && github.actor == github.triggering_actor && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -40,7 +40,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -74,7 +73,7 @@ jobs:
 
   step:
     name: all written files (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository_owner == github.actor && github.actor == github.triggering_actor && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -88,7 +87,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -104,7 +102,7 @@ jobs:
 
   target-parts:
     name: target parts, their edits and exports
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository_owner == github.actor && github.actor == github.triggering_actor && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -112,7 +110,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -180,7 +177,6 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" "${base:-HEAD~1}"
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           step-name: Set up Rust toolchain
       - uses: Swatinem/rust-cache@v2
         with:

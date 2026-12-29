@@ -40,7 +40,6 @@ fn recipe(bytes: &[u8], pose: Pose) -> Recipe {
                     sha256: catallax_import::sha256_hex(bytes),
                 },
                 pose,
-                decisions: Default::default(),
             },
         }],
         id,
@@ -521,17 +520,14 @@ fn inward(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn an_inside_out_saddle_roof_is_refused_instead_of_published_as_a_solid() {
-    for swapped in [false, true] {
-        let part = inward(&roof_part(&Roof {
-            heights: ["4", "4", "9/2", "4"],
-            swapped,
-            weights: None,
-        }));
-        let refusal = refused(&part);
-        // The shared importer already refuses an inward patch face; either way
-        // the field publishes no solid.
-        assert_eq!(refusal.code, "field.import-spline", "swapped {swapped}");
+fn a_saddle_roof_whose_faces_are_all_marked_inward_is_the_saddle_roof() {
+    for kind in ["saddle roof", "saddle roof, parameters swapped"] {
+        let mut case = cases()
+            .into_iter()
+            .find(|case| case.kind == kind)
+            .unwrap_or_else(|| panic!("no {kind}"));
+        case.bytes = inward(&case.bytes);
+        check(&case, Pose::identity());
     }
 }
 

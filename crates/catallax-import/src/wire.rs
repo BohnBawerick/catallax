@@ -1,130 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Format tag of [`ProposalSet`].
-pub const PROPOSALS_FORMAT: &str = "catallax-import-proposals/1";
 /// Format tag of [`RepairRecord`].
 pub const REPAIR_FORMAT: &str = "catallax-import-repair/2";
-/// Largest gap repaired without asking, in millimetres.
-pub const AUTO_CAP_MM: &str = "0.01";
-
-/// What a measured gap is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GapKind {
-    /// Two boundary features of one shell that the file declares distinct and
-    /// that closing would join into one seam.
-    SeamClose,
-    /// Features of different shells or bodies. Never merged automatically.
-    BodyGap,
-    /// A boundary loop with no neighbouring face. Never closed automatically.
-    Opening,
-}
-
-/// Whether the policy table settles a proposal without the user.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Disposition {
-    /// Within the automatic cap. Applied and recorded without a question.
-    Auto,
-    /// Needs an explicit decision before anything moves.
-    Ask,
-}
-
-/// One measured gap and what the policy says about it.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct Proposal {
-    /// Stable within the source bytes, such as `"g0"`.
-    pub id: String,
-    /// Recipe decision key: `repair:<first 12 hex of source sha256>:<id>`.
-    pub question: String,
-    /// `ADVANCED_FACE` or edge entity names, such as `"#12"`.
-    pub entities: Vec<String>,
-    /// Kind of gap.
-    pub kind: GapKind,
-    /// Certified lower bound of the gap distance.
-    pub distance_min_mm: String,
-    /// Certified upper bound of the gap distance. Equal to the lower bound when exact.
-    pub distance_max_mm: String,
-    /// Tolerance the move would be validated against.
-    pub tolerance_mm: String,
-    /// `auto` only when the policy table allows closure without asking.
-    pub disposition: Disposition,
-    /// Why this disposition, in plain words.
-    pub reason: String,
-}
-
-/// What an import returns: the proposals for one source file.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct ProposalSet {
-    /// [`PROPOSALS_FORMAT`].
-    pub format: String,
-    /// Lowercase hex SHA-256 of the source bytes.
-    pub source_sha256: String,
-    /// Every measured gap, ordered by id. Empty when the file is already closed.
-    pub proposals: Vec<Proposal>,
-}
-
-/// An application's answer to one `ask` proposal.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
-pub enum Decision {
-    /// Allow the move, validated against `tolerance_mm`.
-    Accept {
-        /// Proposal id.
-        id: String,
-        /// Approved tolerance, at least the measured upper bound.
-        tolerance_mm: String,
-        /// Identity the application supplies for the record.
-        approver: String,
-    },
-    /// Leave the geometry as in the file.
-    Decline {
-        /// Proposal id.
-        id: String,
-    },
-}
-
-/// How a recorded change was approved.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Approval {
-    /// Within the cap, no question asked.
-    Automatic,
-    /// Accepted by a user above the cap or where intent was uncertain.
-    User,
-    /// Declined. The geometry is unchanged.
-    Declined,
-}
-
-/// Exact decimal or rational axis-aligned bounds,
-/// `[[min x, min y, min z], [max x, max y, max z]]`.
-pub type Bounds = [[String; 3]; 2];
-
-/// One recorded change.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct Change {
-    /// Proposal id.
-    pub id: String,
-    /// Affected entity names.
-    pub entities: Vec<String>,
-    /// Kind of gap.
-    pub kind: GapKind,
-    /// Body bounds before the change.
-    pub bounds_before: Bounds,
-    /// Body bounds after the change.
-    pub bounds_after: Bounds,
-    /// Maximum movement measured on the repaired result, not copied from the proposal.
-    pub max_movement_mm: String,
-    /// Tolerance the change was validated against.
-    pub tolerance_mm: String,
-    /// Why the change was made or declined.
-    pub reason: String,
-    /// How it was approved.
-    pub approval: Approval,
-    /// Approver identity for [`Approval::User`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approver: Option<String>,
-}
 
 /// Source reference of a record.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -143,8 +20,7 @@ pub struct DerivativeRef {
 }
 
 /// A whole trimmed-face distance enclosure against the retained source definition.
-/// It covers a face the fit of its solid moved, a cone built through its rims and
-/// a flat of a closed gap.
+/// It covers a face the fit of its solid moved and a cone built through its rims.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct FaceTolerance {
     /// Source solid entity.
@@ -161,28 +37,6 @@ pub struct FaceTolerance {
     pub feature_size_squared_mm2: String,
 }
 
-/// Certified distance enclosure for one failed source incidence check.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct IncidenceGap {
-    /// Source edge entity.
-    pub edge: String,
-    /// Source face entity for an edge/surface check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub face: Option<String>,
-    /// The failed certification step.
-    pub step: String,
-    /// The geometric quantity enclosed; support distance does not certify a trim.
-    pub metric: String,
-    /// Proven lower bound in millimetres.
-    pub distance_lower_mm: String,
-    /// Proven upper bound in millimetres.
-    pub distance_upper_mm: String,
-    /// Whether both bounds describe the finite edge or an enclosing carrier.
-    pub coverage: String,
-    /// Whether the requested measurement width was achieved.
-    pub converged: bool,
-}
-
 /// The persisted change record. Stored beside the recipe and rebuilt into the
 /// derivative from the source and this record alone.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -191,13 +45,11 @@ pub struct RepairRecord {
     pub format: String,
     /// The immutable source.
     pub source: SourceRef,
-    /// The repaired derivative. Absent when every change was declined.
+    /// The derivative an IGES repair built from the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derivative: Option<DerivativeRef>,
-    /// Changes and declines, in deterministic application order.
-    pub changes: Vec<Change>,
     /// Nonzero whole-face exceptions against source geometry, not output error.
-    /// Empty for clean sources and declined repairs.
+    /// Empty for clean sources.
     pub face_tolerances: Vec<FaceTolerance>,
     /// The one solid that was imported, where the rest of the file was not read
     /// ([`crate::apply_solid`]). Absent for a whole file.
@@ -214,16 +66,6 @@ pub struct RepairRecord {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ImportRefusal {
-    /// A measured source incidence has no certified repair within the import rules.
-    IncidenceGap {
-        /// Attained distance enclosure, never a sampled acceptance.
-        gap: Box<IncidenceGap>,
-        /// Which repair or admission certificate is missing.
-        reason: String,
-        /// The strict solid check reached by a bounded exact derivative, if any.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_refusal: Option<Box<ImportRefusal>>,
-    },
     /// Not a readable Part 21 file.
     Malformed {
         /// What failed to parse.
@@ -248,21 +90,22 @@ pub enum ImportRefusal {
         /// Hash of the bytes.
         actual: String,
     },
-    /// The faces do not bound one closed solid after the decisions. Geometry.
+    /// The faces do not bound one closed solid. Geometry.
     NotSolid {
         /// Why.
         detail: String,
     },
-    /// A decision names an unknown or auto proposal, or a tolerance below the measured bound.
+    /// The repair policy the request gives is not valid.
     InvalidDecision {
-        /// Proposal id.
+        /// Which part of the request.
         id: String,
         /// Why.
         detail: String,
     },
-    /// The moved result failed closed, non-self-intersecting, oriented or movement checks.
+    /// The result failed its closed, non-self-intersecting, oriented or movement
+    /// checks, or a rebuild does not give what was recorded.
     ValidationFailed {
-        /// Proposal id.
+        /// What was checked, where it has a name.
         id: String,
         /// Which check.
         detail: String,

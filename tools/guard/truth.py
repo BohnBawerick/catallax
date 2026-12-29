@@ -24,7 +24,7 @@ import guard
 
 # One part's steps. OpenCASCADE's offsets can run without end.
 TIMEOUT = 420
-# The processor seconds it has for one saved file. The slowest listed one takes about 80.
+# The processor seconds it has for one saved file. The slowest listed one takes about 45.
 READING = 300
 
 

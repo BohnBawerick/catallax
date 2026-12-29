@@ -607,14 +607,8 @@ pub(crate) fn sides_of(
     angles: &crate::geometry_source::AngleUnit,
     dec: &mut Decider,
 ) -> Result<Option<sides::Sides>, super::Error> {
-    let w = || catallax_numbers::current_operation_work().used;
-    let w0 = w();
-    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec).and_then(|solid| {
-        let w1 = w();
-        let sides = sides::settle(&solid, dec);
-        eprintln!("LOOK faces {} edges {} read {} settle {}", solid.faces.len(), solid.edges.len(), w1 - w0, w() - w1);
-        sides
-    });
+    let found = read::unsided_body(body, parsed, mm_per_unit, angles, dec)
+        .and_then(|solid| sides::settle(&solid, dec));
     match found.map_err(super::Error::Numerical) {
         Ok(sides) => Ok(Some(sides)),
         Err(error) if super::native::control(&error) => Err(error),

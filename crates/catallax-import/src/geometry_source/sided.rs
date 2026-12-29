@@ -313,17 +313,13 @@ impl ParsedStep {
         scale: &catallax_numbers::Rational,
         dec: &mut Decider,
     ) -> Result<Option<(tolerant::TolerantBody, edit::sides::Sides)>, tolerant::Error> {
-        let w = || current_operation_work().used;
-        let w0 = w();
         let read = (|| {
             let definition = self
                 .body_definition(id, true, scale, true, dec)
                 .map_err(|failure| failure.error)?;
             let angles = self.retained_body(id, scale).angles()?;
             let body = tolerant::TolerantBody::decoded(definition, &Default::default(), dec)?;
-            let w1 = w();
             let sides = edit::sides_of(&body, self, scale, &angles, dec)?;
-            eprintln!("LOOK decoded {} rest {}", w1 - w0, w() - w1);
             Ok(sides.map(|sides| (body, sides)))
         })();
         match read {

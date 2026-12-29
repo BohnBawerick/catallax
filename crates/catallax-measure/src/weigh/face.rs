@@ -22,7 +22,9 @@
 //! Each is summed once, at some places along it, and read between them. Only the last
 //! stretch, which the boundary cuts, is summed for each point.
 //!
-//! **Along** an edge the rule of Kronrod is halved where it says it has to be. A
+//! **Along** an edge the rule of Kronrod is halved where it is worst, until the whole
+//! edge is good enough (QUADPACK's QAG). Where a face ends with its surface the sums have
+//! a kink, and that costs a few halvings and not a few thousand. A
 //! stretch ends where the boundary crosses a knot, so every rule sees a function
 //! that is smooth.
 
@@ -31,7 +33,8 @@ use super::{Carrier, Edge, Face, Way, refuse};
 use catallax_numbers::{Decider, Refusal};
 use catallax_shapes::binary64::vector::{V, add, along, cross, dot, length, scaled, sub};
 use catallax_shapes::binary64::{Jet, Uv};
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
@@ -59,6 +62,8 @@ const POWERS: [i32; COUNT] = [2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 2, 2, 2,
 /// Stretches of one edge that are halved at most. One that would need more keeps the
 /// error it has.
 const HALVED: usize = 4096;
+/// How often one stretch is halved at most. It is down to its rounding long before.
+const DEEP: u32 = 40;
 /// Places at which one edge is cut because it leaves a stretch of the parameters. An edge
 /// that would need more runs to and fro over a knot and is refused: a table is never read
 /// outside its stretch.
@@ -915,6 +920,36 @@ struct Part {
     gap: f64,
 }
 
+/// A stretch of a boundary with what it gives.
+#[derive(Clone, Copy, Default)]
+struct Stretch {
+    ends: [f64; 2],
+    depth: u32,
+    part: Part,
+    /// The error that halving it may still take away.
+    left: Sums,
+}
+
+/// How bad a stretch is, and which one it is.
+struct Worst(f64, usize);
+
+impl Ord for Worst {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0).then(other.1.cmp(&self.1))
+    }
+}
+impl PartialOrd for Worst {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for Worst {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Worst {}
+
 /// The share of a face.
 pub(super) fn share(
     face: &Face<'_>,
@@ -946,6 +981,9 @@ pub(super) fn share(
         outlines.push(outline);
     }
     let plan = plan(&mut outlines, &ways, side)?;
+    // Every piece of the boundary has the same part of what the face is allowed.
+    let count: usize = outlines.iter().map(|own| own.pieces.len()).sum();
+    let part_of = 1.0 / count.max(1) as f64;
     let allowed: Sums = std::array::from_fn(|k| match k {
         // It only weighs a tolerance, and has a corner where the curvatures cancel.
         GROWTH => f64::INFINITY,
@@ -961,7 +999,13 @@ pub(super) fn share(
         let mut inner = Inner::new(surface, &ways, about, &plan, rule);
         let mut part = Part::default();
         for piece in outlines.iter_mut().flat_map(|own| &mut own.pieces) {
-            round(piece, &follower, &mut inner, &allowed, &mut part)?;
+            round(
+                piece,
+                &follower,
+                &mut inner,
+                &allowed.map(|own| own * part_of),
+                &mut part,
+            )?;
             dec.charge_work(1 + inner.read / 8)?;
             inner.read = 0;
         }
@@ -1426,17 +1470,39 @@ fn round(
             vec![0.0, 1.0]
         }
     };
-    // A short stretch beside a pole may weigh as much as a long one, so each has the same
-    // share of what is allowed.
-    let count = (ends.len() - 1) as f64;
-    let mut stack: Vec<([f64; 2], u32, f64)> = ends
+    let mut stack: Vec<([f64; 2], u32)> = ends
         .windows(2)
         .rev()
-        .map(|pair| ([pair[0], pair[1]], 0, 1.0 / count))
+        .map(|pair| ([pair[0], pair[1]], 0))
         .collect();
     let rule = kronrod();
     let (mut halved, mut cuts) = (0, 0);
-    while let Some(([from, to], depth, share)) = stack.pop() {
+    // The stretches so far, those that may still be halved with the worst first, and what
+    // halving may still take away from all of them.
+    let mut done: Vec<Stretch> = Vec::new();
+    let mut worst: BinaryHeap<Worst> = BinaryHeap::new();
+    let (mut left, mut size) = ([0.0; COUNT], [0.0; COUNT]);
+    loop {
+        let Some(([from, to], depth)) = stack.pop() else {
+            let settled = (0..COUNT).all(|k| left[k] <= allowed[k].max(1e-14 * size[k]));
+            if settled || halved >= HALVED {
+                break;
+            }
+            let Some(Worst(_, at)) = worst.pop() else {
+                break;
+            };
+            halved += 1;
+            let gone = std::mem::take(&mut done[at]);
+            for k in 0..COUNT {
+                left[k] -= gone.left[k];
+                size[k] -= gone.part.size[k];
+            }
+            let [from, to] = gone.ends;
+            let middle = 0.5 * (from + to);
+            stack.push(([middle, to], gone.depth + 1));
+            stack.push(([from, middle], gone.depth + 1));
+            continue;
+        };
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut nodes = Vec::with_capacity(rule.len());
         for [x, ..] in &rule {
@@ -1451,9 +1517,8 @@ fn round(
                     "an edge runs to and fro between two stretches of its face",
                 ));
             }
-            let part = share * (cut - from) / (to - from);
-            stack.push(([cut, to], depth, share - part));
-            stack.push(([from, cut], depth, part));
+            stack.push(([cut, to], depth));
+            stack.push(([from, cut], depth));
             continue;
         }
         let (i, j) = (1 - inner.across, inner.across);
@@ -1467,8 +1532,20 @@ fn round(
             }
             values.push(value);
         }
-        let mut own = Part::default();
-        let mut settled = true;
+        // A place without a number, as right at a pole, is stepped round.
+        let sound = values.iter().flatten().all(|value| value.is_finite());
+        if !sound && depth < DEEP && halved < HALVED {
+            halved += 1;
+            stack.push(([middle, to], depth + 1));
+            stack.push(([from, middle], depth + 1));
+            continue;
+        }
+        let mut own = Stretch {
+            ends: [from, to],
+            depth,
+            ..Stretch::default()
+        };
+        let mut bad = 0.0_f64;
         for k in 0..COUNT {
             let sum = |at: usize| -> f64 {
                 rule.iter()
@@ -1478,9 +1555,9 @@ fn round(
             };
             let (fine, coarse) = (sum(1), sum(2));
             let mean = 0.5 * fine;
-            let (mut size, mut spread, mut noise) = (0.0, 0.0, 0.0);
+            let (mut whole, mut spread, mut noise) = (0.0, 0.0, 0.0);
             for (([_, w, _], value), (_, node)) in rule.iter().zip(&values).zip(&nodes) {
-                size += w * value[k].abs();
+                whole += w * value[k].abs();
                 spread += w * (value[k] - mean).abs();
                 noise += w * value[k].abs() * node.noise;
             }
@@ -1492,27 +1569,35 @@ fn round(
             } else {
                 0.0
             };
-            own.value[k] = half * fine;
-            own.error[k] = half.abs() * error + noise;
-            own.size[k] = half.abs() * size;
-            let room = (allowed[k] * share).max(1e-14 * own.size[k]);
-            settled &= half.abs() * error <= room.max(noise);
-        }
-        if !settled && depth < 40 && halved < HALVED {
-            halved += 1;
-            stack.push(([middle, to], depth + 1, 0.5 * share));
-            stack.push(([from, middle], depth + 1, 0.5 * share));
-            continue;
-        }
-        for k in 0..COUNT {
-            out.value[k] += own.value[k];
-            out.error[k] += own.error[k];
-            out.size[k] += own.size[k];
+            let error = half.abs() * error;
+            own.part.value[k] = half * fine;
+            own.part.error[k] = error + noise;
+            own.part.size[k] = half.abs() * whole;
+            size[k] += own.part.size[k];
+            // What is down to its rounding gets no better, so nothing waits for it.
+            if depth < DEEP && error > noise.max(1e-14 * own.part.size[k]) {
+                own.left[k] = error;
+                left[k] += error;
+                bad = bad.max(error / allowed[k]);
+            }
         }
         for ([_, w, _], (_, node)) in rule.iter().zip(&nodes) {
-            out.long += half.abs() * w * node.speed;
-            out.gap = out.gap.max(node.gap);
+            own.part.long += half.abs() * w * node.speed;
+            own.part.gap = own.part.gap.max(node.gap);
         }
+        if bad > 0.0 {
+            worst.push(Worst(bad, done.len()));
+        }
+        done.push(own);
+    }
+    for Stretch { part, .. } in &done {
+        for k in 0..COUNT {
+            out.value[k] += part.value[k];
+            out.error[k] += part.error[k];
+            out.size[k] += part.size[k];
+        }
+        out.long += part.long;
+        out.gap = out.gap.max(part.gap);
     }
     Ok(())
 }

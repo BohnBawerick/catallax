@@ -7,6 +7,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod crease;
 mod cut;
 pub(crate) mod edges;
 mod imported;

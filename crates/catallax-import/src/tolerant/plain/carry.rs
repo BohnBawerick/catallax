@@ -238,6 +238,11 @@ impl PlainSurface {
         ))
     }
 
+    /// How far the carried surface may be from this one, in millimetres.
+    pub(in crate::tolerant) fn strays(&self) -> f64 {
+        if self.is_fitted() { FIT } else { 0.0 }
+    }
+
     /// Whether the carried surface can be a fit.
     pub(in crate::tolerant) fn is_fitted(&self) -> bool {
         match &self.form {

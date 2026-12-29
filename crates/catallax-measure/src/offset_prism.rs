@@ -198,19 +198,7 @@ impl Frame {
 }
 
 fn reached(result: &MassProperties, accuracy: &Accuracy) -> bool {
-    accuracy.reached(&result.volume)
-        && accuracy.reached(&result.area)
-        && result
-            .centroid
-            .as_ref()
-            .unwrap()
-            .iter()
-            .all(|c| accuracy.reached(c))
-        && result.inertia.as_ref().is_none_or(|tensor| {
-            inertia_entries(tensor)
-                .into_iter()
-                .all(|c| accuracy.reached(c))
-        })
+    accuracy.reached(&result.volume) && accuracy.reached(&result.area) && result.reached(accuracy)
 }
 
 fn budget() -> Refusal {
@@ -321,13 +309,12 @@ fn measure(
     let mut marks = MarkLog::new();
     accuracy.mark(&mut marks, &[&result.volume], "volume");
     accuracy.mark(&mut marks, &[&result.area], "area");
-    accuracy.mark(
-        &mut marks,
-        &result.centroid.as_ref().unwrap().each_ref(),
-        "centroid",
-    );
+    let centre = result.centroid.as_ref().unwrap();
+    let asked = accuracy.of_centre(centre, &result.volume);
+    asked.mark(&mut marks, &centre.each_ref(), "centroid");
     if let Some(tensor) = &result.inertia {
-        accuracy.mark(&mut marks, &inertia_entries(tensor), "inertia");
+        let asked = accuracy.of_tensor(tensor);
+        asked.mark(&mut marks, &inertia_entries(tensor), "inertia");
     }
     Ok(Answer::with_marks(result, marks))
 }

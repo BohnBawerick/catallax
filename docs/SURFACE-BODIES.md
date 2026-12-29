@@ -117,8 +117,8 @@ The donor pin remains SMLib `c9c5979f04cea8c38213004d4f04df0dcfb40d05`; existing
 Run on a build host, with scratch directories outside the checkout:
 
 ```sh
-cargo test -p catallax-topology --test wires --test surface_thickening
-cargo test -p catallax-app --test handover
+cargo test -p catallax-topology --test suite -- wires:: surface_thickening::
+cargo test -p catallax-app --test suite handover::
 cargo run -p catallax-step --example surface_bodies -- /tmp/cx-surface-bodies
 cargo run -p catallax-step --example surface_bodies -- /tmp/cx-back-thicken -2/5
 cargo run -p catallax-step --example wire_bodies -- /tmp/cx-wire-bodies

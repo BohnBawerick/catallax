@@ -7,13 +7,13 @@ case ${1-} in
         output=${2:?usage: imports-differential.sh record OUTPUT_DIR}
         mkdir -p "$output"
         export CATALLAX_IMPORTS_DIFFERENTIAL=1 CATALLAX_THREADS=4
-        cargo test --release -j "${CARGO_BUILD_JOBS:-2}" -p catallax-compare --test import_spline -- \
+        cargo test --release -j "${CARGO_BUILD_JOBS:-2}" -p catallax-compare --test suite import_spline:: -- \
             --nocapture --test-threads=1 > "$output/spline.log" 2>&1 || {
             cat "$output/spline.log" >&2
             exit 1
         }
-        cargo test --release -j "${CARGO_BUILD_JOBS:-2}" -p catallax-field --test scan_fit \
-            --test scan_p3_round_trip -- --nocapture --test-threads=1 > "$output/scan.log" 2>&1 || {
+        cargo test --release -j "${CARGO_BUILD_JOBS:-2}" -p catallax-field --test suite \
+            -- scan_fit:: scan_p3_round_trip:: --nocapture --test-threads=1 > "$output/scan.log" 2>&1 || {
             cat "$output/scan.log" >&2
             exit 1
         }

@@ -108,6 +108,8 @@ The exact import reads the same marks. Of the 5,589 files it gives 3,175 the rig
 
 After main at `3d8a779e6` was merged, the marked files gave the same table. The 422 public files that can be fetched have 1,285 solids: no volume changed and no weight is lost. Since the merge 342 bodies open one or two grades higher. One body each of `pri-001` and `pri-002` opens one grade lower with the same volume. Both take 18.3 of the 20 million units that opening may use.
 
+**One loss.** The saved copy of `nir-237`, a thin part of 289 faces, opens as approximate and was exact. The volume is the same. Looking at its marks takes 352,000 units: 118,000 to read the body, 73,000 for its edges and 162,000 for lines through its faces. With more allowance the copy is exact at 19.7 million, but a proof has to leave enough of the 20 million to read the solid after it. Its mirror image `nir-238` is over the limit when it is first opened. The body is read a second time for its proofs. Reading it once would win back a third of the work.
+
 [`tests/weigh.rs`](../../crates/catallax-features/tests/weigh.rs) keeps six of the parts with every mark turned alone, and three holes that graze a ball or a ring.
 
 ### Proofs

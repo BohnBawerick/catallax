@@ -1815,6 +1815,40 @@ impl Surface {
         }
         out
     }
+    /// Whether a place where a whole line of parameters is one point is as even as
+    /// any other place of the surface: every way out of it lies in one plane there,
+    /// as at the pole of a ball. At the tip of a cone they do not, and there the
+    /// surface has a corner. False where no such line is.
+    pub fn is_even_at(&self, p: V) -> bool {
+        let at = self.foot(p, None).uv;
+        let turns = self.periods();
+        let across: [[f64; 2]; 2] = std::array::from_fn(|i| match (self, turns[i]) {
+            (Self::Patch(patch), _) => patch.domain()[i],
+            (_, Some(turn)) => [0.0, turn],
+            (_, None) => [at[i]; 2],
+        });
+        (0..2).any(|i| {
+            let [from, to] = across[i];
+            let ways: Option<Vec<V>> = (0..8)
+                .map(|k| {
+                    let mut uv = at;
+                    uv[i] = from + (to - from) * (f64::from(k) + 0.5) / 8.0;
+                    let (q, du, dv) = self.at(uv);
+                    let out = if i == 0 { dv } else { du };
+                    (to > from && dist(p, q) <= 1e-6).then(|| unit(out))?
+                })
+                .collect();
+            let Some(ways) = ways else {
+                return false;
+            };
+            let pairs = ways.iter().map(|way| cross(ways[0], *way));
+            let square = pairs.max_by(|a, b| norm(*a).total_cmp(&norm(*b)));
+            square
+                .and_then(unit)
+                .is_some_and(|n| ways.iter().all(|way| dot(n, *way).abs() <= 1e-6))
+        })
+    }
+
     /// The surface's own unit normal, the direction of `Su x Sv`.
     pub fn normal_at(&self, uv: Uv) -> Option<V> {
         self.normal_from(uv, self.at(uv))
@@ -3395,6 +3429,36 @@ mod tests {
                 assert!(off < 1e-9, "{far} {angle}: {off:e}");
             }
         }
+    }
+
+    /// A ball is as even at its poles as anywhere. A cone has a tip, and so has the
+    /// arc of a circle turned about its chord.
+    #[test]
+    fn a_ball_has_no_tip_and_a_cone_has_one() {
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], None).expect("a frame");
+        let arc = |major: f64| Surface::Revolution {
+            curve: Profile::from(Curve::circle(
+                Frame {
+                    o: along(f.o, f.x, major),
+                    x: f.x,
+                    y: f.z,
+                    z: cross(f.x, f.z),
+                },
+                5.0,
+            )),
+            f,
+            range: [-1.0, 1.0].map(|side| side * libm::acos(-major / 5.0)),
+        };
+        let cone = Surface::Cone {
+            f,
+            r: 0.0,
+            slope: 0.5,
+        };
+        assert!(Surface::Sphere { f, r: 5.0 }.is_even_at(along(f.o, f.z, 5.0)));
+        assert!(arc(0.0).is_even_at(along(f.o, f.z, 5.0)));
+        assert!(!arc(-3.0).is_even_at(along(f.o, f.z, 4.0)));
+        assert!(!cone.is_even_at(f.o));
+        assert!(!Surface::Plane(f).is_even_at(f.o));
     }
 
     /// A circle turned about an axis beside it is a ring, whose distance has a

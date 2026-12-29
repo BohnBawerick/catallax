@@ -1518,6 +1518,20 @@ impl Cuts<'_> {
         }
     }
 
+    /// The points that a part of a face has of its face. One where the surface is
+    /// even bounds nothing: it stands for the boundary of a whole ball, and a part
+    /// with a boundary of its own does without.
+    fn tips(&self, region: &Region) -> Vec<usize> {
+        let surface = &self.work.reads[region.side].solid.faces[region.face].surface;
+        let bounds = |p: &usize| !surface.is_even_at(self.work.vertices[*p].p);
+        let all = region.points.iter().copied();
+        if region.loops.is_empty() {
+            all.collect()
+        } else {
+            all.filter(bounds).collect()
+        }
+    }
+
     /// A part of a face as a face.
     fn face(&self, region: &Region) -> Face {
         Face {
@@ -1534,7 +1548,7 @@ impl Cuts<'_> {
                         .collect()
                 })
                 .collect(),
-            points: region.points.clone(),
+            points: self.tips(region),
             ..self.work.reads[region.side].solid.faces[region.face].clone()
         }
     }

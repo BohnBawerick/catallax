@@ -668,6 +668,7 @@
   "catallax-mesh pole_caps::a_rim_close_by_a_pole_or_a_point_is_drawn_round_it": 15,
   "catallax-mesh pole_caps::a_wedge_of_a_ball_turns_at_its_poles_by_its_own_angle": 2.5,
   "catallax-mesh preview::cut::tests::the_way_between_holes_is_clear_and_costs_what_the_holes_do": 7.5,
+  "catallax-mesh preview::region::tests::a_cell_many_times_round_is_cut_by_its_turns": 41.4,
   "catallax-mesh preview::table::every_turning_face_is_drawn_as_its_part_by_the_fitted_route": 5,
   "catallax-mesh preview::table::every_turning_face_is_drawn_as_its_part_by_the_native_route": 61,
   "catallax-mesh preview::table::every_turning_face_is_drawn_as_its_part_from_its_file": 183.8,

@@ -450,9 +450,7 @@ fn admit_prepared(
         .iter()
         .map(|_| BodyOutcome::retained())
         .collect();
-    let recorded = parsed
-        .recorded_tolerance(&source.mm_per_unit)
-        .map(|record| record.tolerance_mm);
+    let recorded = parsed.recorded_tolerance(&source.mm_per_unit);
     let before = current_operation_work().used;
     let mut native = admission::admit(
         Arc::clone(&parsed),
@@ -805,7 +803,7 @@ mod tests {
         let source = box_step(BoxFixture::new(["2", "3", "4"]));
         let recorded = source.replace(
             "'synthetic'",
-            "'catallax numerical approximate;source_tolerance_mm=0.000001'",
+            "'catallax numerical approximate','catallax recorded tolerance;rounding_error_mm=0;recorded_tolerance_mm=0.000001'",
         );
         for source in [source, recorded] {
             let before = crate::part21::parse_count();

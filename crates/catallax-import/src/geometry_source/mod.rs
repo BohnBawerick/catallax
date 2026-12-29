@@ -135,7 +135,7 @@ impl ParsedStep {
     pub(crate) fn recorded_tolerance(
         &self,
         scale: &catallax_numbers::Rational,
-    ) -> Option<crate::recorded::RecordedTolerance> {
+    ) -> Option<catallax_numbers::Rational> {
         self.source
             .written_tolerance
             .as_ref()?

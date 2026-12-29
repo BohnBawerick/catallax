@@ -842,7 +842,7 @@ pub fn import_step(
         source,
         angles,
         AdmissionPolicy::Repair,
-        recorded.as_ref().map(|record| &record.tolerance_mm),
+        recorded.as_ref(),
         dec,
     )?;
     if imported.bodies.is_empty() {
@@ -906,7 +906,7 @@ pub(crate) fn import_written(
             angles,
             &[Round::Recorded],
             None,
-            Some(&recorded.tolerance_mm),
+            Some(&recorded),
             Some(written),
             dec,
         )
@@ -1241,7 +1241,7 @@ pub(crate) fn admit_again(
         source,
         angles,
         AdmissionPolicy::Opening(needed),
-        recorded.as_ref().map(|record| &record.tolerance_mm),
+        recorded.as_ref(),
         dec,
     )
 }

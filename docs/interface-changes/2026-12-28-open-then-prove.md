@@ -22,6 +22,7 @@ Removed:
 - The questions about small gaps: `propose`, `propose_source`, `ImportOptions`, `Proposal`, `ProposalSet`, `Decision`, `Disposition`, `GapKind`, `Approval`, `Change`, `Imported::left_open`, `RepairRecord::changes`, `AUTO_CAP_MM` and `OLDER_REPAIR_FORMATS`.
 - From the recipe: `decisions` of `import_step` and `import_iges`, and the same field of `StepReplacement` and `StepFileReplacement`. The refusals `import.left-open` and `import.iges-repair-decisions`.
 - `ImportRefusal::IncidenceGap` with `measure_incidence`.
+- `recorded::RecordedField` and `RecordedTolerance`. `recorded_tolerance` returns the millimetres alone, and a file whose header has no record of its tolerance is measured.
 
 Signatures: `apply(model, source, name, step)`, `apply_source(model, format, source, name, step)`, `apply_solid(model, format, source, solid, name, step)`, `rebuild(model, source, record, step)` and `rebuild_source(model, format, source, record, step)`.
 

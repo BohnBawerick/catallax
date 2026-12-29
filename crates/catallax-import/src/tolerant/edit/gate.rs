@@ -241,7 +241,7 @@ pub(super) fn read_back(
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
     // What the file says its edges and corners are off by at the most.
     let stated = crate::recorded::recorded_tolerance(bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let sha256 = crate::sha256_hex(bytes);
     let native =
         admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
@@ -1638,7 +1638,7 @@ pub(super) fn judge_read(
     if let (Some(read), Some(kept)) = (&read, &kept) {
         // What the file says its edges and corners are off by at the most.
         let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-            .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+            .map_or(0.0, |recorded| recorded.to_f64_nearest());
         shape(read, &own, stated, &mut judged, dec)?;
         agree(read, &names, &probes, stated, dec)?;
     }
@@ -1688,7 +1688,7 @@ pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal>
         )));
     }
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
     shape(
         &read,
@@ -1756,7 +1756,7 @@ pub(super) fn moved(
     back.check_closed()
         .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
-        .map_or(0.0, |recorded| recorded.tolerance_mm.to_f64_nearest());
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
     agree(&read, &names, &probes, stated, dec)?;
     let reach = |tol: f64| tol + stated + 4.0 * JOIN;

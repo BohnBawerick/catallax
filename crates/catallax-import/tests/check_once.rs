@@ -9,7 +9,7 @@ mod fixture;
 #[path = "common/topped_tube.rs"]
 mod topped_tube;
 use catallax_import::{
-    recorded::{RecordedField, recorded_tolerance},
+    recorded::recorded_tolerance,
     sha256_hex,
     tolerant::{
         admission::{TolerantImport, import_step},
@@ -555,8 +555,7 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
 /// the file records.
 fn reopened_at(bytes: &[u8], recorded: &Rational, what: &str) {
     let read = recorded_tolerance(bytes).unwrap_or_else(|| panic!("{what}: no record"));
-    assert_eq!(&read.tolerance_mm, recorded, "{what}");
-    assert_eq!(read.field, RecordedField::Recorded, "{what}");
+    assert_eq!(&read, recorded, "{what}");
     let (held, record) = stored(bytes);
     assert_eq!(record.as_ref(), Some(recorded), "{what}");
     let recorded = recorded.to_f64_nearest().to_bits();
@@ -638,16 +637,14 @@ fn a_scaled_file_is_reopened_at_the_scale_of_its_length_unit() {
     assert_eq!(import.bodies()[0].recorded_tolerance_mm(), Some(&recorded));
 }
 
-/// SolidDraft's STEP export of the owner's pocket rim rounded at R2, written
-/// before check once: 19 faces, torus strips and fitted spline cuts. Its
-/// stamp holds the limit its written values were admitted under.
+/// SolidDraft's STEP export of the owner's pocket rim rounded at R2: 19
+/// faces, torus strips and fitted spline cuts. It records its tolerance.
 #[test]
 fn the_r2_rim_file_is_reopened_without_measuring_it_again() {
     let bytes =
         include_bytes!("../../catallax-mesh/tests/fixtures/reopened-rolling-ball-rim-r2.step");
     let read = recorded_tolerance(bytes).unwrap();
-    assert_eq!(read.tolerance_mm, q("1/10000000"));
-    assert_eq!(read.field, RecordedField::AdmittedLimit);
+    assert_eq!(read, q("1e-7"));
 
     let (opened, work) = open(bytes);
     let Some(BodyView::Tolerant {
@@ -658,7 +655,7 @@ fn the_r2_rim_file_is_reopened_without_measuring_it_again() {
         panic!("the rim opens as a native tolerant body");
     };
     let solid = &import.bodies()[index];
-    assert_eq!(solid.recorded_tolerance_mm(), Some(&read.tolerance_mm));
+    assert_eq!(solid.recorded_tolerance_mm(), Some(&read));
     assert_eq!(solid.counts().faces, 19);
     let evidence = import.evidence();
     assert!(

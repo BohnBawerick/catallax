@@ -1,6 +1,6 @@
 ISO-10303-21;
 HEADER;
-FILE_DESCRIPTION(('catallax numerical approximate;source=SolidDraft;source_tolerance_mm=1/10000000;source_checks=237;source_repairs=0;complete_body_bound=unestablished;max_scalar_rounding_error_mm=107280339/214748364800000000000000;max_direction_ratio_rounding_error=75024733791807/15066712328252780000000000000000;max_native_parameter_rounding_error=1710041377/3435973836800000000000000;max_weight_rounding_error=0'),'2;1');
+FILE_DESCRIPTION(('catallax numerical approximate;source=SolidDraft;source_tolerance_mm=1/10000000;source_checks=237;source_repairs=0;complete_body_bound=unestablished;max_scalar_rounding_error_mm=107280339/214748364800000000000000;max_direction_ratio_rounding_error=75024733791807/15066712328252780000000000000000;max_native_parameter_rounding_error=1710041377/3435973836800000000000000;max_weight_rounding_error=0','catallax recorded tolerance;rounding_error_mm=5e-16;recorded_tolerance_mm=1e-7'),'2;1');
 FILE_NAME('Owner pocket R2.step','1970-01-01T00:00:00',(''),(''),'catallax','catallax','');
 FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
 ENDSEC;

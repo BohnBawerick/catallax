@@ -1,7 +1,11 @@
 """What counts as a worse answer, and what a branch may not quietly change."""
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import guard
+import truth
 
 SOLID = {'is': 'exact', 'solids': 1, 'volume': 1000.0, 'within': 0.5, 'closed': 'closed', 'reopen': 'exact',
          'read': True}
@@ -46,6 +50,22 @@ class Stuck(unittest.TestCase):
         self.assertEqual(guard.stuck(parts, slow_machine), [])
         self.assertEqual(len(guard.stuck(parts, {**slow_machine, 'c': 400.0})), 1)
         self.assertEqual(guard.stuck({'a': [{'step': 'open', 'cpu': 1}]}, {'a': 5.0}), [])
+
+
+class SavedFiles(unittest.TestCase):
+    def test_a_file_that_stops_the_judge_costs_no_other_its_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            judge = Path(folder) / 'judge.py'
+            judge.write_text('import json, os, signal, sys\n'
+                             'for path in json.loads(sys.argv[2]):\n'
+                             '    if path in ("ABRT", "XCPU"):\n'
+                             '        os.kill(os.getpid(), getattr(signal, "SIG" + path))\n'
+                             '    print("@" + json.dumps([path, 5.0]), flush=True)\n')
+            with mock.patch.object(truth, '__file__', str(judge)):
+                read = truth.file_volumes(['a', 'ABRT', 'b', 'XCPU', 'c'])
+        self.assertEqual(read, {'a': 5.0, 'ABRT': 0.0, 'b': 5.0, 'XCPU': None, 'c': 5.0})
+        self.assertIn('does not finish', guard.worse(SOLID, changed(file=None))[0])
+        self.assertIn('reads 0', guard.worse(SOLID, changed(file=0.0))[0])
 
 
 class Truth(unittest.TestCase):

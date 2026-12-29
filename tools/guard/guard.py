@@ -73,11 +73,12 @@ def worse(old, new, truth=None, fault=False):
         if not right and not (fault and same):
             wrong = [f"wrong volume {new['volume']:.9g}, outside measure gives {truth:.9g}"]
     if built(new) and misread(new, truth):
-        unchanged = (built(old) and 'file' in old and abs(new['file'] - old['file'])
+        read = new['file'] is not None
+        unchanged = (read and built(old) and old.get('file') is not None and abs(new['file'] - old['file'])
                      <= old['within'] + TRUTH_SHARE * abs(old['file']))
         if not (fault and unchanged):
-            read, expected = misread(new, truth)
-            wrong.append(f'the saved file reads {read:.9g} in OpenCASCADE, not {expected:.9g}')
+            wrong.append('the saved file reads {:.9g} in OpenCASCADE, not {:.9g}'.format(*misread(new, truth))
+                         if read else 'OpenCASCADE does not finish reading the saved file')
     if not built(old):
         return wrong
     if not built(new):
@@ -227,8 +228,8 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
         for answer in found.values():
             files = answer.pop('files', None)
             if files:
-                # A file that cannot be read holds nothing.
-                answer['file'] = float(f"{sum(read.get(name, 0.0) for name in files):.10g}")
+                volumes = [read[name] for name in files]
+                answer['file'] = None if None in volumes else float(f'{sum(volumes):.10g}')
     for name in steps:
         if name not in found:
             # A file that does not open answers for every step on it.

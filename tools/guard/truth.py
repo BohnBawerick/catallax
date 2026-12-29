@@ -14,6 +14,8 @@ import concurrent.futures
 import json
 import math
 import re
+import resource
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +24,8 @@ import guard
 
 # One part's steps. OpenCASCADE's offsets can run without end.
 TIMEOUT = 420
+# The processor seconds it has for one saved file. The slowest listed one takes about 80.
+READING = 300
 
 
 class Judge:
@@ -410,11 +414,16 @@ def read_files(paths):
     from OCP.Message import Message, Message_Printer
     Message.DefaultMessenger_s().RemovePrinters(Message_Printer.get_type_descriptor_s())
     for path in paths:
+        # Processor time, not the clock: other parts share the machine.
+        used = resource.getrusage(resource.RUSAGE_SELF)
+        limit = int(used.ru_utime + used.ru_stime) + READING
+        resource.setrlimit(resource.RLIMIT_CPU, (limit, resource.getrlimit(resource.RLIMIT_CPU)[1]))
         try:
             found = volume(Judge(path).shape)
         except Exception as error:
+            # A file that cannot be read holds nothing.
             print(f'{path}: {error}', file=sys.stderr)
-            continue
+            found = 0.0
         sys.stdout.write(f'@{json.dumps([path, found])}\n')
         sys.stdout.flush()
 
@@ -437,8 +446,17 @@ def judged(job):
 
 
 def file_volumes(paths):
-    """{path: volume} of saved files. A file OpenCASCADE cannot read is left out."""
-    return apart('--read', paths)
+    """{path: volume} of saved files: zero for one OpenCASCADE cannot read or crashes on, and
+    none for one it does not finish. Such a file costs no other its reading."""
+    found, left = {}, list(paths)
+    while left:
+        done = subprocess.run([sys.executable, __file__, '--read', json.dumps(left)], capture_output=True)
+        found.update(json.loads(line[1:]) for line in done.stdout.decode(errors='replace').splitlines()
+                     if line.startswith('@'))
+        left = [path for path in left if path not in found]
+        if left:
+            found[left.pop(0)] = None if done.returncode == -signal.SIGXCPU else 0.0
+    return found
 
 
 def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):

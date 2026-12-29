@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
 
+use super::boolean::JOIN;
 use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
     dot, mul, norm, unit,
@@ -464,6 +465,7 @@ fn trace(
         }
     });
     let inside = |t: f64| t.clamp(a + short[0], b - short[1]);
+    let shape = super::outline::Shape::of(surface);
     // How fast the place on the face moves along the edge, before and after a
     // parameter. The edge's own curve may turn a corner at a knot.
     let pace = |t: f64, uv: Uv| -> [Uv; 2] {
@@ -728,7 +730,6 @@ fn trace(
     // An end at a pole is on the side of the parameters that is the pole, to the
     // last digit. A path that stopped short of it would leave a small circle round
     // the pole open.
-    let shape = super::outline::Shape::of(surface);
     let last = nodes.len() - 1;
     for (k, t) in [(0, a), (last, b)] {
         let p = e.curve.point(t);
@@ -739,8 +740,15 @@ fn trace(
             nodes[k].p[fixed] = value;
         }
     }
-    // Each round halves what is not close enough, down to any corner.
-    for _ in 0..24 {
+    // Each round halves what is not close enough, down to any corner: as many
+    // as part a metre into stretches of [`JOIN`], and some over. A crease or a pole takes
+    // one more place each round. Where all of a stretch is off its face the places double,
+    // and no halving ends that.
+    for round in 0..36 {
+        if nodes.len() > PLACES {
+            break;
+        }
+        let mut lost = false;
         let fit = Spline::hermite(&moving(settled(&nodes, |t| e.curve.point(t))));
         let mut more = Vec::with_capacity(nodes.len());
         let mut grown = false;
@@ -757,9 +765,19 @@ fn trace(
             // Over a crease of the surface the nearest place jumps from one
             // side to the other, and no path follows it. Over a stretch with no
             // length to speak of, the path may cross as it likes, as near to
-            // the edge as the written file has to be ([`super::gate`]).
+            // the edge as the edge is to its faces. Where the stretch is one
+            // place, no halving brings it nearer, and it has to be as near as
+            // the written file is held to ([`super::gate`]). A pole is no crease: beside
+            // one, a path that crosses as it likes may go round it the wrong way.
             let [from, to] = [pair[0].t, pair[1].t].map(|t| e.curve.point(t));
-            let short = dist(from, to) <= SHORT;
+            let long = dist(from, to);
+            let mut poles = shape.poles.iter();
+            let beside_pole = poles.any(|(pole, ..)| dist(*pole, from) < SHORT);
+            let reach = match long {
+                long if long > SHORT => 0.0,
+                long if long > JOIN || beside_pole => 1.5 * e.tol,
+                _ => 1.5 * solid.tolerance(),
+            };
             let off = [0.25, 0.5, 0.75].into_iter().any(|s| {
                 let (t, seed) = between(s);
                 let uv = fit.at(t).0;
@@ -768,17 +786,22 @@ fn trace(
                     (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
                 let at = surface.point(uv);
                 turned
-                    || dist(at, surface.point(foot)) > CLOSE
-                        && !(short && dist(at, e.curve.point(t)) <= 1.5 * e.tol)
+                    || dist(at, surface.point(foot)) > CLOSE && dist(at, e.curve.point(t)) > reach
             });
             if off {
                 let (t, seed) = between(0.5);
                 more.push(node(t, read(t, seed)));
                 grown = true;
+                // A turn about a pole within less than this is one that another reader
+                // of the file does not follow.
+                lost |= beside_pole && round >= 23;
             }
         }
         more.push(nodes[nodes.len() - 1]);
         dec.charge_work(4 * (more.len() - nodes.len()) as u64)?;
+        if lost {
+            break;
+        }
         if !grown {
             let mut fit = fit;
             if let Some(p) = patch {
@@ -1766,6 +1789,11 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     rows
 }
 
+/// How near a pole a point is taken for it, in millimetres.
+const POLE: f64 = 1e-6;
+/// The places that the path of an edge on its face goes through at most.
+const PLACES: usize = 1 << 16;
+
 fn pole_at(s: &Surface, p: V) -> bool {
     match s {
         Surface::Sphere { f, .. }
@@ -1773,9 +1801,9 @@ fn pole_at(s: &Surface, p: V) -> bool {
         | Surface::Torus { f, .. }
         | Surface::Revolution { f, .. } => {
             let l = f.local(p);
-            l[0].hypot(l[1]) < 1e-6
+            l[0].hypot(l[1]) < POLE
         }
-        Surface::Patch(patch) => patch.poles().iter().any(|pole| dist(*pole, p) < 1e-6),
+        Surface::Patch(patch) => patch.poles().iter().any(|pole| dist(*pole, p) < POLE),
         _ => false,
     }
 }
@@ -1799,4 +1827,71 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
         }
     }
     best.map(|b| b.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::solid::{Edge, Vertex};
+    use super::*;
+
+    /// A ball of 10 mm is cut by a plane that goes by its pole. The path of the circle
+    /// goes round the pole where the circle does, or there is none: one side bounds the
+    /// cap, the other all the rest.
+    #[test]
+    fn an_edge_that_goes_by_a_pole_goes_round_it_on_its_own_side() {
+        let axis = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
+        let ball = Surface::Sphere { f: axis, r: 10.0 };
+        let path = |beside: f64| {
+            let (s, c) = libm::sincos(0.5);
+            let away = 10.0 * c + beside;
+            let f = Frame::new(
+                [s * away, 0.0, c * away],
+                [s, 0.0, c],
+                Some([0.0, 1.0, 0.0]),
+            );
+            let r = (100.0 - away * away).sqrt();
+            let circle = Curve::circle(f.unwrap(), r);
+            let solid = Solid {
+                vertices: vec![Vertex {
+                    p: circle.point(0.0),
+                    tol: 1e-7,
+                }],
+                edges: vec![Edge {
+                    curve: std::sync::Arc::new(circle),
+                    range: [0.0, std::f64::consts::TAU],
+                    ends: [0, 0],
+                    tol: 1e-7,
+                }],
+                ..Solid::default()
+            };
+            let used = Use {
+                edge: 0,
+                forward: true,
+            };
+            let left = [0.0, 0.0, 1.0];
+            trace(
+                &ball,
+                &solid,
+                used,
+                None,
+                None,
+                left,
+                &mut Decider::default(),
+            )
+        };
+        for far in [1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9] {
+            for (beside, turns) in [(far, 0.0), (-far, 1.0)] {
+                let path = match path(beside) {
+                    Ok(path) => path,
+                    Err(refusal) => {
+                        assert!(far < 1e-5, "{beside:e}: {refusal:?}");
+                        continue;
+                    }
+                };
+                let [from, to] = [0.0, std::f64::consts::TAU].map(|t| path.at(t)[0]);
+                let went = (to - from).abs() / std::f64::consts::TAU;
+                assert!((went - turns).abs() < 1e-3, "{beside:e}: {went} turns");
+            }
+        }
+    }
 }

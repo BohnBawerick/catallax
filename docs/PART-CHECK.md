@@ -114,7 +114,8 @@ and the line takes `"truth_by":"none"` with a `"note"`.
 When the judge itself changes, `truth.py --again` computes the volumes it gave before
 anew and names those that moved. Give each such line a new `"why"`.
 
-Use `"url"` and `"sha256"` in place of `"file"` for a public file elsewhere.
+Use `"url"` and `"sha256"` in place of `"file"` for a public file elsewhere. An
+address that ends in `.gz` is unpacked, and the hash is that of the STEP file.
 A step of your own goes in `"steps"`, a recipe step on the import `part`.
 
 To cut a part, delete its lines but the `"open"` one and put

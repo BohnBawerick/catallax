@@ -13,6 +13,7 @@ its file comes from. See docs/PART-CHECK.md.
 """
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
@@ -164,6 +165,9 @@ def fetch(url, sha256, cache):
         try:
             data = urllib.request.urlopen(
                 urllib.parse.quote(url, safe=':/%?=&'), timeout=60).read()
+            # The hash is that of the STEP file, packed or not.
+            if url.endswith('.gz'):
+                data = gzip.decompress(data)
             if hashlib.sha256(data).hexdigest() != sha256:
                 raise ValueError('the file behind the address has another hash')
             temporary = path.with_suffix('.part')

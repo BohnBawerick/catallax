@@ -19,7 +19,7 @@ use super::{
     shell::settle,
     sides::Shared,
     tolerant::NativeChart,
-    turning::{Chord, Closure, Corners, Turning, closes, note_edge},
+    turning::{Chord, Closure, Corners, Turning, closes, note_edge, travelled},
     untie::Untied,
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
@@ -1114,7 +1114,19 @@ fn placed<'a>(
     let slack = ends.filter_map(|end| corners.get(&end));
     let slack = slack.fold(0.0, |most: f64, corner| most.max(corner.slack));
     let near = chart.project(mesh.positions[first], None, projection_target, dec)?;
-    let closure = Closure::of((periods, chart.limits()), slack, near);
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut loops = Vec::with_capacity(face.loops.len());
+    for own in &face.loops {
+        let uses = own.edges.iter().map(|edge| {
+            let next = names.len();
+            let place = *names.entry(edge.edge.as_str()).or_insert(next);
+            let nodes = shared[edge.edge.as_str()].nodes.iter();
+            let points = nodes.map(|(_, at)| mesh.positions[*at]);
+            (place, travelled(points, edge.forward))
+        });
+        loops.push(uses.collect());
+    }
+    let closure = Closure::of((periods, chart.limits()), slack, near).with_loops(loops.into_iter());
     let surface = Turning {
         carrier: &chart,
         closure: &closure,

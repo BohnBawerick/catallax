@@ -3,10 +3,11 @@ use std::{cell::RefCell, collections::BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use catallax_shapes::Curve;
-use catallax_topology::{BodyId, EdgeId, FaceId, Model, numerical::NumericalBody};
+use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Model, numerical::NumericalBody};
 
 use super::{
     imported::{Node, SurfaceSamples, push},
+    looking_out,
     places::Places,
     region::{Limits, Region, bends, control, draw, draw_other, failure},
     shell::settle,
@@ -82,6 +83,7 @@ pub(super) fn preview(
             ..options.clone()
         };
         match refund_on_refusal(|| within(body, &coarser, dec)) {
+            Ok(mesh) if body.kind() == BodyKind::Solid => return looking_out(mesh, &coarser),
             Ok(mesh) => return Ok(mesh),
             Err(reason) if limited(&reason) => {
                 limit.get_or_insert(reason);
@@ -344,7 +346,16 @@ pub(super) fn pass(
         let mut uses = face.loops.iter().flat_map(|trim| &trim.uses);
         let near = uses.find_map(|usage| Some(usage.samples.first()?.uv));
         let near = near.unwrap_or(face.bounds.map(|[low, _]| low));
-        let closure = Closure::of(*charts, tolerance, near);
+        let loops = face.loops.iter().map(|trim| {
+            let uses = trim.uses.iter().map(|usage| {
+                let row = &rows[usage.edge];
+                let points = usage.samples.iter();
+                let points = points.map(|sample| mesh.positions[row[sample.point]]);
+                (usage.edge, points.collect())
+            });
+            uses.collect()
+        });
+        let closure = Closure::of(*charts, tolerance, near).with_loops(loops);
         let surface = Turning {
             carrier,
             closure: &closure,

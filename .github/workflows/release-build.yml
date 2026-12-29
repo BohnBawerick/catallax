@@ -29,6 +29,7 @@ jobs:
     outputs:
       tag: ${{ steps.prepare.outputs.tag }}
       alpha: ${{ steps.prepare.outputs.alpha }}
+      previous: ${{ steps.prepare.outputs.previous }}
       evidence_run: ${{ steps.evidence.outputs.run }}
     steps:
       - uses: actions/checkout@v4
@@ -167,17 +168,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Generate release notes from merged pull requests
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           ALPHA: ${{ needs.plan.outputs.alpha }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
         run: |
           flags=()
-          if previous_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$TAG" 2>/dev/null); then
-            flags+=(-f "previous_tag_name=$previous_tag")
+          if [[ -n "$PREVIOUS" ]]; then
+            flags+=(-f "previous_tag_name=$PREVIOUS")
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
             -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" "${flags[@]}" \

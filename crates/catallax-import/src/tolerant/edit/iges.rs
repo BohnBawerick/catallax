@@ -264,7 +264,9 @@ pub(super) fn turned(curve: &Spline<3>, f: &Frame) -> Patch {
 
 impl Trace {
     /// The path over its edge's range in the parameters IGES gives the surface:
-    /// degrees for angles, and the way along the slant of a cone.
+    /// degrees for angles, and the way along the slant of a cone. A ring's first
+    /// parameter there is the angle round its tube, and the second the angle round its
+    /// axis, backwards (IGES 5.3, entity 198).
     fn flat(self, surface: &Surface, [a, b]: [f64; 2]) -> iges::Path {
         let turn = 1f64.to_degrees();
         let scale = match surface {
@@ -287,6 +289,9 @@ impl Trace {
         };
         for p in &mut path.controls {
             *p = [p[0] * scale[0], p[1] * scale[1]];
+            if matches!(surface, Surface::Torus { .. }) {
+                *p = [p[1], 360.0 - p[0]];
+            }
         }
         path
     }
@@ -374,8 +379,8 @@ mod tests {
 
     /// Every edge on a curved face has its path in the face's parameters, and at each
     /// parameter the path is where the edge's curve is as it is written: on a ball, a
-    /// cone and an ellipsoid of splines at an angle and on a round cone cut along an
-    /// ellipse, whole and hollow. A reader that finds the path itself takes the wrong
+    /// cone and an ellipsoid of splines at an angle, on a round cone cut along an
+    /// ellipse and on the quarter rings of a rod 0.15 mm across, whole and hollow. A reader that finds the path itself takes the wrong
     /// side of a seam or a pole.
     #[test]
     fn the_paths_of_a_curved_face_are_its_edges() {
@@ -400,6 +405,10 @@ mod tests {
             (
                 "a round cone cut across",
                 include_bytes!("../../../tests/fixtures/cut-cone-5-digit-axes.step"),
+            ),
+            (
+                "a tiny rod with rounded rims",
+                include_bytes!("../../../tests/fixtures/rounded-rod-tiny-occt.step"),
             ),
         ] {
             let dec = &mut Decider::default();
@@ -508,7 +517,11 @@ mod tests {
                                     along(*a, sub(*b, *a), f64::from(k) / 16.0)
                                 }
                             };
-                            let [u, v] = path.at(t).0;
+                            let mut at = path.at(t).0;
+                            if matches!(surface, Surface::Torus { .. }) {
+                                at = [360.0 - at[1], at[0]];
+                            }
+                            let [u, v] = at;
                             let off = dist(surface.point([u / unit[0], v / unit[1]]), on);
                             checked += 1;
                             if off > gap + 1e-5 {

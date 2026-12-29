@@ -40,4 +40,5 @@ jobs:
           -p catallax-numbers -p catallax-step -p catallax-field -p catallax-measure -p catallax-shapes
           --lib
       - name: Spline fillets and patch pairs at 1, 2 and 4 workers
-        run: cargo test --locked --release -p catallax-shapes --test suite -- spline_fillet:: patch_pair::
+        run: |
+          cargo test --locked --release -p catallax-shapes --test suite -- spline_fillet:: patch_pair::

@@ -668,7 +668,12 @@ pub fn weigh_opened(
     if let Some(side) = opened.unsure_side(index) {
         return Err(refuse("measure.side-not-sure", why(side)));
     }
-    opened.weighed(index, within, |dec| weigh_body(opened, index, within, dec), dec)
+    opened.weighed(
+        index,
+        within,
+        |dec| weigh_body(opened, index, within, dec),
+        dec,
+    )
 }
 
 fn weigh_body(

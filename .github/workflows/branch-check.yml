@@ -1,34 +1,58 @@
 name: branch check
-
 on:
   push:
     branches-ignore: [main, 'release/**']
-
 permissions:
   contents: read
-
 concurrency:
   group: branch-check-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
-
 jobs:
-  light:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - run: python3 -B ci/plant-faults.py --write
       - uses: ./.github/actions/rust-toolchain
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-          step-name: Set up Rust toolchain
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace -- -D warnings
-      - run: cargo build --locked -p catallax-cli --bins
+        with: {toolchain: stable}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - run: cargo build --locked --release -p catallax-cli -p catallax-features -p catallax-intersect --bins --example guard_probe --example ssi_case
+      - run: cargo nextest archive --locked --workspace --release --archive-file "$RUNNER_TEMP/lab/tests.tar.zst"
+      - run: |
+          cp target/release/catallax-verify target/release/examples/guard_probe target/release/examples/ssi_case "$RUNNER_TEMP/lab/"
+          ls -l "$RUNNER_TEMP/lab"
+      - uses: actions/upload-artifact@v4
+        with: {name: lab, path: '${{ runner.temp }}/lab', compression-level: 0, retention-days: 3}
+  run:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: {shard: [1, 2, 3, 4, 5, 6]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust-toolchain
+        with: {toolchain: stable}
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.148}
+      - uses: actions/download-artifact@v4
+        with: {name: lab, path: '${{ runner.temp }}/lab'}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/occt"
+          "$RUNNER_TEMP/occt/bin/pip" install cadquery-ocp==8.0.1.1.0
+      - run: |
+          mkdir -p target/release/examples
+          cp "$RUNNER_TEMP/lab/catallax-verify" target/release/
+          cp "$RUNNER_TEMP/lab/guard_probe" "$RUNNER_TEMP/lab/ssi_case" target/release/examples/
+          chmod +x target/release/catallax-verify target/release/examples/*
+          PATH="$RUNNER_TEMP/occt/bin:$PATH" "$RUNNER_TEMP/occt/bin/python" -B ci/run-faults.py "$RUNNER_TEMP/lab/tests.tar.zst" "$RUNNER_TEMP/found.json" --shard ${{ matrix.shard }}/6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'found-${{ matrix.shard }}', path: '${{ runner.temp }}/found.json', retention-days: 14}

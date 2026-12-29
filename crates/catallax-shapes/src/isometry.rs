@@ -297,6 +297,7 @@ impl Isometry {
             }),
             Surface::EllipticCylinder(s) => Surface::EllipticCylinder(self.elliptic_cylinder(s)),
             Surface::BSpline(s) => Surface::BSpline(s.mapped(self)),
+            Surface::Charted(s) => Surface::Charted(s.mapped(self)),
         }
     }
 
@@ -309,7 +310,7 @@ impl Isometry {
     }
 
     /// The normal of a turning direction. A reflection reverses the turn.
-    fn axial(&self, n: &Vector3) -> Vector3 {
+    pub(crate) fn axial(&self, n: &Vector3) -> Vector3 {
         let n = self.apply_vector(n);
         if self.reversing {
             n.scaled(&Real::from_i64(-1))

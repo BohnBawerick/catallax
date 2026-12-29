@@ -396,6 +396,14 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "EquationCells",
         Kind::Uncharged,
     ),
+    // The binary64 form of a curve or a surface. Every reader is charged its
+    // price where it asks, and the fill is an `uncharged_memo`.
+    ("catallax-shapes/src/store.rs", "CurveCell", Kind::Uncharged),
+    (
+        "catallax-shapes/src/store.rs",
+        "SurfaceCell",
+        Kind::Uncharged,
+    ),
     // The surface of one edge's gap search, which lives and dies in that
     // search. Its owner charges what it has read.
     (
@@ -408,6 +416,12 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "read",
         Kind::PerThread,
     ),
+    // A face as one check of a body reads it: its places and its finer outlines are
+    // found when they are asked for, and the reading ends with the check. The count
+    // of what a line looked at is charged by whoever drew the line.
+    ("catallax-topology/src/lines.rs", "looked", Kind::PerThread),
+    ("catallax-topology/src/region.rs", "finer", Kind::PerThread),
+    ("catallax-topology/src/region.rs", "spots", Kind::PerThread),
     // Local to one moment computation, never shared.
     (
         "catallax-shapes/src/rolling_envelope/moments.rs",

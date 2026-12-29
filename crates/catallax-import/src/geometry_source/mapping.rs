@@ -132,6 +132,16 @@ impl ParsedStep {
         let Geometry::Curve(curve) = self.geometry(id, dec)? else {
             return Err(invalid("expected a spline curve"));
         };
+        self.spline_curve_of(curve, scales, dec)
+    }
+
+    /// [`Self::spline_curve`] of a declaration that is read already.
+    pub(crate) fn spline_curve_of(
+        &self,
+        curve: Curve,
+        scales: &[Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<RationalSplineCurve, MappingError> {
         let (degree, knots, ids, weights, written) = match curve {
             Curve::BSpline(s) => (
                 s.degree,
@@ -183,6 +193,16 @@ impl ParsedStep {
         let Geometry::Surface(Surface::BSpline(s)) = self.geometry(id, dec)? else {
             return Err(invalid("expected a spline surface"));
         };
+        self.spline_surface_of(&s, length_mm, dec)
+    }
+
+    /// [`Self::spline_surface`] of a declaration that is read already.
+    pub(crate) fn spline_surface_of(
+        &self,
+        s: &SplineSurface,
+        length_mm: &Rational,
+        dec: &mut Decider,
+    ) -> Result<RationalSplineSurface, MappingError> {
         let count = [s.controls.len(), s.controls.first().map_or(0, Vec::len)];
         if s.controls.iter().any(|row| row.len() != count[1]) {
             return Err(invalid("ragged spline control grid"));

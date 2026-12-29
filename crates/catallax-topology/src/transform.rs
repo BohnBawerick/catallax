@@ -24,8 +24,19 @@ struct Copy<'a, F> {
     // Replaced edges whose replacement runs against the source edge.
     reversed: BTreeSet<EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
+    // Curves, surfaces and edges the caller put in the place of others. What
+    // was stored in the parameters of the others does not hold on them.
+    replaced: Replaced,
     // Names that take the place of the source's own.
     names: Names,
+}
+
+/// Source objects that a copy has others for.
+#[derive(Default)]
+struct Replaced {
+    surfaces: BTreeSet<SurfaceId>,
+    curves: BTreeSet<CurveId>,
+    edges: BTreeSet<EdgeId>,
 }
 
 /// Names by source face and edge.
@@ -164,6 +175,11 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             end,
             tolerance: edge.tolerance,
         });
+        if !self.replaced.curves.contains(&edge.curve)
+            && let Some(range) = self.model.edge_range(id).cloned()
+        {
+            self.model.store_edge_range(mapped, range);
+        }
         let constructions = match self.names.edges.remove(&id) {
             Some(names) => names,
             None => self
@@ -180,7 +196,22 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         self.edges.insert(id, mapped);
         mapped
     }
-    fn loop_(&mut self, id: LoopId) -> LoopId {
+    /// The copy of a trace for the image of the surface it is drawn on.
+    fn trace(&self, id: CoedgeId, surface: SurfaceId) -> Option<Trace> {
+        let edge = self.model.coedge(id).edge;
+        if self.replaced.surfaces.contains(&surface)
+            || self.replaced.edges.contains(&edge)
+            || self.replaced.curves.contains(&self.model.edge(edge).curve)
+        {
+            return None;
+        }
+        let trace = self.model.trace(id)?;
+        Some(match &self.mover {
+            Some(mover) => trace.moved(self.model.geom().surface(surface), mover.map()),
+            None => trace.clone(),
+        })
+    }
+    fn loop_(&mut self, id: LoopId, surface: SurfaceId) -> LoopId {
         let lp = self.model.loop_(id).clone();
         let lp = match lp {
             Loop::Vertex(v) => Loop::Vertex(self.vertex(v)),
@@ -199,7 +230,12 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
                             } else {
                                 coedge.sense
                             };
-                            self.model.add_coedge(Coedge { edge, sense })
+                            let trace = self.trace(id, surface);
+                            let mapped = self.model.add_coedge(Coedge { edge, sense });
+                            if let Some(trace) = trace {
+                                self.model.store_trace(mapped, trace);
+                            }
+                            mapped
                         })
                         .collect(),
                 )
@@ -222,7 +258,11 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
                 .collect(),
         };
         let surface = self.surface(face.surface);
-        let loops = face.loops.iter().map(|l| self.loop_(*l)).collect();
+        let loops = face
+            .loops
+            .iter()
+            .map(|l| self.loop_(*l, face.surface))
+            .collect();
         for lp in &face.loops {
             match self.model.loop_(*lp).clone() {
                 Loop::Vertex(v) => {
@@ -251,16 +291,17 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
         }
         // This band's normal follows its tensor chart, which reflection
         // reverses. Reverse the face sense to retain its material-outward side.
-        let sense = if self.reversing()
-            && matches!(
-                self.model.geom().surface(face.surface),
-                Surface::BSpline(
-                    SplineSupport::LinearFillet(_)
-                        | SplineSupport::BezierExtrusion(_)
-                        | SplineSupport::RationalPatch(_)
-                        | SplineSupport::RationalAtlas(_)
-                )
-            ) {
+        let turns = match self.model.geom().surface(face.surface) {
+            Surface::BSpline(
+                SplineSupport::LinearFillet(_)
+                | SplineSupport::BezierExtrusion(_)
+                | SplineSupport::RationalPatch(_)
+                | SplineSupport::RationalAtlas(_),
+            ) => true,
+            given @ Surface::Charted(_) => given.mirrored_parameters() == [false; 2],
+            _ => false,
+        };
+        let sense = if self.reversing() && turns {
             reverse(face.sense)
         } else {
             face.sense
@@ -415,6 +456,7 @@ fn copied(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        replaced: Replaced::default(),
         names: Names::default(),
     };
     copy.body(body)
@@ -433,6 +475,11 @@ pub fn substituted_body(
     points: BTreeMap<PointId, PointId>,
 ) -> BodyId {
     model.body(body);
+    let replaced = Replaced {
+        surfaces: surfaces.keys().copied().collect(),
+        curves: curves.keys().copied().collect(),
+        edges: BTreeSet::new(),
+    };
     let mut copy = Copy {
         model,
         mover: None,
@@ -444,6 +491,7 @@ pub fn substituted_body(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        replaced,
         names: Names::default(),
     };
     copy.body(body)
@@ -472,6 +520,11 @@ pub fn rejoined_body(
         model.chart_expansion(body).is_none(),
         "a rejoined copy keeps no chart expansion"
     );
+    let replaced = Replaced {
+        surfaces: BTreeSet::new(),
+        curves: curves.keys().copied().collect(),
+        edges: edges.keys().copied().collect(),
+    };
     let mut copy = Copy {
         model,
         mover: None,
@@ -483,6 +536,7 @@ pub fn rejoined_body(
         edges,
         reversed,
         faces: BTreeMap::new(),
+        replaced,
         names: Names::default(),
     };
     let copied = copy.body(body);
@@ -547,6 +601,7 @@ pub(crate) fn placed_copy(
         edges: BTreeMap::new(),
         reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
+        replaced: Replaced::default(),
         names,
     };
     copy.body(source)

@@ -8,6 +8,7 @@ use catallax_recipe::Role;
 use catallax_topology::FaceStyle;
 
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
+use super::outline::reaches_tip;
 use super::solid::{Read, Solid, Use};
 use super::taken::seams;
 use super::write::{Trace, lumps, outer_loop, paths, ready, surface_written};
@@ -46,8 +47,10 @@ pub(crate) fn body(
     }
     seams(&mut solid, dec)?;
     // The boundaries and their paths are those of the STEP file. A reader that is
-    // left to find a path itself takes the wrong side of a seam, or of a pole.
-    let mut solid = ready(&solid, dec)?.0;
+    // left to find a path itself takes the wrong side of a seam, or of a pole. Only
+    // the face of a cone that goes up to the tip is left as it is, with no path: no
+    // path ends for sure where such an edge does, and every reader knows the tip.
+    let mut solid = ready(&solid, false, dec)?.0;
     for i in 0..solid.faces.len() {
         solid.faces[i].surface = Arc::new(surface_written(&solid, i));
     }
@@ -66,7 +69,8 @@ pub(crate) fn body(
             forward: u.forward,
             path,
         };
-        loops.push(if matches!(*face.surface, Surface::Plane(_)) {
+        let plain = matches!(*face.surface, Surface::Plane(_)) || reaches_tip(&solid, i);
+        loops.push(if plain {
             (face.loops.iter())
                 .map(|row| row.iter().map(|u| used(u, None)).collect())
                 .collect()
@@ -468,7 +472,8 @@ mod tests {
                         wrong.push(format!("{name}, {kind}: a face without an edge"));
                     }
                     for used in face.loops.iter().flatten() {
-                        let (edge, path) = (&body.edges[used.edge], used.path.as_ref().unwrap());
+                        let edge = &body.edges[used.edge];
+                        let path = used.path.as_ref().expect("a path");
                         let path = Spline::<2> {
                             degree: path.degree,
                             knots: path.knots.clone(),

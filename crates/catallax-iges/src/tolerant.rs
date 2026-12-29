@@ -118,7 +118,8 @@ pub struct Use {
     pub edge: usize,
     /// Whether it is travelled forward.
     pub forward: bool,
-    /// Its path on the surface, along the edge and not the use; none on a plane.
+    /// Its path on the surface, along the edge and not the use; none on a plane, and
+    /// none where it is not known for sure.
     pub path: Option<Path>,
 }
 

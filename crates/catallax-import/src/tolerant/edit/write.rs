@@ -1173,15 +1173,20 @@ pub(crate) fn lumps(
 }
 
 /// The solid with its edges and boundaries as a file has them, and the face that
-/// each of its faces is, or is a part of.
-pub(crate) fn ready(solid: &Solid, dec: &mut Decider) -> Result<(Solid, Vec<usize>), Refusal> {
+/// each of its faces is, or is a part of. A cone's face that goes up to the tip gets a
+/// seam only where `tips` says so.
+pub(crate) fn ready(
+    solid: &Solid,
+    tips: bool,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<usize>), Refusal> {
     // A part that was opened and not cut may have such an edge too.
     let mut solid = solid.clone();
     solid.part_closed();
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
     let faces = solid.faces.len();
-    let sources = super::outline::close(&mut solid, dec)?;
+    let sources = super::outline::close(&mut solid, tips, dec)?;
     if sources.len() > faces {
         // Parts of a face that touch at a corner are faces of their own now,
         // and where nothing else joins them round the corner they are two
@@ -1473,7 +1478,7 @@ pub(crate) fn paths(
 /// Writes the solid's shells as solids of one part, each void in the solid
 /// round it.
 pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
-    let (solid, sources) = ready(solid, dec)?;
+    let (solid, sources) = ready(solid, true, dec)?;
     let solid = &solid;
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;

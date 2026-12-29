@@ -52,21 +52,9 @@ fn edge(
     dec: &mut Decider,
 ) -> Result<Edge, Error> {
     let edge = &body.edges[index];
-    let source_curve = match id(&edge.name) {
-        Some(entity) => match reader.source().topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
-    };
-    let curve = match (source_curve, &edge.curve) {
-        (Some(entity), _) => reader.curve(entity, dec)?,
-        (None, Curve::Line(origin, direction)) => {
-            PlainCurve::line(point(origin)?.point_mm, point(direction)?.point_mm).map(Arc::new)
-        }
-        _ => None,
-    }
-    .ok_or_else(|| unread(&edge.name, "curve"))?;
+    let curve = reader
+        .curve_of(edge, dec)?
+        .ok_or_else(|| unread(&edge.name, "curve"))?;
     let ends = edge
         .vertices
         .map(|vertex| curve.project(vertices[vertex].point_mm, meter));

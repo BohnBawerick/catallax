@@ -254,6 +254,7 @@ pub(super) fn insert(
                         tolerance_mm: body.options.initial_mm.clone(),
                         source_range: None,
                         degenerate: true,
+                        redrawn: false,
                     });
                     evidence.native_trims.push(NativeTrim {
                         body: body.name.clone(),

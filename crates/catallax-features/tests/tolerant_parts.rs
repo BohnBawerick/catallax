@@ -10,6 +10,7 @@ use catallax_features::{
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
+use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
@@ -5507,4 +5508,59 @@ fn a_file_is_read_after_its_proofs_ran_out() {
     }
     assert!(short > 3, "the proofs ran out only {short} times");
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A U block turned in space, its corners written to every digit and the directions of
+/// its flats and edges to five. So its pocket floor leans from the floor's own corners
+/// by up to 0.0002 mm. A tool whose side goes through those corners cuts it all the same.
+#[test]
+fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
+    let part = part(include_bytes!("fixtures/u-block-5-digit-axes.step"));
+    // One corner is where the file has its three flats start.
+    let placed: Vec<f64> = (part.opened.bodies()[0].changes().iter())
+        .map(|change| match change {
+            HealingChange::CornerPlaced {
+                distance_upper_mm, ..
+            } => Rational::parse(distance_upper_mm).unwrap().to_f64_nearest(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(placed.len(), 15);
+    assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
+    // The edges go with their corners, so nothing is off its flats any more.
+    assert!(matches!(
+        part.opened.body(0),
+        Some(BodyView::Certified { .. })
+    ));
+    let tool = |at: [&str; 3]| {
+        json!({"id": "tool", "op": "block", "size": ["200", "200", "200"], "pose": {
+            "rotation": ["1", "0.39952486286338", "-0.12852536154201", "-0.05134907744454"],
+            "translation": at,
+        }})
+    };
+    let over = tool([
+        "-66.567174765604449",
+        "-71.345727802420839",
+        "-74.12508290792961",
+    ]);
+    let under = tool([
+        "-15.99246212192454",
+        "61.98760553091288",
+        "-214.3549679653999",
+    ]);
+    // The block is 30 by 40 by 20 mm, and the pocket 14 deep and 16 wide.
+    let (walls, floor) = ((30.0 * 40.0 - 30.0 * 16.0) * 14.0, 30.0 * 40.0 * 6.0);
+    for (name, tool, kind, expected) in [
+        ("keep the walls", &over, "intersect", walls),
+        ("take the walls off", &over, "subtract", floor),
+        ("keep the floor", &under, "intersect", floor),
+        ("take the floor off", &under, "subtract", walls),
+    ] {
+        let steps = [tool.clone(), boolean("cut", kind, "part", "tool")];
+        let result = part.tolerant(name, &steps);
+        assert_eq!(open_edges(&result), 0, "{name}");
+        // The floor leans by 0.0002 mm over 480 square millimetres.
+        let found = volume(&result);
+        assert!((found - expected).abs() < 0.3, "{name}: {found}");
+    }
 }

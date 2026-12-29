@@ -944,18 +944,25 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             // How many edges cross a border at `cut`, and how far the nearest
             // edge stays from it.
             let slack = 1e-6 * turn;
+            let ends = |path: &[f64]| {
+                [
+                    path.iter().copied().fold(f64::INFINITY, f64::min),
+                    path.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                ]
+            };
+            let across = |path: &[f64], cut: f64| {
+                let [low, high] = ends(path);
+                let first = cut + ((low - cut) / turn).ceil() * turn;
+                (0..)
+                    .map(|k| first + f64::from(k) * turn)
+                    .take_while(|at| *at <= high)
+                    .any(|at| at > low + slack && at < high - slack)
+            };
             let read = |cut: f64| -> (usize, f64) {
                 let mut crossed = 0;
                 let mut clear = f64::INFINITY;
                 for path in &paths {
-                    let low = path.iter().copied().fold(f64::INFINITY, f64::min);
-                    let high = path.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let first = cut + ((low - cut) / turn).ceil() * turn;
-                    let inside = (0..)
-                        .map(|k| first + f64::from(k) * turn)
-                        .take_while(|at| *at <= high)
-                        .any(|at| at > low + slack && at < high - slack);
-                    crossed += usize::from(inside);
+                    crossed += usize::from(across(path, cut));
                     clear = path
                         .iter()
                         .map(|x| ((x - cut) / turn - ((x - cut) / turn).round()).abs() * turn)
@@ -966,16 +973,23 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let into = |x: f64| from + (x - from).rem_euclid(turn);
             // A face that is cut open already has its seam at one value of this
             // parameter, as near as the file's tolerance lets it. The border goes
-            // there and nowhere else: from anywhere else it would cut the face.
+            // there: from anywhere else it would cut the face. Only where a loose
+            // corner lets another edge run past the seam does it go beside it.
             let near = 1e-3 * turn;
             let seam = uses.iter().zip(&paths).find_map(|(edge, path)| {
-                let low = path.iter().copied().fold(f64::INFINITY, f64::min);
-                let high = path.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let [low, high] = ends(path);
                 let twice = uses.iter().filter(|other| *other == edge).count() == 2;
-                (twice && high - low <= near).then(|| into(0.5 * (low + high)))
+                (twice && high - low <= near).then(|| (*edge, into(0.5 * (low + high))))
+            });
+            let seam = seam.and_then(|(edge, at)| {
+                let home = (at - from).min(to - at) <= near;
+                let cut = if home { from } else { at };
+                let clear = (uses.iter().zip(&paths))
+                    .all(|(other, path)| *other == edge || !across(path, cut));
+                clear.then_some((home, cut))
             });
             match seam {
-                Some(seam) if (seam - from).min(to - seam) <= near => continue,
+                Some((true, _)) => continue,
                 None if read(from).0 == 0 => continue,
                 _ => {}
             }
@@ -988,7 +1002,7 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
                 .map(|((crossed, _), cut)| (crossed, cut));
-            let Some((crossed, cut)) = seam.map(|seam| (0, seam)).or(best) else {
+            let Some((crossed, cut)) = seam.map(|(_, cut)| (0, cut)).or(best) else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();

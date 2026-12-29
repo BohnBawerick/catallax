@@ -444,9 +444,11 @@ impl<F: Clone, E> PreviewMesh<F, E> {
 mod tests {
     use super::*;
 
+    type Named = (Vec<P>, Vec<Triangle<u8>>, Vec<(u8, Range<usize>)>);
+
     /// A box of 3 x 2 x 1 with one corner listed twice, a hair apart, and a point on
     /// an edge of its lid that only the lid's side of it knows.
-    fn dented() -> (Vec<P>, Vec<Triangle<u8>>, Vec<(u8, Range<usize>)>) {
+    fn dented() -> Named {
         let at = |x: f64, y: f64, z: f64| [10.0 + x, 20.0 + y, 30.0 + z];
         let positions = vec![
             at(0., 0., 0.),

@@ -8,6 +8,83 @@ use catallax_recipe::Recipe;
 use catallax_shapes::Surface;
 use catallax_topology::Sense;
 
+/// A rod about an axis through the origin, turned by a rotation and moved.
+fn rod(id: &str, [radius, height]: [&str; 2], turn: &str, at: [&str; 3]) -> String {
+    let [x, y, z] = at;
+    format!(
+        r#"{{"id":"{id}","op":"cylinder","radius":"{radius}","height":"{height}",
+        "pose":{{"rotation":[{turn}],"translation":["{x}","{y}","{z}"]}}}}"#
+    )
+}
+
+/// A round bar less a round tool, viewed inside the default allowance. Gives the
+/// area of its flat faces, the number of triangles and the work.
+fn viewed(bar: &str, tool: &str) -> (f64, usize, u64) {
+    let recipe = format!(
+        r#"{{"format":"{}","name":"bar","result":"cut","steps":[{bar},{tool},
+        {{"id":"cut","op":"boolean","kind":"subtract","target":"bar","tool":"tool"}}]}}"#,
+        catallax_recipe::FORMAT,
+    );
+    let recipe = Recipe::parse(&recipe).unwrap();
+    let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+    let (view, work) = with_operation_budget(20_000_000, || {
+        let options = &PreviewOptions::default();
+        preview_mesh_body(&built.model, built.result, options, &mut Decider::default())
+    });
+    let view = view.unwrap_or_else(|refusal| panic!("{refusal:?} {work:?}"));
+    let flat = view.faces.iter().filter(|face| {
+        let surface = built.model.face(face.face).surface;
+        matches!(built.model.geom().surface(surface), Surface::Plane(_))
+    });
+    let flat = flat
+        .map(|face| area(&view.positions, &view.triangles[face.triangles.clone()]))
+        .sum();
+    (flat, view.triangles.len(), work.used)
+}
+
+const UPRIGHT: &str = r#""1","0","0","0""#;
+
+/// Two arcs of nearly one circle run on from one corner and part by 0.01 mm. Near
+/// the corner they are closer to each other than their chords are to them, and
+/// chords cross until they are fine enough. The coarser grid crosses them too.
+#[test]
+fn arcs_that_part_slowly_from_a_corner_are_drawn() {
+    let bar = rod("bar", ["10", "5"], UPRIGHT, ["0", "0", "0"]);
+    let round = rod("round", ["10.001", "15"], UPRIGHT, ["0.01", "0", "-5"]);
+    // The tool leaves the bar whole above y = 5, and a sliver below.
+    let tool = format!(
+        r#"{round},{{"id":"kept","op":"block","size":["40","40","25"],
+        "pose":{{"rotation":[{UPRIGHT}],"translation":["-20","5","-10"]}}}},
+        {{"id":"tool","op":"boolean","kind":"subtract","target":"round","tool":"kept"}}"#
+    );
+    let (flat, ..) = viewed(&bar, &tool);
+    let half = 75.0_f64.sqrt();
+    let ends = 2.0 * (100.0 * 0.5_f64.acos() - 5.0 * half);
+    let sliver = flat - ends - 2.0 * half * 5.0;
+    assert!((0.0..0.6).contains(&sliver), "{flat} {sliver}");
+}
+
+/// A bar cut flat along its length has edges as long as the bar, and a small hole
+/// across it. The wall keeps the columns it is laid out in, so its triangles are
+/// about as many as on the whole bar and not ten times that.
+#[test]
+fn a_hole_across_a_long_bar_with_a_flat_is_drawn_in_columns() {
+    let across = r#""1","1","0","0""#;
+    let tool = rod("tool", ["1.85", "60"], across, ["-3.1", "30", "507"]);
+    let bar = rod("round", ["10", "1100"], UPRIGHT, ["0", "0", "0"]);
+    let (_, whole, _) = viewed(&bar.replace("round", "bar"), &tool);
+    let flat = format!(
+        r#"{bar},{{"id":"side","op":"block","size":["40","40","1120"],
+        "pose":{{"rotation":[{UPRIGHT}],"translation":["-20","-37","-10"]}}}},
+        {{"id":"bar","op":"boolean","kind":"subtract","target":"round","tool":"side"}}"#
+    );
+    let (_, triangles, work) = viewed(&flat, &tool);
+    assert!(
+        work < 2_000_000 && triangles < 2 * whole,
+        "{triangles} {whole} {work}"
+    );
+}
+
 #[test]
 fn rounded_reference_plane_flange_has_an_early_preview() {
     flange(include_str!("fixtures/rounded-flange.json"));

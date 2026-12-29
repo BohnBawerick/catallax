@@ -29,6 +29,7 @@ use super::{
     admission,
     opened::{BodyView, OpenedStep},
 };
+use crate::geometry_source::AngleUnit;
 
 mod apart;
 mod blend;
@@ -123,9 +124,10 @@ impl EditSolid {
             }]
         };
         let mut solid = Solid::default();
+        let mut angles = None;
         for (index, source) in opened.source().bodies().iter().enumerate() {
             if only.is_none_or(|name| name == source.name()) {
-                solid.append(&opened_body(opened, index, &origin, dec)?);
+                solid.append(&opened_body(opened, index, &origin, &mut angles, dec)?);
             }
         }
         if solid.faces.is_empty() {
@@ -560,11 +562,14 @@ impl EditSolid {
     }
 }
 
-/// Reads one body of an opened file, whichever way it was opened.
+/// Reads one body of an opened file, whichever way it was opened. `angles` is
+/// the file's plane-angle unit once a body has needed it: finding it reads the
+/// whole file, however many bodies there are.
 fn opened_body(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
+    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     match opened.body(index) {
@@ -578,11 +583,11 @@ fn opened_body(
         ),
         Some(BodyView::Numerical(body)) => match numerical(body, origin, dec) {
             Err(refusal) if refusal.code == "tolerant.geometry" => {
-                source_part(opened, index, origin, dec)
+                source_part(opened, index, origin, angles, dec)
             }
             read => read,
         },
-        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, dec),
+        Some(BodyView::Certified { .. }) => source_part(opened, index, origin, angles, dec),
         Some(BodyView::Surfaces { .. }) | None => Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
@@ -620,8 +625,9 @@ pub fn write_iges<W: std::io::Write>(
     let mut bodies = Vec::new();
     // No reader keeps a resolution finer than this.
     let mut tolerance = 1e-9f64;
+    let mut angles = None;
     for index in 0..opened.bodies().len() {
-        let solid = opened_body(opened, index, &origin, dec)?;
+        let solid = opened_body(opened, index, &origin, &mut angles, dec)?;
         tolerance = tolerance.max(solid.tolerance());
         bodies.push(iges::body(
             &solid,
@@ -654,18 +660,22 @@ fn source_part(
     opened: &OpenedStep,
     index: usize,
     origin: &dyn Fn(&str) -> Vec<Origin>,
+    angles: &mut Option<AngleUnit>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     let parsed = opened
         .parsed_source()
         .ok_or_else(|| refuse("tolerant.open", "the file's own geometry was not kept"))?;
-    let (_, _, contexts) = parsed
-        .native_inventory(dec)
-        .map_err(|e| from_import(e.into()))?;
-    let angles = admission::source_angles(&contexts).map_err(from_import)?;
+    if angles.is_none() {
+        let (_, _, contexts) = parsed
+            .native_inventory(dec)
+            .map_err(|e| from_import(e.into()))?;
+        *angles = Some(admission::source_angles(&contexts).map_err(from_import)?);
+    }
+    let angles = angles.as_ref().expect("just read");
     let source = opened.source();
     let body = source.bodies()[index]
         .materialize(dec)
         .map_err(from_import)?;
-    read::source_body(&body, parsed, source.mm_per_unit(), &angles, origin, dec)
+    read::source_body(&body, parsed, source.mm_per_unit(), angles, origin, dec)
 }

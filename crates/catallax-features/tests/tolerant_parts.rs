@@ -30,6 +30,17 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
+/// The tolerance in millimetres that a result of either block states. The corner
+/// of the one is put where its three flats meet. The other keeps it, 0.003 mm off
+/// them, and says so.
+fn stated(which: &str) -> std::ops::Range<f64> {
+    if which == "numerical" {
+        0.0..1e-6
+    } else {
+        0.0029..0.01
+    }
+}
+
 struct Part {
     bytes: &'static [u8],
     sha256: String,
@@ -73,10 +84,18 @@ impl Part {
     }
 
     fn build(&self, steps: &[Value]) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
+        self.build_within(steps, 20_000_000)
+    }
+
+    fn build_within(
+        &self,
+        steps: &[Value],
+        allowance: u64,
+    ) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
         let recipe = self.recipe(steps);
         let files = ImportFiles::from([(self.sha256.clone(), self.bytes)]);
         let opened = OpenedFiles::from([(self.sha256.clone(), Arc::clone(&self.opened))]);
-        with_operation_budget(20_000_000, || {
+        with_operation_budget(allowance, || {
             evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut Decider::default())
         })
     }
@@ -192,7 +211,7 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             let result = part.tolerant(&format!("{which} {name}"), steps);
             let tolerance = result.tolerance_mm().to_f64_nearest();
             assert!(
-                (0.0029..0.01).contains(&tolerance),
+                stated(which).contains(&tolerance),
                 "{which} {name}: {tolerance}"
             );
             assert_eq!(result.opened().bodies().len(), lumps, "{which} {name}");
@@ -1627,7 +1646,8 @@ fn a_hole_goes_where_a_person_puts_it() {
             }
             let result = part.tolerant(&name, &[hole]);
             assert_eq!(result.opened().bodies().len(), 1, "{name}");
-            assert!(result.tolerance_mm().to_f64_nearest() > 0.0029, "{name}");
+            let tolerance = result.tolerance_mm().to_f64_nearest();
+            assert!(stated(which).contains(&tolerance), "{name}: {tolerance}");
             let solid =
                 EditSolid::of_opened(result.opened(), &id, None, &mut Decider::default()).unwrap();
             let found = whole - volume_along(&solid);
@@ -1906,7 +1926,7 @@ fn a_loose_part_writes_iges() {
         let mut file = Vec::new();
         let report = write_iges(opened, &appearance, &mut Decider::default(), &mut file).unwrap();
         assert_eq!((report.solids, report.faces), (1, faces));
-        assert!((0.0029..0.01).contains(&report.tolerance_mm));
+        assert!(stated("numerical").contains(&report.tolerance_mm));
         assert!(String::from_utf8_lossy(&file).contains("deviation not established"));
         let read = catallax_import::read_iges(&file).unwrap();
         assert_eq!(read.named_faces().count(), faces);
@@ -1915,13 +1935,12 @@ fn a_loose_part_writes_iges() {
     }
 }
 
-/// An exact part opened by the caller is built as it always was.
-#[test]
-fn an_exact_part_stays_exact() {
+/// A part of one step, opened from the file it is written to.
+fn exact_part(step: Value) -> Part {
     let recipe = Recipe::parse(
         &json!({
             "format": catallax_recipe::FORMAT, "name": "part",
-            "steps": [block("a", [0, 0, 0], [2, 3, 4])], "result": "a",
+            "result": step["id"], "steps": [step],
         })
         .to_string(),
     )
@@ -1936,8 +1955,46 @@ fn an_exact_part_stays_exact() {
         &mut bytes,
     )
     .unwrap();
-    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-    let part = part(bytes);
+    let part = part(Box::leak(bytes.into_boxed_slice()));
+    assert!(matches!(
+        part.opened.body(0),
+        Some(BodyView::Certified { .. })
+    ));
+    part
+}
+
+#[test]
+fn a_cut_with_no_exact_form_goes_on_within_a_tolerance() {
+    // A flat beside a ring's axis cuts it in a curve of the fourth degree.
+    let part = exact_part(ring("0", "5"));
+    let cut = [
+        block("side", [3, -10, -10], [20, 20, 20]),
+        boolean("cut", "subtract", "part", "side"),
+    ];
+    let left = volume(&part.tolerant("a flat beside the axis", &cut));
+    // What a disc of radius `r` has past the flat, and the ring's own discs one
+    // height after another.
+    let past = |r: f64| r * r * (3.0 / r).acos() - 3.0 * (r * r - 9.0).sqrt();
+    let layers = 20_000;
+    let gone: f64 = (0..layers)
+        .map(|i| {
+            let z = (f64::from(i) + 0.5) / f64::from(layers) * 2.0 - 1.0;
+            let half = (1.0 - z * z).sqrt();
+            (past(5.0 + half) - past(5.0 - half)) * 2.0 / f64::from(layers)
+        })
+        .sum();
+    let whole = 10.0 * std::f64::consts::PI.powi(2);
+    assert!(
+        (left / (whole - gone) - 1.0).abs() < 2e-3,
+        "{left} for {}",
+        whole - gone
+    );
+}
+
+/// An exact part opened by the caller is built as it always was.
+#[test]
+fn an_exact_part_stays_exact() {
+    let part = exact_part(block("a", [0, 0, 0], [2, 3, 4]));
     let steps = [
         block("tool", [1, 1, 1], [5, 5, 5]),
         boolean("cut", "subtract", "part", "tool"),
@@ -1952,7 +2009,9 @@ fn an_exact_part_stays_exact() {
     else {
         panic!("an exact part gives an exact result");
     };
-    assert_eq!(work.used, plain.used);
+    // What the opening proved of the part is not proved again.
+    let all = |work: OperationWork| work.used + work.uncharged;
+    assert!(all(work) < all(plain), "{work:?} {plain:?}");
     assert_eq!(
         with.built().model.counts(with.built().result),
         without.built().model.counts(without.built().result)
@@ -3797,7 +3856,17 @@ fn an_exact_part_goes_on_within_a_tolerance() {
         .collect();
     let round = json!({"id": "round", "op": "fillet", "body": "part", "radius": "1",
         "edges": [{"between": [names[6], names[0]]}]});
-    let result = part.tolerant("round", &[round]);
+    let steps = [round];
+    let result = part.tolerant("round", &steps);
+    // The exact attempt may take the whole allowance and leaves it all: what the
+    // step costs in the end is enough for both.
+    let (_, work) = part.build(&steps);
+    assert!(work.refunded > 0, "{work:?}");
+    let (short, spent) = part.build_within(&steps, work.used);
+    assert!(
+        matches!(short, Ok(EvaluationOutcome::Tolerant(_))),
+        "{spent:?}"
+    );
     // Two sides of 10.0125 mm, less what the corner of 5.7 degrees shares.
     let long = 2.0 * 10.0f64.hypot(0.5);
     let gone = 20.0 * 9.0 * 6.0 + 30.0 - volume(&result);

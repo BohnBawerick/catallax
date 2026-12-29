@@ -865,7 +865,7 @@ impl Chart {
         let limits = self.limits();
         let n = mine.len();
         let mut found: Vec<(f64, Uv)> = Vec::new();
-        let mut take = |a: Uv, b: Uv, open: bool| {
+        let take = |found: &mut Vec<(f64, Uv)>, a: Uv, b: Uv, open: bool| {
             let Path {
                 crossings, clear, ..
             } = self.crossings(a, b, exact);
@@ -898,7 +898,8 @@ impl Chart {
             let a = self.spot(mine[pick(k, n, n).0].0, k);
             let b = self.onto(self.spot(mine[pick(k, n, n).1].0, 3 * k + 1), a);
             let more: Uv = std::array::from_fn(|i| 0.05 * (b[i] - a[i]));
-            take(less(a, more), [b[0] + more[0], b[1] + more[1]], false);
+            let end = [b[0] + more[0], b[1] + more[1]];
+            take(&mut found, less(a, more), end, false);
         }
         // Straight along each parameter: to its limit, or all the way round.
         for k in 0..8 {
@@ -913,7 +914,31 @@ impl Chart {
                     };
                     let mut start = a;
                     start[i] -= 0.02 * (b[i] - a[i]);
-                    take(start, b, self.periods[i].is_none());
+                    take(&mut found, start, b, self.periods[i].is_none());
+                }
+            }
+        }
+        // Those tries end near the pieces they are drawn between. A ring whose
+        // one boundary has many pieces has them all there, and the paths run on
+        // the other side of it. From any piece a path that goes on past the
+        // whole boundary is in the face on one side, up to the next piece.
+        if found.is_empty() {
+            let mut far = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for uv in self.rows.values().flat_map(|row| &row.at) {
+                for (far, x) in far.iter_mut().zip(uv) {
+                    *far = [far[0].min(*x), far[1].max(*x)];
+                }
+            }
+            for k in 0..n.min(24) {
+                let a = self.spot(mine[k].0, 2 * k);
+                for i in (0..2).filter(|i| self.periods[*i].is_none()) {
+                    for end in (0..2).filter(|end| limits[i][*end].is_infinite()) {
+                        let mut b = a;
+                        b[i] = far[i][end] + 0.05 * (far[i][end] - far[i][1 - end]);
+                        let mut start = a;
+                        start[i] -= 0.02 * (b[i] - a[i]);
+                        take(&mut found, start, b, false);
+                    }
                 }
             }
         }
@@ -961,7 +986,7 @@ mod tests {
     use super::*;
     use crate::tolerant::edit::boolean::{Kind, boolean};
     use crate::tolerant::edit::drill::{DrillBand, solid};
-    use crate::tolerant::edit::solid::Solid;
+    use crate::tolerant::edit::solid::{Solid, Use};
 
     /// A rod about an axis.
     fn rod(o: V, z: V, radius: f64, long: f64) -> Solid {
@@ -1068,6 +1093,56 @@ mod tests {
         assert!(paths > 1000, "{paths}");
         let (near, all) = (near.load(order), all.load(order));
         assert!(2 * near < all, "{near} of {all} chords read");
+    }
+
+    /// A face between two boundaries has points in it with either of them cut
+    /// into many pieces and listed first: the flat rings of a tube and its two
+    /// walls.
+    #[test]
+    fn a_ring_has_points_however_its_boundaries_are_cut() {
+        const CUTS: usize = 80;
+        let dec = &mut Decider::default();
+        let up = [0.0, 0.0, 1.0];
+        let bore = rod([0.0, 0.0, -5.0], up, 27.0, 20.0);
+        let tube = boolean(&rod([0.0; 3], up, 30.0, 10.0), &bore, Kind::Subtract, dec);
+        let tube = tube.expect("a tube");
+        assert_eq!(tube.faces.len(), 4);
+        for (face, first) in (0..4).flat_map(|face| [(face, 0), (face, 1)]) {
+            let f = &tube.faces[face];
+            // A wall is cut open along a line, which is no boundary of it.
+            let whole = |u: &&Use| tube.edges[u.edge].ends[0] == tube.edges[u.edge].ends[1];
+            let rims: Vec<Use> = f.loops.iter().flatten().filter(whole).copied().collect();
+            assert_eq!(rims.len(), 2, "face {face}");
+            let mut pieces = Vec::new();
+            let mut mine: Vec<Side> = Vec::new();
+            for u in [rims[first], rims[1 - first]] {
+                let e = &tube.edges[u.edge];
+                let cuts = if u == rims[first] { CUTS } else { 1 };
+                for k in 0..cuts {
+                    let at =
+                        |k: usize| e.range[0] + (e.range[1] - e.range[0]) * k as f64 / cuts as f64;
+                    let piece = CUTS * u.edge + k;
+                    pieces.push((piece, Arc::clone(&e.curve), [at(k), at(k + 1)]));
+                    mine.push((piece, u.forward));
+                }
+            }
+            let corners = |piece: usize| {
+                let (edge, k) = (piece / CUTS, piece % CUTS);
+                [k, (k + 1) % CUTS].map(|k| (CUTS * edge + k, 1e-9))
+            };
+            let sides = mine.iter().copied().collect();
+            let visits = Visits::default();
+            let chart = Chart::new(f, pieces.into_iter(), sides, &corners, &visits);
+            let found = chart.interiors(&mine);
+            assert!(!found.is_empty(), "face {face}, boundary {first} cut");
+            for [x, y, z] in found {
+                let r = x.hypot(y);
+                assert!(
+                    (27.01..29.99).contains(&r) || (0.01..9.99).contains(&z),
+                    "face {face}, boundary {first} cut: {r} {z}"
+                );
+            }
+        }
     }
 
     /// The nearest chord of an edge is the same read from the nearest box

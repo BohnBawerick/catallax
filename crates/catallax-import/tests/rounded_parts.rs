@@ -1,215 +1,22 @@
 //! Exact import of parts whose file rounds coordinates to binary floating
-//! point: noise found before the face-pair proofs, bands of one cylinder either
-//! side of a groove, and flats and a cylinder refitted through their vertices.
+//! point: rounds that touch or cross their walls, bands of one cylinder either
+//! side of a groove, and flats and a cylinder turned by an angle no decimal
+//! holds.
 //!
 //! The files are generated here, in the shapes of public parts that stayed
 //! approximate: a rounded rubber strip, a heat-set insert and a hex standoff.
 //! No published file is copied.
+
+#[path = "common/prism.rs"]
+mod prism;
 
 use catallax_import::tolerant::opened::{self, BodyView};
 use catallax_import::{ImportRefusal, Imported, apply, rebuild, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_shapes::{Pose, RVector3, Rotation, Surface};
-use catallax_step::{StepOptions, write_step};
-use catallax_topology::{Model, block, cylinder};
-
-/// A corner of an outline and, where the side after it is an arc, the arc's
-/// centre and radius.
-type Corner = ([f64; 2], Option<([f64; 2], f64)>);
-
-/// A STEP file with one solid, its numbers written as binary64 prints them.
-#[derive(Default)]
-struct Part {
-    lines: Vec<String>,
-    faces: Vec<usize>,
-}
-
-impl Part {
-    fn add(&mut self, entity: String) -> usize {
-        self.lines.push(entity);
-        self.lines.len()
-    }
-
-    fn triple(&mut self, kind: &str, p: [f64; 3]) -> usize {
-        self.add(format!("{kind}('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
-    }
-
-    fn vertex(&mut self, p: [f64; 3]) -> usize {
-        let at = self.triple("CARTESIAN_POINT", p);
-        self.add(format!("VERTEX_POINT('',#{at})"))
-    }
-
-    fn frame(&mut self, origin: [f64; 3], axis: [f64; 3], reference: [f64; 3]) -> usize {
-        let origin = self.triple("CARTESIAN_POINT", origin);
-        let axis = self.triple("DIRECTION", axis);
-        let reference = self.triple("DIRECTION", reference);
-        self.add(format!(
-            "AXIS2_PLACEMENT_3D('',#{origin},#{axis},#{reference})"
-        ))
-    }
-
-    /// The frame of an upright circle, cylinder or level plane.
-    fn level(&mut self, x: f64, y: f64, z: f64) -> usize {
-        self.frame([x, y, z], [0., 0., 1.], [1., 0., 0.])
-    }
-
-    fn line(&mut self, from: (usize, [f64; 3]), to: (usize, [f64; 3])) -> usize {
-        let d: [f64; 3] = std::array::from_fn(|i| to.1[i] - from.1[i]);
-        let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let origin = self.triple("CARTESIAN_POINT", from.1);
-        let direction = self.triple("DIRECTION", d.map(|c| c / length));
-        let vector = self.add(format!("VECTOR('',#{direction},1.)"));
-        let line = self.add(format!("LINE('',#{origin},#{vector})"));
-        self.add(format!("EDGE_CURVE('',#{},#{},#{line},.T.)", from.0, to.0))
-    }
-
-    fn arc(&mut self, from: usize, to: usize, centre: [f64; 3], radius: f64) -> usize {
-        let frame = self.level(centre[0], centre[1], centre[2]);
-        let circle = self.add(format!("CIRCLE('',#{frame},{radius:?})"));
-        self.add(format!("EDGE_CURVE('',#{from},#{to},#{circle},.T.)"))
-    }
-
-    fn face(&mut self, surface: usize, bounds: &[Vec<(usize, bool)>], same: bool) {
-        let flag = |yes: bool| if yes { "T" } else { "F" };
-        let mut list = Vec::new();
-        for (i, bound) in bounds.iter().enumerate() {
-            let uses: Vec<String> = bound
-                .iter()
-                .map(|(edge, forward)| {
-                    let entity = format!("ORIENTED_EDGE('',*,*,#{edge},.{}.)", flag(*forward));
-                    format!("#{}", self.add(entity))
-                })
-                .collect();
-            let ring = self.add(format!("EDGE_LOOP('',({}))", uses.join(",")));
-            let kind = if i == 0 {
-                "FACE_OUTER_BOUND"
-            } else {
-                "FACE_BOUND"
-            };
-            list.push(format!("#{}", self.add(format!("{kind}('',#{ring},.T.)"))));
-        }
-        let face = self.add(format!(
-            "ADVANCED_FACE('',({}),#{surface},.{}.)",
-            list.join(","),
-            flag(same)
-        ));
-        self.faces.push(face);
-    }
-
-    /// A full upright cylinder wall between two rims, each a vertex, its place
-    /// and its circle.
-    fn wall(&mut self, low: Rim, high: Rim, radius: f64, outward: bool) {
-        let seam = self.line((low.0, low.1), (high.0, high.1));
-        let frame = self.level(low.1[0] - radius, low.1[1], low.1[2]);
-        let surface = self.add(format!("CYLINDRICAL_SURFACE('',#{frame},{radius:?})"));
-        let ring = [(low.2, true), (seam, true), (high.2, false), (seam, false)];
-        let ring = ring.map(|(edge, forward)| (edge, forward == outward));
-        self.face(surface, &[ring.to_vec()], outward);
-    }
-
-    fn rim(&mut self, x: f64, y: f64, z: f64, radius: f64) -> Rim {
-        let at = [x + radius, y, z];
-        let vertex = self.vertex(at);
-        (vertex, at, self.arc(vertex, vertex, [x, y, z], radius))
-    }
-
-    /// The file, stating a length uncertainty of 1e-7 mm.
-    fn finish(mut self) -> Vec<u8> {
-        let faces: Vec<String> = self.faces.iter().map(|f| format!("#{f}")).collect();
-        let shell = self.add(format!("CLOSED_SHELL('',({}))", faces.join(",")));
-        self.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-        let unit = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into());
-        let stated = self.add(format!(
-            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#{unit},'distance_accuracy_value','')"
-        ));
-        self.add(format!(
-            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{stated}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit}))REPRESENTATION_CONTEXT('',''))"
-        ));
-        let mut text = String::from(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
-        );
-        for (i, line) in self.lines.iter().enumerate() {
-            text.push_str(&format!("#{}={line};\n", i + 1));
-        }
-        text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-        text.into_bytes()
-    }
-}
-
-type Rim = (usize, [f64; 3], usize);
-
-/// An upright prism over a counterclockwise outline, with an optional round
-/// hole through it at the origin.
-fn prism(outline: &[Corner], height: f64, hole: Option<f64>) -> Vec<u8> {
-    let mut part = Part::default();
-    let n = outline.len();
-    let mut rings = Vec::new();
-    for z in [0., height] {
-        let corners: Vec<_> = outline
-            .iter()
-            .map(|(p, _)| {
-                let at = [p[0], p[1], z];
-                (part.vertex(at), at)
-            })
-            .collect();
-        let sides: Vec<usize> = (0..n)
-            .map(|i| match outline[i].1 {
-                None => part.line(corners[i], corners[(i + 1) % n]),
-                Some((c, r)) => part.arc(corners[i].0, corners[(i + 1) % n].0, [c[0], c[1], z], r),
-            })
-            .collect();
-        rings.push((corners, sides));
-    }
-    let posts: Vec<usize> = (0..n)
-        .map(|i| part.line(rings[0].0[i], rings[1].0[i]))
-        .collect();
-    for i in 0..n {
-        let j = (i + 1) % n;
-        let surface = match outline[i].1 {
-            None => {
-                let (a, b) = (outline[i].0, outline[j].0);
-                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                let length = dx.hypot(dy);
-                let frame = part.frame(
-                    [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2., 0.],
-                    [dy / length, -dx / length, 0.],
-                    [0., 0., 1.],
-                );
-                part.add(format!("PLANE('',#{frame})"))
-            }
-            Some((c, r)) => {
-                let frame = part.level(c[0], c[1], 0.);
-                part.add(format!("CYLINDRICAL_SURFACE('',#{frame},{r:?})"))
-            }
-        };
-        let ring = vec![
-            (rings[0].1[i], true),
-            (posts[j], true),
-            (rings[1].1[i], false),
-            (posts[i], false),
-        ];
-        part.face(surface, &[ring], true);
-    }
-    let rims = hole.map(|r| [part.rim(0., 0., 0., r), part.rim(0., 0., height, r)]);
-    for (level, z) in [(0, 0.), (1, height)] {
-        let top = level == 1;
-        let mut ring: Vec<_> = rings[level].1.iter().map(|&e| (e, top)).collect();
-        if !top {
-            ring.reverse();
-        }
-        let mut bounds = vec![ring];
-        bounds.extend(rims.map(|rims| vec![(rims[level].2, !top)]));
-        let frame = part.level(0., 0., z);
-        let plane = part.add(format!("PLANE('',#{frame})"));
-        part.face(plane, &bounds, top);
-    }
-    if let (Some([low, high]), Some(r)) = (rims, hole) {
-        part.wall(low, high, r, false);
-    }
-    part.finish()
-}
+use catallax_topology::Model;
+use prism::{Corner, Part, Rim, prism};
 
 /// A 40 x 19.6 x 10 mm block whose upright corners have 3 mm rounds. The
 /// rounds touch the short sides and meet the long ones 0.2 mm before they
@@ -392,79 +199,25 @@ fn a_real_gap_opens_inside_the_allowance_as_its_own_width() {
     }
 }
 
-#[test]
-fn a_refit_of_a_refused_attempt_is_not_left_out_of_the_record() {
-    // Two cylinders whose seam vertices are written 0.00015 mm sideways, and
-    // between them a box with noise on one corner. The written file cannot be
-    // refitted, because of the box; the cleaned one can.
-    let at = |x: i64| {
-        let offset = RVector3::new(Rational::from_i64(x), Rational::zero(), Rational::zero());
-        Pose::from_rational(Rotation::identity(), offset)
-    };
-    let [two, three, four, five] = [2, 3, 4, 5].map(Rational::from_i64);
-    let mut model = Model::new();
-    let bodies = [
-        cylinder(&mut model, two.clone(), five.clone(), &at(0)).unwrap(),
-        block(&mut model, [three, four, five.clone()], &at(20)).unwrap(),
-        cylinder(&mut model, two, five, &at(10)).unwrap(),
-    ];
-    let mut bytes = Vec::new();
-    write_step(
-        &model,
-        &bodies,
-        &StepOptions::default(),
-        &mut Decider::default(),
-        &mut bytes,
-    )
-    .unwrap();
-    let mut text = String::from_utf8(bytes).unwrap();
-    for (from, to) in [
-        ("(2.,0.,0.)", "(2.,0.0001500000000000,0.)"),
-        ("(2.,0.,5.)", "(2.,0.0001500000000000,5.)"),
-        ("(12.,0.,0.)", "(12.,0.0001500000000000,0.)"),
-        ("(12.,0.,5.)", "(12.,0.0001500000000000,5.)"),
-        ("(23.,4.,5.)", "(23.,4.,5.000000000000001)"),
-    ] {
-        assert!(text.contains(from), "{from}");
-        text = text.replace(from, to);
-    }
-    let (model, imported) = import(text.as_bytes()).unwrap();
-    assert_eq!(imported.bodies.len(), 3);
-    let moved = Rational::parse("0.00015").unwrap();
-    let wall = &Rational::from_i64(4) + &(&moved * &moved);
-    // Both walls moved by 5.6e-9 mm, and the record of each says at least so.
-    let change = Rational::parse("0.0000000056").unwrap();
-    for (name, body) in [&imported.bodies[0], &imported.bodies[2]] {
-        let mut walls = model.faces_of_body(*body).into_iter().filter_map(|face| {
-            match model.geom().surface(model.face(face).surface) {
-                Surface::Cylinder(cylinder) => cylinder.radius_sq.as_rational(),
-                _ => None,
-            }
-        });
-        assert_eq!(walls.next().as_ref(), Some(&wall), "{name}");
-        let records: Vec<_> = imported
-            .record
-            .face_tolerances
-            .iter()
-            .filter(|t| t.solid == *name)
-            .collect();
-        assert_eq!(records.len(), 3, "{name}");
-        for record in records {
-            assert_eq!(record.approved_tolerance_mm, "0.0000001", "{name}");
-            assert!(
-                Rational::parse(&record.deviation_upper_mm).unwrap() >= change,
-                "{name}: {record:?}"
-            );
-        }
-    }
+/// Every movement a record states, none of which may pass 1 nm.
+fn movements(imported: &Imported) -> Vec<Rational> {
+    let limit = Rational::parse("0.000001").unwrap();
+    let moved: Vec<Rational> = imported
+        .record
+        .face_tolerances
+        .iter()
+        .map(|face| Rational::parse(&face.deviation_upper_mm).unwrap())
+        .collect();
+    assert!(moved.iter().all(|moved| *moved <= limit), "{moved:?}");
+    moved
 }
 
 #[test]
-fn noise_on_a_rounded_block_is_cleaned_before_the_pair_proofs() {
+fn rounds_that_touch_and_cross_their_walls_are_fitted_to_them() {
     let round = (2.8 * (9f64 - 2.8 * 2.8).sqrt() + 9. * (2.8f64 / 3.).asin()) / 2.;
     let imported = solid(&rounded_block(), (784. - 4. * (8.4 - round)) * 10.);
-    assert!(imported.derivative.is_some());
-    assert_eq!(imported.record.face_tolerances.len(), 10);
+    assert!(imported.derivative.is_none());
+    assert!(!movements(&imported).is_empty());
 }
 
 #[test]
@@ -475,35 +228,34 @@ fn bands_of_one_cylinder_either_side_of_a_groove_are_apart() {
 }
 
 #[test]
-fn a_standoff_is_refitted_through_its_vertices_within_its_stated_tolerance() {
+fn a_standoff_turned_by_an_awkward_angle_is_exact_whatever_its_file_states() {
     let side = 5.5 / 3f64.sqrt();
     let half = (side / 8.).asin();
     let bulge = 16. * (half - half.sin() * half.cos());
     let hexagon = 5.5 * 5.5 * 3f64.sqrt() / 2.;
     let hole = std::f64::consts::PI * 2.25;
+    let volume = (hexagon + bulge - hole) * 12.;
     let source = standoff();
-    let imported = solid(&source, (hexagon + bulge - hole) * 12.);
+    let imported = solid(&source, volume);
     // The written file is the source of truth, so no corrected copy is made.
     assert!(imported.derivative.is_none());
-    let stated = Rational::parse("0.0000001").unwrap();
-    assert!(!imported.record.face_tolerances.is_empty());
-    for face in &imported.record.face_tolerances {
-        assert!(Rational::parse(&face.deviation_upper_mm).unwrap() <= stated);
-        assert_eq!(face.approved_tolerance_mm, "0.0000001");
-    }
-
-    // The same miss is refused where the file states a finer tolerance or none.
+    movements(&imported);
+    // Many files state an uncertainty their own numbers cannot keep.
     let text = String::from_utf8(source).unwrap();
-    for replacement in ["LENGTH_MEASURE(1.E-17)", "PLANE_ANGLE_MEASURE(1.E-07)"] {
-        let strict = text.replace("LENGTH_MEASURE(1.E-07)", replacement);
-        assert_ne!(strict, text);
-        let error = import(strict.as_bytes()).unwrap_err();
-        assert!(
-            matches!(
-                error,
-                ImportRefusal::PlanarRepairNotVerified { .. } | ImportRefusal::NotSolid { .. }
-            ),
-            "{error:?}"
-        );
-    }
+    let strict = text.replace("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(1.E-17)");
+    assert_ne!(strict, text);
+    solid(strict.as_bytes(), volume);
+}
+
+#[test]
+fn a_wall_that_misses_the_others_by_more_than_a_nanometre_is_not_fitted() {
+    // One round's centre is written 3 nm from where its walls put it.
+    let text = String::from_utf8(standoff()).unwrap();
+    let hole = "CYLINDRICAL_SURFACE('',";
+    assert!(text.contains(hole));
+    let radius = text.replace(",1.5);", ",1.500003);");
+    assert_ne!(radius, text);
+    let one = radius.replacen(",1.500003);", ",1.5);", 1);
+    assert_ne!(one, radius);
+    assert!(import(one.as_bytes()).is_err());
 }

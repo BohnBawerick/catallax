@@ -14,6 +14,7 @@ use super::{
     },
     sides::Shared,
     turning::{Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
+    untie::untie,
 };
 use crate::{PreviewMesh, PreviewOptions};
 
@@ -300,17 +301,66 @@ pub(super) fn draw(
             bounds[1][axis] = bounds[1][axis].max(node.uv[axis]);
         }
     }
-    let even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
+    let mut even = Even::new(carrier, bounds, region.closure.periods, chord, dec)?;
+    even.rule(bounds);
     for node in loops.iter_mut().flatten() {
         // The triangulation takes no coordinate this close to zero.
-        let [u, v] = even.stretched(node.uv);
+        let [u, v] = even.on_grid(even.stretched(node.uv));
         let safe = spade::mitigate_underflow(spade::Point2::new(u, v));
         node.uv = [safe.x, safe.y];
     }
-    let bounds = bounds.map(|uv| even.stretched(uv));
+    let bounds = bounds.map(|uv| even.on_grid(even.stretched(uv)));
+    let (mut cdt, untied) = match join(&loops, dec)? {
+        Some(cdt) => (cdt, None),
+        None if split(&loops, dec)? => return Ok(None),
+        // No finer edge cures it.
+        None => {
+            let (cdt, untied) = untie(&loops, (&even, even.grid), mesh, options, dec)?;
+            (cdt, Some(untied))
+        }
+    };
+    let cut = untied.is_some();
+    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
+    finish_face(
+        FaceOutput {
+            name: region.name,
+            same_sense: sense,
+            shared,
+            untied,
+        },
+        &even,
+        cdt,
+        &loops,
+        mesh,
+        options,
+        dec,
+    )?;
+    let (against, mut border) = covered_once((&borders, cut), start, mesh, dec)?;
+    if against {
+        let triangles = &mut mesh.triangles[start..];
+        for triangle in triangles.iter_mut() {
+            triangle.vertices.swap(1, 2);
+        }
+        triangles.sort_unstable_by_key(|triangle| triangle.vertices);
+        border.iter_mut().for_each(|side| side.swap(0, 1));
+    }
+    Ok(Some(Drawn {
+        against: against != (sense != region.same_sense),
+        choice,
+        border,
+    }))
+}
+
+/// How much of a chart two places of one mesh point can be apart and still be one. A
+/// search that stops a ten-thousandth of a millimetre short leaves that much on
+/// a face ten millimetres wide.
+pub(super) const WELD: f64 = 1e-5;
+
+/// Triangulates a face's boundaries, or `None` where two of their chords cross.
+fn join(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Option<Cdt>, Refusal> {
     let mut cdt = Cdt::new();
     let mut rings = Vec::with_capacity(loops.len());
-    for boundary in &loops {
+    for boundary in loops {
         dec.charge_traversal(boundary.len() as u64)?;
         // Every other point of those left, from far apart to neighbours. One
         // after the next round a fine circle, each new point would lie outside
@@ -338,48 +388,12 @@ pub(super) fn draw(
                 }
             });
             if !joined {
-                return if split(&loops, dec)? {
-                    Ok(None)
-                } else {
-                    Err(failure("native preview trim constraints cross or collapse"))
-                };
+                return Ok(None);
             }
         }
     }
-    seed_rectangles(&even, bounds, &loops, &mut cdt, mesh, options, dec)?;
-    finish_face(
-        FaceOutput {
-            name: region.name,
-            same_sense: sense,
-            shared,
-        },
-        &even,
-        cdt,
-        &loops,
-        mesh,
-        options,
-        dec,
-    )?;
-    let (against, mut border) = covered_once(&borders, start, mesh, dec)?;
-    if against {
-        let triangles = &mut mesh.triangles[start..];
-        for triangle in triangles.iter_mut() {
-            triangle.vertices.swap(1, 2);
-        }
-        triangles.sort_unstable_by_key(|triangle| triangle.vertices);
-        border.iter_mut().for_each(|side| side.swap(0, 1));
-    }
-    Ok(Some(Drawn {
-        against: against != (sense != region.same_sense),
-        choice,
-        border,
-    }))
+    Ok(Some(cdt))
 }
-
-/// How much of a chart two places of one mesh point can be apart and still be one. A
-/// search that stops a ten-thousandth of a millimetre short leaves that much on
-/// a face ten millimetres wide.
-pub(super) const WELD: f64 = 1e-5;
 
 /// Gives a corner one place in the chart wherever the boundaries come to it.
 ///
@@ -442,6 +456,8 @@ struct Even<'a, C> {
     stretch: f64,
     /// A third of a turn along each axis that turns.
     third: Uv,
+    /// How far apart the lines of its grid are, across each axis.
+    grid: Uv,
 }
 
 impl<C: SurfaceSamples> Even<'_, C> {
@@ -494,7 +510,19 @@ impl<C: SurfaceSamples> Even<'_, C> {
             carrier,
             stretch,
             third: [u * stretch, v],
+            grid: [0.0; 2],
         })
+    }
+    /// Lays a grid over the part of the chart between two corners: powers of two,
+    /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
+    /// no rounding and none moves by more than its own last digits.
+    fn rule(&mut self, [low, high]: [Uv; 2]) {
+        const DIGITS: i32 = 44;
+        let [low, high] = [low, high].map(|uv| self.stretched(uv));
+        self.grid = std::array::from_fn(|axis| {
+            let (_, exponent) = libm::frexp(high[axis] - low[axis]);
+            libm::ldexp(1.0, exponent - DIGITS)
+        });
     }
     fn stretched(&self, [u, v]: Uv) -> Uv {
         [u * self.stretch, v]
@@ -507,6 +535,12 @@ impl<C: SurfaceSamples> Even<'_, C> {
 impl<C: SurfaceSamples> SurfaceSamples for Even<'_, C> {
     fn reach(&self) -> Uv {
         self.third
+    }
+    fn on_grid(&self, uv: Uv) -> Uv {
+        std::array::from_fn(|axis| {
+            let on = (uv[axis] / self.grid[axis]).round() * self.grid[axis];
+            if on.is_finite() { on } else { uv[axis] }
+        })
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         self.carrier.position(self.source(uv), dec)
@@ -534,6 +568,11 @@ fn moved(nodes: &[Node], by: Uv) -> impl DoubleEndedIterator<Item = Node> + '_ {
         ..*node
     })
 }
+
+/// A place along a chord that is in step with no number of turns. The middle and the
+/// quarters of a thread of eight turns lie in one straight line, along its axis. The
+/// golden section is as far from every simple fraction as a place can be.
+pub(super) const OUT_OF_STEP: f64 = 0.381_966_011_250_105_1;
 
 /// Whether a chord cuts off more than about a quarter turn of its curve, by the
 /// way over the curve's quarter points. However small the curve is, fewer chords
@@ -973,8 +1012,12 @@ fn straight_cut([low, high]: [&[Node]; 2], frame: &Frame) -> Cut {
 /// that triangle: with a hole on the wrong side, some would be run backwards.
 /// Where all of them are, the triangles face against the boundary, and the answer
 /// is true. With it come the sides along the boundary, as the triangles run them.
+///
+/// Where the boundary was cut because it crosses itself, two pieces of it can lie on
+/// one line. Four triangles meet there, two that run the side each way: they cancel,
+/// and only what is left over counts.
 fn covered_once(
-    borders: &[Vec<usize>],
+    (borders, cut): (&[Vec<usize>], bool),
     start: usize,
     mesh: &PreviewMesh<String, String>,
     dec: &mut Decider,
@@ -1006,7 +1049,14 @@ fn covered_once(
         for (_, kind) in side {
             counts[*kind] += 1;
         }
-        let [there, back, chord, chord_back] = counts;
+        let [mut there, mut back, mut chord, mut chord_back] = counts;
+        if cut {
+            for [one, other] in [[&mut there, &mut back], [&mut chord, &mut chord_back]] {
+                let both = (*one).min(*other);
+                *one -= both;
+                *other -= both;
+            }
+        }
         if chord == chord_back && there == back && there <= 1 {
             continue;
         }
@@ -1164,7 +1214,12 @@ fn seam_places(
             carrier.position(at((a + mid) * 0.5), dec)?,
             carrier.position(at((mid + b) * 0.5), dec)?,
         ];
-        if follows([first, last], actual, quarters, target) {
+        let mut fine = follows([first, last], actual, quarters, target);
+        if fine {
+            let between = carrier.position(at(a + (b - a) * OUT_OF_STEP), dec)?;
+            fine = off_chord(between, [first, last]) <= target;
+        }
+        if fine {
             if b < 1.0 {
                 places.push(at(b));
             }
@@ -1200,6 +1255,7 @@ fn seam_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Triangle;
     use std::f64::consts::TAU;
 
     /// A ring's tube, or a straight one where the ring has no radius.
@@ -1396,5 +1452,164 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A strip whose upper edge runs under its lower one for a while, by `under`: the
+    /// area drawn, each triangle by the way it faces, or why there is none.
+    fn strip(under: f64) -> Result<f64, Refusal> {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        let options = PreviewOptions::default();
+        let dec = &mut Decider::default();
+        let mut mesh = PreviewMesh::default();
+        let along = |i: u32| f64::from(i) / 32.0;
+        let low = (0..=32).map(|i| [along(i), 0.0]);
+        // It comes down to the lower edge, crosses it twice and ends on it.
+        let high = (1..32).rev().map(|i| {
+            let height = match i {
+                26 => 0.01,
+                27..=30 => -under,
+                31 => 0.001,
+                _ => 1.0 - along(i),
+            };
+            [along(i), height]
+        });
+        let mut nodes: Vec<Node> = Vec::new();
+        for uv in low.chain(high).chain([[0.0, 1.0]]) {
+            let point = carrier.position(uv, dec)?;
+            nodes.push(Node {
+                uv,
+                mesh: push(&mut mesh, point, &options)?,
+            });
+        }
+        nodes.push(nodes[0]);
+        let region = Region {
+            name: "strip",
+            same_sense: true,
+            boundaries: vec![nodes],
+            vertex: None,
+            natural: None,
+            closure: Closure::of(([Some(TAU), None], [None; 2]), 0.0, [0.0; 2]),
+            corners: &Corners::new(),
+        };
+        let mut shared = Shared::of(&mesh);
+        let no_finer = |_: &[Vec<Node>], _: &mut Decider| Ok(false);
+        let drawn = draw(
+            &region,
+            &carrier,
+            (false, &mut shared),
+            no_finer,
+            &mut mesh,
+            &options,
+            dec,
+        )?;
+        assert!(!drawn.unwrap().against);
+        // Seen from the axis: a triangle that faces back counts against the rest.
+        let area = mesh.triangles.iter().map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|i| mesh.positions[i]);
+            let turn = |p: P| [p[1].atan2(p[0]) * 4.0, p[2]];
+            let [a, b, c] = [a, b, c].map(turn);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5
+        });
+        Ok(area.sum())
+    }
+
+    /// Edges that cross by less than the chord target are drawn as touching, and the
+    /// face still closes up to its boundary. A wide flap is no accuracy.
+    #[test]
+    fn edges_that_cross_within_the_target_are_drawn_as_touching() {
+        // By the boundary's own polygon, whose flap counts against it.
+        let truth = |under: f64| {
+            let heights = (1..=25).map(|i| 1.0 - f64::from(i) / 32.0);
+            (0.5 + heights.sum::<f64>() + 0.01 - 4.0 * under + 0.001) / 32.0 * 4.0
+        };
+        for under in [1e-7, 1e-4, 2e-3] {
+            let area = strip(under).unwrap();
+            assert!((area - truth(under)).abs() < 1e-6, "{under}: {area}");
+        }
+        let refused = strip(0.5).unwrap_err();
+        assert!(refused.detail.contains("crosses itself"), "{refused:?}");
+    }
+
+    /// The middle and the quarters of a line eight times round a tube are in one
+    /// line along its axis.
+    #[test]
+    fn a_line_many_times_round_is_cut_by_its_turns() {
+        let carrier = Tube {
+            ring: 0.0,
+            radius: 4.0,
+        };
+        for turns in [1.0, 4.0, 8.0, 12.0, 64.0] {
+            let ends = [[0.0, 0.0], [turns * TAU, 10.0]];
+            let options = PreviewOptions::default();
+            let places = seam_places(&carrier, ends, &options, &mut Decider::default()).unwrap();
+            assert!(
+                places.len() as f64 > turns * 16.0,
+                "{turns}: {}",
+                places.len()
+            );
+        }
+    }
+
+    /// The ends and the middle of a cell of eight whole turns are in one line, and it
+    /// is no flat cell.
+    #[test]
+    fn a_cell_many_times_round_is_cut_by_its_turns() {
+        let carrier = Tube {
+            ring: 20.0,
+            radius: 4.0,
+        };
+        for turns in [1.0, 4.0, 8.0, 12.0, 32.0] {
+            let [low, high] = [[0.0, 0.0], [turns * TAU, TAU]];
+            let corners = [low, [high[0], low[1]], high, [low[0], high[1]], low];
+            let loops = [corners.map(|uv| Node { uv, mesh: 0 }).to_vec()];
+            let mut cdt = Cdt::new();
+            seed_rectangles(
+                &carrier,
+                [low, high],
+                &loops,
+                &mut cdt,
+                &mut PreviewMesh::default(),
+                &PreviewOptions::default(),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            // Those on the boundary are not its to seed.
+            let columns: std::collections::BTreeSet<u64> =
+                cdt.vertices().map(|v| v.data().uv[0].to_bits()).collect();
+            assert!(
+                columns.len() as f64 > turns * 8.0,
+                "{turns}: {}",
+                columns.len()
+            );
+        }
+    }
+
+    /// Four triangles on one side, two each way, close a face whose boundary was cut
+    /// and no other.
+    #[test]
+    fn sides_run_twice_each_way_cancel_where_the_boundary_was_cut() {
+        let triangle = |vertices| Triangle {
+            vertices,
+            face: String::new(),
+        };
+        let mesh = PreviewMesh {
+            positions: vec![[0.0; 3]; 6],
+            triangles: [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]
+                .map(triangle)
+                .into(),
+            ..PreviewMesh::default()
+        };
+        let borders = [vec![1, 2, 0, 3, 1], vec![1, 4, 0, 5, 1]];
+        let dec = &mut Decider::default();
+        let (against, border) = covered_once((&borders, true), 0, &mesh, dec).unwrap();
+        assert!(!against && border.len() == 8);
+        assert!(covered_once((&borders, false), 0, &mesh, dec).is_err());
+        // A side that is run more often one way than back is still a gap.
+        let mut open = mesh;
+        open.triangles.pop();
+        assert!(covered_once((&borders, true), 0, &open, dec).is_err());
     }
 }

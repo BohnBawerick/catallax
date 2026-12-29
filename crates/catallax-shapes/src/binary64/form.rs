@@ -7,8 +7,8 @@
 //! Parameters are the model's own.
 
 use super::{
-    Climb, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube,
-    UNIT_ROUNDOFF, Uv, climb, net::number, vector::*,
+    Climb, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube, UNIT_ROUNDOFF,
+    Uv, climb, net::number, vector::*,
 };
 use crate::{ChartedCurve, ChartedSurface, Curve, Point3, SplineSupport, Surface, Vector3};
 use catallax_numbers::{Decider, Real, Refusal};

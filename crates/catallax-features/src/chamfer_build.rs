@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
-use catallax_shapes::{Curve, Line, Point3, PointDef, Surface};
+use catallax_shapes::{Curve, Line, Point3, PointDef, Surface, SweptRegion};
 use catallax_topology::{BodyId, Edge, EdgeId, FaceId, Loop, Model, Sense, Vertex, VertexId};
 
 use crate::{
-    chamfer::ChamferDefinition,
+    chamfer::{ChamferDefinition, root},
     edge_blend::{self, Gap, Replacement},
     extrude::reverse,
+    fillet::turned_points,
     profile::sign,
     refusal_limit::unknown,
     trimmed_region::clear_of_face,
@@ -292,18 +293,109 @@ fn connector(
             }
         }
     }
+    Ok(section(model, from, to))
+}
+
+/// The straight edge that closes a strip between its two contacts.
+fn section(model: &mut Model, from: VertexId, to: VertexId) -> EdgeId {
+    let [p, q] = [from, to].map(|v| model.geom().position(model.vertex(v).point));
     let curve = model.geom_mut().add_curve(Curve::Line(Line {
-        origin: p.clone(),
         dir: q.minus(&p),
+        origin: p,
     }));
-    Ok(model.add_edge(Edge {
+    model.add_edge(Edge {
         curve,
         sense: Sense::Same,
         start: Some(from),
         end: Some(to),
         tolerance: None,
-    }))
+    })
 }
+
+/// Where one selected edge runs smoothly into the next, both bevels end on one
+/// straight section across the edge. Returns its ends on the `common` and the
+/// `outer` supports, and nothing where the edges meet at an angle.
+fn smooth_join(
+    model: &Model,
+    runs: [&Run; 2],
+    common: FaceId,
+    outer: [FaceId; 2],
+    old: VertexId,
+    dec: &mut Decider,
+) -> Result<Option<[Point3; 2]>, Refusal> {
+    let point = model.vertex(old).point;
+    let [first, second] = runs.map(|run| {
+        catallax_intersect::tangent_at(model.geom(), model.edge(run.edge).curve, point, dec)
+            .map(|[_, leaving]| leaving)
+    });
+    if sign(&first?.cross(&second?).norm_squared(), dec)? != Sign::Zero {
+        return Ok(None);
+    }
+    if runs[0].definition.convex != runs[1].definition.convex {
+        return Err(bad(
+            "a smooth join of convex and concave bevels needs a transition",
+        ));
+    }
+    let at = model.geom().position(point);
+    let foot = |run: &Run, face: FaceId| {
+        let index = run.faces.iter().position(|f| *f == face)?;
+        match (&run.definition.edge, &run.definition.contacts[index]) {
+            (Curve::Line(edge), Curve::Line(rail)) => {
+                Some(at.plus(&rail.origin.minus(&edge.origin)))
+            }
+            (Curve::Circle(edge), Curve::Circle(rail)) => {
+                let grown = &root(&rail.radius_sq) / &root(&edge.radius_sq);
+                Some(rail.center.plus(&at.minus(&edge.center).scaled(&grown)))
+            }
+            _ => None,
+        }
+    };
+    let mut ends = Vec::with_capacity(2);
+    for faces in [[common; 2], outer] {
+        let (Some(p), Some(q)) = (foot(runs[0], faces[0]), foot(runs[1], faces[1])) else {
+            return Err(bad("a smooth join needs line and circle contacts"));
+        };
+        if !same(&p, &q, dec)? {
+            return Err(bad("smoothly joined bevels have different setbacks"));
+        }
+        ends.push(p);
+    }
+    Ok(ends.try_into().ok())
+}
+
+/// The region a strip changes: between its ends for an arc, and as its
+/// definition gives it otherwise.
+fn run_region(model: &Model, run: &Run, dec: &mut Decider) -> Result<Option<SweptRegion>, Refusal> {
+    let input = model.edge(run.edge);
+    if let (Curve::Circle(edge), [Curve::Circle(a), Curve::Circle(b)], Some(start), Some(end)) = (
+        &run.definition.edge,
+        &run.definition.contacts,
+        input.start,
+        input.end,
+    ) && start != end
+    {
+        let [start, end] = [start, end].map(|v| model.geom().position(model.vertex(v).point));
+        let ends = if input.sense == Sense::Same {
+            [&start, &end]
+        } else {
+            [&end, &start]
+        };
+        let circles = [edge, a, b];
+        if let Some(points) = turned_points(edge, &circles, ends, dec)? {
+            return SweptRegion::arc(points, &circles, dec).map(Some);
+        }
+    }
+    run.definition.region(&region_points(model, run), dec)
+}
+
+/// Whether the regions two strips change are proved to share no point.
+fn runs_apart(model: &Model, a: &Run, b: &Run, dec: &mut Decider) -> Result<bool, Refusal> {
+    match (run_region(model, a, dec)?, run_region(model, b, dec)?) {
+        (Some(a), Some(b)) => a.apart(&b, dec),
+        _ => Ok(false),
+    }
+}
+
 fn region_vertices(model: &Model, run: &Run) -> Vec<(VertexId, VertexId)> {
     let input = model.edge(run.edge);
     let mut vertices: Vec<_> = [input.start, input.end]
@@ -484,7 +576,7 @@ fn guard(
             continue;
         }
         // The support runs on past its face, which may stay clear.
-        if let Some(region) = run.definition.region(&points, dec)?
+        if let Some(region) = run_region(model, run, dec)?
             && clear_of_face(model, face, &region, dec)?
         {
             continue;
@@ -492,6 +584,36 @@ fn guard(
         return Ok(Some(face));
     }
     Ok(None)
+}
+
+/// Ends two strips on their shared `cap` from `p` on the common support to `q`,
+/// where the other edges at the vertex now end.
+#[allow(clippy::too_many_arguments)]
+fn close_pair(
+    model: &Model,
+    uses: &Uses,
+    runs: &mut [Run],
+    pair: [usize; 2],
+    common: FaceId,
+    old: VertexId,
+    [p, q]: [VertexId; 2],
+    cap: EdgeId,
+    end_changes: &mut BTreeMap<(EdgeId, VertexId), VertexId>,
+) {
+    for index in pair {
+        for face in runs[index].faces {
+            let end = if face == common { p } else { q };
+            runs[index].ends.insert((old, face), end);
+        }
+        runs[index].caps.insert(old, vec![cap]);
+    }
+    let selected = pair.map(|index| runs[index].edge);
+    for edge in uses.keys().filter(|edge| !selected.contains(edge)) {
+        let e = model.edge(*edge);
+        if e.start == Some(old) || e.end == Some(old) {
+            end_changes.insert((*edge, old), q);
+        }
+    }
 }
 
 pub(crate) fn build(
@@ -628,6 +750,24 @@ pub(crate) fn build(
                     .ok_or_else(|| bad("selected strips do not share a support at their end"))?;
                 let a = *runs[*i].faces.iter().find(|f| **f != common).unwrap();
                 let b = *runs[*j].faces.iter().find(|f| **f != common).unwrap();
+                if let Some([p, q]) =
+                    smooth_join(model, [&runs[*i], &runs[*j]], common, [a, b], old, dec)?
+                {
+                    let [p, q] = [vertex(model, p), vertex(model, q)];
+                    let cap = section(model, p, q);
+                    close_pair(
+                        model,
+                        &uses,
+                        &mut runs,
+                        [*i, *j],
+                        common,
+                        old,
+                        [p, q],
+                        cap,
+                        &mut end_changes,
+                    );
+                    return Ok(());
+                }
                 let p = line_line(rail(&runs[*i], common)?, rail(&runs[*j], common)?, dec)?;
                 let qa = line_plane(rail(&runs[*i], a)?, plane(model, b)?, dec)?;
                 let qb = line_plane(rail(&runs[*j], b)?, plane(model, a)?, dec)?;
@@ -648,13 +788,6 @@ pub(crate) fn build(
                 }
                 let p = vertex(model, p);
                 let q = vertex(model, qa);
-                for index in [*i, *j] {
-                    for face in runs[index].faces {
-                        runs[index]
-                            .ends
-                            .insert((old, face), if face == common { p } else { q });
-                    }
-                }
                 let cap = connector(
                     model,
                     &runs[*i].definition.surface,
@@ -663,18 +796,17 @@ pub(crate) fn build(
                     q,
                     dec,
                 )?;
-                for index in [*i, *j] {
-                    runs[index].caps.insert(old, vec![cap]);
-                }
-                for edge in uses.keys() {
-                    if *edge == runs[*i].edge || *edge == runs[*j].edge {
-                        continue;
-                    }
-                    let e = model.edge(*edge);
-                    if e.start == Some(old) || e.end == Some(old) {
-                        end_changes.insert((*edge, old), q);
-                    }
-                }
+                close_pair(
+                    model,
+                    &uses,
+                    &mut runs,
+                    [*i, *j],
+                    common,
+                    old,
+                    [p, q],
+                    cap,
+                    &mut end_changes,
+                );
                 Ok::<_, corner::CornerRefusal>(())
             })()
             .map_err(corner::CornerRefusal::describe)?,
@@ -708,12 +840,7 @@ pub(crate) fn build(
             if !nonincident(model, a, b) {
                 continue;
             }
-            if !a.definition.avoids_region(
-                &b.definition,
-                &region_points(model, a),
-                &region_points(model, b),
-                dec,
-            )? {
+            if !runs_apart(model, a, b, dec)? {
                 match corner::crossing(model, &uses, &runs, [i, j], dec).map_err(unknown)? {
                     Some(crossing) => crossings.push(crossing),
                     None => {
@@ -801,12 +928,7 @@ pub(crate) fn build(
             let (a, b) = (&runs[pair.0], &runs[pair.1]);
             if !resolved.contains(&pair)
                 && nonincident(model, a, b)
-                && !a.definition.avoids_region(
-                    &b.definition,
-                    &region_points(model, a),
-                    &region_points(model, b),
-                    dec,
-                )?
+                && !runs_apart(model, a, b, dec)?
             {
                 unresolved.insert(pair);
             }

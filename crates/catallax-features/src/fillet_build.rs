@@ -1270,13 +1270,75 @@ fn hull(
         };
         return run.definition.arc_hull([&from, &to], dec);
     }
-    Ok(match end_cuts(model, run, runs, uses, centres, dec)? {
-        Some([(a, m), (b, n)]) => run
-            .definition
-            .cut_hull([(&a, &m), (&b, &n)], dec)?
-            .map(Vec::from),
-        None => None,
-    })
+    let Some([(a, m), (b, n)]) = end_cuts(model, run, runs, uses, centres, dec)? else {
+        return Ok(None);
+    };
+    let Some(points) = run.definition.cut_hull([(&a, &m), (&b, &n)], dec)? else {
+        return Ok(None);
+    };
+    let mut points = Vec::from(points);
+    for (end, old) in [e.start, e.end].into_iter().enumerate() {
+        let Some(old) = old.filter(|old| !centres.contains_key(&(run.edge, *old))) else {
+            continue;
+        };
+        let others: Vec<_> = runs
+            .iter()
+            .filter(|other| {
+                let edge = model.edge(other.edge);
+                other.edge != run.edge && (edge.start == Some(old) || edge.end == Some(old))
+            })
+            .collect();
+        for other in &others {
+            let Some((index, foot, whole)) = corner_foot(model, run, other, dec)? else {
+                continue;
+            };
+            if whole && others.len() == 1 {
+                points[3 * end + 1 + index] = foot;
+            } else {
+                points.push(foot);
+            }
+        }
+    }
+    Ok(Some(points))
+}
+
+/// Where the contacts of two straight strips cross on the face both share, with
+/// that face's index in `run`. The strips end there. The neighbour's wall,
+/// which cuts the other contact, cuts this one short of the crossing at an
+/// inward corner and past it at a wide outward one. Whether the two strips also
+/// reach one point on their other faces tells that nothing of `run` lies past
+/// the crossing.
+fn corner_foot(
+    model: &Model,
+    run: &Run,
+    other: &Run,
+    dec: &mut Decider,
+) -> Result<Option<(usize, Point3, bool)>, Refusal> {
+    let Some(index) = run.faces.iter().position(|f| other.faces.contains(f)) else {
+        return Ok(None);
+    };
+    let common = run.faces[index];
+    let outer = [run, other].map(|run| run.faces[usize::from(run.faces[0] == common)]);
+    let (Ok(own), Ok(theirs)) = (rail(run, common), rail(other, common)) else {
+        return Ok(None);
+    };
+    if sign(&own.dir.cross(&theirs.dir).norm_squared(), dec)? == Sign::Zero {
+        return Ok(None);
+    }
+    let foot = line_line(own, theirs, dec)?;
+    let mut whole = false;
+    if run.definition.convex == other.definition.convex
+        && let [Surface::Plane(a), Surface::Plane(b)] =
+            outer.map(|face| model.geom().surface(model.face(face).surface))
+        && let (Ok(first), Ok(second)) = (rail(run, outer[0]), rail(other, outer[1]))
+    {
+        whole = same(
+            &line_plane(first, b, dec)?,
+            &line_plane(second, a, dec)?,
+            dec,
+        )?;
+    }
+    Ok(Some((index, foot, whole)))
 }
 
 /// Orders and orients the edges closing one strip end into a path from `from`.

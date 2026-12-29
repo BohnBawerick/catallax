@@ -167,7 +167,18 @@ impl SweptRegion {
         let room = 1e-8 * own.size().max(theirs.size());
         let least = |way: V| sub(own.farthest(scaled(way, -1.0)), theirs.farthest(way));
         let guess = sub(own.discs[0].0, theirs.discs[0].0);
-        if let Ok(way) = clear_of_origin(least, guess, |_, reach| reach > room) {
+        // Turned sections stand apart along an axis as often as across it, and
+        // the walk is slow between two flat rings.
+        let along = [own.axis, theirs.axis]
+            .into_iter()
+            .flatten()
+            .flat_map(|axis| [axis, scaled(axis, -1.0)])
+            .find(|way| dot(least(*way), *way) > room);
+        let found = match along {
+            Some(way) => Some(way),
+            None => clear_of_origin(least, guess, |_, reach| reach > room).ok(),
+        };
+        if let Some(way) = found {
             const GRID: f64 = (1_u64 << 32) as f64;
             let way = way.map(|x| (x * GRID).round() / GRID);
             let level = f64::midpoint(
@@ -365,6 +376,18 @@ mod tests {
                 "{what}, swapped"
             );
         }
+    }
+
+    #[test]
+    fn wide_flat_rings_are_apart_across_a_thin_gap() {
+        let mut dec = Decider::default();
+        let ring = |z: &str| {
+            let square = |r: i64| Real::from_i64(r * r);
+            let rims = vec![(at("0", "0", z), square(6)), (at("0", "0", z), square(14))];
+            SweptRegion::ring(way(0, 0, 1), rims, &mut Decider::default()).unwrap()
+        };
+        assert!(ring("0").apart(&ring("0.01"), &mut dec).unwrap());
+        assert!(!ring("0").apart(&ring("0"), &mut dec).unwrap());
     }
 
     #[test]

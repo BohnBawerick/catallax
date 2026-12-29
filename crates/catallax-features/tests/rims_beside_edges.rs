@@ -298,8 +298,61 @@ fn slots_square_holes_and_round_ends_round_beside_the_edges_near_them() {
             outlines,
             rotation: TILTED,
         };
-        let (got, want) = plate.blended("fillet", size, &["end"], &all);
-        let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        assert!((got - want).abs() < 1e-6 * want, "{what}: {got} {want}");
+        for operation in ["fillet", "chamfer"] {
+            let (got, want) = plate.blended(operation, size, &["end"], &all);
+            let got = got.unwrap_or_else(|e| panic!("{what}, {operation}: {e:?}"));
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{what}, {operation}: {got} {want}"
+            );
+        }
+    }
+}
+
+/// The rounds of an inward corner run on to where they meet, past both walls.
+/// A square hole's reaches (r, r) out from its corner, so the round of a hole
+/// `off` along both sides is sqrt(2) (off - r) - 5 - r away from it. Two square
+/// holes corner to corner each reach r, so they need off > 2 r.
+#[test]
+fn rounds_at_inward_corners_keep_off_what_stands_beside_the_corner() {
+    let window = |id: &str, [x, y]: [i32; 2]| {
+        polygon(id, &[[x, y], [x + 20, y], [x + 20, y + 20], [x, y + 20]])
+    };
+    for rotation in [FLAT, TILTED] {
+        for (what, second, builds) in [
+            ("a hole 9 off", circle("second", ["49", "49"], "5"), false),
+            (
+                "a hole 10.3 off",
+                circle("second", ["50.3", "50.3"], "5"),
+                false,
+            ),
+            (
+                "a hole 10.4 off",
+                circle("second", ["50.4", "50.4"], "5"),
+                true,
+            ),
+            ("a square hole 7 off", window("second", [47, 47]), false),
+            ("a square hole 9 off", window("second", [49, 49]), true),
+        ] {
+            let plate = Plate {
+                height: 12,
+                outlines: vec![
+                    polygon("side", &[[0, 0], [100, 0], [100, 80], [0, 80]]),
+                    window("first", [20, 20]),
+                    second,
+                ],
+                rotation,
+            };
+            for operation in ["fillet", "chamfer"] {
+                let (got, want) = plate.blended(operation, "4", &["end"], &[0, 1, 2]);
+                match got {
+                    Ok(got) => assert!(
+                        builds && (got - want).abs() < 1e-6 * want,
+                        "{what}, {operation}: {got} {want}"
+                    ),
+                    Err(refusal) => assert!(!builds, "{what}, {operation}: {refusal:?}"),
+                }
+            }
+        }
     }
 }

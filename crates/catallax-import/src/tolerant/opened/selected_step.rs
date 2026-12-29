@@ -94,9 +94,9 @@ fn add(
 }
 
 fn remap(value: &mut Param, ids: &BTreeMap<u64, u64>, dec: &mut Decider) -> Result<(), Refusal> {
-    dec.charge_work(1)?;
     match value {
         Param::Ref(id) => {
+            dec.charge_work(1)?;
             *id = *ids
                 .get(id)
                 .ok_or_else(|| bad("selected geometry has an unbound reference"))?

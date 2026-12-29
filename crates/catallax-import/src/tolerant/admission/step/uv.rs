@@ -82,10 +82,13 @@ fn parameter_kind(
     dec: &mut Decider,
 ) -> Result<Option<u8>, Error> {
     for _ in 0..32 {
+        // Its numbers can be most of a file, and are not needed.
+        if builder.parsed.is_spline_curve(entity) {
+            return Ok(Some(2));
+        }
         match builder.parsed.geometry(entity, dec)? {
             Geometry::Curve(Curve::Line(..)) => return Ok(Some(0)),
             Geometry::Curve(Curve::Circle(..) | Curve::Ellipse(..)) => return Ok(Some(1)),
-            Geometry::Curve(Curve::BSpline(_)) => return Ok(Some(2)),
             Geometry::Curve(
                 Curve::SurfaceCurve(parent, ..)
                 | Curve::Replica(parent, _)
@@ -666,7 +669,10 @@ impl<'a> Writer<'a> {
                 "cyclic or excessive curve wrappers",
             ));
         }
-        if !builder.parsed.source_graph().contains_key(&original) {
+        // A spline holds no other curve.
+        if !builder.parsed.source_graph().contains_key(&original)
+            || builder.parsed.is_spline_curve(original)
+        {
             return Ok(original);
         }
         let mut replacements = Vec::new();

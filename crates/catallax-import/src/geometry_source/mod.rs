@@ -193,6 +193,16 @@ impl ParsedStep {
         decode::geometry(self, id, dec)
     }
 
+    /// Whether an entity is a spline curve, without reading its numbers.
+    pub(crate) fn is_spline_curve(&self, id: EntityId) -> bool {
+        self.graph.get(&id).is_some_and(decode::is_spline_curve)
+    }
+
+    /// Whether an entity is a spline surface, without reading its numbers.
+    pub(crate) fn is_spline_surface(&self, id: EntityId) -> bool {
+        self.graph.get(&id).is_some_and(decode::is_spline_surface)
+    }
+
     /// The coordinates of a point or the ratios of a direction as doubles,
     /// with zeros for those the file leaves out. The text is read once, so it
     /// costs a unit a number and one for the lookup.

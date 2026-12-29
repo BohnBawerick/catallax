@@ -132,22 +132,20 @@ pub(crate) fn step_extend_reachable(
     seen: &mut BTreeSet<u64>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    fn references(value: &Param, pending: &mut Vec<u64>, dec: &mut Decider) -> Result<(), Refusal> {
-        dec.charge_work(1)?;
+    fn references(value: &Param, pending: &mut Vec<u64>) {
         match value {
             Param::Ref(id) => pending.push(*id),
             value => {
-                if let Some(values) = value.inner() {
-                    for value in values {
-                        references(value, pending, dec)?;
-                    }
+                for value in value.inner().unwrap_or_default() {
+                    references(value, pending);
                 }
             }
         }
-        Ok(())
     }
     let mut pending = roots.to_vec();
     while let Some(id) = pending.pop() {
+        // Looking an entity up is what costs. Its numbers are passed over.
+        dec.charge_work(1)?;
         if !seen.insert(id) {
             continue;
         }
@@ -162,7 +160,7 @@ pub(crate) fn step_extend_reachable(
             })?;
         for (_, parameters) in &entity.parts {
             for value in parameters {
-                references(value, &mut pending, dec)?;
+                references(value, &mut pending);
             }
         }
     }
@@ -234,9 +232,12 @@ fn validate(
         changes: &Graph,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        dec.charge_work(1)?;
         match value {
-            Param::Ref(id) if !source.contains_key(id) && !changes.contains_key(id) => {
+            Param::Ref(id) => {
+                dec.charge_work(1)?;
+                if source.contains_key(id) || changes.contains_key(id) {
+                    return Ok(());
+                }
                 Err(Refusal::new(
                     "import.tolerant-broken-reference",
                     format!("repaired STEP references absent entity #{id}"),

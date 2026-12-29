@@ -144,19 +144,51 @@ pub(super) fn geometry(
 }
 
 pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal> {
-    let mut pending: Vec<&Param> = e.parts.iter().flat_map(|(_, a)| a).collect();
-    while let Some(p) = pending.pop() {
-        let work = match p {
-            Param::Number(s) => s.len() as u64 + 1,
-            Param::Str(s) => s.len() as u64 + 1,
-            Param::Enum(s) => s.len() as u64 + 1,
-            _ => 1,
-        };
-        dec.charge_work(work)
-            .map_err(|_| ImportRefusal::ResourceLimit)?;
-        pending.extend(p.inner().into_iter().flatten());
+    fn length(p: &Param) -> u64 {
+        1 + match p {
+            Param::Number(s) => s.len() as u64,
+            Param::Str(s) => s.len() as u64,
+            Param::Enum(s) => s.len() as u64,
+            _ => p.inner().unwrap_or_default().iter().map(length).sum(),
+        }
     }
-    Ok(())
+    dec.charge_work(e.parts.iter().flat_map(|(_, a)| a).map(length).sum())
+        .map_err(|_| ImportRefusal::ResourceLimit)
+}
+
+const SPLINE_CURVES: [&str; 4] = [
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "BEZIER_CURVE",
+    "UNIFORM_CURVE",
+    "QUASI_UNIFORM_CURVE",
+];
+const SPLINE_SURFACES: [&str; 4] = [
+    "B_SPLINE_SURFACE_WITH_KNOTS",
+    "BEZIER_SURFACE",
+    "UNIFORM_SURFACE",
+    "QUASI_UNIFORM_SURFACE",
+];
+
+/// The part of a spline that has its degree and controls, for a spline written with
+/// one of these names or in parts.
+fn spline_base<'a>(e: &'a Entity, whole: &str, names: &[&str]) -> Option<&'a [Param]> {
+    e.part(whole).or_else(|| {
+        let simple = e.parts.len() == 1;
+        names
+            .iter()
+            .filter(|_| simple)
+            .find_map(|name| e.part(name))
+    })
+}
+
+/// Whether the entity is a spline curve, without reading its numbers.
+pub(super) fn is_spline_curve(e: &Entity) -> bool {
+    spline_base(e, "B_SPLINE_CURVE", &SPLINE_CURVES).is_some()
+}
+
+/// [`is_spline_curve`] for a surface.
+pub(super) fn is_spline_surface(e: &Entity) -> bool {
+    spline_base(e, "B_SPLINE_SURFACE", &SPLINE_SURFACES).is_some()
 }
 
 fn geometry_fields(
@@ -521,26 +553,7 @@ fn implicit_knots(e: &Entity, curve: bool, id: EntityId) -> Result<KnotData, Imp
 }
 fn spline(e: &Entity, id: EntityId) -> Result<Option<Geometry>, ImportRefusal> {
     let simple = e.parts.len() == 1;
-    let curve_names = [
-        "B_SPLINE_CURVE_WITH_KNOTS",
-        "BEZIER_CURVE",
-        "UNIFORM_CURVE",
-        "QUASI_UNIFORM_CURVE",
-    ];
-    let surface_names = [
-        "B_SPLINE_SURFACE_WITH_KNOTS",
-        "BEZIER_SURFACE",
-        "UNIFORM_SURFACE",
-        "QUASI_UNIFORM_SURFACE",
-    ];
-    let curve_base = e.part("B_SPLINE_CURVE").or_else(|| {
-        if simple {
-            curve_names.iter().find_map(|name| e.part(name))
-        } else {
-            None
-        }
-    });
-    if let Some(a) = curve_base {
+    if let Some(a) = spline_base(e, "B_SPLINE_CURVE", &SPLINE_CURVES) {
         let n = usize::from(simple);
         let knots = if let Some(k) = e.part("B_SPLINE_CURVE_WITH_KNOTS") {
             let offset = if simple { 6 } else { 0 };
@@ -568,13 +581,7 @@ fn spline(e: &Entity, id: EntityId) -> Result<Option<Geometry>, ImportRefusal> {
             },
         )))));
     }
-    let surface_base = e.part("B_SPLINE_SURFACE").or_else(|| {
-        if simple {
-            surface_names.iter().find_map(|name| e.part(name))
-        } else {
-            None
-        }
-    });
+    let surface_base = spline_base(e, "B_SPLINE_SURFACE", &SPLINE_SURFACES);
     if let Some(a) = surface_base {
         let n = usize::from(simple);
         let knots = if let Some(k) = e.part("B_SPLINE_SURFACE_WITH_KNOTS") {

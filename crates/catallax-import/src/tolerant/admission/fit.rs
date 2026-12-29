@@ -355,7 +355,8 @@ impl Tolerances {
         let attained = evidence
             .tolerances
             .iter()
-            .filter(|entry| entry.body == body.name)
+            .rev()
+            .take_while(|entry| entry.body == body.name)
             .map(|entry| entry.tolerance_mm)
             .fold(0.0, f64::max);
         body.maximum_attained_mm = Rational::from_f64_exact(attained).ok_or_else(|| {

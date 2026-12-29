@@ -57,7 +57,7 @@ class MeshBooleanOracles(unittest.TestCase):
             environment['CATALLAX_MESH_PROOF'] = str(proof)
             subprocess.run([
                 'cargo', 'test', '--release', '-p', 'catallax-features', '--test',
-                'mesh_boolean_decimate', '--', '--nocapture',
+                'suite', 'mesh_boolean_decimate::', '--', '--nocapture',
             ], cwd=ROOT, env=environment, check=True, timeout=1800)
             for name, probes in CASES.items():
                 with self.subTest(file=name):

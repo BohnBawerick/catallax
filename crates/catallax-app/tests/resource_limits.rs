@@ -28,7 +28,7 @@ fn run_case(case: &str) {
         .arg(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "resource_child",
+            "resource_limits::resource_child",
             "--nocapture",
             "--test-threads=1",
         ])

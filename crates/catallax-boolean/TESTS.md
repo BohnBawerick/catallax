@@ -21,7 +21,7 @@ cargo test -p catallax-boolean --release --no-fail-fast -- --include-ignored --t
 Run the deferred default placement family explicitly:
 
 ```sh
-cargo test -p catallax-boolean --release --test properties case_57_default_scale_and_placement_variants -- --ignored --exact --nocapture
+cargo test -p catallax-boolean --release --test suite properties::case_57_default_scale_and_placement_variants -- --ignored --exact --nocapture
 ```
 
 Case 57 prescribes three variants per operation: identity placement at exponents -30 and 30, then one fixed-seed exponent in -29 through 29 with pose `i mod 20`. The family contains 456 booleans. The 2026-10-20 shipment decision defers the entire default family to the next fix batch after three observed implementation refusals. All variants, counts, named points and chain checks remain in the ignored body; no refusal is accepted as a mathematical answer. The temporary per-cell exclusions and focused quarantine tests were removed.
@@ -31,7 +31,7 @@ The observed cells are `29-bite` Unite at scale `10^-30` and identity pose, and 
 A chain keeps the third variant of its first operation while `i` advances by every step. The ignored qualification test executes every exponent at identity and every one of the twenty poses at exponents -30, 0 and 30, for 121 variants per operation and 18,392 booleans, and prints its wall time:
 
 ```sh
-cargo test -p catallax-boolean --release --test properties case_57_long_run_scale_and_placement_qualification -- --ignored --exact --nocapture
+cargo test -p catallax-boolean --release --test suite properties::case_57_long_run_scale_and_placement_qualification -- --ignored --exact --nocapture
 ```
 
 The generated material-identity test separately requires at least 30,000 checked containment questions against a few hundred boolean results. A counter increments only after an oracle-answered query is checked. Primitive boundaries are excluded from that generated result family; the named boundary queries run separately.

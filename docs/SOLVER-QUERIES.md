@@ -125,7 +125,7 @@ above is unchanged. The agreed beam reports its own accuracy verdict.
 Run from the repository root with ordinary Rust prerequisites:
 
 ```sh
-cargo test -p catallax-field --test solver_queries
+cargo test -p catallax-field --test suite solver_queries::
 cargo run --release -p catallax-field --example solver_grid
 cargo run --release -p catallax-field --example solver_beam
 cargo clippy -p catallax-field --all-targets -- -D warnings

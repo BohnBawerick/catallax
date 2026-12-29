@@ -6,7 +6,7 @@ use catallax_numbers::{Decider, Refusal};
 use super::bound::{Gap, gap, same_knots_gap};
 use super::geom::{
     Bounds, Curve, Foot, Frame, Node, Part, Spline, Surface, V, add, along, aslant, cross, dist,
-    dot, mid, mul, norm, square_to, sub, unit,
+    dot, mid, mul, norm, on_axis, square_to, sub, turn_about, unit,
 };
 use super::roots::{bisect, crossings, crossings_known_to};
 use super::series::ORDER;
@@ -421,6 +421,61 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
         }
         _ => None,
     }
+}
+
+/// The two curves that a plane through the axis of a turned surface shares with
+/// it: the curve the surface is turned from, on either side of the axis. So a
+/// curve that ends on the axis ends there to the last digit, where one that is
+/// followed step by step passes the axis by what it may be off. `None` for any
+/// other two, and where the curve does not lie in one plane with the axis.
+fn through_axis(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Shared> {
+    let ((Surface::Plane(p), Surface::Revolution { curve, f, range })
+    | (Surface::Revolution { curve, f, range }, Surface::Plane(p))) = (a, b)
+    else {
+        return None;
+    };
+    let size = bounds.size().max(1.0);
+    let o = beside(f, mid(bounds.low, bounds.high));
+    if dot(p.z, f.z).abs() * size >= SAME || dot(sub(p.o, o), p.z).abs() >= SAME {
+        return None;
+    }
+    // The way from the axis to the curve, where it is farthest from it.
+    let times = curve.samples(*range).into_iter();
+    let places: Vec<V> = times.map(|t| f.local(curve.point(t))).collect();
+    let wide = |l: &V| l[0].hypot(l[1]);
+    let far = places.iter().max_by(|l, m| wide(l).total_cmp(&wide(m)))?;
+    let r = wide(far);
+    if r <= SAME {
+        return None;
+    }
+    let way = [far[0] / r, far[1] / r];
+    let level = |l: &V| {
+        (l[0] * way[1] - l[1] * way[0]).abs() <= 1e-9 * (1.0 + r)
+            && l[0] * way[0] + l[1] * way[1] >= -1e-9 * (1.0 + r)
+    };
+    if !places.iter().all(level) {
+        return None;
+    }
+    let across = unit(cross(f.z, p.z))?;
+    let closed = dist(curve.point(range[0]), curve.point(range[1])) <= 1e-9;
+    let curves: Vec<Section> = [1.0, -1.0]
+        .into_iter()
+        .map(|side| {
+            let angle = (side * dot(across, f.y)).atan2(side * dot(across, f.x));
+            let map = turn_about(f, angle - way[1].atan2(way[0]));
+            Section {
+                curve: map.curve(curve),
+                range: *range,
+                closed,
+            }
+        })
+        .collect();
+    let ends = range.iter().filter(|t| on_axis(curve, f, **t));
+    Some(Shared {
+        corners: ends.map(|t| curve.point(*t)).collect(),
+        curves,
+        touch: Vec::new(),
+    })
 }
 
 /// The circles two surfaces share that are turned about one axis, at least one
@@ -1955,6 +2010,9 @@ pub(crate) fn sections_in(
 ) -> Result<Shared, Refusal> {
     dec.charge_work(4)?;
     if let Some(shared) = turned_about_one(a, b, bounds, least, dec)? {
+        return Ok(shared);
+    }
+    if let Some(shared) = through_axis(a, b, bounds) {
         return Ok(shared);
     }
     if let Some(curves) = closed_form(a, b, bounds, least) {

@@ -39,7 +39,11 @@
   levels round-trip through `write_iges_styled` onto the same faces, and body
   names round-trip through `write_iges_styled` and `read_iges_names`.
 
-Remaining coverage includes arbitrary cone half-angles, apex caps, periodic trims
-with other curves or several loops, and nonaligned ring vertices. These are fail-closed limitations; no test
+- Outlines and hollows: notched, windowed and split cylinder faces and sealed
+  hollows go out and come back with the same volume, in
+  `catallax-features/tests/import_iges.rs`.
+
+Remaining coverage includes arbitrary cone half-angles, and sphere and torus
+faces with a boundary. These are fail-closed limitations; no test
 asserts full support for those families. Native read-back is an explicit separate
 command, not a skipped success in the default Rust suite.

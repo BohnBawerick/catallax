@@ -366,7 +366,28 @@ fn charge_source(bytes: u64, dec: &mut Decider) -> Result<(), ImportError> {
     })
 }
 
+/// Admits a document whose faces bound one solid each. The checks take any that is closed,
+/// and one of which the file does not say for sure which it is has more than one.
 fn import_document(
+    cap: &mut EdgeCap,
+    parsed: &ParsedStep,
+    step: &StepId,
+    options: &n::NumericalOptions,
+    recorded: Option<&crate::recorded::RecordedTolerance>,
+    dec: &mut Decider,
+) -> Result<StepImport, ImportError> {
+    let imported = import_as_marked(cap, parsed, step, options, recorded, dec)?;
+    if let Some(side) = parsed.first_unsure() {
+        return Err(Refusal::new(
+            "import.side-not-sure",
+            format!("face {}: {}", side.face, side.reason),
+        )
+        .into());
+    }
+    Ok(imported)
+}
+
+fn import_as_marked(
     cap: &mut EdgeCap,
     parsed: &ParsedStep,
     step: &StepId,

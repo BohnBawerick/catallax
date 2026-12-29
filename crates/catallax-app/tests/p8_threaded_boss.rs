@@ -248,9 +248,9 @@ fn assert_properties(
     area: f64,
     centroid: [f64; 3],
 ) {
-    let check = |label, enclosure: &Enclosure, expected, tolerance| {
-        let width = (&accuracy.relative * &enclosure.lo.abs().max(enclosure.hi.abs()))
-            .max(accuracy.absolute.clone());
+    let check = |label, enclosure: &Enclosure, expected, tolerance, size: f64| {
+        let size = Rational::from_f64_exact(size).unwrap();
+        let width = (&accuracy.relative * &size).max(accuracy.absolute.clone());
         assert!(enclosure.width() <= width, "{label}: {enclosure:?}");
         assert!(
             enclosure.lo.to_f64_nearest() <= expected + tolerance
@@ -258,8 +258,11 @@ fn assert_properties(
             "{label}: expected {expected} within {tolerance}, got {enclosure:?}"
         );
     };
-    check("volume", &found.volume, volume, 1e-9);
-    check("area", &found.area, area, 0.01);
+    check("volume", &found.volume, volume, 1e-9, volume);
+    check("area", &found.area, area, 0.01, area);
+    // A centre is held to its distance from the origin and the size of the part. Its x
+    // and y are zero here.
+    let size = centroid.iter().fold(0.0, |most: f64, x| most.max(x.abs())) + volume.cbrt();
     for ((value, expected), axis) in found
         .centroid
         .as_ref()
@@ -268,7 +271,7 @@ fn assert_properties(
         .zip(centroid)
         .zip(["x", "y", "z"])
     {
-        check(axis, value, expected, 1e-6);
+        check(axis, value, expected, 1e-6, size);
     }
 }
 
@@ -348,42 +351,28 @@ fn threaded_boss_properties_at_1e_9_fit_100m() {
     assert_threaded_boss(&found.fitted, &accuracy);
 }
 
-// At the default accuracy the centroid's x and y are near zero, so they must
-// meet the absolute width of 1e-30. Refining every face for that round spends
-// the 100M allowance; the round runs again keeping the boss cylinders, whose
-// contributions are already far inside their share, and refines only the
-// screw walls and the caps.
+// The centroid's x and y are zero. Asked for against themselves they had to meet a
+// width of 1e-30, which took 64 million units. Against the size of the part the request
+// takes 35.
 #[test]
-fn threaded_boss_properties_at_default_accuracy_fit_100m() {
+fn threaded_boss_properties_at_default_accuracy_fit_50m() {
     let (built, work) = build(prefix("threaded"), 100_000_000);
     let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let accuracy = Accuracy::default();
-    let (found, work) = with_operation_budget(100_000_000, || {
+    let (found, work) = with_operation_budget(50_000_000, || {
         threaded.properties(&accuracy, &mut Decider::default())
     });
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     assert!(!work.exhausted, "{work:?}");
-    assert!(
-        work.refunded > 0,
-        "the full round must have been tried first: {work:?}"
-    );
     assert!(found.marks.is_empty(), "{:?}", found.marks);
     assert_threaded_boss(&found.fitted, &accuracy);
 }
 
-// The whole P8 part at the default accuracy is a measured limit, carried to
-// phase 7. The centroid's x is exactly 0 (the plate top cuts the coil between
-// 60 and 300 degrees, and the slices at 180 + p and 180 - p add up to whole
-// sections), so it must meet the absolute width of 1e-30. Measured on
-// 18 Dec 2026, the request spends 450.4M operations: volume and area meet the
-// accuracy, and the centroid comes back marked, because its last round, at
-// depth 6 and 256 bits, runs past the per-property work limit
-// (`BudgetPolicy::max_work`, 1e9). With that limit lifted the answer has no
-// mark at 607.6M operations, the centroid using 3.35e9 of the limit. The part
-// keeps a 500M allowance and the default limit, so this test pins the marked
-// centroid until its cost comes down.
+// The centroid's x is exactly 0: the plate top cuts the coil between 60 and 300 degrees,
+// and the slices at 180 + p and 180 - p add up to whole sections. Held to the size of the
+// part it is reached with every other number.
 #[test]
-fn whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m() {
+fn whole_part_properties_reach_the_default_accuracy() {
     let (built, work) = build(prefix("part"), 100_000_000);
     let part = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
     let accuracy = Accuracy::default();
@@ -391,9 +380,9 @@ fn whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m() {
         part.properties(&accuracy, &mut Decider::default())
     });
     let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    eprintln!("the whole part's properties: {work:?}");
     assert!(!work.exhausted, "{work:?}");
-    let codes: Vec<_> = found.marks.iter().map(|mark| mark.code).collect();
-    assert_eq!(codes, ["measure.accuracy-not-reached"], "{:?}", found.marks);
+    assert!(found.marks.is_empty(), "{:?}", found.marks);
     // OpenCASCADE's BRepGProp at 1e-9 on the part's STEP export; its own
     // volume moves by 1.2e-6 relative between its tolerances 1e-6 and 1e-9.
     let fitted = &found.fitted;
@@ -413,9 +402,8 @@ fn whole_part_properties_at_default_accuracy_mark_the_centroid_within_500m() {
         check(label, enclosure, expected, expected * 1e-6);
     }
     let [x, y, z] = fitted.centroid.as_ref().unwrap();
-    // The x enclosure holds the exact 0 but is wider than 1e-30: the mark.
     assert!(x.contains(&Rational::zero()), "{x:?}");
-    assert!(x.width() > accuracy.absolute, "{x:?}");
+    assert!(x.width() < Rational::parse("1e-10").unwrap(), "{x:?}");
     check("y", y, -0.0889472336096, 1e-6);
     check("z", z, 6.0633681835922, 1e-6);
 }

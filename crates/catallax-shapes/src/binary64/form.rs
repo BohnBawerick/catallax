@@ -300,8 +300,8 @@ fn about(origin: V, axis: V) -> Option<Frame> {
 }
 
 /// Two sides of a spline this near are one, in millimetres: files write numbers
-/// to a few places less than that.
-const CLOSES_MM: f64 = 1e-4;
+/// to three places and more.
+pub const CLOSES_MM: f64 = 1e-3;
 
 /// The width of a spline's parameter where its two sides are one and the same
 /// curve: control for control, with weights in one proportion. Sides that are no

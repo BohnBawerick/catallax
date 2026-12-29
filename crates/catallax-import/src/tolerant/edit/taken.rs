@@ -295,7 +295,16 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<
                 ),
                 samples: Default::default(),
             };
-            Surface::Patch(patch.sound()?.ended())
+            let patch = patch.sound()?.ended();
+            // Sides that are one for the model are the same numbers here. Its edges are
+            // measured against that.
+            if let Some(whole) = patch.closed_within(binary64::CLOSES_MM) {
+                return Some(Taken {
+                    shape: Surface::Patch(whole),
+                    fitted: true,
+                });
+            }
+            Surface::Patch(patch)
         }
         SurfaceForm::Extruded(curve, d) => {
             let profile = curve_of(curve)?;

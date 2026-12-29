@@ -950,6 +950,44 @@ impl Patch {
             })
         })
     }
+    /// The patch closed where two opposite borders miss each other by no more than `slack`
+    /// and next to nothing of its size: each goes half of the way. `None` where no two do.
+    pub fn closed_within(&self, slack: f64) -> Option<Self> {
+        let mut out = Self {
+            samples: Samples::default(),
+            ..self.clone()
+        };
+        let count = [self.controls.len(), self.controls[0].len()];
+        let mut any = false;
+        for i in (0..2).filter(|i| !self.closed()[*i]) {
+            let at = |k: usize, j: usize| if i == 0 { (k, j) } else { (j, k) };
+            let (last, across) = (count[i] - 1, 0..count[1 - i]);
+            let point = |k: usize, j: usize| self.controls[at(k, j).0][at(k, j).1];
+            let even = self.weights.as_ref().is_none_or(|w| {
+                let weight = |k: usize, j: usize| w[at(k, j).0][at(k, j).1];
+                let mut row = across.clone();
+                row.all(|j| (weight(0, j) - weight(last, j)).abs() <= 1e-9 * weight(0, j))
+            });
+            let gap = across.clone().map(|j| dist(point(0, j), point(last, j)));
+            let gap = gap.fold(0.0, f64::max);
+            let size = across
+                .clone()
+                .flat_map(|j| (1..last).map(move |k| dist(point(0, j), point(k, j))));
+            let size = size.fold(0.0, f64::max);
+            let ended = ends_at_controls(self.degree[i], &self.knots[i], count[i]);
+            if !even || !ended || gap > slack.min(1e-2 * size) {
+                continue;
+            }
+            for j in across {
+                let middle = mul(add(point(0, j), point(last, j)), 0.5);
+                for (a, b) in [at(0, j), at(last, j)] {
+                    out.controls[a][b] = middle;
+                }
+            }
+            any = true;
+        }
+        any.then_some(out)
+    }
     /// The points that whole sides of the patch shrink to. The parameter along
     /// such a side has no value there.
     pub fn poles(&self) -> &[V] {
@@ -3271,6 +3309,39 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chamfer round a hole, whose two ends miss each other by 0.0003 mm, as in public
+    /// part 00003693. It is closed where that is let pass.
+    #[test]
+    fn a_round_patch_with_ends_that_nearly_meet_is_closed() {
+        let row = |r: f64, z: f64| -> Vec<V> {
+            let turn = |k: usize| std::f64::consts::TAU * k as f64 / 12.0;
+            let mut row: Vec<V> = (0..=12)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect();
+            row[12][1] = -3e-4;
+            row
+        };
+        let inner: Vec<f64> = (0..=12).map(f64::from).collect();
+        let ring = Patch {
+            degree: [1, 1],
+            knots: [
+                vec![0.0, 0.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[12.0]].concat(),
+            ],
+            controls: vec![row(2.0, 0.0), row(3.0, 1.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        assert_eq!(ring.closed(), [false; 2]);
+        assert!(ring.closed_within(1e-4).is_none());
+        let whole = ring.closed_within(2e-3).expect("a closed patch");
+        assert_eq!(whole.closed(), [false, true]);
+        for v in [0.0, 4.3, 11.9, 12.0] {
+            let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
+            assert!(dist(own, new) < 1.6e-4, "{v}");
+        }
+    }
 
     /// At its pole a dome has the normal that it has beside it, whichever way it
     /// stands, whether it is a turned curve or a net of controls, and from either

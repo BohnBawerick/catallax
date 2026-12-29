@@ -280,7 +280,7 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
                 match &used.path {
                     None => row.push(0usize.into()),
                     Some(path) => {
-                        let (along, id) = flat(graph, path, &body.edges[used.edge])?;
+                        let (along, id) = flat(graph, path, &body.edges[used.edge], used.forward)?;
                         row.extend([1usize.into(), usize::from(along).into(), id.into()]);
                     }
                 }
@@ -393,7 +393,14 @@ fn curve(graph: &mut Graph, edge: &Edge) -> Result<usize, IgesError> {
 }
 
 /// The path of a use, and whether it keeps to one parameter.
-fn flat(graph: &mut Graph, path: &Path, edge: &Edge) -> Result<(bool, usize), IgesError> {
+/// It runs the way the use does, and backwards over the edge's range where that is
+/// against the edge.
+fn flat(
+    graph: &mut Graph,
+    path: &Path,
+    edge: &Edge,
+    forward: bool,
+) -> Result<(bool, usize), IgesError> {
     // An arc is written from its own start, and so is its path.
     let start = match edge.curve {
         Curve::Circle { .. } => edge.range[0],
@@ -409,11 +416,19 @@ fn flat(graph: &mut Graph, path: &Path, edge: &Edge) -> Result<(bool, usize), Ig
         1usize.into(),
         0usize.into(),
     ];
-    let knots: Vec<f64> = path.knots.iter().map(|t| t - start).collect();
+    let mut knots: Vec<f64> = path.knots.iter().map(|t| t - start).collect();
+    let mut controls = path.controls.clone();
+    if !forward {
+        controls.reverse();
+        knots.reverse();
+        for knot in &mut knots {
+            *knot = from + (to - *knot);
+        }
+    }
     rows.extend(numbers(&knots)?);
     rows.extend(numbers(&vec![1.0; count])?);
-    for [u, v] in &path.controls {
-        rows.extend(numbers(&[*u, *v, 0.0])?);
+    for [u, v] in controls {
+        rows.extend(numbers(&[u, v, 0.0])?);
     }
     rows.extend(numbers(&[from, to, 0.0, 0.0, 1.0])?);
     let first = path.controls[0];
@@ -548,5 +563,50 @@ mod tests {
         };
         assert!(why.contains("whole ball"), "{why}");
         assert!(file.is_empty());
+    }
+
+    /// A path follows its loop (IGES 5.3, entity 508): where the loop runs against the
+    /// edge, so does the path, over the same parameters. A reader finds out by itself on
+    /// an edge with two ends, and cannot on a closed one.
+    #[test]
+    fn a_path_runs_the_way_its_loop_does() {
+        let path = Path {
+            degree: 1,
+            knots: vec![1.0, 1.0, 2.0, 4.0, 4.0],
+            controls: vec![[0.0, 5.0], [90.0, 5.0], [360.0, 5.0]],
+        };
+        let edge = Edge {
+            curve: Curve::Circle {
+                frame: frame(),
+                radius: 2.0,
+            },
+            range: [1.0, 4.0],
+            ends: [0, 0],
+        };
+        let written = |forward| {
+            let mut graph = Graph::default();
+            let (along, id) = flat(&mut graph, &path, &edge, forward).unwrap();
+            assert!(along);
+            let rows = graph.entities[index(id)]
+                .values
+                .iter()
+                .map(|value| match value {
+                    Value::Text(text) => text.parse::<f64>().unwrap(),
+                    _ => f64::NAN,
+                });
+            let rows: Vec<f64> = rows.collect();
+            (rows[6..11].to_vec(), rows[14..23].to_vec())
+        };
+        // The arc is written from its own start.
+        let there = [0.0, 5.0, 0.0, 90.0, 5.0, 0.0, 360.0, 5.0, 0.0];
+        let back = [360.0, 5.0, 0.0, 90.0, 5.0, 0.0, 0.0, 5.0, 0.0];
+        assert_eq!(
+            written(true),
+            (vec![0.0, 0.0, 1.0, 3.0, 3.0], there.to_vec())
+        );
+        assert_eq!(
+            written(false),
+            (vec![0.0, 0.0, 2.0, 3.0, 3.0], back.to_vec())
+        );
     }
 }

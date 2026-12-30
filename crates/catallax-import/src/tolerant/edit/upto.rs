@@ -234,7 +234,16 @@ fn flat(
         return Err(refuse(MISSED, "the profile lies on the chosen face"));
     }
     let before = mul(normal, -lean.signum());
-    let block = half_space(point, before, &lines.sweep.bounds, end)?;
+    let mut block = half_space(point, before, &lines.sweep.bounds, end)?;
+    // The end is the chosen faces, and may be as far from the part's own.
+    let moved = lines
+        .faces
+        .iter()
+        .map(|own| lines.body.solid.faces[*own].moved);
+    let moved = moved.fold(0.0, f64::max);
+    for face in &mut block.faces {
+        face.moved = moved;
+    }
     let solid = boolean(sweep, &block, Kind::Intersect, dec)?;
     let read = Read::new(&solid, dec)?;
     let ends: Vec<usize> = (0..solid.faces.len())

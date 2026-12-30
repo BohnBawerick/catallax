@@ -96,14 +96,14 @@ const ODD: usize = 4;
 const POINTS: usize = 4;
 
 /// Whether every edge of a face lies on another one, no farther off than `near`.
-fn without_width(solid: &Solid, face: &Face, near: f64) -> bool {
+fn without_width(read: &Read<'_>, face: &Face, near: f64) -> bool {
     let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
     edges.iter().all(|edge| {
-        let own = &solid.edges[*edge];
+        let own = &read.solid.edges[*edge];
         let [from, to] = own.range;
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
             let p = own.curve.point(from + share * (to - from));
-            let on = |other: &usize| other != edge && solid.nearest_on(*other, p).gap <= near;
+            let on = |other: &usize| other != edge && read.nearest_on(*other, p).gap <= near;
             edges.iter().any(on)
         })
     })
@@ -148,8 +148,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         // Two edges as near each other as the solid is loose cross here and there, and no
         // path tells the one side from the other. Between them is no face to speak of, and
         // either way round adds nothing, where the rest of the surface is without end.
-        let flat =
-            seams.is_empty() && !chart.open().is_empty() && without_width(read.solid, own, near);
+        let flat = seams.is_empty() && !chart.open().is_empty() && without_width(read, own, near);
         return flat.then(|| Region {
             wrong: vec![false; own.loops.len()],
             either: false,

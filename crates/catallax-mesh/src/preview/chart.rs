@@ -38,6 +38,29 @@ fn surface_corners(surface: &SurfaceForm, axis: usize) -> Vec<f64> {
     }
 }
 
+/// A surface as it was before any part of it was set off, if one was. Only then can it
+/// break off along a line.
+fn without_offset(surface: &SurfaceForm) -> Option<SurfaceForm> {
+    fn curve(set_off: &CurveForm) -> Option<CurveForm> {
+        match set_off {
+            CurveForm::Offset(basis, ..) => Some(curve(basis).unwrap_or_else(|| (**basis).clone())),
+            _ => None,
+        }
+    }
+    match surface {
+        SurfaceForm::Offset(basis, _) => {
+            Some(without_offset(basis).unwrap_or_else(|| (**basis).clone()))
+        }
+        SurfaceForm::Extruded(profile, along) => {
+            Some(SurfaceForm::Extruded(curve(profile)?, *along))
+        }
+        SurfaceForm::Revolved(profile, frame, part) => {
+            Some(SurfaceForm::Revolved(curve(profile)?, *frame, *part))
+        }
+        _ => None,
+    }
+}
+
 /// The same curve with an end where it starts, not going on from there.
 fn cut_curve(curve: &mut CurveForm) {
     match curve {
@@ -69,6 +92,8 @@ pub(crate) struct Chart<'a> {
     pub limits: Limits,
     /// Where a point of the face is looked for.
     pub region: [[f64; 2]; 2],
+    /// How far the face itself says that it may be off.
+    pub off: f64,
 }
 
 impl<'a> Chart<'a> {
@@ -88,6 +113,7 @@ impl<'a> Chart<'a> {
             seams: [None; 2],
             limits,
             region: face_region(form, [None; 2], edges.iter().flatten().copied()),
+            off: 0.0,
         };
         let mut seams = [None; 2];
         for (axis, seam) in seams.iter_mut().enumerate() {
@@ -226,6 +252,32 @@ impl<'a> Chart<'a> {
 impl SurfaceSamples for Chart<'_> {
     fn corners(&self, axis: usize) -> Vec<f64> {
         surface_corners(&self.form, axis)
+    }
+    fn breaks(&self, axis: usize) -> Vec<f64> {
+        without_offset(&self.form).map_or(Vec::new(), |basis| surface_corners(&basis, axis))
+    }
+    fn bridge(&self, axis: usize, own: [f64; 2], across: [f64; 2]) -> bool {
+        let Some(basis) = without_offset(&self.form) else {
+            return false;
+        };
+        // The two sides of a tear have the straight way between them put in, and the
+        // face then says that it may be off by as much.
+        [0.0, 0.25, 0.5, 0.75, 1.0].iter().all(|station| {
+            let at = |part: f64| {
+                let mut uv = [across[0] + (across[1] - across[0]) * station; 2];
+                uv[axis] = own[0] + (own[1] - own[0]) * part;
+                basis.point(self.wrap(uv))
+            };
+            let [from, to] = [at(0.0), at(1.0)];
+            distance(from, to) <= self.off
+                && [0.25, 0.5, 0.75].iter().all(|part| {
+                    let straight = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * part);
+                    distance(at(*part), straight) <= SAME_MM
+                })
+        })
+    }
+    fn pieces(&self, axis: usize, range: [f64; 2]) -> Vec<f64> {
+        self.form.breaks(axis, range)
     }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
         dec.check_deadline()?;

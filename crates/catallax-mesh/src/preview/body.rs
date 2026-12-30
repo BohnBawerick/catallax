@@ -1084,7 +1084,9 @@ fn once<'a>(
                     row.map(|(_, at)| mesh.positions[*at]).collect()
                 };
                 let edges: Vec<Vec<P>> = walks.iter().flatten().map(points).collect();
-                fresh = Some(Chart::new(form, recorded, &edges, dec)?);
+                let mut chart = Chart::new(form, recorded, &edges, dec)?;
+                chart.off = mm(stored.tolerance.as_ref());
+                fresh = Some(chart);
             }
             for uses in &walks {
                 let chart = fresh.as_ref().unwrap_or_else(|| &kept.charts[face].0);

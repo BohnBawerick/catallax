@@ -1,200 +1,350 @@
 //! Lines across a chart where its surface breaks off and goes on somewhere else.
 //!
 //! What is set off from a surface with a corner in it does so: either side of the
-//! corner is moved along a normal of its own. Each side is drawn up to the line as it
-//! lies, and the way from one to the other is closed by a strip. Where the line comes
-//! to the face's boundary both sides end on the edge, which other faces share.
-use std::collections::BTreeMap;
-
+//! corner is moved along a normal of its own. Here the chart gets a strip in place of the
+//! line, and the surface goes straight from one side to the other over it. It then goes
+//! on everywhere, and is drawn as any other.
 use catallax_numbers::{Decider, Refusal};
-use spade::{
-    Triangulation,
-    handles::{FixedFaceHandle, InnerTag, VertexHandle},
-};
 
 use super::{
-    chart::SAME_MM,
-    imported::{Cdt, Node, SurfaceSamples, facing, middle_of, norm, on_trim, push, sub},
+    imported::{Node, SurfaceSamples, cross, dot, norm, sub},
+    region::{distance, failure, turns_over},
 };
-use crate::{PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
 type Uv = [f64; 2];
 
-/// A triangle by its points, and its place in the triangulation if it has one.
-pub(super) type Placed = ([usize; 3], Option<FixedFaceHandle<InnerTag>>);
+/// One strip across an axis.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    /// The part of the surface's own parameter that it stands for: none for a line.
+    own: [f64; 2],
+    /// Where it lies in the chart.
+    at: [f64; 2],
+}
 
-/// The lines found so far.
-pub(super) struct Breaks {
-    /// Where they are along each axis.
-    at: [Vec<f64>; 2],
+/// The side of a strip that a node is on.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Low,
+    High,
+    /// The two sides are one there.
+    Both,
+}
+
+/// A surface with a strip over each line where it breaks off.
+pub(super) struct Bridged<'a, C> {
+    carrier: &'a C,
+    /// In order along each axis.
+    ways: [Vec<Way>; 2],
+    /// Where the surface is read, of its own parameters: inside of a line that the part
+    /// of it ends at.
+    held: [[f64; 2]; 2],
+    /// Its corners that are no such lines, along each axis.
+    corners: [Vec<f64>; 2],
     /// How far beside a line a place is that is no longer on it.
     beside: Uv,
+    /// How near a line a place is that is on it.
+    near: Uv,
+    /// Two sides no farther apart than this are one.
+    same: f64,
 }
 
-/// Whether a point is on the face's boundary.
-pub(super) fn on_boundary(node: VertexHandle<'_, Node, (), spade::CdtEdge<bool>, ()>) -> bool {
-    node.out_edges().any(|side| on_trim(&side))
-}
+/// A share of a chart that shows nothing of a drawing.
+const BESIDE: f64 = 1.0 / (1u64 << 30) as f64;
+/// How much of a chart a foot can be off its place, with room.
+const NEAR: f64 = 1e-6;
+/// The least share of its chart that a strip gets.
+const NARROW: f64 = 1.0 / 1024.0;
 
-impl Breaks {
-    pub(super) fn new(beside: Uv) -> Self {
-        Self {
-            at: [Vec::new(), Vec::new()],
-            beside,
-        }
-    }
+/// The part of a surface that is drawn, between two corners of its own parameters, and
+/// what each parameter repeats by.
+type Part = ([Uv; 2], [Option<f64>; 2]);
 
-    pub(super) fn count(&self) -> usize {
-        self.at.iter().map(Vec::len).sum()
-    }
-
-    /// Whether a place along an axis is on one of the lines across it.
-    pub(super) fn has(&self, axis: usize, at: f64) -> bool {
-        self.at[axis].iter().any(|line| *line - at == 0.0)
-    }
-
-    pub(super) fn add(&mut self, axis: usize, at: f64) {
-        self.at[axis].push(at);
-    }
-
-    /// The hand of the lines it is on that a place is seen from, or `None` if it is on
-    /// none.
-    fn hand(&self, uv: Uv, from: Uv) -> Option<[bool; 2]> {
-        let on = [0, 1].map(|axis| self.has(axis, uv[axis]));
-        (on[0] || on[1]).then(|| [0, 1].map(|axis| on[axis] && from[axis] > uv[axis]))
-    }
-
-    /// A place, moved off the lines it is on to the side it is seen from. `None` if it is
-    /// on none.
-    pub(super) fn seen(&self, uv: Uv, from: Uv) -> Option<Uv> {
-        self.hand(uv, from)?;
-        Some(std::array::from_fn(|axis| {
-            if !self.has(axis, uv[axis]) {
-                uv[axis]
-            } else if from[axis] > uv[axis] {
-                uv[axis] + self.beside[axis]
-            } else {
-                uv[axis] - self.beside[axis]
-            }
-        }))
-    }
-
-    /// Gives the triangles on either side of a line points of their own there, and closes
-    /// the way between them.
-    pub(super) fn open<F, E>(
-        &self,
-        (cdt, chart): (&Cdt, &impl SurfaceSamples),
-        same_sense: bool,
-        triangles: &mut Vec<Placed>,
-        (mesh, options): (&mut PreviewMesh<F, E>, &PreviewOptions),
+impl<'a, C: SurfaceSamples> Bridged<'a, C> {
+    pub(super) fn new(
+        carrier: &'a C,
+        ([low, high], periods): Part,
+        chord: f64,
         dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        if self.count() == 0 {
-            return Ok(());
-        }
-        dec.charge_traversal(cdt.num_undirected_edges() as u64)?;
-        let mut hands: BTreeMap<usize, Vec<([bool; 2], P, usize)>> = BTreeMap::new();
-        let mut point = |node: VertexHandle<'_, Node, (), spade::CdtEdge<bool>, ()>, from: Uv| {
-            let Node { uv, mesh: own } = *node.data();
-            let (Some(hand), Some(seen)) = (self.hand(uv, from), self.seen(uv, from)) else {
-                return Ok(own);
-            };
-            if on_boundary(node) {
-                return Ok(own);
-            }
-            let known = hands.entry(own).or_default();
-            if let Some((_, _, index)) = known.iter().find(|(other, ..)| *other == hand) {
-                return Ok(*index);
-            }
-            let at = chart.position(seen, dec)?;
-            let same = known.iter().find(|(_, p, _)| norm(sub(*p, at)) <= SAME_MM);
-            let index = match same {
-                Some((_, _, index)) => *index,
-                None if known.is_empty() => {
-                    mesh.positions[own] = at;
-                    own
-                }
-                None => push(mesh, at, options)?,
-            };
-            known.push((hand, at, index));
-            Ok::<_, Refusal>(index)
+    ) -> Result<Self, Refusal> {
+        let wide: Uv = std::array::from_fn(|axis| high[axis] - low[axis]);
+        let mut all = Self {
+            carrier,
+            ways: [Vec::new(), Vec::new()],
+            held: [[f64::NEG_INFINITY, f64::INFINITY]; 2],
+            corners: [Vec::new(), Vec::new()],
+            beside: wide.map(|wide| wide * BESIDE),
+            near: wide.map(|wide| wide * NEAR),
+            same: chord / 8.0,
         };
-        let mut drawn = vec![false; cdt.num_all_faces()];
-        for (vertices, place) in triangles.iter_mut() {
-            let Some(place) = *place else { continue };
-            drawn[place.index()] = true;
-            let nodes = cdt.face(place).vertices();
-            let center = middle_of(nodes.map(|node| node.data().uv));
-            let mut own = *vertices;
-            for node in nodes {
-                let to = point(node, center)?;
-                for (own, was) in own.iter_mut().zip(*vertices) {
-                    if was == node.data().mesh {
-                        *own = to;
-                    }
-                }
-            }
-            *vertices = own;
-        }
-        // Round each gap as it would lie open in the chart.
-        let mut gaps = Vec::new();
-        for side in cdt.undirected_edges() {
-            let side = side.as_directed();
-            let within = [side, side.rev()].map(|side| drawn[side.face().index()]);
-            if !side.is_constraint_edge() || on_trim(&side) || within.contains(&false) {
-                continue;
-            }
-            let mut ends = [side.from(), side.to()];
-            let [a, b] = ends.map(|end| end.data().uv);
-            let along = |axis: &usize| a[*axis] - b[*axis] == 0.0 && self.has(*axis, a[*axis]);
-            let Some(axis) = (0..2).find(along) else {
-                continue;
+        for axis in 0..2 {
+            let onto = [low[axis], high[axis]];
+            let within = |places: Vec<f64>, near: f64| {
+                let onto = [onto[0] - near, onto[1] + near];
+                let period = periods[axis];
+                let turned = places.into_iter().flat_map(|place| {
+                    turns_over([place; 2], onto, period)
+                        .map(move |turn| place + turn as f64 * period.unwrap_or(0.0))
+                });
+                let mut turned: Vec<f64> = turned
+                    .filter(|at| onto[0] <= *at && *at <= onto[1])
+                    .collect();
+                turned.sort_by(f64::total_cmp);
+                turned.dedup();
+                turned
             };
-            if a[1 - axis] > b[1 - axis] {
-                ends.swap(0, 1);
+            let near = all.near[axis];
+            let inner = |at: &f64| onto[0] + near < *at && *at < onto[1] - near;
+            let mut corners = within(carrier.corners(axis), 0.0);
+            corners.retain(inner);
+            all.corners[axis] = corners;
+            let across = [low[1 - axis], high[1 - axis]];
+            let stations: Vec<f64> = carrier
+                .pieces(1 - axis, across)
+                .windows(2)
+                .flat_map(|piece| [0.1, 0.5, 0.9].map(|t| piece[0] + (piece[1] - piece[0]) * t))
+                .collect();
+            let beside = all.beside[axis];
+            let apart = |own: [f64; 2], dec: &mut Decider| {
+                let mut most = 0.0f64;
+                for station in &stations {
+                    dec.charge_traversal(1)?;
+                    let mut ends = [[*station; 2]; 2];
+                    ends[0][axis] = own[0] - beside;
+                    ends[1][axis] = own[1] + beside;
+                    let [a, b] = ends.map(|uv| carrier.position(uv, dec));
+                    most = most.max(distance(a?, b?));
+                }
+                Ok::<_, Refusal>(most)
+            };
+            let mut lines = Vec::new();
+            for at in within(carrier.breaks(axis), near) {
+                if inner(&at) {
+                    let gap = apart([at; 2], dec)?;
+                    if gap > chord / 2.0 {
+                        lines.push(([at; 2], gap));
+                    }
+                } else if at < onto[0] + near {
+                    all.held[axis][0] = at + beside;
+                } else {
+                    all.held[axis][1] = at - beside;
+                }
             }
-            let middle: Uv = std::array::from_fn(|i| a[i] * 0.5 + b[i] * 0.5);
-            let mut from = [middle; 2];
-            from[0][axis] = f64::NEG_INFINITY;
-            from[1][axis] = f64::INFINITY;
-            let [low, high] = from;
-            let [a, b] = ends;
-            let mut gap = [
-                point(a, low)?,
-                point(a, high)?,
-                point(b, high)?,
-                point(b, low)?,
-            ];
-            if axis == 1 {
-                gap.reverse();
+            if lines.is_empty() {
+                continue;
             }
-            gaps.push(gap);
+            let mut joined: Vec<([f64; 2], f64)> = Vec::new();
+            for (own, gap) in lines {
+                if let Some((last, wide)) = joined.last_mut()
+                    && carrier.bridge(axis, [last[1], own[0]], across)
+                {
+                    last[1] = own[1];
+                    *wide = apart(*last, dec)?;
+                } else {
+                    joined.push((own, gap));
+                }
+            }
+            // A strip gets as much of the chart as it is of the surface's length.
+            const STEPS: u32 = 32;
+            let mut length = 0.0;
+            let mut last: Option<P> = None;
+            for step in 0..=STEPS {
+                let mut uv = [across[0] * 0.5 + across[1] * 0.5; 2];
+                uv[axis] = onto[0] + wide[axis] * f64::from(step) / f64::from(STEPS);
+                let point = carrier.position(uv, dec)?;
+                length += last.map_or(0.0, |last| distance(last, point));
+                last = Some(point);
+            }
+            let mut moved = 0.0;
+            for (own, gap) in joined {
+                let width = wide[axis] * (gap / length.max(gap)).max(NARROW);
+                let start = own[0] + moved;
+                all.ways[axis].push(Way {
+                    own,
+                    at: [start, start + width],
+                });
+                moved += width - (own[1] - own[0]);
+            }
+            let ways = &all.ways[axis];
+            let free = |at: &f64| {
+                !ways
+                    .iter()
+                    .any(|way| (way.own[0]..=way.own[1]).contains(at))
+            };
+            all.corners[axis].retain(free);
         }
-        // Where two lines cross, the strips leave a hole between their ends.
-        for node in cdt.vertices() {
-            let uv = node.data().uv;
-            if self.has(0, uv[0]) && self.has(1, uv[1]) && !on_boundary(node) {
-                let [low, high] = [f64::NEG_INFINITY, f64::INFINITY];
-                gaps.push([
-                    point(node, [low, low])?,
-                    point(node, [high, low])?,
-                    point(node, [high, high])?,
-                    point(node, [low, high])?,
-                ]);
-            }
+        Ok(all)
+    }
+
+    /// Where the strips begin and end along an axis.
+    pub(super) fn ends(&self, axis: usize) -> impl Iterator<Item = f64> + '_ {
+        self.ways[axis].iter().flat_map(|way| way.at)
+    }
+
+    /// The place in the chart of a parameter of the surface that is on no line.
+    pub(super) fn moved(&self, axis: usize, own: f64) -> f64 {
+        let before = self.ways[axis].iter().rev().find(|way| way.own[1] <= own);
+        before.map_or(own, |way| way.at[1] + (own - way.own[1]))
+    }
+
+    /// The surface's own parameters at a place along an axis: on a strip those of its two
+    /// sides, with how far the place is from one to the other.
+    fn read(&self, axis: usize, at: f64) -> ([f64; 2], Option<f64>) {
+        let ways = &self.ways[axis];
+        let next = ways.partition_point(|way| way.at[1] < at);
+        let hold = |own: f64| own.max(self.held[axis][0]).min(self.held[axis][1]);
+        if let Some(way) = ways.get(next).filter(|way| way.at[0] <= at) {
+            let part = (at - way.at[0]) / (way.at[1] - way.at[0]);
+            return (self.hands(axis, way), Some(part));
         }
-        for [a, b, c, d] in gaps {
-            for half in [[a, b, c], [a, c, d]] {
-                if half[0] != half[1] && half[1] != half[2] && half[2] != half[0] {
-                    triangles.push((facing(half, same_sense), None));
+        let before = next.checked_sub(1).map(|before| ways[before]);
+        let own = before.map_or(at, |way| way.own[1] + (at - way.at[1]));
+        ([hold(own); 2], None)
+    }
+
+    /// The two sides of a strip in the surface's own parameter.
+    fn hands(&self, axis: usize, way: &Way) -> [f64; 2] {
+        let beside = self.beside[axis];
+        [way.own[0] - beside, way.own[1] + beside]
+    }
+
+    /// The nodes of a boundary with their places in the chart.
+    ///
+    /// One on a line is where its own point is between the two sides. Where these are one,
+    /// the boundary goes over the whole strip at that point.
+    pub(super) fn boundary(
+        &self,
+        nodes: &[Node],
+        positions: &[P],
+        dec: &mut Decider,
+    ) -> Result<Vec<Node>, Refusal> {
+        if self.ways.iter().all(Vec::is_empty) {
+            return Ok(nodes.to_vec());
+        }
+        let count = nodes.len();
+        // For each node its place on the way in and on the way out.
+        let mut placed: Vec<[Uv; 2]> = nodes.iter().map(|node| [node.uv; 2]).collect();
+        for axis in 0..2 {
+            let near = self.near[axis];
+            let mut on = Vec::with_capacity(count);
+            for node in nodes {
+                dec.charge_traversal(1)?;
+                let own = node.uv[axis];
+                let within = |way: &&Way| way.own[0] - near <= own && own <= way.own[1] + near;
+                let Some(way) = self.ways[axis].iter().find(within) else {
+                    on.push((self.moved(axis, own), None));
+                    continue;
+                };
+                let mut ends = [node.uv; 2];
+                for (end, hand) in ends.iter_mut().zip(self.hands(axis, way)) {
+                    end[axis] = hand;
+                }
+                let [a, b] = ends.map(|uv| self.carrier.position(uv, dec));
+                let (a, b) = (a?, b?);
+                let (go, own) = (sub(b, a), sub(positions[node.mesh], a));
+                let (part, side) = if norm(go) <= self.same {
+                    (0.5, Side::Both)
+                } else {
+                    let part = (dot(own, go) / dot(go, go)).clamp(0.0, 1.0);
+                    (part, if part < 0.5 { Side::Low } else { Side::High })
+                };
+                let at = way.at[0] + (way.at[1] - way.at[0]) * part;
+                on.push((at, Some((*way, side))));
+            }
+            // The side of a strip that a node is on, if it is on one.
+            let side = |at: usize, way: &Way| {
+                let (at, on) = on[at % count];
+                match on {
+                    Some((other, side)) if other.at[0].total_cmp(&way.at[0]).is_eq() => side,
+                    _ if at < way.at[0] => Side::Low,
+                    _ => Side::High,
+                }
+            };
+            for (i, (at, on)) in on.iter().enumerate() {
+                let mut both = [*at; 2];
+                if let Some((way, Side::Both)) = on {
+                    let one = |side: Option<Side>| usize::from(side == Some(Side::High));
+                    let sides = |steps: &mut dyn Iterator<Item = usize>| {
+                        steps
+                            .map(|at| side(at, way))
+                            .find(|side| *side != Side::Both)
+                    };
+                    let from = one(sides(&mut (1..count).map(|step| i + count - step)));
+                    let to = one(sides(&mut (1..count).map(|step| i + step)));
+                    // The first of a row of them goes over.
+                    let first = side(i + count - 1, way) != Side::Both;
+                    both = [way.at[if first { from } else { to }], way.at[to]];
+                }
+                for (place, at) in placed[i].iter_mut().zip(both) {
+                    place[axis] = at;
                 }
             }
         }
-        for (vertices, _) in triangles.iter_mut() {
-            *vertices = facing(*vertices, true);
+        let mut out: Vec<Node> = Vec::with_capacity(count);
+        for (node, places) in nodes.iter().zip(placed) {
+            let same = (0..2).all(|axis| places[0][axis].total_cmp(&places[1][axis]).is_eq());
+            let places = &places[usize::from(same)..];
+            out.extend(places.iter().map(|uv| Node { uv: *uv, ..*node }));
         }
-        triangles.sort_unstable_by_key(|(vertices, _)| *vertices);
-        Ok(())
+        Ok(out)
+    }
+}
+
+/// The place part of the way from one point to another.
+fn between(a: P, b: P, part: f64) -> P {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part)
+}
+
+impl<C: SurfaceSamples> SurfaceSamples for Bridged<'_, C> {
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        let corners = self.corners[axis].iter();
+        corners.map(|own| self.moved(axis, *own)).collect()
+    }
+    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let [(u, along), (v, up)] = [0, 1].map(|axis| self.read(axis, uv[axis]));
+        let mut row = |v: f64| {
+            let start = self.carrier.position([u[0], v], dec)?;
+            Ok::<_, Refusal>(match along {
+                Some(part) => between(start, self.carrier.position([u[1], v], dec)?, part),
+                None => start,
+            })
+        };
+        let start = row(v[0])?;
+        Ok(match up {
+            Some(part) => between(start, row(v[1])?, part),
+            None => start,
+        })
+    }
+    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        let own = [0, 1].map(|axis| self.read(axis, uv[axis]));
+        if own.iter().all(|(_, part)| part.is_none()) {
+            return self.carrier.normal(own.map(|(own, _)| own[0]), dec);
+        }
+        let mut slopes = [[0.0; 3]; 2];
+        for (axis, slope) in slopes.iter_mut().enumerate() {
+            let step = self.beside[axis] * 1024.0;
+            let mut ends = [uv; 2];
+            ends[0][axis] -= step;
+            ends[1][axis] += step;
+            // On a strip it is straight all the way.
+            let on = own[axis].1.and_then(|_| {
+                let mut ways = self.ways[axis].iter();
+                ways.find(|way| (way.at[0]..=way.at[1]).contains(&uv[axis]))
+            });
+            if let Some(way) = on {
+                ends[0][axis] = way.at[0];
+                ends[1][axis] = way.at[1];
+            }
+            let [a, b] = ends.map(|uv| self.position(uv, dec));
+            *slope = sub(b?, a?);
+        }
+        let normal = cross(slopes[0], slopes[1]);
+        let size = norm(normal);
+        if size > 0.0 && size.is_finite() {
+            Ok(normal.map(|value| value / size))
+        } else {
+            Err(failure("a sampled normal collapsed"))
+        }
     }
 }

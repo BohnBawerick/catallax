@@ -149,23 +149,22 @@ pub(crate) fn compile(
         Surface::Cone(c) => {
             let q = displacement(&b, &c.apex);
             let axis = unit(&b, &c.axis);
-            let z = dot(q, axis);
             let slope = b.exact(&c.slope);
-            let radial = std::array::from_fn::<_, 3, _>(|i| q[i] - z * axis[i]);
-            let er = radial.map(|x| x / (slope * z));
-            let angular = dot(axis, cross(q, derivative));
-            let z2du = angular / slope.square();
+            // A cone is swept by the segments from its apex, so `q x dq` is
+            // the outward area element integrated along each of them. Every form
+            // is a polynomial in it. Written with the unit radial direction
+            // instead, the same form divides by the height above the apex, and
+            // a boundary that passes close by the apex loses all its digits.
+            let swept = cross(q, derivative);
             let origin = offset(&b, &c.apex, anchor);
-            let normal = std::array::from_fn::<_, 3, _>(|i| er[i] - slope * axis[i]);
             let length = (b.k(1) + slope.square()).sqrt();
-            let area = -slope * length * z2du / b.k(2);
-            let volume = -slope * dot(origin, normal) * z2du / b.k(6);
+            let area = -length * dot(axis, swept) / (slope * b.k(2));
+            let volume = dot(origin, swept) / b.k(6);
             let moments = std::array::from_fn::<_, 3, _>(|i| {
-                let along = slope * er[i] + axis[i];
                 let primitive = origin[i].square() / b.k(2)
-                    + b.k(2) * origin[i] * along * z / b.k(3)
-                    + along.square() * z.square() / b.k(4);
-                -slope * normal[i] * primitive * z2du / b.k(2)
+                    + b.k(2) * origin[i] * q[i] / b.k(3)
+                    + q[i].square() / b.k(4);
+                swept[i] * primitive / b.k(2)
             });
             [area, volume, moments[0], moments[1], moments[2]]
         }
@@ -306,19 +305,11 @@ fn second_moment<'a>(
         }
         Surface::Cone(c) => {
             let q = displacement(b, &c.apex);
-            let axis = unit(b, &c.axis);
-            let z = dot(q, axis);
-            let slope = b.exact(&c.slope);
-            let er: Vector<'_> = std::array::from_fn(|k| (q[k] - z * axis[k]) / (slope * z));
             let origin = offset(b, &c.apex, anchor);
-            let along: Vector<'_> = std::array::from_fn(|k| slope * er[k] + axis[k]);
-            let normal = std::array::from_fn(|k| er[k] - slope * axis[k]);
             let polynomial = origin[i] * origin[j] / b.k(2)
-                + (origin[i] * along[j] + origin[j] * along[i]) * z / b.k(3)
-                + along[i] * along[j] * z.square() / b.k(4);
-            -slope * dot(origin, normal) * polynomial * dot(axis, cross(q, dq))
-                / slope.square()
-                / b.k(5)
+                + (origin[i] * q[j] + origin[j] * q[i]) / b.k(3)
+                + q[i] * q[j] / b.k(4);
+            dot(origin, cross(q, dq)) * polynomial / b.k(5)
         }
         Surface::Sphere(s) => {
             sphere = true;

@@ -277,8 +277,9 @@ pub(crate) enum Trace {
     Fit(Spline<2>),
 }
 impl Trace {
-    /// Moves one end of the path over a range, and the rest of it less and less.
-    fn move_end(&mut self, [a, b]: [f64; 2], low: bool, by: Uv) {
+    /// Moves one end of the path over a range, and what is near it less and less. On a
+    /// patch the path stays in it.
+    fn move_end(&mut self, [a, b]: [f64; 2], low: bool, by: Uv, surface: &Surface) {
         if let Self::Line { .. } = self {
             *self = Self::Fit(Spline {
                 degree: 1,
@@ -289,11 +290,25 @@ impl Trace {
             });
         }
         if let Self::Fit(s) = self {
-            let last = (s.controls.len() - 1) as f64;
-            for (k, p) in s.controls.iter_mut().enumerate() {
-                let share = k as f64 / last;
-                let share = if low { 1.0 - share } else { share };
-                *p = std::array::from_fn(|i| p[i] + share * by[i]);
+            let count = s.controls.len();
+            let from = s.controls[if low { 0 } else { count - 1 }];
+            let away = |p: Uv| (p[0] - from[0]).hypot(p[1] - from[1]);
+            // Eight times as far as it moves: its way there hardly turns, and what lies
+            // farther stays on the edge.
+            let far = s.controls.iter().map(|p| away(*p)).fold(0.0, f64::max);
+            let long = far.min(8.0 * by[0].hypot(by[1])).max(f64::MIN_POSITIVE);
+            let mut near = true;
+            for k in 0..count {
+                let p = &mut s.controls[if low { k } else { count - 1 - k }];
+                let share = 1.0 - away(*p) / long;
+                near &= share > 0.0;
+                if near {
+                    *p = std::array::from_fn(|i| p[i] + share * by[i]);
+                    if let Surface::Patch(patch) = surface {
+                        let d = patch.domain();
+                        *p = std::array::from_fn(|i| p[i].clamp(d[i][0], d[i][1]));
+                    }
+                }
             }
         }
     }
@@ -1600,9 +1615,21 @@ pub(crate) fn paths(
     // Across a pole the two ends are apart by the angle between them, and
     // stay: an edge that ends beside a pole has its path end there, and
     // not on the pole.
-    for (r, row) in face.loops.iter().enumerate() {
-        let count = row.len();
-        for k in 0..count {
+    // A seam goes first, to the straight path that it meets at a loose corner, and its
+    // second copy with it. Then it stays, and any other path ends where it does.
+    // OpenCASCADE takes a boundary that is open there for no boundary, or draws the face
+    // wrong.
+    let seam = |u: Use| {
+        let uses = face.loops.iter().flatten();
+        uses.filter(|v| v.edge == u.edge).count() > 1
+    };
+    let mut settled_ends: Vec<(usize, bool)> = Vec::new();
+    let corners = |r: usize| (0..face.loops[r].len()).map(move |k| (r, k));
+    let all: Vec<(usize, usize)> = (0..face.loops.len()).flat_map(corners).collect();
+    for seams_first in [true, false] {
+        for &(r, k) in &all {
+            let row = &face.loops[r];
+            let count = row.len();
             let next = (k + 1) % count;
             let (last, first) = (row[k], row[next]);
             // Where the last path ends and the next starts, each on its
@@ -1675,6 +1702,33 @@ pub(crate) fn paths(
                 fixed(last, &traces[r][k].1),
                 fixed(first, &traces[r][next].1),
             );
+            if seams_first {
+                if one_place || seam(first) == seam(last) {
+                    continue;
+                }
+                let line = |k: usize| matches!(traces[r][k].1, Trace::Line { .. });
+                let (u, low, own, by, straight) = if seam(first) {
+                    (first, first.forward, far, sub2(a, b), line(k))
+                } else {
+                    (last, !last.forward, a, sub2(b, a), line(next))
+                };
+                if !straight || settled_ends.contains(&(u.edge, low)) {
+                    continue;
+                }
+                settled_ends.push((u.edge, low));
+                // A seam on a border stays on it.
+                let by = std::array::from_fn(|i| match written {
+                    Surface::Patch(p) if p.closed()[i] && p.domain()[i].contains(&own[i]) => 0.0,
+                    _ => by[i],
+                });
+                let range = solid.edges[u.edge].range;
+                for (edge, path) in traces.iter_mut().flatten() {
+                    if *edge == u.edge {
+                        path.move_end(range, low, by, written);
+                    }
+                }
+                continue;
+            }
             // The next path's start, or else the last one's end.
             let mut joined = false;
             if !keep_first && let Trace::Fit(s) = &mut traces[r][next].1 {
@@ -1703,36 +1757,18 @@ pub(crate) fn paths(
                     joined = true;
                 }
             }
-            // A seam that meets a straight path at a loose corner goes there, and its
-            // second copy with it. OpenCASCADE takes a boundary that is open there for
-            // no boundary, or draws the face wrong.
-            let seam = |u: Use| {
-                face.loops
-                    .iter()
-                    .flatten()
-                    .filter(|v| v.edge == u.edge)
-                    .count()
-                    > 1
-            };
-            let (u, low, own, by) = match (seam(first), seam(last)) {
-                (true, false) => (first, first.forward, far, sub2(a, b)),
-                (false, true) => (last, !last.forward, a, sub2(b, a)),
-                _ => continue,
-            };
-            if joined || one_place {
+            // The one beside a seam that has no room for it: all of its way near the corner
+            // goes there.
+            if joined || one_place || seam(first) == seam(last) {
                 continue;
             }
-            // A seam on a border stays on it.
-            let by = std::array::from_fn(|i| match written {
-                Surface::Patch(p) if p.closed()[i] && p.domain()[i].contains(&own[i]) => 0.0,
-                _ => by[i],
-            });
+            let (at, u, low, by) = if seam(first) {
+                (k, last, !last.forward, sub2(b, a))
+            } else {
+                (next, first, first.forward, sub2(a, b))
+            };
             let range = solid.edges[u.edge].range;
-            for (edge, path) in traces.iter_mut().flatten() {
-                if *edge == u.edge {
-                    path.move_end(range, low, by);
-                }
-            }
+            traces[r][at].1.move_end(range, low, by, written);
         }
     }
     Ok(traces)

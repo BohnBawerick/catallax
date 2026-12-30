@@ -75,4 +75,16 @@ An exact solid is drawn by `triangulate.rs`. It had the same faults and three of
 | A face with no boundary at all (`domain_loop`) | Four straight sides, joined where their points agree. |
 | An edge whose curve doubles back on itself | Its chords cross where they are finer than the fold, or it crosses its own next turn. The face is left out and named. |
 
-The display samples a file's surface through a formula made from its definition. The reader of `tolerant::plain` has its own binary64 surfaces, with the textbook forms. One of the two is enough, and the edge-gap checker uses the first, so that is a change to both.
+The drawing reads the binary64 forms of the model. The search for known shapes on the skin of an opened body still samples a file's surface through a formula made from its definition, and the edge-gap checker does too. One of the two is enough.
+
+## Cost
+
+Three files opened whole and every body drawn, before and after opened bodies were drawn from the one solid model. Measured on 30 December 2026 in a release build on a shared machine. "Work" is the charged work of the drawings alone.
+
+| File | Bodies | Work before | Work after | Seconds before | Seconds after | Peak memory before | Peak memory after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| tur-001, 14 MB | 161 | 32.7 million | 9.9 million | 1.8 to 4.3 | 2.3 to 3.7 | 320 MB | 328 MB |
+| 00000959, 70 MB | 259 | 138 million | 39 million | 6.4 | 7.6 | 710 MB | 554 MB |
+| 00000414, 204 MB | 11,944 | 290 million | 62 million | 56 | 17 | 1,438 MB | 1,224 MB |
+
+Every body has the same faces, the same faces left out, the same open sides and the same volume in both. The model is made for the drawing and dropped after it.

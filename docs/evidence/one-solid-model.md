@@ -78,7 +78,9 @@ One body of the assembly is weighed now and was refused before. Of the 34 bodies
 
 ## A loose corner at a seam
 
-A vase has one closed spline face as its wall, and one corner where a rim meets the seam. With that corner 0.000003 mm or 0.003 mm off, the first version of the one model refused hollows that were made before. An edge's tolerance had covered how loose its corners are, and now says only how far the edge is off its faces. So the rim began a hair past the seam and was cut there, which left a piece as long as the corner is loose. A corner that is as near to the start of a closed curve as it is loose is at that start now, and a border within a corner's tolerance needs no cut.
+A vase has one closed spline face as its wall, and one corner where a rim meets the seam. With that corner 0.000003 mm or 0.003 mm off, the first version of the one model refused hollows that were made before. An edge's tolerance had covered how loose its corners are, and now says only how far the edge is off its faces. So the rim began a hair past the seam and was cut there, which left a piece as long as the corner is loose. Now a piece past the seam that lies all within the corner's tolerance is no piece of its own: the rim ends at the seam.
+
+The first cure moved such a rim to the start of its curve instead. In two public files that start is 0.00005 mm and 0.0001 mm beside the seam, so the rim ran over the seam, and every mirror, hole, cut and rounding of those parts was refused. The seam of the face is what counts, wherever the curve starts. And a face that has one line on both sides of its seam keeps the seam there. Before, a seam that two rims miss by different hairs could be moved off that line, and one side of it was then outside the face.
 
 | Corner off by | Left open | Wall | Before the one model | Now | Volume by OpenCASCADE |
 | --- | --- | --- | --- | --- | --- |

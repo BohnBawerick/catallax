@@ -489,21 +489,7 @@ fn edge_between(
             limits.is_some_and(|[low, high]| dist(curve.point(low), curve.point(high)) < 1e-6),
         )
     };
-    let mut at = ends.map(|v| curve.project(vertices[v].p, 0.0));
-    // A corner that is as near to where a closed spline starts as the corner is
-    // loose is there. The start is the seam of the faces beside it too, and an edge
-    // from a hair past it would cross that seam in its last hair.
-    if let Some([low, _]) = limits.filter(|_| closes().unwrap_or(false)) {
-        let start = curve.point(low);
-        let there = ends.map(|v| dist(vertices[v].p, start) <= vertices[v].tol);
-        if ends[0] == ends[1] || there != [true; 2] {
-            for (at, there) in at.iter_mut().zip(there) {
-                if there {
-                    *at = low;
-                }
-            }
-        }
-    }
+    let at = ends.map(|v| curve.project(vertices[v].p, 0.0));
     let [from, to] = rules::edge_range(at, with, ends[0] == ends[1], &extent, closes)?;
     let along = to > from;
     if (to - from).abs() <= 0.0 {
@@ -1050,6 +1036,11 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             if read(from).0 == 0 {
                 continue;
             }
+            // An edge that the face has on both sides of its border holds the border there:
+            // from any other, one of the two sides would be past it.
+            let aside = |x: &f64| (x - from) / turn - ((x - from) / turn).round();
+            let along = |k: usize| paths[k].iter().all(|x| aside(x).abs() * turn <= slack);
+            let held = (0..uses.len()).any(|k| uses[..k].contains(&uses[k]) && along(k));
             let into = |x: f64| from + (x - from).rem_euclid(turn);
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
@@ -1057,12 +1048,15 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let corners = paths.iter().map(|path| into(path[0]));
             let Some(((crossed, _), cut)) = gaps
                 .chain(corners)
+                .filter(|_| !held)
+                .chain(held.then_some(from))
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
             else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            let mut ended: Vec<(usize, usize, f64)> = Vec::new();
             if crossed > 0 {
                 for (edge, path) in uses.iter().zip(&paths) {
                     let e = &edges[*edge];
@@ -1081,19 +1075,33 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                         let Some(t) = bisect(&mut value, [at[k], at[k + 1]]) else {
                             continue;
                         };
-                        // An edge that ends on the border needs no cut. Its corner may
-                        // be farther off than the edge is off its faces, and a cut
-                        // within that would leave a piece that is only the corner.
+                        // An edge that ends on the border needs no cut.
                         let p = e.curve.point(t);
                         let ends = e.ends.map(|v| &solid.vertices[v]);
-                        if ends.iter().all(|v| dist(v.p, p) > 1e-6 + e.tol.max(v.tol)) {
-                            cuts.entry(*edge).or_default().push(t);
+                        if ends.iter().any(|v| dist(v.p, p) <= ONE_PLACE) {
+                            continue;
+                        }
+                        // What is past the border and all within the corner is no piece
+                        // of its own, and may not stay past it either: no path in the
+                        // parameters of the face goes over the border. The edge ends there.
+                        let within = |k: usize| {
+                            let loose = ONE_PLACE + ends[k].tol.max(e.tol);
+                            let rest = [t.min(e.range[k]), t.max(e.range[k])];
+                            let mut rest = e.curve.samples(rest).into_iter();
+                            rest.all(|t| dist(e.curve.point(t), ends[k].p) <= loose)
+                        };
+                        match [0, 1].into_iter().find(|k| within(*k)) {
+                            Some(end) => ended.push((*edge, end, t)),
+                            None => cuts.entry(*edge).or_default().push(t),
                         }
                     }
                 }
             }
             if cut > from && cut < to {
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+            }
+            for (edge, end, t) in ended {
+                end_at(&mut solid.edges[edge], end, t);
             }
             for (edge, places) in cuts {
                 let before = solid.edges.len();
@@ -1103,6 +1111,42 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
         }
     }
     Ok(parents)
+}
+
+/// How near two places are one, in millimetres.
+const ONE_PLACE: f64 = 1e-6;
+
+/// Moves one end of an edge to another parameter. One that is a whole turn of a closed
+/// curve starts where it ends, so both of its ends move, and a spline is stated from there.
+fn end_at(edge: &mut Edge, end: usize, t: f64) {
+    let by = t - edge.range[end];
+    let long = edge.range[1] - edge.range[0];
+    edge.range[end] = t;
+    if edge.ends[0] != edge.ends[1] {
+        return;
+    }
+    let same = |a: f64, b: f64| dist(edge.curve.point(a), edge.curve.point(b)) <= ONE_PLACE;
+    let Curve::Spline(curve) = &*edge.curve else {
+        if same(t, edge.range[1 - end] + by) {
+            edge.range[1 - end] += by;
+        }
+        return;
+    };
+    let [low, high] = curve.domain();
+    let turn = high - low;
+    if !same(low, high) || (long - turn).abs() > rules::ONE_POINT * turn {
+        return;
+    }
+    let start = low + (t - low).rem_euclid(turn);
+    // Beside a knot it is that knot, so that no piece is too short to be one.
+    let knots = curve.knots.iter().copied();
+    let start = knots
+        .filter(|knot| (knot - start).abs() <= 1e-3 * turn)
+        .find(|knot| same(*knot, start))
+        .unwrap_or(start);
+    let curve = curve.rolled(start);
+    edge.range = curve.domain();
+    edge.curve = Arc::new(Curve::Spline(curve));
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.

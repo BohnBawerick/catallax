@@ -888,6 +888,16 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                     self.breaks.add(axis, a[axis]);
                     return self.find(triangle, mesh, dec);
                 }
+                // Both hands of a break end on the edge that the line comes to. Points
+                // beside that keep the way there as short as it is wide.
+                if self.breaks.seen(uv, center).is_some() {
+                    let ends = [sample, (sample + 1) % 3];
+                    let off = ends.map(|end| norm(sub(drawn[end], p[end])));
+                    let most = off[0].max(off[1]);
+                    if most > chord && norm(sub(p[ends[1]], p[ends[0]])) > 2.0 * most {
+                        wide = Some(uv);
+                    }
+                }
             }
             let mut miss = norm(sub(actual, linear));
             if miss > chord {

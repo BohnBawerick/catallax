@@ -2044,11 +2044,14 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// its face reads valid only where the use that goes against the seam is
 /// listed last (six turned faces, every listing: valid for that order and
 /// for no other), which is the order the plain reading has wrong on the
-/// other surfaces. So a face on a turned or a spline surface is listed that
-/// way, as measured with the reader people have, and a plain reading of such
-/// a face is not held to anything. On a spline surface the face's sense is
-/// not counted: the use that goes against the edge comes last. "What is left" in
-/// docs/evidence/tolerant-parts.md has this.
+/// other surfaces. So a face on a turned surface is listed that way, as measured
+/// with the reader people have, and a plain reading of such a face is not held
+/// to anything. "What is left" in docs/evidence/tolerant-parts.md has this.
+///
+/// A face on a spline surface is listed as one on a cylinder is, unless its seam
+/// ends at a pole. Of 82 such faces with the use that goes against the seam last, 32
+/// read valid only with the repair; listed as here they read valid without it too,
+/// and all 82 read the same with it (a twisted rod is one).
 ///
 /// A ball's face has no seam that ends at a pole: there that reader has
 /// nothing to put the curve of a use that leaves the pole by, and it read
@@ -2062,31 +2065,29 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// listed as it is, and the judgement of the written file refuses it.
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
-    // Whether the use that goes the seam's way is the one listed last.
-    let onward = matches!(
-        surface_written(solid, at),
-        Surface::Cylinder { .. }
-            | Surface::Cone { .. }
-            | Surface::Sphere { .. }
-            | Surface::Torus { .. }
-    );
-    // On a spline surface the use that goes against the edge is listed last
-    // whichever way the face looks. Listed the other way on a face that looks
-    // against its surface, the mirror image of a spline ball cut through its
-    // pole was read as the cap that was cut off, and 44 other such faces read
-    // right either way.
-    let plain = matches!(surface_written(solid, at), Surface::Patch(_));
-    let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
-    // A seam that ends in a tip leaves that reader no angle there, and its repair does
-    // not put the other listing right. There the use that goes the seam's way is
-    // listed last whichever way the face looks: of the pointed cones hollowed at every
-    // number of digits, all read valid so and those that look inward never the other
-    // way.
     let written = surface_written(solid, at);
-    let tipped = |edge: usize| {
+    let ends_at_pole = |edge: usize| {
         let e = &solid.edges[edge];
-        matches!(written, Surface::Cone { .. })
-            && (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+        (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+    };
+    // Whether the use of a seam that is listed last goes the seam's way.
+    let onward = |edge: usize| match written {
+        // A seam that ends in a tip leaves that reader no angle there, and its repair
+        // does not put the other listing right. There the use that goes the seam's way
+        // is listed last whichever way the face looks: of the pointed cones hollowed at
+        // every number of digits, all read valid so and those that look inward never
+        // the other way.
+        Surface::Cone { .. } if ends_at_pole(edge) => true,
+        // At a pole of a spline surface the other one is, whichever way the face looks.
+        // Listed the other way, a spline ball cut through its pole was read as the cap
+        // that was cut off, and so was its mirror image.
+        Surface::Patch(_) if ends_at_pole(edge) => false,
+        Surface::Cylinder { .. }
+        | Surface::Cone { .. }
+        | Surface::Sphere { .. }
+        | Surface::Torus { .. }
+        | Surface::Patch(_) => face.same,
+        _ => !face.same,
     };
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -2101,9 +2102,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
         seen.into_iter()
             .filter_map(|(edge, uses)| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    // Whether the first of the two is the one listed first.
-                    let own = (a.2 == (face.same || plain || tipped(edge))) != onward;
-                    let (late, early) = if own { (b, a) } else { (a, b) };
+                    let (late, early) = if a.2 == onward(edge) { (a, b) } else { (b, a) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,

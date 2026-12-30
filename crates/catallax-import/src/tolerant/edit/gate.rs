@@ -963,9 +963,9 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes the seam's
-/// way, counting a boundary or a face that is turned round; on a turned or a
-/// spline surface the file is held to the other order, which is the one that
-/// reader's repair leaves valid ("write::listed" has what was measured). A
+/// way, counting a boundary or a face that is turned round; on a turned surface,
+/// and at a pole of a spline surface, the file is held to the other order, which is
+/// the one that reader's repair leaves valid ("write::listed" has what was measured). A
 /// file listed otherwise is refused. So is a ball's seam that ends at a pole.
 ///
 /// The outline must be one that such a reader can only read one way, after
@@ -1183,16 +1183,14 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             }
-                            // The use listed last goes the seam's way on a
-                            // cylinder, a cone, a ball or a ring, and against
-                            // it on any other surface ("write::listed"). The
-                            // face's sense is not counted on a spline surface, nor
-                            // for a seam that ends in the tip of a cone.
-                            let tipped = ends_at_pole && surface.tip().is_some();
-                            let last = closing
-                                .get(&usage.edge)
-                                .map(|own| *own == (patch || tipped || face.same_sense));
-                            if last != Some(surface.is_round()) {
+                            // Whether the use listed last goes the seam's way
+                            // ("write::listed").
+                            let onward = if ends_at_pole && (patch || surface.tip().is_some()) {
+                                !patch
+                            } else {
+                                (patch || surface.is_round()) == face.same_sense
+                            };
+                            if closing.get(&usage.edge) != Some(&onward) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

@@ -1,6 +1,7 @@
 //! Numerical application retention survives source release and downstream export.
 
 use catallax_app::{NumericalOptions, build_numerical};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, NumericalRepair};
 use catallax_shapes::Surface;
 
@@ -120,23 +121,19 @@ fn application_outcome_retains_repair_evidence_and_export_provenance() {
     }
     assert_eq!(incidence.len(), display.description.edges.len());
     assert!(incidence.values().all(|(count, _)| *count == 2));
-    let artifact = catallax_step::numerical::build(
-        retained.body(),
-        &Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let file = write_fitted(retained.body(), None, &mut Decider::default()).unwrap();
+    assert_eq!(file.opened.bodies().len(), 1, "the file holds the one body");
     let [
         NumericalRepair::VertexMoved {
             distance_upper_mm, ..
         },
-    ] = artifact.report().source_evidence.repairs()
+    ] = retained.body().evidence().repairs()
     else {
         panic!("retention must not rebuild away the actual repair");
     };
     assert!(*distance_upper_mm >= q("0.000001"));
     assert!(distance_upper_mm - &q("0.000001") < q("1e-25"));
-    for face in &artifact.report().source_definition.faces {
+    for face in &retained.body().definition().faces {
         let origins = &retained.face_origins()[&face.key];
         assert!(
             !origins.is_empty(),

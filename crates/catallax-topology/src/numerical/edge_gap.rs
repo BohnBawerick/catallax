@@ -95,7 +95,7 @@ fn largest_settled<'a, T: Copy>(
 /// this one allowance, and so does everything an admission does with a use:
 /// the checker's reading of its same-parameter gap, the geometric reading
 /// and the change of parameter of the gap rule for imports (decision Q9),
-/// and a refit of its face copy (rules T3, T7 and T8). Each step is given
+/// and a refit of its face copy (rules T3 and T7). Each step is given
 /// what the steps before it left, on this use and on the edge's other uses.
 /// The uses are read in definition order, so what a use is left with is the
 /// same on every run.
@@ -388,8 +388,8 @@ fn take_readings(
     Ok(vec![found, ends])
 }
 
-/// Refits the face copy of one edge use from its 3D curve (rules T3, T7 and
-/// T8) until rule T4's stored tolerance is at most `target_mm`. `None` for a
+/// Refits the face copy of one edge use from its 3D curve (rules T3 and T7)
+/// until rule T4's stored tolerance is at most `target_mm`. `None` for a
 /// curve projected on a plane, which has no u/v copy of its own.
 ///
 /// `account` is the use in the accounts of its admission. The refit draws on

@@ -1,0 +1,60 @@
+"""One way to write a solid within a tolerance to STEP.
+
+crates/catallax-import/src/tolerant/edit/write.rs writes it, and reads its own
+file again. This check fails when the writer that it replaced comes back, or
+when other code writes the record of such a file for itself.
+"""
+
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CRATES = ROOT / "crates"
+WRITER = "catallax-import/src/tolerant/edit/write.rs"
+
+GONE = ["catallax-step/src/numerical.rs", "catallax-step/src/numerical"]
+
+# Names of the writer that was replaced, and of what only it offered.
+NAMES = re.compile(
+    r"\b(catallax_step::numerical|NumericalStepOptions|NumericalStepReport|NumericalSplineRounding|"
+    r"build_for_selection|check_written|audit_written|LengthScale|Receiver(?:Profile|Report|Feature))\b"
+)
+# The first words of the record, as a file says them.
+RECORD = re.compile(r"FILE_DESCRIPTION\(\('catallax numerical")
+
+
+def code(path):
+    """A file without its comments and its tests."""
+    text = path.read_text().split("#[cfg(test)]\nmod tests {")[0]
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def sources():
+    for path in sorted(CRATES.glob("*/src/**/*.rs")):
+        yield path.relative_to(CRATES).as_posix(), code(path)
+
+
+class OneWriter(unittest.TestCase):
+    def test_what_was_replaced_stays_gone(self):
+        self.assertEqual([name for name in GONE if (CRATES / name).exists()], [])
+        found = [
+            f"{path.relative_to(CRATES)}: {match.group()}"
+            for path in sorted(CRATES.glob("*/**/*.rs"))
+            for match in NAMES.finditer(code(path))
+        ]
+        self.assertEqual(found, [], "catallax_import::tolerant::edit::write_fitted writes a body")
+
+    def test_only_the_writer_writes_the_record(self):
+        found = [place for place, text in sources() if RECORD.search(text)]
+        self.assertEqual(found, [WRITER])
+
+    def test_it_sees_a_name_that_comes_back(self):
+        self.assertTrue(NAMES.search("use catallax_step::numerical::{self, NumericalStepOptions};"))
+        self.assertTrue(NAMES.search("artifact.check_written(&bytes, dec)?;"))
+        self.assertFalse(NAMES.search("let written = write_fitted(&body, None, dec)?;"))
+        self.assertTrue(RECORD.search("FILE_DESCRIPTION(('catallax numerical approximate;"))
+
+
+if __name__ == "__main__":
+    unittest.main()

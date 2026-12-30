@@ -183,7 +183,7 @@ fn a_face_bounded_by_one_complete_circle_has_an_interior() {
         "{:?}",
         pair_warnings(&clear)
     );
-    // The small features of rules T2 and T8 read the same faces: a web of
+    // The small features of rule T2 read the same faces: a web of
     // 0.01 mm shows as the same three pairs within 0.05 mm.
     let mut dec = Decider::default();
     let body = build(drilled_disc("0.99")).unwrap();

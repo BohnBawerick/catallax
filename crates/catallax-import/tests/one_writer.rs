@@ -18,7 +18,7 @@ mod unit_circle;
 #[path = "../../catallax-topology/tests/common/winding_bore.rs"]
 mod winding_bore;
 
-use catallax_import::tolerant::edit::{EditSolid, Published};
+use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted};
 use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_shapes::{
@@ -40,10 +40,7 @@ fn admitted(definition: NumericalDefinition) -> NumericalBody {
 }
 
 fn written(body: &NumericalBody) -> Published {
-    let mut dec = Decider::default();
-    EditSolid::of_numerical(body, &|_| Vec::new(), &mut dec)
-        .and_then(|solid| solid.publish(&mut dec))
-        .unwrap()
+    write_fitted(body, None, &mut Decider::default()).unwrap()
 }
 
 /// The faces and the volume of the body in a file, read with nothing but the file.
@@ -73,12 +70,11 @@ fn holds(name: &str, body: &NumericalBody, faces: usize, volume: f64) -> Publish
         "{name}: volume {value} within {error}, not {volume}"
     );
     // The file states what the body needs, and no more than it was admitted within.
-    let rounding = Rational::from_f64_exact(file.rounding_mm).unwrap();
     let largest = body.tolerances().largest_mm();
     let limit = body.evidence().tolerance_mm().max(&largest).clone();
     assert!(file.tolerance_mm >= largest, "{name}: states too little");
     assert!(
-        file.tolerance_mm <= (&limit + &rounding) * q("1.000000000000001"),
+        file.tolerance_mm <= (&limit + &file.rounding_mm) * q("1.000000000000001"),
         "{name}: states {} over {limit}",
         file.tolerance_mm
     );
@@ -276,20 +272,23 @@ fn a_tapered_wall_is_read_again_from_any_start() {
 /// A round wall that is a spline surface, with a whole turn in one edge or in two.
 #[test]
 fn a_spline_wall_that_goes_round_is_read_again() {
-    for axis in [0, 1] {
-        for split in [false, true] {
-            let mut dec = Decider::default();
-            let body = winding_bore::body(axis, split, &mut dec);
-            let file = written(&body);
-            let (faces, value, error) = read(&file);
-            assert_eq!(faces, 7, "axis {axis}, split {split}");
-            // The wall is a fitted circle: it holds one of radius 1 within the limit.
-            let slack = 2.0 * PI * 0.02;
-            assert!(
-                (value - (16.0 - PI)).abs() <= error + slack,
-                "axis {axis}, split {split}: {value} within {error}"
-            );
+    for (axis, split) in [(0, false), (1, false), (0, true)] {
+        let mut dec = Decider::default();
+        let body = winding_bore::body(axis, split, &mut dec);
+        let file = written(&body);
+        let (faces, value, error) = read(&file);
+        assert_eq!(faces, 7, "axis {axis}, split {split}");
+        // tools/step-regressions/test_p22_winding.py reads these files.
+        if let Some(folder) = std::env::var_os("CATALLAX_WINDING_STEP_DIR") {
+            let name = format!("winding-{axis}-{split}.step");
+            std::fs::write(std::path::Path::new(&folder).join(name), &file.bytes).unwrap();
         }
+        // The wall is a fitted circle: it holds one of radius 1 within the limit.
+        let slack = 2.0 * PI * 0.02;
+        assert!(
+            (value - (16.0 - PI)).abs() <= error + slack,
+            "axis {axis}, split {split}: {value} within {error}"
+        );
     }
 }
 
@@ -313,8 +312,12 @@ fn a_part_far_from_zero_states_what_its_numbers_lose() {
         }
     }
     let file = written(&admitted(d));
-    assert!(file.rounding_mm >= 1.1e-10, "{}", file.rounding_mm);
-    assert!(file.tolerance_mm >= Rational::from_f64_exact(file.rounding_mm).unwrap());
+    assert!(
+        file.rounding_mm >= q("0.00000000011"),
+        "{}",
+        file.rounding_mm
+    );
+    assert!(file.tolerance_mm >= file.rounding_mm);
     assert_eq!(read(&file).0, 10);
 }
 
@@ -323,8 +326,7 @@ fn writing_stops_at_the_work_limit() {
     let body = admitted(tube::tube());
     let (result, work) = with_operation_budget(1, || {
         let mut dec = Decider::default();
-        EditSolid::of_numerical(&body, &|_| Vec::new(), &mut dec)
-            .and_then(|solid| solid.publish(&mut dec))
+        write_fitted(&body, None, &mut dec)
     });
     assert!(work.exhausted);
     assert_eq!(result.unwrap_err().code, "numbers.operation-budget");

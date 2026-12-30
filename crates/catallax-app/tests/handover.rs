@@ -2,6 +2,7 @@
 
 use catallax_app::handover::{read_body, read_numerical, write_body, write_numerical};
 use catallax_features::{Built, evaluate};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::Accuracy;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
@@ -263,10 +264,9 @@ fn numerical_admission_tolerance_checks_and_history_survive() {
             &entity.tolerance_mm
         ));
     }
-    let options = catallax_step::numerical::NumericalStepOptions::default();
     let exported = |body: &catallax_app::NumericalBody| {
-        catallax_step::numerical::build(body, &options, &mut Decider::default())
-            .map(|file| file.bytes().to_vec())
+        write_fitted(body, None, &mut Decider::default())
+            .map(|file| file.bytes)
             .map_err(|refusal| (refusal.code, refusal.detail))
     };
     assert_eq!(exported(&source), exported(&imported));

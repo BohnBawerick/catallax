@@ -16,7 +16,7 @@ STEP preserves the actual kind:
 - Wire bodies use `EDGE_BASED_WIREFRAME_MODEL` with one `CONNECTED_EDGE_SET` per path.
 - Solids retain their closed material representation. Mixed exports use the generic shape representation.
 
-Numerical export writes a surface body with its own kind and records its tolerance; it does not admit the written values again. Its audit admits them with the same kind instead of forcing an open sheet through solid admission.
+A numerical surface body has no STEP file: the writer of solids within a tolerance refuses an open sheet, and exact surface bodies are written as above. No recipe makes a numerical one.
 
 ## Public operations
 
@@ -119,16 +119,12 @@ Run on a build host, with scratch directories outside the checkout:
 ```sh
 cargo test -p catallax-topology --test wires --test surface_thickening
 cargo test -p catallax-app --test handover
-cargo run -p catallax-step --example surface_bodies -- /tmp/cx-surface-bodies
-cargo run -p catallax-step --example surface_bodies -- /tmp/cx-back-thicken -2/5
 cargo run -p catallax-step --example wire_bodies -- /tmp/cx-wire-bodies
 cargo run -p catallax-import --example constructed_sew -- /tmp/cx-constructed-sew
 ```
 
 | Scenario | Construction and export work units | Observed result |
 |---|---:|---|
-| Curved sheet, exact trim, tangent extension, positive thickening | 2,524,356 | Three surface STEP files and a six-face solid; positive volume 12.808125482551871 mm³. |
-| Same chain with negative thickening | 2,523,784 | Correctly oriented six-face solid; positive volume 12.792125695277552 mm³. |
 | Open, multi-edge closed and single-edge closed spline wires | 9,455 | Three STEP wireframes, correct unique edge/vertex counts, no faces or solids. |
 | Six independently constructed planar faces | 408,897 | Twelve recorded seam matches, a six-face solid of volume 24 mm³, and refusal of the open five-face sibling. |
 

@@ -4,8 +4,8 @@
 #[path = "../../../catallax-topology/tests/common/tube.rs"]
 pub mod tube;
 
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational};
-use catallax_step::numerical::{self, NumericalStepOptions};
 use catallax_topology::numerical::{self as n, NumericalBody, NumericalOptions};
 use tube::q;
 
@@ -18,13 +18,8 @@ fn options() -> NumericalOptions {
 
 /// The body's STEP file and the uncertainty it records.
 pub fn written(body: &NumericalBody) -> (Vec<u8>, Rational) {
-    let file = numerical::build(
-        body,
-        &NumericalStepOptions::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    (file.bytes().to_vec(), file.report().uncertainty_mm.clone())
+    let file = write_fitted(body, None, &mut Decider::default()).unwrap();
+    (file.bytes, file.tolerance_mm)
 }
 
 /// The same file as another system's: the stamp no longer names a Catallax
@@ -72,40 +67,38 @@ pub fn spline_topped_tube() -> NumericalBody {
     n::build(definition, options(), &mut dec).unwrap()
 }
 
-/// One straight u/v curve of the spline face, written again as a quadratic
-/// that traces the same segment at another speed: its middle control sits
-/// four tenths of the way along, so the copy lags its edge by up to a
-/// twentieth of the segment at the same parameter.
+/// The file with the first straight u/v curve of its spline face written another
+/// way: on control points these fractions of the way along the edge, as what `curve`
+/// makes of their list. Only the top has u/v curves, and a u/v point has two numbers.
 #[allow(dead_code)]
-pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
-    let curve = text
-        .lines()
-        .find(|line| {
-            line.contains("=B_SPLINE_CURVE_WITH_KNOTS('',1,") && line.contains("(2,2),(0.,1.),")
-        })
-        .expect("a straight u/v curve over the edge's interval");
-    let controls = curve
-        .split("'',1,(")
-        .nth(1)
-        .and_then(|rest| rest.split(')').next())
-        .expect("two controls");
-    let ends: Vec<&str> = controls.split(',').collect();
-    assert_eq!(ends.len(), 2, "{curve}");
-    let uv = |name: &str| -> [f64; 2] {
-        let line = text
-            .lines()
-            .find(|line| line.starts_with(&format!("{name}=CARTESIAN_POINT(")))
-            .expect("a control point");
-        let inner = line
-            .rsplit("(")
-            .next()
-            .and_then(|rest| rest.split(')').next())
-            .expect("coordinates");
-        let values: Vec<f64> = inner.split(',').map(|x| x.parse().unwrap()).collect();
-        [values[0], values[1]]
+pub fn with_uv_curve(text: &str, along: &[f64], curve: impl Fn(&str) -> String) -> String {
+    let entity = |id: &str| -> &str {
+        let start = format!("{id}=");
+        text.lines()
+            .find(|line| line.starts_with(&start))
+            .expect("an entity")
     };
-    let (first, last) = (uv(ends[0]), uv(ends[1]));
-    let middle = [0, 1].map(|axis| first[axis] + 0.4 * (last[axis] - first[axis]));
+    let numbers = |id: &str| -> Vec<f64> {
+        let inner = entity(id).rsplit('(').next().expect("coordinates");
+        let inner = inner.split(')').next().expect("coordinates");
+        inner.split(',').map(|x| x.parse().unwrap()).collect()
+    };
+    let arguments = |line: &str| -> [String; 2] {
+        let inner = line.split_once("',").expect("a name").1;
+        let (first, second) = inner.split_once(',').expect("two arguments");
+        [first, second.trim_end_matches(");")].map(str::to_owned)
+    };
+    let (line, start, vector) = text
+        .lines()
+        .filter(|line| line.contains("=LINE("))
+        .find_map(|line| {
+            let [from, vector] = arguments(line);
+            let start = numbers(&from);
+            (start.len() == 2).then_some((line, start, vector))
+        })
+        .expect("a straight u/v curve");
+    let [direction, size] = arguments(entity(&vector));
+    let (way, size) = (numbers(&direction), size.parse::<f64>().unwrap());
     let next = text
         .lines()
         .filter_map(|line| {
@@ -118,18 +111,36 @@ pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
         .max()
         .expect("an entity")
         + 1;
-    let quadratic = curve
-        .replace(
-            &format!("'',1,({controls})"),
-            &format!("'',2,({},#{next},{})", ends[0], ends[1]),
+    let (mut points, mut names) = (String::new(), Vec::new());
+    for (id, part) in (next..).zip(along) {
+        let [u, v] = [0, 1].map(|i| start[i] + part * size * way[i]);
+        points += &format!("#{id}=CARTESIAN_POINT('',({u:?},{v:?}));\n");
+        names.push(format!("#{id}"));
+    }
+    let id = line.split('=').next().expect("a name");
+    let made = curve(&format!("({})", names.join(",")));
+    text.replacen(line, &format!("{points}{id}={made};"), 1)
+}
+
+/// A straight u/v curve as a line of two controls over an interval of the caller's.
+#[allow(dead_code)]
+pub fn with_uv_curve_over(text: &str, knots: &str) -> String {
+    with_uv_curve(text, &[0.0, 1.0], |controls| {
+        format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,{controls},.UNSPECIFIED.,.F.,.F.,(2,2),({knots}),.UNSPECIFIED.)"
         )
-        .replace("(2,2),(0.,1.),", "(3,3),(0.,1.),");
-    assert_ne!(quadratic, curve);
-    text.replace(
-        curve,
-        &format!(
-            "#{next}=CARTESIAN_POINT('',({:.17},{:.17}));\n{quadratic}",
-            middle[0], middle[1]
-        ),
-    )
+    })
+}
+
+/// One straight u/v curve of the spline face, written again as a quadratic
+/// that traces the same segment at another speed: its middle control sits
+/// four tenths of the way along, so the copy lags its edge by up to a
+/// twentieth of the segment at the same parameter.
+#[allow(dead_code)]
+pub fn with_one_uv_curve_at_another_speed(text: &str) -> String {
+    with_uv_curve(text, &[0.0, 0.4, 1.0], |controls| {
+        format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,{controls},.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
+        )
+    })
 }

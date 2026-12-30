@@ -11,6 +11,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate,
     evaluate_incremental_outcome,
 };
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
@@ -158,12 +159,10 @@ fn check(
     assert_eq!(curved, fitted, "{name}");
     let body = body.clone();
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
+        write_fitted(&body, None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
-    step.check_written(step.bytes(), &mut Decider::default())
-        .unwrap();
     println!(
         "{name}: export {export:?}, largest tolerance {} mm, largest wall bound {} mm",
         body.tolerances().largest_mm().to_f64_nearest(),
@@ -177,7 +176,7 @@ fn check(
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             std::path::Path::new(&dir).join(format!("{name}.step")),
-            step.bytes(),
+            &step.bytes,
         )
         .unwrap();
     }

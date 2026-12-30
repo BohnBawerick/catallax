@@ -1,5 +1,6 @@
 //! Material endpoints, source units and transactional refusal at a crossed face.
 mod common;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{
     Surface,
     direct::{DirectSolid, Edit},
@@ -47,10 +48,7 @@ fn max_x(solid: &DirectSolid) -> String {
             bytes
         }
         opened::BodyView::Numerical(body) => {
-            catallax_step::numerical::build(body, &Default::default(), &mut dec)
-                .unwrap()
-                .bytes()
-                .to_vec()
+            write_fitted(body, None, &mut dec).unwrap().bytes().to_vec()
         }
         opened::BodyView::Tolerant { import, body } => {
             import.export_body(body, &mut dec).unwrap().into_bytes()
@@ -249,13 +247,9 @@ fn inherited_line_gap_is_bounded_and_reconstructed_before_step_export() {
         let opened::BodyView::Numerical(body) = after.body() else {
             panic!("numerical edit required")
         };
-        let file =
-            catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
-                .unwrap();
-        file.check_written(file.bytes(), &mut Decider::default())
-            .unwrap();
+        let file = write_fitted(body, None, &mut Decider::default()).unwrap();
         let emitted =
-            catallax_import::read_step_with_decider(file.bytes(), &Decider::default()).unwrap();
+            catallax_import::read_step_with_decider(&file.bytes, &Decider::default()).unwrap();
         let highest = emitted.solids[0]
             .faces
             .iter()
@@ -390,12 +384,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             let opened::BodyView::Numerical(body) = after.body() else {
                 panic!("numerical edit required")
             };
-            let output =
-                catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
-                    .unwrap();
-            output
-                .check_written(output.bytes(), &mut Decider::default())
-                .unwrap();
+            let output = write_fitted(body, None, &mut Decider::default()).unwrap();
             assert_eq!(before.source_faces(), after.source_faces());
         }
     });
@@ -607,12 +596,7 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
     let opened::BodyView::Numerical(body) = after.body() else {
         panic!("numerical edit required")
     };
-    let output =
-        catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
-            .unwrap();
-    output
-        .check_written(output.bytes(), &mut Decider::default())
-        .unwrap();
+    let output = write_fitted(body, None, &mut Decider::default()).unwrap();
     after
 }
 

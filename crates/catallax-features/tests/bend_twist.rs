@@ -7,6 +7,7 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{
     Ball, Decider, NumericalCheck, OperationWork, Rational, with_operation_budget,
 };
@@ -123,19 +124,17 @@ fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
     }
     let body = result.body().clone();
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
+        write_fitted(&body, None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
-    step.check_written(step.bytes(), &mut Decider::default())
-        .unwrap();
     println!(
         "{}: build {work:?}, export {export:?}, largest tolerance {} mm, cap {} mm",
         recipe.result,
         body.tolerances().largest_mm().to_f64_nearest(),
         body.tolerances().cap_mm.to_f64_nearest(),
     );
-    (body, step.bytes().to_vec(), work)
+    (body, step.bytes.clone(), work)
 }
 
 fn keep(name: &str, bytes: &[u8]) {
@@ -564,11 +563,9 @@ fn measured(name: &str, recipe: &Recipe) {
     };
     let body = result.body();
     let (step, export) = with_operation_budget(2_000_000_000, || {
-        catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
+        write_fitted(body, None, &mut Decider::default())
     });
     let step = step.unwrap();
-    step.check_written(step.bytes(), &mut Decider::default())
-        .unwrap();
     println!(
         "{name}: {} faces, build work {}, export work {}, largest tolerance {:e} mm",
         body.definition().faces.len(),

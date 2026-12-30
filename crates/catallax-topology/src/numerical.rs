@@ -18,7 +18,6 @@ use crate::{
 };
 
 mod analytic;
-pub use analytic::check_written_elliptic_generator;
 mod atlas;
 mod curved;
 mod edge_gap;
@@ -46,7 +45,7 @@ mod source;
 pub use source::definition_from_model;
 /// Editable finite spline sheets with trim, extension and normal thickening.
 pub mod surface;
-/// Tolerance rules T0 to T8 (decision Q7, section 4.3).
+/// Tolerance rules T0 to T7 (decision Q7, section 4.3).
 pub mod tolerance;
 pub use tolerance::{ToleranceReport, ToleranceWarning};
 
@@ -490,7 +489,7 @@ impl NumericalBody {
         }
     }
     /// Tries to refit face copies whose stored tolerance exceeds `above_mm`
-    /// under rule T8. A kept refit must lower the stored edge-use value to at most
+    /// under rule T7. A kept refit must lower the stored edge-use value to at most
     /// `above_mm`. For a certified use, acceptance and the reported gap use
     /// a whole-range proof under the smaller of that target and the body cap.
     /// The body is admitted again as a continuation and returned with one row
@@ -946,7 +945,7 @@ impl NumericalBody {
     }
 }
 
-/// One edge use whose face copy a refit replaced (rules T7 and T8).
+/// One edge use whose face copy a refit replaced (rule T7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefitRow {
     /// Key of the face of the use.

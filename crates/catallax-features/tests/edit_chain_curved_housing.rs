@@ -4,6 +4,7 @@
 //! arch's extrusion: a closed curve that winds once round the loft's axis.
 
 use catallax_features::EvaluationOutcome;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{BSplineSurface, Curve, Point3, SplineSupport, Surface};
@@ -285,17 +286,10 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
         assert_eq!(definition.faces.len(), 4, "middle {middle}");
         assert_eq!(definition.edges.len(), 5, "middle {middle}");
         let (artifact, step_work) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(
-                evaluation.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
+            write_fitted(evaluation.body(), None, &mut Decider::default())
         });
         assert!(!step_work.exhausted, "middle {middle}: {step_work:?}");
         let artifact = artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));
-        artifact
-            .check_written(artifact.bytes(), &mut Decider::default())
-            .unwrap_or_else(|error| panic!("middle {middle}: {error}"));
         // The witness: a ball of radius 2 centred off the round, along the
         // round's own normal, touches the loft and the arch, each measured by
         // an independent inverse of that surface.

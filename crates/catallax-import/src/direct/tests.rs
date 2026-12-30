@@ -1,4 +1,5 @@
 use super::*;
+use crate::tolerant::edit::write_fitted;
 use crate::tolerant::{healing::HealingChange, opened};
 use catallax_recipe::StepId;
 
@@ -9,8 +10,8 @@ fn max_x(solid: &DirectSolid) -> String {
         panic!("edited material must be numerical");
     };
     let mut dec = Decider::default();
-    let written = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap();
-    let file = crate::read_step_with_decider(written.bytes(), &dec).unwrap();
+    let written = write_fitted(body, None, &mut dec).unwrap();
+    let file = crate::read_step_with_decider(&written.bytes, &dec).unwrap();
     file.solids[0]
         .faces
         .iter()

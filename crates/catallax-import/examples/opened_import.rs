@@ -6,6 +6,7 @@
 //! Observer metadata, serialization and disk I/O are outside numerical work;
 //! process time is bounded.
 
+use catallax_import::tolerant::edit::write_fitted;
 use std::{
     io::{self, Write},
     path::Path,
@@ -125,10 +126,9 @@ fn export(
             )))
         }
         BodyView::Numerical(body) => {
-            let file = catallax_step::numerical::build(body, &Default::default(), dec)?;
-            file.check_written(file.bytes(), dec)?;
+            let file = write_fitted(body, None, dec)?;
             Ok(Some((
-                file.bytes().to_vec(),
+                file.bytes.clone(),
                 json!({"bodies":[index],"kind":
                 if body.kind() == BodyKind::Surface { "surface" } else { "solid" }}),
             )))
@@ -222,7 +222,7 @@ fn run(
         {
             let file = opened.export_step_document(&mut dec)?;
             let record = selected_record(&file);
-            files.push(save_export(out, "document.step", file.bytes(), record)?);
+            files.push(save_export(out, "document.step", &file.bytes, record)?);
             return Ok::<_, Refusal>(());
         }
         for index in 0..opened.bodies().len() {

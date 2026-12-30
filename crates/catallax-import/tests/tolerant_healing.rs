@@ -1,6 +1,7 @@
 //! Geometric measurements and whole-candidate publication, not ledger-only repairs.
 mod common;
 
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{
     sha256_hex,
     tolerant::{
@@ -210,12 +211,7 @@ fn slightly_skew_line_carriers_sew_by_their_complete_finite_segments() {
     let body = checked_planar_fixture(&healed.definition(&mut Decider::default()).unwrap());
     let counts = body.counts();
     assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
-    let exported =
-        catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
-            .unwrap();
-    exported
-        .check_written(exported.bytes(), &mut Decider::default())
-        .unwrap();
+    let exported = write_fitted(&body, None, &mut Decider::default()).unwrap();
 }
 
 // Independent consumer of the derived fixture through the public numerical
@@ -610,16 +606,15 @@ fn normal_shared_edge_sewing_exports_a_checked_approximate_body() {
     let input = read(&text);
     let healed = healing::heal(&input, &mut Decider::default()).unwrap();
     let body = checked_planar_fixture(&healed.definition(&mut Decider::default()).unwrap());
-    let step = catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
-        .unwrap();
-    step.check_written(step.bytes(), &mut Decider::default())
-        .unwrap();
+    let step = write_fitted(&body, None, &mut Decider::default()).unwrap();
     assert!(healed.report().approximate);
-    assert_eq!(step.report().counts, [6, 12, 8]);
+    let counts = body.counts();
+    assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
+    assert_eq!(step.opened.bodies().len(), 1);
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         let folder = std::path::Path::new(&folder);
-        std::fs::write(folder.join("normal-shared-edge.step"), step.bytes()).unwrap();
-        let record = serde_json::json!({"format":"catallax-healing-geometry-control/1","source_sha256":input.source_sha256(),"healing":healed.report(),"tolerances":healed.tolerances(),"step_sha256":sha256_hex(step.bytes()),"numerical_step":true,"complete_source_body_bound_established":false});
+        std::fs::write(folder.join("normal-shared-edge.step"), &step.bytes).unwrap();
+        let record = serde_json::json!({"format":"catallax-healing-geometry-control/1","source_sha256":input.source_sha256(),"healing":healed.report(),"tolerances":healed.tolerances(),"step_sha256":sha256_hex(&step.bytes),"numerical_step":true,"complete_source_body_bound_established":false});
         std::fs::write(
             folder.join("normal-shared-edge.json"),
             serde_json::to_vec_pretty(&record).unwrap(),
@@ -887,15 +882,11 @@ fn only_finite_lines_below_the_initial_uncertainty_are_removed() {
         assert!(healed.report().approximate);
         let body = checked_planar_fixture(&healed.definition(&mut Decider::default()).unwrap());
         assert_eq!((body.counts().edges, body.counts().vertices), (12, 8));
-        let step =
-            catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
-                .unwrap();
-        step.check_written(step.bytes(), &mut Decider::default())
-            .unwrap();
+        let step = write_fitted(&body, None, &mut Decider::default()).unwrap();
         if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
             std::fs::write(
                 std::path::Path::new(&folder).join(format!("small-line-{index}.step")),
-                step.bytes(),
+                &step.bytes,
             )
             .unwrap();
         }
@@ -911,12 +902,11 @@ fn only_finite_lines_below_the_initial_uncertainty_are_removed() {
     );
     let body = checked_planar_fixture(&healed.definition(&mut Decider::default()).unwrap());
     assert_eq!((body.counts().edges, body.counts().vertices), (13, 9));
-    let step = catallax_step::numerical::build(&body, &Default::default(), &mut Decider::default())
-        .unwrap();
+    let step = write_fitted(&body, None, &mut Decider::default()).unwrap();
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("preserved-line.step"),
-            step.bytes(),
+            &step.bytes,
         )
         .unwrap();
     }

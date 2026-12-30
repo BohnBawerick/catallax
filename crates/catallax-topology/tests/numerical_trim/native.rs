@@ -464,3 +464,77 @@ fn duplicate_stale_reversed_and_partial_native_bindings_refuse() {
         );
     }
 }
+
+/// Two uses of a cube's face that meet at a vertex, with u/v curves moved
+/// apart by 9/1000 mm each. Both curves lie inside the tolerance of their own
+/// edge and the vertex is the same; the join between the curves is 18/1000.
+#[test]
+fn a_join_opened_by_two_native_curves_refuses() {
+    let mut dec = Decider::default();
+    let mut model = catallax_topology::Model::new();
+    let size = [q("3"), q("3"), q("3")];
+    let pose = catallax_shapes::Pose::identity();
+    let cube = catallax_topology::block(&mut model, size, &pose).unwrap();
+    let definition =
+        numerical::definition_from_model(&model, cube, "cube".into(), &mut dec).unwrap();
+    let face = &definition.faces[0];
+    let row = &face.loops[0];
+    // The join lies on a zero coordinate, so the shift is not a rounding.
+    let (first, axis) = row
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| (0..2).find(|&a| t.uv[1][a].is_zero()).map(|a| (i, a)))
+        .unwrap();
+    for (shift, code) in [("0", None), ("9/1000", Some("trim.native-join-position"))] {
+        let bindings = [(first, q(shift)), ((first + 1) % row.len(), -&q(shift))]
+            .into_iter()
+            .map(|(use_index, by)| {
+                let trim = &row[use_index];
+                let edge = &definition.edges[trim.edge];
+                let mut ends = trim.uv.clone();
+                if trim.sense == Sense::Reversed {
+                    ends.reverse();
+                }
+                let mut domain = edge.parameters.clone();
+                if domain[0] > domain[1] {
+                    domain.reverse();
+                    ends.reverse();
+                }
+                for at in &mut ends {
+                    at[axis] = &at[axis] + &by;
+                }
+                let [from, to] = domain;
+                let curve = BSplineCurve::new(
+                    1,
+                    vec![from.clone(), from, to.clone(), to],
+                    ends.map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
+                        .to_vec(),
+                    vec![Real::one(); 2],
+                    &mut Decider::default(),
+                )
+                .unwrap();
+                NumericalNativeTrim {
+                    tag: numerical::CopyTag::Independent,
+                    face: face.key.clone(),
+                    boundary: 0,
+                    use_index,
+                    edge: edge.key.clone(),
+                    curve,
+                }
+            })
+            .collect();
+        let options = NumericalOptions {
+            tolerance_mm: q("1/100"),
+            vertex_tolerance_mm: None,
+        };
+        let built =
+            numerical::build_with_native_trims(definition.clone(), bindings, options, &mut dec);
+        match code {
+            None => assert_eq!(built.unwrap().native_trims().len(), 2),
+            Some(code) => {
+                let refusal = format!("{:?}", built.unwrap_err());
+                assert!(refusal.contains(code), "{refusal}");
+            }
+        }
+    }
+}

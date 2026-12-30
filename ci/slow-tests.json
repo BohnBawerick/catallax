@@ -736,8 +736,6 @@
   "catallax-step fillet_export_budget::fillet_exports_stay_certified_within_one_million_work": 2.6,
   "catallax-step fillet_export_budget::rounded_corners_vertices_and_tangent_chains_export_within_one_million_work": 11.0,
   "catallax-step fillet_export_budget::the_fit_is_counted_alike_at_one_two_and_four_threads_and_never_charged": 7.5,
-  "catallax-step numerical_cylinder_incidence::finite_cylinder_exchange_with_toleranced_source_vertex_incidence": 3.2,
-  "catallax-step numerical_step::standalone_numerical_writes_keep_the_operation_budget_refusal": 5.3,
   "catallax-step pmi::a_bad_target_or_frame_on_import_keeps_the_independent_items": 3.3,
   "catallax-step pmi::a_changed_bore_keeps_its_items_and_reads_its_new_size": 2.2,
   "catallax-step pmi::a_threaded_hole_reads_back_with_its_designation": 2.1,

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use catallax_app::ApplicationBody;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
@@ -103,8 +104,8 @@ fn export_fitted(name: &str, body: &ApplicationBody) {
             &mut dec,
         )?;
         // Building checks the written file by itself.
-        let step = catallax_step::numerical::build(&embedded, &Default::default(), &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(step.bytes().len())
+        let step = write_fitted(&embedded, None, &mut dec)?;
+        Ok::<_, catallax_numbers::Refusal>(step.bytes.len())
     });
     eprintln!("{name}: exported in {:?}, {work:?}", start.elapsed());
     assert!(written.unwrap_or_else(|error| panic!("{name}: {error:?}")) > 0);

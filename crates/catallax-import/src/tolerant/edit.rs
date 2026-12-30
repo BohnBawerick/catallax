@@ -107,7 +107,7 @@ pub struct Published {
     /// The tolerance the body states, in millimetres.
     pub tolerance_mm: Rational,
     /// How much of it is for the numbers of the file, in millimetres.
-    pub rounding_mm: f64,
+    pub rounding_mm: Rational,
     /// Where it touches itself ([`EditSolid::touches`]).
     pub touches: Vec<[f64; 3]>,
 }
@@ -170,7 +170,7 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            solid: numerical(body, origins, dec)?,
+            solid: numerical(body, origins, body.evidence().tolerance_mm(), dec)?,
             kept: None,
             copies: None,
         })
@@ -687,10 +687,29 @@ impl EditSolid {
             bytes: written.bytes,
             origins,
             tolerance_mm,
-            rounding_mm: write::rounding(&self.solid),
+            // As the header spells it.
+            rounding_mm: Rational::parse(&format!("{:?}", write::rounding(&self.solid)))
+                .expect("a finite number"),
             touches: self.solid.touches.clone(),
         })
     }
+}
+
+/// Writes a body the numerical checks admitted, and opens it from the written bytes.
+/// The file states no more than `within`, or than the body was admitted within where none
+/// is given, unless the body's own tolerances are wider.
+pub fn write_fitted(
+    body: &n::NumericalBody,
+    within: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let within = within.unwrap_or_else(|| body.evidence().tolerance_mm());
+    EditSolid {
+        solid: numerical(body, &|_| Vec::new(), within, dec)?,
+        kept: None,
+        copies: None,
+    }
+    .publish(dec)
 }
 
 /// How much more than its widest gap a result may state: its corners have a tenth of room.
@@ -997,6 +1016,7 @@ pub fn write_iges<W: std::io::Write>(
 fn numerical(
     body: &n::NumericalBody,
     origins: &dyn Fn(&str) -> Vec<Origin>,
+    within: &Rational,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
     // The model's faces are in the order of the definition's.
@@ -1009,10 +1029,6 @@ fn numerical(
         .map(|(face, own)| (face, own.key.as_str()))
         .collect();
     let origin = |face| origins(names[&face]);
-    let most = body
-        .evidence()
-        .tolerance_mm()
-        .max(&body.tolerances().largest_mm())
-        .to_f64_nearest();
+    let most = within.max(&body.tolerances().largest_mm()).to_f64_nearest();
     taken::taken_within(model, id, &origin, most, dec)
 }

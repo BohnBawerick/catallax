@@ -4,6 +4,7 @@
 //! move takes a translation and, optionally, a turn before it: a point on the
 //! turning line, its direction and an angle in degrees.
 //! Each read/open, edit, and aggregate export has an explicit 100M work ceiling.
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{
     Surface,
     direct::{DirectSolid, Edit, Turn},
@@ -168,10 +169,8 @@ fn main() {
                     bytes
                 }
                 tolerant::opened::BodyView::Numerical(body) => {
-                    let file =
-                        catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-                    file.check_written(file.bytes(), &mut dec)?;
-                    file.bytes().to_vec()
+                    let file = write_fitted(body, None, &mut dec)?;
+                    file.bytes.clone()
                 }
                 tolerant::opened::BodyView::Tolerant { import, body } => import
                     .export_body(body, &mut dec)

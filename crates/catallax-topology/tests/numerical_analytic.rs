@@ -2,7 +2,7 @@
 #[path = "common/analytic.rs"]
 mod fixture;
 use catallax_numbers::{Ball, Decider, NumericalCheck};
-use catallax_shapes::Surface;
+use catallax_shapes::{Curve, RVector3, Surface};
 use catallax_topology::{Sense, numerical as n};
 use fixture::{q, quarter};
 
@@ -191,4 +191,22 @@ fn reversed_cylinder_winding_and_unresolved_periodic_cover_refuse() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_rim_tilted_off_its_wall_and_a_vertex_moved_off_its_edges_refuse() {
+    for off in ["-0.02", "0.02"] {
+        let mut tilted = quarter();
+        for edge in &mut tilted.edges {
+            if let Curve::Circle(circle) = &mut edge.curve {
+                circle.normal = RVector3::new(q("0"), q(off), q("1")).to_real();
+            }
+        }
+        let mut moved = quarter();
+        moved.vertices[1].position[2] = q(off);
+        for source in [tilted, moved] {
+            let options = n::NumericalOptions::default();
+            assert!(n::build(source, options, &mut Decider::default()).is_err());
+        }
+    }
 }

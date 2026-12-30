@@ -47,7 +47,6 @@ STAYS = {
         "the blend's own Bernstein basis",
         "basis row",
     ),
-    "catallax-step/src/numerical/rounding.rs": ("a bound of a speed", "spline_speed"),
     "catallax-features/src/boolean_tolerant/geometry.rs": ("a bound of slopes", "read"),
     "catallax-import/src/tolerant/edit/bound.rs": (
         "bounds of a distance",

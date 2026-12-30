@@ -39,11 +39,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_topology::BodyKind;
 
 use super::boolean::{JOIN, Kind};
 use super::bound::pieces;
 use super::geom::{Bounds, Spline, V, add, along, cross, dist, dot, mid, mul, sub, summed, unit};
 use super::solid::{Pass, Place, Read, Solid, depth, refuse};
+use super::write::{Patches, Written};
 use crate::geometry_source::{
     AngleUnit, Curve as SourceCurve, EntityId, Geometry, KnotData, ParsedStep, Topology, rules,
 };
@@ -166,11 +168,12 @@ fn faces_spelled(
 fn carried(
     bytes: &[u8],
     inputs: &[&Solid],
+    patches: Patches,
     dec: &mut Decider,
 ) -> Result<BTreeMap<EntityId, Option<(usize, usize)>>, Refusal> {
     let mut known: BTreeMap<String, Option<(usize, usize)>> = BTreeMap::new();
     for (i, input) in inputs.iter().enumerate() {
-        let Ok(written) = super::write::step(input, dec) else {
+        let Ok(written) = super::write::step(input, patches, dec) else {
             continue;
         };
         let Some(faces) = faces_spelled(&written.bytes, dec)? else {
@@ -226,6 +229,48 @@ pub(crate) struct Kept {
     pub bytes: Vec<u8>,
     /// The tolerance the file states, in millimetres.
     pub tolerance_mm: Rational,
+    /// How long the patches in it were asked to be.
+    pub patches: Patches,
+}
+
+impl Kept {
+    /// Whether every body of the file reads back as a solid, with a side to each face.
+    fn solid(&self) -> bool {
+        let of = |index: usize| match self.opened.body(index) {
+            Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Solid,
+            Some(BodyView::Tolerant { import, body }) => {
+                import.bodies()[body].kind() == BodyKind::Solid
+            }
+            _ => false,
+        };
+        (0..self.opened.bodies().len())
+            .all(|index| of(index) && self.opened.unsure_side(index).is_none())
+    }
+}
+
+/// Writes a body and judges the file. A patch that is longer than the body has it holds its
+/// loose edges, but it can come too near to another part of its face, and the file is then
+/// refused or no solid. There the body is written and judged with the patches it has.
+fn judged_file<T>(
+    solid: &Solid,
+    dec: &mut Decider,
+    solid_again: impl Fn(&T) -> bool,
+    mut judge: impl FnMut(Written, Patches, &mut Decider) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    match super::write::step(solid, Patches::Longer, dec) {
+        Ok(file) => {
+            let longer = file.longer;
+            match judge(file, Patches::Longer, dec) {
+                Ok(done) if !longer || solid_again(&done) => return Ok(done),
+                Err(why) if !longer || why.code.starts_with("numbers.") => return Err(why),
+                _ => {}
+            }
+        }
+        Err(why) if why.code.starts_with("numbers.") => return Err(why),
+        Err(_) => {}
+    }
+    let file = super::write::step(solid, Patches::Own, dec)?;
+    judge(file, Patches::Own, dec)
 }
 
 /// The body a written file holds, as every result is opened from its bytes
@@ -301,6 +346,7 @@ pub(super) fn read_back(
         opened: Arc::new(opened),
         bytes: bytes.to_vec(),
         tolerance_mm,
+        patches: Patches::Longer,
     };
     Ok((solid, names, probes, kept))
 }
@@ -2047,16 +2093,32 @@ fn judge_along(
     result: Option<&Solid>,
     dec: &mut Decider,
 ) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
+    let Some(result) = result else {
+        return judge_file(inputs, kind, sheet, None, dec);
+    };
+    let solid = |found: &(_, Option<Kept>, _)| found.1.as_ref().is_some_and(Kept::solid);
+    judged_file(result, dec, solid, |file, patches, dec| {
+        judge_file(inputs, kind, sheet, Some((&file, patches)), dec)
+    })
+}
+
+/// [`judge_along`], for a result that is written.
+fn judge_file(
+    inputs: &[&Solid],
+    kind: Kind,
+    sheet: Option<&Solid>,
+    file: Option<(&Written, Patches)>,
+    dec: &mut Decider,
+) -> Result<(Judged, Option<Kept>, Option<Solid>), Refusal> {
     let mut judged = Judged::default();
     let mut kept = None;
-    let back = match result {
-        Some(result) => {
-            let written = super::write::step(result, dec)?;
-            let whose = carried(&written.bytes, inputs, dec)?;
+    let back = match file {
+        Some((written, patches)) => {
+            let whose = carried(&written.bytes, inputs, patches, dec)?;
             let carried: BTreeSet<EntityId> = whose.keys().copied().collect();
             let (back, names, probes, opened) =
                 read_back(&written.bytes, &written.known, &carried, dec)?;
-            kept = Some(opened);
+            kept = Some(Kept { patches, ..opened });
             if back.faces.len() != written.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
@@ -2146,8 +2208,15 @@ fn judge_along(
 /// parameters, and lines through every shell and through faces all over it
 /// must find the file where the body is.
 pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
+    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+        let kept = written_file(solid, &file, dec)?;
+        Ok(Kept { patches, ..kept })
+    })
+}
+
+/// [`written`], for one file of the body.
+fn written_file(solid: &Solid, file: &Written, dec: &mut Decider) -> Result<Kept, Refusal> {
     let mut judged = Judged::default();
-    let file = super::write::step(solid, dec)?;
     let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
     if back.faces.len() != file.faces.len() {
         return Err(failed(format!(
@@ -2213,7 +2282,19 @@ pub(super) fn moved(
     parts: &[(Arc<Solid>, super::geom::Map)],
     dec: &mut Decider,
 ) -> Result<Kept, Refusal> {
-    let file = super::write::step(solid, dec)?;
+    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+        let kept = moved_file(solid, parts, &file, dec)?;
+        Ok(Kept { patches, ..kept })
+    })
+}
+
+/// [`moved`], for one file of the body.
+fn moved_file(
+    solid: &Solid,
+    parts: &[(Arc<Solid>, super::geom::Map)],
+    file: &Written,
+    dec: &mut Decider,
+) -> Result<Kept, Refusal> {
     let (back, names, probes, kept) = read_back(&file.bytes, &file.known, &BTreeSet::new(), dec)?;
     if back.faces.len() != file.faces.len() {
         return Err(failed(format!(
@@ -3680,7 +3761,7 @@ mod tests {
                 continue;
             }
             let bytes = |solid: &Solid| {
-                super::super::write::step(solid, &mut Decider::default())
+                super::super::write::step(solid, Patches::Longer, &mut Decider::default())
                     .ok()
                     .map(|written| written.bytes)
             };
@@ -3741,7 +3822,7 @@ mod tests {
         let disc = rod([0.0; 3], up, 30.0, 10.0, 0.0);
         let bore = rod([5.0, 2.0, -10.0], up, 3.0, 30.0, 0.0);
         let cut = boolean(&disc, &bore, Kind::Subtract, dec).expect("a bore");
-        let written = super::super::write::step(&cut, dec).expect("a file");
+        let written = super::super::write::step(&cut, Patches::Longer, dec).expect("a file");
         let text = String::from_utf8(written.bytes.clone()).expect("text");
         let read = |text: &str, dec: &mut Decider| {
             read_back(text.as_bytes(), &written.known, &BTreeSet::new(), dec).map(|_| ())
@@ -3816,7 +3897,7 @@ mod tests {
         // The flat end is at x = 21.3, and the part reaches from 15 to 25.
         let disc = rod([-10.0, 20.0, 20.0], [1.0, 0.0, 0.0], 30.0, 31.3, 0.0);
         let cut = boolean(&disc, &part, Kind::Subtract, dec).expect("a hollow");
-        let written = super::super::write::step(&cut, dec).expect("a file");
+        let written = super::super::write::step(&cut, Patches::Longer, dec).expect("a file");
         let text = String::from_utf8(written.bytes.clone()).expect("text");
         // Both readings of the file, and that they agree.
         let read = |text: &str, dec: &mut Decider| -> Result<(), Refusal> {
@@ -3983,6 +4064,29 @@ mod tests {
             .solid
     }
 
+    /// A body is written with the patches it has where a file with longer ones is refused,
+    /// or is no solid.
+    #[test]
+    fn a_body_is_written_as_it_is_where_a_longer_patch_does_not_do() {
+        const PART: &[u8] =
+            include_bytes!("../../../../catallax-features/tests/fixtures/loose-cone.step");
+        let dec = &mut Decider::default();
+        let cone = part_of(PART, dec);
+        for refused in [false, true] {
+            let mut asked = Vec::new();
+            let own = |patches: &Patches| *patches == Patches::Own;
+            let kept = judged_file(&cone, dec, own, |file, patches, _| {
+                asked.push((patches, file.longer));
+                if refused && file.longer {
+                    return Err(failed("the wall comes too near to another"));
+                }
+                Ok(patches)
+            });
+            assert_eq!(kept.unwrap(), Patches::Own);
+            assert_eq!(asked, [(Patches::Longer, true), (Patches::Own, false)]);
+        }
+    }
+
     /// A rod whose corner is off to the side of its rim and its seam, by
     /// 0.0024 mm from each. The two cross 0.0029 mm from it, where a corner of
     /// two thirds of that width does not reach.
@@ -4057,7 +4161,7 @@ mod tests {
         // comes down y to 21.5, beside the part's seam and its poles.
         let rod = rod([22.5, 40.0, 24.0], [0.0, -1.0, 0.0], 2.0, 18.5, 0.0);
         let cut = boolean(&rod, &part, Kind::Subtract, dec).expect("a hollow");
-        let written = super::super::write::step(&cut, dec).expect("a file");
+        let written = super::super::write::step(&cut, Patches::Longer, dec).expect("a file");
         let text = String::from_utf8(written.bytes.clone()).expect("text");
         let mut fitted = Vec::new();
         for edge in text.lines().filter(|line| line.contains("=SURFACE_CURVE(")) {

@@ -33,6 +33,8 @@ struct Round {
 pub(crate) struct Written {
     pub bytes: Vec<u8>,
     pub faces: Vec<u64>,
+    /// Whether a patch in it is longer than the body has it.
+    pub longer: bool,
     /// The face of the solid that each face written is, or is a part of.
     pub sources: Vec<usize>,
     /// The edges and u/v curves as they were written.
@@ -344,9 +346,10 @@ fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
 /// Carries a patch on to where its loose edges are, for a body that is to be written, as
 /// far as its own shape goes on: a straight sheet at its side may fold back over the face.
 /// Such an edge is then nearer to its face, so it is measured again, and the file states
-/// no more than what it holds.
-pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// no more than what it holds. Gives whether there was such a patch.
+fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<bool, Refusal> {
     let mut again: BTreeSet<usize> = BTreeSet::new();
+    let mut longer = false;
     for i in 0..solid.faces.len() {
         let face = &solid.faces[i];
         let Surface::Patch(patch) = &*face.surface else {
@@ -355,11 +358,12 @@ pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refus
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
         let past = past_side(solid, &uses, &face.surface);
         if past > SHORT {
-            let longer = patch.grown(1.5 * past);
-            if longer.knots == patch.knots {
+            let grown = patch.grown(1.5 * past);
+            if grown.knots == patch.knots {
                 continue;
             }
-            solid.faces[i].surface = std::sync::Arc::new(Surface::Patch(longer));
+            solid.faces[i].surface = std::sync::Arc::new(Surface::Patch(grown));
+            longer = true;
             let loose = uses.iter().map(|u| u.edge);
             again.extend(loose.filter(|edge| solid.edges[*edge].tol > SHORT));
         }
@@ -380,7 +384,33 @@ pub(super) fn lengthen(solid: &mut Solid, dec: &mut Decider) -> Result<(), Refus
     if !again.is_empty() {
         solid.measure(&|edge| again.contains(&edge), dec)?;
     }
-    Ok(())
+    Ok(longer)
+}
+
+/// How long the patches of a body are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Patches {
+    /// As far as their loose edges need ([`lengthen`]).
+    Longer,
+    /// As they are. A loose edge is only farther off then.
+    Own,
+}
+
+/// Writes a body with longer patches, and where that is refused with the ones it
+/// has.
+pub(super) fn longer_or_own<T>(
+    solid: &Solid,
+    dec: &mut Decider,
+    write: impl Fn(&Solid, &mut Decider) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let mut longer = solid.clone();
+    let done =
+        lengthen(&mut longer, dec).and_then(|any| any.then(|| write(&longer, dec)).transpose());
+    match done {
+        Ok(Some(done)) => Ok(done),
+        Err(why) if why.code.starts_with("numbers.") => Err(why),
+        _ => write(solid, dec),
+    }
 }
 
 /// How far the loose edges of a face lie past the sides of its patch. The path of such
@@ -1258,7 +1288,7 @@ pub(crate) fn lumps(
 
 /// Writes the solid's shells as solids of one part, each void in the solid
 /// round it.
-pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
+pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result<Written, Refusal> {
     // A part that was opened and not cut may have such an edge too.
     let mut solid = solid.clone();
     solid.part_closed();
@@ -1273,8 +1303,14 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
         solid.part_vertices();
     }
     let mut solid = in_first_turn(&solid);
-    lengthen(&mut solid, dec)?;
-    let solid = &solid;
+    let longer = patches == Patches::Longer && lengthen(&mut solid, dec)?;
+    let mut written = spelled(&solid, dec)?;
+    (written.sources, written.longer) = (sources, longer);
+    Ok(written)
+}
+
+/// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
+fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
     let tolerance = solid.tolerance() + 1e-12;
@@ -1748,7 +1784,8 @@ pub(crate) fn step(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal>
     Ok(Written {
         bytes: out.text.into_bytes(),
         faces,
-        sources,
+        longer: false,
+        sources: Vec::new(),
         known,
     })
 }
@@ -1968,7 +2005,7 @@ mod tests {
         };
         let middle = [10.0 + past, 5.0, 0.1 * (10.0 + past)];
         assert!(solid.faces[0].surface.foot(middle, None).border);
-        lengthen(&mut solid, &mut Decider::default()).unwrap();
+        assert!(lengthen(&mut solid, &mut Decider::default()).unwrap());
         let foot = surface_of(&solid, 0).foot(middle, None);
         assert!(!foot.border && foot.signed.abs() < 1e-9, "{foot:?}");
         // The patch is as plain as it was: a knot where it ended would be a line that the

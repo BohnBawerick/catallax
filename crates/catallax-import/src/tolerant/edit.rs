@@ -627,19 +627,25 @@ impl EditSolid {
     /// result was opened from its bytes when it was judged, and where the
     /// body still writes to those bytes that opening is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        let written = write::step(&self.solid, dec)?;
         // Every file given out was judged. Where no judged operation made
         // the body as it stands, it is judged here as it is written: this is
         // the one way out, so no step can leave it out.
+        let write =
+            |kept: &gate::Kept, dec: &mut Decider| write::step(&self.solid, kept.patches, dec);
+        let known = match &self.kept {
+            Some(kept) => Some((kept, write(kept, dec)?)),
+            None => None,
+        };
         let judged;
-        let kept = match &self.kept {
-            Some(kept) if kept.bytes == written.bytes => kept,
+        let (kept, written) = match known {
+            Some((kept, written)) if kept.bytes == written.bytes => (&**kept, written),
             _ => {
                 judged = match &self.copies {
                     Some(parts) => gate::moved(&self.solid, parts, dec)?,
                     None => gate::written(&self.solid, dec)?,
                 };
-                &judged
+                let written = write(&judged, dec)?;
+                (&judged, written)
             }
         };
         let (opened, tolerance_mm) = (

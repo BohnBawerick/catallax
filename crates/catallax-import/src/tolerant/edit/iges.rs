@@ -10,7 +10,7 @@ use catallax_topology::FaceStyle;
 use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
 use super::solid::Solid;
 use super::taken::seams;
-use super::write::{lengthen, lumps, outer_loop, surface_written};
+use super::write::{longer_or_own, lumps, outer_loop, surface_written};
 
 /// The solid as one IGES body, and the widest gap in it as written, in
 /// millimetres. `style` gives a face's style by its name.
@@ -20,8 +20,19 @@ pub(crate) fn body(
     style: &dyn Fn(&str) -> Option<FaceStyle>,
     dec: &mut Decider,
 ) -> Result<(iges::Body, f64), Refusal> {
+    longer_or_own(solid, dec, |solid, dec| {
+        shaped(solid, name.clone(), style, dec)
+    })
+}
+
+/// [`body`], with the patches that the solid has.
+fn shaped(
+    solid: &Solid,
+    name: Option<String>,
+    style: &dyn Fn(&str) -> Option<FaceStyle>,
+    dec: &mut Decider,
+) -> Result<(iges::Body, f64), Refusal> {
     let mut solid = solid.clone();
-    lengthen(&mut solid, dec)?;
     for i in 0..solid.faces.len() {
         let written = surface_written(&solid, i);
         solid.faces[i].surface = Arc::new(match written {

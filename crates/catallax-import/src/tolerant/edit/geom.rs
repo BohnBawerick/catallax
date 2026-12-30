@@ -1287,8 +1287,9 @@ impl Patch {
     /// patch's own polynomials go on, so a round wall stays round. Farther out
     /// they swing, and the patch goes on straight in its tangent planes. A `plain`
     /// one has a longer last span in place of a piece more, and does not go
-    /// farther. `None` where it would, where the border is one point, or where
-    /// the knots do not end there.
+    /// farther. `None` where it would, or where its border is one point; and for
+    /// either where the surface stands still at the border, or the knots do not
+    /// end there.
     fn carried(&self, i: usize, end: usize, by: f64, plain: bool) -> Option<Self> {
         let p = self.degree[i];
         // The rows of controls along the direction, the border last.
@@ -1319,6 +1320,12 @@ impl Patch {
         let n = rows.len();
         let b = knots[n];
         if p == 0 || knots[n + p] > b || knots[n - 1] >= b {
+            return None;
+        }
+        // Past a pole the surface comes back over itself.
+        let place = |c: &[f64; 4]| -> V { std::array::from_fn(|k| c[k] / c[3]) };
+        let tip = place(&rows[n - 1][0]);
+        if plain && rows[n - 1].iter().all(|c| dist(place(c), tip) < 1e-7) {
             return None;
         }
         let last = b - knots[n - 1];
@@ -3372,6 +3379,33 @@ mod tests {
             let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
             assert!(dist(own, new) < 1.6e-4, "{v}");
         }
+    }
+
+    /// A dome that is carried on at its rim ends at its pole as before: past it the surface
+    /// would come back over itself.
+    #[test]
+    fn a_dome_is_not_carried_on_past_its_pole() {
+        let turn = |k: usize| std::f64::consts::TAU * k as f64 / 8.0;
+        let row = |r: f64, z: f64| -> Vec<V> {
+            (0..=8)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect()
+        };
+        let inner: Vec<f64> = (0..=8).map(f64::from).collect();
+        let dome = Patch {
+            degree: [2, 1],
+            knots: [
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[8.0]].concat(),
+            ],
+            controls: vec![row(8.0, 0.0), row(8.0, 5.0), row(1e-16, 6.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        let longer = dome.grown(0.01);
+        let [from, to] = longer.domain()[0];
+        assert!(from < -1e-4 && to <= 1.0, "{from} {to}");
+        assert_eq!(longer.controls[2], dome.controls[2]);
     }
 
     /// At its pole a dome has the normal that it has beside it, whichever way it

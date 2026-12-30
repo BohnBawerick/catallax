@@ -13,6 +13,7 @@
 
 use super::super::float::above;
 use super::geo::{Geo, Sheet, distance, split};
+use catallax_shapes::binary64::{Jet, climb};
 
 /// Source: judgement, as in `spline.rs`. Newton's method converges
 /// quadratically from a flat leaf; sixteen steps only end one that stalls.
@@ -596,40 +597,33 @@ pub(super) fn crossings(
     cuts
 }
 
-/// The point of `b` over `rb` nearest `p` on the sheet, by Gauss-Newton steps
-/// from `u` (Piegl and Tiller, section 6.1, point inversion): its parameter
-/// and its sheet distance from `p`. Curves that cross transversally part
-/// between consecutive crossings, and the lens between them is widest near its
-/// middle. A common stretch's end has its partner from a flat chord, right
-/// across the curve but not along it, so between two curves the search runs on
-/// all of `rb`.
-fn foot(
-    sheet: &Sheet,
-    b: &Geo,
-    rb: [f64; 2],
-    p: [f64; 3],
-    mut u: f64,
-    work: &mut u64,
-) -> (f64, f64) {
-    let p = sheet.project(p);
-    let (lo, hi) = (rb[0].min(rb[1]), rb[0].max(rb[1]));
-    for _ in 0..SOLVE_STEPS {
+/// The point of `b` over `rb` nearest `p` on the sheet that steps from `u` lead
+/// to: its parameter and its sheet distance from `p`. Curves that cross
+/// transversally part between consecutive crossings, and the lens between them
+/// is widest near its middle. A common stretch's end has its partner from a flat
+/// chord, right across the curve but not along it, so between two curves the
+/// search runs on all of `rb`.
+fn foot(sheet: &Sheet, b: &Geo, rb: [f64; 2], p: [f64; 3], u: f64, work: &mut u64) -> (f64, f64) {
+    let flat = |d: [f64; 3]| {
+        let [x, y] = sheet.project(d);
+        [x, y, 0.0]
+    };
+    let limits = [rb[0].min(rb[1]), rb[0].max(rb[1])];
+    let target = flat(p);
+    let grain = 16.0 * f64::EPSILON * target[0].hypot(target[1]);
+    let jet = |uv: [f64; 2]| {
         *work += 1;
-        let (q, dq) = b.jet(u);
-        let (r, dq) = (sub2(sheet.project(q), p), sheet.project(dq));
-        let h = dot2(dq, dq);
-        if h == 0.0 || !h.is_finite() {
-            break;
-        }
-        let next = (u - dot2(r, dq) / h).clamp(lo, hi);
-        let done = (next - u).abs() <= resolution([lo, hi]);
-        u = next;
-        if done {
-            break;
-        }
-    }
-    let r = sub2(sheet.project(b.point(u)), p);
-    (u, dot2(r, r).sqrt())
+        let (q, dq) = b.jet(uv[0]);
+        Some(Jet {
+            p: flat(q),
+            d: [flat(dq), [0.0; 3]],
+            ..Jet::default()
+        })
+    };
+    let limits = [Some(limits), None];
+    let found = climb(jet, target, [u, 0.0], limits, [false; 2], grain);
+    let found = found.expect("a curve has a point at every parameter");
+    (found.uv[0], found.gap)
 }
 
 fn binomial(n: usize, k: usize) -> f64 {

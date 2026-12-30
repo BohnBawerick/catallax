@@ -36,6 +36,7 @@
 use catallax_boolean::face_contains;
 use catallax_intersect::{CurveForm, CurveSurface, curve_form, intersect_curve_surface};
 use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
+use catallax_shapes::binary64::{self, Round, Tube};
 use catallax_shapes::{
     BSplineCurve, Circle, Curve, Plane, Point3, PointId, Surface, Torus, Vector3,
 };
@@ -68,29 +69,26 @@ struct Frame {
 impl Frame {
     /// The point of branch `s` at angle `u` and its derivative in `u`,
     /// relative to the centre. With `b = e.d`, `n^2 = alpha^2 + b^2`:
-    /// `(cos v)' = -s alpha b b' / n^3` and `(sin v)' = -s alpha^2 b' / n^3`.
+    /// `v' = -alpha b' / n^2`.
     fn jet(&self, s: f64, u: f64) -> Jet {
-        let (sin_u, cos_u) = (libm::sin(u), libm::cos(u));
-        let e: [f64; 3] =
-            std::array::from_fn(|k| cos_u * self.reference[k] + sin_u * self.across[k]);
-        let de: [f64; 3] =
-            std::array::from_fn(|k| -sin_u * self.reference[k] + cos_u * self.across[k]);
-        let b = dot(e, self.view);
-        let db = dot(de, self.view);
-        let n2 = self.alpha * self.alpha + b * b;
-        let n = n2.sqrt();
-        let n3 = n2 * n;
-        let cos_v = s * self.alpha / n;
-        let sin_v = -s * b / n;
-        let dcos_v = -s * self.alpha * b * db / n3;
-        let dsin_v = -s * self.alpha * self.alpha * db / n3;
-        let rho = self.major + self.minor * cos_v;
-        (
-            std::array::from_fn(|k| rho * e[k] + self.minor * sin_v * self.axis[k]),
-            std::array::from_fn(|k| {
-                self.minor * dcos_v * e[k] + rho * de[k] + self.minor * dsin_v * self.axis[k]
-            }),
-        )
+        let (sin_u, cos_u) = libm::sincos(u);
+        let [along, beside] = [self.reference, self.across].map(|x| dot(x, self.view));
+        let b = cos_u * along + sin_u * beside;
+        let turn = -self.alpha * (cos_u * beside - sin_u * along) / (self.alpha.powi(2) + b * b);
+        let frame = binary64::Frame {
+            o: [0.0; 3],
+            x: self.reference,
+            y: self.across,
+            z: self.axis,
+        };
+        let ring = Round::Torus {
+            major: self.major,
+            minor: self.minor,
+            tube: Tube::Whole,
+        };
+        let jet = ring.jet(&frame, [u, libm::atan2(-s * b, s * self.alpha)]);
+        let [du, dv] = jet.d;
+        (jet.p, std::array::from_fn(|k| du[k] + turn * dv[k]))
     }
 }
 

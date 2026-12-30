@@ -76,12 +76,15 @@ pub(super) fn turned(
         return Ok(None);
     };
     let uses = face.loops.iter().flat_map(|boundary| &boundary.edges);
-    let mut edges: Vec<usize> = uses.map(|usage| usage.edge).collect();
+    // The point where the surface closes is no edge of the file.
+    let mut edges: Vec<usize> = (uses.map(|usage| usage.edge))
+        .filter(|&edge| !body.edges[edge].degenerate)
+        .collect();
     let count = edges.len();
     edges.sort_unstable();
     edges.dedup();
     // A seam follows the axis that the file has.
-    if edges.len() < count || edges.iter().any(|&edge| body.edges[edge].degenerate) {
+    if edges.len() < count {
         return Ok(None);
     }
     let out = |place: V| scaled(sub(place, centre), 1.0 / radius);

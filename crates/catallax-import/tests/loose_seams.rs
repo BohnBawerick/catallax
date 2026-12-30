@@ -334,6 +334,26 @@ fn a_loose_corner_that_was_cut_beside_the_pole_stays_there() {
     );
 }
 
+/// Two edges that both go through the pole and a corner 0.003 mm beside it: the corner is off,
+/// and goes to them.
+#[test]
+fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
+    let first = opened(&quarter(0.0, 0.0, 0.003));
+    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+        panic!("an exact solid")
+    };
+    let [volume, error] = weight(&first);
+    let truth = PI * RADIUS.powi(3) / 3.0;
+    assert!(
+        (volume - truth).abs() <= error + 1e-6 * truth,
+        "{volume}, not {truth}"
+    );
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let bytes = saved.into_bytes();
+    let off = to_the_pole(std::str::from_utf8(&bytes).unwrap(), false, 0.0);
+    assert!(off <= 1e-6, "the corner is {off} mm off");
+}
+
 /// How far the axis of the one ball in a file goes along the axis that it was made with.
 fn along_the_axis(text: &str) -> f64 {
     let entity = |id: &str| {

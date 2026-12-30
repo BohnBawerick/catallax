@@ -455,8 +455,9 @@ fn not_placed(refusal: &BuildRefusal) -> catallax_numbers::Refusal {
 
 /// A solid with each carrier its file spells in another way read the way an
 /// exact build takes it, such as a hyperbola or a ring that touches itself, with
-/// bounds that touch made one and without cuts written as splines. `None` when it has none of these, or when a
-/// carrier has no such reading.
+/// bounds that touch made one, and without the cuts that are written as splines or
+/// that part an edge at a rounded corner. `None` when it has none of these, or when
+/// a carrier has no such reading.
 fn read_for_build(solid: &Solid) -> Option<Solid> {
     let dec = &crate::request::decider();
     let mut read = solid.clone();
@@ -477,6 +478,7 @@ fn read_for_build(solid: &Solid) -> Option<Solid> {
         changed |= bounds::open_cuts(face, dec);
         changed |= bounds::join_touching(face);
     }
+    changed |= bounds::join_parted(&mut read.faces);
     changed.then_some(read)
 }
 

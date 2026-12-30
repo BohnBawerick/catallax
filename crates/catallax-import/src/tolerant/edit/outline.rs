@@ -1124,6 +1124,113 @@ pub(super) fn reaches_tip(solid: &Solid, face: usize) -> bool {
         })
 }
 
+/// The one line that opens a ball's face with a pole on it: from a corner that the face
+/// has to a pole, or over the face to another boundary. The ball is taken with its poles
+/// on the axis of a circle that bounds the face, where one is, so the usual cap has the
+/// one seam at the corner of its rim, and no edge of the body is cut for it: a body that
+/// is saved, read and saved again is then the same body. "None" where every such line cuts
+/// more than one edge, or where a boundary that is no circle about the axis comes near a
+/// pole.
+fn ball_seam(
+    solid: &Solid,
+    read: &Read<'_>,
+    face: usize,
+    rows: std::ops::Range<usize>,
+    surface: &Surface,
+    dec: &mut Decider,
+) -> Result<Option<Plan>, Refusal> {
+    /// The axes and the corners that are tried at most.
+    const AXES: usize = 6;
+    const CORNERS: usize = 12;
+    let Surface::Sphere { f: ball, r } = surface else {
+        return Ok(None);
+    };
+    let f = &solid.faces[face];
+    let edges: Vec<&Edge> = f
+        .loops
+        .iter()
+        .flatten()
+        .map(|u| &solid.edges[u.edge])
+        .collect();
+    // Whether an edge is on a circle about an axis through the ball's middle.
+    let round = |e: &Edge, z: V| match &*e.curve {
+        Curve::Ellipse { f: c, .. } if e.curve.radius().is_some() => {
+            let off = super::geom::cross(sub(c.o, ball.o), z);
+            norm(super::geom::cross(c.z, z)) <= 1e-9 && norm(off) <= 1e-9 * (1.0 + r)
+        }
+        _ => false,
+    };
+    let mut axes: Vec<V> = Vec::new();
+    for e in &edges {
+        if let Curve::Ellipse { f: c, .. } = &*e.curve
+            && axes.len() < AXES
+            && round(e, c.z)
+            && !axes
+                .iter()
+                .any(|z| norm(super::geom::cross(*z, c.z)) <= 1e-9)
+        {
+            // Either way along the axis is as good. The ball's own way is kept.
+            let back = super::geom::dot(c.z, ball.z) < 0.0;
+            axes.push(mul(c.z, if back { -1.0 } else { 1.0 }));
+        }
+    }
+    if axes.is_empty() {
+        axes.push(ball.z);
+    }
+    let mut corners: Vec<V> = Vec::new();
+    for u in f.loops.iter().flatten() {
+        let e = &solid.edges[u.edge];
+        corners.push(e.curve.point(e.range[usize::from(!u.forward)]));
+    }
+    corners.truncate(CORNERS);
+    let mut best: Option<([usize; 2], Plan)> = None;
+    for z in axes {
+        let near = |e: &&Edge| {
+            !round(e, z)
+                && (0..=48).any(|k| {
+                    let t = e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
+                    unit(sub(e.curve.point(t), ball.o))
+                        .is_some_and(|d| norm(super::geom::cross(d, z)) <= super::write::CLEAR)
+                })
+        };
+        if edges.iter().any(near) {
+            continue;
+        }
+        let ways: Vec<Option<V>> = if corners.is_empty() {
+            vec![Some(ball.x)]
+        } else {
+            corners.iter().map(|p| Some(sub(*p, ball.o))).collect()
+        };
+        for x in ways {
+            dec.charge_work(8 + 4 * edges.len() as u64)?;
+            let Some(own) = super::geom::Frame::new(ball.o, z, x) else {
+                continue;
+            };
+            let turned = Arc::new(Surface::Sphere { f: own, r: *r });
+            let shape = Shape::of(&turned);
+            let paths: Vec<(usize, Flat)> = rows
+                .clone()
+                .zip(&f.loops)
+                .map(|(row, uses)| (row, flat(solid, &turned, f.same, uses, &shape)))
+                .collect();
+            let Some(found) = crossings(solid, &turned, &paths, &shape, 0, 0.0) else {
+                continue;
+            };
+            let cost = [
+                found.iter().filter(|c| c.corner.is_none()).count(),
+                found.len(),
+            ];
+            if cost[0] > 1 || best.as_ref().is_some_and(|(least, _)| *least <= cost) {
+                continue;
+            }
+            if let Ok(Some(plan)) = planned(solid, read, face, &turned, 0, 0.0, found) {
+                best = Some((cost, plan));
+            }
+        }
+    }
+    Ok(best.map(|(_, plan)| plan))
+}
+
 /// The lines to cut the faces of a solid open along, one way of the
 /// parameters.
 fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec<Plan>, Refusal> {
@@ -1176,6 +1283,10 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
             continue;
         }
         if !round && f.loops.is_empty() && !f.points.is_empty() && shape.poles.is_empty() {
+            continue;
+        }
+        if let Some(plan) = ball_seam(solid, &read, face, rows.clone(), &surface, dec)? {
+            out.push(plan);
             continue;
         }
         // A patch is cut along its own border, which no edge crosses. Where a
@@ -1250,7 +1361,8 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
                 p,
             ));
         }
-        // A ball has no axis of its own. It is cut in three, along lines a
+        // A ball has no axis of its own. One that no single line opens
+        // ("ball_seam") is cut in three, along lines a
         // third of a turn apart: each part then lies inside half the ball,
         // so there are two opposite points outside it, and it is written on
         // the ball with its poles there ("framed"), with no pole on it at

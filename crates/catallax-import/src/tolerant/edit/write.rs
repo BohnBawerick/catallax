@@ -363,7 +363,7 @@ pub(crate) fn surface_written(solid: &Solid, face: usize) -> Surface {
 
 /// The least sine of the angle between a ball's pole and the edges of a face
 /// written on it: 17 degrees.
-const CLEAR: f64 = 0.3;
+pub(super) const CLEAR: f64 = 0.3;
 
 fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let f = &solid.faces[face];

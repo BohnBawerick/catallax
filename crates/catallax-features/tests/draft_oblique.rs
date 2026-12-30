@@ -226,7 +226,7 @@ fn retention_uses_strict_material_picks_and_preserves_consumed_face_history() {
     use serde_json::json;
     for (height, keep, empty) in [
         ("1", Some(json!([])), true),
-        ("20", None, true),
+        ("20", None, false),
         ("20", Some(json!([["0", "0", "1"]])), false),
     ] {
         let mut source = document();

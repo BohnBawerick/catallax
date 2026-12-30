@@ -173,7 +173,7 @@ fn trims_a_hole_and_respects_reversed_bound_orientation() {
 #[test]
 fn honors_work_and_vertex_limits_without_a_partial_preview() {
     let options = PreviewOptions {
-        max_vertices: 8,
+        max_vertices: 7,
         ..PreviewOptions::default()
     };
     assert!(drawing::of_file(SOURCE, &options, &mut Decider::default()).is_err());

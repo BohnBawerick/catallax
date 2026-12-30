@@ -840,7 +840,7 @@ struct Outline<'k, 'a> {
 
 /// The boundaries of a face in its chart, and what is asked for on the way.
 ///
-/// `None` where a chord closes up on itself and nothing else is left of the face.
+/// `None` where the loops close up on themselves and nothing else is left of the face.
 fn boundaries_of(
     (body, face): (&Outline<'_, '_>, FaceId),
     walks: &[Vec<Use<'_, '_>>],
@@ -960,9 +960,9 @@ fn boundaries_of(
                 nodes.push(node);
             }
         }
-        // Out along one chord and back: as drawn it encloses nothing, and the faces
-        // beside it meet in that chord.
-        if nodes.len() == 3 && nodes[0].mesh == nodes[2].mesh {
+        // Out along one chord and back, or all at one point: as drawn it encloses
+        // nothing, and the faces beside it meet there.
+        if nodes.len() == 1 || nodes.len() == 3 && nodes[0].mesh == nodes[2].mesh {
             closed_up = true;
             continue;
         }

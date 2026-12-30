@@ -102,11 +102,11 @@ const POINTS: usize = 4;
 const NO_WIDTH: f64 = 1e-3;
 
 /// How narrow a face with no width may be, as a share of its body's size: at most a
-/// ten-thousandth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to
-/// a few digits can weave farther apart than the tolerances stored on them say, but on a
+/// hundredth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to a
+/// few digits can weave farther apart than the tolerances stored on them say, but on a
 /// large body that weave can be far wider than a thin face, so the share only narrows the
-/// old limit and never widens it.
-const WIDTH_SHARE: f64 = 1e-4;
+/// old limit and never widens it. Every body over 0.1 mm therefore keeps the old limit.
+const WIDTH_SHARE: f64 = 1e-2;
 
 /// Whether every edge of a face lies on another one, as near as the two edges may be off by
 /// and as narrow as a body of its size can tell apart. Of most faces the first place says

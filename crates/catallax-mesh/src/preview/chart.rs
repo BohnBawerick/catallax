@@ -270,23 +270,24 @@ impl<'a> Chart<'a> {
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
     }
-    /// Places on either side of the lines between two places where the surface can break
-    /// off, beside the first.
+    /// Places beside a first one, on either side of the lines where the surface can break
+    /// off: those between it and a second one, and the next line either way.
     fn sides(&self, near: Uv, by: Uv) -> Vec<Uv> {
         const BESIDE: f64 = 1.0 / 256.0;
         let mut starts = Vec::new();
         for axis in 0..2 {
-            let onto = [near[axis].min(by[axis]), near[axis].max(by[axis])];
-            for at in self.breaks(axis) {
-                if onto[0] <= at && at <= onto[1] {
-                    let [low, high] = self.region[axis];
-                    let step = (high - low) * BESIDE;
-                    starts.extend([at - step, at + step].map(|at| {
-                        let mut uv = near;
-                        uv[axis] = at.clamp(low, high);
-                        uv
-                    }));
-                }
+            let (first, last) = (near[axis].min(by[axis]), near[axis].max(by[axis]));
+            let breaks = self.breaks(axis);
+            let from = breaks.partition_point(|at| *at < first).saturating_sub(1);
+            let to = (breaks.partition_point(|at| *at <= last) + 1).min(breaks.len());
+            let [low, high] = self.region[axis];
+            let step = (high - low) * BESIDE;
+            for at in &breaks[from..to] {
+                starts.extend([at - step, at + step].map(|at| {
+                    let mut uv = near;
+                    uv[axis] = at.clamp(low, high);
+                    uv
+                }));
             }
         }
         starts

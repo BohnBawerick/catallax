@@ -95,7 +95,7 @@ All 822 files that passed in P1 open with the same bodies, tiers, proofs and wor
 
 ## Fair sharing of the native allowance
 
-See the [STEP import contract](../pieces/08-step-import-repair.md#per-body-opening-tiers-and-source-replay) for the current sharing rule and the [native surface fit evidence](p6-native-surface-fit.md#what-changed) for the change to its give-back threshold.
+See the [STEP import contract](../pieces/08-step-import-repair.md#opening-a-file) for the current sharing rule and the [native surface fit evidence](p6-native-surface-fit.md#what-changed) for the change to its give-back threshold.
 
 Why the original sharing bound holds. A body spends at most its share, so the share of each body after it in the pass is no smaller. Every body a pass tries can spend at least what the pass started with over the number of bodies it tries. A try gives back at most what was left when it began, so a round does at most six times its allowance's work. A share of all that is left is set only to protect a later round, for a body that then gives back whatever it charged if it runs out. So a file with one body, a run with no work cap and a file where no body reaches its share read exactly as at main.
 

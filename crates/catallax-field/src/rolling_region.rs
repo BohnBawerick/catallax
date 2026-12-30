@@ -90,6 +90,7 @@ pub(crate) fn moved_box(
     }
     moved.expect("eight corners")
 }
+
 /// How far apart the stations are that [`nearest_station`] looks at first.
 const STATION: f64 = 2.0 / 1024.0;
 

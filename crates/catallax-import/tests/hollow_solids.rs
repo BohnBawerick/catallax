@@ -7,7 +7,7 @@ use std::sync::Arc;
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -242,7 +242,7 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
         let mut faces = f.block(BLOCK, place, true);
         faces.extend(f.block(SMALL, place, false));
         let opened = open(&f.solid(&faces));
-        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
         let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
         assert_eq!(shells(&moved(&solid, 7, "0.5").unwrap()), [6, 6]);
     }
@@ -260,4 +260,118 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
     assert!(!String::from_utf8_lossy(saved.bytes()).contains("BREP_WITH_VOIDS"));
     let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
     assert!(moved(&solid, 0, "0.5").is_err());
+}
+
+/// The volume of a body that an edit was made of, and of its mirror image: what is
+/// saved, read back.
+fn as_edited(source: &[u8], what: &str) -> [Result<f64, String>; 2] {
+    let opened = open(source);
+    let step = StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let body = match EditSolid::of_opened(&opened, &step, None, dec) {
+        Ok(body) => body,
+        // What could not be taken for a solid has no edit at all.
+        Err(refusal) => return [(); 2].map(|()| Err(format!("{what}: {refusal:?}"))),
+    };
+    let rows = [[-1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let image = body.placed(rows, [2., 0., 0.], &|own| own.clone());
+    [body, image].map(|body| {
+        let weight = body
+            .weigh(1e-3, dec)
+            .map_err(|e| format!("{what}: {e:?}"))?;
+        let saved = body.publish(dec).map_err(|e| format!("{what}: {e:?}"))?;
+        let again = EditSolid::of_opened(&saved.opened, &step, None, dec).unwrap();
+        let read = again
+            .weigh(1e-3, dec)
+            .map_err(|e| format!("{what}: {e:?}"))?;
+        assert!(
+            (read.volume.value - weight.volume.value).abs() < 1e-3 * weight.volume.value,
+            "{what}"
+        );
+        Ok(read.volume.value)
+    })
+}
+
+/// A hollow that lies against a wall, a corner or an edge from inside, however the
+/// file states which way it faces. Lines do not say that it is inside, since the two
+/// are met in the same place, and so the word of the file stands.
+#[test]
+fn a_hollow_against_a_wall_stays_a_hollow() {
+    let cube = [[0.; 3], [10.; 3]];
+    for (what, hole, volume) in [
+        ("a wall", [[0., 3., 3.], [4., 7., 7.]], 936.),
+        ("an edge", [[0., 0., 3.], [4., 4., 7.]], 936.),
+        ("a corner", [[0.; 3], [4.; 3]], 936.),
+        ("two walls", [[0., 1., 1.], [10., 9., 9.]], 360.),
+        ("nearly a wall", [[1e-6, 3., 3.], [4., 7., 7.]], 936.),
+    ] {
+        for out in [true, false] {
+            let mut f = File::default();
+            let outer = f.block(cube, &|p| p, true);
+            let hole = f.block(hole, &|p| p, out);
+            for found in as_edited(&f.hollowed(&outer, &[hole]), what) {
+                let found = found.unwrap();
+                assert!((found - volume).abs() < 1e-3, "{what}, {out}: {found}");
+            }
+        }
+    }
+}
+
+/// Two hollows that cross are not what is left of the solid, and no edit takes them
+/// for it.
+#[test]
+fn hollows_that_cross_are_refused() {
+    let mut f = File::default();
+    let outer = f.block([[0.; 3], [10.; 3]], &|p| p, true);
+    let holes = [[[2.; 3], [6.; 3]], [[4., 3., 3.], [8., 5., 5.]]];
+    let holes = holes.map(|hole| f.block(hole, &|p| p, true));
+    for made in as_edited(&f.hollowed(&outer, &holes), "crossing") {
+        assert!(made.is_err(), "{made:?}");
+    }
+}
+
+/// An egg from an ellipse turned about its long axis, whole or cut flat. Its profile
+/// draws each point twice, once with each side out, and every edit has to be made with
+/// the side that is out, whichever half the file starts on. Where a cut leaves a choice and
+/// the marks of the file contradict each other, it is refused and never another solid.
+#[test]
+fn an_egg_keeps_its_side_through_an_edit() {
+    let (across, along) = (4.0f64, 9.0f64);
+    // Of the egg up to a height.
+    let below = |z: f64| {
+        std::f64::consts::PI
+            * across
+            * across
+            * (z - z.powi(3) / (3. * along * along) + 2. * along / 3.)
+    };
+    for (long, side) in [(Z, [-1., 0., 0.]), (DOWN, X), (Z, X), (DOWN, [-1., 0., 0.])] {
+        for same in [true, false] {
+            for top in [-5., 0., 5.] {
+                let what = format!("cut at {top}, {long:?} {side:?} {same}");
+                let mut f = File::default();
+                let normal = [0., long[2] * side[0], 0.];
+                let sizes = format!("{along:?},{across:?}");
+                let profile = f.on("ELLIPSE", [[0.; 3], normal, long], &sizes);
+                let (at, up) = (f.point([0.; 3]), f.direction(Z));
+                let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+                let wall = f.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+                let radius = across * (1. - (top / along).powi(2)).sqrt();
+                let rim = f.rim(top, radius);
+                let tip = Some([0., 0., -along]);
+                let lid = f.on("PLANE", [[0., 0., top], Z, X], "");
+                let faces = [
+                    f.face_closed(wall, &[vec![(rim, false)]], tip, same),
+                    f.face(lid, &[vec![(rim, true)]], true),
+                ];
+                for found in as_edited(&f.solid(&faces), &what) {
+                    match found {
+                        Ok(found) => {
+                            assert!((found / below(top) - 1.).abs() < 1e-3, "{what}: {found}");
+                        }
+                        Err(why) => assert!(!same && why.contains("side-not-sure"), "{why}"),
+                    }
+                }
+            }
+        }
+    }
 }

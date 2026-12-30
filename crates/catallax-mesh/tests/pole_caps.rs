@@ -345,6 +345,66 @@ fn halved_cap(lean: f64, off: f64) -> (Vec<u8>, f64) {
     )
 }
 
+/// The cap whose flat passes a pole of the ball `off` inside it, with a rim fitted in
+/// two parts that meet at the pole. Each runs `past` the pole before it turns back to it,
+/// as the fitted edges of other programs do. The rim is a chain of chords, which are no
+/// more than 3e-6 mm off the ball.
+fn spiked_cap(off: f64, past: f64, spline: bool) -> (Vec<u8>, f64) {
+    const CHORDS: i32 = 2000;
+    let mut f = File::default();
+    let (lean, side) = (PI / 3., 0.4f64);
+    let up = [lean.sin() * side.cos(), lean.sin() * side.sin(), lean.cos()];
+    let height = RADIUS * lean.cos() - off;
+    let centre = up.map(|c| c * height);
+    let rim = (RADIUS * RADIUS - height * height).sqrt();
+    let toward: P = std::array::from_fn(|k| [0., 0., 1.][k] - up[k] * up[2]);
+    let toward = toward.map(|c| c / lean.sin());
+    let across = cross(up, toward);
+    let round = |angle: f64| -> P {
+        let (sin, cos) = angle.sin_cos();
+        std::array::from_fn(|k| centre[k] + rim * (cos * toward[k] + sin * across[k]))
+    };
+    let pole = [0., 0., RADIUS];
+    // From the far corner, by its angle from the pole.
+    let fitted = |f: &mut File, from: f64| {
+        let mut places: Vec<P> = (0..CHORDS)
+            .map(|i| round(from - from * f64::from(i) / f64::from(CHORDS)))
+            .collect();
+        places.push(round(-from.signum() * past / rim));
+        places.push(pole);
+        let points: Vec<String> = places.iter().map(|p| format!("#{}", f.point(*p))).collect();
+        let last = points.len() - 1;
+        let knots: Vec<String> = (0..=last).map(|k| format!("{k}.")).collect();
+        let counts: Vec<&str> = (0..=last)
+            .map(|k| if k == 0 || k == last { "2" } else { "1" })
+            .collect();
+        f.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
+            points.join(","),
+            counts.join(","),
+            knots.join(",")
+        ))
+    };
+    let curves = [fitted(&mut f, PI), fitted(&mut f, -PI)];
+    let [low, top] = [round(PI), pole].map(|p| f.vertex(p));
+    let [left, right] = curves.map(|curve| f.edge(low, top, curve));
+    let ball = if spline {
+        spline_ball(&mut f, [X, [0., 1., 0.], Z])
+    } else {
+        f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.")
+    };
+    let flat = f.on("PLANE", [centre, up.map(|c| -c), toward], "");
+    let faces = [
+        f.face(ball, &[vec![(right, true), (left, false)]], true),
+        f.face(flat, &[vec![(left, true), (right, false)]], true),
+    ];
+    let depth = RADIUS - height;
+    (
+        f.solid(&faces),
+        PI * depth * depth * (3. * RADIUS - depth) / 3.,
+    )
+}
+
 /// A round bar's part beyond a flat `off` from its axis, its top written as a line
 /// turned about that axis. The line crosses the axis, so every place of the top has
 /// a turn on either side of it.
@@ -623,6 +683,14 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
             parts.push((name, halved_cap(f64::to_radians(lean), off)));
         }
     }
+    for off in [0., 1e-7, -1e-7] {
+        for past in [0., 1e-6, 9e-5, 2e-3, 0.05] {
+            for spline in [false, true] {
+                let name = format!("spiked {off} {past} {spline}");
+                parts.push((name, spiked_cap(off, past, spline)));
+            }
+        }
+    }
     for off in [0., 1e-7, 1e-4, 0.01, -0.01, 0.1, 0.5] {
         parts.push((format!("turned top {off}"), turned_top(off)));
     }
@@ -705,8 +773,13 @@ fn named(mesh: &PreviewMesh) -> PreviewMesh<String, String> {
 /// and upper one and the nearer one, how many turns off the angle it is written,
 /// or that there is none.
 fn wedge(angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
+    wedge_of([Z, X], angle, turns)
+}
+
+/// The same of a ball whose surface has this axis and starts there.
+fn wedge_of([up, start]: [P; 2], angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
     let mut f = File::default();
-    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.");
+    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], up, start], "10.");
     let (sin, cos) = angle.sin_cos();
     let [south, middle, north] = [
         [0., 0., -RADIUS],
@@ -745,6 +818,104 @@ fn wedge(angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
         ),
     ];
     (f.solid(&faces), 2. * angle * RADIUS.powi(3) / 3.)
+}
+
+/// The file with every corner moved by some distance, each another way. The curves and
+/// surfaces stay.
+fn loosened(source: &[u8], by: f64, way: usize) -> Vec<u8> {
+    let text = std::str::from_utf8(source).unwrap();
+    let corners: std::collections::BTreeSet<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once("=VERTEX_POINT('',")?.1.strip_suffix(");"))
+        .collect();
+    let mut out = String::new();
+    for (i, line) in text.lines().enumerate() {
+        let point = line.split_once("=CARTESIAN_POINT('',(");
+        match point.filter(|(name, _)| corners.contains(name)) {
+            Some((name, rest)) => {
+                let at = rest.strip_suffix("));").unwrap().split(',');
+                let angle = (i * 5 + way * 7) as f64;
+                let d = [
+                    angle.sin() * 0.8,
+                    angle.cos() * 0.8,
+                    0.6 * (2. * angle).sin().signum(),
+                ];
+                let at = at.zip(d).map(|(c, d)| c.parse::<f64>().unwrap() + d * by);
+                let at: Vec<String> = at.map(|c| format!("{c:?}")).collect();
+                out.push_str(&format!("{name}=CARTESIAN_POINT('',({}));\n", at.join(",")));
+            }
+            None => out.push_str(&format!("{line}\n")),
+        }
+    }
+    out.into_bytes()
+}
+
+/// An edge that ends at a pole goes on through it, so a corner moved along the edge is on
+/// it still. The boundary then crosses itself between the pole and the corner, by no
+/// more than the corner was moved.
+#[test]
+fn a_corner_a_hair_off_its_pole_is_drawn_as_the_pole() {
+    let mut parts = vec![
+        ("cap".to_owned(), seamed_cap(1., 2., false)),
+        ("half cone".to_owned(), cone_wedge(3.)),
+        ("quarter cone".to_owned(), cone_wedge(PI / 2.)),
+    ];
+    for angle in [PI / 4., PI / 2., PI, 3. * PI / 2.] {
+        parts.push((format!("wedge {angle}"), wedge(angle, [None; 3])));
+    }
+    let mut wrong = Vec::new();
+    for (name, (source, truth)) in parts {
+        for by in [3e-6, 1e-3] {
+            for way in 0..3 {
+                match opened(&loosened(&source, by, way)) {
+                    Ok(None) => {}
+                    Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}
+                    found => {
+                        let found = found.map(|found| found.map(|(volume, _)| volume));
+                        wrong.push(format!("{name} {by} {way}: {found:?} of {truth}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The poles of the ball lie beside the wedge's corners, where its edges do meet: on one
+/// of its edges, inside the wedge or outside. The corners are where they are.
+#[test]
+fn a_corner_truly_beside_a_pole_is_not_taken_for_it() {
+    let mut wrong = Vec::new();
+    for angle in [0.3, PI / 2., 4.4] {
+        for off in [1e-5, 1e-4, 1e-2, 3e-2] {
+            for about in [0., angle / 2., angle + 0.5] {
+                let (sin, cos) = (off / RADIUS).sin_cos();
+                let way = [about.cos(), about.sin()];
+                let up = [sin * way[0], sin * way[1], cos];
+                let start = [cos * way[0], cos * way[1], -sin];
+                let (source, truth) = wedge_of([up, start], angle, [None; 3]);
+                match opened(&source) {
+                    Ok(None) => {}
+                    Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}
+                    found => {
+                        let found = found.map(|found| found.map(|(volume, _)| volume));
+                        wrong.push(format!("{angle} {off} {about}: {found:?} of {truth}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// At a pole the copies do not say how far the loop turns: each may be written on

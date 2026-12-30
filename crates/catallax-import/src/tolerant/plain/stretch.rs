@@ -60,15 +60,6 @@ impl Run {
     }
 }
 
-/// A length set off by another, whichever way.
-fn set_off(off: SetOff, by: f64) -> SetOff {
-    let [least, most] = off.by;
-    SetOff {
-        by: [(least - by).max(by - most).max(0.0), most + by],
-        ..off
-    }
-}
-
 /// A place that is only the nearest one known, where the search stopped with
 /// something left that could be as near as `unseen`.
 fn sure(mut at: Climb, unseen: f64) -> Climb {
@@ -164,7 +155,7 @@ impl PlainCurve {
                 let by = distance.abs();
                 let mut runs = curve.runs(within, far + 2.0 * by);
                 for run in &mut runs {
-                    run.off = set_off(run.off, by);
+                    run.off = run.off.further(by);
                     run.off.square = Some(*reference);
                 }
                 runs
@@ -205,7 +196,7 @@ impl PlainCurve {
         let price = self.price;
         let mut unseen = f64::INFINITY;
         for run in runs {
-            let off = set_off(run.off, off);
+            let off = run.off.further(off);
             let region = [run.range, [0.0, 1.0]];
             let mut paid = true;
             let found = run.strand.net().search(
@@ -330,7 +321,7 @@ impl PlainSurface {
                 let price = self.price;
                 let own = |found: Climb| (found, Some(found.uv));
                 let best = best.map(own);
-                let set = set_off(SetOff::default(), off);
+                let set = SetOff::default().further(off);
                 let found = net.search(&law, set, net.domain(), best, slack, |uv, least| {
                     if !meter.take(price) {
                         return None;

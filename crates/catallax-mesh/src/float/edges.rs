@@ -1,6 +1,10 @@
 use std::{cmp::Ordering, collections::BTreeMap, f64::consts::TAU};
 
-use catallax_shapes::{Curve, SplineSupport, Surface, SurfaceId, binary64::Conic};
+use catallax_intersect::{curve_form, sharp_corner};
+use catallax_numbers::{Decider, Rational};
+use catallax_shapes::{
+    Cone, ConicArc, Curve, Plane, SplineSupport, Surface, SurfaceId, binary64::Conic,
+};
 use catallax_topology::{EdgeId, Model, Sense, VertexId};
 
 use super::{DisplayFrame, DisplayOptions, DisplaySurface, Xyz, evaluate::*, sections, spline};
@@ -14,6 +18,46 @@ pub(super) struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// Where the cut of a cone by a plane right beside its apex turns round, for an
+    /// edge that is two straight lines to the drawing. A trace takes steps as short
+    /// as the turn is sharp.
+    fn corner(&self, id: EdgeId, plane: &Plane, cone: &Cone, tolerance: f64) -> Option<Xyz> {
+        let off = scalar(&cone.apex.minus(&plane.origin).dot(&plane.normal)).abs();
+        let size = libm::sqrt(scalar(&plane.normal.norm_squared()));
+        if off > 4.0 * tolerance * size {
+            return None;
+        }
+        let edge = self.model.edge(id);
+        let [a, b] = [edge.start?, edge.end?]
+            .map(|v| self.model.geom().position(self.model.vertex(v).point));
+        let within = Rational::from_f64_exact(tolerance)?;
+        let dec = &mut Decider::default();
+        let form = curve_form(self.model.geom(), edge.curve, dec).ok()?;
+        let (corner, _) = sharp_corner(&form, [&a, &b], &within, dec).ok()??;
+        Some(sub(point(&corner)?, self.origin))
+    }
+
+    /// The part of a circle or an ellipse an edge runs over, in the direction
+    /// of the curve, where its centre and axes are too large for a drawing to
+    /// follow it from there. The outer `None` is an edge that cannot be read.
+    fn far_arc(&self, id: EdgeId, curve: &Curve, tolerance: f64) -> Option<Option<ConicArc>> {
+        let edge = self.model.edge(id);
+        let (Some(a), Some(b)) = (edge.start, edge.end) else {
+            return Some(None);
+        };
+        if a == b {
+            return Some(None);
+        }
+        let [a, b] = [a, b].map(|v| self.model.geom().position(self.model.vertex(v).point));
+        let ends = if edge.sense == Sense::Same {
+            [&a, &b]
+        } else {
+            [&b, &a]
+        };
+        let within = tolerance * 0.001;
+        ConicArc::beyond_binary64(curve, ends, within, &mut Decider::default()).ok()
+    }
+
     pub(super) fn edge(&self, id: EdgeId, max: usize) -> Option<Vec<Xyz>> {
         if max < 2 {
             return None;
@@ -53,6 +97,11 @@ impl Reader<'_> {
                     vec![a, b]
                 }
             }
+            curve @ (Curve::Circle(_) | Curve::Ellipse(_))
+                if let Some(arc) = self.far_arc(id, curve, tolerance)? =>
+            {
+                arc_edge(&arc, [ends[0]?, ends[1]?], origin, tolerance, max)?
+            }
             Curve::Circle(c) => {
                 let f = frame(&c.center, &c.normal, &c.ref_dir, origin)?;
                 let r = positive(libm::sqrt(scalar(&c.radius_sq)))?;
@@ -91,9 +140,25 @@ impl Reader<'_> {
                 if let Some(points) = cap {
                     points
                 } else {
-                    let witness = sub(point(&geom.position(c.witness))?, origin);
-                    Intersection::new(Projector::new(a, Some(s))?, Projector::new(b, Some(t))?)
-                        .trace(ends, witness, 1.0, tolerance, max)?
+                    let corner = match (s, t) {
+                        (Surface::Plane(p), Surface::Cone(c))
+                        | (Surface::Cone(c), Surface::Plane(p)) => self.corner(id, p, c, tolerance),
+                        _ => None,
+                    };
+                    if let ([Some(p), Some(q)], Some(corner)) = (ends, corner) {
+                        // About the cone's axis the edge keeps one direction almost
+                        // to the corner, and changes to the other there.
+                        let beside = |end| {
+                            let way = sub(end, corner);
+                            let share = (tolerance / positive(norm(way))?).min(0.5);
+                            Some(add(corner, scale(way, share)))
+                        };
+                        vec![p, beside(p)?, corner, beside(q)?, q]
+                    } else {
+                        let witness = sub(point(&geom.position(c.witness))?, origin);
+                        Intersection::new(Projector::new(a, Some(s))?, Projector::new(b, Some(t))?)
+                            .trace(ends, witness, 1.0, tolerance, max)?
+                    }
                 }
             }
             Curve::PatchSection(c) => sections::branch(c, ends, origin, tolerance, max)?,
@@ -125,6 +190,39 @@ impl Reader<'_> {
         }
         Some(points)
     }
+}
+
+/// The points of a part of a conic, from its own ends and corner.
+fn arc_edge(
+    arc: &ConicArc,
+    [a, b]: [Xyz; 2],
+    origin: Xyz,
+    tolerance: f64,
+    max: usize,
+) -> Option<Vec<Xyz>> {
+    let corner = sub(point(&arc.corner())?, origin);
+    let weight = positive(scalar(&arc.weight()))?;
+    // Between the ends the curve leaves its chord by at most half of this, and
+    // over an n-th of it by an n-th of an n-th.
+    let bend = finite(libm::sqrt(scalar(&arc.bend_sq())))?;
+    let n = libm::ceil(libm::sqrt(bend / tolerance)).max(1.0) as usize;
+    if n >= max {
+        return None;
+    }
+    let mut points = Vec::with_capacity(n + 1);
+    points.push(a);
+    for i in 1..n {
+        let t = i as f64 / n as f64;
+        let s = 1.0 - t;
+        let parts = [s * s, 2.0 * s * t * weight, t * t];
+        let sum = add(
+            scale(a, parts[0]),
+            add(scale(corner, parts[1]), scale(b, parts[2])),
+        );
+        points.push(scale(sum, 1.0 / parts.iter().sum::<f64>()));
+    }
+    points.push(b);
+    Some(points)
 }
 
 fn round_edge(

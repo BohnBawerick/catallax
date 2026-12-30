@@ -134,7 +134,7 @@ impl ParsedStep {
         .model(entity, solid)
     }
 
-    /// [`Self::body_definition`] for checked admission, read without any
+    /// [`Self::body_definition`] for the reader, without any
     /// face whose own reading refuses as unsupported. Those faces come back
     /// with their refusals.
     pub(crate) fn body_definition_leaving_out(
@@ -149,7 +149,7 @@ impl ParsedStep {
             scale: scale.clone(),
             dec,
             active: BTreeSet::new(),
-            native: false,
+            native: true,
             body: None,
             leave_out: Some(LeaveOut { unread: Vec::new() }),
             vertices: BTreeMap::new(),

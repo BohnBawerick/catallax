@@ -1,0 +1,650 @@
+//! The body of a file as the one solid model.
+//!
+//! The file says which corners, edges and faces there are. What it leaves out is
+//! found here and stored: which part of its curve an edge is, its copy on each
+//! face that is not flat, and how far the two are apart. Nothing is moved. An
+//! edge gets the widest gap found as its tolerance, and a corner that of its
+//! edges with its own distance from their ends. How far healing took an edge or a
+//! corner from the file's own cannot be found any more, so what healing recorded of it
+//! counts too.
+//!
+//! A place where a side of a face's parameters is one point is a corner in the
+//! model and no edge, so an edge of no length that a file writes there is left
+//! out.
+
+use std::collections::BTreeMap;
+
+use catallax_numbers::{Decider, MarkLog, Rational, Refusal};
+use catallax_shapes::binary64::vector::{V, length, sub};
+use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
+use catallax_shapes::{CurveId, Point3, PointDef, SurfaceId};
+use catallax_topology::{
+    Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Followed, Loop, LoopEdge, Lump,
+    Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
+};
+
+use super::stored::{Shapes, first_turn, whole};
+use super::{Error, ToleranceEntity, TolerantBody, TolerantUse};
+use crate::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology, rules};
+
+/// A file's body in the model.
+#[derive(Debug)]
+pub struct Filled {
+    /// The model that holds it alone.
+    pub model: Model,
+    /// The body.
+    pub body: BodyId,
+    /// Each face by its name in the file, in the file's order.
+    pub faces: Vec<(String, FaceId)>,
+    /// How far healing moved a corner of each face at most, in millimetres, in the same
+    /// order. It is no gap between the face and its edges.
+    pub(super) moved: Vec<f64>,
+    /// The edge that each of the file's is, in the file's order. One that is a point
+    /// has none.
+    pub edges: Vec<Option<EdgeId>>,
+}
+
+/// Places in each smooth piece of an edge that it is compared with a flat face
+/// at.
+const FLAT_PLACES: u32 = 4;
+
+fn broken(name: &str, detail: &str) -> Error {
+    Refusal::new(
+        "import.tolerant-broken-topology",
+        format!("{name}: {detail}"),
+    )
+    .into()
+}
+fn entity(name: &str) -> Result<EntityId, Error> {
+    name.strip_prefix('#')
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| broken(name, "it is no entity of the file"))
+}
+fn exact(name: &str, x: f64) -> Result<Rational, Error> {
+    Rational::from_f64_exact(x).ok_or_else(|| broken(name, "a number is not finite"))
+}
+fn sense(same: bool) -> Sense {
+    if same { Sense::Same } else { Sense::Reversed }
+}
+
+/// An edge once its curve is known.
+struct Span {
+    curve: CurveId,
+    /// The part of the curve, the lower parameter first.
+    range: [f64; 2],
+    /// Whether the edge runs along the curve.
+    along: bool,
+    gap: f64,
+    places: u32,
+    /// How far it or a face of it may be from the file's own.
+    off: f64,
+}
+
+impl Span {
+    /// How far the edge may be from its copies as the file means them.
+    fn wide(&self) -> f64 {
+        self.gap + self.off
+    }
+}
+
+/// A use of an edge, in the order the face goes round.
+#[derive(Clone, Copy)]
+struct Step {
+    edge: usize,
+    forward: bool,
+}
+
+/// A loop of a face: its edges, or the one corner it is.
+enum Ring {
+    Edges(Vec<Step>, Vec<Option<Followed>>),
+    Corner(usize),
+}
+
+/// A surface of the file once it is stored.
+#[derive(Clone, Copy)]
+struct Known {
+    id: SurfaceId,
+    back: bool,
+    part: [Option<[f64; 2]>; 2],
+    /// How far it may be from the file's own, in millimetres.
+    off: f64,
+}
+
+struct Side {
+    surface: SurfaceId,
+    sense: Sense,
+    rings: Vec<Ring>,
+    /// How far the surface may be from the file's own.
+    off: Option<Tolerance>,
+}
+
+/// What to find of a body besides its corners, edges and faces.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Asked<'a> {
+    /// Whether each edge gets its copy on every face, and with it the gap
+    /// between the two. A body without them is read and never kept.
+    pub copies: bool,
+    /// The tolerance that the file itself states, in millimetres. It is taken for
+    /// every edge that is no farther off than it says.
+    pub stated: Option<&'a Rational>,
+    /// Whether every shell stays in the file's order, each hollow where it is listed.
+    pub as_listed: bool,
+}
+
+impl Asked<'_> {
+    /// What a body needs to be kept.
+    pub const KEPT: Self = Self {
+        copies: true,
+        stated: None,
+        as_listed: false,
+    };
+    /// What a body needs that is read once and dropped.
+    pub const READ: Self = Self {
+        copies: false,
+        ..Self::KEPT
+    };
+}
+
+/// Puts one body of a file into a model of its own.
+pub(super) fn fill(
+    source: &ParsedStep,
+    length_mm: &Rational,
+    angles: &AngleUnit,
+    body: &TolerantBody,
+    asked: Asked<'_>,
+    dec: &mut Decider,
+) -> Result<Filled, Error> {
+    let mut model = Model::new();
+    let mut shapes = Shapes::new(source, length_mm, angles);
+    let corners: Vec<V> = body
+        .vertices
+        .iter()
+        .map(|v| v.source.point.each_ref().map(Rational::to_f64_nearest))
+        .collect();
+    let mut spans: Vec<Option<Span>> = Vec::with_capacity(body.edges.len());
+    let mut used = vec![false; body.edges.len()];
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
+        for step in face.loops.iter().flat_map(|ring| &ring.edges) {
+            used[step.edge] = true;
+        }
+    }
+    let healed = healed(body);
+    for (edge, used) in body.edges.iter().zip(used) {
+        spans.push(if used && !edge.degenerate {
+            let mut span = span(&mut model, source, &mut shapes, edge, &corners, dec)?;
+            let own = healed.get(&(true, edge.name.as_str()));
+            span.off = span.off.max(own.copied().unwrap_or(0.0));
+            Some(span)
+        } else {
+            None
+        });
+    }
+    let mut surfaces: BTreeMap<EntityId, Known> = BTreeMap::new();
+    let mut sides = Vec::new();
+    for face in body.shells.iter().flat_map(|shell| &shell.faces) {
+        dec.check_deadline()?;
+        let id = match source.topology(entity(&face.name)?, dec)? {
+            Topology::Face {
+                surface: Some(surface),
+                ..
+            } => surface,
+            _ => return Err(broken(&face.name, "a face has no surface")),
+        };
+        let known = match surfaces.get(&id) {
+            Some(known) => *known,
+            None => {
+                let stored = shapes.surface(id, dec)?;
+                let known = Known {
+                    id: model.geom_mut().add_surface(stored.shape),
+                    back: stored.back,
+                    part: stored.part,
+                    off: stored.off,
+                };
+                surfaces.insert(id, known);
+                known
+            }
+        };
+        let Known {
+            id: surface,
+            back,
+            part,
+            off,
+        } = known;
+        let same = face.same_sense != back;
+        let form = model.geom().surface_form(surface, dec)?;
+        let mut rings = Vec::with_capacity(face.loops.len());
+        for ring in &face.loops {
+            if let Some(corner) = ring.vertex {
+                rings.push(Ring::Corner(corner));
+                continue;
+            }
+            let steps = steps(&ring.edges, ring.orientation, &spans);
+            if steps.is_empty() {
+                let Some(first) = ring.edges.first() else {
+                    return Err(broken(&face.name, "a loop is empty"));
+                };
+                rings.push(Ring::Corner(body.edges[first.edge].vertices[0]));
+                continue;
+            }
+            let copies = if asked.copies || matches!(form, SurfaceForm::Round(_, Round::Plane)) {
+                copies(&model, form, part, &steps, same, &mut spans, dec)?
+            } else {
+                vec![None; steps.len()]
+            };
+            for step in &steps {
+                if let Some(span) = &mut spans[step.edge] {
+                    span.off = span.off.max(off);
+                }
+            }
+            rings.push(Ring::Edges(steps, copies));
+        }
+        // A closed surface with nothing else on it is a whole face, and the
+        // point a file writes for want of a loop says nothing.
+        if rings.iter().all(|ring| matches!(ring, Ring::Corner(_))) {
+            rings.clear();
+        }
+        sides.push(Side {
+            surface,
+            sense: sense(same),
+            rings,
+            off: (off > 0.0)
+                .then(|| Tolerance::measured(exact(&face.name, off)?, 0).map_err(Error::from))
+                .transpose()?,
+        });
+    }
+    build(model, body, &corners, spans, sides, asked, dec)
+}
+
+/// How far healing took each edge and corner from the file's own: whether it is an edge,
+/// and its name.
+pub(super) fn healed(body: &TolerantBody) -> BTreeMap<(bool, &str), f64> {
+    let mut far = BTreeMap::new();
+    for change in &body.changes {
+        let key = match &change.entity {
+            ToleranceEntity::Edge(name) => (true, name.as_str()),
+            ToleranceEntity::Vertex(name) => (false, name.as_str()),
+        };
+        let mm = Rational::parse(&change.after_mm).map_or(0.0, |mm| mm.to_f64_nearest());
+        let most: &mut f64 = far.entry(key).or_default();
+        *most = most.max(mm);
+    }
+    far
+}
+
+/// The edges of a loop the way the face goes round them.
+fn steps(uses: &[TolerantUse], orientation: bool, spans: &[Option<Span>]) -> Vec<Step> {
+    let mut steps: Vec<Step> = uses
+        .iter()
+        .filter(|step| spans[step.edge].is_some())
+        .map(|step| Step {
+            edge: step.edge,
+            forward: step.forward == orientation,
+        })
+        .collect();
+    if !orientation {
+        steps.reverse();
+    }
+    steps
+}
+
+/// An edge's curve, and the part of it between the edge's corners.
+fn span(
+    model: &mut Model,
+    source: &ParsedStep,
+    shapes: &mut Shapes<'_>,
+    edge: &super::TolerantEdge,
+    corners: &[V],
+    dec: &mut Decider,
+) -> Result<Span, Error> {
+    let name = &edge.name;
+    let stored = match (edge.source_curve(source, dec)?, &edge.curve) {
+        (Some(curve), _) => shapes.curve(curve, dec)?,
+        (None, crate::Curve::Line(origin, along)) if edge.redrawn => {
+            super::stored::line(origin, along, dec)?
+        }
+        (None, crate::Curve::Circle(at, radius)) if edge.redrawn => {
+            super::stored::circle(at, radius, dec)?
+        }
+        _ => return Err(broken(name, "an edge has no curve")),
+    };
+    let along = edge.curve_same_sense != stored.back;
+    let off = stored.off;
+    let curve = model.geom_mut().add_curve(stored.shape);
+    let form = form_of(model, curve, name, dec)?;
+    let ends = edge.vertices.map(|v| corners[v]);
+    let mut feet = [0.0; 2];
+    for (foot, end) in feet.iter_mut().zip(ends) {
+        dec.charge_work(1)?;
+        *foot = form
+            .nearest(whole(form, end), end, || true)
+            .ok_or_else(|| broken(name, "no point of its curve is near its end"))?
+            .t;
+    }
+    let extent = rules::Extent {
+        turn: form.period().filter(|_| form.limits().is_none()),
+        limits: form.limits(),
+    };
+    let closes = || Ok::<_, Error>(form.period().is_some());
+    let one = edge.vertices[0] == edge.vertices[1];
+    let [start, end] = rules::edge_range(feet, along, one, &extent, closes)?;
+    let mut range = [start.min(end), start.max(end)];
+    if form.limits().is_none() && form.period().is_some() {
+        range = first_turn(range);
+    } else if let (Some([low, _]), Some(turn)) = (form.limits(), form.period()) {
+        // Over the joint of a spline that closes, it runs on.
+        let by = ((range[0] - low) / turn + 1e-12).floor() * turn;
+        range = range.map(|t| t - by);
+    }
+    if range[0] >= range[1] {
+        return Err(broken(name, "an edge has no length on its curve"));
+    }
+    let gap = form.rounding(form.point(range[0]));
+    Ok(Span {
+        curve,
+        range,
+        along,
+        gap,
+        places: 0,
+        off,
+    })
+}
+
+fn form_of<'a>(
+    model: &'a Model,
+    curve: CurveId,
+    name: &str,
+    dec: &mut Decider,
+) -> Result<&'a CurveForm, Error> {
+    model
+        .geom()
+        .curve_form(curve, dec)?
+        .ok_or_else(|| broken(name, "its curve has no parameters"))
+}
+
+/// The copies of a loop's edges on their face, and what they add to the gaps. A
+/// flat face needs none: an edge's copy there is its own foot.
+fn copies(
+    model: &Model,
+    surface: &SurfaceForm,
+    part: [Option<[f64; 2]>; 2],
+    steps: &[Step],
+    leftwards: bool,
+    spans: &mut [Option<Span>],
+    dec: &mut Decider,
+) -> Result<Vec<Option<Followed>>, Error> {
+    let mut uses = Vec::with_capacity(steps.len());
+    for step in steps {
+        let span = spans[step.edge].as_ref().expect("a used edge");
+        uses.push(LoopEdge {
+            curve: form_of(model, span.curve, "edge", dec)?,
+            range: span.range,
+            forward: step.forward == span.along,
+        });
+    }
+    let found: Vec<(f64, u32, Option<Followed>)> =
+        if let SurfaceForm::Round(frame, Round::Plane) = surface {
+            let mut out = Vec::with_capacity(uses.len());
+            for on in &uses {
+                let breaks = on.curve.breaks(on.range);
+                dec.charge_work(1 + breaks.len() as u64 / 16)?;
+                let mut widest: f64 = 0.0;
+                let off = |t: f64| frame.local(on.curve.point(t))[2].abs();
+                for part in breaks.windows(2) {
+                    let part = [part[0], part[1]];
+                    widest = widest.max(widest_gap(off, part, FLAT_PLACES, widest));
+                }
+                let places = (breaks.len() as u32 - 1) * FLAT_PLACES;
+                out.push((widest, places, None));
+            }
+            out
+        } else {
+            follow_loop(surface, part, &uses, leftwards, dec)?
+                .into_iter()
+                .map(|copy| (copy.gap_mm, copy.places, Some(copy)))
+                .collect()
+        };
+    let mut out = Vec::with_capacity(steps.len());
+    for (step, (gap, places, copy)) in steps.iter().zip(found) {
+        let span = spans[step.edge].as_mut().expect("a used edge");
+        let lost = surface.rounding(uses_point(model, span, dec)?);
+        span.gap = span.gap.max(gap + lost);
+        span.places += places;
+        out.push(copy);
+    }
+    Ok(out)
+}
+
+fn uses_point(model: &Model, span: &Span, dec: &mut Decider) -> Result<V, Error> {
+    Ok(form_of(model, span.curve, "edge", dec)?.point(span.range[0]))
+}
+
+fn build(
+    mut model: Model,
+    body: &TolerantBody,
+    corners: &[V],
+    spans: Vec<Option<Span>>,
+    sides: Vec<Side>,
+    asked: Asked<'_>,
+    dec: &mut Decider,
+) -> Result<Filled, Error> {
+    let stated = asked.stated;
+    let healed = healed(body);
+    let floor = body.options.initial_mm.to_f64_nearest();
+    // A corner holds the ends of its edges with all that they may be off.
+    let mut reach: Vec<Option<(f64, u32)>> = vec![None; corners.len()];
+    for (edge, span) in body.edges.iter().zip(&spans) {
+        let Some(span) = span else { continue };
+        let form = form_of(&model, span.curve, &edge.name, dec)?;
+        let ends = if span.along {
+            span.range
+        } else {
+            [span.range[1], span.range[0]]
+        };
+        for (vertex, t) in edge.vertices.into_iter().zip(ends) {
+            let off = length(sub(form.point(t), corners[vertex]));
+            let (most, places) = reach[vertex].unwrap_or((floor, 0));
+            reach[vertex] = Some((most.max(span.wide().max(floor) + off), places + 1));
+        }
+    }
+    for side in &sides {
+        let form = model.geom().surface_form(side.surface, dec)?;
+        for ring in &side.rings {
+            let Ring::Corner(corner) = ring else { continue };
+            dec.charge_work(1)?;
+            let p = corners[*corner];
+            let across = form
+                .limits()
+                .map(|ends| ends.filter(|e| e.iter().all(|x| x.is_finite())))
+                .map(|ends| ends.unwrap_or([-1.0, 1.0]));
+            let foot = form
+                .nearest(across, p, None, || true)
+                .ok_or_else(|| broken("vertex", "its face has no point near it"))?;
+            let (most, places) = reach[*corner].unwrap_or((floor, 0));
+            let off = side.off.as_ref().map_or(0.0, |t| t.mm().to_f64_nearest());
+            let wide = foot.at.gap + form.rounding(p) + off;
+            reach[*corner] = Some((most.max(wide), places + 1));
+        }
+    }
+    let mut vertices: Vec<Option<VertexId>> = vec![None; corners.len()];
+    for (index, reach) in reach.iter().enumerate() {
+        let Some((mm, places)) = reach else { continue };
+        let source = &body.vertices[index].source;
+        let own = healed.get(&(false, source.name.as_str()));
+        let mm = mm.max(own.copied().unwrap_or(0.0));
+        let [x, y, z] = source.point.clone();
+        let point = PointDef::Explicit(Point3::new(x.into(), y.into(), z.into()));
+        let point = model.geom_mut().add_point(point);
+        vertices[index] = Some(model.add_vertex(Vertex {
+            point,
+            tolerance: Some(told(&source.name, mm, *places, stated)?),
+        }));
+    }
+    let mut edges: Vec<Option<EdgeId>> = Vec::with_capacity(spans.len());
+    for (edge, span) in body.edges.iter().zip(&spans) {
+        let Some(span) = span else {
+            edges.push(None);
+            continue;
+        };
+        let stored = Edge {
+            curve: span.curve,
+            sense: sense(span.along),
+            start: vertices[edge.vertices[0]],
+            end: vertices[edge.vertices[1]],
+            tolerance: Some(told(
+                &edge.name,
+                span.wide().max(floor),
+                span.places,
+                stated,
+            )?),
+        };
+        let range = [
+            exact(&edge.name, span.range[0])?,
+            exact(&edge.name, span.range[1])?,
+        ];
+        edges.push(Some(model.add_ranged_edge(stored, range)));
+    }
+    let (source, solid) = (body, body.declared_solid);
+    let (shells, faces) = faces_of(&mut model, body, &vertices, &edges, &sides);
+    let order = if solid && !asked.as_listed && shells.len() > 1 {
+        // Looked at in a copy, so that nothing of it stays in the model.
+        pieces(&mut model.clone(), &shells, dec)?
+    } else {
+        vec![(0..shells.len()).collect()]
+    };
+    let lumps = order
+        .iter()
+        .map(|own: &Vec<usize>| own.iter().map(|&i| shells[i]).collect())
+        .collect();
+    let moved = |face: &super::TolerantFace| {
+        let ends = |step: &TolerantUse| source.edges[step.edge].vertices;
+        let corners = (face.loops.iter())
+            .flat_map(|ring| ring.edges.iter().flat_map(ends).chain(ring.vertex));
+        let moved = corners.map(|corner| source.vertices[corner].moved_mm.to_f64_nearest());
+        moved.fold(0.0, f64::max)
+    };
+    let moved = (source.shells.iter().flat_map(|shell| &shell.faces))
+        .map(moved)
+        .collect();
+    let body = add_body(&mut model, lumps, solid);
+    Ok(Filled {
+        model,
+        body,
+        faces,
+        moved,
+        edges,
+    })
+}
+
+/// A tolerance that was measured, or the one the file states where that holds what
+/// was measured.
+fn told(name: &str, mm: f64, places: u32, stated: Option<&Rational>) -> Result<Tolerance, Error> {
+    Ok(match stated {
+        Some(stated) if mm <= stated.to_f64_nearest() => Tolerance::stated(stated.clone())?,
+        _ => Tolerance::measured(exact(name, mm)?, places)?,
+    })
+}
+
+/// Adds the shells of a body with their faces, as the file marks them.
+fn faces_of(
+    model: &mut Model,
+    body: &TolerantBody,
+    vertices: &[Option<VertexId>],
+    edges: &[Option<EdgeId>],
+    sides: &[Side],
+) -> (Vec<ShellId>, Vec<(String, FaceId)>) {
+    let mut shells = Vec::with_capacity(body.shells.len());
+    let mut faces = Vec::with_capacity(sides.len());
+    let mut sides = sides.iter();
+    for shell in &body.shells {
+        let mut own = Vec::with_capacity(shell.faces.len());
+        for (face, side) in shell.faces.iter().zip(&mut sides) {
+            let mut loops = Vec::with_capacity(side.rings.len());
+            for ring in &side.rings {
+                let ring = match ring {
+                    Ring::Corner(corner) => {
+                        Loop::Vertex(vertices[*corner].expect("measured above"))
+                    }
+                    Ring::Edges(steps, copies) => {
+                        let mut uses = Vec::with_capacity(steps.len());
+                        for (step, copy) in steps.iter().zip(copies) {
+                            let coedge = Coedge {
+                                edge: edges[step.edge].expect("a used edge"),
+                                sense: sense(step.forward),
+                            };
+                            uses.push(match copy {
+                                Some(copy) => model.add_traced_coedge(coedge, copy.trace.clone()),
+                                None => model.add_coedge(coedge),
+                            });
+                        }
+                        Loop::Coedges(uses)
+                    }
+                };
+                loops.push(model.add_loop(ring));
+            }
+            let id = model.add_face(Face {
+                surface: side.surface,
+                sense: side.sense,
+                loops,
+                tolerance: side.off.clone(),
+            });
+            faces.push((face.name.clone(), id));
+            own.push(id);
+        }
+        shells.push(model.add_shell(Shell { faces: own }));
+    }
+    (shells, faces)
+}
+
+fn add_body(model: &mut Model, lumps: Vec<Vec<ShellId>>, solid: bool) -> BodyId {
+    let lumps = lumps
+        .into_iter()
+        .map(|shells| model.add_lump(Lump { shells }))
+        .collect();
+    model.add_body(Body {
+        kind: if solid {
+            BodyKind::Solid
+        } else {
+            BodyKind::Surface
+        },
+        lumps,
+        wires: Vec::new(),
+        marks: MarkLog::new(),
+    })
+}
+
+/// Which shells bound each piece of material of a solid, the outer one first.
+///
+/// Files list pieces that lie apart as hollows of the first. A shell whose faces
+/// look out, and that lines find outside all others or in a hollow, is a piece. Any
+/// other is a hollow of the innermost piece that lines find round it, and of the
+/// first, as the file has it, where they find none. No shell is turned: which side
+/// of a face is material was settled when the file was opened, and what is not
+/// proved stays as the file says.
+fn pieces(
+    trial: &mut Model,
+    shells: &[ShellId],
+    dec: &mut Decider,
+) -> Result<Vec<Vec<usize>>, Error> {
+    let body = add_body(trial, vec![shells.to_vec()], true);
+    let places = trial.shell_places(body, dec)?;
+    let within = |i: usize| places[i].as_ref().map_or(&[][..], |place| &place.within);
+    let out = |i: usize| places[i].as_ref().map(|place| place.outward);
+    let proved = |i: usize| out(i) == Some(true) && within(i).len() % 2 == 0;
+    // The first is a piece as the file has it, but for a hollow written before the
+    // piece that lines find round it.
+    let hollow = out(0) == Some(false)
+        && (1..shells.len()).any(|i| proved(i) && within(0).contains(&shells[i]));
+    let piece = |i: usize| proved(i) || i == 0 && !hollow;
+    let mut order: Vec<Vec<usize>> = (0..shells.len())
+        .filter(|&i| piece(i))
+        .map(|i| vec![i])
+        .collect();
+    for hollow in (0..shells.len()).filter(|&i| !piece(i)) {
+        let round = (0..order.len())
+            .rev()
+            .filter(|&k| within(hollow).contains(&shells[order[k][0]]))
+            .max_by_key(|&k| within(order[k][0]).len());
+        order[round.unwrap_or(0)].push(hollow);
+    }
+    Ok(order)
+}

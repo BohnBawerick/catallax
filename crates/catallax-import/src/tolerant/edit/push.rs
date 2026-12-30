@@ -33,8 +33,8 @@ use catallax_recipe::{EdgeName, Origin, Role, StepId};
 use super::blend::{join_walls, wall_of};
 use super::boolean::{Glued, Laid, Sheet, glue, touching};
 use super::geom::{
-    Curve, Frame, Map, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist, dot, mul,
-    norm, sub, unit,
+    Curve, Frame, Map, NEAR_AXIS, Node, Patch, Spline, Surface, Uv, V, add, along, cross, dist,
+    dot, mul, norm, sub, unit,
 };
 use super::roots::crossings;
 use super::section::{between, has_closed_form, sections};
@@ -43,6 +43,9 @@ use super::solid::{Edge, Face, Pass, Place, Read, Solid, Use, Vertex, refuse};
 
 /// Refusal code of a move that has no result.
 pub(super) const CODE: &str = "direct.move-face";
+
+/// What is said of a face that its sides have closed over.
+const CLOSED: &str = "the faces round it close over it and nothing of it is left";
 
 /// Two faces whose normals differ by less than this at an edge go on into each
 /// other there: the sine of the angle.
@@ -101,9 +104,11 @@ struct Rim {
 }
 
 /// A surface that a corner stays on, and how far it has been moved.
-struct Hold {
+pub(super) struct Hold {
     surface: Arc<Surface>,
     shift: V,
+    /// How far from the surface the corner stays, on the side of its normal.
+    rest: f64,
     /// Where the last foot was: the next one is beside it.
     seed: Cell<Option<Uv>>,
 }
@@ -113,7 +118,15 @@ impl Hold {
         Self {
             surface: Arc::clone(surface),
             shift,
+            rest: 0.0,
             seed: Cell::new(None),
+        }
+    }
+    /// A surface that a corner stays a distance from.
+    pub fn beside(surface: &Arc<Surface>, rest: f64) -> Self {
+        Self {
+            rest,
+            ..Self::new(surface, [0.0; 3])
         }
     }
     fn off(&self, p: V) -> (f64, V) {
@@ -121,7 +134,7 @@ impl Hold {
         if matches!(*self.surface, Surface::Patch(_)) {
             self.seed.set(Some(foot.uv));
         }
-        (foot.signed, foot.normal)
+        (foot.signed - self.rest, foot.normal)
     }
 }
 
@@ -129,7 +142,7 @@ impl Hold {
 /// far it is off them. Along what they share the point stays where it is, and
 /// so it does between two that are nearly level with each other, as long as it
 /// can be on both without going far.
-fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
+pub(super) fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
     let off = |p: V| {
         let all = holds.iter().map(|hold| hold.off(p).0.abs());
         all.fold(0.0, f64::max)
@@ -178,6 +191,54 @@ fn settle(start: V, holds: &[Hold], far: f64) -> (V, f64) {
         }
     }
     best
+}
+
+/// Why a way up a surface goes no farther.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// The surface is level there.
+    Level,
+    /// It ends there: at its border or at a tip.
+    Border,
+}
+
+/// A point taken up a surface the steepest way to a height along `up`, and why it ended
+/// before that, if it did.
+fn rise(surface: &Surface, from: V, up: V, to: f64, wide: f64) -> (V, Option<End>) {
+    let mut p = from;
+    for _ in 0..64 {
+        let left = to - dot(p, up);
+        // Much more than the least step below, or the last of the way looks like an end.
+        if left <= 1e-6 * wide {
+            return (p, None);
+        }
+        let foot = surface.foot(p, None);
+        let along_it = sub(up, mul(foot.normal, dot(foot.normal, up)));
+        let slope = norm(along_it);
+        let end = if slope < SMOOTH {
+            End::Level
+        } else {
+            End::Border
+        };
+        if slope < 1e-9 {
+            return (p, Some(end));
+        }
+        let way = mul(along_it, 1.0 / slope);
+        // As far as it goes on rising about as it does here.
+        let mut step = left / slope;
+        loop {
+            if step < 1e-9 * wide {
+                return (p, Some(end));
+            }
+            let q = surface.point(surface.foot(along(p, way, step), Some(foot.uv)).uv);
+            if dot(sub(q, p), up) >= 0.5 * step * slope {
+                p = q;
+                break;
+            }
+            step *= 0.5;
+        }
+    }
+    (p, Some(End::Level))
 }
 
 /// The shortest shift with a given part along each of some directions. `None`
@@ -883,6 +944,9 @@ impl<'a> Move<'a> {
             if (contact == Contact::Hollow) == (far > 0.0) {
                 Beside::Cut
             } else if self.flats.contains(&own) && !self.reaches(&e, other) {
+                if self.closes(u, own, other) {
+                    return Err(stop(CLOSED));
+                }
                 // It bends away before it comes to the new plane.
                 let wall = self.upright(u.edge).ok_or_else(|| {
                     stop(format!(
@@ -1061,6 +1125,83 @@ impl<'a> Move<'a> {
         })
     }
 
+    /// Whether a side of a flat, followed up its own surface, draws together to a point
+    /// before it comes to the new plane. Then the side has closed over the face, and no
+    /// wall can stand in for it. A hole in the face that ends in a round top is
+    /// left out: it closes over no face, and may go on as a wall.
+    ///
+    /// Some points of the edge go up the steepest way. The side has closed where all of
+    /// them have changed places, as on a cone past its tip, or where all have come to an
+    /// end next to each other. One that bends away ends as wide as it is there.
+    fn closes(&self, u: Use, own: usize, other: usize) -> bool {
+        if self.read.solid.faces[other].surface.plane_frame().is_some() {
+            return false;
+        }
+        const RISES: i32 = 16;
+        let surface = self.stays(other);
+        let e = &self.read.solid.edges[u.edge];
+        let up = mul(self.n, self.by.signum());
+        let ts = [1.0, 5.0, 9.0, 13.0].map(|k| e.range[0] + (e.range[1] - e.range[0]) * k / 16.0);
+        let starts = ts.map(|t| e.curve.point(t));
+        let middle = mul(starts.into_iter().fold([0.0; 3], add), 0.25);
+        let around: f64 = (ts.iter().zip(starts))
+            .filter_map(|(t, p)| {
+                let into = cross(self.read.normal(own, p), self.way(u.edge, u.forward, *t)?);
+                Some(dot(into, sub(middle, p)))
+            })
+            .sum();
+        let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        let apart = |at: &[V; 4]| pairs.map(|(a, b)| sub(at[a], at[b]));
+        let widest = |all: &[V; 6]| all.iter().map(|v| norm(*v)).fold(0.0, f64::max);
+        let first = apart(&starts);
+        let mut at = starts;
+        let mut ends = [None; 4];
+        for k in 1..=RISES {
+            let height = self.by.abs() * f64::from(k) / f64::from(RISES);
+            for i in 0..4 {
+                if ends[i].is_none() {
+                    let to = height + dot(starts[i], up);
+                    (at[i], ends[i]) = rise(&surface, at[i], up, to, widest(&first));
+                }
+            }
+            let now = apart(&at);
+            let turned = now.iter().zip(&first).all(|(a, b)| dot(*a, *b) <= 0.0);
+            let together = ends.iter().all(Option::is_some)
+                && widest(&now) <= 2.0 * NEAR_AXIS * widest(&first);
+            if turned || together {
+                let level = ends.iter().all(|end| *end == Some(End::Level));
+                return around > 0.0 || !level;
+            }
+        }
+        false
+    }
+
+    /// Whether a side of what moves closes before the new plane.
+    fn closed(&self, dec: &mut Decider) -> Result<bool, Refusal> {
+        for own in &self.flats {
+            for u in self.read.solid.faces[*own].loops.iter().flatten() {
+                let Some(other) = self.across(u.edge, *own) else {
+                    continue;
+                };
+                if self.moves.contains_key(&other) {
+                    continue;
+                }
+                dec.charge_work(256)?;
+                // One that the new plane cuts goes the other way.
+                let contact = self.contact(u.edge, u.forward, *own, other);
+                let carried = if self.by > 0.0 {
+                    Contact::Sharp
+                } else {
+                    Contact::Hollow
+                };
+                if contact == Some(carried) && self.closes(*u, *own, other) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The faces that move and have a corner.
     fn members(&self, v: usize) -> Vec<usize> {
         let solid = self.read.solid;
@@ -1186,23 +1327,23 @@ struct Step {
 }
 
 /// In how many steps a corner is followed.
-const STEPS: i32 = 8;
+pub(super) const STEPS: i32 = 8;
 
-fn share(k: i32) -> f64 {
+pub(super) fn share(k: i32) -> f64 {
     f64::from(k) / f64::from(STEPS)
 }
 
 /// An edge where it is now: its curve and the parameters at the start and the
 /// end of the way the moved face goes along it.
 #[derive(Clone)]
-struct Run {
-    curve: Arc<Curve>,
-    from: f64,
-    to: f64,
+pub(super) struct Run {
+    pub curve: Arc<Curve>,
+    pub from: f64,
+    pub to: f64,
 }
 
 impl Run {
-    fn of(e: &Edge, forward: bool) -> Self {
+    pub fn of(e: &Edge, forward: bool) -> Self {
         let [from, to] = if forward {
             e.range
         } else {
@@ -1239,14 +1380,14 @@ enum Other {
 }
 
 /// An edge, or some one after another on one curve, that is placed anew.
-struct Old {
-    run: Run,
-    tol: f64,
-    closed: bool,
+pub(super) struct Old {
+    pub run: Run,
+    pub tol: f64,
+    pub closed: bool,
 }
 
 impl Old {
-    fn middle(&self) -> f64 {
+    pub fn middle(&self) -> f64 {
         0.5 * (self.run.from + self.run.to)
     }
     fn samples(&self) -> Vec<f64> {
@@ -1257,6 +1398,86 @@ impl Old {
         at.extend(self.run.curve.samples([from.min(to), from.max(to)]));
         at
     }
+}
+
+/// The curve that two surfaces share in the new place of an old edge, from one of
+/// its new ends to the other, by way of a point beside the middle. A closed one
+/// is looked for as far round the old one as `room` says and starts within
+/// `give` of its corner. `None` where they share none.
+pub(super) fn anew(
+    own: &Surface,
+    other: &Surface,
+    old: &Old,
+    ends: [V; 2],
+    near: V,
+    [room, give]: [f64; 2],
+    dec: &mut Decider,
+) -> Result<Option<Run>, Refusal> {
+    let mut place = super::geom::Bounds::EMPTY;
+    if old.closed {
+        for t in &old.samples() {
+            place.take(old.run.curve.point(*t));
+        }
+        place.take(near);
+        place.take(ends[0]);
+        let place = place.grown(room + 0.5 * place.size());
+        let found = sections(own, other, &place, &[], dec)?.curves;
+        let best = found
+            .into_iter()
+            .filter(|s| s.closed)
+            .map(|s| {
+                let t = s.curve.project(ends[0], 0.5 * (s.range[0] + s.range[1]));
+                (dist(s.curve.point(t), ends[0]), t, s)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, t, s)) = best.filter(|best| best.0 <= give) else {
+            return Ok(None);
+        };
+        let turn = s.range[1] - s.range[0];
+        let (next, start) = match s.curve {
+            Curve::Spline(c) => {
+                let [low, high] = c.domain();
+                let inside = t > low + 1e-9 * turn && t < high - 1e-9 * turn;
+                let c = if inside { c.rolled(t) } else { c };
+                let start = c.domain()[0];
+                (Curve::Spline(c), start)
+            }
+            next => (next, t),
+        };
+        let same = next
+            .tangent(next.project(near, start))
+            .zip(old.run.curve.tangent(old.middle()))
+            .is_none_or(|(a, b)| dot(a, b) > 0.0);
+        let run = if same == (old.run.to > old.run.from) {
+            [start, start + turn]
+        } else {
+            [start + turn, start]
+        };
+        return Ok(Some(Run {
+            curve: Arc::new(next),
+            from: run[0],
+            to: run[1],
+        }));
+    }
+    for p in [ends[0], ends[1], near] {
+        place.take(p);
+    }
+    let place = place.grown(0.5 * place.size() + 1e-3);
+    let mut found = None;
+    if has_closed_form(own, other, &place) {
+        found = shared(own, other, ends, near, dec)?.map(|(curve, range, turned)| {
+            let [a, b] = if turned { [range[1], range[0]] } else { range };
+            (curve, a, b)
+        });
+    }
+    if found.is_none() {
+        found = between(own, other, ends, near, dec)?.map(|s| (s.curve, s.range[0], s.range[1]));
+    }
+    Ok(found.map(|(curve, from, to)| Run {
+        curve: Arc::new(curve),
+        from,
+        to,
+    }))
 }
 
 /// Rims one after another beside one face, with one new edge.
@@ -2043,78 +2264,12 @@ impl Build<'_, '_> {
             ];
             near = settle(near, &holds, self.of.far()).0;
         }
-        if old.closed {
-            // An edge that has gone through one point is the other way round.
-            if dot(sub(near, ends[0]), sub(middle, starts[0])) <= 0.0 {
-                return Err(closes());
-            }
-            let mut place = super::geom::Bounds::EMPTY;
-            for t in &samples {
-                place.take(curve.point(*t));
-            }
-            place.take(near);
-            place.take(ends[0]);
-            let place = place.grown(2.0 * self.of.by.abs() + 0.5 * place.size());
-            let found = sections(own, &other, &place, &[], dec)?.curves;
-            let best = found
-                .into_iter()
-                .filter(|s| s.closed)
-                .map(|s| {
-                    let t = s.curve.project(ends[0], 0.5 * (s.range[0] + s.range[1]));
-                    (dist(s.curve.point(t), ends[0]), t, s)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            let Some((_, t, s)) = best.filter(|best| best.0 <= self.of.give()) else {
-                return Err(missed());
-            };
-            let turn = s.range[1] - s.range[0];
-            let (next, start) = match s.curve {
-                Curve::Spline(c) => {
-                    let [low, high] = c.domain();
-                    let inside = t > low + 1e-9 * turn && t < high - 1e-9 * turn;
-                    let c = if inside { c.rolled(t) } else { c };
-                    let start = c.domain()[0];
-                    (Curve::Spline(c), start)
-                }
-                next => (next, t),
-            };
-            let same = next
-                .tangent(next.project(near, start))
-                .zip(curve.tangent(old.middle()))
-                .is_none_or(|(a, b)| dot(a, b) > 0.0);
-            let run = if same == (to > from) {
-                [start, start + turn]
-            } else {
-                [start + turn, start]
-            };
-            return Ok(Run {
-                curve: Arc::new(next),
-                from: run[0],
-                to: run[1],
-            });
+        // An edge that has gone through one point is the other way round.
+        if old.closed && dot(sub(near, ends[0]), sub(middle, starts[0])) <= 0.0 {
+            return Err(closes());
         }
-        let mut place = super::geom::Bounds::EMPTY;
-        for p in [ends[0], ends[1], near] {
-            place.take(p);
-        }
-        let place = place.grown(0.5 * place.size() + 1e-3);
-        let mut found = None;
-        if has_closed_form(own, &other, &place) {
-            found = shared(own, &other, ends, near, dec)?.map(|(curve, range, turned)| {
-                let [a, b] = if turned { [range[1], range[0]] } else { range };
-                (curve, a, b)
-            });
-        }
-        if found.is_none() {
-            found =
-                between(own, &other, ends, near, dec)?.map(|s| (s.curve, s.range[0], s.range[1]));
-        }
-        let (curve, from, to) = found.ok_or_else(missed)?;
-        Ok(Run {
-            curve: Arc::new(curve),
-            from,
-            to,
-        })
+        let room = 2.0 * self.of.by.abs();
+        anew(own, &other, old, ends, near, [room, self.of.give()], dec)?.ok_or_else(missed)
     }
 
     /// The edges of some rims as one, where they lie on one curve.
@@ -2258,9 +2413,7 @@ impl Build<'_, '_> {
                 dec.charge_work(32)?;
                 let Some(h) = gone else { continue };
                 if m <= 2 {
-                    return Err(stop(
-                        "the faces round it close over it and nothing of it is left",
-                    ));
+                    return Err(stop(CLOSED));
                 }
                 let holds = [a, s, c].map(|k| {
                     let rims = &spans[k].rims;
@@ -2307,7 +2460,7 @@ impl Build<'_, '_> {
             let sides = [&last(&spans[a]), &spans[c].rims[0]];
             let path = own
                 .climb(tip, h.min(1.0 - 1e-9), None, sides)
-                .map_err(|_| stop("the faces round it close over it and nothing of it is left"))?;
+                .map_err(|_| stop(CLOSED))?;
             corners.insert(
                 c,
                 Corner {
@@ -2644,6 +2797,7 @@ impl Build<'_, '_> {
                 points: Vec::new(),
                 origins,
                 tol: 0.0,
+                moved: solid.moved(),
                 body: 0,
             });
         }
@@ -2851,6 +3005,7 @@ impl Build<'_, '_> {
             points: Vec::new(),
             origins: f.origins.clone(),
             tol: 0.0,
+            moved: f.moved,
             body: 0,
         });
         Ok(())
@@ -3046,9 +3201,7 @@ fn tried(
             let q = along(p, own.n, by);
             let inside = read.bounds.holds(q) && read.contains(q, dec)?;
             if inside != (by > 0.0) {
-                return Err(stop(
-                    "the faces round it close over it and nothing of it is left",
-                ));
+                return Err(stop(CLOSED));
             }
         }
     }
@@ -3096,9 +3249,7 @@ fn tried(
         let short = once(lump, named, 0.97 * deep * by, &|made, _| Ok(made), dec)?;
         let near = Move::new(read, named, 0.97 * deep * by, Way::Rounded)?;
         if !matches!(came(&near, &Read::new(&short, dec)?, dec)?, Came::There) {
-            return Err(stop(
-                "the faces round it close over it and nothing of it is left",
-            ));
+            return Err(stop(CLOSED));
         }
     }
     drop(after);
@@ -3232,9 +3383,10 @@ fn judge(own: &Move<'_>, after: &Read<'_>, dec: &mut Decider) -> Result<Came, Re
     }
     match super::wedge::differs(own.read.solid, after.solid, &within, dec)? {
         None => match came(own, after, dec)? {
-            Came::Not => Err(stop(
-                "the faces round it close over it and nothing of it is left",
-            )),
+            Came::Not => Err(stop(CLOSED)),
+            // Whatever made the body: a side that has closed on the way leaves no face
+            // there.
+            Came::There if own.closed(dec)? => Err(stop(CLOSED)),
             came => Ok(came),
         },
         Some((_, x)) => Err(stop(format!(

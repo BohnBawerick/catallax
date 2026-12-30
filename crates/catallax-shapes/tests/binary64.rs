@@ -3,8 +3,8 @@
 
 use catallax_numbers::{Ball, Decider, Rational, Real};
 use catallax_shapes::binary64::{
-    Axis, Conic, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand, Tube, Uv, climb,
-    differenced, vector::*,
+    Axis, Conic, CurveForm, Frame, Jet, Knot, Law, Nearest, Net, Round, SetOff, Strand,
+    SurfaceForm, Tube, Uv, climb, differenced, vector::*,
 };
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line,
@@ -1428,4 +1428,111 @@ fn steps_end_where_nothing_pulls_on() {
         }
     }
     assert!(ended > 3000, "{ended}");
+}
+
+/// A circle turned about an axis that it crosses twice, or that it only touches,
+/// with its start anywhere on it. Where it touches the surface is one point for a
+/// way: 1.5 (1 + cos t) stays under half of 1e-7 for 2.6e-4 on either side.
+#[test]
+fn a_turned_circle_has_a_pole_wherever_it_meets_its_axis() {
+    let axis = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    let around = |t: f64| t.rem_euclid(TAU);
+    let crossing = libm::acos(-0.021 / 2.79);
+    for (major, minor, meets, wide) in [
+        (1.5, 1.5, vec![PI], [2e-4, 4e-4]),
+        (0.021, 2.79, vec![crossing, -crossing], [0.0, 1e-7]),
+    ] {
+        for from in [0.0, 0.7, PI, PI - 1e-5, crossing - 5e-4, crossing + 5e-4] {
+            let (sin, cos) = libm::sincos(from);
+            let frame = Frame {
+                o: [major, 0.0, 0.0],
+                x: [cos, 0.0, sin],
+                y: [-sin, 0.0, cos],
+                z: [0.0, -1.0, 0.0],
+            };
+            let circle = CurveForm::Conic(frame, Conic::Ellipse([minor, minor]));
+            let [none, poles] = SurfaceForm::Revolved(circle, axis, None).poles(1e-7);
+            assert!(none.is_empty());
+            assert_eq!(poles.len(), meets.len(), "{major} from {from}: {poles:?}");
+            for pole in poles {
+                let near = |at: &f64| {
+                    let off = around(pole.at + from - at);
+                    off.min(TAU - off) < 1e-6
+                };
+                assert!(meets.iter().any(near), "{major} from {from}: {pole:?}");
+                for side in [pole.at - pole.over[0], pole.over[1] - pole.at] {
+                    let held = (wide[0]..=wide[1]).contains(&side);
+                    assert!(held, "{major} from {from}: {pole:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A closed profile that is its own mirror image across its axis draws every point twice,
+/// once with each side out. One half of it has every point once, all with one side out, and
+/// a nearest place is on that half. The square starts on its corner away from the axis, so
+/// that one half of it goes over the joint of the spline.
+#[test]
+fn one_half_of_a_mirrored_profile_is_the_whole_surface() {
+    let axis = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    let across = |o: V| Frame {
+        o,
+        x: [0.0, 0.0, 1.0],
+        y: [1.0, 0.0, 0.0],
+        z: [0.0, 1.0, 0.0],
+    };
+    let egg = |o: V| CurveForm::Conic(across(o), Conic::Ellipse([9.0, 4.0]));
+    let corners = [[4.0, 0.0], [0.0, 9.0], [-4.0, 0.0], [0.0, -9.0], [4.0, 0.0]];
+    let square = Strand::new(
+        1,
+        vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+        corners.map(|[x, z]| [x, 0.0, z, 1.0]).to_vec(),
+    );
+    let square = CurveForm::Spline(square.unwrap(), Some(4.0));
+    for (curve, turn, halves) in [
+        (egg([0.0; 3]), TAU, [[0.0, PI], [PI, TAU]]),
+        (square, 4.0, [[1.0, 3.0], [3.0, 5.0]]),
+    ] {
+        let whole = SurfaceForm::Revolved(curve.clone(), axis, None);
+        for half in halves {
+            for at in [0.1, 0.5, 0.9] {
+                let found = whole.half(1e-6, half[0] + at * (half[1] - half[0]) - turn);
+                let found = found.unwrap();
+                assert!(
+                    (0..2).all(|i| (found[i] - half[i]).abs() < 1e-7),
+                    "{found:?}"
+                );
+            }
+            let own = SurfaceForm::Revolved(curve.clone(), axis, Some(half));
+            assert_eq!(own.periods(), [Some(TAU), None]);
+            assert_eq!(own.poles(1e-7)[1].len(), 2);
+            let mut sides = [false; 2];
+            let mut dice = Dice(7);
+            for _ in 0..200 {
+                let mut share = || (dice.next() >> 11) as f64 / (1u64 << 53) as f64;
+                let place = [TAU * share(), turn * (0.01 + 0.98 * share())];
+                let p = whole.point(place);
+                let found = own.nearest(own.limited(), p, None, || true).unwrap().at;
+                assert!(found.gap < 1e-9, "{place:?}: {found:?}");
+                assert!((half[0]..=half[1]).contains(&found.uv[1]), "{found:?}");
+                if let Some(normal) = own.normal(found.uv) {
+                    sides[usize::from(dot(normal, [p[0], p[1], 0.0]) > 0.0)] = true;
+                }
+            }
+            assert_ne!(sides[0], sides[1], "{half:?}");
+        }
+    }
+    let aside = SurfaceForm::Revolved(egg([0.5, 0.0, 0.0]), axis, None);
+    assert_eq!(aside.half(1e-6, 1.0), None);
 }

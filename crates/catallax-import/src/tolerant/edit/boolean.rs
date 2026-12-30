@@ -13,19 +13,22 @@ use std::sync::Arc;
 use catallax_numbers::{Decider, Refusal};
 
 use super::apart::{Border, meeting};
+use super::bound::agree;
 use super::chart::{Chart, Side};
 use super::check;
 use super::geom::{
     Bounds, Curve, Frame, Surface, V, along, cross, dist, dot, mul, norm, sub, unit,
 };
-use super::read::seams;
 use super::roots;
 use super::section::{Held, Section, Shared, lies_in, sections, sections_known_to};
 use super::solid::{Chords, Edge, Face, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
+use super::taken::seams;
 
 mod arrange;
+mod halves;
 mod lines;
 pub(super) use arrange::{Arranged, Known, Stay, arrange};
+pub(super) use halves::halves;
 pub(super) use lines::{Line, Parted, Stretch, Whole, parted};
 
 /// Which of the two solids' material is kept.
@@ -54,6 +57,11 @@ pub(super) const CONTACT: f64 = 2.0 * JOIN;
 fn widest_corner(size: f64) -> f64 {
     (8.0 * size * CONTACT).sqrt()
 }
+
+/// The least sine of the angle between two crossing edges that a corner of them
+/// takes in more for. Two that run along each other more than this meet over a
+/// stretch, and a corner as long as that would take in others.
+const LEAN: f64 = 0.5;
 
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
@@ -105,6 +113,17 @@ struct Work<'a> {
     /// Faces of the other solid whose surface each edge lies in, and the
     /// stretch of the edge that does.
     lies: [Vec<Vec<Lie>>; 2],
+    /// Edges that were not asked whether they meet a face of the other solid,
+    /// since a sheet rests on a face beside them: by the edge's side, the edge
+    /// and that face.
+    unasked: BTreeSet<[usize; 3]>,
+    /// Whether an edge that crosses another beside one of its faces goes
+    /// through that face at the same corner. See [`as_loose`].
+    loose: bool,
+    /// Where an edge of each solid cross, if `loose`: the two edges, the
+    /// corner there, and how far beside it either may go through the faces of
+    /// the other.
+    crossed: Vec<([usize; 2], usize, f64)>,
     /// Where an edge goes through a face of the other solid: the edge's
     /// side, the edge and that face, and the corner there.
     through: BTreeSet<([usize; 3], usize)>,
@@ -147,6 +166,9 @@ impl<'a> Work<'a> {
             }),
             held: std::array::from_fn(|s| vec![BTreeSet::new(); solids[s].faces.len()]),
             lies: std::array::from_fn(|s| vec![Vec::new(); solids[s].edges.len()]),
+            unasked: BTreeSet::new(),
+            loose: false,
+            crossed: Vec::new(),
             through: BTreeSet::new(),
             least: {
                 let loose = |s: &Solid| {
@@ -383,6 +405,18 @@ impl<'a> Work<'a> {
                     let v = self.vertex_at(super::geom::mid(p, q), 0.5 * dist(p, q));
                     self.pave(0, a, s, v);
                     self.pave(1, b, t, v);
+                    if !self.loose {
+                        continue;
+                    }
+                    // Each edge is off its own faces by its tolerance, so the
+                    // other goes through those faces that far beside the
+                    // corner, and farther the more it runs along the edge.
+                    let sine = match (edges[0].curve.tangent(s), edges[1].curve.tangent(t)) {
+                        (Some(u), Some(w)) => norm(cross(u, w)),
+                        _ => 1.0,
+                    };
+                    let loose = edges[0].tol.max(edges[1].tol) / sine.max(LEAN);
+                    self.crossed.push(([a, b], v, loose));
                 }
             }
         }
@@ -433,6 +467,9 @@ impl<'a> Work<'a> {
                             sheet.replaces(face) && !sheet.on.contains(&edge)
                         }
                     });
+                    if known {
+                        self.unasked.insert([side, edge, face]);
+                    }
                     if known || gone {
                         continue;
                     }
@@ -527,7 +564,19 @@ impl<'a> Work<'a> {
                 } else {
                     reach.max(CONTACT)
                 };
-                if dist(self.vertices[v].p, p) <= reach + self.vertices[v].tol
+                let gap = dist(self.vertices[v].p, p);
+                // One corner (`BOPTools_AlgoTools::MakeNewVertex`).
+                let beside = self.crossed.iter().any(|(edges, w, loose)| {
+                    let users = &self.reads[other].users[edges[other]];
+                    edges[side] == edge
+                        && self.stand(*w) == v
+                        && gap <= reach + loose
+                        && users.iter().any(|(own, _)| *own == face)
+                });
+                if beside {
+                    self.vertices[v].tol = self.vertices[v].tol.max(gap);
+                }
+                if gap <= reach + self.vertices[v].tol
                     || steep.is_finite()
                         && one_contact(hit.t, *t, turn, |range| {
                             along_surface(&curve, range, &surface, within, dec).unwrap_or_else(
@@ -885,6 +934,10 @@ fn one_surface(
     }
     if let Some(same) = surfaces[0].same_over(surfaces[1], bounds, CONTACT) {
         return Ok(same);
+    }
+    // The first face is asked the same first of all below.
+    if agree(surfaces[1], surfaces[0], CONTACT) {
+        return Ok(true);
     }
     for (side, face) in [(0, a), (1, b)] {
         let (read, surface) = (reads[side], surfaces[1 - side]);
@@ -1518,6 +1571,18 @@ impl Cuts<'_> {
         }
     }
 
+    /// The points that a part of a face has of its face. On a ball one bounds
+    /// nothing, since its poles can stand anywhere: it is there for the boundary of
+    /// the whole ball, and a part with a boundary of its own does without.
+    fn points(&self, region: &Region) -> Vec<usize> {
+        let surface = &self.work.reads[region.side].solid.faces[region.face].surface;
+        if matches!(**surface, Surface::Sphere { .. }) && !region.loops.is_empty() {
+            Vec::new()
+        } else {
+            region.points.clone()
+        }
+    }
+
     /// A part of a face as a face.
     fn face(&self, region: &Region) -> Face {
         Face {
@@ -1534,7 +1599,7 @@ impl Cuts<'_> {
                         .collect()
                 })
                 .collect(),
-            points: region.points.clone(),
+            points: self.points(region),
             ..self.work.reads[region.side].solid.faces[region.face].clone()
         }
     }
@@ -1548,17 +1613,18 @@ const SLACK: f64 = super::sheet::JOINT;
 ///
 /// Where the second is an open sheet, it tells which pairs of faces share
 /// nothing but edges it has already, and which lie in one surface. The faces are
-/// cut along the contacts in `along` too.
+/// cut along the contacts in `along` too. `loose` is told in [`as_loose`].
 fn cuts<'a>(
     target: &'a Solid,
     tool: &'a Solid,
     sheet: Option<&Sheet>,
-    along_contacts: &[Contact],
-    own_contacts: &[OwnContact],
+    (along_contacts, own_contacts): (&[Contact], &[OwnContact]),
+    loose: bool,
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Option<Cuts<'a>>, Refusal> {
     let mut work = Work::new(target, tool, dec)?;
+    work.loose = loose;
     if !work.reads[0]
         .bounds
         .grown(JOIN)
@@ -1827,7 +1893,17 @@ fn cuts<'a>(
             }
         }
         let first = work.pieces.len();
-        add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
+        add_curve(
+            &mut work,
+            &parts,
+            &stands,
+            &mut shared,
+            &mut inner,
+            [a, b],
+            curve,
+            &both,
+            dec,
+        )?;
         if touches {
             work.touching.extend(first..work.pieces.len());
         }
@@ -1904,7 +1980,63 @@ fn pair(
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<Outcome, Refusal> {
-    let (made, contacts) = pair_along(target, tool, kind, (&[], &[]), near, dec)?;
+    as_loose(
+        [target, tool],
+        |_| true,
+        near,
+        dec,
+        |loose, near, dec| pair_with(target, tool, kind, loose, near, dec),
+    )
+}
+
+/// Does a cut of two solids, and does it once more where that refuses or is not
+/// `good`, and one of them has an edge that is off its faces.
+///
+/// An edge that crosses such an edge goes through its faces beside the corner
+/// of the two. The first time those are places of their own, which is right
+/// where the other edge runs level with a face. The second time they are the
+/// corner.
+fn as_loose<T>(
+    solids: [&Solid; 2],
+    good: impl Fn(&T) -> bool,
+    near: &mut Vec<Vec<V>>,
+    dec: &mut Decider,
+    cut: impl Fn(bool, &mut Vec<Vec<V>>, &mut Decider) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let before = near.len();
+    let first = cut(false, near, dec);
+    let again = match &first {
+        Ok(made) => !good(made),
+        Err(refusal) => {
+            refusal.undecided().is_none()
+                && matches!(refusal.code, "tolerant.section" | "tolerant.check")
+        }
+    };
+    let mut edges = solids.into_iter().flat_map(|solid| &solid.edges);
+    if !again || edges.all(|edge| edge.tol <= JOIN) {
+        return first;
+    }
+    let found = near.split_off(before);
+    match cut(true, near, dec) {
+        Ok(made) if good(&made) => Ok(made),
+        Err(refusal) if refusal.undecided().is_some() => Err(refusal),
+        _ => {
+            near.truncate(before);
+            near.extend(found);
+            first
+        }
+    }
+}
+
+fn pair_with(
+    target: &Solid,
+    tool: &Solid,
+    kind: Kind,
+    loose: bool,
+    near: &mut Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<Outcome, Refusal> {
+    let (made, contacts) = pair_along([target, tool], kind, (&[], &[]), loose, near, dec)?;
     let Outcome::Joined(whole) = &made else {
         return Ok(made);
     };
@@ -1917,7 +2049,8 @@ fn pair(
         return Ok(made);
     }
     let mut close = Vec::new();
-    match pair_along(target, tool, kind, (&contacts, &own), &mut close, dec) {
+    let along = (&*contacts, &*own);
+    match pair_along([target, tool], kind, along, loose, &mut close, dec) {
         Ok((Outcome::Joined(parted), _)) if parted.shells().len() > whole.shells().len() => {
             near.extend(close);
             Ok(Outcome::Joined(parted))
@@ -2014,14 +2147,14 @@ fn add_own(
 /// [`pair`], with the faces cut along some contacts between the two solids
 /// and in each. Returns the contacts found between them, too.
 fn pair_along(
-    target: &Solid,
-    tool: &Solid,
+    [target, tool]: [&Solid; 2],
     kind: Kind,
-    (between, own): (&[Contact], &[OwnContact]),
+    along: (&[Contact], &[OwnContact]),
+    loose: bool,
     near: &mut Vec<Vec<V>>,
     dec: &mut Decider,
 ) -> Result<(Outcome, Vec<Contact>), Refusal> {
-    let Some(mut cuts) = cuts(target, tool, None, between, own, near, dec)? else {
+    let Some(mut cuts) = cuts(target, tool, None, along, loose, near, dec)? else {
         let outcome = if kind == Kind::Intersect {
             Outcome::Empty
         } else {
@@ -2105,11 +2238,23 @@ fn made(
         check::agrees([a, b], kind, &[], &points, dec)?;
         return Ok(Outcome::Empty);
     }
-    finish(&mut out, dec)?;
+    finish(&mut out, &[target, tool], dec)?;
+    tight(&out, [target, tool], work)?;
+    let [a, b] = &work.reads;
+    check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
+    for face in &mut out.faces {
+        face.body = 0;
+    }
+    Ok(Outcome::Joined(out))
+}
+
+/// Refuses a body whose edges or corners are looser than those of the two that it
+/// was made of allow.
+fn tight(out: &Solid, bodies: [&Solid; 2], work: &Work<'_>) -> Result<(), Refusal> {
     // A Boolean moves nothing and fits its new edges closely, so its result
     // is about as tight as the bodies were. A wider gap is a mistake here.
     // Where two surfaces touch, a corner may stand for the whole contact.
-    let before = target.tolerance().max(tool.tolerance());
+    let before = bodies.map(Solid::tolerance).into_iter().fold(0.0, f64::max);
     let after = out.edges.iter().map(|e| e.tol).fold(0.0, f64::max);
     if after > 4.0 * before + 10.0 * JOIN {
         return Err(refuse(
@@ -2127,16 +2272,11 @@ fn made(
             format!("a corner of the result is {corner:.1e} mm wide"),
         ));
     }
-    let [a, b] = &work.reads;
-    check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
-    for face in &mut out.faces {
-        face.body = 0;
-    }
-    Ok(Outcome::Joined(out))
+    Ok(())
 }
 
-/// Makes a solid of the parts that are kept.
-fn finish(out: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// Makes a solid of the parts that are kept of the bodies `before`.
+pub(super) fn finish(out: &mut Solid, before: &[&Solid], dec: &mut Decider) -> Result<(), Refusal> {
     out.part_edges();
     out.part_vertices();
     out.check_closed().map_err(|why| {
@@ -2162,7 +2302,7 @@ fn finish(out: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
     }
     out.measure(&|_| true, dec)?;
     // The rule for the corners of the two bodies holds for the new ones too.
-    out.join_corners(JOIN);
+    out.join_corners(JOIN, before);
     seams(out, dec)?;
     out.compact();
     Ok(())
@@ -2292,13 +2432,49 @@ pub(super) struct Stand {
 /// crossed. What stands beyond a boundary of such borders stays, and is
 /// returned. Such a border in a boundary of other borders too refuses.
 pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glued, Refusal> {
+    as_loose(
+        [body, &sheet.solid],
+        |made| matches!(made, Glued::Done(..)),
+        &mut Vec::new(),
+        dec,
+        |loose, _, dec| glue_with(body, sheet, loose, dec),
+    )
+}
+
+fn glue_with(
+    body: &Solid,
+    sheet: &Sheet,
+    loose: bool,
+    dec: &mut Decider,
+) -> Result<Glued, Refusal> {
     let mut near = Vec::new();
-    let Some(mut cuts) = cuts(body, &sheet.solid, Some(sheet), &[], &[], &mut near, dec)? else {
+    let none: (&[Contact], &[OwnContact]) = (&[], &[]);
+    let cuts = cuts(body, &sheet.solid, Some(sheet), none, loose, &mut near, dec)?;
+    let Some(mut cuts) = cuts else {
         return Ok(Glued::Lost);
     };
     cuts.open = true;
-    // Nothing looked for a crossing of a strip with the faces beside it. So
-    // there must be none.
+    let made = fitted(body, sheet, &mut cuts, near, dec);
+    // A sheet that does not take the place of anything is none, whatever it
+    // meets, and the proof that it meets nothing costs far more than its cuts.
+    if matches!(made, Ok(Glued::Short(_) | Glued::Wide | Glued::Lost)) {
+        return made;
+    }
+    Ok(match crossed(body, sheet, &cuts, dec)? {
+        Some(p) => Glued::Crossed(p),
+        None => made?,
+    })
+}
+
+/// Where a sheet meets a face beside it off their common border, or no proof was
+/// found that it does not. Nothing looked for a crossing of the two, so there must
+/// be none.
+fn crossed(
+    body: &Solid,
+    sheet: &Sheet,
+    cuts: &Cuts<'_>,
+    dec: &mut Decider,
+) -> Result<Option<V>, Refusal> {
     let [own, strips] = &cuts.work.reads;
     for a in 0..body.faces.len() {
         for b in 0..sheet.solid.faces.len() {
@@ -2314,11 +2490,23 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
                 give: 1e-4 + loose.fold(0.0, f64::max),
             };
             let met = meeting([own, strips], [a, b], Some(border), dec)?;
-            if let Some(p) = met {
-                return Ok(Glued::Crossed(p));
+            if met.is_some() {
+                return Ok(met);
             }
         }
     }
+    Ok(None)
+}
+
+/// [`glue`] with the body and the sheet cut along each other. What the sheet
+/// meets beside its borders is left to [`crossed`].
+fn fitted(
+    body: &Solid,
+    sheet: &Sheet,
+    cuts: &mut Cuts<'_>,
+    near: Vec<Vec<V>>,
+    dec: &mut Decider,
+) -> Result<Glued, Refusal> {
     let of = |cuts: &Cuts<'_>, side: usize, dec: &mut Decider| {
         let mut all = Vec::new();
         for (face, across) in cuts.inner[side].iter().enumerate() {
@@ -2327,7 +2515,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
         }
         Ok::<_, Refusal>(all)
     };
-    let mut new = of(&cuts, 1, dec)?;
+    let mut new = of(cuts, 1, dec)?;
     // A part on the wrong side of an edge laid across its face is none.
     let wrong: BTreeSet<(usize, Dart)> = sheet
         .laid
@@ -2422,7 +2610,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     for (region, _) in new.iter().zip(&used).filter(|(_, used)| **used) {
         cut.extend(region.loops.iter().flatten().map(|d| d.piece));
     }
-    let old = of(&cuts, 0, dec)?;
+    let old = of(cuts, 0, dec)?;
     let of_old = borders(&old);
     let mut gone = vec![false; old.len()];
     let mut kept = vec![false; old.len()];
@@ -2685,7 +2873,7 @@ pub(super) fn glue(body: &Solid, sheet: &Sheet, dec: &mut Decider) -> Result<Glu
     debug_assert_eq!(first + made.len(), out.faces.len());
     out.faces
         .extend(discs.into_iter().map(|disc| Face { body: own, ..disc }));
-    finish(&mut out, dec)?;
+    finish(&mut out, &[body], dec)?;
     Ok(Glued::Done(out, made, feet, near))
 }
 
@@ -2802,9 +2990,12 @@ fn stake(
 /// end to end, and one point clear of the boundary tells which. A part is added,
 /// or is outside one face, or runs along an edge that lies in the other face.
 /// Any other is refused: no part of a curve that was found is dropped.
+#[allow(clippy::too_many_arguments)]
 fn add_curve(
     work: &mut Work<'_>,
     parts: &[Vec<Vec<usize>>; 2],
+    stands: &[(usize, bool)],
+    shared: &mut BTreeSet<usize>,
     inner: &mut [Vec<BTreeSet<usize>>; 2],
     faces: [usize; 2],
     section: Section,
@@ -2896,16 +3087,19 @@ fn add_curve(
         })
     };
     // A part that runs along an edge of the face which lies in the other
-    // face is on the boundary, and stays untold.
+    // face is on the boundary, and stays untold. So does one along an edge that
+    // was not asked if it does.
     let along = |work: &Work<'_>, side: usize, k: usize| {
         let p = place_at(0.5 * (stops[k].0 + stops[k + 1].0));
         let read = &work.reads[side];
         let uses = read.solid.faces[faces[side]].loops.iter();
         uses.flatten().any(|u| {
+            let other = faces[1 - side];
             read.nearest_on(u.edge, p).gap <= CONTACT + read.solid.edges[u.edge].tol
-                && work.lies[side][u.edge]
-                    .iter()
-                    .any(|(face, _)| *face == faces[1 - side])
+                && (work.unasked.contains(&[side, u.edge, other])
+                    || work.lies[side][u.edge]
+                        .iter()
+                        .any(|(face, _)| *face == other))
         })
     };
     for side in 0..2 {
@@ -2981,6 +3175,48 @@ fn add_curve(
                                 .iter()
                                 .any(|(face, _)| *face == faces[1 - side])
                     });
+                // An edge that was not asked whether it lies in the other face,
+                // as one of the face a strip rests on is not, may still keep
+                // within a touch of it from corner to corner. The curve and the
+                // edge are one there, and the edge's own piece is what the two
+                // faces share.
+                let run = match known {
+                    [Some(a), Some(b)] if !added && on(from) < on(to) => {
+                        // A closed spline read by itself has one place for its
+                        // joint and two for its ends.
+                        let part = match &*curve {
+                            Curve::Spline(whole) => {
+                                Arc::new(Curve::Spline(whole.part([on(from), on(to)])))
+                            }
+                            _ => Arc::clone(&curve),
+                        };
+                        let piece = Piece {
+                            curve: part,
+                            range: [on(from), on(to)],
+                            ends: [a, b],
+                            tol: 0.0,
+                        };
+                        let off = aside(piece.middle());
+                        let uses = read.solid.faces[faces[side]].loops.iter().flatten();
+                        uses.flat_map(|u| &parts[side][u.edge])
+                            .map(|own| stands[*own].0)
+                            .find(|own| runs_with(&piece, &work.pieces[*own], off).is_some())
+                    }
+                    _ => None,
+                };
+                if let Some(own) = run {
+                    let other = 1 - side;
+                    let uses = work.reads[other].solid.faces[faces[other]].loops.iter();
+                    let bounds = uses
+                        .flatten()
+                        .flat_map(|u| &parts[other][u.edge])
+                        .any(|piece| stands[*piece].0 == own);
+                    if !bounds {
+                        inner[other][faces[other]].insert(own);
+                        shared.insert(own);
+                    }
+                    continue;
+                }
                 if !added {
                     return Err(refuse(
                         "tolerant.section",

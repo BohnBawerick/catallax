@@ -6,19 +6,23 @@ it, against main's recorded answers.
   records  fail where this branch's list expects less than the base's did
   record   propose steps for new parts and write their lines, answers included
   full     run every public source with a base probe and this one, and compare
+  speed    time some parts with a base probe and this one, turn by turn
 
 The list is one line for each step of each part. A part's "open" line says where
 its file comes from. See docs/PART-CHECK.md.
 """
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -32,6 +36,10 @@ TIMEOUT = 600
 def built(answer):
     return answer['is'] in ('exact', 'approx')
 
+
+# How exact a body is. Opening proves what takes little, and the rest on request.
+EXACT = {'approx': 0, 'request': 1, 'exact': 2}
+NAMES = ('approximate', 'exact on request', 'exact')
 
 # How far OpenCASCADE's own volume may be off, as a share of it.
 TRUTH_SHARE = 2e-4
@@ -70,18 +78,21 @@ def worse(old, new, truth=None, fault=False):
         if not right and not (fault and same):
             wrong = [f"wrong volume {new['volume']:.9g}, outside measure gives {truth:.9g}"]
     if built(new) and misread(new, truth):
-        unchanged = (built(old) and 'file' in old and abs(new['file'] - old['file'])
+        read = new['file'] is not None
+        unchanged = (read and built(old) and old.get('file') is not None and abs(new['file'] - old['file'])
                      <= old['within'] + TRUTH_SHARE * abs(old['file']))
         if not (fault and unchanged):
-            read, expected = misread(new, truth)
-            wrong.append(f'the saved file reads {read:.9g} in OpenCASCADE, not {expected:.9g}')
+            wrong.append('the saved file reads {:.9g} in OpenCASCADE, not {:.9g}'.format(*misread(new, truth))
+                         if read else 'OpenCASCADE does not finish reading the saved file')
     if not built(old):
         return wrong
     if not built(new):
         return [f"built -> refused ({new.get('code')})"]
     found = wrong
-    if old['is'] == 'exact' and new['is'] == 'approx':
-        found.append('exact -> approximate')
+    was, now = (EXACT[a['is'] if a['is'] == 'exact' else 'request' if 'request' in a else 'approx']
+                for a in (old, new))
+    if now < was:
+        found.append(f'{NAMES[was]} -> {NAMES[now]}')
     if old.get('read') and not new.get('read', True):
         found.append('opening leaves no work to read the solid')
     if old['solids'] != new['solids']:
@@ -95,12 +106,23 @@ def worse(old, new, truth=None, fault=False):
             found.append(f"volume {old['volume']:.9g} -> {new['volume']:.9g}, "
                          f"stated within {old['within']:.3g}")
     saved, again = old['reopen'], new['reopen']
-    if saved in ('exact', 'approx'):
-        if again not in ('exact', 'approx'):
+    if saved in EXACT:
+        if again not in EXACT:
             found.append(f'saved and reopened: {saved} -> {again}')
-        elif saved == 'exact' and again == 'approx':
-            found.append('saved and reopened: exact -> approximate')
+        elif EXACT[again] < EXACT[saved]:
+            found.append(f'saved and reopened: {NAMES[EXACT[saved]]} -> {NAMES[EXACT[again]]}')
     return found
+
+
+def better_than(old, new, truth=None):
+    """Whether an answer that is not worse than the recorded one is to be recorded.
+
+    What is wrong with the recorded answer counts only where the new one is not
+    wrong the same way: a known fault given again is no gain.
+    """
+    if not built(old) or not built(new):
+        return built(new) and not built(old)
+    return bool(set(worse(new, old, truth)) - set(worse(new, new, truth)))
 
 
 def read_list(text):
@@ -154,6 +176,9 @@ def fetch(url, sha256, cache):
         try:
             data = urllib.request.urlopen(
                 urllib.parse.quote(url, safe=':/%?=&'), timeout=60).read()
+            # The hash is that of the STEP file, packed or not.
+            if url.endswith('.gz'):
+                data = gzip.decompress(data)
             if hashlib.sha256(data).hexdigest() != sha256:
                 raise ValueError('the file behind the address has another hash')
             temporary = path.with_suffix('.part')
@@ -181,30 +206,34 @@ def tools_of(steps, root=ROOT):
 
 
 def probe(binary, job, timeout=TIMEOUT):
-    """The probe's output lines for one job, and why it stopped if it did not end well."""
-    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
+    """The probe's output lines for one job, why it stopped if it did not end well, and the
+    processor seconds it used."""
+    late = threading.Event()
+    with tempfile.NamedTemporaryFile('w', suffix='.json') as handle, tempfile.TemporaryFile() as out:
         json.dump(job, handle)
-    try:
-        done = subprocess.run(
-            [str(binary), handle.name], capture_output=True, timeout=timeout,
-            env={**os.environ, 'CATALLAX_THREADS': '1'})
-        out, stopped = done.stdout, None if done.returncode == 0 else 'died'
-    except subprocess.TimeoutExpired as late:
-        out, stopped = late.stdout or b'', 'timeout'
-    finally:
-        os.unlink(handle.name)
+        handle.flush()
+        process = subprocess.Popen([str(binary), handle.name], stdout=out, stderr=subprocess.DEVNULL,
+                                   env={**os.environ, 'CATALLAX_THREADS': '1'})
+        timer = threading.Timer(timeout, lambda: (late.set(), process.kill()))
+        timer.start()
+        _, status, used = os.wait4(process.pid, 0)
+        timer.cancel()
+        process.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        written = out.read()
+    stopped = 'timeout' if late.is_set() else 'died' if process.returncode else None
     lines = []
-    for line in out.decode(errors='replace').splitlines():
+    for line in written.decode(errors='replace').splitlines():
         try:
             lines.append(json.loads(line))
         except ValueError:
             stopped = stopped or 'died'
-    return lines, stopped
+    return lines, stopped, used.ru_utime + used.ru_stime
 
 
 def run_part(binary, part, steps, cache, chord, root=ROOT):
-    """Answers for a part's steps: {step: answer} and the seconds it took.
-    OpenCASCADE reads each saved file."""
+    """Answers for a part's steps: {step: answer}, the seconds it took and those the kernel used
+    a processor. OpenCASCADE reads each saved file."""
     import truth
     start = time.monotonic()
     path = source(part, cache, root)
@@ -213,21 +242,21 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
         job['work'] = part['work']
     with tempfile.TemporaryDirectory() as saves:
         job['saves'] = saves
-        lines, stopped = probe(binary, job)
+        lines, stopped, used = probe(binary, job)
         found = {line['step']: line['answer'] for line in lines}
         saved = [name for answer in found.values() for name in answer.get('files', [])]
         read = truth.file_volumes(saved) if saved else {}
         for answer in found.values():
             files = answer.pop('files', None)
             if files:
-                # A file that cannot be read holds nothing.
-                answer['file'] = float(f"{sum(read.get(name, 0.0) for name in files):.10g}")
+                volumes = [read[name] for name in files]
+                answer['file'] = None if None in volumes else float(f'{sum(volumes):.10g}')
     for name in steps:
         if name not in found:
             # A file that does not open answers for every step on it.
             code = stopped or found.get('open', {}).get('code', 'died')
             found[name] = {'is': 'refused', 'code': code}
-    return found, time.monotonic() - start
+    return found, time.monotonic() - start, used
 
 
 def by_part(rows):
@@ -252,12 +281,31 @@ def shard_of(parts, shard, shards):
     return mine
 
 
+# A part that uses this many times the processor time of its neighbours is stuck, not unlucky.
+STUCK = 3
+
+
+def stuck(parts, used):
+    """Parts that took the kernel far longer than recorded, measured against the machine they ran on.
+
+    What counts is the processor time of the kernel alone. The time on the clock also holds the
+    download, the outside judge and the wait for a processor that other parts have, and differs
+    six times between two runs of one build."""
+    recorded = {name: next((r['cpu'] for r in parts[name] if 'cpu' in r), None) for name in used}
+    known = sorted(name for name in used if recorded[name])
+    if not known:
+        return []
+    machine = statistics.median(used[name] / recorded[name] for name in known)
+    return [f'{name}: {used[name]:.0f} s of processor time, about {recorded[name] * machine:.0f} s before'
+            for name in known if used[name] > 20 and used[name] > STUCK * recorded[name] * machine]
+
+
 def need_judge():
     try:
         import OCP  # noqa: F401
     except ImportError:
         raise SystemExit('OpenCASCADE is needed to judge the saved files: '
-                         'pip install cadquery-ocp==8.0.1.1.0')
+                         'pip install cadquery-ocp==8.0.1.2.0')
 
 
 def run(args):
@@ -276,18 +324,24 @@ def run(args):
         steps = {row['step']: row.get('do') for row in lines}
         return name, run_part(args.probe, head, steps, args.cache, head['chord'])
 
-    failures, better, results = [], [], []
+    failures, better, results, times = [], [], [], {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for name, (found, seconds) in pool.map(one, names):
+        for name, (found, seconds, used) in pool.map(one, names):
+            if args.until_worse and failures:
+                pool.shutdown(wait=False, cancel_futures=True)
+                break
+            times[name] = used
             for row in parts[name]:
                 step, old, new = row['step'], row['answer'], found[row['step']]
-                results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1)})
+                results.append({'part': name, 'step': step, 'answer': new, 'seconds': round(seconds, 1),
+                                'cpu': round(used, 1)})
                 reasons = worse(old, new, row.get('truth'), 'fault' in row)
                 if reasons:
                     failures.append(f'{name} {step}: {"; ".join(reasons)}')
-                elif (not built(old) and built(new)) or (built(old) and worse(new, old)):
+                elif better_than(old, new, row.get('truth')):
                     better.append(f'{name} {step}')
             print(f'{name}: {seconds:.0f} s', flush=True)
+    failures += stuck(parts, times)
     if args.out:
         write_list(args.out, results)
     report = [f'{len(names)} parts, {len(results)} steps, {len(failures)} worse than recorded.']
@@ -320,7 +374,7 @@ def records(args):
 
 def propose(binary, part, cache, root=ROOT):
     """A part's chord and steps, from its own faces."""
-    lines, stopped = probe(binary, {'file': str(source(part, cache, root)), 'pick': True})
+    lines, stopped, _ = probe(binary, {'file': str(source(part, cache, root)), 'pick': True})
     if lines and 'steps' in lines[-1]:
         return f"{lines[-1]['chord']:.6f}".rstrip('0').rstrip('.'), lines[-1]['steps']
     return '0.01', {'open': None}
@@ -333,7 +387,7 @@ def record_part(binary, part, cache, root=ROOT):
         picked_chord, picked = propose(binary, part, cache, root)
         chord = chord or picked_chord
         steps = {**picked, **(steps or {})}
-    found, seconds = run_part(binary, part, steps, cache, chord, root)
+    found, seconds, used = run_part(binary, part, steps, cache, chord, root)
     lines = []
     # The part's "open" line first: it says where the file comes from.
     for name in sorted(steps, key=lambda name: (name != 'open', name)):
@@ -341,7 +395,7 @@ def record_part(binary, part, cache, root=ROOT):
         line = {'part': part['part'], 'step': name}
         if name == 'open':
             line.update({key: part[key] for key in ('url', 'sha256', 'file', 'work') if key in part})
-            line.update(chord=chord, seconds=max(1, round(seconds)))
+            line.update(chord=chord, seconds=max(1, round(seconds)), cpu=max(0.1, round(used, 1)))
         else:
             line['do'] = step
         line['answer'] = {k: v for k, v in found[name].items() if k != 'work'}
@@ -370,6 +424,19 @@ def record(args):
     return 0
 
 
+def against(before, after):
+    """What is worse than the base's answers, and what the base has wrong in the same way."""
+    failures, shared = [], []
+    for row in before:
+        old, new, truth = row['answer'], after[row['step']], row.get('truth')
+        # The base is no record to trust: where it is wrong too, only a change is news.
+        if reasons := worse(old, new, truth, fault=True):
+            failures.append(f"{row['part']} {row['step']}: {'; '.join(reasons)}")
+        elif worse(old, new, truth):
+            shared.append(f"{row['part']} {row['step']}")
+    return failures, shared
+
+
 def full(args):
     """Every source, with the steps the base proposes, on the base and on this probe."""
     need_judge()
@@ -381,35 +448,93 @@ def full(args):
     def one(part):
         before = record_part(args.base_probe, part, args.cache)
         steps = {row['step']: row.get('do') for row in before}
-        after, _ = run_part(args.probe, part, steps, args.cache, before[0]['chord'])
+        after, _, _ = run_part(args.probe, part, steps, args.cache, before[0]['chord'])
         if args.judge:
             import truth
             truth.add_truths({(r['part'], r['step']): r for r in before}, args.cache, 1)
         return before, after
 
 
-    failures, results, total = [], [], 0
+    failures, shared, results = [], [], []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for before, after in pool.map(one, parts):
-            for row in before:
-                total += 1
-                new = after[row['step']]
-                results.append({**row, 'head': new})
-                reasons = worse(row['answer'], new, row.get('truth'))
-                if reasons:
-                    failures.append(f"{row['part']} {row['step']}: {'; '.join(reasons)}")
+            results += [{**row, 'head': after[row['step']]} for row in before]
+            found, known = against(before, after)
+            failures += found
+            shared += known
             print(before[0]['part'], flush=True)
             if args.out:
                 write_list(args.out, results)
-    say('\n'.join([f'{len(parts)} parts, {total} steps, {len(failures)} worse than the base.']
-                  + [f'- {line}' for line in failures]))
+    report = [f'{len(parts)} parts, {len(results)} steps, {len(failures)} worse than the base.']
+    report += [f'- {line}' for line in failures]
+    if shared:
+        report.append(f'{len(shared)} wrong in the same way on both: {", ".join(shared)}')
+    say('\n'.join(report))
     return 1 if failures else 0
+
+
+# Parts the nightly comparison times: their recorded seconds, and how many of them.
+TIMED, TIMED_PARTS = range(6, 21), 16
+
+
+def alike(old, new):
+    """Whether two probes did the same work for a step: both answers say the same, or both refuse alike."""
+    return (old['is'] == new['is'] and old.get('code') == new.get('code')
+            and not worse(old, new, fault=True) and not worse(new, old, fault=True))
+
+
+def least(probes, job):
+    """The least processor seconds of three runs on each of two probes, and the steps left out.
+
+    Each probe is built with its own engine, and only steps that both answer alike are timed: a step
+    that one refuses and the other carries out is more work, not slower work."""
+    runs = [probe(binary, job) for binary in probes]
+    old, new = ({line['step']: line['answer'] for line in lines} for lines, _, _ in runs)
+    both = {step: do for step, do in job['steps'].items()
+            if step in old and step in new and alike(old[step], new[step])}
+    left = [step for step in job['steps'] if step not in both]
+    if 'open' not in both:
+        return None, left
+    best = [float('inf')] * 2 if left else [used for _, _, used in runs]
+    for turn in range(0 if left else 1, 3):
+        for side in ((0, 1), (1, 0))[turn % 2]:
+            best[side] = min(best[side], probe(probes[side], {**job, 'steps': both})[2])
+    return best, left
+
+
+def speed(args):
+    """Fails where this probe is slower than the base's: each part alone, three times on each."""
+    parts = by_part(read_list(args.list.read_text()))
+    args.cache.mkdir(parents=True, exist_ok=True)
+    fits = [name for name, rows in sorted(parts.items()) if rows[0].get('seconds') in TIMED]
+    fits = fits[::max(1, len(fits) // TIMED_PARTS)][:TIMED_PARTS]
+    slower, other, total, timed = [], [], [0.0, 0.0], 0
+    for name in fits:
+        head = next(row for row in parts[name] if row['step'] == 'open')
+        steps = {row['step']: row.get('do') for row in parts[name]}
+        job = {'file': str(source(head, args.cache)), 'chord': head['chord'], 'steps': steps, 'tools': tools_of(steps)}
+        best, left = least((args.base_probe, args.probe), job)
+        if left:
+            other.append(f"not timed, the two answer differently: {name}, {', '.join(left)}")
+        if best is None:
+            continue
+        timed += 1
+        total = [a + b for a, b in zip(total, best)]
+        print(f'{name}: {best[0]:.2f} to {best[1]:.2f} s', flush=True)
+        if best[1] > 1.25 * best[0] and best[1] > best[0] + 0.5:
+            slower.append(f'slower: {name}, {best[0] * 1000:.0f} to {best[1] * 1000:.0f} ms')
+    if total[1] > 1.1 * total[0]:
+        slower.append(f'slower: all {timed} parts, {total[0] * 1000:.0f} to {total[1] * 1000:.0f} ms')
+    if 2 * timed < len(fits):
+        slower.append(f'only {timed} of {len(fits)} parts could be timed')
+    say('\n'.join([f'{timed} parts: {total[0]:.1f} s before, {total[1]:.1f} s now.', *slower, *other]))
+    return 1 if slower else 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name, function in (('run', run), ('records', records), ('record', record), ('full', full)):
+    for name, function in (('run', run), ('records', records), ('record', record), ('full', full), ('speed', speed)):
         command = commands.add_parser(name)
         command.set_defaults(function=function)
         command.add_argument('--list', type=Path, default=LIST)
@@ -423,10 +548,12 @@ def main():
         command.add_argument('--out', type=Path, required=name == 'record')
         if name == 'run':
             command.add_argument('--parts', help='only these parts, comma separated')
-        else:
+            command.add_argument('--until-worse', action='store_true', help='stop at the first worse answer')
+        elif name != 'speed':
             command.add_argument('--sources', type=Path, required=True)
-        if name == 'full':
+        if name in ('full', 'speed'):
             command.add_argument('--base-probe', type=Path, required=True)
+        if name == 'full':
             command.add_argument('--judge', action='store_true',
                                  help='judge volumes by OpenCASCADE too (needs cadquery-ocp)')
     args = parser.parse_args()

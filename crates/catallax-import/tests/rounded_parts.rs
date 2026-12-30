@@ -96,16 +96,8 @@ fn grooved_bar() -> Vec<u8> {
 /// Imports inside the default allowance.
 fn import(source: &[u8]) -> Result<(Model, Imported), ImportRefusal> {
     let mut model = Model::new();
-    let (result, work) = with_operation_budget(20_000_000, || {
-        apply(
-            &mut model,
-            source,
-            "part.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-    });
+    let (result, work) =
+        with_operation_budget(20_000_000, || apply(&mut model, source, "part.step", None));
     assert!(!work.exhausted, "the import spent its allowance");
     result.map(|imported| (model, imported))
 }
@@ -123,14 +115,7 @@ fn solid(source: &[u8], expected: f64) -> Imported {
     for end in [measured.lo, measured.hi] {
         assert!((end.to_f64_nearest() / expected - 1.).abs() < 1e-9, "{end}");
     }
-    let replayed = rebuild(
-        &mut Model::new(),
-        source,
-        &Default::default(),
-        &imported.record,
-        None,
-    )
-    .unwrap();
+    let replayed = rebuild(&mut Model::new(), source, &imported.record, None).unwrap();
     assert_eq!(replayed.record, imported.record);
     imported
 }

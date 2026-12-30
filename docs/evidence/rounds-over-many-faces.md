@@ -42,7 +42,7 @@ The search with first derivatives alone, the second formula past a border, halvi
 
 ## The nine rounds
 
-Times are for the round alone, before on a work PC that was busy with other runs, and now on a GitHub machine. The volumes are OpenCASCADE 8.0.1's of the written file. It finds each of them valid, with one solid.
+Times are for the round alone, before on a shared machine that was busy with other runs, and now on a GitHub machine. The volumes are OpenCASCADE 8.0.1's of the written file. It finds each of them valid, with one solid.
 
 | Round | Before | Now | Volume | Planned |
 | --- | ---: | ---: | ---: | ---: |

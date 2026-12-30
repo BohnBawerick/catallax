@@ -29,8 +29,7 @@ fn refs(params: &[Param], out: &mut Vec<u64>) {
     for param in params {
         match param {
             Param::Ref(id) => out.push(*id),
-            Param::List(items) | Param::Typed(_, items) => refs(items, out),
-            _ => {}
+            _ => refs(param.inner().unwrap_or_default(), out),
         }
     }
 }
@@ -392,98 +391,6 @@ fn evaluate(bytes: &[u8]) -> Value {
     observation
 }
 
-fn evaluate_numerical(bytes: &[u8]) -> Value {
-    use catallax_import::numerical::{ImportError, StepImport};
-    // Request identity is prepared before the query, as for a saved recipe. The
-    // numerical entry charges source bytes before independently verifying it.
-    let expected_sha256 = sha256_hex(bytes);
-    let (result, work) = with_operation_budget(IMPORT_WORK, || {
-        catallax_import::numerical::import_step(
-            bytes,
-            &expected_sha256,
-            &StepId::new("r8-import").unwrap(),
-            &catallax_topology::numerical::NumericalOptions::default(),
-            &mut catallax_numbers::Decider::default(),
-        )
-    });
-    let result = if work.exhausted {
-        Err(ImportError::Source(ImportRefusal::ResourceLimit))
-    } else {
-        result
-    };
-    let mut observation = match result {
-        Ok(StepImport::Certified(imported)) => {
-            let model = imported.model();
-            let tolerances = imported.bodies().iter().flat_map(|body|model.body(*body).marks.iter())
-                .filter(|mark|mark.code.starts_with("import.incidence-"))
-                .map(|mark|json!({"code":mark.code,"bound_mm":mark.bound.to_decimal_exact().expect("recorded decimal"),"definition":mark.detail})).collect::<Vec<_>>();
-            json!({"stage":"import","outcome":"admitted","import_category":"certified",
-                "bodies":imported.bodies().len(),"body_kinds":body_kinds(model, imported.bodies()),"local_incidence_tolerances":tolerances})
-        }
-        Ok(StepImport::Numerical(imported)) => {
-            let mut kinds = BTreeMap::<_, usize>::new();
-            for (_, body) in imported.bodies() {
-                *kinds.entry(body_kind(body.kind())).or_default() += 1;
-            }
-            let source_admission_method = imported
-                .source_admission()
-                .map(|record| record.method.as_str());
-            let source_intersection_checks = imported
-                .source_admission()
-                .map(|record| &record.intersection_checks);
-            let checked_max = imported
-                .bodies()
-                .iter()
-                .flat_map(|(_, body)| body.evidence().checks())
-                .flat_map(|check| match check {
-                    catallax_numbers::NumericalCheck::Samples { samples, .. } => samples.as_slice(),
-                    _ => &[],
-                })
-                .map(|sample| &sample.distance_upper_mm)
-                .max()
-                .map(ToString::to_string);
-            let bounds = imported
-                .record()
-                .face_tolerances
-                .iter()
-                .map(|bound| {
-                    catallax_numbers::Rational::parse(&bound.deviation_upper_mm)
-                        .expect("producer bound")
-                })
-                .max()
-                .map(|bound| bound.to_string());
-            let tolerances = imported
-                .bodies()
-                .iter()
-                .map(|(_, body)| body.options().tolerance_mm.to_string())
-                .collect::<BTreeSet<_>>();
-            json!({"stage":"import","outcome":"admitted","import_category":"numerical approximate",
-                "bodies":imported.bodies().len(),"body_kinds":kinds,"exact":false,"tolerances_mm":tolerances,
-                "source_to_result_max_mm":bounds,"complete_body_bound":"unestablished",
-                "source_change_count":imported.record().changes.len(),
-                "source_admission_method":source_admission_method,"max_checked_residual_mm":checked_max,
-                "source_topology_repairs":imported.source_admission().map(|record| &record.topology_repairs),
-                "source_intersection_checks":source_intersection_checks,
-                "source_pair_summary":imported.source_admission().map(|record| &record.pair_summary),
-                "source_optional_exact_work_reserved":imported.source_admission().map(|record|record.optional_exact_work_reserved),
-                "source_optional_exact_work_used":imported.source_admission().map(|record|record.optional_exact_work_used)})
-        }
-        Err(ImportError::Source(refusal)) => {
-            eprintln!("{}", serde_json::to_string(&refusal).unwrap());
-            json!({"stage":"import","outcome":"refused",
-                "refusal_code":serde_json::to_value(&refusal).unwrap()["code"],"refusal_kind":refusal_kind(&refusal)})
-        }
-        Err(ImportError::Numerical(refusal)) => {
-            eprintln!("{}", json!({"code":refusal.code,"detail":refusal.detail}));
-            json!({"stage":"import","outcome":"refused",
-                "refusal_code":refusal.code,"refusal_kind":refusal.code})
-        }
-    };
-    observation["work_used"] = json!(work.used);
-    observation["work_limit"] = json!(IMPORT_WORK);
-    observation
-}
-
 fn emit(value: Value) {
     println!("{value}");
     io::stdout().flush().unwrap();
@@ -491,7 +398,7 @@ fn emit(value: Value) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let mut path = args.next().ok_or("expected one STEP input")?;
+    let path = args.next().ok_or("expected one STEP input")?;
     if path == "--refusal-detail" {
         let bytes = std::fs::read(args.next().ok_or("expected STEP input")?)?;
         let saved = std::fs::read(args.next().ok_or("expected saved refusal JSON")?)?;
@@ -499,21 +406,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         emit(refusal_detail::inspect(&bytes, &refusal)?);
         return Ok(());
     }
-    let numerical = path == "--numerical";
-    if numerical {
-        path = args.next().ok_or("expected STEP input after --numerical")?;
-    }
     if args.next().is_some() {
         return Err("expected one STEP input".into());
     }
     let bytes = std::fs::read(path)?;
     // Checkpoint source counts before import, so a timeout cannot erase them.
     emit(census(&bytes));
-    emit(if numerical {
-        evaluate_numerical(&bytes)
-    } else {
-        evaluate(&bytes)
-    });
+    emit(evaluate(&bytes));
     Ok(())
 }
 
@@ -524,21 +423,10 @@ mod tests {
     #[test]
     fn admitted_surface_models_report_the_actual_body_kind() {
         let source = include_bytes!("../tests/fixtures/surface-square.step");
-        for row in [evaluate(source), evaluate_numerical(source)] {
-            assert_eq!(row["outcome"], "admitted");
-            assert_eq!(row["bodies"], 1);
-            assert_eq!(row["body_kinds"], json!({"surface": 1}));
-        }
-    }
-
-    #[test]
-    fn numerical_admissions_report_the_stored_body_kind() {
-        let source =
-            common::box_with_placement(5, Some(["0.000001", "0", "1"]), Some(["1", "0", "0"]));
-        let row = evaluate_numerical(source.as_bytes());
+        let row = evaluate(source);
         assert_eq!(row["outcome"], "admitted");
-        assert_eq!(row["import_category"], "numerical approximate");
-        assert_eq!(row["body_kinds"], json!({"solid": 1}));
+        assert_eq!(row["bodies"], 1);
+        assert_eq!(row["body_kinds"], json!({"surface": 1}));
     }
 
     #[test]
@@ -580,14 +468,10 @@ mod tests {
             .trim_end_matches(';');
         let source=text.replace("END-ISO-10303-21;",&format!("DATA('second',('AUTOMOTIVE_DESIGN'));\n#100000={model};\nENDSEC;\nEND-ISO-10303-21;"));
         assert_eq!(census(source.as_bytes())["coverage_complete"], true);
-        for row in [
-            evaluate(source.as_bytes()),
-            evaluate_numerical(source.as_bytes()),
-        ] {
-            assert_eq!(row["outcome"], "admitted");
-            assert_eq!(row["bodies"], 2);
-            assert_eq!(row["body_kinds"]["surface"], 2);
-        }
+        let row = evaluate(source.as_bytes());
+        assert_eq!(row["outcome"], "admitted");
+        assert_eq!(row["bodies"], 2);
+        assert_eq!(row["body_kinds"]["surface"], 2);
     }
 
     #[test]

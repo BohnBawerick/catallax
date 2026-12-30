@@ -14,7 +14,11 @@
 use super::carrier::{Carrier, Range, Shape};
 use super::cell::{Cell, work};
 use catallax_numbers::{Decider, Interval};
-use std::{cell::Cell as Flag, f64::consts::TAU};
+use std::{
+    cell::{Cell as Flag, OnceCell},
+    f64::consts::TAU,
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Where {
@@ -52,9 +56,12 @@ struct Part {
     flat: Option<Vec<[Interval; 2]>>,
 }
 
+/// Part of an edge with its place in the chart. Its halves are kept, since one
+/// question after another goes down the same edges.
 struct Piece {
     cell: Cell,
     part: Part,
+    halves: OnceCell<Option<[Rc<Piece>; 2]>>,
 }
 
 /// Whether a line parts an edge's hull from a part of the chart, where the edge
@@ -91,7 +98,9 @@ fn parted(edge: &[[Interval; 2]], part: &[[Interval; 2]], rim: [f64; 2]) -> bool
 
 pub(super) struct Edges {
     chart: Carrier,
-    pieces: Vec<Piece>,
+    pieces: Vec<Rc<Piece>>,
+    /// Halves kept so far.
+    kept: Flag<usize>,
     known: Known,
     /// The rim's width in the chart, and at most in space.
     rim: [f64; 2],
@@ -102,6 +111,8 @@ pub(super) struct Edges {
 
 /// Pieces that one question may look at.
 const LOOKS: usize = 600;
+/// Halves of the edges of one face that are kept.
+const KEPT: usize = 40_000;
 
 /// The moves by whole turns that may bring one range onto another.
 fn turns(periodic: bool, a: &Range, b: &Range) -> std::ops::RangeInclusive<i64> {
@@ -169,19 +180,27 @@ impl Part {
     }
 }
 
+impl Piece {
+    fn of(chart: &Carrier, cell: Cell) -> Self {
+        Self {
+            part: Part::of(chart, &cell),
+            cell,
+            halves: OnceCell::new(),
+        }
+    }
+}
+
 impl Edges {
     pub(super) fn new(chart: Carrier, edges: &[Cell], known: Known) -> Self {
         let pieces = edges
             .iter()
-            .map(|cell| Piece {
-                part: Part::of(&chart, cell),
-                cell: cell.clone(),
-            })
+            .map(|cell| Rc::new(Piece::of(&chart, cell.clone())))
             .collect();
         let (rim, width) = chart.rim(edges);
         Self {
             chart,
             pieces,
+            kept: Flag::new(0),
             known,
             rim,
             width,
@@ -219,12 +238,18 @@ impl Edges {
             .find_map(|&turn| self.holds([turn, lowest / 2.0], dec))
     }
 
-    fn split(&self, piece: &Piece, dec: &Decider) -> Option<[Piece; 2]> {
-        let halves = piece.cell.halves(0, dec)?;
-        Some(halves.map(|cell| Piece {
-            part: Part::of(&self.chart, &cell),
-            cell,
-        }))
+    fn split(&self, piece: &Piece, dec: &Decider) -> Option<[Rc<Piece>; 2]> {
+        let cut = || {
+            let halves = piece.cell.halves(0, dec)?;
+            Some(halves.map(|cell| Rc::new(Piece::of(&self.chart, cell))))
+        };
+        if piece.halves.get().is_none() {
+            if self.kept.get() >= KEPT {
+                return cut();
+            }
+            self.kept.set(self.kept.get() + 2);
+        }
+        piece.halves.get_or_init(cut).clone()
     }
 
     /// Whether no edge enters a part of the chart by more than a rim's width.
@@ -277,10 +302,10 @@ impl Edges {
         let across = 1 - along;
         let mut count = 0;
         let mut looks = 0;
-        let mut open: Vec<Piece> = Vec::new();
+        let mut open: Vec<Rc<Piece>> = Vec::new();
         let start = [from[across]; 2];
         let way = [from[along], from[along] + far];
-        let mut look = |piece: &Piece, open: &mut Vec<Piece>| -> Option<()> {
+        let mut look = |piece: &Piece, open: &mut Vec<Rc<Piece>>| -> Option<()> {
             if !meets(periodic[across], &piece.part.held[across], &start)
                 || !meets(periodic[along], &piece.part.held[along], &way)
             {

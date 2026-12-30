@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use catallax_numbers::{Ball, Rational, Real, Sign};
 
 use crate::build::{chains, seam_points};
+use crate::exact::{auto_cap, decimal};
 use crate::exact::{cross, dot, is_zero, sub, unit};
-use crate::gap::{auto_cap, decimal};
 use crate::{Curve, Face, FaceTolerance, ImportRefusal, SemiAngle, Solid, Surface, Vec3};
 
 /// Working precision of the deviation enclosure, in bits.

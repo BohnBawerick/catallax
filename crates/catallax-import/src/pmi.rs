@@ -152,9 +152,10 @@ fn reference(param: Option<&Param>) -> Option<u64> {
 fn references(param: Option<&Param>) -> Vec<u64> {
     match param {
         Some(Param::Ref(id)) => vec![*id],
-        Some(Param::List(items)) => items.iter().flat_map(|p| references(Some(p))).collect(),
-        Some(Param::Typed(_, items)) => items.iter().flat_map(|p| references(Some(p))).collect(),
-        _ => Vec::new(),
+        Some(param) => (param.inner().unwrap_or_default().iter())
+            .flat_map(|p| references(Some(p)))
+            .collect(),
+        None => Vec::new(),
     }
 }
 
@@ -190,8 +191,11 @@ fn collect_references(params: &[Param], out: &mut Vec<u64>) {
     for param in params {
         match param {
             Param::Ref(id) => out.push(*id),
-            Param::List(items) | Param::Typed(_, items) => collect_references(items, out),
-            _ => {}
+            value => {
+                if let Some(items) = value.inner() {
+                    collect_references(items, out);
+                }
+            }
         }
     }
 }
@@ -351,7 +355,7 @@ fn decode(raw: &str) -> Option<String> {
 
 pub(crate) fn assembly_name(param: Option<&Param>) -> Option<String> {
     if let Some(Param::Str(raw)) = param {
-        Some(decode(raw).unwrap_or_else(|| raw.clone()))
+        Some(decode(raw).unwrap_or_else(|| raw.to_string()))
     } else {
         None
     }
@@ -365,18 +369,11 @@ fn string(param: Option<&Param>) -> Option<String> {
 }
 
 fn number(param: Option<&Param>) -> Option<Rational> {
-    let text = match param {
-        Some(Param::Number(text)) => text,
-        Some(Param::Typed(_, items)) => return number(items.first()),
-        _ => return None,
-    };
-    let fixed = text.replace(".E", ".0E").replace(".e", ".0e");
-    let fixed = if fixed.ends_with('.') {
-        format!("{fixed}0")
-    } else {
-        fixed
-    };
-    Rational::parse(&fixed).ok()
+    match param? {
+        Param::Number(number) => number.rational(),
+        Param::Typed(typed) => number(typed.1.first()),
+        _ => None,
+    }
 }
 
 fn coordinates(param: Option<&Param>) -> Option<[Rational; 3]> {
@@ -399,13 +396,13 @@ fn datum_boundary(param: &Param) -> Result<Option<MaterialCondition>, String> {
     let mut found = None;
     for item in items {
         let name = match item {
-            Param::Typed(kind, values) if kind == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
-                match values.as_slice() {
+            Param::Typed(typed) if typed.0 == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
+                match typed.1.as_slice() {
                     [Param::Enum(name)] => name.as_str(),
                     _ => return Err("a datum reference has an unreadable modifier".into()),
                 }
             }
-            Param::Typed(kind, _) => return Err(format!("a datum reference has a {kind}")),
+            Param::Typed(typed) => return Err(format!("a datum reference has a {}", typed.0)),
             _ => return Err("a datum reference has an unreadable modifier".into()),
         };
         let material = match name {
@@ -756,12 +753,12 @@ impl<'a> Reader<'a> {
                 }
                 let items = match identified {
                     Param::Ref(id) => Some(vec![*id]),
-                    Param::Typed(select, fields)
+                    Param::Typed(typed)
                         if kind == "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
-                            && select == "SET_REPRESENTATION_ITEM"
-                            && fields.len() == 1 =>
+                            && typed.0 == "SET_REPRESENTATION_ITEM"
+                            && typed.1.len() == 1 =>
                     {
-                        reference_list(fields.first())
+                        reference_list(typed.1.first())
                     }
                     _ => None,
                 }
@@ -1276,8 +1273,8 @@ impl<'a> Reader<'a> {
             return None;
         }
         match params.first() {
-            Some(Param::Typed(kind, values)) if kind == "PLANE_ANGLE_MEASURE" => {
-                number(values.first())
+            Some(Param::Typed(typed)) if typed.0 == "PLANE_ANGLE_MEASURE" => {
+                number(typed.1.first())
             }
             _ => None,
         }
@@ -1758,6 +1755,7 @@ impl<'a> Reader<'a> {
                 return Err("a legacy datum reference has invalid attributes".into());
             };
             let rank = rank
+                .text()
                 .parse::<usize>()
                 .map_err(|_| "a datum's precedence is not an integer")?;
             let (letter, datum) = resolve(Some(datum))?;
@@ -4928,10 +4926,33 @@ impl<'a> Reader<'a> {
 /// represented is listed in [`StepPmi::skipped`].
 pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
     let source = ParsedStep::from_graph(parse(bytes)?);
+    let dec = &mut Decider::default();
+    // Which way a face looks is asked only for an item on it.
+    let marked = has_items(source.source_graph()).then(|| {
+        let placed = source.clone().in_place(dec)?;
+        placed.settled(None, dec)
+    });
+    let placed = match marked {
+        Some(Ok(placed)) => Ok(placed),
+        _ => source.assembled(None, false, dec),
+    };
     // A file whose assembly cannot be read has no bodies, and still its notes.
-    let placed = source.assembled(None, false, &mut Decider::default());
     let source = placed.unwrap_or(source);
     Ok(read_pmi(&Reader::new(source.source_graph())))
+}
+
+/// Whether a file has any item that is read from it.
+fn has_items(graph: &Graph) -> bool {
+    let mut all = graph.iter();
+    all.any(|(&id, entity)| candidate(id, entity).is_some())
+}
+
+/// A graph with every face marked as it lies, its parts where they are written. One that
+/// cannot be read so stays as it is.
+fn marked(graph: Graph) -> Graph {
+    let source = ParsedStep::from_graph(graph);
+    let marked = source.clone().settled(None, &mut Decider::default());
+    marked.unwrap_or(source).into_graph()
 }
 
 fn read_pmi(reader: &Reader<'_>) -> StepPmi {
@@ -5645,8 +5666,11 @@ impl EditedTolerance {
                     Param::Str(raw) if decode(raw).is_none_or(|text| self.stale_text(&text)) => {
                         return true;
                     }
-                    Param::List(params) | Param::Typed(_, params) => stack.extend(params),
-                    _ => {}
+                    value => {
+                        if let Some(params) = value.inner() {
+                            stack.extend(params);
+                        }
+                    }
                 }
             }
             false
@@ -5704,8 +5728,8 @@ impl EditedTolerance {
                 association
             };
             let stale_measure = reader.length_fields(id).is_some_and(|(_, value, unit)| {
-                let length_type = matches!(value, Param::Typed(kind, _)
-                    if matches!(kind.as_str(), "LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE"));
+                let length_type = matches!(value, Param::Typed(typed)
+                    if matches!(typed.0.as_str(), "LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE"));
                 let length_unit = reference(Some(unit)).and_then(|unit| reader.entity(unit))
                     .is_some_and(|entity| entity.part("LENGTH_UNIT").is_some());
                 (length_type || length_unit)
@@ -5890,6 +5914,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     };
     let records = Records::parse(bytes)?;
     let graph = parse(bytes).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
+    let graph = marked(graph);
     let reader = Reader::new(&graph);
     let root: u64 = source
         .strip_prefix('#')
@@ -6006,6 +6031,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     tolerance.value = value.clone();
     let out = records.apply(&splice);
     let changed_graph = parse(&out).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
+    let changed_graph = marked(changed_graph);
     let changed_reader = Reader::new(&changed_graph);
     let changed_scoped = scoped(&changed_reader);
     dependencies.check_dependencies(&changed_reader, &changed_scoped, splice.fresh)?;

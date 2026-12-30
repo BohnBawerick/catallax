@@ -10,8 +10,9 @@ use catallax_features::{
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_measure::weigh::{WITHIN, weigh_numerical};
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational, current_operation_work, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
@@ -30,6 +31,8 @@ const LOOK: u64 = 100_000_000;
 struct Body<'a> {
     view: BodyView<'a>,
     solid: bool,
+    /// The opened file it is a body of, and its place there.
+    of: Option<(&'a OpenedStep, usize)>,
 }
 
 fn bodies(opened: &OpenedStep) -> Vec<Body<'_>> {
@@ -38,7 +41,11 @@ fn bodies(opened: &OpenedStep) -> Vec<Body<'_>> {
             let view = opened.body(i)?;
             let solid = !matches!(view, BodyView::Surfaces { .. })
                 && opened.bodies()[i].tier() != Tier::SurfaceBody;
-            Some(Body { view, solid })
+            Some(Body {
+                view,
+                solid,
+                of: Some((opened, i)),
+            })
         })
         .collect()
 }
@@ -181,8 +188,10 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
             (_, Some((_, _, false))) if all.closed == "closed" => all.closed = "open",
             _ => {}
         }
-        // An exact body states its own volume. Any other is as good as its
-        // stored tolerance, over its area, together with the drawing's chord.
+        // An exact body states its own volume, and any other weighs what the app
+        // shows for it. The drawing is no measure of the solid: one with a face left
+        // out encloses anything. But where it is closed it has to enclose that much,
+        // as nearly as it is drawn.
         let (volume, within) = match &body.view {
             BodyView::Certified { model, body } => {
                 let dec = &mut Decider::default();
@@ -207,10 +216,24 @@ fn answer(bodies: &[Body<'_>], chord: &Rational) -> Answer {
                         .to_f64_nearest(),
                     _ => 0.0,
                 };
-                (
-                    seen.map(|s| s.0),
-                    seen.map_or(0.0, |s| s.1 * (stored + chord_mm)),
-                )
+                let dec = &mut Decider::default();
+                let weight = with_operation_budget(LOOK, || match (view, body.of) {
+                    (_, Some((opened, index))) => {
+                        weigh_opened(opened, index, WITHIN, dec).map(|(weight, _)| weight)
+                    }
+                    (BodyView::Numerical(body), None) => weigh_numerical(body, WITHIN, dec),
+                    _ => unreachable!("a body within a tolerance is one of an opened file"),
+                })
+                .0
+                .ok()
+                .map(|weight| weight.volume);
+                if let (Some(weight), Some((drawn, area, true))) = (weight, seen)
+                    && (drawn - weight.value).abs() > area * (stored + chord_mm) + weight.error
+                    && all.closed == "closed"
+                {
+                    all.closed = "another volume";
+                }
+                (weight.map(|w| w.value), weight.map_or(0.0, |w| w.error))
             }
         };
         all.volume = all.volume.zip(volume).map(|(a, b)| a + b);
@@ -285,6 +308,21 @@ fn open(bytes: &[u8]) -> Result<(OpenedStep, bool), String> {
     .0
 }
 
+/// Whether every solid is exact once the proofs that opening left are asked for,
+/// each under an allowance of its own.
+fn exact_on_request(opened: &OpenedStep) -> bool {
+    let mut opened = opened.clone();
+    for i in 0..opened.bodies().len() {
+        if opened.bodies()[i].proof_left() {
+            let _ = with_operation_budget(STEP, || opened.prove(i, &mut Decider::default()));
+        }
+    }
+    bodies(&opened)
+        .iter()
+        .filter(|body| body.solid)
+        .all(|body| matches!(body.view, BodyView::Certified { .. }))
+}
+
 /// Opens what was saved and compares it with what was saved from.
 fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Rational) -> String {
     let files = match files {
@@ -313,6 +351,7 @@ fn reopened(files: Result<Vec<Vec<u8>>, String>, before: &Answer, chord: &Ration
     match (before.volume, after.volume) {
         (Some(a), Some(b)) if (a - b).abs() > within => format!("volume:{b}"),
         (Some(_), None) => "refused:volume".to_owned(),
+        _ if !after.exact && opened.iter().all(exact_on_request) => "request".to_owned(),
         _ => after.kind().to_owned(),
     }
 }
@@ -397,6 +436,7 @@ impl Part {
                             body: done.result,
                         },
                         solid: true,
+                        of: None,
                     }],
                     None,
                     &self.chord,
@@ -407,6 +447,7 @@ impl Part {
                 &[Body {
                     view: BodyView::Numerical(done.body()),
                     solid: true,
+                    of: None,
                 }],
                 None,
                 &self.chord,
@@ -449,6 +490,7 @@ impl Part {
                 &[Body {
                     view: done.body(),
                     solid: true,
+                    of: done.stated().map(|stated| (&*stated.opened, 0)),
                 }],
                 // Within a tolerance the step wrote the file that the app keeps.
                 done.stated().map(|stated| stated.bytes.clone()),
@@ -532,6 +574,9 @@ fn main() {
                 let mut found = result(&found, None, &part.chord, &keep);
                 if found["is"] != "refused" {
                     found["read"] = room.into();
+                    if found["is"] == "approx" && exact_on_request(&part.opened) {
+                        found["request"] = "exact".into();
+                    }
                 }
                 found
             }),

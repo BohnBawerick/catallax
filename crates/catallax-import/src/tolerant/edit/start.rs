@@ -579,7 +579,7 @@ fn front(p: V, w: V, (point, normal): Side, wide: f64, high: f64) -> Option<Soli
 
 /// A straight body between two copies of one outline. The outline runs
 /// anticlockwise about the direction from the first copy to the second.
-fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
+pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
     let n = ends[0].len();
     let mut out = Solid::default();
     for p in ends.iter().flatten() {
@@ -613,6 +613,7 @@ fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
             points: Vec::new(),
             origins: Vec::new(),
             tol: 0.0,
+            moved: 0.0,
             body: 0,
         });
         Some(())

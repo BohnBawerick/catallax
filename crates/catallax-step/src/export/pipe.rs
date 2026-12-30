@@ -389,6 +389,7 @@ impl Exporter<'_> {
             )
         };
         let edge = Rc::new(Edge {
+            rest: None,
             id: self.edge_entity(vertex.id, vertex.id, wrapped, same),
             bounds,
         });

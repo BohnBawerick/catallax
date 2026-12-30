@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::geom::{Curve, Surface, Uv, V, dist, norm, on_axis};
+use super::outline::Shape;
 use super::solid::Face;
 
 /// A piece of boundary travelled one way, with the face on its left.
@@ -134,6 +135,69 @@ impl Path {
             1 => Some((clear.min(self.clear[n]), Some(own?))),
             _ => None,
         }
+    }
+}
+
+impl Path {
+    /// For each strand that the path crosses, whether the face is on its left as listed,
+    /// with how clearly that is told. It starts from a place where it is known if the
+    /// path is in the face: `outside`, on a seam, or at a strand that is told already.
+    fn parts(
+        &self,
+        strand_of: &BTreeMap<usize, (usize, bool)>,
+        seams: &BTreeSet<usize>,
+        told: &[Option<bool>],
+        outside: bool,
+    ) -> Option<(f64, Vec<(usize, bool)>)> {
+        let all = &self.crossings;
+        // Where it is known, and whether the path is in the face before and after.
+        let known = |c: &Crossing| {
+            if seams.contains(&c.to.0) {
+                return Some([true; 2]);
+            }
+            let (strand, listed) = strand_of.get(&c.to.0)?;
+            let inside = (c.to.1 == *listed) == told[*strand]?;
+            Some([!inside, inside])
+        };
+        let (from, sides) = if outside {
+            (0, [false; 2])
+        } else {
+            let (at, sides) = all
+                .iter()
+                .enumerate()
+                .find_map(|(k, c)| Some((k, known(c)?)))?;
+            (at + 1, sides)
+        };
+        let (mut clear, mut out) = (4.0f64, Vec::new());
+        let mut take = |k: usize, inside: &mut bool, onward: bool| -> Option<bool> {
+            let c = &all[k];
+            if seams.contains(&c.to.0) {
+                return inside.then_some(true);
+            }
+            let (strand, listed) = strand_of.get(&c.to.0)?;
+            *inside = !*inside;
+            // The side of the piece that is in the face.
+            let side = if *inside == onward { c.to } else { c.from };
+            out.push((*strand, side.1 == *listed));
+            Some(true)
+        };
+        let mut inside = sides[1];
+        for k in from..all.len() {
+            if self.clear[k] < 1.0 {
+                break;
+            }
+            clear = clear.min(self.clear[k]);
+            take(k, &mut inside, true)?;
+        }
+        let mut inside = sides[0];
+        for k in (0..from.saturating_sub(1)).rev() {
+            if self.clear[k + 1] < 1.0 {
+                break;
+            }
+            clear = clear.min(self.clear[k + 1]);
+            take(k, &mut inside, false)?;
+        }
+        Some((clear, out))
     }
 }
 
@@ -766,6 +830,166 @@ impl Chart {
         Some((0..cycles.len()).map(|i| root(&mut group, i)).collect())
     }
 
+    /// The part of the surface that a boundary parts off, whatever way the boundary is
+    /// written: for each strand whether the face is on the left of it as listed.
+    /// `true` beside them where the other part could be the face as well. `None` where
+    /// no path tells.
+    ///
+    /// A closed curve parts the surface in two (Jordan), and a path changes from one
+    /// part to the other at every crossing. A surface that goes on for ever or ends at a
+    /// border has an outside, which no bounded face holds, so a path from there says
+    /// which part is the face. One that closes has none. There a seam says it: an edge
+    /// that the face has on both sides lies in the face. Without a seam nothing does.
+    pub fn parted(
+        &self,
+        strands: &[Vec<Side>],
+        seams: &BTreeSet<usize>,
+    ) -> Option<(Vec<bool>, bool)> {
+        if strands.is_empty() {
+            return Some((Vec::new(), false));
+        }
+        self.told(|exact| self.parted_by(strands, seams, exact))
+    }
+
+    fn parted_by(
+        &self,
+        strands: &[Vec<Side>],
+        seams: &BTreeSet<usize>,
+        exact: bool,
+    ) -> Option<(Vec<bool>, bool)> {
+        let strand_of: BTreeMap<usize, (usize, bool)> = strands
+            .iter()
+            .enumerate()
+            .flat_map(|(s, row)| {
+                row.iter()
+                    .map(move |(piece, forward)| (*piece, (s, *forward)))
+            })
+            .collect();
+        let limits = self.limits();
+        let poles = Shape::of(&self.surface).poles;
+        let mut open: Vec<(usize, bool)> = Vec::new();
+        // A closed curve turned about an axis closes too, though its parameter has ends.
+        let shut = |i: usize| match &*self.surface {
+            Surface::Revolution { curve, range, .. } if i == 1 => {
+                let [from, to] = range.map(|v| curve.point(v));
+                dist(from, to) <= 1e-7
+            }
+            _ => false,
+        };
+        for i in (0..2).filter(|i| self.periods[*i].is_none() && !shut(*i)) {
+            for (value, up) in limits[i].into_iter().zip([false, true]) {
+                let pole = |(_, axis, at): &(V, usize, f64)| {
+                    *axis == i && (at - value).abs() <= 1e-9 * (1.0 + value.abs())
+                };
+                if value.is_infinite() || !poles.iter().any(pole) {
+                    open.push((i, up));
+                }
+            }
+        }
+        let mut held = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for row in self.rows.values() {
+            for i in 0..2 {
+                held[0][i] = held[0][i].min(row.span[0][i]);
+                held[1][i] = held[1][i].max(row.span[1][i]);
+            }
+        }
+        let seam: Vec<usize> = seams.iter().copied().collect();
+        let either = open.is_empty() && seam.is_empty();
+        let mut told: Vec<Option<bool>> = vec![None; strands.len()];
+        if either {
+            told[0] = Some(true);
+        }
+        let share = |k: usize, by: f64| (0.5 + by * k as f64).fract();
+        for s in 0..strands.len() {
+            if told[s].is_some() {
+                continue;
+            }
+            let mut best: Option<(f64, Vec<(usize, bool)>)> = None;
+            for k in 0..64 {
+                let to = self.spot(strands[s][k % strands[s].len()].0, k);
+                let from = if open.is_empty() {
+                    let start = if either {
+                        strands[0][k % strands[0].len()].0
+                    } else {
+                        seam[k % seam.len()]
+                    };
+                    let mut from = self.onto(self.spot(start, 3 * k + 1), to);
+                    // Each way round a surface that has two.
+                    for (i, way) in [k / 2 % 2, k / 4 % 2].into_iter().enumerate() {
+                        if let (Some(turn), 1) = (self.periods[i], way) {
+                            from[i] += if from[i] > to[i] { -turn } else { turn };
+                        }
+                    }
+                    from
+                } else {
+                    let (i, up) = open[k % open.len()];
+                    let past = 0.07 * (held[1][i] - held[0][i]) + 1.0 / self.scale[i];
+                    let mut from = [0.0; 2];
+                    from[i] = if up {
+                        held[1][i] + past
+                    } else {
+                        held[0][i] - past
+                    };
+                    let (o, aside) = (1 - i, share(k, 0.618_034));
+                    from[o] = match self.periods[o] {
+                        Some(turn) => to[o] + 0.4 * turn * (aside - 0.5),
+                        None => held[0][o] + aside * (held[1][o] - held[0][o]),
+                    };
+                    from
+                };
+                // Past the boundary at both ends, so that it is crossed there.
+                let more: Uv = std::array::from_fn(|i| 0.05 * (to[i] - from[i]));
+                let start = if open.is_empty() {
+                    less(from, more)
+                } else {
+                    from
+                };
+                let path = self.crossings(start, [to[0] + more[0], to[1] + more[1]], exact);
+                let Some(found) = path.parts(&strand_of, seams, &told, !open.is_empty()) else {
+                    continue;
+                };
+                if !found.1.iter().any(|(strand, _)| *strand == s) {
+                    continue;
+                }
+                let clear = found.0;
+                if best.as_ref().is_none_or(|best| clear > best.0) {
+                    best = Some(found);
+                }
+                if clear >= 4.0 {
+                    break;
+                }
+            }
+            for (strand, left) in best?.1 {
+                if told[strand].is_some_and(|other| other != left) {
+                    return None;
+                }
+                told[strand] = Some(left);
+            }
+        }
+        Some((told.into_iter().collect::<Option<_>>()?, either))
+    }
+
+    /// Whether a boundary of seams alone goes round the parameters anticlockwise. The
+    /// face is all of a surface that closes both ways. `None` where the way it goes says
+    /// nothing, as for a seam between two poles.
+    pub fn round_seams(&self, row: &[Side]) -> Option<bool> {
+        let [Some(a), Some(b)] = self.periods else {
+            return None;
+        };
+        let (mut area, mut at) = (0.0, [0.0; 2]);
+        for (piece, forward) in row {
+            let own = &self.rows[piece].at;
+            let place = |k: usize| own[if *forward { k } else { own.len() - 1 - k }];
+            let shift = less(at, place(0));
+            for k in 1..own.len() {
+                let next = [place(k)[0] + shift[0], place(k)[1] + shift[1]];
+                area += 0.5 * (at[0] * next[1] - at[1] * next[0]);
+                at = next;
+            }
+        }
+        (area.abs() > 0.5 * a * b).then_some(area > 0.0)
+    }
+
     /// How far a face may reach along each parameter past its boundary.
     fn limits(&self) -> [[f64; 2]; 2] {
         const FAR: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
@@ -856,11 +1080,25 @@ impl Chart {
     /// Points inside the part of the face on the left of some sides, those
     /// with the most room first.
     pub fn interiors(&self, mine: &[Side]) -> Vec<V> {
-        self.told(|exact| Some(self.inside(mine, exact)).filter(|found| !found.is_empty()))
+        const FIRST: usize = 8;
+        self.interiors_by(mine, FIRST)
+    }
+
+    /// The first so many of [`Self::interiors`].
+    pub fn first_interiors(&self, mine: &[Side], count: usize) -> Vec<V> {
+        let mut out = self.interiors_by(mine, count);
+        out.truncate(count);
+        out
+    }
+
+    fn interiors_by(&self, mine: &[Side], first: usize) -> Vec<V> {
+        self.told(|exact| Some(self.inside(mine, exact, first)).filter(|found| !found.is_empty()))
             .unwrap_or_default()
     }
 
-    fn inside(&self, mine: &[Side], exact: bool) -> Vec<V> {
+    /// The points, so many of them in the order of their room and the others in that
+    /// of their paths.
+    fn inside(&self, mine: &[Side], exact: bool, first: usize) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits();
         let n = mine.len();
@@ -946,11 +1184,10 @@ impl Chart {
         // A path that runs beside a piece has a long way on it and no room, so
         // the distance to the boundary decides. It is no more than the way is
         // long, so only those that may be the best are measured.
-        const FIRST: usize = 8;
         let mut best: Vec<(f64, Uv)> = Vec::new();
         let mut ready: Vec<(f64, Uv)> = Vec::new();
         let mut rest = found.into_iter().peekable();
-        while best.len() < FIRST {
+        while best.len() < first {
             let top = (0..ready.len()).max_by(|i, j| ready[*i].0.total_cmp(&ready[*j].0));
             let room = top.map_or(0.0, |i| ready[i].0);
             if let Some((_, uv)) = rest.next_if(|next| top.is_none() || next.0 > room) {

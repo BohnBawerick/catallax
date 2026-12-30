@@ -45,6 +45,11 @@ pub(crate) fn curve_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
 /// equation, from above. `None` for any other, and where the curve has no
 /// Bezier pieces.
 pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Option<f64> {
+    whole_gap_at(curve, range, surface).map(|(gap, _)| gap)
+}
+
+/// [`whole_gap`], and the point where the most of it was seen.
+pub(crate) fn whole_gap_at(curve: &Curve, range: [f64; 2], surface: &Surface) -> Option<(f64, V)> {
     let frame = match surface {
         Surface::Plane(f)
         | Surface::Cylinder { f, .. }
@@ -53,10 +58,13 @@ pub(crate) fn whole_gap(curve: &Curve, range: [f64; 2], surface: &Surface) -> Op
         | Surface::Torus { f, .. } => f,
         Surface::Patch(_) | Surface::Revolution { .. } => return None,
     };
-    let mut most = 0.0f64;
+    let mut most = (0.0f64, curve.point(range[0]));
     for piece in pieces(curve, range)? {
         let local: Vec<Point> = piece.iter().map(|p| within(frame, *p)).collect();
-        most = most.max(piece_gap(&local, surface)?);
+        let (gap, at) = piece_gap(&local, surface)?;
+        if gap > most.0 {
+            most = (gap, frame.point(at));
+        }
     }
     Some(most)
 }
@@ -263,8 +271,9 @@ fn halves(rows: &[Row]) -> [Vec<Row>; 2] {
 }
 
 /// The bound over one piece: halved until it is no more than a tenth above
-/// what the piece's own ends and middles reach.
-fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
+/// what the piece's own ends and middles reach. With it comes the one of those that
+/// reaches farthest, in the surface's own frame.
+fn piece_gap(points: &[Point], surface: &Surface) -> Option<(f64, V)> {
     let row = |i: usize| -> Row { points.iter().map(|p| p[i]).collect() };
     let (x, y, z, w) = (row(0), row(1), row(2), row(3));
     if least(&w) <= 0.0 {
@@ -278,7 +287,8 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         rows.extend(z2.map(|z2| (z2.clone(), 1.0)));
         sum(&rows.iter().map(|(r, s)| (r, *s)).collect::<Vec<_>>())
     };
-    let rows: Vec<Row> = match surface {
+    let own = [x.clone(), y.clone(), z.clone(), w.clone()];
+    let mut rows: Vec<Row> = match surface {
         Surface::Plane(_) => vec![z, w],
         Surface::Cylinder { r, .. } => vec![sum(&[(&round(None), 1.0), (&square(&w), -r * r)]), w],
         Surface::Sphere { r, .. } => {
@@ -312,6 +322,9 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         }
         Surface::Patch(_) | Surface::Revolution { .. } => return None,
     };
+    // The piece itself is halved with them, last.
+    let space = rows.len();
+    rows.extend(own);
     let gap = |rows: &[Row]| -> f64 {
         let w = least(&rows[1]);
         let e = size(&rows[0]);
@@ -335,7 +348,8 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
                 } else {
                     f64::INFINITY
                 };
-                across.min(e.sqrt()) / (1.0 + slope * slope).sqrt()
+                let even = across.min(e.sqrt()) / (1.0 + slope * slope).sqrt();
+                even.min(beside_line(&rows[2], &rows[space..], *slope))
             }
             Surface::Torus { major, minor, .. } => {
                 let e = e / w.powi(4);
@@ -352,21 +366,27 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
         }
     };
     // What a point of the piece reaches: the end coefficients are values.
-    let reached = |rows: &[Row]| -> f64 {
-        let ends: Vec<Row> = rows.iter().map(|r| vec![r[0]]).collect();
-        let last: Vec<Row> = rows.iter().map(|r| vec![r[r.len() - 1]]).collect();
-        let [a, b] = [gap(&ends), gap(&last)];
-        [a, b]
-            .into_iter()
-            .filter(|x| x.is_finite())
-            .fold(0.0, f64::max)
+    let reached = |rows: &[Row]| -> [(f64, V); 2] {
+        [0, rows[0].len() - 1].map(|end| {
+            let there: Vec<Row> = (rows.iter())
+                .map(|row| vec![if end == 0 { row[0] } else { row[row.len() - 1] }])
+                .collect();
+            let w = there[space + 3][0];
+            let at = std::array::from_fn(|i| there[space + i][0] / w);
+            (
+                Some(gap(&there)).filter(|x| x.is_finite()).unwrap_or(0.0),
+                at,
+            )
+        })
     };
-    let mut seen = reached(&rows);
+    let farther = |a: (f64, V), b: (f64, V)| if b.0 > a.0 { b } else { a };
+    let [first, last] = reached(&rows);
+    let mut seen = farther(first, last);
     let mut most = 0.0f64;
     let mut stack = vec![(rows, 0)];
     while let Some((rows, depth)) = stack.pop() {
         let bound = gap(&rows);
-        if bound <= 1.1 * seen + 1e-10 || bound <= most {
+        if bound <= 1.1 * seen.0 + 1e-10 || bound <= most {
             most = most.max(bound);
             continue;
         }
@@ -375,11 +395,38 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<f64> {
             continue;
         }
         for half in halves(&rows) {
-            seen = seen.max(reached(&half));
+            seen = reached(&half).into_iter().fold(seen, farther);
             stack.push((half, depth + 1));
         }
     }
-    most.is_finite().then_some(most)
+    most.is_finite().then_some((most, seen.1))
+}
+
+/// The largest distance of a piece from the straight line of a cone beside the end of
+/// the piece that is farther from the axis, from above.
+///
+/// The cone's equation has no slope at its tip, so near it tells little of a distance.
+/// The distance from a line is convex: no point of the piece is farther from it than the
+/// farthest of its controls.
+fn beside_line(radius: &Row, own: &[Row], slope: f64) -> f64 {
+    let [x, y, w] = [0, 1, 3].map(|i| &own[i]);
+    let across = |k: usize| x[k].hypot(y[k]) / w[k];
+    let last = w.len() - 1;
+    let end = if across(last) > across(0) { last } else { 0 };
+    let q = x[end].hypot(y[end]);
+    let way = if q > 0.0 {
+        [x[end] / q, y[end] / q]
+    } else {
+        [1.0, 0.0]
+    };
+    let side = 1.0f64.copysign(radius[end]);
+    (0..=last)
+        .map(|k| {
+            let out = x[k] * way[0] + y[k] * way[1] - side * radius[k];
+            let aside = y[k] * way[0] - x[k] * way[1];
+            aside.hypot(out / (1.0 + slope * slope).sqrt()) / w[k]
+        })
+        .fold(0.0, f64::max)
 }
 
 /// How far the last digits of a sum of products may be off, over the sizes of
@@ -704,19 +751,53 @@ fn from_fitted(sheet: &Sheet, o: V, other: &Surface, uv: Uv, near: &Near) -> Opt
     }
 }
 
-/// How far two spline surfaces on the same knots are from each other at the
-/// same parameters, from their controls: at most, anywhere. `None` for two
-/// that are not on the same knots.
-pub(crate) fn same_knots_gap(a: &Surface, b: &Surface) -> Option<f64> {
+/// Whether a spline surface is within a length of another at the same parameters,
+/// anywhere on the first: one carried on past its borders is there the surface it was
+/// made from. Over a part that no knot of either goes through each is one polynomial,
+/// and the controls of the two hold their difference. No where the second lacks
+/// parameters that the first has.
+pub(crate) fn agree(a: &Surface, b: &Surface, within: f64) -> bool {
+    /// Parts to compare before the two are left to a search.
+    const MOST: usize = 4096;
     let (Surface::Patch(p), Surface::Patch(q)) = (a, b) else {
-        return None;
+        return false;
     };
-    if p.degree != q.degree || p.knots != q.knots {
-        return None;
+    if p.degree != q.degree {
+        return false;
     }
     let o = p.controls[0][0];
-    let own = |p: &Patch| moved(p.homogeneous(), o);
-    Some(differ(&own(p), &own(q), [0.0; 2])?.0)
+    let near = |a: Vec<Vec<Point>>, b: Vec<Vec<Point>>| {
+        let gap = differ(&moved(a, o), &moved(b, o), [0.0; 2]);
+        gap.is_some_and(|(gap, _)| gap <= within)
+    };
+    if p.knots == q.knots {
+        return near(p.homogeneous(), q.homogeneous());
+    }
+    let (own, other) = (p.domain(), q.domain());
+    if (0..2).any(|i| other[i][0] > own[i][0] || other[i][1] < own[i][1]) {
+        return false;
+    }
+    let breaks: [Vec<f64>; 2] = std::array::from_fn(|i| {
+        let knots = p.knots[i].iter().chain(&q.knots[i]).copied();
+        let mut all: Vec<f64> = knots
+            .filter(|k| (own[i][0]..=own[i][1]).contains(k))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        all
+    });
+    let [us, vs] = breaks.each_ref().map(|all| all.windows(2));
+    us.len() * vs.len() <= MOST
+        && us.into_iter().all(|u| {
+            vs.clone().all(|v| {
+                let part = [[u[0], u[1]], [v[0], v[1]]];
+                let net = |p: &Patch| {
+                    let middle = part.map(|[a, b]| 0.5 * (a + b));
+                    p.net4(std::array::from_fn(|i| p.span_at(i, middle[i])), part)
+                };
+                near(net(p), net(q))
+            })
+        })
 }
 
 /// The orders to which the parameters of the nearest points are worked out, one
@@ -1097,6 +1178,35 @@ mod tests {
             let wall = Frame::new([3.0, 0.0, 1.0], [0.0, 1.0, 0.0], None).unwrap();
             let gap = whole_gap(&line, [0.0, 1.0], &Surface::Plane(wall)).unwrap();
             assert!((0.2 - 1e-12..0.2 + 1e-9).contains(&gap), "{at}: {gap}");
+        }
+    }
+
+    /// The edge of a chamfer's cone that goes up to its tip, beside a cone moved along
+    /// by a little, as in public part 00003612. No line is farther from the cone than its
+    /// farther end, right up to the tip.
+    #[test]
+    fn a_line_up_to_the_tip_of_a_cone_is_bounded_closely() {
+        for off in [0.0, 2.3245811e-5, 1e-3] {
+            for back in [false, true] {
+                let f = Frame::new([off, 0.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+                let cone = Surface::Cone {
+                    f,
+                    r: 2.0,
+                    slope: -1.0,
+                };
+                let half = 0.5f64.sqrt();
+                let (o, d) = if back {
+                    ([0.0, 0.0, 2.0], [-half, 0.0, -half])
+                } else {
+                    ([-2.0, 0.0, 0.0], [half, 0.0, half])
+                };
+                let gap = whole_gap(&Curve::Line { o, d }, [0.0, 8f64.sqrt()], &cone).unwrap();
+                let real = off * half;
+                assert!(
+                    (real - 1e-9..1.1 * real + 1e-9).contains(&gap),
+                    "{off}: {gap}"
+                );
+            }
         }
     }
 

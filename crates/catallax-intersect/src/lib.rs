@@ -32,6 +32,7 @@ mod pair;
 /// Every place where two plane polynomial spans meet.
 pub mod plane_spans;
 mod query;
+mod sharp;
 mod solve;
 mod span_hull;
 mod spline_arithmetic;
@@ -50,6 +51,7 @@ pub use pair::traced::numerical::{
     numerical_native_finite_intersection, numerical_native_intersection, numerical_native_windows,
 };
 pub use query::native_spline_line_segment;
+pub use sharp::sharp_corner;
 pub use spline_line::{
     NumericalSplineLineMeetings, NumericalSplineLinePoint, native_spline_line_points,
     numerical_spline_line_points,
@@ -443,6 +445,30 @@ impl TracePiece {
     /// `k = 0..=order`, valid for every `s` in `t`, or a deadline refusal.
     pub fn taylor(&self, t: &Ball, order: usize, dec: &Decider) -> Result<Vec<[Ball; 3]>, Refusal> {
         self.enclose_jets(t, order, dec)
+    }
+
+    /// As [`Self::taylor`], at `middle`, a place in `t`, and over all of `t`. None where
+    /// only cutting `t` up would give an enclosure: next to a sharp bend that takes many
+    /// cuts, and their hull is too wide to be of use. A caller that halves its own ranges
+    /// asks here.
+    pub fn taylor_about(
+        &self,
+        t: &Ball,
+        middle: &Rational,
+        order: usize,
+        dec: &Decider,
+    ) -> Result<Option<[Vec<[Ball; 3]>; 2]>, Refusal> {
+        let TraceCoordinates::Explicit(explicit) = &self.coords else {
+            let place = Ball::from_rational(middle, t.precision());
+            return Ok(Some([
+                self.taylor(&place, order, dec)?,
+                self.taylor(t, order, dec)?,
+            ]));
+        };
+        let program = explicit
+            .program
+            .get_or_init(|| uncounted_memo(|| chart::JetProgram::new(&explicit.coords)));
+        chart::panel_jets(program, t, middle, order, dec)
     }
 
     /// Ball Taylor enclosures for display sampling. Patch sections use

@@ -304,12 +304,12 @@ pub fn on_written_surface(s: &Step, surface: usize, p: &[Rational; 3], d: &Ratio
         "CYLINDRICAL_SURFACE" => {
             radial_distance(q - sq(&dot(&v, &axis)) / a2, &number(&entity.args[2]), d)
         }
-        "CONICAL_SURFACE" | "TOROIDAL_SURFACE" => {
+        "CONICAL_SURFACE" | "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" => {
             let axial2 = sq(&dot(&v, &axis)) / a2.clone();
             let radial2 = &q - &axial2;
             let ball = |v: &Rational| Ball::from_rational(v, 512);
             let rho = ball(&radial2).sqrt().unwrap();
-            let distance = if entity.kind == "TOROIDAL_SURFACE" {
+            let distance = if entity.kind != "CONICAL_SURFACE" {
                 let major = number(&entity.args[2]);
                 let minor = number(&entity.args[3]);
                 let residual = &q + &sq(&major) - sq(&minor);

@@ -614,6 +614,18 @@ pub struct SetOff {
     pub square: Option<V>,
 }
 
+impl SetOff {
+    /// Set off by a further length, whichever way: two can add up or take from
+    /// each other.
+    pub fn further(self, by: f64) -> Self {
+        let [least, most] = self.by;
+        Self {
+            by: [(least - by).max(by - most).max(0.0), most + by],
+            ..self
+        }
+    }
+}
+
 /// One length set off to either side, seen where the distance is measured.
 ///
 /// A target close to what is set off is as far from a whole ring of the spline

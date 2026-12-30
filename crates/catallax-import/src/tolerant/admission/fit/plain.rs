@@ -14,6 +14,7 @@
 //! unmeasured (decision Q9): every trace comes from the 3D curve.
 
 use super::*;
+use crate::tolerant::gaps::{EdgeGap, Gap};
 use crate::tolerant::plain::{Meter, Place, PlainCurve, PlainReader, PlainSurface, Widest, widest};
 
 struct Edge {
@@ -51,21 +52,9 @@ fn edge(
     dec: &mut Decider,
 ) -> Result<Edge, Error> {
     let edge = &body.edges[index];
-    let source_curve = match id(&edge.name) {
-        Some(entity) => match reader.source().topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
-    };
-    let curve = match (source_curve, &edge.curve) {
-        (Some(entity), _) => reader.curve(entity, dec)?,
-        (None, Curve::Line(origin, direction)) => {
-            PlainCurve::line(point(origin)?.point_mm, point(direction)?.point_mm).map(Arc::new)
-        }
-        _ => None,
-    }
-    .ok_or_else(|| unread(&edge.name, "curve"))?;
+    let curve = reader
+        .curve_of(edge, dec)?
+        .ok_or_else(|| unread(&edge.name, "curve"))?;
     let ends = edge
         .vertices
         .map(|vertex| curve.project(vertices[vertex].point_mm, meter));
@@ -262,7 +251,12 @@ fn straighten(surface: &PlainSurface, uv: &mut [[f64; 2]], points: &[NativeSampl
 /// all one point. The face lies to the left of its loop, so the jump runs
 /// forwards in u along the lower side and backwards along the upper one.
 /// `leftwards` is `false` where the loop is written the other way round.
-fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &mut Meter) -> bool {
+fn join(
+    surface: &PlainSurface,
+    (traces, edges): (&mut [Trace], &[usize]),
+    leftwards: bool,
+    meter: &mut Meter,
+) -> bool {
     let count = traces.len();
     let closes = surface.closes(meter);
     for axis in (0..2).filter(|&axis| closes[axis]) {
@@ -273,10 +267,19 @@ fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &m
         let Some(first) = seam.iter().position(Option::is_none) else {
             continue;
         };
+        let mut sides = vec![None; count];
         for index in (1..count).map(|step| (first + step) % count) {
             let Some(limits) = seam[index] else { continue };
             let end = traces[(index + count - 1) % count].uv[STATIONS][axis];
-            let side = usize::from((limits[1] - end).abs() < (end - limits[0]).abs());
+            let near = usize::from((limits[1] - end).abs() < (end - limits[0]).abs());
+            // A loop that comes back along the seam has the face between the two, so
+            // they are on either side of it. At a pole the way back starts from where
+            // the way out ended, and only this tells them apart.
+            let twin = (0..count).find(|other| edges[*other] == edges[index] && *other != index);
+            let side = twin
+                .and_then(|other| sides[other])
+                .map_or(near, |other: usize| 1 - other);
+            sides[index] = Some(side);
             for uv in &mut traces[index].uv {
                 uv[axis] = limits[side];
             }
@@ -308,14 +311,14 @@ fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &m
         .any(|trace| surface.on_axis(trace.points[0].point_mm))
 }
 
-/// [`super::check_body`] for the plain pass.
+/// [`super::check_body`] for the plain pass, with each edge's gaps.
 pub(in super::super) fn check_body(
     context: &mut Context<'_>,
     reader: &mut PlainReader<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
     dec: &mut Decider,
-) -> Result<TolerantCounts, Error> {
+) -> Result<(TolerantCounts, Vec<EdgeGap>), Error> {
     context.stage = super::super::NativeStage::ManifoldIncidence;
     let counts = manifold(body, dec)?;
     context.stage = super::super::NativeStage::CurveFit;
@@ -323,6 +326,9 @@ pub(in super::super) fn check_body(
     let mut tolerances = Tolerances::of(body)?;
     let vertices = tolerances.points.clone();
     let mut edges = Vec::with_capacity(body.edges.len());
+    let mut gaps: Vec<EdgeGap> = (body.edges.iter())
+        .map(|edge| EdgeGap::unmeasured(&edge.name))
+        .collect();
     for index in 0..body.edges.len() {
         if !tolerances.active[index] {
             edges.push(None);
@@ -336,6 +342,10 @@ pub(in super::super) fn check_body(
         }
         for (end, vertex) in [0, STATIONS].into_iter().zip(body.edges[index].vertices) {
             let residual = gap(read.points[end].1, vertices[vertex]);
+            gaps[index].ends(Gap {
+                gap_mm: residual,
+                at_mm: vertices[vertex].point_mm,
+            });
             accumulator.measure(residual)?;
             tolerances.vertices[vertex].measure(residual)?;
         }
@@ -389,7 +399,8 @@ pub(in super::super) fn check_body(
                 traces.push(trace);
             }
             let leftwards = boundary.orientation == (face.same_sense != surface.faces_back());
-            if join(&surface, &mut traces, leftwards, &mut meter) {
+            let used: Vec<usize> = boundary.edges.iter().map(|usage| usage.edge).collect();
+            if join(&surface, (&mut traces, &used), leftwards, &mut meter) {
                 pole_faces.insert(face.name.clone());
             }
             for (use_index, (usage, trace)) in std::iter::zip(&boundary.edges, traces).enumerate() {
@@ -423,6 +434,10 @@ pub(in super::super) fn check_body(
                         .map(|end| {
                             let vertex = body.edges[usage.edge].vertices[end];
                             let residual = gap(there, vertices[vertex]);
+                            gaps[usage.edge].ends(Gap {
+                                gap_mm: residual,
+                                at_mm: vertices[vertex].point_mm,
+                            });
                             tolerances.vertices[vertex].measure(residual)?;
                             Ok::<_, Error>(residual)
                         })
@@ -443,10 +458,7 @@ pub(in super::super) fn check_body(
                     });
                 }
                 let widest = if side {
-                    Widest {
-                        gap: places.iter().map(|place| place.gap).fold(0.0, f64::max),
-                        places: 0,
-                    }
+                    Widest::of(&places)
                 } else {
                     widest(
                         &edge.curve,
@@ -458,6 +470,13 @@ pub(in super::super) fn check_body(
                 };
                 meter.charge(dec)?;
                 let residual = widest.gap;
+                gaps[usage.edge].meets(
+                    &face.name,
+                    Gap {
+                        gap_mm: residual,
+                        at_mm: edge.curve.point(widest.t, &mut meter).0,
+                    },
+                );
                 tolerances.edges[usage.edge].measure(residual + tolerance.tolerance)?;
                 fit_residual = fit_residual.max(residual);
                 tolerances.edges[usage.edge].samples += widest.places;
@@ -512,5 +531,9 @@ pub(in super::super) fn check_body(
             "The tolerances are the widest gaps measured, at {measured} points of the body's edges. Nothing is proved between the points."
         ),
     });
-    tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)
+    let counts = tolerances.commit(context, body, evidence, Some(&pole_faces), counts, dec)?;
+    // The poles are edges of the body from here on, and have no length to measure.
+    let poles = body.edges[gaps.len()..].iter();
+    gaps.extend(poles.map(|edge| EdgeGap::unmeasured(&edge.name)));
+    Ok((counts, gaps))
 }

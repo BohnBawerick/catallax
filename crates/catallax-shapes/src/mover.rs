@@ -60,6 +60,7 @@ impl<'a> Mover<'a> {
             Curve::BSpline(c) => Curve::BSpline(c.mapped(self.map)),
             Curve::PatchSection(c) => Curve::PatchSection(c.moved(self)),
             Curve::PatchPair(c) => Curve::PatchPair(c.moved(self)),
+            Curve::Charted(c) => Curve::Charted(c.moved(self)?),
             Curve::Intersection(c) => return Err(c.clone()),
         })
     }

@@ -46,11 +46,8 @@ pub(super) fn number(p: &Param, id: EntityId) -> Result<Rational, ImportRefusal>
     let Param::Number(s) = p else {
         return Err(malformed(id, "expected a number"));
     };
-    let mut s = s.replace(".E", ".0E").replace(".e", ".0e");
-    if s.ends_with('.') {
-        s.push('0');
-    }
-    Rational::parse(&s).map_err(|_| malformed(id, "unreadable source number"))
+    s.rational()
+        .ok_or_else(|| malformed(id, "unreadable source number"))
 }
 fn real(a: &[Param], i: usize, id: EntityId) -> Result<Rational, ImportRefusal> {
     number(arg(a, i, id)?, id)
@@ -66,12 +63,13 @@ pub(super) fn integer(a: &[Param], i: usize, id: EntityId) -> Result<usize, Impo
     let Param::Number(s) = arg(a, i, id)? else {
         return Err(malformed(id, "expected a nonnegative integer"));
     };
-    s.parse()
+    s.text()
+        .parse()
         .map_err(|_| malformed(id, "expected a nonnegative integer"))
 }
 fn enumeration(a: &[Param], i: usize, id: EntityId) -> Result<String, ImportRefusal> {
     match arg(a, i, id)? {
-        Param::Enum(s) => Ok(s.clone()),
+        Param::Enum(s) => Ok(s.to_string()),
         _ => Err(malformed(id, "expected an enumeration")),
     }
 }
@@ -104,8 +102,8 @@ fn trim(a: &[Param], i: usize, id: EntityId) -> Result<Vec<TrimSelect>, ImportRe
         .iter()
         .map(|p| match p {
             Param::Ref(r) => Ok(TrimSelect::Point(*r)),
-            Param::Typed(kind, values) if kind == "PARAMETER_VALUE" && values.len() == 1 => {
-                number(&values[0], id).map(TrimSelect::Parameter)
+            Param::Typed(typed) if typed.0 == "PARAMETER_VALUE" && typed.1.len() == 1 => {
+                number(&typed.1[0], id).map(TrimSelect::Parameter)
             }
             _ => Err(malformed(
                 id,
@@ -145,21 +143,58 @@ pub(super) fn geometry(
     geometry_fields(source, e, id)
 }
 
+/// One charge for the whole entity, by the time it takes. Four parameters take
+/// about a unit, a number of a usual length among them, and only a very long
+/// text costs more. A charge for each would pay for a look at the clock each time.
 pub(super) fn charge(e: &Entity, dec: &mut Decider) -> Result<(), ImportRefusal> {
     let mut pending: Vec<&Param> = e.parts.iter().flat_map(|(_, a)| a).collect();
+    let [mut count, mut long] = [0u64; 2];
     while let Some(p) = pending.pop() {
-        let work = match p {
-            Param::Number(s) | Param::Str(s) | Param::Enum(s) => s.len() as u64 + 1,
-            _ => 1,
-        };
-        dec.charge_work(work)
-            .map_err(|_| ImportRefusal::ResourceLimit)?;
+        count += 1;
         match p {
-            Param::List(v) | Param::Typed(_, v) => pending.extend(v),
-            _ => {}
+            Param::Number(s) => long += s.len() as u64 / 32,
+            Param::Str(s) => long += s.len() as u64 / 32,
+            Param::Enum(s) => long += s.len() as u64 / 32,
+            _ => pending.extend(p.inner().unwrap_or_default()),
         }
     }
-    Ok(())
+    dec.charge_work(1 + count / 4 + long)
+        .map_err(|_| ImportRefusal::ResourceLimit)
+}
+
+const SPLINE_CURVES: [&str; 4] = [
+    "B_SPLINE_CURVE_WITH_KNOTS",
+    "BEZIER_CURVE",
+    "UNIFORM_CURVE",
+    "QUASI_UNIFORM_CURVE",
+];
+const SPLINE_SURFACES: [&str; 4] = [
+    "B_SPLINE_SURFACE_WITH_KNOTS",
+    "BEZIER_SURFACE",
+    "UNIFORM_SURFACE",
+    "QUASI_UNIFORM_SURFACE",
+];
+
+/// The part of a spline that has its degree and controls, for a spline written with
+/// one of these names or in parts.
+fn spline_base<'a>(e: &'a Entity, whole: &str, names: &[&str]) -> Option<&'a [Param]> {
+    e.part(whole).or_else(|| {
+        let simple = e.parts.len() == 1;
+        names
+            .iter()
+            .filter(|_| simple)
+            .find_map(|name| e.part(name))
+    })
+}
+
+/// Whether the entity is a spline curve, without reading its numbers.
+pub(super) fn is_spline_curve(e: &Entity) -> bool {
+    spline_base(e, "B_SPLINE_CURVE", &SPLINE_CURVES).is_some()
+}
+
+/// [`is_spline_curve`] for a surface.
+pub(super) fn is_spline_surface(e: &Entity) -> bool {
+    spline_base(e, "B_SPLINE_SURFACE", &SPLINE_SURFACES).is_some()
 }
 
 fn geometry_fields(
@@ -524,26 +559,7 @@ fn implicit_knots(e: &Entity, curve: bool, id: EntityId) -> Result<KnotData, Imp
 }
 fn spline(e: &Entity, id: EntityId) -> Result<Option<Geometry>, ImportRefusal> {
     let simple = e.parts.len() == 1;
-    let curve_names = [
-        "B_SPLINE_CURVE_WITH_KNOTS",
-        "BEZIER_CURVE",
-        "UNIFORM_CURVE",
-        "QUASI_UNIFORM_CURVE",
-    ];
-    let surface_names = [
-        "B_SPLINE_SURFACE_WITH_KNOTS",
-        "BEZIER_SURFACE",
-        "UNIFORM_SURFACE",
-        "QUASI_UNIFORM_SURFACE",
-    ];
-    let curve_base = e.part("B_SPLINE_CURVE").or_else(|| {
-        if simple {
-            curve_names.iter().find_map(|name| e.part(name))
-        } else {
-            None
-        }
-    });
-    if let Some(a) = curve_base {
+    if let Some(a) = spline_base(e, "B_SPLINE_CURVE", &SPLINE_CURVES) {
         let n = usize::from(simple);
         let knots = if let Some(k) = e.part("B_SPLINE_CURVE_WITH_KNOTS") {
             let offset = if simple { 6 } else { 0 };
@@ -571,13 +587,7 @@ fn spline(e: &Entity, id: EntityId) -> Result<Option<Geometry>, ImportRefusal> {
             },
         )))));
     }
-    let surface_base = e.part("B_SPLINE_SURFACE").or_else(|| {
-        if simple {
-            surface_names.iter().find_map(|name| e.part(name))
-        } else {
-            None
-        }
-    });
+    let surface_base = spline_base(e, "B_SPLINE_SURFACE", &SPLINE_SURFACES);
     if let Some(a) = surface_base {
         let n = usize::from(simple);
         let knots = if let Some(k) = e.part("B_SPLINE_SURFACE_WITH_KNOTS") {

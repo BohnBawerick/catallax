@@ -1,0 +1,186 @@
+{
+ "items": [
+  {
+   "item": "A file opens as the solid it is, once, where it stands",
+   "proof": "Every listed public and made part opened, and files in every way of writing a surface, a placement, a unit and a hollow",
+   "truth": "OpenCASCADE and formulas (parts list); places worked out by hand",
+   "tests": [
+    "catallax-import step_kinds::every_surface_kind_opens",
+    "catallax-import step_kinds::every_way_of_writing_a_form_is_its_true_shape",
+    "catallax-import assembled::a_body_opens_where_the_file_puts_it_however_it_says_so",
+    "catallax-import assembled::parts_in_two_units_open_together_and_a_place_that_cannot_be_read_is_refused",
+    "catallax-import repeated_placements::every_instance_of_a_part_opens_and_is_exported_in_its_place",
+    "catallax-import hollow_solids::the_order_a_file_lists_its_shells_in_says_nothing",
+    "catallax-import iges_exchange::subfigure_instances_are_placed_solids_and_occurrences"
+   ]
+  },
+  {
+   "item": "Joining, cutting and common parts have the right shape",
+   "proof": "Primitives in random places, solids made of cubes, meshes, conics and spline walls; tools that touch, lie flush or stand out",
+   "truth": "Counting of cells, exact volumes and the identity of the volumes of two bodies",
+   "tests": [
+    "catallax-boolean properties::case_55_random_rational_primitive_poses_near_and_far",
+    "catallax-boolean properties::cases_55_56_generated_material_identities_and_commutativity",
+    "catallax-cli conic_booleans::closed_form_conic_booleans_preserve_shells_and_pose_covariance",
+    "catallax-features tolerant_parts::a_boolean_is_one_of_intervals_along_every_line",
+    "catallax-features tolerant_parts::a_small_tool_on_a_large_wall_is_cut",
+    "catallax-features tolerant_parts::walls_may_touch_where_they_also_cross",
+    "catallax-features mesh_boolean_general::generated_box_pairs_match_a_count_of_cells"
+   ]
+  },
+  {
+   "item": "Holes start, end and widen as asked",
+   "proof": "Blind, through, drill point, countersink and counterbore on flat, sloped and round faces, and holes from far away",
+   "truth": "Formulas",
+   "tests": [
+    "catallax-features holes::blind_flat_and_drill_point_keep_their_distinct_floors",
+    "catallax-features holes::a_through_counterbore_keeps_its_ledge_but_has_no_blind_floor_or_tip",
+    "catallax-features tolerant_parts::a_through_hole_may_start_far_away",
+    "catallax-features tolerant_parts::a_hole_goes_where_a_person_puts_it",
+    "catallax-features hole_neighbours::countersinks_of_one_angle_with_overlapping_mouths_build",
+    "catallax-app recognition::a_hole_wall_split_into_two_faces_that_meet_is_one_hole"
+   ]
+  },
+  {
+   "item": "Rounds, bevels, slopes and walls lie where they should",
+   "proof": "Each way faces meet; two distances; corners of three; hollows of flat, round and freeform parts",
+   "truth": "Formulas, and a ball that touches both faces",
+   "tests": [
+    "catallax-features chamfers::unequal_setbacks_follow_reference_order_and_have_exact_volume",
+    "catallax-features chamfers::unequal_setbacks_on_round_rims_follow_the_faces_named",
+    "catallax-features tolerant_parts::a_round_changes_nothing_outside_its_wedge",
+    "catallax-features tolerant_parts::a_bevel_of_two_distances_goes_round_a_rim_either_way_round",
+    "catallax-features tolerant_parts::a_run_between_two_references_has_one_bevel_or_none",
+    "catallax-features walls::a_wall_is_what_lies_within_its_thickness",
+    "catallax-features draft_mixed_openings::side_draft_preserves_circular_and_polygonal_through_openings",
+    "catallax-features concave_draft::full_mass_properties_and_boxes_match_the_hand_derivation",
+    "catallax-features strip_ends::ring_rounds_point_their_torus_from_the_ball_to_the_plane_contact"
+   ]
+  },
+  {
+   "item": "A moved face takes its neighbours along, and nothing else",
+   "proof": "A flat face moved out and in beside roundings, a side turned from a curve, bosses, holes and ground",
+   "truth": "Formulas, at points along random lines",
+   "tests": [
+    "catallax-features tolerant_parts::roundings_go_along_with_a_moved_face",
+    "catallax-features tolerant_parts::a_turned_side_goes_on_along_its_curve",
+    "catallax-features tolerant_parts::a_moved_face_takes_in_what_ends_on_the_way",
+    "catallax-features tolerant_parts::a_boss_does_not_take_its_ground_with_it"
+   ]
+  },
+  {
+   "item": "Turned, swept, bent and copied bodies have their volume and place",
+   "proof": "Full and part turns, sweeps, bends and twists, rows, rings and mirror images",
+   "truth": "Pappus, and formulas",
+   "tests": [
+    "catallax-features revolutions::full_and_partial_annular_revolutions",
+    "catallax-app pattern::every_operation_of_a_group_is_copied_as_its_true_image",
+    "catallax-features straight_sweeps::oblique_signed_sweep_uses_displacement_not_path_position_or_unit_direction",
+    "catallax-features bend_twist::a_twisted_bar_builds_saves_reopens_edits_and_exports",
+    "catallax-features patterns::circular_uses_incremental_angle_and_a_non_origin_nonunit_axis",
+    "catallax-features patterns::mirror_oblique_plane_preserves_outward_normals_and_reverses_loops",
+    "catallax-app guided_lofts::a_half_nose_along_two_rails_keeps_its_flat_sides"
+   ]
+  },
+  {
+   "item": "Volume, area, centre and their stated errors are true",
+   "proof": "Primitives, placed and scaled; accuracy asked for and not reached; approximate parts",
+   "truth": "Formulas; the true value lies within the stated error",
+   "tests": [
+    "catallax-measure measurement::cases_1_to_14_primitives_hand_bodies_and_every_face",
+    "catallax-measure measurement::cases_18_19_scaled_placed_and_threaded_math_enclosures",
+    "catallax-measure measurement::budget_marks_use_actual_width_and_centroid_maximum_in_property_order",
+    "catallax-features loose_tips::a_tip_a_hair_off_its_axis_closes_and_weighs"
+   ]
+  },
+  {
+   "item": "The picture is closed and near the shape",
+   "proof": "Faces at poles, across seams and in mixed bodies",
+   "truth": "The mesh against the true surface; no open edge",
+   "tests": [
+    "catallax-app p5_display::the_tangent_junction_displays_one_closed_mesh",
+    "catallax-app p5_display::the_ordinary_application_build_displays_the_same_faces",
+    "catallax-app display_bounds::field_sphere_and_torus_charts_stay_within_display_bounds",
+    "catallax-mesh pole_caps::a_rim_close_by_a_pole_or_a_point_is_drawn_round_it",
+    "catallax-mesh pole_caps::a_corner_a_hair_off_its_pole_is_drawn_as_the_pole",
+    "catallax-mesh touching::a_hole_that_touches_the_edge_of_its_face_is_drawn",
+    "catallax-mesh touching::a_drawing_without_one_of_its_faces_is_not_closed",
+    "catallax-mesh step_ways::a_file_is_drawn_from_its_own_faces_as_its_true_solid"
+   ]
+  },
+  {
+   "item": "A view shows every edge once, and hidden ones as hidden",
+   "proof": "Cylinders, cones, balls and rings; parts of an assembly in front of each other",
+   "truth": "A judge that casts its own rays",
+   "tests": [
+    "catallax-app hidden_line_views::a_cylinder_seen_from_above_hides_the_back_of_its_bottom_circle_exactly",
+    "catallax-app hidden_line_views::cones_and_spheres_show_their_outline_and_hide_what_lies_behind",
+    "catallax-app hidden_line_views::torus_outlines_agree_with_an_independent_ray_march",
+    "catallax-app assembly_views::a_viewer_gets_each_parts_edges_once",
+    "catallax-app assembly_views::rings_hide_and_show_exactly_what_the_judge_sees",
+    "catallax-app assembly_views::scattered_parts_that_run_into_each_other_agree_with_the_judge",
+    "catallax-app inclined_sections::section_outside_body_reports_only_retained_topology"
+   ]
+  },
+  {
+   "item": "Gaps, clashes and contacts are told right",
+   "proof": "Parts apart, touching, seated and overlapping by a little, in any pose",
+   "truth": "Formulas, and counting of cells",
+   "tests": [
+    "catallax-app touching_contacts::every_kind_of_contact_in_every_pose",
+    "catallax-app touching_contacts::random_prisms_on_a_lattice_agree_with_counting",
+    "catallax-app touching_contacts::a_square_peg_that_fills_its_hole_touches_it",
+    "catallax-app contact_tolerance::the_tolerance_is_where_a_touch_ends",
+    "catallax-app any_arrangement::prisms_on_round_numbers_have_the_gap_of_their_outlines",
+    "catallax-measure solid_gap::turned_parallel_faces_answer_from_their_edges",
+    "catallax-measure entity::tests::straight_edges_answer_exact_oblique_angles_and_clamped_gaps"
+   ]
+  },
+  {
+   "item": "What is written reads elsewhere as the same part",
+   "proof": "STEP and IGES of rounds, drafts, walls, assemblies and spline sides; every step on the public parts saved and opened again",
+   "truth": "OpenCASCADE reads it valid with the right volume (`tools/step-regressions`, parts list)",
+   "tests": [
+    "catallax-app step_assembly::a_nested_assembly_round_trips_with_one_definition_per_part",
+    "catallax-app mixed_profiles::a_leaning_spline_part_and_its_mirror_image_are_exchanged",
+    "catallax-app mixed_profiles::a_part_with_several_closed_hollows_is_written_whole",
+    "catallax-import iges_exchange::exchange_cases_keep_structure_and_geometry_through_iges_export",
+    "catallax-iges contract::numbers_stay_readable_on_any_plane",
+    "catallax-features cuts_along_an_axis::halves_of_round_parts_are_drawn_saved_and_opened_whole"
+   ]
+  },
+  {
+   "item": "A part keeps its names after an edit and when opened again",
+   "proof": "Copies removed and put back, a split face, a saved body adopted by another process",
+   "truth": "The same recipe built from the start",
+   "tests": [
+    "catallax-app pattern_edit_sequence::deleted_and_reinserted_copies_keep_origins_and_match_fresh_replay",
+    "catallax-app pattern_edit_sequence::later_cut_splits_and_merges_hole_origins_like_fresh_replay",
+    "catallax-app handover::worker_build_and_mesh_can_be_adopted_with_warm_geometry_caches",
+    "catallax-app handover::numerical_admission_tolerance_checks_and_history_survive"
+   ]
+  },
+  {
+   "item": "Any number of threads gives the same answer",
+   "proof": "Clashes, gaps and Booleans at one, two and four threads",
+   "truth": "Each other",
+   "tests": [
+    "catallax-app clash_clearance::answers_and_work_are_the_same_at_every_thread_count",
+    "catallax-measure solid_gap::proven_stationary_pairs_answer_the_same_at_every_thread_count",
+    "catallax-field r7_bits::fixed_processor_bits_and_refusals"
+   ]
+  },
+  {
+   "item": "It answers or refuses in its time, and never crashes",
+   "proof": "Damaged files, forms that hold themselves, sizes at the ends of the number range",
+   "truth": "It ends, within the allowance given",
+   "tests": [
+    "catallax-import step_damage::damaged_files_of_every_form_are_answered",
+    "catallax-import step_kinds::a_form_that_holds_itself_is_left_out",
+    "catallax-import geometry_source::parameter_charts_evaluate_conics_sweeps_offsets_replicas_and_spindle_sheet",
+    "catallax-app resource_limits::huge_circle_finishes_under_process_caps",
+    "catallax-app resource_limits::fine_chord_drawings_finish_under_process_caps"
+   ]
+  }
+ ]
+}

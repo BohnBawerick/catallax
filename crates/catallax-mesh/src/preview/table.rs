@@ -866,7 +866,7 @@ impl Cell {
                 .map_err(|error| format!("{error:?}")),
             Route::Fitted => {
                 let chord = options.chord_tolerance.to_f64_nearest();
-                numerical::pass(&description(self, flag, chord), (false, 0.0), &options, dec)
+                numerical::pass(&description(self, flag, chord), (None, 0.0), &options, dec)
                     .map_err(|error| format!("{error:?}"))?
                     .ok_or_else(|| "left for a finer pass".into())
             }

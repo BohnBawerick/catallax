@@ -143,6 +143,8 @@ pub(in crate::tolerant::edit) enum Stay {
     Gone,
     /// It is a face of the solid.
     Kept,
+    /// It is one with its other side out.
+    Turned,
     /// It is one too, and nothing is left on its other side.
     Mouth,
     /// It is a face of what is left round the solid.
@@ -228,16 +230,26 @@ pub(in crate::tolerant::edit) fn arrange(
     // Where an edge goes through another face, or lies in it: how steeply, the
     // edge, the face and the place on the edge.
     let mut found: Vec<(f64, usize, usize, f64)> = Vec::new();
+    // The faces that each edge lies in beside those that it bounds.
+    let mut held: Vec<Vec<usize>> = vec![Vec::new(); sheets.edges.len()];
+    for &(edge, face) in laid {
+        held[edge].push(face);
+    }
     for edge in 0..sheets.edges.len() {
         let e = &sheets.edges[edge];
         let reach = JOIN + e.tol;
         let users: Vec<usize> = net.read.users[edge].iter().map(|u| u.0).collect();
-        if users.is_empty() {
+        if users.is_empty() && held[edge].is_empty() {
             continue;
         }
         let bounds = net.read.chords[edge].bounds.grown(reach);
         for face in 0..count {
-            if users.iter().any(|own| *own == face || apart(*own, face))
+            // An edge of a face that is apart from this one does not come to it. But a
+            // face that the edge only lies in may be a sheet that this one crosses, and
+            // their curve goes on through the edge.
+            if users.contains(&face)
+                || users.iter().any(|own| apart(*own, face))
+                    && held[edge].iter().all(|own| apart(*own, face))
                 || !bounds.meets(&net.read.boxes[face])
             {
                 continue;
@@ -480,7 +492,9 @@ pub(in crate::tolerant::edit) fn arrange(
             .map(|row| darts(row, &parts))
             .filter(|row| !row.is_empty())
             .collect();
-        let cuts: Vec<usize> = cuts.iter().copied().collect();
+        // A piece of the face's own boundary cuts nothing.
+        let own: BTreeSet<usize> = rows.iter().flatten().map(|d| d.piece).collect();
+        let cuts: Vec<usize> = cuts.difference(&own).copied().collect();
         dec.charge_work(1 + 4 * cuts.len() as u64)?;
         let found = regions(
             &net.read,
@@ -532,6 +546,12 @@ pub(in crate::tolerant::edit) fn arrange(
                 continue;
             }
             sources.push(face);
+            if stays == Stay::Turned {
+                let mut part = part;
+                part.turn_over();
+                out.faces.push(part);
+                continue;
+            }
             if stays == Stay::Kept {
                 let mut other = part.clone();
                 other.turn_over();
@@ -572,9 +592,9 @@ pub(in crate::tolerant::edit) fn arrange(
         if let Some(piece) = open_edge(&round) {
             return Err(open_at(pieces[piece].middle()));
         }
-        finish(&mut round, dec)?;
+        finish(&mut round, &[sheets], dec)?;
     }
-    finish(&mut out, dec)?;
+    finish(&mut out, &[sheets], dec)?;
     Ok(Some(Arranged {
         solid: out,
         sources,

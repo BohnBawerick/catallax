@@ -3,7 +3,7 @@
 
     python make_parts.py OUT            (needs cadquery-ocp 8.0.1.1)
 
-OUT gets the STEP files and made.jsonl. Three families:
+OUT gets the STEP files and made.jsonl. The families:
 
   walls  17 parts of the kinds a hollow meets
   pole   balls, cones and domes cut through, or beside, a point where a
@@ -11,12 +11,20 @@ OUT gets the STEP files and made.jsonl. Three families:
   cut    66 Booleans with balls, plain and as splines, and a dented spline
          plate as tool and as part
   e      spline ellipsoids and spheroids as cutting tools, volumes by formula
+  crease a grooved bar whose side is one surface with corners, volume by formula
+  axis   a tube and a bored cone turned in space and cut by a plane that holds
+         their axis to the last digits only, volumes by formula
+  touch  a turned plate whose bore just touches the floor of its pocket, with axes
+         of five digits, and two cones base to base with their corners moved by
+         0.000003 mm, volumes by formula
 """
+from fractions import Fraction
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import sys
 
@@ -34,7 +42,7 @@ from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakeHalfSpace, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol,
                              BRepPrimAPI_MakeSphere)
-from OCP.Geom import Geom_BSplineSurface
+from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
 from OCP.GeomAPI import GeomAPI_Interpolate, GeomAPI_PointsToBSpline
 from OCP.GProp import GProp_GProps
 from OCP.Message import Message, Message_Printer
@@ -43,7 +51,7 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Elips, gp_GTrsf, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec, gp_XYZ
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Elips, gp_GTrsf, gp_Pln, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec, gp_XYZ
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 
 P = gp_Pnt
@@ -270,6 +278,109 @@ def dented(width, height, at, i, j, depth, up, n=24):
     return shape
 
 
+def grooved():
+    """A long bar with a shallow groove, whose whole side is one surface with sharp
+    corners in it, and its volume by formula."""
+    # By radius and height.
+    side = [(20.0, 0.0), (20.0, 51.0), (19.8, 51.2), (19.8, 51.4), (20.0, 51.6), (20.0, 100.0)]
+    poles = Array1_gp_Pnt(1, len(side))
+    knots, mults = Array1_double(1, len(side)), Array1_int(1, len(side))
+    along = 0.0
+    for k, (r, z) in enumerate(side):
+        along += math.dist(side[max(k - 1, 0)], side[k])
+        poles.SetValue(k + 1, P(r, 0, z))
+        knots.SetValue(k + 1, along)
+        mults.SetValue(k + 1, 2 if k in (0, len(side) - 1) else 1)
+    profile = BRepBuilderAPI_MakeEdge(Geom_BSplineCurve(poles, knots, mults, 1)).Edge()
+    bar = turned([profile, line((20, 0, 100), (0, 0, 100)), line((0, 0, 100), (0, 0, 0)),
+                  line((0, 0, 0), (20, 0, 0))])
+    return bar, sum(math.pi * (z - y) * (q * q + q * r + r * r) / 3
+                    for (q, y), (r, z) in zip(side, side[1:]))
+
+
+def product(a, b):
+    """One turn after another, as quaternions."""
+    w, x, y, z = a
+    s, t, u, v = b
+    return (w*s - x*t - y*u - z*v, w*t + x*s + y*v - z*u, w*u - x*v + y*s + z*t, w*v + x*u - y*t + z*s)
+
+
+def round_parts():
+    """Each part with the cuts to make: a half on either side of a plane along the
+    axis, and a slot along the tube. The plane leans off the axis by so little that
+    its ellipses are up to 1e16 mm long."""
+    turn, foot = (7, 2, -3, 5), tuple(map(Fraction, ('31.7', '-12.3', '8.9')))
+
+    def turned_by(q, v):
+        _, *moved = product(product(q, (0, *v)), (q[0], *(-c for c in q[1:])))
+        return [Fraction(c) / sum(k * k for k in q) for c in moved]
+
+    def placed(shape):
+        move = gp_Trsf()
+        w, x, y, z = (c / math.sqrt(sum(k * k for k in turn)) for c in turn)
+        move.SetRotation(gp_Quaternion(x, y, z, w))
+        move.SetTranslationPart(gp_Vec(*map(float, foot)))
+        return BRepBuilderAPI_Transform(shape, move, True).Shape()
+
+    def digits(value):
+        whole = round(abs(value) * 10**30)
+        return f"{'-' if value < 0 else ''}{whole // 10**30}.{whole % 10**30:030d}"
+
+    def step(kind, height, size, low, *turns):
+        """A block with its low corner at `low`, turned about the middle of the axis."""
+        q = turn
+        for one in turns:
+            q = product(q, one)
+        at = [a + b + c for a, b, c in zip(foot, turned_by(turn, (0, 0, Fraction(height, 2))), turned_by(q, low))]
+        return [{'id': 'tool', 'op': 'block', 'size': [number(v) for v in size],
+                 'pose': {'rotation': [digits(Fraction(c)) for c in q], 'translation': [digits(c) for c in at]}},
+                {'id': 'cut', 'op': 'boolean', 'kind': kind, 'target': 'part', 'tool': 'tool'}]
+
+    def half(kind, height, lean):
+        return step(kind, height, (200, 200, 200), (-100, -100, 0), (1, 0, Fraction(lean) / 2, 0), (1, 0, 1, 0))
+
+    def across(y):
+        return (y * math.sqrt(225 - y * y) + 225 * math.asin(y / 15)) / 2 - 12 * y
+
+    tube = math.pi * (15**2 - 10**2) * 40
+    yield ('tube', placed(cut(cylinder((0, 0, 0), 15, 40), cylinder((0, 0, -1), 10, 50))), {
+        'half': half('intersect', 40, '1e-15'), 'other-half': half('subtract', 40, '1e-12'),
+        'slot': step('subtract', 40, (20, 4, 100), (12, -2, -50), (1, Fraction('1e-12') / 2, 0, 0)),
+    }, {'open': tube, 'half': tube / 2, 'other-half': tube / 2, 'slot': tube - 40 * (across(2) - across(-2))})
+    sleeve = math.pi * 20 * ((12**2 + 12 * 8 + 8**2) / 3 - 3**2)
+    yield ('sleeve', placed(cut(cone((0, 0, 0), 12, 8, 20), cylinder((0, 0, -1), 3, 30))), {
+        'half': half('intersect', 20, '1e-15'), 'other-half': half('subtract', 20, '1e-9'),
+    }, {'open': sleeve, 'half': sleeve / 2, 'other-half': sleeve / 2})
+
+
+def touching():
+    """Parts whose faces come to one place with two corners, or a hair beside a pole."""
+    turn = gp_Trsf()
+    turn.SetRotation(gp_Quaternion(3 / math.sqrt(39), -1 / math.sqrt(39), 5 / math.sqrt(39), 2 / math.sqrt(39)))
+    turn.SetTranslationPart(gp_Vec(31.7, -12.3, 8.9))
+    plate = cut(box((0, 0, 0), (50, 36, 20)), box((12, 8, 8), (26, 20, 20)))
+    bore = BRepPrimAPI_MakeCylinder(gp_Ax2(P(25, -5, 12), gp_Dir(0, 1, 0)), 4, 50).Shape()
+    text = step_text(BRepBuilderAPI_Transform(cut(plate, bore), turn, True).Shape())
+    text = re.sub(r"(DIRECTION\('',\()([^)]*)", lambda found: found[1] + ','.join(
+        f'{float(value):.5f}' for value in found[2].split(',')), text)
+    yield 'touch-bore', text, 50 * 36 * 20 - 26 * 20 * 12 - math.pi * 4**2 * 16
+
+    text = step_text(fuse(cone((0, 0, 0), 10, 0, 20), cone((0, 0, -12), 0, 10, 12)))
+    corners = set(re.findall(r"VERTEX_POINT\('',#(\d+)\)", text))
+
+    chance = random.Random(2)
+
+    def moved(found):
+        """Each corner its own way. Moved all one way, they stay where edges cross no pole."""
+        if found[1] not in corners:
+            return found[0]
+        way = [chance.gauss(0, 1) for _ in range(3)]
+        at = (float(value) + 3e-6 * by / math.hypot(*way) for value, by in zip(found[2].split(','), way))
+        return f"#{found[1]} = CARTESIAN_POINT('',({','.join(f'{value:.12f}' for value in at)}))"
+    text = re.sub(r"#(\d+) = CARTESIAN_POINT\('',\(([^)]*)\)\s*\)", moved, text)
+    yield 'touch-tip', text, math.pi * 10**2 * (20 + 12) / 3
+
+
 STILL = ['1', '0', '0', '0']
 # The control each dented plate has pushed in.
 DENTS = [(3, 3), (7, 4), (12, 12), (17, 6), (5, 16), (20, 20), (9, 9), (15, 3), (2, 12), (21, 8), (12, 4), (6, 11)]
@@ -485,6 +596,15 @@ def main():
         out.part(f'd-plate-{k}', file=out.file(f'd-plate-{k}', step_text(plate)))
     for name, shape, steps, truth in ellipsoids():
         out.part(f'e-{name}', file=out.file(f'e-{name}', step_text(shape)), steps=steps, truth=truth)
+    bar, volume = grooved()
+    # Its drawing once took minutes, or left the side out.
+    out.part('crease-turned', file=out.file('crease-turned', step_text(bar)), steps={'open': None},
+             chord='0.01', truth={'open': volume}, work=2_000_000)
+    for name, shape, steps, truth in round_parts():
+        out.part(f'axis-{name}', file=out.file(f'axis-{name}', step_text(shape)), steps={'open': None, **steps},
+                 truth=truth, chord='0.01')
+    for name, text, solid in touching():
+        out.part(name, file=out.file(name, text), steps={'open': None}, truth={'open': solid}, chord='0.01')
     for case in cuts():
         write_cut(out, *case)
     (out.folder / 'made.jsonl').write_text(''.join(json.dumps(line) + '\n' for line in out.lines))

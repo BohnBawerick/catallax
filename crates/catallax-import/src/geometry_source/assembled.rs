@@ -66,12 +66,19 @@ impl Units {
                             write(graph, values, depth + 1, out);
                         }
                     }
-                    Param::List(values) | Param::Typed(_, values) => {
-                        write(graph, values, depth, out);
+                    Param::List(values) => write(graph, values, depth, out),
+                    Param::Typed(typed) => write(graph, &typed.1, depth, out),
+                    Param::Number(number) => {
+                        out.push(' ');
+                        out.push_str(&number.text());
                     }
-                    Param::Number(text) | Param::Str(text) | Param::Enum(text) => {
+                    Param::Str(text) => {
                         out.push(' ');
                         out.push_str(text);
+                    }
+                    Param::Enum(name) => {
+                        out.push(' ');
+                        out.push_str(name);
                     }
                     Param::Unset | Param::Derived => out.push('-'),
                 }
@@ -633,6 +640,10 @@ impl ParsedStep {
                 // A tolerance of the numbers as they were.
                 written_tolerance: written_tolerance.filter(|_| !rescaled),
                 assembly: places || self.source.assembly,
+                marks: self
+                    .source
+                    .marks
+                    .carried(groups.iter().map(|group| &group.becomes)),
                 ..(*self.source).clone()
             }),
         })
@@ -667,7 +678,7 @@ impl Placing<'_> {
                         pending.push(curve);
                         continue;
                     }
-                    let own = |(kind, _): &(String, Vec<Param>)| {
+                    let own = |(kind, _): &(Name, Vec<Param>)| {
                         kind == "PCURVE" || kind.ends_with("_REPLICA")
                     };
                     let angles = group.motion.angle != Rational::one();
@@ -867,8 +878,8 @@ impl Placing<'_> {
         let trims = self.graph.get_mut(&id);
         if let Some(Param::List(trims)) = trims.and_then(|e| slot(e, "TRIMMED_CURVE", index)) {
             for trim in trims {
-                if let Param::Typed(_, values) = trim
-                    && let [value] = values.as_mut_slice()
+                if let Param::Typed(typed) = trim
+                    && let [value] = typed.1.as_mut_slice()
                 {
                     *value = real(&(&decode::number(value, id)? * by));
                 }
@@ -1032,7 +1043,7 @@ impl Placing<'_> {
             parts: vec![(
                 AXES.into(),
                 vec![
-                    Param::Str(String::new()),
+                    Param::Str("".into()),
                     origin,
                     Param::Ref(axis),
                     Param::Ref(reference),
@@ -1312,7 +1323,7 @@ impl Placing<'_> {
                 parts: vec![(
                     AXES.into(),
                     vec![
-                        Param::Str(String::new()),
+                        Param::Str("".into()),
                         Param::Ref(origin),
                         Param::Unset,
                         Param::Unset,
@@ -1352,7 +1363,7 @@ impl Placing<'_> {
             entity.parts = vec![(RELATED.into(), args)];
         }
         for ends in mapped.values() {
-            let text = || Param::Str(String::new());
+            let text = || Param::Str("".into());
             let mut args = vec![text(), text()];
             args.extend(ends.iter().map(|&id| Param::Ref(id)));
             self.add(Entity {

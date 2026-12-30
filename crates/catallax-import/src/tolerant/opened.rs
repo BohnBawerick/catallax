@@ -1081,7 +1081,10 @@ mod tests {
             with_operation_budget(work, ask)
         };
         let (poor, _) = ask(1);
-        assert_eq!(poor.unwrap_err().code, "numbers.operation-budget");
+        assert_eq!(
+            Refusal::from(poor.unwrap_err()).code,
+            "numbers.operation-budget"
+        );
         assert!(opened.bodies[0].solid.get().is_none());
         let (first, work) = ask(n::DEFAULT_WORK);
         first.unwrap();

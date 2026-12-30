@@ -352,10 +352,8 @@ fn span(
     let mut feet = [0.0; 2];
     for (foot, end) in feet.iter_mut().zip(ends) {
         dec.charge_work(1)?;
-        *foot = form
-            .nearest(whole(form, end), end, || true)
-            .ok_or_else(|| broken(name, "no point of its curve is near its end"))?
-            .t;
+        *foot = foot_of(form, end)
+            .ok_or_else(|| broken(name, "no point of its curve is near its end"))?;
     }
     let extent = rules::Extent {
         turn: form.period().filter(|_| form.limits().is_none()),
@@ -384,6 +382,19 @@ fn span(
         places: 0,
         off,
     })
+}
+
+/// Where a curve comes nearest to an end of an edge on it. Most splines end where their
+/// edge does, which is seen without the search and what a curve keeps for it.
+fn foot_of(form: &CurveForm, end: V) -> Option<f64> {
+    let own = form.limits().into_iter().flatten();
+    let at_end = |t: &f64| {
+        let p = form.point(*t);
+        (0..3).all(|i| (p[i] - end[i]).abs() <= form.rounding(p))
+    };
+    own.into_iter()
+        .find(at_end)
+        .or_else(|| Some(form.nearest(whole(form, end), end, || true)?.t))
 }
 
 fn form_of<'a>(

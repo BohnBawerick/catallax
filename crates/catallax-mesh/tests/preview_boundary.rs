@@ -120,11 +120,11 @@ fn a_ball_has_no_dents() {
         rod("shank", ["4", "20"], UPRIGHT, middle),
         ball("low", "4", UPRIGHT, middle),
         ball("high", "4", UPRIGHT, ["0", "0", "20"]),
-        with("one", "unite", "shank", "low"),
-        with("part", "unite", "one", "high"),
+        with("one", "union", "shank", "low"),
+        with("part", "union", "one", "high"),
     ];
     let mut slot = ended.to_vec();
-    slot[4] = with("tool", "unite", "one", "high");
+    slot[4] = with("tool", "union", "one", "high");
     slot.push(block("whole", r#""10","20","40""#, r#""1","-10","-10""#));
     slot.push(with("part", "subtract", "whole", "tool"));
     let parts = [

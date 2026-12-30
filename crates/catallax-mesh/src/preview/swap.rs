@@ -93,6 +93,16 @@ pub(super) fn swap_sides(
         {
             continue;
         }
+        // Three points of the boundary in a row make no triangle. Where the face runs out
+        // flat on its neighbour, it would lie in the neighbour itself.
+        let outer = |from: Corner, to: Corner| {
+            sides
+                .get(&ends(from.mesh, to.mesh))
+                .is_some_and(|places| places.len() == 1)
+        };
+        if [a, b].iter().any(|end| outer(c, *end) && outer(*end, d)) {
+            continue;
+        }
         let Some(crossing) = Crossing::of([[a, b], [c, d]].map(|side| side.map(|end| end.at)))
         else {
             continue;
@@ -174,7 +184,6 @@ impl Piece {
 
 /// Two sides that cross, seen square to both.
 struct Crossing {
-    out: P,
     /// Where they cross, as a part of each.
     parts: [f64; 2],
     /// How far the second is over the first there.
@@ -193,7 +202,6 @@ impl Crossing {
         }
         let long = square.sqrt();
         Some(Self {
-            out: out.map(|x| x / long),
             parts,
             rise: dot(between, out) / long,
         })

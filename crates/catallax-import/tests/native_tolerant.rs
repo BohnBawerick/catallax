@@ -872,6 +872,53 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
     }
 }
 
+/// A countersink whose rim touches the plate's edge at a vertex between two
+/// collinear lines. OpenCASCADE 8.0.1 calls the top face's two wires
+/// intersecting where it finds the touch at the end of the closed rim, and
+/// reads the solid as valid once the rim is two edges.
+#[test]
+fn a_rim_touching_the_boundary_beside_it_is_written_as_two_halves() {
+    let source = include_str!("fixtures/countersink-touching-its-edge.step");
+    let native = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let edges = |bytes: &[u8]| {
+        let dec = &mut Decider::default();
+        let parsed = ParsedStep::read(bytes, dec).unwrap();
+        let mut edges = Vec::new();
+        for entity in parsed.entities() {
+            if parsed.entity_types(entity).unwrap().contains(&"EDGE_CURVE")
+                && let Topology::Edge {
+                    vertices, curve, ..
+                } = parsed.topology(entity, dec).unwrap()
+            {
+                edges.push((vertices, curve));
+            }
+        }
+        let closed = edges.iter().filter(|([start, end], _)| start == end);
+        let curves = edges.iter().map(|(_, curve)| curve);
+        [
+            edges.len(),
+            closed.count(),
+            curves.collect::<std::collections::BTreeSet<_>>().len(),
+        ]
+    };
+    assert_eq!(edges(source.as_bytes()), [16, 2, 16]);
+    let file = native.export_body(0, &mut Decider::default()).unwrap();
+    // The countersink's floor meets nothing but its seam, and stays one edge.
+    // Each half of the rim has traces of its own: a reader finds both ends of
+    // a trace that goes once round the cone in the same place.
+    assert_eq!(edges(file.bytes()), [17, 1, 17]);
+    catallax_step::check_seams(file.bytes()).expect("a face copy for each half");
+    let opened = open(std::str::from_utf8(file.bytes()).unwrap());
+    assert_eq!(opened.bodies().len(), 1);
+    assert_ne!(opened.bodies()[0].tier(), Tier::SurfaceBody);
+}
+
 /// The faces, edges, vertices and shells of a file's one body, which opens as a
 /// tolerant solid, and the bytes it is saved as.
 fn counts_and_saved(source: &str) -> ([usize; 4], String) {

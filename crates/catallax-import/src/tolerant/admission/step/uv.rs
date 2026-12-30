@@ -48,7 +48,7 @@ fn reader_branch(first: f64, period: f64) -> f64 {
 
 /// Trace points with their knots moved onto the reader's branch of a closed
 /// curve's period, unless the move would stop the knots increasing.
-fn on_reader_branch(mut points: Vec<([f64; 2], f64)>, period: Option<f64>) -> Vec<([f64; 2], f64)> {
+fn on_reader_branch(mut points: Points, period: Option<f64>) -> Points {
     let Some(period) = period else {
         return points;
     };
@@ -64,6 +64,29 @@ fn on_reader_branch(mut points: Vec<([f64; 2], f64)>, period: Option<f64>) -> Ve
         points = shifted;
     }
     points
+}
+
+/// Points of a polygonal trace with their knots.
+type Points = Vec<([f64; 2], f64)>;
+
+/// A trace as built: a polygon still to be written, or a curve that is.
+enum Trace {
+    Polygon(Points),
+    Written(u64),
+}
+
+/// A polygonal trace cut in two at a parameter. `None` where the parameter is
+/// not inside it.
+fn cut_at(points: &[([f64; 2], f64)], at: f64) -> Option<[Points; 2]> {
+    let next = points.partition_point(|&(_, knot)| knot <= at);
+    let (&(a, from), &(b, to)) = (points.get(next.checked_sub(1)?)?, points.get(next)?);
+    let middle = (interpolate(a, b, (at - from) / (to - from)), at);
+    let mut before = points[..next].to_vec();
+    if from < at {
+        before.push(middle);
+    }
+    let after = [&[middle], &points[next..]].concat();
+    (before.len() > 1).then_some([before, after])
 }
 
 fn number(value: f64) -> Result<Param, Error> {
@@ -420,6 +443,50 @@ impl<'a> Writer<'a> {
             .filter(|period| period.is_finite() && *period > 0.0))
     }
 
+    /// A point inside a closed circle or ellipse edge, to cut it at, and its
+    /// written parameter. A reader takes a half's parameters from its two
+    /// vertices, each half's start in `[0, period)`, so both halves stay on
+    /// the traces written for them only where the cut comes before the
+    /// period's end. `None` where the edge starts too close to that end.
+    pub(super) fn middle(
+        &self,
+        builder: &Builder<'_>,
+        original: u64,
+        trim: &NativeTrim,
+        dec: &mut Decider,
+    ) -> Result<Option<(Vec3, f64)>, Error> {
+        let scale = self.import.source_unit_factors()[1];
+        let Some(curve) = self.import.native_curve(original) else {
+            return Ok(None);
+        };
+        if self
+            .written_period(builder, original, scale, dec)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let period = curve.angular_period();
+        let [first, last] = [trim.samples.first(), trim.samples.last()]
+            .map(|sample| sample.expect("finite trace").curve.parameters[0]);
+        if ((last - first).abs() / period - 1.).abs() > 1e-8 {
+            return Ok(None);
+        }
+        let start = first.min(last);
+        let start = (start - reader_branch(start, period)).max(0.);
+        if period - start < 1e-3 * period {
+            return Ok(None);
+        }
+        let middle = 0.5 * (start + period);
+        let point = curve.sample(curve.location(middle)?, dec)?;
+        Ok(point
+            .point_mm
+            .map(Rational::from_f64_exact)
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .and_then(|point| point.try_into().ok())
+            .map(|point| (point, middle * scale)))
+    }
+
     /// The end of a closed edge's trace that goes once round a periodic
     /// surface, moved onto exactly one period from the trace's start. Both
     /// ends come from the one vertex but are projected separately, so they
@@ -488,11 +555,12 @@ impl<'a> Writer<'a> {
     /// parameter, on one latitude. They come from the one vertex but are
     /// projected separately, and where they differ by as little as 1e-14 a
     /// reader can find the face's wire crossing itself where other traces
-    /// meet the vertex. Of the two sampled latitudes, the one nearer the
-    /// surface foot point of the curve's start is kept. A band's rims are
-    /// left to the band.
+    /// meet the vertex. The latitude is the one at which the traces beside it
+    /// in its boundary meet the vertex. With no such trace, it is the sampled
+    /// one nearer the surface foot point of the curve's start. A band's rims
+    /// are left to the band.
     fn level_whole_turn(
-        &self,
+        &mut self,
         edge: &super::super::super::TolerantEdge,
         original: u64,
         surface_id: u64,
@@ -514,16 +582,26 @@ impl<'a> Writer<'a> {
                 .surface
                 .parameters,
         );
-        if kept_latitude(first[1], last[1], first[1]).is_none() {
+        if !one_latitude(first[1], last[1]) {
             return Ok(None);
         }
-        let Some(surface) = self.import.native_surface(surface_id) else {
+        let import = self.import;
+        let Some(surface) = import.native_surface(surface_id) else {
             return Ok(None);
         };
         let Some(period) = surface.periods()[0] else {
             return Ok(None);
         };
         if ((last[0] - first[0]).abs() / period - 1.).abs() > 1e-8 {
+            return Ok(None);
+        }
+        let met = met_latitude(self.face_trims(&trim.face), trim, period)
+            .filter(|&latitude| one_latitude(first[1], latitude));
+        if let Some(latitude) = met {
+            let level = [first[1], last[1]].map(f64::to_bits) == [latitude.to_bits(); 2];
+            return Ok((!level).then_some([[first[0], latitude], [last[0], latitude]]));
+        }
+        if first[1].to_bits() == last[1].to_bits() {
             return Ok(None);
         }
         let Some((foot, _, _)) = self.rim_foot(surface, original, trim, first, period, dec)? else {
@@ -609,14 +687,13 @@ impl<'a> Writer<'a> {
     }
 
     fn reconstructed(
-        &mut self,
-        builder: &mut Builder<'_>,
+        &self,
+        builder: &Builder<'_>,
         original: u64,
-        surface_id: u64,
         trim: &NativeTrim,
         ends: [Option<[f64; 2]>; 2],
         dec: &mut Decider,
-    ) -> Result<u64, Error> {
+    ) -> Result<Points, Error> {
         let first = trim.samples.first().expect("finite trace");
         let last = trim.samples.last().expect("finite trace");
         let width = last.curve.parameters[0] - first.curve.parameters[0];
@@ -644,8 +721,7 @@ impl<'a> Writer<'a> {
             })
             .collect();
         let period = self.written_period(builder, original, scale, dec)?;
-        let points = on_reader_branch(points, period);
-        self.spline(builder, surface_id, points.into_iter())
+        Ok(on_reader_branch(points, period))
     }
 
     /// A band rim's trace ends as written, where the band moved them onto the
@@ -837,13 +913,13 @@ impl<'a> Writer<'a> {
 
     fn affine(
         &mut self,
-        builder: &mut Builder<'_>,
+        builder: &Builder<'_>,
         edge: &super::super::super::TolerantEdge,
         original: u64,
         surface_id: u64,
         trim: &NativeTrim,
         dec: &mut Decider,
-    ) -> Result<Option<u64>, Error> {
+    ) -> Result<Option<Points>, Error> {
         let end = self.whole_turn_end(edge, original, surface_id, trim, dec)?;
         let import = self.import;
         let Some(curve) = import.native_curve(original) else {
@@ -932,11 +1008,6 @@ impl<'a> Writer<'a> {
             endpoints.reverse();
         }
         let period = self.written_period(builder, original, scale, dec)?;
-        let pcurve = self.spline(
-            builder,
-            surface_id,
-            on_reader_branch(endpoints, period).into_iter(),
-        )?;
         self.checks.push(SampledCheck {
             body: trim.body.clone(),
             scope: format!("{}:{}", trim.face, edge.name),
@@ -945,7 +1016,7 @@ impl<'a> Writer<'a> {
             maximum_residual_mm: maximum,
             converged: trim.samples.len(),
         });
-        Ok(Some(pcurve))
+        Ok(Some(on_reader_branch(endpoints, period)))
     }
 
     /// Whether the boundary of a face cannot be drawn in its parameters: two edges part
@@ -967,7 +1038,7 @@ impl<'a> Writer<'a> {
         let import = self.import;
         let mut over = false;
         if let Some(surface) = import.native_surface(surface) {
-            let trims = self.faces.get(face).map_or(&[][..], Vec::as_slice);
+            let trims = self.face_trims(face);
             for trim in trims {
                 let edge = (trim.edge.strip_prefix('#')).and_then(|id| id.parse().ok());
                 let curve = match edge {
@@ -986,14 +1057,25 @@ impl<'a> Writer<'a> {
         Ok(over)
     }
 
+    /// The traces of a face of the body.
+    fn face_trims(&self, face: &str) -> &[&'a NativeTrim] {
+        self.faces.get(face).map_or(&[], Vec::as_slice)
+    }
+
+    /// The curves of an edge with its traces, one for the whole edge or two in
+    /// the order of its parameter where it is cut at `cut`. A reader finds an
+    /// end of a half by projecting it to the half's trace. A trace once round
+    /// a surface has its first and last points in one place, so each half gets
+    /// its own part of it. A trace that is no polygon serves both.
     pub(super) fn edge_geometry(
         &mut self,
         builder: &mut Builder<'_>,
         edge: &super::super::super::TolerantEdge,
         original: u64,
         trims: &[&NativeTrim],
+        cut: Option<f64>,
         dec: &mut Decider,
-    ) -> Result<u64, Error> {
+    ) -> Result<Vec<u64>, Error> {
         // Each emitted topology edge belongs to one body and only its uses.
         if trims.len() > 2 {
             return Err(invalid(
@@ -1001,13 +1083,15 @@ impl<'a> Writer<'a> {
                 "one body's edge has more than two pcurve associations",
             ));
         }
-        let mut associated = Vec::with_capacity(trims.len());
+        let mut associated = vec![Vec::new(); 1 + usize::from(cut.is_some())];
         let mut surfaces = Vec::with_capacity(trims.len());
         let mut all_pcurves = true;
         for trim in trims {
             if let Some(&ball) = self.balls.get(&trim.face) {
                 surfaces.push(ball);
-                associated.push(ball);
+                for half in &mut associated {
+                    half.push(ball);
+                }
                 all_pcurves = false;
                 continue;
             }
@@ -1019,54 +1103,73 @@ impl<'a> Writer<'a> {
                 None
             } else if edge.redrawn {
                 self.drawn(builder, edge, surface, trim, dec)?
+                    .map(Trace::Written)
             } else if let Some(projected) = &trim.projected {
-                Some(self.projected(builder, surface, projected)?)
+                Some(Trace::Written(self.projected(builder, surface, projected)?))
             } else if let Some(copy) = &trim.reparametrised {
-                Some(self.reparametrised(builder, original, surface, trim, copy, dec)?)
+                Some(Trace::Written(self.reparametrised(
+                    builder, original, surface, trim, copy, dec,
+                )?))
             } else if trim.reconstructed {
                 let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
                 let ends = match self.level_whole_turn(edge, original, surface, trim, end, dec)? {
                     Some([first, last]) => [Some(first), Some(last)],
                     None => [None, end],
                 };
-                Some(self.reconstructed(builder, original, surface, trim, ends, dec)?)
+                Some(Trace::Polygon(
+                    self.reconstructed(builder, original, trim, ends, dec)?,
+                ))
             } else {
                 match self.affine(builder, edge, original, surface, trim, dec)? {
-                    None if trim.source_pcurve.is_none() => {
-                        self.fitted(builder, edge, original, surface, trim, dec)?
-                    }
-                    other => other,
+                    None if trim.source_pcurve.is_none() => self
+                        .fitted(builder, edge, original, surface, trim, dec)?
+                        .map(Trace::Written),
+                    other => other.map(Trace::Polygon),
                 }
             };
-            associated.push(match curve {
-                Some(curve) => curve,
-                None => match trim.source_pcurve {
-                    Some(curve) => curve,
-                    None => {
-                        all_pcurves = false;
-                        surface
+            let whole = match curve {
+                Some(Trace::Polygon(points)) => {
+                    if let Some(halves) = cut.and_then(|at| cut_at(&points, at)) {
+                        for (half, points) in associated.iter_mut().zip(halves) {
+                            half.push(self.spline(builder, surface, points.into_iter())?);
+                        }
+                        continue;
                     }
-                },
-            });
+                    self.spline(builder, surface, points.into_iter())?
+                }
+                Some(Trace::Written(curve)) => curve,
+                None => trim.source_pcurve.unwrap_or_else(|| {
+                    all_pcurves = false;
+                    surface
+                }),
+            };
+            for half in &mut associated {
+                half.push(whole);
+            }
         }
         let basis = self.basis_curve(builder, original, 0, dec)?;
-        if associated.is_empty() {
-            return Ok(basis);
-        }
         let seam = all_pcurves
             && trims.len() == 2
             && trims[0].face == trims[1].face
             && surfaces.len() == 2
             && surfaces[0] == surfaces[1];
-        builder.add(
-            if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
-            vec![
-                text("native sampled UV"),
-                reference_to(basis),
-                references(associated),
-                Param::Enum("CURVE_3D".into()),
-            ],
-        )
+        associated
+            .into_iter()
+            .map(|associated| {
+                if associated.is_empty() {
+                    return Ok(basis);
+                }
+                builder.add(
+                    if seam { "SEAM_CURVE" } else { "SURFACE_CURVE" },
+                    vec![
+                        text("native sampled UV"),
+                        reference_to(basis),
+                        references(associated),
+                        Param::Enum("CURVE_3D".into()),
+                    ],
+                )
+            })
+            .collect()
     }
 }
 
@@ -1171,11 +1274,37 @@ fn parts_at_a_pole(
     Ok(false)
 }
 
+/// Whether two latitudes are near enough to be one vertex's.
+fn one_latitude(a: f64, b: f64) -> bool {
+    (b - a).abs() <= 1e-8 * a.abs().max(1.)
+}
+
+/// The latitude at which the traces beside a whole-turn trace meet its vertex:
+/// where the next one in its boundary starts, or else where the one before
+/// ends. Another whole-turn trace settles nothing, since it is levelled too.
+fn met_latitude(face: &[&NativeTrim], trim: &NativeTrim, period: f64) -> Option<f64> {
+    let boundary = || {
+        face.iter()
+            .filter(|other| other.boundary == trim.boundary && other.body == trim.body)
+    };
+    let count = boundary().map(|other| other.use_index + 1).max()?;
+    let beside = |index: usize| {
+        let other = boundary().find(|other| other.use_index == index)?;
+        let ends =
+            [other.samples.first()?, other.samples.last()?].map(|sample| sample.surface.parameters);
+        (other.edge != trim.edge && (ends[1][0] - ends[0][0]).abs() < 0.5 * period).then_some(ends)
+    };
+    let at = trim.use_index;
+    beside((at + 1) % count)
+        .map(|[first, _]| first[1])
+        .or_else(|| beside((at + count - 1) % count).map(|[_, last]| last[1]))
+}
+
 /// The latitude both ends of a closed whole-turn trace take: of the two
 /// sampled ones, the one nearer `foot`. `None` where they already agree, or
 /// lie too far apart to be one vertex's.
 fn kept_latitude(first: f64, last: f64, foot: f64) -> Option<f64> {
-    if first.to_bits() == last.to_bits() || (last - first).abs() > 1e-8 * first.abs().max(1.) {
+    if first.to_bits() == last.to_bits() || !one_latitude(first, last) {
         return None;
     }
     Some(if (first - foot).abs() <= (last - foot).abs() {
@@ -1188,6 +1317,7 @@ fn kept_latitude(first: f64, last: f64, foot: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tolerant::{admission::UvSample, native::NativeLocation};
     use std::f64::consts::TAU;
 
     #[test]
@@ -1202,6 +1332,75 @@ mod tests {
         assert_eq!(kept_latitude(first, first, foot), None);
         // Ends a millimetre apart are not one vertex's latitude.
         assert_eq!(kept_latitude(1., 1.001, 1.), None);
+    }
+
+    /// A trace over `[from, to]`, as one use of `edge`.
+    fn trace(edge: &str, use_index: usize, [from, to]: [[f64; 2]; 2]) -> NativeTrim {
+        let sample = |parameters| UvSample {
+            fraction: 0.,
+            curve: NativeLocation {
+                chart: 0,
+                parameters: [0.; 2],
+            },
+            surface: NativeLocation {
+                chart: 0,
+                parameters,
+            },
+            residual_mm: 0.,
+            vertex_residual_mm: None,
+            converged: true,
+        };
+        NativeTrim {
+            body: "#1".into(),
+            face: "#2".into(),
+            boundary: 0,
+            use_index,
+            edge: edge.into(),
+            forward: true,
+            source_pcurve: None,
+            samples: vec![sample(from), sample(to)],
+            reconstructed: false,
+            projected: None,
+            reparametrised: None,
+        }
+    }
+
+    #[test]
+    fn a_whole_turn_takes_the_latitude_its_neighbours_meet() {
+        // ABC 00009392: both ends of a circle's trace on a cylinder lay 5.1e-13
+        // from the latitude at which the seam beside it met their vertex.
+        let (level, met) = (-0.137_867_965_644_035_73, -0.137_867_965_643_525_7);
+        let circle = trace("#3", 0, [[0., level], [TAU, level]]);
+        let down = trace("#4", 1, [[TAU, met], [TAU, -1.]]);
+        let low = trace("#5", 2, [[TAU, -1.], [0., -1.]]);
+        let up = trace("#4", 3, [[0., -1.], [0., met]]);
+        let face = [&circle, &down, &low, &up];
+        assert_eq!(met_latitude(&face, &circle, TAU), Some(met));
+        // The one before it serves where the next goes once round as well.
+        let round = trace("#6", 1, [[0., level], [TAU, level]]);
+        let face = [&circle, &round, &low, &up];
+        assert_eq!(met_latitude(&face, &circle, TAU), Some(met));
+        // Alone in its boundary, nothing meets it.
+        assert_eq!(met_latitude(&[&circle], &circle, TAU), None);
+        assert!(one_latitude(level, met) && !one_latitude(1., 1.001));
+    }
+
+    #[test]
+    fn a_polygonal_trace_is_cut_on_itself() {
+        let points = vec![([0., 1.], 2.), ([4., 1.], 4.), ([6., 3.], 8.)];
+        let middle = ([5., 2.], 6.);
+        assert_eq!(
+            cut_at(&points, 6.),
+            Some([vec![points[0], points[1], middle], vec![middle, points[2]]])
+        );
+        assert_eq!(
+            cut_at(&points, 4.),
+            Some([points[..2].to_vec(), points[1..].to_vec()])
+        );
+        assert_eq!(
+            [2., 8., 9., 1.].map(|at| cut_at(&points, at)),
+            [const { None }; 4]
+        );
     }
 
     #[test]

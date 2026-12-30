@@ -145,6 +145,12 @@ fn tolerance(level: u32, work: &Work) -> [Rational; 2] {
     ]
 }
 
+/// The bits of a value's size that a panel's width may reach at `level`.
+pub(crate) fn tolerance_bits(level: u32, work: &Work) -> u32 {
+    let [relative, _] = tolerance(level, work);
+    (-relative.to_f64_nearest().log2()).ceil().clamp(0., 4096.) as u32
+}
+
 /// Precision of the work along sections. Patch polynomials read absolute
 /// knot parameters, and at 64 bits their rounding can reach the third
 /// digit; the allowance counts operations, not bits.

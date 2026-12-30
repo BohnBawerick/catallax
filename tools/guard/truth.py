@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The volume each step should give, from OpenCASCADE doing the step itself.
 
-    python truth.py [--list list.jsonl] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
+    python truth.py [--list list] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
 
 Each line that has no "truth" gets one where OpenCASCADE can do the step and
 its result passes its own check. The check on every batch then fails a volume
@@ -112,14 +112,20 @@ def walk(shape, kind):
 
 # Two of OpenCASCADE's measurements of a volume agree within this share of it.
 AGREE = 5e-4
+# A mesh further than this share from the volume is meshed wrong. OpenCASCADE's
+# own measures of one spline face differ by several parts in a thousand.
+MESH_OFF = 5e-3
 
 
-def volume(shape):
+def measures(shape):
     """OpenCASCADE's volume, checked against a fine mesh of the same faces: its
     integration over some spline faces is off by a part in two hundred, and its
     mesh of some is of another part of the surface. Where the two differ, a second
     integration by another rule says which one is right. It is asked for no more
-    than that takes: finer, it runs for minutes on some fitted faces."""
+    than that takes: finer, it runs for minutes on some fitted faces.
+    The second value is the volume of its mesh where that is another one. Some
+    public files come with a sliver that OpenCASCADE cannot mesh, which changes
+    nothing that a mesh is asked for. A large face left out does."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     total = 0.0
@@ -127,41 +133,52 @@ def volume(shape):
         found = GProp_GProps()
         BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)
         total += found.Mass()
-    meshed = mesh_volume(shape)
-    if meshed is None or abs(total - meshed) <= AGREE * abs(meshed):
-        return total
+    meshed, whole = mesh_volume(shape)
+    off = meshed if abs(meshed - total) > MESH_OFF * abs(total) else None
+    if not whole or abs(total - meshed) <= AGREE * abs(meshed):
+        return total, off
     second = 0.0
     for solid in walk(shape, 'SOLID'):
         found = GProp_GProps()
         BRepGProp.VolumePropertiesGK_s(solid, found, AGREE / 10)
         second += found.Mass()
-    return total if abs(total - second) <= AGREE * abs(second) else meshed
+    if abs(total - second) > AGREE * abs(second):
+        return meshed, None
+    return total, off
+
+
+def volume(shape):
+    return measures(shape)[0]
 
 
 def mesh_volume(shape):
-    """The volume inside a mesh of the shape's solids, or none if one is not whole."""
+    """The volume inside a mesh of the shape's solids, and whether it has every face. Volumes are
+    taken from the middle of each solid, so that a small face left out changes little."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_REVERSED
     from OCP.TopLoc import TopLoc_Location
     size = box_volume(shape) ** (1 / 3)
     BRepMesh_IncrementalMesh(shape, size * 5e-5, False, 0.1, True)
-    total = 0.0
+    total, whole = 0.0, True
     for solid in walk(shape, 'SOLID'):
+        low, high = box_corners(solid)
+        middle = [(low.X() + high.X()) / 2, (low.Y() + high.Y()) / 2, (low.Z() + high.Z()) / 2]
         for face in walk(solid, 'FACE'):
             where = TopLoc_Location()
             mesh = BRep_Tool.Triangulation_s(face, where)
             if mesh is None:
-                return None
+                whole = False
+                continue
             move = where.Transformation()
             for i in range(1, mesh.NbTriangles() + 1):
                 corners = [mesh.Node(k).Transformed(move) for k in mesh.Triangle(i).Get()]
                 if face.Orientation() == TopAbs_REVERSED:
                     corners.reverse()
-                a, b, c = ((p.X(), p.Y(), p.Z()) for p in corners)
+                a, b, c = ([v - m for v, m in zip((p.X(), p.Y(), p.Z()), middle)] for p in corners)
                 total += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
                           + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
-    return total
+    return total, whole
 
 
 def box_corners(shape):
@@ -417,7 +434,7 @@ def judge_part(job):
 
 
 def read_files(paths):
-    """Prints the volume OpenCASCADE reads in each saved file."""
+    """Prints the volume OpenCASCADE reads in each saved file, and its mesh's where that is off."""
     from OCP.Message import Message, Message_Printer
     Message.DefaultMessenger_s().RemovePrinters(Message_Printer.get_type_descriptor_s())
     for path in paths:
@@ -426,11 +443,11 @@ def read_files(paths):
         limit = int(used.ru_utime + used.ru_stime) + READING
         resource.setrlimit(resource.RLIMIT_CPU, (limit, resource.getrlimit(resource.RLIMIT_CPU)[1]))
         try:
-            found = volume(Judge(path).shape)
+            found = measures(Judge(path).shape)
         except Exception as error:
             # A file that cannot be read holds nothing.
             print(f'{path}: {error}', file=sys.stderr)
-            found = 0.0
+            found = 0.0, None
         sys.stdout.write(f'@{json.dumps([path, found])}\n')
         sys.stdout.flush()
 
@@ -453,8 +470,9 @@ def judged(job):
 
 
 def file_volumes(paths):
-    """{path: volume} of saved files: zero for one OpenCASCADE cannot read or crashes on, and
-    none for one it does not finish. Such a file costs no other its reading."""
+    """{path: [volume, mesh]} of saved files: zero for one OpenCASCADE cannot read or crashes on,
+    and none for one it does not finish. Such a file costs no other its reading. The mesh is
+    given only where it holds another volume."""
     found, left = {}, list(paths)
     while left:
         done = subprocess.run([sys.executable, __file__, '--read', json.dumps(left)], capture_output=True)
@@ -462,7 +480,7 @@ def file_volumes(paths):
                      if line.startswith('@'))
         left = [path for path in left if path not in found]
         if left:
-            found[left.pop(0)] = None if done.returncode == -signal.SIGXCPU else 0.0
+            found[left.pop(0)] = [None if done.returncode == -signal.SIGXCPU else 0.0, None]
     return found
 
 
@@ -473,6 +491,8 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
 
     def one(name):
         lines = parts[name]
+        if any('census' in row for row in lines):
+            return name, {}
         wanted = {row['step']: row.get('do') for row in lines if 'truth' not in row}
         if not wanted:
             return name, {}
@@ -499,6 +519,9 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
                 if guard.misread(row['answer'], truth):
                     read, expected = guard.misread(row['answer'], truth)
                     differ.append(f"{name} {row['step']}: the saved file reads {read}, not {expected}")
+                if 'mesh' in row['answer']:
+                    differ.append(f"{name} {row['step']}: the saved file reads {row['answer']['file']} "
+                                  f"and meshes to {row['answer']['mesh']}")
             print(f'{name}: {len(found)} judged', flush=True)
     return differ
 
@@ -535,7 +558,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'catallax-guard')
     args = parser.parse_args()
-    rows = guard.read_list(args.list.read_text())
+    rows = guard.read_list(guard.list_text(args.list))
     names = args.parts.split(',') if args.parts else None
     moved = []
     if args.again:

@@ -1,0 +1,17 @@
+{"part":"turned-dish","step":"open","file":"tools/guard/parts/turned-dish.step","chord":"0.003","seconds":18,"cpu":2.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":2753.9799599968815,"within":0.00014486810667178513,"file":2754.019099},"truth":2754.019099,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["2.4","2.4","0.2"]},"size":["10","10","5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2637.403807046858,"within":0.0008123614407689936,"file":2637.395552},"truth":2637.433077,"truth_by":"occt","why":"The outside volume is computed anew by the judge as merge request 979 left it, which settles its two measurements by a third."}
+
+{"part":"turned-dish","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["6.666416","-0.040905","-6.6"]}],"depth":"through","diameter":"0.15","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2753.8203094646274,"within":0.00014533341316707232,"file":2753.81158},"truth":2753.856366,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#29"}},"step":"part"}}],"thickness":"0.6"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":553.4883377407314,"within":0.00020755176420791181,"file":553.4889996},"truth":553.4943723,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2753.9799599968815,"within":0.00014486940176016853,"file":2753.968921},"truth":2754.019099,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"move","do":{"body":0,"by":"0.6","face":"#29"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2942.4755192122693,"within":0.00014920483820797284,"file":2942.469863},"truth":2942.517669,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"turned-dish","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#29"}},"step":"part"},{"role":{"imported":{"key":"#49"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.5"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":2750.6466504247246,"within":0.00014337060167375404,"file":2750.635584},"truth":2750.685918,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"wall0","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[]}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1140.330707436086,"within":0.00025242187087701597,"file":1140.319947},"truth":1140.347828,"truth_by":"occt"}
+
+{"part":"turned-dish","step":"wall1","do":[{"id":"wall","op":"offset","body":"part","distance":"1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":4178.659298903796,"within":0.0001759547654123588,"file":4178.65018},"truth":4178.713021,"truth_by":"occt"}

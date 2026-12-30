@@ -1,0 +1,13 @@
+{"part":"tur-002","step":"open","url":"https://raw.githubusercontent.com/TurkisiEngineering/turkisi-cad-hub/72548e63bdf1fef19d58997028090b7b4cbf10eb/yayinlar/2026-12-22-p26-igne-valf/step/H1-panel-somunu.step","sha256":"47fbe1967f4bb684f05e5e67a7f144423a6acfec6423590a2d46306a027f39e0","chord":"0.0026","seconds":9,"cpu":6.0,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":259.73844811738815,"within":5.202776916981847e-05,"file":259.7384486},"truth":259.7384485,"truth_by":"occt"}
+
+{"part":"tur-002","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.281176","7.462012","2.358974"]},"size":["8.7","1.2","9.8"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":244.05250035382537,"within":5.1874915773535486e-05,"file":244.0524966},"truth":244.0525011,"truth_by":"occt"}
+
+{"part":"tur-002","step":"hole","do":[{"at":[{"direction":["-0","-1","0"],"id":"a","point":["-3.912855","8.897178","-7.652357"]}],"depth":"through","diameter":"0.13","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":259.7067569559198,"within":5.213607260761781e-05,"file":259.7067525},"truth":259.7067572,"truth_by":"occt"}
+
+{"part":"tur-002","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1405"}},"step":"part"}}],"thickness":"0.53"}],"answer":{"code":"tolerant.section","is":"refused"}}
+
+{"part":"tur-002","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":259.738448117388,"within":5.2031754082299794e-05,"file":259.7384436},"truth":259.7384485,"truth_by":"occt"}
+
+{"part":"tur-002","step":"move","do":{"body":0,"by":"0.53","face":"#1405"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"tur-002","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1405"}},"step":"part"},{"role":{"imported":{"key":"#1523"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.44"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":259.54658795196923,"within":5.193674588556315e-05,"file":259.5465836},"truth":259.5465882,"truth_by":"occt"}

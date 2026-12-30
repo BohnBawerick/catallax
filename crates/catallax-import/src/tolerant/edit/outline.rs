@@ -553,8 +553,8 @@ struct Plan {
 
 impl Plan {
     /// Where a boundary of a turned line's face passes the end of the line, if that is
-    /// nearer than the face is known to. The seam from there to the end would be shorter
-    /// than that, and no reader draws the face by it.
+    /// nearer than the face and the boundary are known to. The seam from there to the end
+    /// would be shorter than that, and no reader draws the face by it.
     fn unsure_of_a_tip(&self, solid: &Solid) -> Option<V> {
         let Surface::Revolution { .. } = &*self.surface else {
             return None;
@@ -568,8 +568,12 @@ impl Plan {
             let mut uv = [tip; 2];
             uv[self.way] = self.value;
             let c = &self.crossings[crossing];
-            let p = solid.edges[c.edge].curve.point(c.t);
-            (dist(self.surface.point(uv), p) <= solid.faces[self.face].tol).then_some(p)
+            let e = &solid.edges[c.edge];
+            let p = c
+                .corner
+                .map_or_else(|| e.curve.point(c.t), |v| solid.vertices[v].p);
+            let known = solid.faces[self.face].tol + e.tol;
+            (dist(self.surface.point(uv), p) <= known).then_some(p)
         })
     }
 }

@@ -10,6 +10,7 @@
 //! kind. An offset that is no other kind is fitted once with cubics, and its
 //! edges are measured again.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use catallax_recipe::Origin;
 use catallax_shapes as shapes;
 use catallax_shapes::binary64::{self, CurveForm, Round, SurfaceForm, Tube};
 use catallax_topology::{
-    BodyId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis, VertexId,
+    BodyId, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, ToleranceBasis, VertexId,
 };
 
 use super::geom::{
@@ -437,12 +438,16 @@ fn alike(basis: &SurfaceForm, surface: &Surface, distance: f64) -> Option<Surfac
 fn cells(form: &SurfaceForm, place: &Bounds) -> Option<[Vec<f64>; 2]> {
     let (limits, periods) = (form.limits(), form.periods());
     let wide = form.limited();
-    let near: Vec<[f64; 2]> = place
-        .corners()
-        .into_iter()
-        .filter_map(|c| form.nearest(wide, c, None, || true))
-        .map(|found| found.at.uv)
-        .collect();
+    // The corners are far from the surface, and one search from there costs as much as
+    // the rest of the reading. Only a surface without ends asks for them.
+    let near = LazyCell::new(|| -> Vec<[f64; 2]> {
+        place
+            .corners()
+            .into_iter()
+            .filter_map(|c| form.nearest(wide, c, None, || true))
+            .map(|found| found.at.uv)
+            .collect()
+    });
     let mut out = [Vec::new(), Vec::new()];
     for (axis, cells) in out.iter_mut().enumerate() {
         let range = match (limits[axis], periods[axis]) {
@@ -980,47 +985,59 @@ fn poles(form: &SurfaceForm) -> Vec<[f64; 2]> {
     out
 }
 
-/// Places of a face in the parameters of its surface: on each of its edges, at
-/// these shares of the way along it.
+/// The edges of a face as it goes along them.
+fn round_face(model: &Model, face: FaceId) -> impl Iterator<Item = CoedgeId> + '_ {
+    let rows = model.face(face).loops.iter();
+    rows.filter_map(|boundary| match model.loop_(*boundary) {
+        Loop::Coedges(row) => Some(row.iter().copied()),
+        Loop::Vertex(_) => None,
+    })
+    .flatten()
+}
+
+/// The place in the parameters of a face's surface at a share of the way along one of
+/// its edges. `None` for an edge without ends of its own.
+fn on_edge(
+    model: &Model,
+    form: &SurfaceForm,
+    coedge: CoedgeId,
+    share: f64,
+    dec: &mut Decider,
+) -> Result<Option<[f64; 2]>, Refusal> {
+    let edge = model.coedge(coedge).edge;
+    let (Some(range), Some(curve)) = (
+        model.edge_range(edge),
+        model.geom().curve_form(model.edge(edge).curve, dec)?,
+    ) else {
+        return Ok(None);
+    };
+    let [low, high] = range.each_ref().map(Rational::to_f64_nearest);
+    let t = low + share * (high - low);
+    if let Some(trace) = model.trace(coedge) {
+        return trace.place([low, high], t, dec).map(Some);
+    }
+    let near = form.nearest(form.limited(), curve.point(t), None, || true);
+    Ok(near.map(|near| near.at.uv))
+}
+
+/// The places at these shares of the way along each edge of a face.
 fn along_edges<const N: usize>(
     model: &Model,
     face: FaceId,
     shares: [f64; N],
     dec: &mut Decider,
 ) -> Result<Vec<[[f64; 2]; N]>, Refusal> {
-    let stored = model.face(face);
-    let geometry = model.geom();
-    let form = geometry.surface_form(stored.surface, dec)?;
+    let form = model.geom().surface_form(model.face(face).surface, dec)?;
     let mut out = Vec::new();
-    for boundary in &stored.loops {
-        let Loop::Coedges(row) = model.loop_(*boundary) else {
-            continue;
-        };
-        for coedge in row {
-            let edge = model.coedge(*coedge).edge;
-            let (Some(range), Some(curve)) = (
-                model.edge_range(edge),
-                geometry.curve_form(model.edge(edge).curve, dec)?,
-            ) else {
-                continue;
-            };
-            let [low, high] = range.each_ref().map(Rational::to_f64_nearest);
-            let mut places = [[0.0; 2]; N];
-            let mut found = true;
-            for (place, share) in places.iter_mut().zip(shares) {
-                let t = low + share * (high - low);
-                match model.trace(*coedge) {
-                    Some(trace) => *place = trace.place([low, high], t, dec)?,
-                    None => match form.nearest(form.limited(), curve.point(t), None, || true) {
-                        Some(near) => *place = near.at.uv,
-                        None => found = false,
-                    },
-                }
-            }
-            if found {
-                out.push(places);
+    'edges: for coedge in round_face(model, face) {
+        let mut places = [[0.0; 2]; N];
+        for (place, share) in places.iter_mut().zip(shares) {
+            match on_edge(model, form, coedge, share, dec)? {
+                Some(uv) => *place = uv,
+                None => continue 'edges,
             }
         }
+        out.push(places);
     }
     Ok(out)
 }
@@ -1043,20 +1060,29 @@ fn facing(
         return Ok(Some(true));
     }
     let mut best = 0.0f64;
-    let mut places = along_edges(model, face, [0.5, 0.21, 0.83], dec)?.concat();
-    // One of the surface alone, for a face without edges.
-    places.push(form.limited().map(|[low, high]| low + 0.62 * (high - low)));
-    for uv in places {
-        let Some(normal) = form.normal(uv) else {
-            continue;
-        };
-        let lean = dot(surface.foot(form.point(uv), None).normal, normal);
-        if lean.abs() > best.abs() {
+    let mut clear = |uv: [f64; 2]| {
+        let normal = form.normal(uv);
+        let lean = normal.map(|own| dot(surface.foot(form.point(uv), None).normal, own));
+        if let Some(lean) = lean.filter(|lean| lean.abs() > best.abs()) {
             best = lean;
         }
-        if best.abs() > 0.99 {
-            break;
+        best.abs() > 0.99
+    };
+    // The first clear place says it, and each one costs a search.
+    let mut found = false;
+    'edges: for coedge in round_face(model, face) {
+        for share in [0.5, 0.21, 0.83] {
+            if let Some(uv) = on_edge(model, form, coedge, share, dec)?
+                && clear(uv)
+            {
+                found = true;
+                break 'edges;
+            }
         }
+    }
+    if !found {
+        // One of the surface alone, for a face without edges.
+        clear(form.limited().map(|[low, high]| low + 0.62 * (high - low)));
     }
     Ok((best.abs() > 0.5).then_some(best > 0.0))
 }
@@ -1126,6 +1152,11 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             if read(from).0 == 0 {
                 continue;
             }
+            // An edge that the face has on both sides of its border holds the border there:
+            // from any other, one of the two sides would be past it.
+            let aside = |x: &f64| (x - from) / turn - ((x - from) / turn).round();
+            let along = |k: usize| paths[k].iter().all(|x| aside(x).abs() * turn <= slack);
+            let held = (0..uses.len()).any(|k| uses[..k].contains(&uses[k]) && along(k));
             let into = |x: f64| from + (x - from).rem_euclid(turn);
             let mut all: Vec<f64> = paths.iter().flatten().map(|x| into(*x)).collect();
             all.sort_by(f64::total_cmp);
@@ -1133,12 +1164,15 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
             let corners = paths.iter().map(|path| into(path[0]));
             let Some(((crossed, _), cut)) = gaps
                 .chain(corners)
+                .filter(|_| !held)
+                .chain(held.then_some(from))
                 .map(|cut| (read(cut), cut))
                 .min_by(|a, b| a.0.0.cmp(&b.0.0).then(b.0.1.total_cmp(&a.0.1)))
             else {
                 continue;
             };
             let mut cuts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+            let mut ended: Vec<(usize, usize, f64)> = Vec::new();
             if crossed > 0 {
                 for (edge, path) in uses.iter().zip(&paths) {
                     let e = &edges[*edge];
@@ -1159,17 +1193,31 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
                         };
                         // An edge that ends on the border needs no cut.
                         let p = e.curve.point(t);
-                        if e.ends
-                            .iter()
-                            .all(|v| dist(solid.vertices[*v].p, p) > 1e-6 + e.tol)
-                        {
-                            cuts.entry(*edge).or_default().push(t);
+                        let ends = e.ends.map(|v| &solid.vertices[v]);
+                        if ends.iter().any(|v| dist(v.p, p) <= ONE_PLACE) {
+                            continue;
+                        }
+                        // What is past the border and all within the corner is no piece
+                        // of its own, and may not stay past it either: no path in the
+                        // parameters of the face goes over the border. The edge ends there.
+                        let within = |k: usize| {
+                            let loose = ONE_PLACE + ends[k].tol.max(e.tol);
+                            let rest = [t.min(e.range[k]), t.max(e.range[k])];
+                            let mut rest = e.curve.samples(rest).into_iter();
+                            rest.all(|t| dist(e.curve.point(t), ends[k].p) <= loose)
+                        };
+                        match [0, 1].into_iter().find(|k| within(*k)) {
+                            Some(end) => ended.push((*edge, end, t)),
+                            None => cuts.entry(*edge).or_default().push(t),
                         }
                     }
                 }
             }
             if cut > from && cut < to {
                 solid.faces[f].surface = Arc::new(Surface::Patch(patch.rolled(i, cut)));
+            }
+            for (edge, end, t) in ended {
+                end_at(&mut solid.edges[edge], end, t);
             }
             for (edge, places) in cuts {
                 let before = solid.edges.len();
@@ -1179,6 +1227,42 @@ pub(crate) fn seams(solid: &mut Solid, dec: &mut Decider) -> Result<Vec<usize>, 
         }
     }
     Ok(parents)
+}
+
+/// How near two places are one, in millimetres.
+const ONE_PLACE: f64 = 1e-6;
+
+/// Moves one end of an edge to another parameter. One that is a whole turn of a closed
+/// curve starts where it ends, so both of its ends move, and a spline is stated from there.
+fn end_at(edge: &mut Edge, end: usize, t: f64) {
+    let by = t - edge.range[end];
+    let long = edge.range[1] - edge.range[0];
+    edge.range[end] = t;
+    if edge.ends[0] != edge.ends[1] {
+        return;
+    }
+    let same = |a: f64, b: f64| dist(edge.curve.point(a), edge.curve.point(b)) <= ONE_PLACE;
+    let Curve::Spline(curve) = &*edge.curve else {
+        if same(t, edge.range[1 - end] + by) {
+            edge.range[1 - end] += by;
+        }
+        return;
+    };
+    let [low, high] = curve.domain();
+    let turn = high - low;
+    if !same(low, high) || (long - turn).abs() > rules::ONE_POINT * turn {
+        return;
+    }
+    let start = low + (t - low).rem_euclid(turn);
+    // Beside a knot it is that knot, so that no piece is too short to be one.
+    let knots = curve.knots.iter().copied();
+    let start = knots
+        .filter(|knot| (knot - start).abs() <= 1e-3 * turn)
+        .find(|knot| same(*knot, start))
+        .unwrap_or(start);
+    let curve = curve.rolled(start);
+    edge.range = curve.domain();
+    edge.curve = Arc::new(Curve::Spline(curve));
 }
 
 /// Cuts an edge at some of its parameters, in every face that uses it.

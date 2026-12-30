@@ -505,8 +505,9 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
                 })
             });
             let most = if swings { POLE_HALVINGS } else { HALVINGS };
-            if !near && depth < most {
-                let t = from.foot.t + 0.5 * wide;
+            // Two knots can be neighbours in binary64, and nothing is between them.
+            let t = from.foot.t + 0.5 * wide;
+            if !near && depth < most && from.foot.t < t && t < to.foot.t {
                 dec.check_deadline()?;
                 let region = [0, 1].map(|i| {
                     let [a, b] = [from.foot.uv[i], to.foot.uv[i]];

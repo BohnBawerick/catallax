@@ -1,27 +1,28 @@
 name: cx-one-solid-check
 
-# One scratch run. The 158 parts and the small solids, on the width fix and on main.
+# One scratch run. Thin faces on large parts, on the width fix and on main.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-fix158
+      - scratch/cx-one-solid-check-thin
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cx-one-solid-check-fix158
+  group: cx-one-solid-check-thin
   cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "4"
+  NO_PUBLIC: "1"
 
 jobs:
   corpus:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +53,7 @@ jobs:
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
       - name: Make parts and compare
         run: |
-          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/gen.py" "$RUNNER_TEMP/parts"
+          "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/gen_thin.py" "$RUNNER_TEMP/parts"
           "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/run.py" \
             "$RUNNER_TEMP/parts" "$GITHUB_WORKSPACE" \
             "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" \
@@ -63,7 +64,7 @@ jobs:
             a249328492cbc8fdba37701627cbca03697b7372
       - uses: actions/upload-artifact@v4
         with:
-          name: fix158-result
+          name: thin-result
           path: |
             ${{ runner.temp }}/result.json
             ${{ runner.temp }}/answers.jsonl

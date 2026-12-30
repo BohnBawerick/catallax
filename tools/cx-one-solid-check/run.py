@@ -218,7 +218,9 @@ def main():
     rows = load_manifest(parts)
     print("made", len(rows), flush=True)
     pin = HERE / "public-pin.jsonl"
-    if pin.is_file():
+    if os.environ.get("NO_PUBLIC"):
+        pass
+    elif pin.is_file():
         pinned = [json.loads(line) for line in pin.read_text().splitlines() if line.strip()]
         print("pinned", len(pinned), flush=True)
         rows.extend(download(pinned, parts / "public"))

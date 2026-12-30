@@ -438,17 +438,12 @@ def opening(row, checkpoint):
     for body in bodies:
         if body["tier"] != "surface_body":
             continue
-        if body["healing_refusal"]:
-            after.append(cause(body["healing_refusal"]["refusal"]))
-        elif body["refusal"]:
+        if body["refusal"]:
             after.append(cause(body["refusal"]))
         elif body["proof"] == "retained_source_surfaces" and row["first_refusal"]:
             after.append(row["first_refusal"])
-        after.extend(i["code"] for i in body["healing_issues"] or [])
     row["after_fix_causes"] = sorted(set(after))
-    row["unresolved_checks"] = sorted(
-        {i["code"] for b in bodies for i in b["healing_issues"] or []}
-    )
+    row["proof_left"] = sum(bool(body.get("proof_left")) for body in bodies)
 
 
 def retain_opening_checkpoint(row, stdout, expected):

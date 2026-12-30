@@ -291,14 +291,13 @@ fn surface_topology_rejects_nonmanifold_edge_use_and_empty_models() {
 }
 
 #[test]
-fn a_declared_closed_surface_shell_cannot_have_boundary_edges() {
+fn a_surface_shell_is_as_open_as_its_edges_whatever_it_declares() {
     let source = SQUARE.replace("#31=OPEN_SHELL", "#31=CLOSED_SHELL");
     let file = read_step(source.as_bytes()).unwrap();
     assert!(file.surface_models[0].shells[0].closed);
-    assert!(matches!(
-        build_file(&mut Model::new(), &file, None),
-        Err(ImportRefusal::NotSolid { .. })
-    ));
+    let mut model = Model::new();
+    let bodies = build_file(&mut model, &file, None).unwrap();
+    assert_eq!(model.body(bodies[0]).kind, BodyKind::Surface);
 }
 
 #[test]

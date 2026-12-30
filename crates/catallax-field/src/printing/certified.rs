@@ -182,7 +182,11 @@ impl Tree {
         result
     }
 }
-fn spend(cells: &mut usize, options: &Options, dec: &mut Decider) -> Result<(), Refusal> {
+pub(super) fn spend(
+    cells: &mut usize,
+    options: &Options,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     charge(dec)?;
     *cells += 1;
     if *cells > options.max_cells {

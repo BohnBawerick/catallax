@@ -11,27 +11,21 @@ mod step_file;
 use std::f64::consts::PI;
 
 use catallax_import::tolerant::admission::{self, NativeWarning};
+use catallax_import::tolerant::edit::weigh_opened;
 use catallax_import::tolerant::opened::{self, BodyView, Tier};
 use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
 use catallax_measure::{Accuracy, volume};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
+use catallax_step::{Seams, StepOptions, write_step};
 use catallax_topology::Model;
 use step_file::{DOWN, File, P, X, Z, flag};
 
 /// Imports under the ordinary 20M allowance.
 fn import(source: &[u8]) -> (Model, Result<Imported, ImportRefusal>) {
     let mut model = Model::new();
-    let (result, work) = with_operation_budget(20_000_000, || {
-        apply(
-            &mut model,
-            source,
-            "part.step",
-            &Default::default(),
-            &[],
-            None,
-        )
-    });
+    let (result, work) =
+        with_operation_budget(20_000_000, || apply(&mut model, source, "part.step", None));
     assert!(
         !work.exhausted,
         "the import must fit the ordinary allowance"
@@ -60,9 +54,9 @@ fn close(measured: f64, expected: f64) {
     );
 }
 
-/// Whether opening the file gives a certified solid.
+/// Whether the file's solid is exact, once asked for where opening left the proof.
 fn opens_certified(source: &[u8]) -> bool {
-    let opened = opened::open_step(
+    let mut opened = opened::open_step(
         source,
         &sha256_hex(source),
         &StepId::new("import").unwrap(),
@@ -70,6 +64,9 @@ fn opens_certified(source: &[u8]) -> bool {
         &mut Decider::default(),
     )
     .unwrap();
+    if opened.bodies()[0].proof_left() {
+        opened.prove(0, &mut Decider::default()).unwrap();
+    }
     matches!(opened.body(0), Some(BodyView::Certified { .. }))
 }
 
@@ -510,6 +507,99 @@ fn a_ring_that_touches_itself_imports_exactly() {
         import(&inner).1,
         Err(ImportRefusal::Unsupported { .. })
     ));
+}
+
+/// A disc of height `top - low` whose wall is the outside of a ring about the z
+/// axis, each rim in `arcs` arcs.
+fn ring_walled(major: f64, tube: f64, [low, top]: [f64; 2], arcs: usize) -> Vec<u8> {
+    let mut f = File::default();
+    let mut rim = |z: f64| -> Vec<usize> {
+        let radius = major + (tube * tube - z * z).sqrt();
+        if arcs == 1 {
+            return vec![f.rim(z, radius)];
+        }
+        let ends = [radius, -radius].map(|x| f.vertex([x, 0., z]));
+        let circle = [[0., 0., z], Z, X];
+        [(0, 1), (1, 0)]
+            .map(|(from, to)| {
+                let circle = f.on("CIRCLE", circle, &format!("{radius:?}"));
+                f.edge(ends[from], ends[to], circle)
+            })
+            .to_vec()
+    };
+    let (below, above) = (rim(low), rim(top));
+    let along = |rim: &[usize]| rim.iter().map(|edge| (*edge, true)).collect::<Vec<_>>();
+    let against = |rim: &[usize]| rim.iter().rev().map(|edge| (*edge, false)).collect();
+    let base = [[0., 0., 0.], Z, X];
+    let wall = if major < tube {
+        let sizes = format!("{major:?},{tube:?},.T.");
+        f.on("DEGENERATE_TOROIDAL_SURFACE", base, &sizes)
+    } else {
+        f.on("TOROIDAL_SURFACE", base, &format!("{major:?},{tube:?}"))
+    };
+    let bottom = f.on("PLANE", [[0., 0., low], DOWN, X], "");
+    let lid = f.on("PLANE", [[0., 0., top], Z, X], "");
+    let faces = [
+        f.face(wall, &[along(&below), against(&above)], true),
+        f.face(bottom, &[against(&below)], true),
+        f.face(lid, &[along(&above)], true),
+    ];
+    f.solid(&faces)
+}
+
+/// The volume of a file's one body as it opens.
+fn opened_volume(source: &[u8]) -> f64 {
+    let dec = &mut Decider::default();
+    let step = StepId::new("import").unwrap();
+    let opened =
+        opened::open_step(source, &sha256_hex(source), &step, Default::default(), dec).unwrap();
+    let (weight, _) = weigh_opened(&opened, 0, 1e-9, dec).unwrap();
+    weight.volume.value
+}
+
+/// A wall above, below and across the widest circle of its ring, whole and in
+/// arcs, on a ring and on one that crosses itself, is written with and without
+/// seams and holds what it held. The volume is the integral of the disc's area.
+#[test]
+fn the_outside_of_any_ring_is_written_and_reads_back() {
+    let tube = 5_f64;
+    let area = |z: f64| (z * (tube * tube - z * z).sqrt() + tube * tube * (z / tube).asin()) / 2.;
+    for major in [1., 7.] {
+        for [low, top] in [[0., 5.], [-5., 0.], [0., 4.], [-4., 0.], [-3., 4.]] {
+            let expected = PI
+                * ((major * major + tube * tube) * (top - low)
+                    + 2. * major * (area(top) - area(low))
+                    - (top * top * top - low * low * low) / 3.);
+            for arcs in [1, 2] {
+                let name = format!("ring {major}, {low} to {top}, {arcs} arcs");
+                let source = ring_walled(major, tube, [low, top], arcs);
+                close(opened_volume(&source), expected);
+                let (model, imported) = import(&source);
+                let body = imported.unwrap().bodies[0].1;
+                for seams in [Seams::Legacy, Seams::Required] {
+                    let options = StepOptions {
+                        seams,
+                        ..Default::default()
+                    };
+                    let mut written = Vec::new();
+                    write_step(
+                        &model,
+                        &[body],
+                        &options,
+                        &mut Decider::default(),
+                        &mut written,
+                    )
+                    .unwrap_or_else(|refusal| panic!("{name}, {seams:?}: {refusal:?}"));
+                    // Cut at its widest circle, a wall is two faces on one ring, and exact
+                    // import does not decide whether those overlap.
+                    if low >= 0. || top <= 0. {
+                        import(&written).1.unwrap();
+                    }
+                    close(opened_volume(&written), expected);
+                }
+            }
+        }
+    }
 }
 
 /// The dimpled top of a ring of radii 3 and 5 that crosses itself: from a rim

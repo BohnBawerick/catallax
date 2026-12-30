@@ -18,6 +18,9 @@ pub use crate::numerical::ImportError as Error;
 pub mod admission;
 /// Features on an opened body, within its stored tolerances.
 pub mod edit;
+mod filled;
+/// What was measured between the edges of a body and its faces.
+pub mod gaps;
 /// Measured, transactional repair of source topology.
 pub mod healing;
 /// Native source carriers and sampled UV fits, without certified-model authority.
@@ -25,11 +28,13 @@ pub mod native;
 /// Per-body admission with retained surface representations on solid refusal.
 pub mod opened;
 pub(crate) mod plain;
+mod stored;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
-    geometry_source::{EntityId, ParsedStep},
+    geometry_source::ParsedStep,
 };
 use catallax_topology::numerical::tolerance::{self, EntityKind};
+pub use filled::Filled;
 
 /// Initial numerical uncertainty and the maximum healing tolerance, in mm.
 /// These are topology controls, not a source-to-result deviation certificate.
@@ -56,6 +61,8 @@ pub struct TolerantVertex {
     /// Original source entity and position, in millimetres.
     pub source: Vertex,
     tolerance_mm: Rational,
+    /// How far healing moved it from where the file has it.
+    moved_mm: Rational,
 }
 impl TolerantVertex {
     /// Current local topology tolerance, not a movement or global bound.
@@ -69,7 +76,7 @@ impl TolerantVertex {
 pub struct TolerantEdge {
     /// Original EDGE_CURVE name.
     pub name: String,
-    /// Unmodified carrier.
+    /// The file's carrier, or what was drawn in its place where `redrawn`.
     pub curve: Curve,
     /// Direction against the carrier's natural direction.
     pub curve_same_sense: bool,
@@ -80,8 +87,28 @@ pub struct TolerantEdge {
     pub source_range: Option<[Rational; 2]>,
     /// Measured collapsed surface boundary, with a constant 3D carrier.
     pub degenerate: bool,
+    /// Whether `curve` was drawn between the edge's corners when one of them was put where
+    /// its faces say it is: where flats meet, at the tip of a cone or the pole of a ball.
+    /// The file's own curve misses that place.
+    pub redrawn: bool,
 }
 impl TolerantEdge {
+    /// The entity of the file that carries this edge. `None` where the file names
+    /// none, or where the edge was redrawn: `curve` carries it then.
+    pub(crate) fn source_curve(
+        &self,
+        parsed: &crate::geometry_source::ParsedStep,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::geometry_source::EntityId>, ImportRefusal> {
+        let entity = self.name.strip_prefix('#').and_then(|id| id.parse().ok());
+        let Some(entity) = entity.filter(|_| !self.redrawn) else {
+            return Ok(None);
+        };
+        Ok(match parsed.topology(entity, dec)? {
+            crate::geometry_source::Topology::Edge { curve, .. } => curve,
+            _ => None,
+        })
+    }
     /// Current curve/representation tolerance, in millimetres.
     pub fn tolerance_mm(&self) -> &Rational {
         &self.tolerance_mm
@@ -191,6 +218,22 @@ impl TolerantBody {
     pub fn declared_solid(&self) -> bool {
         self.declared_solid
     }
+    /// Whether two faces meet at every edge, or one meets itself, as the body stands. An
+    /// edge without length bounds nothing.
+    pub(crate) fn closes(&self) -> bool {
+        let faces = self.shells.iter().flat_map(|shell| &shell.faces);
+        let mut uses = vec![0usize; self.edges.len()];
+        for usage in faces
+            .flat_map(|face| &face.loops)
+            .flat_map(|own| &own.edges)
+        {
+            uses[usage.edge] += 1;
+        }
+        let edges = self.edges.iter().zip(uses);
+        edges
+            .filter(|(edge, uses)| *uses > 0 && !edge.degenerate)
+            .all(|(_, uses)| uses == 2)
+    }
     /// Decoded source shells, in source order. Materialize a deferred declaration first.
     pub fn shells(&self) -> &[TolerantShell] {
         &self.shells
@@ -210,6 +253,12 @@ impl TolerantBody {
     /// Largest current entity tolerance; not a geometric displacement bound.
     pub fn maximum_tolerance_mm(&self) -> &Rational {
         &self.maximum_attained_mm
+    }
+
+    /// How far healing moved a corner of the body at most.
+    pub(crate) fn moved_mm(&self) -> Rational {
+        let moved = self.vertices.iter().map(|vertex| vertex.moved_mm.clone());
+        moved.max().unwrap_or_else(Rational::zero)
     }
     /// Ordered changes, including propagated endpoint increases.
     pub fn tolerance_changes(&self) -> &[ToleranceChange] {
@@ -345,6 +394,7 @@ impl TolerantBody {
         self.vertices.push(TolerantVertex {
             source: source.clone(),
             tolerance_mm: self.options.initial_mm.clone(),
+            moved_mm: Rational::zero(),
         });
         self.maximum_attained_mm = self
             .options
@@ -387,6 +437,7 @@ impl TolerantBody {
             tolerance_mm: self.options.initial_mm.clone(),
             source_range: None,
             degenerate: false,
+            redrawn: false,
         });
         Ok(index)
     }
@@ -465,13 +516,46 @@ impl TolerantBody {
     /// Decode this retained body under the caller's work allowance.
     /// The immutable declaration remains unchanged if decoding fails.
     pub fn materialize(&self, dec: &mut Decider) -> Result<std::borrow::Cow<'_, Self>, Error> {
-        self.materialize_as(true, &mut None, dec)
+        self.materialize_as(true, dec)
+    }
+
+    /// [`Self::materialize`] without the faces nothing here can read, which come
+    /// back by name.
+    fn materialize_readable(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<(Self, Vec<healing::LeftOutFace>), Error> {
+        let Some(source) = &self.deferred_source else {
+            return Ok((self.clone(), Vec::new()));
+        };
+        let (definition, unread) = source.source().body_definition_leaving_out(
+            source.entity(),
+            self.declared_solid,
+            source.length_mm(),
+            dec,
+        )?;
+        let mut body = Self::new(&self.name, self.declared_solid, &self.options);
+        for shell in definition.shells {
+            body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
+        }
+        let unread = unread.into_iter().map(|(face, refusal)| {
+            let kind = match refusal {
+                ImportRefusal::Unsupported { entity, type_name } => {
+                    format!("{entity} is {type_name}")
+                }
+                refusal => format!("{refusal:?}"),
+            };
+            healing::LeftOutFace {
+                face,
+                why: format!("its surface could not be read ({kind})"),
+            }
+        });
+        Ok((body, unread.collect()))
     }
 
     fn materialize_as(
         &self,
         native: bool,
-        refused_face: &mut Option<EntityId>,
         dec: &mut Decider,
     ) -> Result<std::borrow::Cow<'_, Self>, Error> {
         let Some(source) = &self.deferred_source else {
@@ -486,15 +570,23 @@ impl TolerantBody {
                 native,
                 dec,
             )
-            .map_err(|failure| {
-                *refused_face = failure.face;
-                failure.error
-            })?;
-        let mut body = Self::new(&self.name, self.declared_solid, &self.options);
+            .map_err(|failure| failure.error)?;
+        let mut body = Self::decoded(definition, &self.options, dec)?;
+        body.name.clone_from(&self.name);
+        Ok(std::borrow::Cow::Owned(body))
+    }
+
+    /// A body from its declarations.
+    pub(crate) fn decoded(
+        definition: crate::geometry_source::adapter::BodyDefinition,
+        options: &ToleranceOptions,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let mut body = Self::new(&definition.name, definition.solid, options);
         for shell in definition.shells {
             body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
         }
-        Ok(std::borrow::Cow::Owned(body))
+        Ok(body)
     }
 
     fn new(name: &str, declared_solid: bool, options: &ToleranceOptions) -> Self {
@@ -512,6 +604,11 @@ impl TolerantBody {
             deferred_source: None,
         }
     }
+}
+
+/// Whether a request ran out of its work or its time.
+pub(crate) fn is_limit(error: &Error) -> bool {
+    native::control(error)
 }
 
 /// Recognized geometry with tolerance-bearing topology. It is not yet admitted.
@@ -535,13 +632,8 @@ impl TolerantFile {
     pub fn bodies(&self) -> &[TolerantBody] {
         &self.bodies
     }
-    fn one_body(
-        &self,
-        index: usize,
-        refused_face: &mut Option<EntityId>,
-        dec: &mut Decider,
-    ) -> Result<Self, Error> {
-        let body = self.bodies[index].materialize_as(false, refused_face, dec)?;
+    fn one_body(&self, index: usize, dec: &mut Decider) -> Result<Self, Error> {
+        let body = self.bodies[index].materialize_as(false, dec)?;
         charge_text(&self.source_sha256, dec)?;
         healing::charge_value(&self.mm_per_unit, dec)?;
         healing::charge_body(&body, dec)?;
@@ -670,6 +762,7 @@ impl TolerantFile {
             initial_mm: self.options.initial_mm.to_string(),
             maximum_mm: self.options.maximum_mm.to_string(),
             pose: None,
+            proved: Vec::new(),
             bodies: self
                 .bodies
                 .iter()
@@ -707,6 +800,9 @@ pub struct ToleranceRecord {
     /// The pose the file was opened in, when it was moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<catallax_recipe::Pose>,
+    /// The bodies that were made exact after the file was opened, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved: Vec<String>,
     /// Source bodies and all their entity values and growth histories.
     pub bodies: Vec<BodyToleranceRecord>,
 }
@@ -816,13 +912,7 @@ fn read_with_document(
             for model in declarations {
                 let solid = model.kind == crate::geometry_source::ModelDeclarationKind::Solid;
                 let body = match parsed.body_definition(model.entity, solid, &scale, false, dec) {
-                    Ok(source) => {
-                        let mut body = TolerantBody::new(&source.name, source.solid, &options);
-                        for shell in source.shells {
-                            body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
-                        }
-                        body
-                    }
+                    Ok(source) => TolerantBody::decoded(source, &options, dec)?,
                     Err(failure) if defer_unsupported && failure.face.is_some() => {
                         TolerantBody::retained(
                             &format!("#{}", model.entity),

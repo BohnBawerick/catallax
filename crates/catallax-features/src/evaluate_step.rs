@@ -266,7 +266,7 @@ pub(super) fn run(
                     .undecided()
                     .is_none_or(|cause| cause.code != "numbers.deadline") =>
         {
-            Some(context.edited_step(step, inputs.bodies, model, inputs.angles, dec))
+            Some(context.edited_step(step, inputs, model, dec))
         }
         _ => None,
     };
@@ -321,7 +321,6 @@ fn own_fault(refusal: &Refusal) -> bool {
             | "distance.non-positive-thickness"
             | "import.invalid-decision"
             | "import.source-solid"
-            | "import.left-open"
     )
 }
 
@@ -524,7 +523,7 @@ fn build(
     if let Some(context) = numerical.as_deref_mut() {
         // An imported part that is not exact, what is built on one, and
         // steps on any body with tolerant entities.
-        if context.tolerant_step(recipe, step, bodies, model, angles, dec)? {
+        if context.tolerant_step(recipe, step, inputs, model, dec)? {
             return Ok(Value::Numerical);
         }
         // A subtraction or a union of an exact tool with one: a
@@ -611,13 +610,11 @@ fn build(
             source_solid,
             file,
             pose,
-            decisions,
         }
         | Operation::ImportIges {
             source_solid,
             file,
             pose,
-            decisions,
             ..
         } => {
             let format = if matches!(step.op, Operation::ImportIges { .. }) {
@@ -633,14 +630,6 @@ fn build(
                 _ => None,
             };
             let mut imported = match repair {
-                // RECIPE.md section 4.18.2: an explicit IGES repair policy
-                // replaces the gap decisions; the two are never combined.
-                Some(_) if !decisions.is_empty() => {
-                    return Err(Refusal::new(
-                        "import.iges-repair-decisions",
-                        "an IGES repair policy and import decisions cannot both be given",
-                    ));
-                }
                 Some(policy) => catallax_import::apply_iges_repair(
                     model,
                     files[&file.sha256],
@@ -649,27 +638,22 @@ fn build(
                     Some(&step.id),
                 ),
                 None => {
-                    let decisions = crate::import_edit::import_decisions(&file.sha256, decisions)?;
                     // A file the caller has opened is not proved again.
                     let opened = numerical
                         .as_deref()
                         .and_then(|context| context.opened.get(&file.sha256));
                     let _known = opened.map(|opened| opened.known());
-                    let (source, options) = (files[&file.sha256], Default::default());
+                    let source = files[&file.sha256];
                     let whole = |model: &mut Model| {
                         catallax_import::apply_source(
                             model,
                             format,
                             source,
                             &file.name,
-                            &options,
-                            &decisions,
-                            Some(&step.id),
-                        )
+                            Some(&step.id))
                     };
                     match source_solid {
-                        // Decisions are numbered over the whole file.
-                        Some(solid) if decisions.is_empty() => {
+                        Some(solid) => {
                             // One solid of a file is not refused for another
                             // that has no exact form.
                             let mixed = opened.is_some_and(|opened| {
@@ -693,37 +677,23 @@ fn build(
                                     source,
                                     solid,
                                     &file.name,
-                                    &options,
-                                    &decisions,
-                                    Some(&step.id),
-                                )
-                                // A proposal is known by its number in the file.
+                                    Some(&step.id))
                                 .map_err(|alone| read.and_then(Result::err).unwrap_or(alone)),
                             }
                         }
-                        _ => whole(model),
+                        None => whole(model),
                     }
                 }
             }
             .map_err(import_refusal)?;
             if let Some(entity) = source_solid {
                 imported.bodies.retain(|(key, _)| key == entity);
-                imported.left_open.retain(|key| key == entity);
-                if imported.bodies.is_empty() && imported.left_open.is_empty() {
+                if imported.bodies.is_empty() {
                     return Err(Refusal::new(
                         "import.source-solid",
                         format!("{entity} is not a source solid in {}", file.sha256),
                     ));
                 }
-            }
-            if !imported.left_open.is_empty() {
-                return Err(Refusal::new(
-                    "import.left-open",
-                    format!(
-                        "{} not imported until the gap is resolved. The original file was never changed",
-                        imported.left_open.join(", ")
-                    ),
-                ));
             }
             let raw = crate::import_edit::collect_solids(model, &imported.bodies, dec)?;
             let body = if pose == &catallax_recipe::Pose::identity() {
@@ -2171,7 +2141,7 @@ fn place<T: Placed>(
     Ok(())
 }
 
-fn vector(v: &catallax_recipe::Vector3) -> RVector3 {
+pub(super) fn vector(v: &catallax_recipe::Vector3) -> RVector3 {
     RVector3::new(
         v.0[0].value().clone(),
         v.0[1].value().clone(),

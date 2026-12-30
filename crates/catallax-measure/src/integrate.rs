@@ -1113,6 +1113,30 @@ impl Program {
             .collect()
     }
 
+    /// As [`Self::panel`], for a caller that halves the panel itself where the trace has
+    /// no enclosure over all of it.
+    pub(crate) fn whole_panel(
+        &self,
+        piece: &TracePiece,
+        a: &Rational,
+        b: &Rational,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
+        let midpoint = (a + b).mul_pow2(-1);
+        let range = work.interval(a, b)?;
+        let jets = piece.taylor_about(&range, &midpoint, SIZE, work.dec)?;
+        let [at_center, on_range] = jets.ok_or(Stop::Split)?;
+        let at_center = inputs::<{ ORDER - 1 }>(&at_center, work)?;
+        let on_range = inputs::<SIZE>(&on_range, work)?;
+        let range = self.evaluate(&on_range, Coefficients::Remainder, work)?;
+        let center = self.evaluate(&at_center, Coefficients::Center, work)?;
+        center
+            .iter()
+            .zip(&range)
+            .map(|(c, r)| integrate(c, r, a, b, &midpoint, work))
+            .collect()
+    }
+
     /// One panel of `x` from `a` to `b` of a program whose inputs are `cos t`
     /// and `sin t` for `t = pi x`.
     pub(crate) fn turning_panel(
@@ -1194,6 +1218,31 @@ impl Program {
     ) -> Checked<Vec<Ball>> {
         let range = work.interval(&a.clone().min(b.clone()), &a.clone().max(b.clone()))?;
         let coefficients = piece.taylor(&range, 1, work.dec)?;
+        self.over_rectangle(&coefficients, a, b, work)
+    }
+
+    /// As [`Self::rectangle`], where the trace has an enclosure over all of the panel.
+    pub(crate) fn whole_rectangle(
+        &self,
+        piece: &TracePiece,
+        a: &Rational,
+        b: &Rational,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
+        let range = work.interval(a, b)?;
+        let middle = (a + b).mul_pow2(-1);
+        let jets = piece.taylor_about(&range, &middle, 1, work.dec)?;
+        let [_, coefficients] = jets.ok_or(Stop::Split)?;
+        self.over_rectangle(&coefficients, a, b, work)
+    }
+
+    fn over_rectangle(
+        &self,
+        coefficients: &[[Ball; 3]],
+        a: &Rational,
+        b: &Rational,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
         let mut input = Vec::with_capacity(6);
         for row in coefficients.iter().take(2) {
             for coefficient in row {
@@ -1300,7 +1349,12 @@ impl Program {
 
 fn input<const N: usize>(piece: &TracePiece, t: &Ball, work: &mut Work) -> Checked<Vec<[Ball; N]>> {
     // Piece 4's internal operations are excluded from the measurement work count.
-    let coefficients = piece.taylor(t, N, work.dec)?;
+    inputs(&piece.taylor(t, N, work.dec)?, work)
+}
+
+/// The positions and derivatives that a boundary form reads, from the trace's own
+/// coefficients up to order `N`.
+fn inputs<const N: usize>(coefficients: &[[Ball; 3]], work: &mut Work) -> Checked<Vec<[Ball; N]>> {
     let mut inputs = Vec::with_capacity(6);
     for (i, _) in coefficients[0].iter().enumerate() {
         inputs.push(std::array::from_fn(|k| coefficients[k][i].clone()));

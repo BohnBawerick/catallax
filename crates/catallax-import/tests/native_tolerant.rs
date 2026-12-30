@@ -1,5 +1,7 @@
 //! Native admission must not inherit proof gates or invent material closure.
 mod common;
+#[path = "common/elliptic_body.rs"]
+mod elliptic_body;
 #[path = "common/selected_ellipse.rs"]
 mod selected_ellipse;
 #[path = "common/shared_curve.rs"]
@@ -16,6 +18,10 @@ use catallax_import::{
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::StepId;
 use common::{BoxFixture, box_step, r};
+
+fn checks() -> catallax_topology::numerical::NumericalOptions {
+    Default::default()
+}
 
 fn open(source: &str) -> opened::OpenedStep {
     let (result, work) = with_operation_budget(20_000_000, || {
@@ -199,7 +205,7 @@ fn selected_elliptical_extrusion_export() {
         });
         assert!(!work.exhausted);
         let opened = opened.unwrap();
-        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        assert!(matches!(opened.body(0), Some(BodyView::Tolerant { .. })));
         let (file, work) = with_operation_budget(allowance, || {
             opened.export_step_document(&mut Decider::default())
         });
@@ -207,7 +213,7 @@ fn selected_elliptical_extrusion_export() {
         let file = file.unwrap();
         let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
         assert_eq!(parsed.representation(46).unwrap().items, [41]);
-        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, true);
+        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, false);
         assert_eq!(file.bodies()[0].roots, [root]);
         if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
@@ -225,14 +231,7 @@ fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
     use catallax_shapes::{Curve, Surface};
     use catallax_step::numerical::{NumericalStepOptions, ReceiverProfile};
 
-    let source = common::elliptical_extrusion::SOURCE
-        .replace("(-2.,0.,", "(1.,0.,")
-        .replace(",2.,1.);", ",1.,0.5);");
-    let opened = open(&source);
-    let Some(BodyView::Numerical(body)) = opened.body(0) else {
-        panic!("expected a numerical elliptic extrusion");
-    };
-    let mut definition = body.definition().clone();
+    let mut definition = elliptic_body::definition();
     let wall = definition
         .faces
         .iter_mut()
@@ -250,7 +249,7 @@ fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
         .key
         .clone();
     let mut dec = Decider::default();
-    let mut options = body.options().clone();
+    let mut options = checks();
     options.tolerance_mm = r("0.01");
     let shifted = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
     let receiver = ReceiverProfile {
@@ -281,14 +280,7 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
     use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
     use catallax_topology::{Sense, numerical as n};
 
-    let source = common::elliptical_extrusion::SOURCE
-        .replace("(-2.,0.,", "(1.,0.,")
-        .replace(",2.,1.);", ",1.,0.5);");
-    let opened = open(&source);
-    let Some(BodyView::Numerical(body)) = opened.body(0) else {
-        panic!("expected a numerical elliptic extrusion");
-    };
-    let mut definition = body.definition().clone();
+    let mut definition = elliptic_body::definition();
     let mut dec = Decider::default();
     let period = catallax_numbers::Ball::pi(128).mid() * r("2");
     let wall = definition
@@ -340,15 +332,11 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
         });
     }
     assert_eq!(bindings.len(), 2);
-    let shifted = n::build(definition.clone(), body.options().clone(), &mut dec).unwrap();
+    let shifted = n::build(definition.clone(), checks(), &mut dec).unwrap();
     for binding in bindings {
-        let error = n::build_with_native_trims(
-            definition.clone(),
-            vec![binding],
-            body.options().clone(),
-            &mut dec,
-        )
-        .unwrap_err();
+        let error =
+            n::build_with_native_trims(definition.clone(), vec![binding], checks(), &mut dec)
+                .unwrap_err();
         assert_eq!(error.code, "numerical.invalid-trim");
         assert_eq!(
             error.detail,
@@ -556,7 +544,6 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
         "topology_checks",
         "topology_measurements",
         "warnings",
-        "native_trims",
         "native_domains",
     ] {
         for record in evidence[field].as_array().unwrap() {
@@ -568,13 +555,8 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
             }
         }
     }
-    assert!(
-        evidence["native_trims"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|trim| trim["body"] == selected)
-    );
+    // The file's own curves say where the edges lie on their faces.
+    assert!(evidence.get("native_trims").is_none());
     assert!(
         evidence["repairs"]
             .as_array()
@@ -585,6 +567,108 @@ fn selected_body_step_report_does_not_disclose_sibling_geometry_or_repairs() {
     for check in report["export_checks"].as_array().unwrap() {
         assert_eq!(check["body"], selected);
     }
+}
+
+/// A box that its file gives as loose surfaces, whose faces share no edge and are marked
+/// inside out. It is a solid only once it is sewn, so only then can it be told where its
+/// material is. What is saved of
+/// it must say so.
+#[test]
+fn a_sewn_body_is_saved_with_its_faces_the_right_way_round() {
+    let mut own = 5000;
+    let mut copies = String::new();
+    let boxed = box_step(BoxFixture::new(["2", "3", "4"]));
+    let lines: Vec<&str> = boxed.lines().collect();
+    let edge_of = |id: &str| {
+        let line = lines
+            .iter()
+            .find(|line| line.starts_with(&format!("#{id}=")));
+        line.expect("an edge").split_once('=').unwrap().1.to_owned()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut source = String::new();
+    for line in &lines {
+        let mut line = (*line).to_owned();
+        if line.contains("=ORIENTED_EDGE(") {
+            let from = line.rfind('#').unwrap() + 1;
+            let to = from + line[from..].find(',').unwrap();
+            let id = line[from..to].to_owned();
+            if !seen.insert(id.clone()) {
+                own += 1;
+                copies += &format!("#{own}={}\n", edge_of(&id));
+                line.replace_range(from..to, &own.to_string());
+            }
+        } else if line.contains("=ADVANCED_FACE(") || line.contains("BOUND(") {
+            let at = line.rfind(",.").unwrap() + 2;
+            let turned = if &line[at..=at] == "T" { "F" } else { "T" };
+            line.replace_range(at..=at, turned);
+        } else if line.starts_with("END-ISO") {
+            let end = source.rfind("ENDSEC;").unwrap();
+            source.insert_str(end, &copies);
+        }
+        source += &line;
+        source.push('\n');
+    }
+    let source = {
+        let at = source.find("MANIFOLD_SOLID_BREP(").expect("a solid");
+        let from = at + source[at..].find('#').unwrap();
+        let to = from + source[from..].find(')').unwrap();
+        format!(
+            "{}SHELL_BASED_SURFACE_MODEL('',({})){}",
+            &source[..at],
+            &source[from..to],
+            &source[to + 1..]
+        )
+        .replace("CLOSED_SHELL", "OPEN_SHELL")
+    };
+    let native = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    assert!(native.bodies()[0].counts().closed);
+    let saved = native.export_body(0, &mut Decider::default()).unwrap();
+    let parsed = ParsedStep::read(saved.bytes(), &mut Decider::default()).unwrap();
+    let bodies = parsed.model_declarations(&mut Decider::default()).unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(parsed.turned_faces(bodies[0].entity).is_empty());
+    assert!(parsed.unsure_side(bodies[0].entity).is_none());
+}
+
+/// A file with thousands of bodies is saved one body after the other. Each save must
+/// cost what the body costs, however many others the file has.
+#[test]
+fn saving_a_body_costs_the_same_beside_many_others() {
+    let work = |count: usize| {
+        let boxes: Vec<_> = (0..count)
+            .map(|index| {
+                let mut own = BoxFixture::new(["2", "3", "4"]);
+                own.origin[0] = r(&(10 * index).to_string());
+                own
+            })
+            .collect();
+        let source = common::boxes_step(&boxes);
+        let native = tolerant::admission::import_step(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let (saved, work) = with_operation_budget(20_000_000, || {
+            native.export_body(0, &mut Decider::default())
+        });
+        saved.unwrap();
+        work.used
+    };
+    let (alone, among) = (work(1), work(60));
+    // The entity numbers of the larger file have more digits.
+    assert!(
+        among < alone + alone / 10,
+        "{alone} alone, {among} among 60"
+    );
 }
 
 #[test]
@@ -885,18 +969,68 @@ fn an_edge_of_no_length_bounds_nothing() {
     assert_eq!(open(&source).bodies()[0].tier(), Tier::SurfaceBody);
 }
 
+/// The edges put in at the poles cost the others nothing of what was measured.
+#[test]
+fn a_part_closed_at_a_pole_says_how_far_its_edges_are_from_its_faces() {
+    let opened = open(&half_ball());
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a tolerant solid");
+    };
+    let edges = import.bodies()[body].definition().edges();
+    let gaps = opened.gaps(0).expect("a body within a tolerance");
+    let poles = edges.iter().filter(|edge| edge.degenerate).count();
+    assert_eq!((edges.len(), poles), (5, 2));
+    for (edge, gap) in edges.iter().zip(gaps) {
+        assert_eq!(edge.name, gap.edge);
+        assert_eq!(edge.degenerate, gap.faces.is_empty(), "{gap:?}");
+    }
+    let widest = gaps.iter().flat_map(|edge| &edge.faces);
+    let widest = widest.map(|face| face.widest.gap_mm).fold(0.0, f64::max);
+    assert!((widest - 1e-5).abs() < 1e-7, "{widest}");
+}
+
+/// A result states its widest gap as the accuracy of its file, with some room. The
+/// solid weighs as surely as its edges are measured to be. An accuracy that no gap
+/// explains counts for all of it.
+#[test]
+fn an_accuracy_stated_for_the_widest_gap_makes_no_weight_less_sure() {
+    let source = include_str!("fixtures/rod-loose-corner-occt.step");
+    let volume = |file: &opened::OpenedStep| {
+        let weight = tolerant::edit::weigh_opened(file, 0, 1e-9, &mut Decider::default());
+        weight.unwrap().0.volume
+    };
+    let plain = open(source);
+    let gaps = plain.gaps(0).unwrap().iter();
+    let gaps = gaps.flat_map(|edge| edge.faces.iter().map(|face| face.widest).chain(edge.corner));
+    let widest = gaps.map(|gap| gap.gap_mm).fold(0.0, f64::max);
+    let own = volume(&plain);
+    for (stated, as_sure) in [(1.1 * widest, true), (0.05, false)] {
+        let found = volume(&open(&stating(source, &format!("{stated:?}"))));
+        assert!((found.value - own.value).abs() < 1e-9, "{found:?} {own:?}");
+        assert_eq!(found.error < 1.01 * own.error, as_sure, "{found:?} {own:?}");
+    }
+}
+
+/// A file as a result writes it, with the accuracy it states.
+fn stating(source: &str, stated: &str) -> String {
+    let (before, header) = source.split_once("FILE_DESCRIPTION").unwrap();
+    let (_, after) = header.split_once("FILE_NAME").unwrap();
+    let (start, rest) = after.split_once("LENGTH_MEASURE(").unwrap();
+    let (_, rest) = rest.split_once(')').unwrap();
+    format!(
+        "{before}FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
+         rounding_error_mm=0.0000001;recorded_tolerance_mm={stated}'),'2;1');\n\
+         FILE_NAME{start}LENGTH_MEASURE({stated}){rest}"
+    )
+}
+
 #[test]
 fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     let (first, saved) = counts_and_saved(&half_ball());
     let (again, saved_again) = counts_and_saved(&saved);
     assert_eq!(first, again);
     // The same from a file taken as written, at the tolerance it records.
-    let (before, header) = saved.split_once("FILE_DESCRIPTION").unwrap();
-    let (_, after) = header.split_once("FILE_NAME").unwrap();
-    let recorded = format!(
-        "{before}FILE_DESCRIPTION(('catallax numerical approximate','catallax recorded tolerance;\
-         rounding_error_mm=0.0000001;recorded_tolerance_mm=0.00001'),'2;1');\nFILE_NAME{after}"
-    );
+    let recorded = stating(&saved, "0.00001");
     let opened = open(&recorded);
     let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
         panic!("a tolerant solid");

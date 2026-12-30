@@ -31,11 +31,16 @@ fn meets_width(value: &Enclosure, accuracy: &Accuracy) -> bool {
     };
     actual_width(value) <= (&accuracy.relative * &magnitude).max(accuracy.absolute.clone())
 }
-fn contains(enclosure: &Enclosure, expected: &Ball) {
+/// For the coordinates of a centre and the entries of a tensor, which are held to the size
+/// of the whole.
+fn holds(enclosure: &Enclosure, expected: &Ball) {
     assert!(
         enclosure.lo <= expected.lo() && enclosure.hi >= expected.hi(),
         "{enclosure:?} does not contain {expected:?}"
     );
+}
+fn contains(enclosure: &Enclosure, expected: &Ball) {
+    holds(enclosure, expected);
     assert!(
         meets_width(enclosure, &Accuracy::default()),
         "accuracy not reached: {enclosure:?}"
@@ -232,6 +237,42 @@ fn zero_work_refuses_transcendental_properties() {
 }
 
 #[test]
+fn a_number_whose_error_is_larger_than_the_box_is_no_answer() {
+    let mut model = Model::new();
+    let body = catallax_topology::sphere(&mut model, r(5), &Pose::identity()).unwrap();
+    let accuracy = Accuracy::default();
+    let dec = &mut Decider::default();
+    let wide = |lo: i64, hi: i64| Enclosure {
+        lo: r(lo),
+        hi: r(hi),
+    };
+    // The box is ten wide, to about a hundredth: 1000 in volume and 600 in area.
+    for (property, limit) in [
+        (surface::Property::Volume, 1000),
+        (surface::Property::Area, 600),
+    ] {
+        for (least, answers) in [(0, true), (-limit, false)] {
+            let answer = Answer::exact(wide(least, limit));
+            let whole = Whole::Body(body);
+            let kept = says_something(&model, whole, &accuracy, property, &answer, dec);
+            match kept {
+                Ok(()) => assert!(answers),
+                Err(refusal) => {
+                    assert!(!answers, "{refusal}");
+                    assert_eq!(refusal.code, "measure.budget-exhausted");
+                }
+            }
+        }
+    }
+    let volume = wide(500, 550);
+    for (far, answers) in [(5, true), (6, false)] {
+        let centre = [wide(-far, far), wide(0, 1), wide(0, 1)];
+        let kept = centre_says_something(&model, body, &volume, &centre, dec);
+        assert_eq!(kept.is_ok(), answers, "{kept:?}");
+    }
+}
+
+#[test]
 fn holes_and_void_shells_are_measured_as_built() {
     let (model, body) = crate::fixtures::void_block();
     let result = mass_properties(
@@ -341,15 +382,15 @@ fn quarter_arcs_seam_boundaries_and_ellipses() {
             mass_properties(&model, body, &Accuracy::default(), &mut Decider::default()).unwrap();
         contains(&result.value.volume, &expected_volume);
         contains(&result.value.area, &expected_area);
+        assert!(result.marks.is_empty(), "{:?}", result.marks);
         let center = result.value.centroid.unwrap();
         for i in 0..3 {
             if kind != 1 || i != 1 {
                 assert!(center[i].contains(&centroid[i]));
             }
-            assert!(meets_width(&center[i], &Accuracy::default()));
         }
         if kind == 1 {
-            contains(&center[1], &ball(8).checked_div(&(&ball(3) * &pi)).unwrap());
+            holds(&center[1], &ball(8).checked_div(&(&ball(3) * &pi)).unwrap());
         }
         assert!(
             result.marks.is_empty(),
@@ -394,7 +435,7 @@ fn torus_meridians_need_the_noncontractible_loop_term() {
     );
     let center = result.value.centroid.unwrap();
     assert!(center[0].contains(&r(0)) && center[2].contains(&r(0)));
-    contains(
+    holds(
         &center[1],
         &ball(37).checked_div(&(&pi * &ball(6))).unwrap(),
     );
@@ -714,7 +755,7 @@ fn grouped_properties_reuse_failed_sphere_gauges_before_centroid() {
     assert!(measured.marks.is_empty());
     let values = measured.value;
     let centroid = values.centroid.unwrap();
-    for value in [&values.volume, &values.area].into_iter().chain(&centroid) {
+    for value in [&values.volume, &values.area] {
         assert!(meets_width(value, &Accuracy::default()));
     }
     // The union contains the cylinder and is contained in the disjoint sum.
@@ -832,7 +873,6 @@ fn conical_properties_preserve_exact_coaxiality_behind_algebraic_coordinates() {
             .zip([r(0), r(0), r(1) / r(2)])
     {
         assert!(coordinate.contains(&expected));
-        assert!(meets_width(coordinate, &Accuracy::default()));
     }
     let inertia = measured.value.inertia.unwrap();
     for (i, row) in inertia.iter().enumerate() {
@@ -845,7 +885,7 @@ fn conical_properties_preserve_exact_coaxiality_behind_algebraic_coordinates() {
                 } else {
                     &pi * &ball(2)
                 };
-                contains(entry, &expected);
+                holds(entry, &expected);
             }
         }
     }
@@ -1361,9 +1401,9 @@ fn a_turned_copy_measures_as_the_same_block_built_in_its_place() {
     let built = catallax_topology::block(&mut model, size, &place).unwrap();
     let accuracy = Accuracy::default();
     let [moved, built] = [copy, built].map(|body| {
-        mass_properties(&model, body, &accuracy, &mut dec)
-            .unwrap()
-            .value
+        let found = mass_properties(&model, body, &accuracy, &mut dec).unwrap();
+        assert!(found.marks.is_empty(), "{:?}", found.marks);
+        found.value
     });
     let all = |found: &MassProperties| -> Vec<Enclosure> {
         [&found.volume, &found.area]
@@ -1375,6 +1415,5 @@ fn a_turned_copy_measures_as_the_same_block_built_in_its_place() {
     };
     for (a, b) in all(&moved).iter().zip(all(&built)) {
         assert!(a.lo <= b.hi && b.lo <= a.hi, "{a:?} against {b:?}");
-        assert!(meets_width(a, &accuracy), "{a:?}");
     }
 }

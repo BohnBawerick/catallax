@@ -55,8 +55,9 @@ pub struct IgesReport {
     /// Proven upper bound on two-sided file-to-definition boundary displacement,
     /// in millimetres, including every emitted vertex, curve and face.
     pub max_deviation: Rational,
-    /// Maximum unscaled pcurve endpoint rounding bound, in millimetres.
-    /// Zero for planar and cylindrical bands; conical slant distances can be irrational.
+    /// Bound on what rounding the unscaled vertices, curves, surfaces and
+    /// parameter curves moves, in millimetres. Zero where every written number
+    /// is exact.
     pub trim_deviation: Rational,
     /// Exact positive similarity scale of all three-dimensional definitions.
     pub scale: Rational,
@@ -72,7 +73,8 @@ pub struct IgesReport {
     pub faces: usize,
     /// Shared topological edges, including ring edges.
     pub edges: usize,
-    /// Export-only seam edges on periodic faces.
+    /// Export-only seam edges: where a face goes round its axis, and on whole
+    /// spheres and tori.
     pub added_edges: usize,
     /// Written vertices, including vertices added for periodic boundaries.
     pub vertices: usize,

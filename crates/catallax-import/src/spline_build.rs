@@ -18,6 +18,28 @@ pub(crate) fn refused(entity: &str, kind: &str, step: &str, error: Refusal) -> I
     }
 }
 
+/// About what the exact polynomials of every span of a surface take: de Boor's
+/// scheme on whole polynomials, whose steps grow with the square of the number of
+/// controls a span reads, on numbers of this length. The arithmetic itself is not
+/// charged.
+fn patch_work(carrier: &catallax_shapes::spline_tools::RationalSplineSurface) -> u64 {
+    let controls = carrier
+        .degrees()
+        .iter()
+        .fold(1u64, |all, degree| all.saturating_mul(*degree as u64 + 1));
+    let spans = (carrier.controls().len() as u64).max(1);
+    let limbs = carrier
+        .controls()
+        .iter()
+        .flatten()
+        .map(Rational::limbs)
+        .max()
+        .unwrap_or(1);
+    spans
+        .saturating_mul(controls.saturating_mul(controls))
+        .saturating_mul(limbs.saturating_mul(4))
+}
+
 pub(crate) fn surface(
     face: &Face,
     source: &StepSplineSurface,
@@ -25,6 +47,7 @@ pub(crate) fn surface(
 ) -> Result<Surface, ImportRefusal> {
     let carrier = &source.geometry;
     let result = (|| {
+        dec.charge_work(patch_work(carrier))?;
         let trimmed = rectangular_trim(face, source, dec)?
             .map(|domain| carrier.extracted(domain.each_ref().map(|axis| axis.each_ref()), dec))
             .transpose()?;

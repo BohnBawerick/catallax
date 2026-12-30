@@ -59,35 +59,28 @@ fn face_model_polygon_reaches_the_existing_selector_and_exports_a_surface() {
     .unwrap();
     assert_eq!(replayed.source(), opened.source());
 }
+/// A flat square said to lie on a ring that passes through itself. The ring is
+/// kept as the file has it, and the sheet states how far its edges are from it.
 #[test]
-fn spindle_torus_is_retained_complete_and_never_replaced_by_its_outer_sheet() {
+fn a_face_far_from_its_surface_states_how_far() {
     let source = SQUARE.replace("PLANE('',#8)", "TOROIDAL_SURFACE('',#8,1.,2.)");
     assert!(matches!(
         read_step(source.as_bytes()),
         Err(ImportRefusal::Unsupported { .. })
     ));
     let opened = open(&source);
-    assert_eq!(opened.bodies().len(), 1);
     assert_eq!(opened.bodies()[0].tier(), Tier::SurfaceBody);
-    let Some(BodyView::Surfaces { source, .. }) = opened.body(0) else {
-        panic!("invalid trims must remain source surfaces")
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("a sheet with a gap: {:?}", opened.bodies()[0]);
     };
-    let source = source.materialize(&mut Decider::default()).unwrap();
-    let catallax_import::Surface::Retained(carrier) = &source.shells()[0].faces[0].surface else {
-        panic!("whole source torus required")
-    };
-    let catallax_import::geometry_source::Geometry::Surface(
-        catallax_import::geometry_source::Surface::Torus(_, a, b, _),
-    ) = carrier
-        .source()
-        .geometry(carrier.entity(), &mut Decider::default())
-        .unwrap()
-    else {
-        panic!("torus source declaration required")
-    };
-    assert_eq!((a.to_string(), b.to_string()), ("1".into(), "2".into()));
-    assert_eq!(source.edges().len(), 4);
+    let sheet = import.bodies()[body].definition();
+    assert!(matches!(
+        sheet.shells()[0].faces[0].surface,
+        catallax_import::Surface::Retained(_)
+    ));
+    assert!(sheet.maximum_tolerance_mm().to_f64_nearest() > 0.1);
 }
+
 #[test]
 fn oriented_inner_shells_are_retained_and_not_silently_discarded() {
     let source = SQUARE.replace(

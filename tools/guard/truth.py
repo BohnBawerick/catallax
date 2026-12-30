@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """The volume each step should give, from OpenCASCADE doing the step itself.
 
-    python truth.py [--list list] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
+    python truth.py [--list list.jsonl] [--parts a,b]      (needs cadquery-ocp 8.0.1.1)
 
 Each line that has no "truth" gets one where OpenCASCADE can do the step and
 its result passes its own check. The check on every batch then fails a volume
 that differs, whatever main gave when the line was recorded. A line whose truth
 came from a formula keeps it. Lines where the recorded volume already differs
 are printed: each is a fault of one of the two, to be looked at.
+
+After a change of the judge, --again computes the volumes it gave before anew.
 """
 import argparse
 import concurrent.futures
-import itertools
 import json
 import math
 import re
+import resource
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +26,8 @@ import guard
 
 # One part's steps. OpenCASCADE's offsets can run without end.
 TIMEOUT = 420
+# The processor seconds it has for one saved file. The slowest listed one takes about 45.
+READING = 300
 
 
 class Judge:
@@ -105,60 +110,32 @@ def walk(shape, kind):
     return out
 
 
-# A mesh further than this share from the file's volume is meshed wrong. Its
-# own measures of one spline face differ by several parts in a thousand.
-MESH_OFF = 5e-3
-# An integral and a mesh this close need no third opinion.
+# Two of OpenCASCADE's measurements of a volume agree within this share of it.
 AGREE = 5e-4
 
 
-def spread(pair):
-    a, b = pair
-    return abs(a - b) / max(abs(a), abs(b), 1e-30)
-
-
-def consensus(integral, gauss, mesh, kronrod):
-    """The volume a file holds. OpenCASCADE's adaptive integral, fixed Gauss
-    integral, Gauss-Kronrod integral and mesh each go wrong on some spline
-    faces, sometimes two at once, so the volume is what two of them agree on:
-    the adaptive integral where the mesh bears it out, else the closest pair,
-    else (none agree, or the file holds nothing) the middle one, with a mesh
-    that could not be made counting as nothing. `kronrod` is called only when
-    needed. The second value is the mesh's figure where the mesh is off."""
-    meshed = mesh or 0.0
-    if mesh is not None and spread((integral, mesh)) <= AGREE:
-        found = integral
-    else:
-        # In this order, so that of a pair the more exact one is given.
-        measured = [integral, kronrod(), gauss] + ([] if mesh is None else [mesh])
-        closest = min(itertools.combinations(measured, 2), key=spread)
-        found = closest[0] if spread(closest) <= MESH_OFF else sorted((integral, gauss, meshed))[1]
-    off = mesh is None or abs(mesh - found) > MESH_OFF * abs(found)
-    return found, meshed if off else None
-
-
-def measures(shape):
-    """OpenCASCADE's volume of a shape's solids and, where it meshes them to
-    another one, the mesh's."""
+def volume(shape):
+    """OpenCASCADE's volume, checked against a fine mesh of the same faces: its
+    integration over some spline faces is off by a part in two hundred, and its
+    mesh of some is of another part of the surface. Where the two differ, a second
+    integration by another rule says which one is right. It is asked for no more
+    than that takes: finer, it runs for minutes on some fitted faces."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
-    def summed(measure):
-        total = 0.0
-        for solid in walk(shape, 'SOLID'):
-            found = GProp_GProps()
-            measure(solid, found)
-            total += found.Mass()
+    total = 0.0
+    for solid in walk(shape, 'SOLID'):
+        found = GProp_GProps()
+        BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)
+        total += found.Mass()
+    meshed = mesh_volume(shape)
+    if meshed is None or abs(total - meshed) <= AGREE * abs(meshed):
         return total
-
-    return consensus(
-        summed(lambda solid, found: BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)),
-        summed(lambda solid, found: BRepGProp.VolumeProperties_s(solid, found, True)),
-        mesh_volume(shape),
-        lambda: summed(lambda solid, found: BRepGProp.VolumePropertiesGK_s(solid, found, 1e-6)))
-
-
-def volume(shape):
-    return measures(shape)[0]
+    second = 0.0
+    for solid in walk(shape, 'SOLID'):
+        found = GProp_GProps()
+        BRepGProp.VolumePropertiesGK_s(solid, found, AGREE / 10)
+        second += found.Mass()
+    return total if abs(total - second) <= AGREE * abs(second) else meshed
 
 
 def mesh_volume(shape):
@@ -440,16 +417,20 @@ def judge_part(job):
 
 
 def read_files(paths):
-    """Prints what OpenCASCADE reads in each saved file: its volume, and the
-    mesh's where that is another."""
+    """Prints the volume OpenCASCADE reads in each saved file."""
     from OCP.Message import Message, Message_Printer
     Message.DefaultMessenger_s().RemovePrinters(Message_Printer.get_type_descriptor_s())
     for path in paths:
+        # Processor time, not the clock: other parts share the machine.
+        used = resource.getrusage(resource.RUSAGE_SELF)
+        limit = int(used.ru_utime + used.ru_stime) + READING
+        resource.setrlimit(resource.RLIMIT_CPU, (limit, resource.getrlimit(resource.RLIMIT_CPU)[1]))
         try:
-            found = measures(Judge(path).shape)
+            found = volume(Judge(path).shape)
         except Exception as error:
+            # A file that cannot be read holds nothing.
             print(f'{path}: {error}', file=sys.stderr)
-            continue
+            found = 0.0
         sys.stdout.write(f'@{json.dumps([path, found])}\n')
         sys.stdout.flush()
 
@@ -472,9 +453,17 @@ def judged(job):
 
 
 def file_volumes(paths):
-    """{path: [volume, mesh]} of saved files. A file OpenCASCADE cannot read is
-    left out."""
-    return apart('--read', paths)
+    """{path: volume} of saved files: zero for one OpenCASCADE cannot read or crashes on, and
+    none for one it does not finish. Such a file costs no other its reading."""
+    found, left = {}, list(paths)
+    while left:
+        done = subprocess.run([sys.executable, __file__, '--read', json.dumps(left)], capture_output=True)
+        found.update(json.loads(line[1:]) for line in done.stdout.decode(errors='replace').splitlines()
+                     if line.startswith('@'))
+        left = [path for path in left if path not in found]
+        if left:
+            found[left.pop(0)] = None if done.returncode == -signal.SIGXCPU else 0.0
+    return found
 
 
 def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
@@ -484,8 +473,6 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
 
     def one(name):
         lines = parts[name]
-        if any('census' in row for row in lines):
-            return name, {}
         wanted = {row['step']: row.get('do') for row in lines if 'truth' not in row}
         if not wanted:
             return name, {}
@@ -512,11 +499,26 @@ def add_truths(rows, cache, jobs=4, names=None, root=guard.ROOT):
                 if guard.misread(row['answer'], truth):
                     read, expected = guard.misread(row['answer'], truth)
                     differ.append(f"{name} {row['step']}: the saved file reads {read}, not {expected}")
-                if 'mesh' in row['answer']:
-                    differ.append(f"{name} {row['step']}: the saved file reads {row['answer']['file']} "
-                                  f"and meshes to {row['answer']['mesh']}")
             print(f'{name}: {len(found)} judged', flush=True)
     return differ
+
+
+def anew(rows, *args):
+    """Computes every volume that OpenCASCADE gave again, as after a change of the judge. One that it
+    does not give this time stays. Returns the lines where it moved, and what add_truths returns."""
+    order = {key: list(row) for key, row in rows.items()}
+    old = {key: row.pop('truth') for key, row in rows.items() if row.get('truth_by') == 'occt'}
+    differ = add_truths(rows, *args)
+    moved = []
+    for key, before in old.items():
+        now = rows[key].setdefault('truth', before)
+        if abs(now - before) > 1e-4 * abs(before):
+            moved.append(f"{' '.join(key)}: {before} -> {now}")
+        else:
+            rows[key]['truth'] = before
+        # Each line keeps its order, so that only those that moved differ.
+        rows[key].update({name: rows[key].pop(name) for name in order[key]})
+    return moved, differ
 
 
 def main():
@@ -529,13 +531,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--list', type=Path, default=guard.LIST)
     parser.add_argument('--parts', help='only these parts, comma separated')
+    parser.add_argument('--again', action='store_true', help='also compute the volumes it gave before')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--cache', type=Path, default=Path.home() / '.cache' / 'catallax-guard')
     args = parser.parse_args()
-    rows = guard.read_list(guard.list_text(args.list))
+    rows = guard.read_list(args.list.read_text())
     names = args.parts.split(',') if args.parts else None
-    differ = add_truths(rows, args.cache, args.jobs, names)
+    moved = []
+    if args.again:
+        moved, differ = anew(rows, args.cache, args.jobs, names)
+    else:
+        differ = add_truths(rows, args.cache, args.jobs, names)
     guard.write_list(args.list, list(rows.values()))
+    if args.again:
+        print('\n'.join([f'{len(moved)} volumes moved.', *moved]))
     print(f'{len(differ)} lines differ from their truth.')
     print('\n'.join(differ))
     return 0

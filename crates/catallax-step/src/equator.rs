@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Fact, FactKind, FactOrigin, Real, Refusal, Sign};
-use catallax_shapes::{Circle, Curve, GeomKey, Surface, Torus};
+use catallax_shapes::{Circle, Curve, GeomKey, Point3, Surface, Vector3};
 use catallax_topology::{BodyId, Coedge, Edge, Face, FaceId, Loop, Model, Sense, Shell};
 
 use crate::{band, trim};
@@ -35,15 +35,29 @@ enum Equator {
     Ends,
 }
 
+/// The centre, axis, radii and seam direction of a torus or of its outer sheet.
+fn ring(surface: &Surface) -> Option<(&Point3, &Vector3, [&Real; 2], &Vector3)> {
+    match surface {
+        Surface::Torus(s) => Some((&s.center, &s.axis, [&s.major, &s.minor], &s.ref_dir)),
+        Surface::TorusSheet(s) => Some((&s.center, &s.axis, [&s.major, &s.minor], &s.ref_dir)),
+        _ => None,
+    }
+}
+
+/// The same carrier with its axis reversed, whose tube angle turns the other way.
+fn reversed(surface: &Surface) -> Surface {
+    let mut reversed = surface.clone();
+    match &mut reversed {
+        Surface::Torus(s) => s.axis = s.axis.scaled(&Real::from_i64(-1)),
+        Surface::TorusSheet(s) => s.axis = s.axis.scaled(&Real::from_i64(-1)),
+        _ => unreachable!("only a torus has an equator"),
+    }
+    reversed
+}
+
 // How a torus band bounded by two parallels meets the outer equator, or
 // `None` when it meets it nowhere.
 fn meeting(model: &Model, face: FaceId, dec: &mut Decider) -> Result<Option<Equator>, Refusal> {
-    if !matches!(
-        model.geom().surface(model.face(face).surface),
-        Surface::Torus(_)
-    ) {
-        return Ok(None);
-    }
     let Some((_, rings, low)) = band::tube_rings(model, face, dec)? else {
         return Ok(None);
     };
@@ -93,18 +107,16 @@ pub(crate) fn split(
     let count = crossing.len();
     for (face, low) in crossing {
         let source = model.face(face).clone();
-        let Surface::Torus(torus) = model.geom().surface(source.surface).clone() else {
+        let carrier = model.geom().surface(source.surface);
+        let Some((center, axis, [major, minor], ref_dir)) = ring(carrier) else {
             unreachable!("an equator cut on a non-toroidal face")
         };
-        let reversed = split.geom_mut().add_surface(Surface::Torus(Torus {
-            axis: torus.axis.scaled(&Real::from_i64(-1)),
-            ..torus.clone()
-        }));
+        let reversed = split.geom_mut().add_surface(reversed(carrier));
         let equator = split.geom_mut().add_curve(Curve::Circle(Circle {
-            center: torus.center.clone(),
-            normal: torus.axis.clone(),
-            radius_sq: (&torus.major + &torus.minor).square(),
-            ref_dir: torus.ref_dir.clone(),
+            center: center.clone(),
+            normal: axis.clone(),
+            radius_sq: (major + minor).square(),
+            ref_dir: ref_dir.clone(),
         }));
         for surface in [source.surface, reversed] {
             split.geom_mut().record_fact(Fact {
@@ -169,13 +181,8 @@ pub(crate) fn split(
     }
     for face in ends {
         let source = model.face(face).clone();
-        let Surface::Torus(torus) = model.geom().surface(source.surface).clone() else {
-            unreachable!("an equator reversal on a non-toroidal face")
-        };
-        let reversed = split.geom_mut().add_surface(Surface::Torus(Torus {
-            axis: torus.axis.scaled(&Real::from_i64(-1)),
-            ..torus
-        }));
+        let carrier = model.geom().surface(source.surface);
+        let reversed = split.geom_mut().add_surface(reversed(carrier));
         for loop_id in &source.loops {
             let Loop::Coedges(coedges) = model.loop_(*loop_id) else {
                 continue;

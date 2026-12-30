@@ -347,18 +347,18 @@ fn import_spends_the_existing_request_allowance() {
 
 #[test]
 fn source_import_evidence_and_solid_keys_are_self_contained() {
-    const HASH: &str = "1a602addaa4b534ef9427427d5231ba689a811a11159a5f9e7ebc17b3365c32b";
+    const HASH: &str = "eed2a4cd8029bc710360b6fd15f860f42bcc7c070f5ddb36439033ec6fac25d3";
     let recipe = recipe(
         &json!({
             "format":"catallax-recipe/3", "name":"retained import", "result":"block",
             "steps":[{"id":"block","op":"import_step", "file":{"name":"source.step","sha256":HASH},
-            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},"decisions":{}}]
+            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}]
         })
         .to_string(),
     );
     let files = catallax_features::ImportFiles::from([(
         HASH.to_string(),
-        include_bytes!("fixtures/block-seam-4um.step").as_slice(),
+        include_bytes!("fixtures/block.step").as_slice(),
     )]);
     let source =
         catallax_features::evaluate_with_files(&recipe, &files, &mut Decider::default()).unwrap();

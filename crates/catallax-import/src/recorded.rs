@@ -14,11 +14,13 @@
 //! reaches the record's string. Nothing is read from the stamp of a file
 //! that has a record.
 //!
-//! A file written before check once has no record. Its stamp's
-//! `source_tolerance_mm` is the limit its export admitted the written values
-//! under, and it counts as the record where the stamp holds that field
-//! exactly once. A stamp that holds it twice has a name that looks like the
-//! field, and the file is measured.
+//! The stamp's own `source_tolerance_mm` is the limit the body was built
+//! under. It is for a person, and a file with the stamp alone is measured.
+//!
+//! A third string may follow: how far healing moved a corner of the part from where its
+//! first file had it. That is no gap between an edge and its faces, which meet as closely
+//! as the record says. It is what the whole shape is known to, so the weight's error and
+//! the tolerance that is told hold it, and nothing else reads it.
 //!
 //! The scale of a scaled export is not read from the header at all. Such a
 //! file writes the model's millimetre values under a larger length unit, and
@@ -37,45 +39,41 @@ const STAMP: &str = "catallax numerical approximate";
 /// description string of its header.
 const RECORD: &str = "catallax recorded tolerance";
 
-/// Which field the tolerance was read from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordedField {
-    /// `recorded_tolerance_mm` of the record: the body's largest entity
-    /// tolerance plus the rounding error of the written numbers.
-    Recorded,
-    /// `source_tolerance_mm` of the stamp, in a file written before check
-    /// once. That export admitted the written values under this limit, so
-    /// every gap of the file was measured at or under it.
-    AdmittedLimit,
-}
+/// What the string begins with that says how far healing moved a corner.
+const MOVED: &str = "catallax moved corners";
 
-/// The tolerance a numerical export recorded.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordedTolerance {
-    /// In millimetres as a reader takes the file's lengths: the written
-    /// value times the millimetres of the file's length unit.
-    pub tolerance_mm: Rational,
-    /// The field it was read from.
-    pub field: RecordedField,
-}
-
-/// A recorded tolerance as the header writes it, in the file's length unit.
+/// What a header records, in the file's length unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WrittenTolerance {
-    value: Rational,
-    field: RecordedField,
+    tolerance: Option<Rational>,
+    moved: Option<Rational>,
 }
 
 impl WrittenTolerance {
     /// The tolerance in millimetres, in a file whose length unit is
     /// `mm_per_unit` millimetres.
-    pub(crate) fn in_millimetres(&self, mm_per_unit: &Rational) -> Option<RecordedTolerance> {
-        let tolerance_mm = &self.value * mm_per_unit;
-        (tolerance_mm.sign() == Sign::Positive).then_some(RecordedTolerance {
-            tolerance_mm,
-            field: self.field,
-        })
+    pub(crate) fn in_millimetres(&self, mm_per_unit: &Rational) -> Option<Rational> {
+        let tolerance_mm = self.tolerance.as_ref()? * mm_per_unit;
+        (tolerance_mm.sign() == Sign::Positive).then_some(tolerance_mm)
     }
+    /// How far healing had moved a corner of the part, in millimetres.
+    pub(crate) fn moved_in_millimetres(&self, mm_per_unit: &Rational) -> Option<Rational> {
+        let moved_mm = self.moved.as_ref()? * mm_per_unit;
+        (moved_mm.sign() == Sign::Positive).then_some(moved_mm)
+    }
+}
+
+/// The header's string for a part of which healing moved a corner so far, in the
+/// file's length unit.
+pub(crate) fn moved_note(moved: f64) -> String {
+    format!("{MOVED};moved_mm={moved:?}")
+}
+
+fn moved_field(note: &str) -> Option<Rational> {
+    let value = note.strip_prefix(MOVED)?.strip_prefix(";moved_mm=")?;
+    Rational::parse(value)
+        .ok()
+        .filter(|moved| moved.sign() == Sign::Positive)
 }
 
 /// The record's tolerance: every field of the string is one of the writer's
@@ -101,55 +99,40 @@ fn record_field(record: &str) -> Option<Rational> {
     tolerance
 }
 
-/// The tolerance a file's header records, in the file's length unit, or
+/// What a file's header records, in the file's length unit, or
 /// none: a file another system wrote, a header this reader cannot take as
 /// one writer's, or a tolerance that is not positive.
 ///
 /// Only the header is read. Every caller here has charged the file's bytes
 /// before it asks.
 pub(crate) fn written_tolerance(bytes: &[u8]) -> Option<WrittenTolerance> {
-    let description = crate::part21::header_description(bytes);
-    let stamp = description.first()?;
-    let mut fields = stamp.split(';');
-    if fields.next()? != STAMP {
-        return None;
+    let mut description = crate::part21::header_description(bytes);
+    let moved = description.last().and_then(|note| moved_field(note));
+    if moved.is_some() {
+        description.pop();
     }
-    let (value, field) = match description.as_slice() {
-        // A file from before check once: the stamp alone.
-        [_] => {
-            let mut limits = fields.filter_map(|field| field.strip_prefix("source_tolerance_mm="));
-            let limit = limits.next()?;
-            if limits.next().is_some() {
-                return None;
-            }
-            (Rational::parse(limit).ok()?, RecordedField::AdmittedLimit)
+    let tolerance = match description.as_slice() {
+        [stamp, record] if stamp.split(';').next() == Some(STAMP) => {
+            record_field(record).filter(|value| value.sign() == Sign::Positive)
         }
-        [_, record] => (record_field(record)?, RecordedField::Recorded),
-        _ => return None,
+        _ => None,
     };
-    (value.sign() == Sign::Positive).then_some(WrittenTolerance { value, field })
+    (tolerance.is_some() || moved.is_some()).then_some(WrittenTolerance { tolerance, moved })
 }
 
-/// The tolerance recorded in a file, in millimetres, or none: a file another
-/// system wrote, a header without a record this reader can take, or a file
-/// with no single length unit. Such a file is measured as every import is
-/// (rule T3).
+/// The tolerance recorded in a file, in millimetres as a reader takes the
+/// file's lengths, or none: a file another system wrote, a header without a
+/// record this reader can take, or a file with no single length unit. Such a
+/// file is measured as every import is (rule T3).
 ///
 /// The header gives the written value and the file's own length unit gives
 /// its size, so this parses the file. A caller that has the unit from its own
 /// reading of the file uses that.
-pub fn recorded_tolerance(bytes: &[u8]) -> Option<RecordedTolerance> {
+pub fn recorded_tolerance(bytes: &[u8]) -> Option<Rational> {
     let written = written_tolerance(bytes)?;
     let graph = crate::part21::parse(bytes).ok()?;
-    in_graph(&written, &graph)
-}
-
-pub(crate) fn in_graph(
-    written: &WrittenTolerance,
-    graph: &crate::part21::Graph,
-) -> Option<RecordedTolerance> {
     let mm_per_unit =
-        crate::recognize::source_length_scale(graph, &crate::request::decider()).ok()?;
+        crate::recognize::source_length_scale(&graph, &crate::request::decider()).ok()?;
     written.in_millimetres(&mm_per_unit)
 }
 
@@ -179,18 +162,7 @@ mod tests {
             "'catallax numerical approximate;source=part;source_tolerance_mm=1/100','catallax recorded tolerance;rounding_error_mm=2e-15;recorded_tolerance_mm=1.1000000000000003e-7'",
         ))
         .unwrap();
-        assert_eq!(read.tolerance_mm, q("1.1000000000000003e-7"));
-        assert_eq!(read.field, RecordedField::Recorded);
-    }
-
-    #[test]
-    fn a_file_written_before_check_once_records_the_limit_it_was_admitted_under() {
-        let read = recorded_tolerance(&file(
-            "'catallax numerical approximate;source=SolidDraft;source_tolerance_mm=1/10000000;source_checks=237'",
-        ))
-        .unwrap();
-        assert_eq!(read.tolerance_mm, q("1/10000000"));
-        assert_eq!(read.field, RecordedField::AdmittedLimit);
+        assert_eq!(read, q("1.1000000000000003e-7"));
     }
 
     /// The scale is the file's length unit. The stamp's note of a scaled
@@ -213,13 +185,8 @@ mod tests {
                 let stamp = format!("'catallax numerical approximate;source=part{note}'");
                 let read = recorded_tolerance(&file_in(&format!("{stamp},{record}"), prefix))
                     .unwrap_or_else(|| panic!("{prefix} {note}"));
-                assert_eq!(read.tolerance_mm, q("2e-6") * q(factor), "{prefix} {note}");
+                assert_eq!(read, q("2e-6") * q(factor), "{prefix} {note}");
             }
-            // A file from before check once is read in its unit too.
-            let old = "'catallax numerical approximate;source=part;source_tolerance_mm=1/100;scaled_export=x1000;written_values=millimetres'";
-            let read = recorded_tolerance(&file_in(old, prefix)).unwrap();
-            assert_eq!(read.tolerance_mm, q("1/100") * q(factor), "{prefix}");
-            assert_eq!(read.field, RecordedField::AdmittedLimit);
         }
     }
 
@@ -236,32 +203,30 @@ mod tests {
             "'catallax numerical approximate;source=catallax recorded tolerance;recorded_tolerance_mm=4;source_tolerance_mm=1/100'",
         ] {
             let read = recorded_tolerance(&file(&format!("{stamp},{record}"))).expect(stamp);
-            assert_eq!(read.tolerance_mm, q("3e-7"), "{stamp}");
-            assert_eq!(read.field, RecordedField::Recorded);
+            assert_eq!(read, q("3e-7"), "{stamp}");
         }
     }
 
-    /// In a file from before check once the limit shares its string with the
-    /// names. It counts where the stamp holds it once; a second one is a
-    /// name that looks like the field, and the file is measured.
+    /// How far healing moved a corner stands beside the record or alone, in the file's
+    /// length unit.
     #[test]
-    fn an_older_stamp_with_two_limits_records_nothing() {
-        for description in [
-            "'catallax numerical approximate;source=a;source_tolerance_mm=5;source_tolerance_mm=1/100'",
-            "'catallax numerical approximate;source=a;source_tolerance_mm=1/100;receiver=NX;source_tolerance_mm=5'",
+    fn a_moved_corner_is_read_beside_the_record_and_without_one() {
+        let record = "'catallax numerical approximate;source=part','catallax recorded tolerance;rounding_error_mm=0;recorded_tolerance_mm=2e-6'";
+        let note = moved_note(0.003);
+        for (description, tolerance) in [
+            (format!("{record},'{note}'"), Some(q("2e-6"))),
+            (format!("'another writer','{note}'"), None),
+            (format!("'{note}'"), None),
         ] {
-            assert_eq!(
-                recorded_tolerance(&file(description)),
-                None,
-                "{description}"
-            );
+            let bytes = file(&description);
+            let written = written_tolerance(&bytes).expect("a note");
+            assert_eq!(written.moved_in_millimetres(&q("10")), Some(q("0.03")));
+            assert_eq!(recorded_tolerance(&bytes), tolerance, "{description}");
         }
-        // A field that only ends like the limit is not the limit.
-        let read = recorded_tolerance(&file(
-            "'catallax numerical approximate;source=a;my_source_tolerance_mm=5;source_tolerance_mm=1/100'",
-        ))
-        .unwrap();
-        assert_eq!(read.tolerance_mm, q("1/100"));
+        for wrong in ["moved_mm=0", "moved_mm=-1", "moved_mm=far", "moved=1"] {
+            let bytes = file(&format!("'catallax moved corners;{wrong}'"));
+            assert_eq!(written_tolerance(&bytes), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -296,7 +261,9 @@ mod tests {
             format!("{stamp},'another record;recorded_tolerance_mm=1e-6'"),
             // A third string is no file of this writer's.
             format!("{stamp},{record},'more'"),
-            // The older form with a second string is neither form.
+            // The limit in the stamp is no record, alone or beside another
+            // string.
+            "'catallax numerical approximate;source=part;source_tolerance_mm=1/100'".to_owned(),
             "'catallax numerical approximate;source=part;source_tolerance_mm=1/100','more'"
                 .to_owned(),
         ] {
@@ -320,6 +287,6 @@ mod tests {
             "'catallax numerical approximate;source=DATA;ENDSEC;x',{record}"
         )))
         .unwrap();
-        assert_eq!(read.tolerance_mm, q("1e-6"));
+        assert_eq!(read, q("1e-6"));
     }
 }

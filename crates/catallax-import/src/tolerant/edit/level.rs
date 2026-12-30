@@ -251,7 +251,7 @@ fn fitted(of: &dyn Fn(f64) -> V, stops: &[f64], tol: f64) -> Result<Curve, Refus
 }
 
 /// [`fitted`] for points of any size.
-fn fit<const D: usize>(
+pub(super) fn fit<const D: usize>(
     of: &dyn Fn(f64) -> Option<[f64; D]>,
     stops: &[f64],
     tol: f64,
@@ -1270,6 +1270,7 @@ impl Build<'_> {
             points,
             origins,
             tol: 0.0,
+            moved: self.read.solid.faces[over].moved,
             body: self.read.solid.faces[over].body,
         });
         self.out.faces.len() - 1

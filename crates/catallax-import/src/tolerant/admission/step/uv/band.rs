@@ -124,6 +124,11 @@ impl Writer<'_> {
         let Some(surface) = self.import.native_surface(id) else {
             return Ok(());
         };
+        // A band goes round one of the plain surfaces or a swept one. The numbers of a
+        // spline are many, and are not needed to say so.
+        if builder.parsed.is_spline_surface(id) {
+            return Ok(());
+        }
         use crate::geometry_source::Surface as Carrier;
         let geometry = builder.parsed.geometry(id, dec)?;
         // The face's sense against the surface's u and v.
@@ -250,7 +255,7 @@ impl Writer<'_> {
             }
             let usage = &boundary.edges[0];
             let edge = &body.edges[usage.edge];
-            let Some(curve) = builder.source_curve(&edge.name, dec)? else {
+            let Some(curve) = edge.source_curve(builder.parsed, dec)? else {
                 return Ok(());
             };
             if edge.vertices[0] != edge.vertices[1]

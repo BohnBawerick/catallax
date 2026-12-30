@@ -200,6 +200,11 @@ impl NativeSurface {
             period: turn(&angles),
         })
     }
+    /// The centre and radius of a ball in millimetres, and the way of its axis.
+    pub(crate) fn ball(&self) -> Option<([f64; 3], f64, [f64; 3])> {
+        let (centre, radius, _) = self.plain.pole([0.0; 3])?;
+        Some((centre, radius, self.plain.axis()?))
+    }
     /// Whether the source surface's normal is against that of its u and v, as
     /// a face's own sense must be read: a trim can turn a surface over and
     /// keeps its parameters.
@@ -213,6 +218,12 @@ impl NativeSurface {
     /// The parameters the surface has along each axis, where they end.
     pub fn limits(&self) -> [Option<[f64; 2]>; 2] {
         self.plain.limits()
+    }
+    /// The places along one parameter where the surface's own description lets it
+    /// turn sharply, all the way across: knots that hold no more than the point,
+    /// and the borders of patches. It need not turn there.
+    pub fn corners(&self, axis: usize) -> Vec<f64> {
+        self.plain.corners(axis)
     }
     /// Angular period in the source's plane-angle unit.
     pub fn angular_period(&self) -> f64 {
@@ -387,6 +398,16 @@ impl NativeCurve {
             source: entity,
             plain,
             period: turn(&angles),
+        })
+    }
+    /// The curve of an edge that was drawn anew, which no entity of the file is. Its angles
+    /// are radians.
+    pub fn drawn(edge: &super::TolerantEdge) -> Option<Self> {
+        let plain = PlainCurve::recognized(&edge.curve).filter(|_| edge.redrawn)?;
+        Some(Self {
+            source: 0,
+            plain: Arc::new(plain),
+            period: std::f64::consts::TAU,
         })
     }
     /// Original curve identity.

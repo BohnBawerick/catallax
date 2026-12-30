@@ -19,7 +19,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
-pub(crate) use swept::{AxialEllipse, Revolution, revolved};
+pub(crate) use swept::revolved;
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -324,6 +324,9 @@ pub struct Solid {
     /// Where in `faces` each hollow's shell starts. Empty for a solid with one
     /// shell.
     pub voids: Vec<usize>,
+    /// A face whose material side nothing tells for sure, if it has one. The solid can be
+    /// looked at, and no exact body is built of it.
+    pub unsure: Option<crate::geometry_source::UnsureSide>,
 }
 
 impl Solid {
@@ -347,6 +350,7 @@ impl Solid {
             name,
             faces: Vec::new(),
             voids: Vec::new(),
+            unsure: None,
         };
         for shell in shells {
             if !solid.faces.is_empty() {
@@ -455,8 +459,9 @@ pub fn read_step_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.assembled(None, false, &mut meter)?;
-    Reader::new(source.source_graph(), dec)?.file()
+    let source = source.in_place(&mut meter)?.settled(None, &mut meter)?;
+    let file = Reader::new(source.source_graph(), dec)?.file()?;
+    Ok(source.noted(file))
 }
 
 /// Reads one solid or surface model of a Part 21 file, by its name, as
@@ -469,10 +474,10 @@ pub(crate) fn read_step_solid(
     let mut meter = Decider::new(*dec.policy());
     meter.set_deadline(dec.deadline());
     let source = crate::geometry_source::ParsedStep::from_graph(parse(bytes)?);
-    let source = source.assembled(None, false, &mut meter)?;
-    let reader = Reader::new(source.source_graph(), dec)?;
     let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
     let id: u64 = id.ok_or_else(|| malformed(format!("{name} is not an entity")))?;
+    let source = source.in_place(&mut meter)?.settled(Some(id), &mut meter)?;
+    let reader = Reader::new(source.source_graph(), dec)?;
     let entity = reader.entity(id)?;
     let reader = reader.for_body(id);
     let mut file = StepFile {
@@ -486,7 +491,7 @@ pub(crate) fn read_step_solid(
         "SHELL_BASED_SURFACE_MODEL" => file.surface_models.push(reader.surface_model(id)?),
         _ => return Err(unsupported(id, entity)),
     }
-    Ok(file)
+    Ok(source.noted(file))
 }
 
 /// Reads only what the checked and numerical admissions take.
@@ -567,38 +572,6 @@ pub(crate) fn source_placement(
         built: false,
     }
     .placement(id)
-}
-
-pub(crate) fn source_revolution(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Revolution, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .revolution_source(id)
-}
-
-pub(crate) fn source_axial_ellipse(
-    graph: &Graph,
-    id: u64,
-    scale: &Rational,
-    dec: &Decider,
-) -> Result<Option<AxialEllipse>, ImportRefusal> {
-    Reader {
-        g: graph,
-        scale: scale.clone(),
-        dec,
-        body: None,
-        built: false,
-    }
-    .axial_ellipse(id)
 }
 
 /// Reads one surface of `body`, the model whose representation context sets the
@@ -764,6 +737,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces: self.closed_shell(reference(args, 1)?)?,
             voids: Vec::new(),
+            unsure: None,
         })
     }
 
@@ -798,6 +772,7 @@ impl<'a> Reader<'a> {
             name: format!("#{id}"),
             faces,
             voids,
+            unsure: None,
         })
     }
 
@@ -1040,8 +1015,8 @@ impl<'a> Reader<'a> {
                         return Ok(None);
                     };
                     match items.as_slice() {
-                        [Param::Typed(name, value)] if name == "PARAMETER_VALUE" => {
-                            value.first().map(number).transpose()
+                        [Param::Typed(typed)] if typed.0 == "PARAMETER_VALUE" => {
+                            typed.1.first().map(number).transpose()
                         }
                         _ => Ok(None),
                     }
@@ -1162,20 +1137,18 @@ pub(crate) fn placement_reference(axis: &Vec3, reference: Option<Vec3>) -> Optio
 }
 
 pub(crate) fn length_measure(value: &Param) -> Option<(&str, Rational)> {
-    let Param::Typed(kind, fields) = value else {
-        return None;
-    };
-    let [scalar] = fields.as_slice() else {
+    let (kind, fields) = value.as_typed()?;
+    let [scalar] = fields else {
         return None;
     };
     let value = number(scalar).ok()?;
-    let valid = match kind.as_str() {
+    let valid = match kind {
         "LENGTH_MEASURE" => true,
         "POSITIVE_LENGTH_MEASURE" => value > Rational::zero(),
         "NON_NEGATIVE_LENGTH_MEASURE" => value >= Rational::zero(),
         _ => false,
     };
-    valid.then_some((kind.as_str(), value))
+    valid.then_some((kind, value))
 }
 
 /// The number of a length given with its unit. Some writers leave its type out,
@@ -1192,13 +1165,8 @@ pub(crate) fn number(p: &Param) -> Result<Rational, ImportRefusal> {
     let Param::Number(text) = p else {
         return Err(malformed("expected a number"));
     };
-    let fixed = text.replace(".E", ".0E").replace(".e", ".0e");
-    let fixed = if fixed.ends_with('.') {
-        format!("{fixed}0")
-    } else {
-        fixed
-    };
-    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable number `{text}`")))
+    text.rational()
+        .ok_or_else(|| malformed(format!("unreadable number `{}`", &*text.text())))
 }
 
 /// Longest chain of conversion-based units followed before the file is refused. It

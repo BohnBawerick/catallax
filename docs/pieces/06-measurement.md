@@ -41,7 +41,8 @@ width it did not achieve.
 ## What this piece is for
 
 Piece 6 computes body mass properties, face areas and centroids, edge lengths and half-arc-length points, and body and face axis-aligned bounds. Results are proven enclosures with exact rational ends for the geometry as built.
-It works from exact definitions only: the surfaces' parametrisations and their derivatives (piece 2), the certified traces of edge arcs (piece 4), and `Ball` enclosures of `pi` and elementary functions (piece 1). It never measures a mesh or a sample.
+[The weight of any closed solid](#the-weight-of-any-closed-solid) is the exception: it takes solids that are not exact too, and states an error without a proof.
+Everything else works from exact definitions only: the surfaces' parametrisations and their derivatives (piece 2), the certified traces of edge arcs (piece 4), and `Ball` enclosures of `pi` and elementary functions (piece 1). It never measures a mesh or a sample.
 
 ## Number types
 
@@ -74,8 +75,8 @@ A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones,
 ## Rules
 
 1. **Containment.** Every result encloses the true value: `lo <= value <= hi`. A true value outside its enclosure is a wrong proven answer (DESIGN.md, R2).
-2. **Accuracy.** `Accuracy { relative, absolute }` asks for a width `hi - lo` of at most `max(relative * m, absolute)`, where `m` is the smaller of `|lo|` and `|hi|` when `lo` and `hi` have the same sign, and 0 otherwise. The default is `relative = 10^-12`, `absolute = 10^-30`. The rule applies to each centroid coordinate and each tensor entry.
-3. **When the budget does not allow it.** The answer is still a proven enclosure, only wider, and it carries one mark per property that missed its width: code `measure.accuracy-not-reached`, kind `BoundKind::Value`, bound the width reached. `mass_properties` adds at most four marks, in the order volume, area, centroid, inertia. Centroid and inertia each contribute one mark with the largest entry width if any entry missed its target.
+2. **Accuracy.** `Accuracy { relative, absolute }` asks for a width `hi - lo` of at most `max(relative * m, absolute)`, where `m` is the smaller of `|lo|` and `|hi|` when `lo` and `hi` have the same sign, and 0 otherwise. The default is `relative = 10^-12`, `absolute = 10^-30`. A centre of mass is one vector and an inertia one tensor, and one of their numbers may be zero. So `m` for each coordinate is the larger of its own and the size of the whole: the largest coordinate plus a length no longer than the solid is wide, and the largest entry of the tensor. A turn of the solid then changes nothing. A `relative` of 0 leaves `absolute` alone.
+3. **When the budget does not allow it.** The answer is still a proven enclosure, only wider, and it carries one mark per property that missed its width: code `measure.accuracy-not-reached`, kind `BoundKind::Value`, bound the width reached. `mass_properties` adds at most four marks, in the order volume, area, centroid, inertia. Centroid and inertia each contribute one mark with the largest entry width if any entry missed its target. An enclosure wider than the box of the body or face allows is not an answer: a volume wider than the box's volume, an area wider than the area of the box's six sides, or a centre wider than its longest side. Such a property is refused with `measure.budget-exhausted`, which states both numbers.
 4. **Exact results.** The enclosure has `lo == hi` in exactly these cases, where the property is rational and the computation can be done in rationals:
    - the volume, centroid and inertia of a body whose faces are all planes and whose vertices are all `Explicit` rational points;
    - the area of such a body when every plane's `normal` has a rational length (true for every posed block, since rotations keep the unit normals unit).
@@ -88,6 +89,8 @@ A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones,
 This piece's arithmetic is `Ball` arithmetic, which piece 1 does not count. It counts its own work the same way on every machine: one `Ball` operation at working precision `p` costs `ceil(p / 64)^2` units. It never uses more than `policy().max_precision_bits` bits or more than `policy().max_work` units on one property, where `policy()` is the `Decider`'s. Exact rational arithmetic is not counted. Whether the `Ball` operations inside piece 4's `TracePiece` methods count is the creator's choice; tests do not measure the count. When the next refinement would pass either limit, it stops and returns the enclosure reached with the mark of rule 3. When no enclosure was reached at all (for example under `max_work = 0` for a property that needs `Ball` operations), that property is refused with `measure.budget-exhausted`.
 
 The exact quantities it needs from other pieces (vertex positions through `GeomStore::enclose_point`, arcs through piece 4's `trace`) go through the `Decider`, which counts them and refuses them after the deadline. So after the deadline a measurement refuses with `numbers.deadline` at its first such call, and one that needs none (a block with `Explicit` vertices, a builder sphere, whose properties need only `Ball::pi`) may answer as usual (ARCHITECTURE.md, "The time budget").
+
+Round `n` of the Taylor rounds cuts every piece of a trace into `2^n` equal panels. Where all faces are planes, cylinders and cones, and else along the edges of a cone on such faces, the panels are halved one by one instead: the first round takes each piece as one panel, and the rounds after it keep the value of every panel and halve only those within a factor 256 of the widest one, until the widest is less than a thousandth of the relative accuracy asked for, against what the panels sum to, and 2^-20 less in each round after that. An edge that passes close by the apex of a cone bends there over a stretch a thousand times shorter than the rest, and equal panels would spend the whole budget on its smooth part.
 
 Inertia uses the radial divergence field `F = p p_i p_j / 5` for each raw second moment, since `div F = p_i p_j`. For a body without fitted blends, the six scalar refinements each receive one sixth of the tensor's Ball-work allowance. Exact planar moments use rational triangle integrals. Curved moments use the same analytic forms, whole-surface corrections and certified quadrature as volume and centroid. The centroid enclosure's midpoint supplies a translated integration frame. Interval parallel-axis subtraction retains its uncertainty. A missed final tensor width produces the inertia accuracy mark.
 
@@ -106,7 +109,7 @@ Two traps decide whether such a method is right:
 
 "Along the seam" regression poses test exactly these traps: faces whose edges lie on a seam, or cross it, or pass through a pole.
 
-Complete torus parallel circles use the exact Fourier mean of the boundary form over the azimuth, rather than traced quadrature around a full period. On a certified cone generator through the apex, `q × dq = 0` makes all five boundary forms identically zero; that proof removes the apparent `1/z` endpoint singularity. Neither path substitutes a sampled integral or drops a nonzero boundary term.
+Complete torus parallel circles use the exact Fourier mean of the boundary form over the azimuth, rather than traced quadrature around a full period. On a certified cone generator through the apex, `q × dq = 0` makes all five boundary forms identically zero; so a generator needs no quadrature. The forms are written in `q × dq`, never over the height above the apex, so a boundary that passes close by the apex keeps its digits. Neither path substitutes a sampled integral or drops a nonzero boundary term.
 
 ### Finite distance-feature trims
 
@@ -122,13 +125,13 @@ swept-angle enclosures contribute numerical width. The complete oriented
 boundary is required. A spherical gauge's denominator must stay positive on
 each closed integration arc, even when its numerator is zero.
 
-Torus distance faces with one four-circle meridian/parallel rectangle use
-products of exact trigonometric antiderivatives. The supports, constant-angle
+Torus faces with one four-circle meridian/parallel rectangle, such as a rounded
+arc edge, use products of exact trigonometric antiderivatives. The supports, constant-angle
 edges, opposite traversal directions and swept-angle branches are certified
 from their definitions, not sampled. This includes long arcs and rectangles
 crossing parameter seams. The existing whole-torus correction retains the
-complement region and reversed material sense. Other finite torus trims retain
-the typed refusal.
+complement region and reversed material sense. Other finite distance trims retain
+the typed refusal, and other torus trims use the boundary form.
 
 Finite curved distance faces without a complete supported antiderivative retain
 `measure.budget-exhausted`. Surface incidence and distance certificates do not
@@ -151,7 +154,7 @@ separation and inertia parallel-axis rules above are unchanged.
 | `measure.not-solid` | the body's kind is neither `Solid` nor `Empty` (piece 3 has no such kind yet, so no test reaches it) |
 | `measure.unsupported-surface` | a face's surface kind this piece does not measure; an entity pair measures only planes, cylinders, cones, spheres and ring tori |
 | `measure.centroid-not-separated` | the normalizing volume or face area enclosure could not be separated from zero |
-| `measure.budget-exhausted` | no enclosure of a property was reached within the budget |
+| `measure.budget-exhausted` | no enclosure of a property was reached within the budget, or only one wider than the box of the body or face allows |
 | `measure.bounds-not-separated` | an exact extrema ordering or membership predicate is unresolved |
 | `measure.unbounded-face` | a face or edge has no finite trimmed extrema |
 | `measure.unsupported-curve` | a future curve kind has no extrema definition, an edge pair names an edge that is not a finite straight line, or an entity pair names an edge that is neither a finite straight line nor a circle |
@@ -189,6 +192,11 @@ impl Enclosure {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Accuracy { pub relative: Rational, pub absolute: Rational }
 // Accuracy: Default (relative 10^-12, absolute 10^-30)
+impl Accuracy {
+    pub fn allowed_width(&self, enclosure: &Enclosure) -> Rational;
+    pub fn of_centre(&self, centre: &[Enclosure; 3], volume: &Enclosure) -> Accuracy;
+    pub fn of_tensor(&self, tensor: &InertiaTensor) -> Accuracy;
+}
 pub type InertiaTensor = [[Enclosure; 3]; 3];
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MassProperties { pub volume: Enclosure, pub area: Enclosure, pub centroid: Option<[Enclosure; 3]>, pub inertia: Option<InertiaTensor> }
@@ -312,6 +320,25 @@ refinement. An unsettled exact candidate predicate returns
 `measure.bounds-not-separated`; an unbounded face returns
 `measure.unbounded-face`. Numeric extrema enclosures that miss the requested
 width carry the ordinary accuracy marks. No query measures display triangles.
+
+## The weight of any closed solid
+
+`catallax_measure::weigh` gives volume, area, centre of mass, inertia and each face's area and middle, each as a `Measured { value, error }` in binary64. `weigh_body` takes a solid of a `Model`, `weigh_numerical` a fitted one, and `catallax_import::tolerant::edit::weigh_opened` or `EditSolid::weigh` an opened or edited one.
+
+- **The interface.** `weigh` itself takes a `Boundary`: faces and edges, with a `Carrier` for each surface and a `Path` for each curve. A carrier says how its parameters run, and gives a point with its derivatives and the nearest place to a point. A path gives a point with its derivative. A new kind of body needs these and nothing else.
+- **The method.** Each property is a sum of integrals round the faces, by the divergence theorem and Green's theorem. An edge is followed in the parameters of its face by its nearest points. No triangle and no fitted curve comes into it.
+- **The error** is the difference of two quadrature rules, plus the tolerance of a face or its edges over the area of the face. It is an estimate with room, not a proof. For a proof of an exact solid call `mass_properties`.
+- **Work.** About one unit for eight points of a surface.
+
+| Code | When |
+| --- | --- |
+| `measure.not-solid` | the body is no closed solid |
+| `measure.open-boundary` | an edge has no face on one side, a boundary runs the wrong way round its face, or the outward areas do not sum to nothing |
+| `measure.no-volume` | the volume is not above zero by more than its error, as for a solid inside out; or an error is larger than the solid's box allows |
+| `measure.edge-lost`, `measure.edge-range`, `measure.edge-off-face` | an edge could not be followed, runs against its curve, or has a point with no place on its face |
+| `measure.unsupported-surface` | a face or edge of a kind with no form in ordinary numbers |
+
+[What was measured](../evidence/one-weight.md)
 
 ## What defines correct behaviour
 

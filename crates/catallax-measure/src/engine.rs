@@ -85,10 +85,19 @@ struct Arc<'a> {
     exact: Option<[Rational; 5]>,
     meridian: Option<(&'a Point3, i64)>,
     parallel: Option<Parallel>,
+    /// Whether the edge is one of a cone's.
+    cone: bool,
     /// A meridian arc of an outer torus sheet: `du` vanishes along it, so it
     /// only advances the lifted tube angle to its exact endpoint value.
     still: bool,
 }
+impl Arc<'_> {
+    /// Whether the boundary form is integrated along the arc's trace.
+    fn traced(&self) -> bool {
+        self.exact.is_none() && self.analytic.is_none() && self.integral.is_none()
+    }
+}
+
 struct Parallel {
     cosine: Real,
     sine: Real,
@@ -103,17 +112,39 @@ struct Curved<'a> {
     compiled: Vec<Compiled>,
     torus: Option<crate::torus::Programs>,
     rectangle: Option<std::sync::Arc<crate::torus::rectangle::Domain>>,
+    /// Whether the torus chart stands for an outer torus sheet.
+    sheet: bool,
     analytic_only: bool,
     /// The face's contribution from the latest panel round that evaluated it.
     last: Option<Vec<Ball>>,
     /// A panel contribution already within the face's share of the target.
     /// Only a round that reuses narrow faces reads it.
     kept: Option<Vec<Ball>>,
+    /// The panels along the traces, where they are halved one by one.
+    panels: Panels,
+    /// Whether every face of the body halves its panels one by one.
+    alone: bool,
     /// Whether panels along finite patch sections take the disk-bounded
     /// Gauss rule and halve where their jets refuse. Only a body with a
     /// trimmed patch face does, so every body measured before keeps its
     /// panels and its work.
     sections: bool,
+}
+
+impl Curved<'_> {
+    /// Whether this face can halve its panels one by one. A torus carries its angle from
+    /// one panel to the next, a sphere tries one pole after another, and sections have a
+    /// rule of their own.
+    fn halves(&self) -> bool {
+        self.torus.is_none() && !self.sections && !matches!(self.surface, Surface::Sphere(_))
+    }
+
+    /// Whether the panels along an arc are halved one by one: along all of them where
+    /// every face of the body can, and else along the edges of a cone, which bend
+    /// sharply beside its apex.
+    fn halved(&self, arc: &Arc<'_>) -> bool {
+        self.halves() && (self.alone || arc.cone)
+    }
 }
 
 enum Prepared<'a> {
@@ -194,13 +225,6 @@ fn distance_generated(model: &Model, face: FaceId) -> bool {
                 | catallax_recipe::Role::Offset { .. }
         )
     })
-}
-
-fn fillet_corner(model: &Model, face: FaceId) -> bool {
-    model
-        .face_origins(face)
-        .iter()
-        .any(|origin| matches!(source_role(origin), catallax_recipe::Role::Corner { .. }))
 }
 
 fn analytic_carrier(
@@ -358,6 +382,22 @@ pub(crate) fn measure_with_work(
             },
         )
         .collect();
+    let cones: BTreeSet<EdgeId> = faces
+        .iter()
+        .filter(|id| {
+            matches!(
+                model.geom().surface(model.face(**id).surface),
+                Surface::Cone(_)
+            )
+        })
+        .flat_map(|id| &model.face(*id).loops)
+        .filter_map(|id| match model.loop_(*id) {
+            Loop::Coedges(coedges) => Some(coedges),
+            Loop::Vertex(_) => None,
+        })
+        .flatten()
+        .map(|coedge| model.coedge(*coedge).edge)
+        .collect();
     let mut prepared = Vec::new();
     let mut marginals = crate::rational_patch::Marginals::default();
     for (id, planar) in pending {
@@ -472,7 +512,7 @@ pub(crate) fn measure_with_work(
         let surface = sheets.get(&id).unwrap_or(surface);
         let analytic_only = finite_distance_face(model, id);
         let rectangle = match surface {
-            Surface::Torus(torus) if analytic_only || fillet_corner(model, id) => {
+            Surface::Torus(torus) => {
                 let domain = match traces.torus_rectangles.entry(id) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => entry.insert(
@@ -684,6 +724,7 @@ pub(crate) fn measure_with_work(
                             exact,
                             meridian,
                             parallel,
+                            cone: cones.contains(&c.edge),
                             still,
                         });
                     }
@@ -701,9 +742,12 @@ pub(crate) fn measure_with_work(
             compiled: vec![compiled],
             torus,
             rectangle,
+            sheet,
             analytic_only,
             last: None,
             kept: None,
+            panels: Panels::default(),
+            alone: false,
             sections: false,
         }));
     }
@@ -718,6 +762,16 @@ pub(crate) fn measure_with_work(
             if let Prepared::Curved(face) = face {
                 face.sections = true;
             }
+        }
+    }
+    let alone = prepared.iter().all(|face| match face {
+        Prepared::Curved(face) => face.halves(),
+        Prepared::PlanarArea { .. } => true,
+        _ => false,
+    });
+    for face in &mut prepared {
+        if let Prepared::Curved(face) = face {
+            face.alone = alone;
         }
     }
     // A band sets its effort by what the other faces leave, so it comes last.
@@ -1366,14 +1420,18 @@ fn evaluate(
                             .unwrap(),
                         );
                     }
-                    match integrate_face(
+                    let mut panels = std::mem::take(&mut face.panels);
+                    let values = integrate_face(
                         face,
                         &face.compiled[candidate],
+                        &mut panels,
                         indices,
                         depth,
                         rectangle,
                         work,
-                    ) {
+                    );
+                    face.panels = panels;
+                    match values {
                         Ok(values) => {
                             answer = Some(values);
                             break;
@@ -1523,9 +1581,171 @@ pub(crate) fn trace_panel(
 /// How many times a trace panel may halve where its section jets refuse.
 pub(crate) const SECTION_SPLITS: u32 = 16;
 
+/// The panels along a face's traces. The first round has one to each piece, and the
+/// rounds after it halve only the wide ones.
+///
+/// Where an edge bends sharply, as it does beside the tip of a cone, the panels there
+/// have to be a thousand times shorter than elsewhere. Cutting all of them alike
+/// spends the whole allowance on the smooth stretches. So each panel keeps what it
+/// came to, and only the ones that are wide beside the others are halved.
+#[derive(Default)]
+struct Panels {
+    precision: u32,
+    list: Vec<Panel>,
+}
+
+struct Panel {
+    boundary: usize,
+    arc: usize,
+    piece: usize,
+    range: [Rational; 2],
+    /// What the forms come to along it. None until they have an enclosure.
+    values: Option<Vec<Ball>>,
+    /// Whether the rule's error is more than what rounding left.
+    quadrature: bool,
+}
+
+/// How many times one round may halve a panel.
+const PASSES: u32 = 48;
+
+impl Panels {
+    fn cut(&mut self, face: &Curved<'_>) {
+        for (boundary, arcs) in face.boundaries.iter().enumerate() {
+            for (at, arc) in arcs
+                .iter()
+                .enumerate()
+                .filter(|(_, arc)| arc.traced() && face.halved(arc))
+            {
+                for (piece, own) in arc.trace.iter().flat_map(|t| t.pieces()).enumerate() {
+                    let (lo, hi) = own.range();
+                    self.list.push(Panel {
+                        boundary,
+                        arc: at,
+                        piece,
+                        range: [lo, hi],
+                        values: None,
+                        quadrature: false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Halves the wide panels until none is wider than this round asks, against
+    /// what all of them come to: a thousandth of the accuracy asked in the second
+    /// round, and 2^-20 less in each one after that. Beside a face that cuts all its
+    /// panels alike each round costs twice the last, so there they go 2^-20 further and
+    /// ask for no other round.
+    fn refine(
+        &mut self,
+        face: &Curved<'_>,
+        compiled: &Compiled,
+        depth: u32,
+        work: &mut Work,
+    ) -> Result<(), Stop> {
+        if self.list.is_empty() {
+            self.cut(face);
+        }
+        if self.precision != work.precision {
+            self.precision = work.precision;
+            for panel in &mut self.list {
+                panel.values = None;
+            }
+        }
+        let asked = Some(work.relative.to_f64_nearest()).filter(|asked| *asked > 0.0);
+        let further = if face.alone { 0 } else { 20 };
+        let share = asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10 + further);
+        // What one round may add, so that a face with no enclosure at all ends.
+        let most = 3 * self.list.len() + 1024;
+        for pass in 0..=PASSES {
+            for panel in self.list.iter_mut().filter(|panel| panel.values.is_none()) {
+                let arc = &face.boundaries[panel.boundary][panel.arc];
+                let piece = &arc.trace.as_ref().expect("a traced arc").pieces()[panel.piece];
+                let [a, b] = &panel.range;
+                let others = std::mem::take(&mut work.quadrature_dominates);
+                let values = compiled.boundary.whole_panel(piece, a, b, work);
+                panel.quadrature = std::mem::replace(&mut work.quadrature_dominates, others);
+                panel.values = match values {
+                    Ok(values) => Some(values),
+                    Err(Stop::Split | Stop::GaugeSplit) => None,
+                    Err(stop) => return Err(stop),
+                };
+            }
+            let wide = self.wide(share);
+            let count = wide.iter().filter(|wide| **wide).count();
+            let done = depth == 0 && self.list.iter().all(|panel| panel.values.is_some());
+            if count == 0 || done || pass == PASSES || self.list.len() + count > most {
+                break;
+            }
+            self.halve(&wide);
+        }
+        if self.list.iter().any(|panel| panel.values.is_none()) {
+            return Err(Stop::Split);
+        }
+        let least = if face.alone { 0.0 } else { share };
+        work.quadrature_dominates |= self.wide(least).contains(&true);
+        Ok(())
+    }
+
+    /// Which panels to halve: those with no enclosure, or else those that the rule
+    /// leaves within a few bits of the widest, and wider than this share of the sum.
+    fn wide(&self, share: f64) -> Vec<bool> {
+        if self.list.iter().any(|panel| panel.values.is_none()) {
+            return self.list.iter().map(|p| p.values.is_none()).collect();
+        }
+        let read = |panel: &Panel| -> Vec<[f64; 2]> {
+            let values = panel.values.iter().flatten();
+            values
+                .map(|v| [v.rad(), v.mid().abs()].map(|x| x.to_f64_nearest()))
+                .collect()
+        };
+        let read: Vec<_> = self.list.iter().map(read).collect();
+        let mut limits = vec![[0.0_f64; 2]; read.first().map_or(0, Vec::len)];
+        for values in &read {
+            for (limit, [error, size]) in limits.iter_mut().zip(values) {
+                *limit = [limit[0].max(*error), limit[1] + size];
+            }
+        }
+        let over = |values: &[[f64; 2]]| {
+            values
+                .iter()
+                .zip(&limits)
+                .any(|([error, _], [most, size])| {
+                    *error > 0.0 && *error >= most / 256.0 && *error > share * size
+                })
+        };
+        let panels = self.list.iter().zip(&read);
+        panels
+            .map(|(panel, values)| panel.quadrature && over(values))
+            .collect()
+    }
+
+    fn halve(&mut self, wide: &[bool]) {
+        let mut list = Vec::with_capacity(2 * self.list.len());
+        for (panel, wide) in std::mem::take(&mut self.list).into_iter().zip(wide) {
+            if !wide {
+                list.push(panel);
+                continue;
+            }
+            let [a, b] = panel.range;
+            let middle = (&a + &b).mul_pow2(-1);
+            for range in [[a, middle.clone()], [middle, b]] {
+                list.push(Panel {
+                    range,
+                    values: None,
+                    quadrature: false,
+                    ..panel
+                });
+            }
+        }
+        self.list = list;
+    }
+}
+
 fn integrate_face(
     face: &Curved<'_>,
     compiled: &Compiled,
+    panels: &mut Panels,
     indices: &[usize],
     depth: u32,
     rectangle: bool,
@@ -1579,6 +1799,7 @@ fn integrate_face(
         sums = full.unwrap();
     } else {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
+
         for boundary in &face.boundaries {
             for arc in boundary {
                 if let Some(exact) = &arc.exact {
@@ -1620,6 +1841,10 @@ fn integrate_face(
                     }
                     continue;
                 }
+                let halved = face.halved(arc);
+                if halved && !rectangle {
+                    continue;
+                }
                 for piece in arc.trace.as_ref().unwrap().pieces() {
                     // Along a finite patch section, Gauss panels whose error
                     // follows from the integrand on a disk round each panel.
@@ -1649,16 +1874,20 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values = trace_panel(
-                            &compiled.boundary,
-                            piece,
-                            &a,
-                            &b,
-                            rectangle,
-                            face.sections,
-                            0,
-                            work,
-                        )?;
+                        let values = if halved {
+                            compiled.boundary.whole_rectangle(piece, &a, &b, work)?
+                        } else {
+                            trace_panel(
+                                &compiled.boundary,
+                                piece,
+                                &a,
+                                &b,
+                                rectangle,
+                                face.sections,
+                                0,
+                                work,
+                            )?
+                        };
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?
@@ -1667,6 +1896,19 @@ fn integrate_face(
                             };
                         }
                     }
+                }
+            }
+        }
+        if !rectangle && face.halves() {
+            panels.refine(face, compiled, depth, work)?;
+            for panel in &panels.list {
+                let reversed = face.boundaries[panel.boundary][panel.arc].reversed;
+                for (sum, value) in sums.iter_mut().zip(panel.values.iter().flatten()) {
+                    *sum = if reversed {
+                        work.sub(sum, value)?
+                    } else {
+                        work.add(sum, value)?
+                    };
                 }
             }
         }
@@ -1742,7 +1984,7 @@ fn integrate_torus(
             // azimuthal turn. Integrate its Fourier mean, not a traced curve.
             let cosine = work.real(&parallel.cosine)?;
             let sine = work.real(&parallel.sine)?;
-            let angle = crate::integrate::angle(&cosine, &sine, work)?;
+            let angle = tube_angle(&cosine, &sine, face.sheet, work)?;
             let pi = work.pi()?;
             let values = programs.parallel.point(
                 &[zero.clone(), zero.clone(), zero.clone()],
@@ -1796,7 +2038,7 @@ fn integrate_torus(
         let position = piece.evaluate(&argument, work.dec)?;
         let coordinates = programs.coordinates.point(&position, &[], work)?;
         let u = crate::integrate::angle(&coordinates[0], &coordinates[1], work)?;
-        let initial_v = crate::integrate::angle(&coordinates[2], &coordinates[3], work)?;
+        let initial_v = tube_angle(&coordinates[2], &coordinates[3], face.sheet, work)?;
         let correction = programs.correction.point(&position, &[u], work)?;
         let mut v = initial_v.clone();
         for arc in boundary {
@@ -1845,6 +2087,26 @@ fn integrate_torus(
         }
     }
     finish_torus(face, sums, &programs.full, &programs.indices, indices, work)
+}
+
+/// The tube angle with the given cosine and sine. Every point of an outer sheet
+/// has `major + minor cos v > 0`, so there it is the one in `(-pi, pi)`, where
+/// `integrate::angle` returns one in `(-pi/2, 3 pi/2)`.
+fn tube_angle(cosine: &Ball, sine: &Ball, sheet: bool, work: &mut Work) -> Result<Ball, Stop> {
+    let angle = crate::integrate::angle(cosine, sine, work)?;
+    if !sheet {
+        return Ok(angle);
+    }
+    let pi = work.pi()?;
+    if angle.hi() < pi.lo() {
+        return Ok(angle);
+    }
+    if angle.lo() <= pi.hi() {
+        return Err(Stop::Split);
+    }
+    let two = work.rational(&Rational::from_i64(2))?;
+    let turn = work.mul(&pi, &two)?;
+    work.sub(&angle, &turn)
 }
 
 /// The tube-angle change along an outer-sheet meridian arc. Every point of
@@ -1922,10 +2184,16 @@ fn finish_torus(
     for sum in &mut sums {
         *sum = work.mul(sum, &sense)?;
     }
-    let zero = work.rational(&Rational::zero())?;
-    let pi = work.pi()?;
-    let full = full.point(&[zero.clone(), zero.clone(), zero], &[pi], work)?;
-    correct_whole_surface(&mut sums, &full, 0, work)?;
+    // A face on an outer sheet never goes round the tube, so its tube angle has
+    // one value and the boundary integral is the face's own. The complete chart
+    // torus counts its inner part negative and is smaller than some such faces,
+    // so its area says nothing of them.
+    if !face.sheet {
+        let zero = work.rational(&Rational::zero())?;
+        let pi = work.pi()?;
+        let full = full.point(&[zero.clone(), zero.clone(), zero], &[pi], work)?;
+        correct_whole_surface(&mut sums, &full, 0, work)?;
+    }
     indices
         .iter()
         .map(|i| {

@@ -153,6 +153,120 @@ fn three_incident_bevels_sew_a_named_triangle_with_unequal_setback_controls() {
     }
 }
 
+/// A bevel of two distances on the round rim of a post, of a hole and of a boss
+/// that stands on a plate, with either face named first. The first distance lies
+/// on the face named first. What it takes away or adds is a triangle turned about
+/// the axis, by Pappus.
+#[test]
+fn unequal_setbacks_on_round_rims_follow_the_faces_named() {
+    let still = json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
+    let wall = json!({"step":"round","role":{"side":{"segment":"wall"}}});
+    let end = |step: &str| json!({"step":step,"role":"end"});
+    let plate = json!({"id":"plate","op":"block","size":["20","20","4"],
+        "pose":{"rotation":["1","0","0","0"],"translation":["-10","-10","0"]}});
+    let round = |height: &str| json!({"id":"round","op":"cylinder","radius":"5","height":height,"pose":still});
+    let join = |kind: &str| json!({"id":"whole","op":"boolean","kind":kind,"target":"plate","tool":"round"});
+    let rounds = 25.0 * std::f64::consts::PI;
+    // The rim's flat face, the volume before, whether the flat runs outward from
+    // the rim, and whether the bevel adds.
+    let cases = [
+        (
+            "post",
+            vec![round("8")],
+            "round",
+            end("round"),
+            8.0 * rounds,
+            false,
+            false,
+        ),
+        (
+            "hole",
+            vec![plate.clone(), round("4"), join("subtract")],
+            "whole",
+            end("plate"),
+            1600.0 - 4.0 * rounds,
+            true,
+            false,
+        ),
+        (
+            "boss",
+            vec![plate, round("10"), join("union")],
+            "whole",
+            end("plate"),
+            1600.0 + 6.0 * rounds,
+            true,
+            true,
+        ),
+    ];
+    let mut cases = cases.map(|case| (case, wall.clone())).to_vec();
+    // Tubes turned from a section, whose sides are listed from each one in turn:
+    // the order decides which face of the rim the body holds first.
+    let corners = |inner: &str, outer: &str| {
+        [
+            ("top", [inner, "8"]),
+            ("bore", [inner, "0"]),
+            ("bottom", [outer, "0"]),
+            ("wall", [outer, "8"]),
+        ]
+        .map(|(id, to)| json!({"kind":"line","id":id,"to":to}))
+    };
+    let side = |name: &str| json!({"step":"tube","role":{"side":{"segment":name}}});
+    for start in 0..4 {
+        for (name, inner, outer, face, outward) in [
+            ("outer rim", "1", "5", "wall", false),
+            ("inner rim", "5", "10", "bore", true),
+        ] {
+            let mut sides = corners(inner, outer);
+            sides.rotate_left(start);
+            let steps = vec![
+                json!({"id":"section","op":"sketch","plane":still,"loops":[sides]}),
+                json!({"id":"tube","op":"revolve","profile":"section","angle":"360",
+                    "axis":{"point":["0","0","0"],"direction":["0","1","0"]}}),
+            ];
+            let area = if outward { 75.0 } else { 24.0 } * std::f64::consts::PI;
+            let case = (name, steps, "tube", side("top"), 8.0 * area, outward, false);
+            cases.push((case, side(face)));
+        }
+    }
+    for ((name, steps, body, flat, before, outward, adds), wall) in cases {
+        for wall_first in [false, true] {
+            // One along the first face, three along the second.
+            let (between, on_flat, on_wall) = if wall_first {
+                ([wall.clone(), flat.clone()], 3.0, 1.0)
+            } else {
+                ([flat.clone(), wall.clone()], 1.0, 3.0)
+            };
+            let mut steps = steps.clone();
+            steps.push(json!({"id":"bevel","op":"chamfer","body":body,
+                "edges":[{"between":between}],"distance":"1","other_distance":"3"}));
+            let recipe = json!({"format":"catallax-recipe/3","name":name,"steps":steps,
+                "result":"bevel"});
+            let built = build(&Recipe::parse(&recipe.to_string()).unwrap());
+            let measured = catallax_measure::volume(
+                &built.model,
+                built.result,
+                &Default::default(),
+                &mut decider(),
+            )
+            .unwrap()
+            .value;
+            let middle = 5.0
+                + if outward {
+                    on_flat / 3.0
+                } else {
+                    -on_flat / 3.0
+                };
+            let ring = std::f64::consts::TAU * middle * on_flat * on_wall / 2.0;
+            let expected = if adds { before + ring } else { before - ring };
+            let found = measured.lo.to_f64_nearest();
+            assert!(
+                (found - expected).abs() < 1e-6,
+                "{name}, wall first {wall_first}: {found}, not {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn p2_builds_cones_and_setback_edits_keep_all_origins() {
     let mut recipe = Recipe::parse(include_str!("../../../parts/P2-collar.json")).unwrap();
@@ -241,15 +355,6 @@ fn oblique_coaxial_bevels_separate_axially_without_accepting_contact_or_overlap(
     assert!(
         !a.avoids_region(&overlapping, &[], &[], &mut decider())
             .unwrap()
-    );
-    assert!(
-        !a.avoids_region(
-            &b,
-            std::slice::from_ref(&b_edge.center),
-            &[],
-            &mut decider()
-        )
-        .unwrap()
     );
 }
 

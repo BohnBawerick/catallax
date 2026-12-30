@@ -484,6 +484,15 @@ impl Curve {
     pub fn circle(f: Frame, r: f64) -> Self {
         Self::Ellipse { f, a: r, b: r }
     }
+    /// What one of its parameters is in those that the reader of a written file counts:
+    /// that takes a parabola by its height over the axis
+    /// ([`crate::geometry_source::rules::written_unit`]).
+    pub fn read_unit(&self) -> f64 {
+        match self {
+            Self::Parabola { focal, .. } => 2.0 * focal,
+            _ => 1.0,
+        }
+    }
     pub fn radius(&self) -> Option<f64> {
         match self {
             // The two may differ by the rounding of whoever wrote them.
@@ -621,37 +630,6 @@ impl Curve {
                 let t = conic.foot([x, y]);
                 if self.period().is_some() { turn(t) } else { t }
             }
-        }
-    }
-    /// The curve grown about the origin, at the same parameters.
-    pub fn scaled(&self, s: f64) -> Self {
-        let at = |f: &Frame| Frame {
-            o: mul(f.o, s),
-            ..*f
-        };
-        match self {
-            Self::Line { o, d } => Self::Line {
-                o: mul(*o, s),
-                d: mul(*d, s),
-            },
-            Self::Ellipse { f, a, b } => Self::Ellipse {
-                f: at(f),
-                a: a * s,
-                b: b * s,
-            },
-            Self::Hyperbola { f, a, b } => Self::Hyperbola {
-                f: at(f),
-                a: a * s,
-                b: b * s,
-            },
-            Self::Parabola { f, focal } => Self::Parabola {
-                f: at(f),
-                focal: focal * s,
-            },
-            Self::Spline(spline) => Self::Spline(Spline {
-                controls: spline.controls.iter().map(|c| mul(*c, s)).collect(),
-                ..spline.clone()
-            }),
         }
     }
     /// The curve over a range as a spline through the same points, which may
@@ -981,6 +959,45 @@ impl Patch {
             })
         })
     }
+    /// The patch closed where two opposite borders miss each other by no more than `slack`
+    /// and next to nothing of its size: each goes half of the way. `None` where no two do.
+    /// `apart` says of a direction that its two borders are not one, however near they are.
+    pub fn closed_within(&self, slack: f64, apart: impl Fn(usize) -> bool) -> Option<Self> {
+        let mut out = Self {
+            samples: Samples::default(),
+            ..self.clone()
+        };
+        let count = [self.controls.len(), self.controls[0].len()];
+        let mut any = false;
+        for i in (0..2).filter(|i| !self.closed()[*i]) {
+            let at = |k: usize, j: usize| if i == 0 { (k, j) } else { (j, k) };
+            let (last, across) = (count[i] - 1, 0..count[1 - i]);
+            let point = |k: usize, j: usize| self.controls[at(k, j).0][at(k, j).1];
+            let even = self.weights.as_ref().is_none_or(|w| {
+                let weight = |k: usize, j: usize| w[at(k, j).0][at(k, j).1];
+                let mut row = across.clone();
+                row.all(|j| (weight(0, j) - weight(last, j)).abs() <= 1e-9 * weight(0, j))
+            });
+            let gap = across.clone().map(|j| dist(point(0, j), point(last, j)));
+            let gap = gap.fold(0.0, f64::max);
+            let size = across
+                .clone()
+                .flat_map(|j| (1..last).map(move |k| dist(point(0, j), point(k, j))));
+            let size = size.fold(0.0, f64::max);
+            let ended = ends_at_controls(self.degree[i], &self.knots[i], count[i]);
+            if !even || !ended || gap > slack.min(1e-2 * size) || apart(i) {
+                continue;
+            }
+            for j in across {
+                let middle = mul(add(point(0, j), point(last, j)), 0.5);
+                for (a, b) in [at(0, j), at(last, j)] {
+                    out.controls[a][b] = middle;
+                }
+            }
+            any = true;
+        }
+        any.then_some(out)
+    }
     /// The points that whole sides of the patch shrink to. The parameter along
     /// such a side has no value there.
     pub fn poles(&self) -> &[V] {
@@ -1007,6 +1024,39 @@ impl Patch {
         next.samples = Samples::default();
         next
     }
+    /// The same surface with its first parameter for its second. Its normal looks the
+    /// other way.
+    pub fn swapped(&self) -> Self {
+        fn across<T: Copy>(rows: &[Vec<T>]) -> Vec<Vec<T>> {
+            (0..rows[0].len())
+                .map(|j| rows.iter().map(|row| row[j]).collect())
+                .collect()
+        }
+        let ([m, n], [u, v]) = (self.degree, &self.knots);
+        Self {
+            degree: [n, m],
+            knots: [v.clone(), u.clone()],
+            controls: across(&self.controls),
+            weights: self.weights.as_deref().map(across),
+            samples: Default::default(),
+        }
+    }
+    /// The same surface with its first parameter run backwards between the same ends.
+    /// Its normal looks the other way.
+    pub fn backwards(&self) -> Self {
+        let [from, to] = self.domain()[0];
+        let mut out = self.clone();
+        out.samples = Default::default();
+        out.controls.reverse();
+        if let Some(weights) = &mut out.weights {
+            weights.reverse();
+        }
+        out.knots[0].reverse();
+        for knot in &mut out.knots[0] {
+            *knot = from + (to - *knot);
+        }
+        out
+    }
     /// The same closed surface with its borders in direction `i` moved to
     /// `cut`. The old seam becomes an inner knot of full multiplicity.
     ///
@@ -1026,6 +1076,12 @@ impl Patch {
         if cut >= to - near {
             return self.a_turn_on(i, to - from);
         }
+        // So is a knot a last digit beside the cut: it is where the cut goes.
+        let cut = self.knots[i]
+            .iter()
+            .copied()
+            .find(|knot| (knot - cut).abs() <= near)
+            .unwrap_or(cut);
         // The control points along direction `i`, one row at a time.
         let [m, n] = [self.controls.len(), self.controls[0].len()];
         let [rows, length] = if i == 0 { [n, m] } else { [m, n] };
@@ -1237,6 +1293,15 @@ impl Patch {
     }
     /// The patch carried on past every border it does not close at, by a length.
     pub fn carried_on(&self, by: f64) -> Self {
+        self.longer(by, false)
+    }
+    /// The patch, to be written, carried on past those of its borders where its own
+    /// polynomials go on so far. It has no more knots than it had: one at the old border
+    /// would be a line across it that is no part of its shape, and edges run along there.
+    pub fn grown(&self, by: f64) -> Self {
+        self.longer(by, true)
+    }
+    fn longer(&self, by: f64, plain: bool) -> Self {
         let closed = self.closed();
         let mut out = Self {
             samples: Samples::default(),
@@ -1244,7 +1309,7 @@ impl Patch {
         };
         for i in (0..2).filter(|i| !closed[*i]) {
             for end in 0..2 {
-                if let Some(longer) = out.carried(i, end, by) {
+                if let Some(longer) = out.carried(i, end, by, plain) {
                     out = longer;
                 }
             }
@@ -1253,9 +1318,12 @@ impl Patch {
     }
     /// One border of a patch carried on. Within half of the last span the
     /// patch's own polynomials go on, so a round wall stays round. Farther out
-    /// they swing, and the patch goes on straight in its tangent planes.
-    /// `None` where the border is one point, or the knots do not end there.
-    fn carried(&self, i: usize, end: usize, by: f64) -> Option<Self> {
+    /// they swing, and the patch goes on straight in its tangent planes. A `plain`
+    /// one has a longer last span in place of a piece more, and does not go
+    /// farther. `None` where it would, or where its border is one point; and for
+    /// either where the surface stands still at the border, or the knots do not
+    /// end there.
+    fn carried(&self, i: usize, end: usize, by: f64, plain: bool) -> Option<Self> {
         let p = self.degree[i];
         // The rows of controls along the direction, the border last.
         let own = |a: usize, b: usize| {
@@ -1287,6 +1355,12 @@ impl Patch {
         if p == 0 || knots[n + p] > b || knots[n - 1] >= b {
             return None;
         }
+        // Past a pole the surface comes back over itself.
+        let place = |c: &[f64; 4]| -> V { std::array::from_fn(|k| c[k] / c[3]) };
+        let tip = place(&rows[n - 1][0]);
+        if plain && rows[n - 1].iter().all(|c| dist(place(c), tip) < 1e-7) {
+            return None;
+        }
         let last = b - knots[n - 1];
         let slope = |j: usize| -> [f64; 4] {
             std::array::from_fn(|k| (rows[n - 1][j][k] - rows[n - 2][j][k]) * p as f64 / last)
@@ -1305,6 +1379,8 @@ impl Patch {
         let h = by / speed;
         let natural = || -> Option<Vec<Vec<[f64; 4]>>> {
             (h <= 0.5 * last).then_some(())?;
+            // Each control is the last span's polynomial at its own knots. Those of a
+            // new piece start at the old border, and those of a longer span before it.
             let more: Vec<Vec<[f64; 4]>> = (1..=p)
                 .map(|high| {
                     (0..rows[0].len())
@@ -1313,7 +1389,8 @@ impl Patch {
                             let mut d: Vec<[f64; 4]> =
                                 (0..=p).map(|k| rows[s - p + k][j]).collect();
                             for r in 1..=p {
-                                let t = if r <= high { b + h } else { b };
+                                let own = if plain { knots[s - p + r] } else { b };
+                                let t = if r <= high { b + h } else { own };
                                 for k in (r..=p).rev() {
                                     let (from, to) = (knots[s + k - p], knots[s + 1 + k - r]);
                                     let a = (t - from) / (to - from);
@@ -1334,7 +1411,12 @@ impl Patch {
             });
             fair.then_some(more)
         };
-        let more = natural().unwrap_or_else(|| {
+        let longer = natural();
+        if longer.is_none() && plain {
+            return None;
+        }
+        let kept = if plain { n - p } else { n };
+        let more = longer.unwrap_or_else(|| {
             // The weights go on level, which only changes how fast the
             // parameter runs.
             let (mut rise, mut all) = (0.0, 0.0);
@@ -1358,8 +1440,9 @@ impl Patch {
         if more.iter().flatten().any(|c| c[3] <= 0.0) {
             return None;
         }
+        rows.truncate(kept);
         rows.extend(more);
-        knots.truncate(n + p);
+        knots.truncate(kept + p);
         knots.extend(std::iter::repeat_n(b + h, p + 1));
         if end == 0 {
             turn(&mut knots, &mut rows);
@@ -1522,42 +1605,6 @@ impl Surface {
         match self {
             Self::Plane(f) => Some(f),
             _ => None,
-        }
-    }
-    /// The surface grown about the origin.
-    pub fn scaled(&self, s: f64) -> Self {
-        let at = |f: &Frame| Frame {
-            o: mul(f.o, s),
-            ..*f
-        };
-        match self {
-            Self::Plane(f) => Self::Plane(at(f)),
-            Self::Cylinder { f, r } => Self::Cylinder { f: at(f), r: r * s },
-            Self::Cone { f, r, slope } => Self::Cone {
-                f: at(f),
-                r: r * s,
-                slope: *slope,
-            },
-            Self::Sphere { f, r } => Self::Sphere { f: at(f), r: r * s },
-            Self::Torus { f, major, minor } => Self::Torus {
-                f: at(f),
-                major: major * s,
-                minor: minor * s,
-            },
-            Self::Patch(p) => Self::Patch(Patch {
-                controls: p
-                    .controls
-                    .iter()
-                    .map(|row| row.iter().map(|c| mul(*c, s)).collect())
-                    .collect(),
-                samples: Samples::default(),
-                ..p.clone()
-            }),
-            Self::Revolution { curve, f, range } => Self::Revolution {
-                curve: Profile::from(curve.scaled(s)),
-                f: at(f),
-                range: *range,
-            },
         }
     }
     /// How far a parameter may go from a point that moves by `d` for each unit
@@ -1827,6 +1874,36 @@ impl Surface {
                 (p, du, dv)
             }
         }
+    }
+    /// The point with its first and second derivatives.
+    pub fn jet(&self, uv: Uv) -> Jet {
+        match self {
+            Self::Patch(p) => p.net().jet(uv, Knot::Starts),
+            Self::Revolution { curve, f, .. } => {
+                let [p, d, bend] = curve.jet(uv[1]);
+                let (s, c) = libm::sincos(uv[0]);
+                let turn = |q: V| [q[0] * c - q[1] * s, q[0] * s + q[1] * c, q[2]];
+                let around = |q: V| [-q[1], q[0], 0.0];
+                let (q, m) = (turn(f.local(p)), turn(f.vector_local(d)));
+                Jet {
+                    p: f.point(q),
+                    d: [f.vector(around(q)), f.vector(m)],
+                    dd: [
+                        f.vector([-q[0], -q[1], 0.0]),
+                        f.vector(around(m)),
+                        f.vector(turn(f.vector_local(bend))),
+                    ],
+                }
+            }
+            _ => {
+                let (f, round) = self.round().expect("a surface with a formula");
+                round.jet(&f.own(), uv)
+            }
+        }
+    }
+    /// The forms that other readers share: a surface with a formula and its frame.
+    pub fn formula(&self) -> Option<(binary64::Frame, Round)> {
+        self.round().map(|(f, round)| (f.own(), round))
     }
     pub fn point(&self, uv: Uv) -> V {
         match (self, self.round()) {
@@ -2454,7 +2531,7 @@ impl Patch {
 }
 
 /// The turn about an axis by an angle, as a placement.
-fn turn_about(f: &Frame, angle: f64) -> Map {
+pub(super) fn turn_about(f: &Frame, angle: f64) -> Map {
     let (s, c) = libm::sincos(angle);
     let image = |v: V| {
         let l = f.vector_local(v);
@@ -3012,6 +3089,10 @@ impl Surface {
     }
 }
 
+/// How near its axis a turned side is carried on, as a share of how far from it the
+/// side ends.
+pub(super) const NEAR_AXIS: f64 = 0.01;
+
 /// The curve a surface is turned from, and the range of it, carried on by a
 /// length at both ends: on the curve itself as far as it goes, and past the end
 /// of a spline as a patch is ([`Patch::carried_on`]). It stops short of the
@@ -3056,13 +3137,27 @@ fn turned_on(curve: &Curve, f: &Frame, range: [f64; 2], by: f64) -> Option<(Curv
         } else {
             wide[i]
         };
-        // The last of some places on the way that is still on this side.
-        let steps = (1..=64).map(|k| range[i] + (limit - range[i]) * f64::from(k) / 64.0);
-        let on_this_side = |t: &f64| {
-            let q = f.local(whole.point(*t));
-            (q[0] * l[0] + q[1] * l[1]) / out > 0.01 * out
+        // As far as it stays on this side of the axis.
+        let at = |k: i32| range[i] + (limit - range[i]) * f64::from(k) / 64.0;
+        let on_this_side = |t: f64| {
+            let q = f.local(whole.point(t));
+            (q[0] * l[0] + q[1] * l[1]) / out > NEAR_AXIS * out
         };
-        wide[i] = steps.take_while(on_this_side).last().unwrap_or(range[i]);
+        wide[i] = match (1..=64).find(|k| !on_this_side(at(*k))) {
+            None => at(64),
+            Some(k) => {
+                let (mut here, mut past) = (at(k - 1), at(k));
+                for _ in 0..40 {
+                    let middle = 0.5 * (here + past);
+                    if on_this_side(middle) {
+                        here = middle;
+                    } else {
+                        past = middle;
+                    }
+                }
+                here
+            }
+        };
     }
     if let Curve::Spline(s) = &whole {
         let [low, high] = s.domain();
@@ -3285,6 +3380,67 @@ impl Map {
 mod tests {
     use super::*;
 
+    /// A chamfer round a hole, whose two ends miss each other by 0.0003 mm, as in public
+    /// part 00003693. It is closed where that is let pass.
+    #[test]
+    fn a_round_patch_with_ends_that_nearly_meet_is_closed() {
+        let row = |r: f64, z: f64| -> Vec<V> {
+            let turn = |k: usize| std::f64::consts::TAU * k as f64 / 12.0;
+            let mut row: Vec<V> = (0..=12)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect();
+            row[12][1] = -3e-4;
+            row
+        };
+        let inner: Vec<f64> = (0..=12).map(f64::from).collect();
+        let ring = Patch {
+            degree: [1, 1],
+            knots: [
+                vec![0.0, 0.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[12.0]].concat(),
+            ],
+            controls: vec![row(2.0, 0.0), row(3.0, 1.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        assert_eq!(ring.closed(), [false; 2]);
+        assert!(ring.closed_within(1e-4, |_| false).is_none());
+        let whole = ring.closed_within(2e-3, |_| false).expect("a closed patch");
+        assert_eq!(whole.closed(), [false, true]);
+        assert!(ring.closed_within(2e-3, |i| i == 1).is_none());
+        for v in [0.0, 4.3, 11.9, 12.0] {
+            let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
+            assert!(dist(own, new) < 1.6e-4, "{v}");
+        }
+    }
+
+    /// A dome that is carried on at its rim ends at its pole as before: past it the surface
+    /// would come back over itself.
+    #[test]
+    fn a_dome_is_not_carried_on_past_its_pole() {
+        let turn = |k: usize| std::f64::consts::TAU * k as f64 / 8.0;
+        let row = |r: f64, z: f64| -> Vec<V> {
+            (0..=8)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect()
+        };
+        let inner: Vec<f64> = (0..=8).map(f64::from).collect();
+        let dome = Patch {
+            degree: [2, 1],
+            knots: [
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[8.0]].concat(),
+            ],
+            controls: vec![row(8.0, 0.0), row(8.0, 5.0), row(1e-16, 6.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        let longer = dome.grown(0.01);
+        let [from, to] = longer.domain()[0];
+        assert!(from < -1e-4 && to <= 1.0, "{from} {to}");
+        assert_eq!(longer.controls[2], dome.controls[2]);
+    }
+
     /// At its pole a dome has the normal that it has beside it, whichever way it
     /// stands, whether it is a turned curve or a net of controls, and from either
     /// end of its parameter. A tip has one for every way that leads to it.
@@ -3332,7 +3488,8 @@ mod tests {
     }
 
     /// A closed curve or surface that starts elsewhere goes on from there for one
-    /// turn and is the same all the way, also from a last digit beside its border.
+    /// turn and is the same all the way, also from a last digit beside its border or
+    /// an inner knot. No knot is there more often than a reader takes.
     #[test]
     fn a_closed_spline_goes_on_from_wherever_it_is_cut() {
         let f = Frame::new([4.0, 1.0, -3.0], [1.0, -2.0, 0.5], None).unwrap();
@@ -3349,7 +3506,11 @@ mod tests {
         let curve = Spline::hermite(&nodes);
         let net = turned_patch(&Curve::Spline(curve.clone()), &f, [[0.0, 1.5], [low, high]]);
         let net = net.unwrap();
+        let inner = curve.knots[curve.knots.len() / 2];
         for cut in [
+            inner.next_down(),
+            inner,
+            inner.next_up(),
             low,
             low + 1e-15,
             low + 1e-9,
@@ -3360,6 +3521,16 @@ mod tests {
             high,
         ] {
             let (one, two) = (curve.rolled(cut), net.rolled(1, cut));
+            for (knots, p) in [(&one.knots, one.degree), (&two.knots[1], two.degree[1])] {
+                assert!(knots.is_sorted(), "{cut}: {knots:?}");
+                let [from, to] = [knots[0], knots[knots.len() - 1]];
+                for k in knots {
+                    let times = knots.iter().filter(|x| (*x - k).abs() < 1e-12).count();
+                    let border = [from, to].iter().any(|end| end.total_cmp(k).is_eq());
+                    let most = if border { p + 1 } else { p };
+                    assert!(times <= most, "{cut}: {k} is there {times} times");
+                }
+            }
             for [a, b] in [one.domain(), two.domain()[1]] {
                 assert!(
                     (a - cut).abs() < 1e-11 && (b - a - TAU).abs() < 1e-11,

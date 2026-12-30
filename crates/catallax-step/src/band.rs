@@ -547,8 +547,9 @@ pub(crate) fn torus_band(
 }
 
 /// The two coaxial parallels bounding a torus band face, low ring first, and
-/// the low ring's loop index. The band runs up the tube from its low ring, so
-/// that ring runs with the chart's u read on the face's side.
+/// the low ring's loop index. A ring may come in several arcs. The band runs up
+/// the tube from its low ring, so that ring runs with the chart's u read on the
+/// face's side.
 pub(crate) fn tube_rings(
     model: &Model,
     face: FaceId,
@@ -561,22 +562,43 @@ pub(crate) fn tube_rings(
         Surface::TorusSheet(torus) => &torus.axis,
         _ => return Ok(None),
     };
-    let Some((edges, None)) = band_loops(model, face) else {
+    if definition.loops.len() != 2 {
         return Ok(None);
-    };
+    }
     let axis = number::unit(axis);
     let mut rings = Vec::with_capacity(2);
-    for edge in edges {
-        let Some(ring) = tube_ring(model, surface, &axis, edge, dec)? else {
+    let mut low = None;
+    for (index, id) in definition.loops.iter().enumerate() {
+        let Loop::Coedges(coedges) = model.loop_(*id) else {
             return Ok(None);
         };
-        rings.push(ring);
-    }
-    let mut low = None;
-    for (index, ring) in rings.iter().enumerate() {
+        // A closed loop on one circle is that whole circle, in however many arcs.
+        let mut whole: Option<SourceRing> = None;
+        for coedge in coedges {
+            let edge = model.coedge(*coedge).edge;
+            let Some(arc) = tube_ring(model, surface, &axis, edge, dec)? else {
+                return Ok(None);
+            };
+            match &whole {
+                None => whole = Some(arc),
+                Some(ring) => {
+                    if ring.curve != arc.curve
+                        && (!zero(&(&ring.radius - &arc.radius), dec)?
+                            || !zero(&ring.center.minus(&arc.center).norm_squared(), dec)?)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let (Some(ring), Some(first)) = (whole, coedges.first()) else {
+            return Ok(None);
+        };
         let along = model.edge(ring.edge).sense == Sense::Same;
-        let uses = ring_use(model, face, ring.edge)?;
-        if (ring.increasing == (along == uses)) == (definition.sense == Sense::Same)
+        let uses = model.coedge(*first).sense == Sense::Same;
+        let increasing = ring.increasing;
+        rings.push(ring);
+        if (increasing == (along == uses)) == (definition.sense == Sense::Same)
             && low.replace(index).is_some()
         {
             return Ok(None);
@@ -599,6 +621,10 @@ fn tube_band(
     face: FaceId,
     dec: &mut Decider,
 ) -> Result<Option<SourceBand>, Refusal> {
+    // Its seam starts on a ring that has no vertex yet.
+    if band_loops(model, face).is_none() {
+        return Ok(None);
+    }
     let Some((axis, mut rings, _)) = tube_rings(model, face, dec)? else {
         return Ok(None);
     };

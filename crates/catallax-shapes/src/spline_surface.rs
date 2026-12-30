@@ -174,6 +174,25 @@ impl SplineSupport {
             Self::SplineRevolution(surface) => surface.carrier(),
         }
     }
+    /// How far the carrier may be from the surface that it was fitted to. `None` for one
+    /// that is the surface itself.
+    pub fn fitted(&self) -> Option<&EvidenceBound> {
+        match self {
+            Self::EllipticOffset(surface) => Some(surface.bound()),
+            Self::RollingEnvelope(surface) => Some(surface.bound()),
+            Self::RollingSaddle(surface) => Some(surface.bound()),
+            Self::RollingSphere(surface) => Some(surface.bound()),
+            Self::SplineFillet(surface) => Some(surface.bound()),
+            Self::RationalAtlas(_)
+            | Self::RationalPatch(_)
+            | Self::RollingPipe(_)
+            | Self::ObliqueDraft(_)
+            | Self::LinearFillet(_)
+            | Self::RollingMitre(_)
+            | Self::BezierExtrusion(_)
+            | Self::SplineRevolution(_) => None,
+        }
+    }
     /// Exact rigid transport of the carrier, retained law and local proofs.
     pub fn transformed(&self, pose: &Pose) -> Self {
         match self {

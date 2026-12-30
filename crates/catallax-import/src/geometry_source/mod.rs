@@ -14,6 +14,7 @@ mod mapping;
 mod parametric;
 mod placed;
 pub(crate) mod rules;
+mod sided;
 mod tolerant_step;
 mod topology;
 mod units;
@@ -22,13 +23,15 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
+pub use sided::{TurnedFace, UnsureSide};
+pub(crate) use sided::{WORK, face_name};
 pub(crate) use tolerant_step::{
     StepGraphKind, product_representations, step_extend_reachable, step_reachable, write_instance,
 };
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
-use crate::part21::{Entity, Graph, Param};
+use crate::part21::{Entity, Graph, Name, Param};
 use catallax_numbers::Decider;
 use std::sync::Arc;
 
@@ -50,6 +53,8 @@ struct SourceIdentity {
     pose: Option<catallax_recipe::Pose>,
     /// Whether the file places parts in an assembly.
     assembly: bool,
+    /// What the places of the faces say of their marks.
+    marks: sided::Marks,
 }
 
 impl ParsedStep {
@@ -75,8 +80,9 @@ impl ParsedStep {
         )
     }
 
-    /// The file with every body where its assembly puts it. All that reads a
-    /// file starts here, so nothing reads a body at its part's own origin.
+    /// The file with every body where its assembly puts it, and with every face marked
+    /// as it lies. All that reads a file starts here, so nothing reads a body at its
+    /// part's own origin or trusts a flag.
     pub(crate) fn from_document(
         document: crate::part21::Document,
         source_sha256: String,
@@ -84,8 +90,21 @@ impl ParsedStep {
         written_tolerance: Option<crate::recorded::WrittenTolerance>,
         dec: &mut Decider,
     ) -> Result<Self, ImportRefusal> {
-        Self::as_written(document, source_sha256, byte_len, written_tolerance)
-            .assembled(None, false, dec)
+        Self::as_written(document, source_sha256, byte_len, written_tolerance).in_place(dec)
+    }
+
+    /// A graph as it is written with every body where its assembly puts it, and every face
+    /// marked as it lies. Every reader of a body takes its graph from here.
+    pub(crate) fn in_place(self, dec: &mut Decider) -> Result<Self, ImportRefusal> {
+        // A part that is placed many times is looked at once, before it is placed. What
+        // could not be told of it there, or not read in the units of its own file, is
+        // asked again of each body.
+        let (written, clean) = self.sided(dec)?;
+        let placed = written.assembled(None, false, dec)?;
+        if clean || !placed.source.assembly {
+            return Ok(placed);
+        }
+        Ok(placed.sided(dec)?.0)
     }
 
     fn as_written(
@@ -104,6 +123,7 @@ impl ParsedStep {
                 written_tolerance,
                 pose: None,
                 assembly: false,
+                marks: sided::Marks::unread(),
             }),
         }
     }
@@ -123,12 +143,6 @@ impl ParsedStep {
         Arc::unwrap_or_clone(self.graph)
     }
 
-    /// Whether the file places parts in an assembly, so that its bodies are
-    /// separate parts.
-    pub(crate) fn is_assembly(&self) -> bool {
-        self.source.assembly
-    }
-
     /// Immutable input identity shared by native and certified source views.
     pub fn source_sha256(&self) -> &str {
         &self.source.sha256
@@ -141,17 +155,22 @@ impl ParsedStep {
     pub(crate) fn recorded_tolerance(
         &self,
         scale: &catallax_numbers::Rational,
-    ) -> Option<crate::recorded::RecordedTolerance> {
+    ) -> Option<catallax_numbers::Rational> {
         self.source
             .written_tolerance
             .as_ref()?
             .in_millimetres(scale)
     }
 
-    pub(crate) fn recorded_tolerance_for_recognition(
+    /// How far healing had moved a corner of the part before the file was written.
+    pub(crate) fn recorded_moved(
         &self,
-    ) -> Option<crate::recorded::RecordedTolerance> {
-        crate::recorded::in_graph(self.source.written_tolerance.as_ref()?, &self.graph)
+        scale: &catallax_numbers::Rational,
+    ) -> Option<catallax_numbers::Rational> {
+        self.source
+            .written_tolerance
+            .as_ref()?
+            .moved_in_millimetres(scale)
     }
 
     pub(crate) fn schemas(&self) -> Result<&[String], ImportRefusal> {
@@ -164,7 +183,7 @@ impl ParsedStep {
     }
 
     /// Original entity numbers in ascending order.
-    pub fn entities(&self) -> impl Iterator<Item = EntityId> + '_ {
+    pub fn entities(&self) -> impl DoubleEndedIterator<Item = EntityId> + '_ {
         self.graph.keys().copied()
     }
 
@@ -180,9 +199,17 @@ impl ParsedStep {
 
     /// Read one geometry declaration without replacing its wrappers or units.
     pub fn geometry(&self, id: EntityId, dec: &mut Decider) -> Result<Geometry, ImportRefusal> {
-        dec.charge_work(1)
-            .map_err(|_| ImportRefusal::ResourceLimit)?;
         decode::geometry(self, id, dec)
+    }
+
+    /// Whether an entity is a spline curve, without reading its numbers.
+    pub(crate) fn is_spline_curve(&self, id: EntityId) -> bool {
+        self.graph.get(&id).is_some_and(decode::is_spline_curve)
+    }
+
+    /// Whether an entity is a spline surface, without reading its numbers.
+    pub(crate) fn is_spline_surface(&self, id: EntityId) -> bool {
+        self.graph.get(&id).is_some_and(decode::is_spline_surface)
     }
 
     /// The coordinates of a point or the ratios of a direction as doubles,
@@ -209,11 +236,14 @@ impl ParsedStep {
         }
         for (value, written) in values.iter_mut().zip(written) {
             *value = match written {
-                crate::part21::Param::Number(text) => text.parse().ok().or_else(|| {
-                    // A coordinate a pose moved off the decimals.
-                    let exact = catallax_numbers::Rational::parse(text).ok()?;
-                    Some(exact.to_f64_nearest())
-                }),
+                crate::part21::Param::Number(number) => {
+                    let text = number.text();
+                    text.parse().ok().or_else(|| {
+                        // A coordinate a pose moved off the decimals.
+                        let exact = catallax_numbers::Rational::parse(&text).ok()?;
+                        Some(exact.to_f64_nearest())
+                    })
+                }
                 _ => None,
             }
             .filter(|value: &f64| value.is_finite())
@@ -227,51 +257,6 @@ impl ParsedStep {
         let e = self.entity(id)?;
         decode::charge(e, dec)?;
         topology::read(e, id)
-    }
-
-    /// Whether the file gives the edge a u/v curve on the face's surface: a
-    /// `PCURVE` on that surface in the edge's `SURFACE_CURVE` or
-    /// `SEAM_CURVE`. Both are named as the recognised definition names them.
-    pub(crate) fn gives_uv_curve(
-        &self,
-        face: &str,
-        edge: &str,
-        dec: &mut Decider,
-    ) -> Result<bool, ImportRefusal> {
-        let id = |name: &str| name.strip_prefix('#')?.parse::<EntityId>().ok();
-        let (Some(face), Some(edge)) = (id(face), id(edge)) else {
-            return Ok(false);
-        };
-        let Topology::Face {
-            surface: Some(surface),
-            ..
-        } = self.topology(face, dec)?
-        else {
-            return Ok(false);
-        };
-        let Topology::Edge {
-            curve: Some(mut curve),
-            ..
-        } = self.topology(edge, dec)?
-        else {
-            return Ok(false);
-        };
-        for _ in 0..32 {
-            let Geometry::Curve(Curve::SurfaceCurve(parent, associated, ..)) =
-                self.geometry(curve, dec)?
-            else {
-                return Ok(false);
-            };
-            for entity in associated {
-                if let Geometry::Curve(Curve::Pcurve(basis, _)) = self.geometry(entity, dec)?
-                    && basis == surface
-                {
-                    return Ok(true);
-                }
-            }
-            curve = parent;
-        }
-        Ok(false)
     }
 
     /// Read representation maps and transformation relationships.
@@ -425,15 +410,6 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
     }
 }
 
-pub(crate) enum OffsetBasis {
-    Spline {
-        geometry: catallax_shapes::spline_tools::RationalSplineSurface,
-        entity: EntityId,
-    },
-    Revolution(Box<crate::recognize::Revolution>),
-    Other,
-}
-
 /// An unmapped or unresolved source reference, retaining its graph and length units.
 /// It supplies no native incidence or material certificate.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -555,109 +531,17 @@ impl RetainedGeometry {
         )
     }
 
-    pub(crate) fn offset_revolution(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<Option<(crate::recognize::Revolution, catallax_numbers::Rational)>, ImportRefusal>
-    {
-        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
-            self.source.geometry(self.entity, dec)?
-        else {
-            return Ok(None);
-        };
-        Ok(self
-            .revolution_basis(basis, dec)?
-            .map(|source| (source, &distance * &self.length_mm)))
-    }
-
-    pub(crate) fn is_revolution_basis(&self, basis: EntityId) -> Result<bool, ImportRefusal> {
-        Ok(self
-            .source
-            .entity(basis)?
-            .part("SURFACE_OF_REVOLUTION")
-            .is_some())
-    }
-
-    fn revolution_basis(
-        &self,
-        basis: EntityId,
-        dec: &mut Decider,
-    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
-        if !self.is_revolution_basis(basis)? {
-            return Ok(None);
-        }
-        crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
-            .map(Some)
-    }
-
-    pub(crate) fn is_ellipse_extrusion(&self) -> bool {
-        self.source
-            .graph
-            .get(&self.entity)
-            .and_then(|entity| entity.part("SURFACE_OF_LINEAR_EXTRUSION"))
-            .and_then(|args| args.get(1))
-            .and_then(|profile| match profile {
-                Param::Ref(id) => self.source.graph.get(id),
-                _ => None,
-            })
-            .is_some_and(|profile| profile.part("ELLIPSE").is_some())
-    }
-
-    pub(crate) fn elliptic_extrusion(
-        &self,
-        dec: &Decider,
-    ) -> Result<Option<crate::recognize::AxialEllipse>, ImportRefusal> {
-        if !self.is_ellipse_extrusion() {
-            return Ok(None);
-        }
-        crate::recognize::source_axial_ellipse(
-            &self.source.graph,
-            self.entity,
-            &self.length_mm,
-            dec,
-        )
-    }
-
-    /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
-    /// A revolution keeps its profile and axis for a meridian certificate.
-    pub(crate) fn offset_basis(
-        &self,
-        loops: &[crate::FaceLoop],
-        meridian: bool,
-        dec: &mut Decider,
-    ) -> Result<Option<(OffsetBasis, catallax_numbers::Rational)>, ImportRefusal> {
-        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
-            self.source.geometry(self.entity, dec)?
-        else {
-            return Ok(None);
-        };
-        if meridian && let Some(source) = self.revolution_basis(basis, dec)? {
-            return Ok(Some((
-                OffsetBasis::Revolution(Box::new(source)),
-                &distance * &self.length_mm,
-            )));
-        }
-        let surface = crate::recognize::source_surface(
-            &self.source.graph,
-            basis,
-            loops,
-            &self.length_mm,
-            self.body,
-            dec,
-        )?;
-        Ok(Some((
-            match surface {
-                crate::Surface::BSpline(spline) => OffsetBasis::Spline {
-                    geometry: spline.geometry,
-                    entity: basis,
-                },
-                _ => OffsetBasis::Other,
-            },
-            &distance * &self.length_mm,
-        )))
-    }
     pub(crate) fn recognized_line(
         &self,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::Curve>, ImportRefusal> {
+        self.curve_of(&["LINE"], dec)
+    }
+
+    /// The curve below any surface curve, where it is one of these kinds.
+    pub(crate) fn curve_of(
+        &self,
+        kinds: &[&str],
         dec: &mut Decider,
     ) -> Result<Option<crate::Curve>, ImportRefusal> {
         let mut entity = self.entity;
@@ -665,14 +549,14 @@ impl RetainedGeometry {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;
             let node = self.source.entity(entity)?;
-            if node.parts.iter().any(|(kind, _)| kind == "LINE") {
-                return crate::recognize::source_curve(
-                    &self.source.graph,
-                    entity,
-                    &self.length_mm,
-                    dec,
-                )
-                .map(Some);
+            let kind = node.parts.iter().map(|(kind, _)| kind.as_str());
+            if let Some(kind) = kind.clone().find(|kind| kinds.contains(kind)) {
+                // The first of these reads no hyperbola.
+                let read = match kind {
+                    "HYPERBOLA" => crate::recognize::built_curve,
+                    _ => crate::recognize::source_curve,
+                };
+                return read(&self.source.graph, entity, &self.length_mm, dec).map(Some);
             }
             if !node
                 .parts
@@ -688,7 +572,7 @@ impl RetainedGeometry {
             };
             entity = parent;
         }
-        Err(malformed(self.entity, "cyclic source line wrappers"))
+        Err(malformed(self.entity, "cyclic source curve wrappers"))
     }
 
     pub(crate) fn recognized_plane(

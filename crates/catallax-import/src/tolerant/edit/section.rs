@@ -3,10 +3,10 @@
 
 use catallax_numbers::{Decider, Refusal};
 
-use super::bound::{Gap, gap, same_knots_gap};
+use super::bound::{Gap, agree, gap};
 use super::geom::{
     Bounds, Curve, Foot, Frame, Node, Part, Spline, Surface, V, add, along, aslant, cross, dist,
-    dot, mid, mul, norm, square_to, sub, unit,
+    dot, mid, mul, norm, on_axis, square_to, sub, turn_about, unit,
 };
 use super::roots::{bisect, crossings, crossings_known_to};
 use super::series::ORDER;
@@ -421,6 +421,61 @@ fn closed_form(a: &Surface, b: &Surface, bounds: &Bounds, least: f64) -> Option<
         }
         _ => None,
     }
+}
+
+/// The two curves that a plane through the axis of a turned surface shares with
+/// it: the curve the surface is turned from, on either side of the axis. So a
+/// curve that ends on the axis ends there to the last digit, where one that is
+/// followed step by step passes the axis by what it may be off. `None` for any
+/// other two, and where the curve does not lie in one plane with the axis.
+fn through_axis(a: &Surface, b: &Surface, bounds: &Bounds) -> Option<Shared> {
+    let ((Surface::Plane(p), Surface::Revolution { curve, f, range })
+    | (Surface::Revolution { curve, f, range }, Surface::Plane(p))) = (a, b)
+    else {
+        return None;
+    };
+    let size = bounds.size().max(1.0);
+    let o = beside(f, mid(bounds.low, bounds.high));
+    if dot(p.z, f.z).abs() * size >= SAME || dot(sub(p.o, o), p.z).abs() >= SAME {
+        return None;
+    }
+    // The way from the axis to the curve, where it is farthest from it.
+    let times = curve.samples(*range).into_iter();
+    let places: Vec<V> = times.map(|t| f.local(curve.point(t))).collect();
+    let wide = |l: &V| l[0].hypot(l[1]);
+    let far = places.iter().max_by(|l, m| wide(l).total_cmp(&wide(m)))?;
+    let r = wide(far);
+    if r <= SAME {
+        return None;
+    }
+    let way = [far[0] / r, far[1] / r];
+    let level = |l: &V| {
+        (l[0] * way[1] - l[1] * way[0]).abs() <= 1e-9 * (1.0 + r)
+            && l[0] * way[0] + l[1] * way[1] >= -1e-9 * (1.0 + r)
+    };
+    if !places.iter().all(level) {
+        return None;
+    }
+    let across = unit(cross(f.z, p.z))?;
+    let closed = dist(curve.point(range[0]), curve.point(range[1])) <= 1e-9;
+    let curves: Vec<Section> = [1.0, -1.0]
+        .into_iter()
+        .map(|side| {
+            let angle = (side * dot(across, f.y)).atan2(side * dot(across, f.x));
+            let map = turn_about(f, angle - way[1].atan2(way[0]));
+            Section {
+                curve: map.curve(curve),
+                range: *range,
+                closed,
+            }
+        })
+        .collect();
+    let ends = range.iter().filter(|t| on_axis(curve, f, **t));
+    Some(Shared {
+        corners: ends.map(|t| curve.point(*t)).collect(),
+        curves,
+        touch: Vec::new(),
+    })
 }
 
 /// The circles two surfaces share that are turned about one axis, at least one
@@ -1484,7 +1539,7 @@ fn fit(
     bound: f64,
     dec: &mut Decider,
 ) -> Result<Option<Section>, Refusal> {
-    steps.dedup_by(|b, a| dist(a.p, b.p) < 1e-9);
+    steps.dedup_by(|b, a| dist(a.p, b.p) < ONE_STEP);
     if steps.len() < 2 {
         return Ok(None);
     }
@@ -1558,6 +1613,9 @@ fn fit(
     }
     Ok(None)
 }
+
+/// Two steps of a curve nearer than this are one.
+const ONE_STEP: f64 = 1e-9;
 
 /// The sine of the least angle that surfaces go through each other at. Over a
 /// metre two that lean less from each other part by a hundredth of a touch.
@@ -1821,7 +1879,7 @@ pub(crate) enum Held {
 ///
 /// Points say only that a face does not lie there. That it does is told by
 /// [`gap`] for whole parts, and a part that is not told is halved. Two splines
-/// on the same knots are told from their controls alone. Where parts are still
+/// that share their parameters are told from their controls alone. Where parts are still
 /// not told after `MOST` of them the answer is no, which leaves the two to the
 /// search for the curves they share: that is slower and never drops one.
 pub(crate) fn lies_in(
@@ -1833,7 +1891,7 @@ pub(crate) fn lies_in(
 ) -> Result<bool, Refusal> {
     const MOST: usize = 30_000;
     let least = 1e-2 * bounds.size();
-    if same_knots_gap(over, other).is_some_and(|gap| gap <= TOUCH) {
+    if agree(over, other, TOUCH) {
         return Ok(true);
     }
     let mut stack = over.parts_in(bounds);
@@ -1952,6 +2010,9 @@ pub(crate) fn sections_in(
 ) -> Result<Shared, Refusal> {
     dec.charge_work(4)?;
     if let Some(shared) = turned_about_one(a, b, bounds, least, dec)? {
+        return Ok(shared);
+    }
+    if let Some(shared) = through_axis(a, b, bounds) {
         return Ok(shared);
     }
     if let Some(curves) = closed_form(a, b, bounds, least) {
@@ -2123,8 +2184,9 @@ pub(crate) fn sections_in(
             dec.charge_work(64)?;
             arms.extend(walk.arms(*corner));
         }
-        // A point at which one of the surfaces ends, and no curve.
-        if steps.len() < 2 {
+        // A point at which one of the surfaces ends, and no curve. A trace may
+        // give such a point more than once.
+        if steps.iter().all(|step| dist(step.p, steps[0].p) < ONE_STEP) {
             continue;
         }
         let Some(found) = fit(&mut walk, steps, closed, bound, dec)? else {
@@ -2525,6 +2587,23 @@ mod tests {
                 assert!(!lies(&dent, &plane), "{i} {j} {deep}");
                 assert!(!lies(&dent, &wall(24, |_, _| 0.0)), "{i} {j} {deep}");
             }
+        }
+    }
+
+    /// A surface carried on past its borders is the one it was made from as far as
+    /// that goes, and the two are told to be one from their controls. A dent
+    /// anywhere, however shallow, is told too, and so is what only one of them has.
+    #[test]
+    fn a_surface_carried_on_is_the_one_it_was_made_from() {
+        let lift = |i: usize, j: usize| 0.2 * ((3 * i + 5 * j) % 7) as f64;
+        let own = wall(9, lift);
+        let longer = own.carried_on(1.0).unwrap();
+        assert!(agree(&own, &longer, TOUCH));
+        assert!(!agree(&longer, &own, TOUCH));
+        for at in [(0, 0), (4, 6), (8, 3)] {
+            let dent = |i: usize, j: usize| if (i, j) == at { 1e-4 } else { 0.0 };
+            let other = wall(9, |i, j| lift(i, j) + dent(i, j));
+            assert!(!agree(&other, &longer, TOUCH), "{at:?}");
         }
     }
 

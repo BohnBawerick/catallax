@@ -1,10 +1,6 @@
 name: Set up Rust toolchain
 description: Reuse an installed Rust toolchain or install it with bounded retries
 inputs:
-  toolchain:
-    description: Rust toolchain name
-    required: false
-    default: stable
   components:
     description: Comma-separated Rust components
     required: false
@@ -23,7 +19,9 @@ runs:
     - name: ${{ inputs.step-name }}
       shell: bash
       env:
-        RUST_TOOLCHAIN: ${{ inputs.toolchain }}
+        # The one Rust version of every workflow. A machine's own "stable" can be months older, and
+        # its clippy then judges other lines. Raise it here, in a change of its own.
+        RUST_TOOLCHAIN: "1.100.1"
         RUST_COMPONENTS: ${{ inputs.components }}
         RUST_TARGETS: ${{ inputs.targets }}
         RUST_STEP_NAME: ${{ inputs.step-name }}

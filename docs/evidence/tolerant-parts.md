@@ -285,7 +285,7 @@ Two more sums of the same class were found on the way and put right with it. In 
 
 **Smaller.** A point that picks an edge at the place where the file cuts it in two picks the edge on a part that opens exact too, where the exact builder sees two edges: the step goes on within a tolerance, which joins before it chooses. A row of an edge proof says which body of an opened file its edge is in. The test of touches after a round must build in both of its cases. The crate has one box tree.
 
-Measured with OpenCASCADE 8.0.1.1 on the work PC, against the state before these changes:
+Measured with OpenCASCADE 8.0.1.1 on a shared Linux machine, against the state before these changes:
 
 | Set | Before | Now |
 |---|---|---|

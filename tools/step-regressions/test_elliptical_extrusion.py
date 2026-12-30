@@ -13,8 +13,8 @@ from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepTools import BRepTools_WireExplorer
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.StepGeom import (StepGeom_Ellipse, StepGeom_Line, StepGeom_SurfaceCurve,
-                          StepGeom_SurfaceOfLinearExtrusion, StepGeom_TrimmedCurve)
+from OCP.StepGeom import (StepGeom_Ellipse, StepGeom_SurfaceCurve,
+                          StepGeom_SurfaceOfLinearExtrusion)
 from OCP.StepRepr import StepRepr_MappedItem
 from OCP.StepShape import StepShape_ManifoldSolidBrep
 
@@ -56,13 +56,10 @@ class EllipticalExtrusion(unittest.TestCase):
                 and isinstance(pc.BasisSurface(), StepGeom_SurfaceOfLinearExtrusion)]
             definition = pcurve.ReferenceToCurve()
             self.assertEqual(definition.NbItems(), 1)
-            trimmed = definition.ItemsValue(1)
-            self.assertIsInstance(trimmed, StepGeom_TrimmedCurve)
-            self.assertIsInstance(trimmed.BasisCurve(), StepGeom_Line)
-            self.assertEqual((trimmed.NbTrim1(), trimmed.NbTrim2()), (1, 1))
-            lo, hi = trimmed.Trim1Value(1), trimmed.Trim2Value(1)
-            self.assertEqual((lo.CaseMember(), hi.CaseMember()), (1, 1))
-            spans.append(hi.ParameterValue() - lo.ParameterValue())
+            curve = definition.ItemsValue(1)
+            ends = [curve.ControlPointsListValue(i).CoordinatesValue(1)
+                    for i in (1, curve.NbControlPointsList())]
+            spans.append(abs(ends[1] - ends[0]))
         self.assertEqual(len(spans), 2)
         for span in spans:
             self.assertAlmostEqual(span, tau, delta=1e-12)

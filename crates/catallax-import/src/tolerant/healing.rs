@@ -15,8 +15,12 @@ use crate::{Curve, Placement, StepFile, Surface, Vec3};
 
 mod checks;
 pub(crate) mod constructed;
+mod corners;
+pub(crate) use corners::{straighten, untangled};
 mod native_sewing;
+pub(crate) mod poles;
 mod sewing;
+pub(crate) mod slits;
 mod wire;
 pub(crate) use native_sewing::Source as NativeSource;
 
@@ -59,6 +63,16 @@ pub enum HealingChange {
         /// Retained vertex.
         retained: String,
         /// Actual point displacement enclosure, in millimetres.
+        distance_upper_mm: String,
+    },
+    /// A corner off its flats was put where they meet, or one that lay past its
+    /// neighbour where its edges meet.
+    CornerPlaced {
+        /// Source body.
+        body: String,
+        /// Its vertex.
+        vertex: String,
+        /// How far it moved at most, in millimetres.
         distance_upper_mm: String,
     },
     /// A loop was reordered without removing a source edge use.
@@ -138,6 +152,15 @@ pub enum HealingChange {
         /// Largest measured 3D correspondence residual in millimetres.
         maximum_residual_mm: String,
     },
+    /// Faces were left out: those on a surface of a kind nothing here reads,
+    /// without which a solid is a sheet, or those no closed part of a solid's
+    /// shell can hold, such as a wall drawn inside it.
+    FacesLeftOut {
+        /// Source body.
+        body: String,
+        /// The faces.
+        faces: Vec<LeftOutFace>,
+    },
     /// Adjacent boundary curves were cut at their measured crossing.
     WireCrossingCut {
         /// Source body.
@@ -170,18 +193,39 @@ pub enum HealingChange {
     },
 }
 
+/// A face that a body opened without.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutFace {
+    /// Its STEP entity.
+    pub face: String,
+    /// Why.
+    pub why: String,
+}
+
 impl HealingChange {
+    /// Whether this changed which faces the body has, how they meet or where, as
+    /// opposed to where one is drawn in its own coordinates.
+    pub(crate) fn connects(&self) -> bool {
+        !matches!(
+            self,
+            Self::TraceRebuilt { .. }
+                | Self::WireCrossingCut { .. }
+                | Self::DegenerateEdgeInserted { .. }
+        )
+    }
     /// Source body owning this repair, including derived boundary entities.
     pub fn body(&self) -> &str {
         match self {
             Self::EdgesSewn { body, .. }
             | Self::VerticesJoined { body, .. }
+            | Self::CornerPlaced { body, .. }
             | Self::WireReordered { body, .. }
             | Self::BoundaryReversed { body, .. }
             | Self::FaceReversed { body, .. }
             | Self::SmallLineRemoved { body, .. }
             | Self::ShellsSewn { body, .. }
             | Self::ShellsSeparated { body, .. }
+            | Self::FacesLeftOut { body, .. }
             | Self::TraceRebuilt { body, .. }
             | Self::WireCrossingCut { body, .. }
             | Self::DegenerateEdgeInserted { body, .. } => body,
@@ -355,6 +399,129 @@ pub(crate) struct NativeTopologyRepair {
     pub checks: Vec<HealingCheck>,
     pub measurements: Vec<HealingMeasurement>,
     pub issues: Vec<HealingIssue>,
+    /// Of a body that closes only once it is sewn, what its faces say of their marks.
+    /// `None` where the marks were read as the file has them.
+    pub sided: Option<Sided>,
+}
+
+/// What the faces of a sewn body say of their marks. All that was wrong is turned.
+pub(crate) type Sided = Result<(), crate::geometry_source::UnsureSide>;
+
+/// The source entity that declares a body.
+fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
+    body.name.strip_prefix('#')?.parse().ok()
+}
+
+/// Turns the faces of a body that closes only now that it is sewn, as they lie. Before,
+/// no line through it could tell ([`crate::geometry_source`]). `None` where the body is
+/// another, or it is too much work: it is then looked at when it is weighed.
+fn put_right(
+    body: &mut TolerantBody,
+    file: NativeSource<'_>,
+    plan: &mut Plan,
+    dec: &mut Decider,
+) -> Result<Option<Sided>, Error> {
+    use crate::geometry_source::{UnsureSide, WORK};
+    if !entity_of(body).is_some_and(|id| file.parsed.closes_once_sewn(id)) || !body.closes() {
+        return Ok(None);
+    }
+    let looked = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(WORK);
+        Ok(super::edit::sides_of(
+            body,
+            file.parsed,
+            file.scale,
+            file.angles,
+            dec,
+        ))
+    });
+    let Ok(found) = looked else {
+        return Ok(None);
+    };
+    let Some(sides) = found? else {
+        return Ok(None);
+    };
+    if let Some(own) = sides.unsure {
+        return Ok(Some(Err(UnsureSide::of(body, own))));
+    }
+    if sides.straight {
+        straighten(body, dec)?;
+    }
+    let name = body.name.clone();
+    let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
+    for (face, turn) in faces.zip(sides.turns) {
+        dec.charge_work(1)?;
+        if turn.normal {
+            face.same_sense = !face.same_sense;
+            plan.changes.push(HealingChange::FaceReversed {
+                body: name.clone(),
+                face: face.name.clone(),
+                cause: "lines-through-the-sewn-body".into(),
+            });
+        }
+        // Only the loops that have an edge were read. One without lies on a point and
+        // goes round nothing.
+        let mut turns = turn.loops.into_iter();
+        for (boundary, own) in face.loops.iter_mut().enumerate() {
+            let read = own.vertex.is_none() && !own.edges.is_empty();
+            let turned = read && turns.next().unwrap_or(false);
+            own.orientation ^= turned;
+            // Turning a face turns its loops with it.
+            if turned != turn.normal {
+                plan.changes.push(HealingChange::BoundaryReversed {
+                    body: name.clone(),
+                    face: face.name.clone(),
+                    boundary,
+                });
+            }
+        }
+    }
+    Ok(Some(Ok(())))
+}
+
+/// Takes out the faces whose surface the reader has no form for, and adds them to
+/// `unread`. What is left of a solid without some of its faces is a sheet.
+fn leave_out_unread(
+    body: &mut TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    reader: &mut super::plain::PlainReader<'_>,
+    unread: &mut Vec<LeftOutFace>,
+    dec: &mut Decider,
+) -> Result<(), Error> {
+    use crate::geometry_source::Topology;
+    for shell in &mut body.shells {
+        let mut kept = Vec::with_capacity(shell.faces.len());
+        for face in std::mem::take(&mut shell.faces) {
+            let entity = face.name.strip_prefix('#').and_then(|id| id.parse().ok());
+            let surface = match entity.map(|id| parsed.topology(id, dec)).transpose()? {
+                Some(Topology::Face { surface, .. }) => surface,
+                _ => None,
+            };
+            let read = match surface.map(|surface| reader.surface(surface, dec)) {
+                None | Some(Ok(Some(_))) => true,
+                Some(Err(error)) if super::native::control(&error) => return Err(error),
+                Some(Ok(None) | Err(_)) => false,
+            };
+            if read {
+                kept.push(face);
+            } else {
+                let kind = surface.and_then(|surface| {
+                    let kinds = parsed.entity_types(surface).ok()?;
+                    Some(format!("#{surface} is {}", kinds.join(" ")))
+                });
+                unread.push(LeftOutFace {
+                    face: face.name,
+                    why: format!(
+                        "its surface could not be read ({})",
+                        kind.unwrap_or_else(|| "none".into())
+                    ),
+                });
+            }
+        }
+        shell.faces = kept;
+    }
+    body.declared_solid &= unread.is_empty();
+    Ok(())
 }
 
 /// Repair source walks and shell orientations without asking for a global
@@ -368,8 +535,9 @@ pub(crate) fn repair_native_topology(
     dec: &mut Decider,
 ) -> Result<NativeTopologyRepair, Error> {
     *stage = super::admission::NativeStage::BodyBuild;
-    let mut decoded = source.materialize(dec)?;
-    let source = decoded.to_mut();
+    let (mut decoded, mut unread) = source.materialize_readable(dec)?;
+    leave_out_unread(&mut decoded, file.parsed, reader, &mut unread, dec)?;
+    let source = &mut decoded;
     for edge in &mut source.edges {
         if let Curve::Retained(geometry) = &edge.curve
             && let Some(curve) = geometry.recognized_line(dec)?
@@ -394,6 +562,12 @@ pub(crate) fn repair_native_topology(
     dec.charge_work(count as u64 + 1)?;
     let mut candidate = source.clone();
     let mut plan = Plan::default();
+    if !unread.is_empty() {
+        plan.changes.push(HealingChange::FacesLeftOut {
+            body: source.name.clone(),
+            faces: unread,
+        });
+    }
     *stage = super::admission::NativeStage::WireConnection;
     wire::fix(0, source, &mut candidate, &mut plan, Some(reader), dec)?;
     if let Some(issue) = plan
@@ -407,10 +581,24 @@ pub(crate) fn repair_native_topology(
         )
         .into());
     }
+    // A file that records how far off its corners are is read as it was saved.
+    if file.parsed.recorded_tolerance(file.scale).is_none() {
+        corners::place(&mut candidate, file, &mut plan, dec)?;
+    }
     *stage = super::admission::NativeStage::Sewing;
     native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ShellIncidence;
     checks::shells(&mut candidate, &mut plan, dec)?;
+    // A source that declares no solid may be a sheet. The incidence check that
+    // follows refuses one no sheet can have.
+    let sheet = |issue: &HealingIssue| {
+        !candidate.declared_solid
+            && matches!(
+                issue.code.as_str(),
+                "shell.open-or-nonmanifold" | "shell.multiple-face-components"
+            )
+    };
+    plan.issues.retain(|issue| !sheet(issue));
     if let Some(issue) = plan
         .issues
         .iter()
@@ -422,6 +610,7 @@ pub(crate) fn repair_native_topology(
         )
         .into());
     }
+    let sided = put_right(&mut candidate, file, &mut plan, dec)?;
     *stage = super::admission::NativeStage::ToleranceGrowth;
     for need in &plan.growth {
         candidate.options.maximum_mm = candidate
@@ -444,6 +633,7 @@ pub(crate) fn repair_native_topology(
         checks: plan.checks,
         measurements: plan.measurements,
         issues: plan.issues,
+        sided,
     })
 }
 
@@ -454,50 +644,15 @@ pub fn heal(source: &TolerantFile, dec: &mut Decider) -> Result<HealedFile, Erro
     attempt(source, dec).map_err(|failure| failure.error)
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum IncidenceBounds {
-    Tight,
-    CapCertified,
-}
-
-impl IncidenceBounds {
-    fn upper(
-        self,
-        squared: &Rational,
-        cap: &Rational,
-        dec: &mut Decider,
-    ) -> Result<Rational, Error> {
-        match self {
-            Self::Tight => distance_upper(squared, cap, dec),
-            Self::CapCertified => {
-                require_distance_cap(squared, cap, dec)?;
-                Ok(if squared.is_zero() {
-                    Rational::zero()
-                } else {
-                    cap.clone()
-                })
-            }
-        }
-    }
-}
-
 /// As [`heal`], retaining stage measurements even on cap or work refusal.
 /// Failure diagnostics never contain a partially repaired candidate.
 pub fn attempt(
     source: &TolerantFile,
     dec: &mut Decider,
 ) -> Result<HealedFile, Box<HealingFailure>> {
-    attempt_with_bounds(source, IncidenceBounds::Tight, dec)
-}
-
-pub(super) fn attempt_with_bounds(
-    source: &TolerantFile,
-    bounds: IncidenceBounds,
-    dec: &mut Decider,
-) -> Result<HealedFile, Box<HealingFailure>> {
     if !operation_budget_active() {
         return with_operation_budget(catallax_topology::numerical::DEFAULT_WORK, || {
-            attempt_with_bounds(source, bounds, dec)
+            attempt(source, dec)
         })
         .0;
     }
@@ -523,7 +678,7 @@ pub(super) fn attempt_with_bounds(
                 let stage_result = match stage {
                     "sewing" => sewing::sew(index, body, &mut plan, dec),
                     "wire" => wire::fix(index, &source.bodies[index], body, &mut plan, None, dec),
-                    "face" => checks::faces(index, body, &mut plan, bounds, dec),
+                    "face" => checks::faces(index, body, &mut plan, dec),
                     "shell" => checks::shells(body, &mut plan, dec),
                     "solid" => checks::solid(body, &mut plan, dec),
                     _ => unreachable!(),
@@ -541,7 +696,7 @@ pub(super) fn attempt_with_bounds(
         failed_stage = "publication";
         failed_body = None;
         for (index, body) in candidate.bodies.iter().enumerate() {
-            checks::source_geometry(index, &source.bodies[index], body, &mut plan, bounds, dec)?;
+            checks::source_geometry(index, &source.bodies[index], body, &mut plan, dec)?;
         }
         // Gather maxima and endpoint propagation before making any ledger
         // change. Even a late refusal discards this whole private candidate.

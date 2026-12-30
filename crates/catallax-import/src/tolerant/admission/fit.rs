@@ -26,15 +26,21 @@ mod trace;
 
 pub(super) const STATIONS: usize = 16;
 
+/// What was read of the curves on the faces of a body.
+#[derive(Default)]
+pub(super) struct Held {
+    pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
+    /// Where each surface asked about closes ([`Context::closed`]).
+    closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
+}
+
 pub(super) struct Context<'a> {
     parsed: &'a ParsedStep,
     scale: &'a Rational,
     angles: AngleUnit,
     pub(super) curves: BTreeMap<u64, Arc<NativeCurve>>,
     surfaces: BTreeMap<u64, Arc<NativeSurface>>,
-    pcurves: BTreeMap<u64, Arc<NativeUvCurve>>,
-    /// Where each surface asked about closes ([`Self::closed`]).
-    closed: BTreeMap<u64, [Option<[f64; 2]>; 2]>,
+    held: Held,
     repair_cap: f64,
     pub(super) stage: super::NativeStage,
     /// What the file's own writer knows of it, in the request that wrote it.
@@ -60,12 +66,15 @@ impl<'a> Context<'a> {
             angles,
             curves,
             surfaces: BTreeMap::new(),
-            pcurves: BTreeMap::new(),
-            closed: BTreeMap::new(),
+            held: Held::default(),
             repair_cap,
             stage: super::NativeStage::BodyBuild,
             written: None,
         }
+    }
+    /// Goes on with what was read before, and gives away what it holds.
+    pub fn swap(&mut self, held: Held) -> Held {
+        std::mem::replace(&mut self.held, held)
     }
     pub fn into_carriers(self) -> Carriers {
         Carriers {
@@ -109,7 +118,7 @@ impl<'a> Context<'a> {
         surface: &NativeSurface,
         dec: &mut Decider,
     ) -> Result<[Option<[f64; 2]>; 2], Error> {
-        if let Some(closed) = self.closed.get(&entity) {
+        if let Some(closed) = self.held.closed.get(&entity) {
             return Ok(*closed);
         }
         let mut closed = surface.unturned_limits();
@@ -118,7 +127,7 @@ impl<'a> Context<'a> {
                 *limits = None;
             }
         }
-        self.closed.insert(entity, closed);
+        self.held.closed.insert(entity, closed);
         Ok(closed)
     }
     fn pcurve(
@@ -126,7 +135,7 @@ impl<'a> Context<'a> {
         entity: u64,
         dec: &mut Decider,
     ) -> Result<Option<Arc<NativeUvCurve>>, Error> {
-        if let Some(curve) = self.pcurves.get(&entity) {
+        if let Some(curve) = self.held.pcurves.get(&entity) {
             return Ok(Some(Arc::clone(curve)));
         }
         let curve = match NativeUvCurve::from_source(self.parsed, entity, self.angles.clone(), dec)
@@ -137,7 +146,7 @@ impl<'a> Context<'a> {
             // surface compilation above still propagates its own refusals.
             Err(_) => return Ok(None),
         };
-        self.pcurves.insert(entity, Arc::clone(&curve));
+        self.held.pcurves.insert(entity, Arc::clone(&curve));
         Ok(Some(curve))
     }
 }
@@ -198,7 +207,7 @@ impl Unproved {
         }
         self.points += 1;
         self.widest_mm = self.widest_mm.max(projection.residual_mm);
-        let covered = projection.residual_mm <= crate::gap::auto_cap().to_f64_nearest();
+        let covered = projection.residual_mm <= crate::exact::auto_cap().to_f64_nearest();
         self.beyond += usize::from(!covered);
         covered
     }
@@ -215,7 +224,7 @@ impl Unproved {
         } else {
             format!(
                 "{beyond} lie over {} mm off, up to {widest_mm:.3e} mm, and no tolerance stands for them",
-                crate::AUTO_CAP_MM
+                crate::exact::decimal(&crate::exact::auto_cap())
             )
         };
         (*lost > 0).then(|| NativeWarning {
@@ -350,7 +359,8 @@ impl Tolerances {
         let attained = evidence
             .tolerances
             .iter()
-            .filter(|entry| entry.body == body.name)
+            .rev()
+            .take_while(|entry| entry.body == body.name)
             .map(|entry| entry.tolerance_mm)
             .fold(0.0, f64::max);
         body.maximum_attained_mm = Rational::from_f64_exact(attained).ok_or_else(|| {
@@ -540,12 +550,10 @@ fn edge_carrier(
     dec: &mut Decider,
 ) -> Result<(Option<u64>, PhysicalCurve), Error> {
     let edge = &body.edges[edge_index];
-    let source_curve = match id(&edge.name).filter(|_| !edge.degenerate) {
-        Some(entity) => match context.parsed.topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
+    let source_curve = if edge.degenerate {
+        None
+    } else {
+        edge.source_curve(context.parsed, dec)?
     };
     let carrier = if let Some(entity) = source_curve.filter(|_| as_written) {
         PhysicalCurve::Native(context.curve(entity, dec)?)
@@ -1074,7 +1082,11 @@ fn pcurve_seed(
 #[cfg(test)]
 mod tests;
 
+/// Counts a body, and refuses edges and corners no solid or sheet can have. Every
+/// edge of a solid is used twice, in opposite directions. A body its source
+/// declares no solid may have edges used once, its boundary.
 fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Error> {
+    let mut closed = true;
     let mut active_edges = vec![false; body.edges.len()];
     let mut active_vertices = vec![false; body.vertices.len()];
     let mut face_count = 0;
@@ -1102,8 +1114,13 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
                 "source shell has no faces",
             ));
         }
+        let mut open = false;
         for (edge, usage) in uses.iter().enumerate() {
             if usage.is_empty() {
+                continue;
+            }
+            if usage.len() == 1 && !body.declared_solid {
+                open = true;
                 continue;
             }
             if usage.len() != 2 || usage[0].1 == usage[1].1 {
@@ -1116,6 +1133,11 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
                     ),
                 ));
             }
+        }
+        closed &= !open;
+        if open {
+            // Parts of a sheet may touch at a corner.
+            continue;
         }
         let mut vertex_edges = vec![Vec::new(); body.vertices.len()];
         for (edge_index, usage) in uses.iter().enumerate() {
@@ -1169,6 +1191,7 @@ fn manifold(body: &TolerantBody, dec: &mut Decider) -> Result<TolerantCounts, Er
         edges: active_edges.into_iter().filter(|active| *active).count(),
         vertices: active_vertices.into_iter().filter(|active| *active).count(),
         shells: body.shells.len(),
+        closed,
     })
 }
 

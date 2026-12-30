@@ -675,6 +675,8 @@ Exactness: two planes give a cylinder. Two parallel cylinders meeting at a strai
 
 **Impossible.** `r <= 0`, section 1.5, or incompatible explicit keep-neighbours constraints under section 4.5.1. Foot points leaving the trimmed faces are valid roll-over geometry, not proof of impossibility.
 
+Strips that share no vertex build together when the regions they change stay apart, whatever their complete cylinders, tori and cones do beyond them. The B-rep bounds a straight strip by the hull of its two end sections, which reach to where its contacts meet a neighbouring strip's, an arc strip by the hull of its arcs less the cylinder inside them, and a whole ring by its turned section, and proves two regions apart by a plane or by one lying in the other's bore. Chamfers use the same test. Where the rounds of two edges meet on a face, the refusal names both edges and the radius at which they meet. That is `fillet.unsupported-overflow`, or `fillet.radius-too-large` with the same radius when a contact also leaves its face.
+
 The B-rep refuses `fillet.radius-too-large` when a strip construction fails and the radius reaches or exceeds a proved strict regular-contact limit, or one contact curve lies wholly outside its face past a sharp boundary. Equality can leave a singular centre path, such as tangent offset shadows, rather than no centres at all. The refusal carries the limit when the proof gives one. This does not construct the singular continuation or put the radius on the impossible list above: roll-over still defines a result. A regular-contact proof does not relabel cases already singular at radius zero.
 
 A convex partial oblique cylindrical rim can end on a vertical plane through the cylinder axis.
@@ -918,6 +920,8 @@ Use the continuation and regularised region rules of section 4.5.1 with distance
 
 At a vertex, close the active bevels by the planar facets of the convex hull of their endpoint contacts within each local material sector. Except for the three-plane mixed mitre below, form hulls separately in the incident convex sectors of a nonconvex fan and combine their oriented regions by convex removal and concave addition. The input face tangent planes cut out the sectors at the vertex, and the input material classifies them. Keep all incident active sectors. Take tangent-plane limits on the incident smooth face branches at a singular vertex. A collapsed facet makes no face.
 
+Where a chosen straight edge runs smoothly into a chosen arc, both bevels end on one straight section and need no corner face, so a rounded outline or a slot takes a bevel all round.
+
 On an exact source, the B-rep supports the following cases for straight bevels between planes.
 
 - Two bevels of the same convexity at a three-plane vertex meet in a mitre when their contacts reach different points on the third edge. The bevel that reaches farther along that edge continues over the other bevel's face. The two faces meet along the line through their rails' crossing on the shared input face.
@@ -1063,7 +1067,7 @@ The implemented solid-cell case has two complete caps perpendicular to pull and 
 | An oblique draft reaching the axis, losing the section margin, or needing several interacting curved cells | `draft.unsupported-oblique-arrangement` or the existing `draft.unsupported-arrangement`; these are coverage refusals, not proofs of impossibility. |
 | Nontransverse neutral, partial cylindrical source, or nonperpendicular neighbouring caps | Typed oblique arrangement/cap refusal. No replacement cap or support extension is invented. |
 | Neutral axis intercept within the finite cap interval | Positive-area anchoring is proved; default retention keeps the cell. |
-| Remote neutral plane separated from the complete carrier-control hull | Default retention produces the empty result and records consumed origins. Interior `keep_regions` points can explicitly retain the cell. |
+| Remote neutral plane separated from the complete carrier-control hull | The cell is in one and stays. An empty `keep_regions` drops it and records consumed origins. |
 | Remote neutral cut not settled by those proofs | `draft.unsupported-oblique-retention`; explicit interior region points remain available. |
 | Boundary or exterior retained-region point | `draft.invalid-keep-region`, as for the other draft arrangements. |
 
@@ -1073,11 +1077,17 @@ The public [oblique draft fixture](../crates/catallax-features/tests/fixtures/dr
 
 Build the arrangement of the drafted supports and the unchanged input supports, retaining their exact branch/domain predicates. Extend or trim their candidate patches at exact intersections. The candidate material cells are those bounded with the input material sense: crossing a surviving outward-oriented patch goes from material to exterior, and crossing it backwards goes from exterior to material. Cancel coincident opposite patches and union coincident same-sense origins. A vanished neighbour contributes no separating patch. Use winding number one for the oriented closed candidate boundary; cells of winding zero are exterior. A contradictory orientation, nonclosing boundary or self-touching shell is impossible. Failure to construct an existing closed arrangement is an implementation gap.
 
-Let `C` be the resulting regular closed candidate material and let `C_j` be the closures of its connected interior components. Default retention keeps exactly those `C_j` whose intersection with the neutral plane contains a nonempty relatively open two-dimensional subset. Thus
+Let `C` be the resulting regular closed candidate material and let `C_j` be the closures of its connected interior components. Call `C_j` anchored where its intersection with the neutral plane contains a nonempty relatively open two-dimensional subset. A point or edge contact does not anchor a volume. Each solid of `S` is settled by itself, by the components that its boundary leaves:
 
-`draft(S) = union* { C_j : interior_N(C_j ∩ N) is nonempty }`.
+| The components of one solid | What stays |
+|---|---|
+| At least one is anchored | The anchored ones. A component that the draft has cut off from the neutral plane disappears. |
+| None is anchored, and there is one | It stays. The plane may lie past the solid, or miss its base by the last digits of a turned position. |
+| None is anchored, and there are several | Nothing says which to keep. The draft refuses with `draft.missing-keep-region`, and `keep_regions` names them. |
 
-A point or edge contact with the neutral plane does not anchor a volume. When a drafted face consumes a neighbour, remove that neighbour and recompute the arrangement and components. All components that still reach the neutral plane survive, with no largest-piece or nearest-point tie-break. A component detached from the neutral plane disappears. If no component reaches it, the default result is empty; an off-body neutral plane therefore needs explicit kept-region picks when material is intended to survive.
+The draft does not move the neutral section, so a solid that the plane goes through keeps an anchored component. An empty result comes only from an empty `keep_regions`, never from where the plane lies. When a drafted face consumes a neighbour, remove that neighbour and recompute the arrangement and components. All anchored components survive, with no largest-piece or nearest-point tie-break.
+
+Walls that lean towards each other end where they meet. Past that line or point their patches bound a cell once more with every one of them turned over, also the walls that stay and that the drafted ones have met, and the winding number there is one again. That cell is no material past the walls of a boss, and no hollow past the walls of a hole. Where a ring of walls has met before it begins, the hole or the boss is gone, with its mouth or its cap. A result that would have a turned part of a drafted wall on its boundary is refused with `draft.walls-meet`.
 
 When `keep_regions` is present, replace the neutral-plane test by `C_j` containing at least one listed point in its three-dimensional interior. The list is saved intent, not a point cache. An empty list explicitly chooses the empty result. A point on a boundary or outside all candidate material cells is a recipe reference error, and several points in one component select it once. Points may be retargeted only by an explicit edit. The override can retain remote components that automatic neutral-plane retention drops.
 
@@ -1422,19 +1432,18 @@ The definition reads true distances. A field kernel that holds only a bound on d
 |---|---|
 | `file` | `name` and `sha256` of the file's bytes |
 | `pose` | placement |
-| `decisions` | saved answers to import questions, by question id |
 
-**Definition.** The solid the file's B-rep bounds, after applying the saved decisions, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Per PRD section 3.6 the decisions are Jev's saved answers, such as whether a small gap is intended. Saving them in the recipe makes a rebuild give the same body offline.
+**Definition.** The solid the file's B-rep bounds, placed by `pose`. The file's units convert to millimetres exactly, for example one inch is exactly 25.4 mm. Nothing is asked about a small gap: a file with one is no exact solid, and a caller that has opened the file builds on within its stated tolerance.
 
 **Names.** `{"imported": {"key": "#1234"}}`, the entity name of the face's `ADVANCED_FACE` in that file.
 
-**Impossible.** A file that, after the decisions, bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
+**Impossible.** A file that bounds no solid: an open shell, or faces that cross. A file whose bytes do not match `sha256` is a recipe error, not geometry.
 
 - **Names are the file's entity names.** The hash fixes the file, so its entity names are fixed too, and they are exact. The alternative is keys built from each face's geometry. Those survive a re-export from the source CAD tool, but two faces on the same surface collide. Section 7.10 covers replacing the file.
 
 #### 4.18.1 Replacing an imported file
 
-Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, resolves import decisions for those bytes, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. Decisions whose question ids depend on old bytes are not carried forward without validation. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
+Replacement is an explicit recipe edit, never a rebuild side effect. The editor writes the new file name and content hash, and rewrites every affected structured reference to the new `ADVANCED_FACE` keys in the same transaction. The old recipe and old bytes remain the undoable previous revision. A kernel evaluates only the new saved recipe and never guesses a correspondence.
 
 A replacement map is an editorial relation from old face keys to sets of new keys. One-to-one matches rewrite directly. Several old faces may map to one new face; an old edge between them then vanishes and its reference must be edited or fail. A split maps one old face to several new keys. An editor may expand a list selection to those keys only after verifying the intended selection. A single reference or nested `of`/edge name that cannot express the split needs an explicit user selection or fails. Unmatched old keys never bind to a numerically identical key by accident: each match must be confirmed against the old and new file hashes.
 
@@ -1442,9 +1451,9 @@ The new import's origin is still `{step: import_id, role: {imported: {key: new_k
 
 #### 4.18.2 IGES import
 
-`import_iges` takes the same parameters as `import_step`: `file`, `pose` and `decisions`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, after applying the saved decisions, placed by `pose`, with lengths converted to millimetres exactly. Reading, repair, decisions, multiple solids and refusals are those of section 4.18; a repaired derivative is a STEP file.
+`import_iges` takes the same parameters as `import_step`: `file` and `pose`. **Definition.** The solid the IGES file's manifold solid B-rep objects (type 186) bound, placed by `pose`, with lengths converted to millimetres exactly. Reading, multiple solids and refusals are those of section 4.18.
 
-An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8 instead of the repair decisions, which must then be absent (`import.iges-repair-decisions`). A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is an invalid decision. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
+An `import_iges` step may also carry `repair`, an explicit IGES repair policy with format `catallax-iges-repair-policy/1`: `operations` (`reconcile_constraints`, `close_trim_gaps`), `source_displacement_mm`, `representation_error_mm`, `beyond_resolution` and `approver`. Omitted, or with no operation selected, the file is read as above. With an operation, the file opens through the IGES repair route of piece 8. A component the route refuses refuses the step. A repaired component builds as a derived body marked `import.iges-repair`, never presented as the exact source. The step's import record has format `catallax-iges-repair/1` and holds the IGES repair record; it replays from the source and the record alone. The policy's format is a recipe check. Its limits are the importer's: a policy outside rule T3 is refused with `import.invalid-decision`. Replacing the file never carries the old policy to the new bytes; the replacement names its own.
 
 ```json
 {
@@ -1472,9 +1481,9 @@ Replacing an imported IGES file is the explicit edit of section 4.18.1, with IGE
 
 #### 4.18.3 Steps after a part that is not exact
 
-An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a cut, a join, a hole, a fillet, a chamfer, a shell, an offset, a mirror or a pattern that has no exact form or none within the allowance. That step and those after it then build within a tolerance. What the exact attempt spent is not charged to it. The import itself goes on the same way. Where it names one solid of the file, only that solid is read and built if the whole file has no exact form.
+An imported part whose file gives it no exact model still takes the steps after it, and so does any part within a tolerance that has no way on of its own kind, such as a form or a bent part. The caller passes the file as [`open_step`](../crates/catallax-import/src/tolerant/opened.rs) opened it, under its hash, to `evaluate_outcome_with_opened`, and no rebuild opens it again. A part with an exact model goes through the exact importer as before, up to a cut, a join, a hole, a fillet, a chamfer, a shell, an offset, a draft, a mirror, a pattern, a split or an extrusion up to a face that has no exact form or none within the allowance. That step and those after it then build within a tolerance. What the exact attempt spent is not charged to it. The import itself goes on the same way. Where it names one solid of the file, only that solid is read and built if the whole file has no exact form.
 
-**What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `shell`, `offset`, `mirror` and `pattern`, one after another. Split, thicken and draft refuse with `features.tolerant-input`. The same steps run on every body with stored tolerances, whatever step made it: a form, a bend or twist, a fitted corner. Only a round, a bevel, and a cut or union with an exact tool after a numerical fillet have constructions of their own.
+**What runs.** `boolean`, `hole`, `fillet`, `chamfer`, `shell`, `offset`, `draft`, `mirror`, `pattern`, `split` and `extrude_to`, one after another. Thicken refuses with `features.tolerant-input`. The same steps run on every body with stored tolerances, whatever step made it: a form, a bend or twist, a fitted corner. Only a round, a bevel, and a cut or union with an exact tool after a numerical fillet have constructions of their own.
 
 Which way a file's loops run is read from the areas they go round on its flat faces, each edge by its own curve. So it does not depend on how a rim is cut into edges, and a tube with a thin wall opens the same with its rim in one circle or in several arcs. Every area that a boundary holds is summed this way, wherever one decides: on opening, in the choice of the boundary that goes round a face, and in the two readings of a written face in the parameters of its surface. In a plane the sum is exact, and it takes in the straight way across a corner where two edges end a little apart. A curve that a file writes in the parameters is summed exactly as a line, and as a spline by Gauss's rule between its knots. Where the kernel reads an edge's path in the parameters of a curved surface itself, the path has no form to sum, and its readings are summed by Romberg's rule, which leaves less than a thousand-millionth of the area round a whole circle where chords leave a two-thousandth.
 
@@ -1586,11 +1595,35 @@ Each face of the inner side is named `inner.of`, `round.edge` or `round_corner.v
 
 A wall that does not fit is refused with `tolerant.too-thick`, the place, and the largest wall that works where one was found: where a spline face is curved too tightly, where an edge bends too tightly for the pipe about it, and where nothing is left inside. Where several places are too tight, the figure is the smallest, whichever face comes first. For a skin of spline faces it is [proved](SURFACE-BODIES.md#moving-a-whole-skin), and it is 5 to 15 % under the true limit. Other refusals: `tolerant.level-edge` for an edge that runs out into a smooth face or turns from hollow to round, which is not supported yet, `tolerant.lost-face` for an opening that names no face, and `tolerant.section` where the moved faces do not close.
 
+**Drafted walls.** `draft` follows its definition in section [4.10](#410-draft). The lines from the neutral curve make a plane for a flat wall, a cone for a wall round the pull where the neutral plane is square to the pull, also where a cylinder leans from the pull by the last digits of its file, and a ruled spline for any other wall, within 0.000001 mm of the lines. A `draft` on an opened part with an exact model is built this way too where the exact step has no construction for it.
+
+| Where | What the draft does |
+|---|---|
+| A wall and a face that stays | The face keeps its surface, carried on or cut back, and ends where the wall is now. |
+| Two chosen walls that go on into each other, as a side and its rounded corner | They still do. |
+| A corner where more than three faces met | It parts into corners of three with new edges between, as the tip of a pyramid does when one side is tilted. |
+| A bevel or a rounding that the wall has passed | It is gone, and the wall ends on what was behind it. |
+| A hole or a pocket behind the wall | The wall opens it. |
+| A boss that the wall leans in under | It stays where it stands, and its underside is open where the wall has gone back. |
+| Walls that meet before the face they ended at | They end where they meet: a boss in an edge or a tip, with its cap gone, and a hole likewise, with its mouth closed. A curved wall that is no cone refuses there with `tolerant.draft`. |
+| A part of several solids | Each is drafted by itself. One with no chosen wall stays as it is. |
+| Lumps of a drafted solid | Those that the neutral plane goes through or that stand on it stay, or those that hold a point of `keep_regions` (section 4.10.1). Where none is there, a lump that is in one stays, and a solid that the draft has parted refuses with `draft.missing-keep-region`. |
+
+The new boundary has the same faces round the same corners, so it always closes, but it may run through itself. Then its faces are cut along each other, and a part of a face stays where the boundary goes round one side of it once and round the other not at all. The result is compared with the body before, as a rounded one is: it may differ only beside a chosen wall, between the wall's old place and its new one.
+
+Then it is asked what the walls have swept. In a plane beside the neutral one a wall moves from its old place to its new one, and the points it goes over change. A point that changed has to lie between the two places of a chosen wall, in the part of that plane that the wall bounds: the walls of a hole that have met inside the part do not come out of its side. And a point straight across from a wall, with nothing between, has to have changed. This knows only the body before and where the walls are, and not how the result was made. A draft that fails it is refused with `tolerant.draft` ([what was measured](evidence/tolerant-draft.md)). Then its file is judged.
+
+A wall that comes clear of a face it was joined to has no edge with it any more, whatever builds the step. The step refuses with `tolerant.draft` and the place. This is common beside a rounded edge that is not chosen: a wall that leans out leaves the rounding at once, and choosing the rounding too takes it along. The refusals of section 4.10 keep their codes: `draft.parallel-face-normal`, `draft.missing-neutral`, `draft.degenerate-neutral`, `draft.degenerate-support`, `draft.angle`, `draft.zero-pull`, `draft.zero-neutral-normal`, `draft.invalid-keep-region` and `draft.missing-keep-region`. A draft that keeps nothing refuses with `tolerant.empty`, and one whose walls close over the whole body with `draft.reversed-solid`.
+
 **What the reading of a face costs.** Whether a point is on a face is asked by steps that have no budget at hand. What is read of the face's boundary for it is counted and charged to the step, one unit of work for 256 chords or boxes of chords, which is what a unit takes in time elsewhere, so a face with many holes cannot run past the work limit unseen.
 
 Not every chord is read. The chords of an edge are kept in boxes of eight. A point is held against the boxes of the face's edges first, and the edges are read from the nearest box on, until the next box alone is farther off than the edges that count; within an edge, a box of chords farther off than the nearest chord so far is passed over. A path across the face in the parameters of its surface reads the stretches of eight chords that its line comes near. A stretch that lies farther to one side of the line than eight times what its chords may be off the curve cannot cross the path, and all it could add is that the path is told eight times over there, where every reader of a path takes four times for as good as any. So each answer is the one that reading every chord gives, and a tolerance has no part in which chords are left out. Read whole, a path on the public parts took 650 to 2,100 chords. The judgement of a moved copy looks up the file's corners and faces by their boxes, and that of a face's outline holds each stretch only against those beside it, and both charge what they read.
 
-**IGES.** `write_iges` writes an opened part that is not exact as a manifold solid, with the part's tolerance as the file's resolution and no stated deviation. The tip of a cone, and the pole a file hangs a closed face from, is a loop of one vertex. A closed face that its file gives neither an edge nor a vertex, a whole ball or ring, has no boundary to write, and the export is refused in those words.
+**Split.** With a plane, the part above is what the body shares with a block that stands on the plane and holds all of the body on that side, and the part below is the body without it. A face of the body in the plane is settled as in any Boolean. With a path, the sheet of section 4.23 and the body are cut along each other as two bodies are. The parts of the sheet in the material are the cut, and the body's faces fall into groups that only the cut parts. A group is on the side of the sheet that its border runs along. A hollow that the cut does not touch is on the side of whatever a line from it through the material comes to first. Each half is judged as the body without the other half, so the two make up the whole and share nothing. A sheet that ends in the material, a piece with the sheet on both sides and a lump that the sheet misses refuse with the codes of section 4.24. A plane that leaves nothing on the side that was asked for refuses with `tolerant.empty`. The application can also split by chosen faces of any solid: `EditSolid::split_by_sheet` with `EditSheet::of_faces`.
+
+**Extrude to.** The profile is swept past the body and cut where its lines first come to the limit (section 4.1.2). Limits in one plane cut it by the plane, and the faces must hold all of the end: a border of theirs may run along the outline of the profile within twice what the borders are off by and 0.00001 mm. Other limits, round or spline, are laid across the sweep as they are, and a part of a wall stays where its line has not come to one yet. Such a result is written and read back, and then held to the definition: a little to either side of every face, a place is in the body where it is in the sweep and its line has not come to the limit. These are samples and no proof. A line that comes to no limit refuses with `features.limit-missed`, a sweep along a flat limit with `features.limit-parallel`, and one whose lines beside each other end on two folds of the limit, or past a border inside the profile, with `features.unsupported-curved-limit`. The result is a body of its own, and a Boolean adds it or cuts it.
+
+**IGES.** `write_iges` writes an opened part that is not exact as a manifold solid, with the part's tolerance as the file's resolution and no stated deviation. Its faces have the boundaries of the part's STEP file, with a seam where a face goes all the way round, and every edge on a curved face has its path in the surface's parameters. The face of a cone that goes up to its tip is written as the part has it, without a seam or a path; a tip that ends no edge is a loop of one vertex. A whole ball, which has no edge, is written as three faces.
 
 ### 4.19 Mesh import
 
@@ -2021,7 +2054,7 @@ The example uses version 4 syntax, also accepted unchanged under version 5. `cra
 
 - lists keys in the order this document's tables list them, which the version 4 data model must follow, and leaves out optional keys that are absent or empty;
 - writes every number in canonical form: a plain decimal when the value has a terminating one, `"0.0025"`, otherwise a fraction in lowest terms, `"1/3"`. `"-0"` is `"0"`;
-- writes edge and vertex names in canonical order (section 3.3), and saved decisions in key order. Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
+- writes edge and vertex names in canonical order (section 3.3). Root definitions write `root`, then `coefficients` and `index`, with coefficients normalised under section 2.1.1;
 - indents by two spaces and puts each object member, and each element of an array of objects or arrays, on its own line. An array of strings or numbers stays on one line, as `["1", "0"]`. A colon and one space follow each key;
 - ends with one newline.
 
@@ -2356,7 +2389,7 @@ Settled in section 4.13.1 as saved expansion into ordinary steps, with explicit 
 
 ### 7.10 Replacing an imported file
 
-Settled in section 4.18.1 as an explicit transactional edit of file hash, decisions and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
+Settled in section 4.18.1 as an explicit transactional edit of file hash and every affected reference. Geometric candidates inform an edit but do not establish identity. No kernel rename table or new surface kind is required.
 
 ### 7.11 Open scans
 

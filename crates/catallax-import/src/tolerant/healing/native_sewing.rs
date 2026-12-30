@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use super::super::native::{NativeCurve, NativeSample, sample_station};
 use super::{sewing, *};
-use crate::geometry_source::{AngleUnit, ParsedStep, Topology};
+use crate::geometry_source::{AngleUnit, ParsedStep};
 
 const STATIONS: usize = 16;
 type Samples = [NativeSample; STATIONS + 1];
 type Curves = BTreeMap<u64, Arc<NativeCurve>>;
 
 /// A file, and how to read its lengths and angles.
+#[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {
     pub parsed: &'a ParsedStep,
     pub scale: &'a Rational,
@@ -47,18 +48,7 @@ fn sample_edge(
         point(&body.vertices[edge.vertices[0]].source.point)?,
         point(&body.vertices[edge.vertices[1]].source.point)?,
     ];
-    let source_curve = match edge
-        .name
-        .strip_prefix('#')
-        .and_then(|name| name.parse().ok())
-    {
-        Some(entity) => match parsed.topology(entity, dec)? {
-            Topology::Edge { curve, .. } => curve,
-            _ => None,
-        },
-        None => None,
-    };
-    if let Some(entity) = source_curve {
+    if let Some(entity) = edge.source_curve(parsed, dec)? {
         let curve = match curves.entry(entity) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Arc::new(
@@ -135,6 +125,15 @@ fn sample_edge(
     Ok(samples)
 }
 
+/// Whether two points are farther apart than `cap` in one coordinate, by more than
+/// binary64 can be off.
+fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
+    (0..3).any(|i| {
+        let (a, b) = (a[i].to_f64_nearest(), b[i].to_f64_nearest());
+        (a - b).abs() > cap + 1e-12 * (cap + a.abs() + b.abs())
+    })
+}
+
 pub(super) fn sew(
     body_index: usize,
     body: &mut TolerantBody,
@@ -158,6 +157,7 @@ pub(super) fn sew(
         true,
         join_shells,
         |body, a, b, dec| {
+            let cap = body.options.maximum_mm.to_f64_nearest();
             let cap_squared =
                 arithmetic(&body.options.maximum_mm, &body.options.maximum_mm, '*', dec)?;
             let left = &body.edges[a];
@@ -168,11 +168,14 @@ pub(super) fn sew(
                 let mut endpoints_fit = true;
                 for endpoint in 0..2 {
                     let other = if reversed { 1 - endpoint } else { endpoint };
-                    gaps[endpoint] = distance_squared(
-                        &body.vertices[left.vertices[endpoint]].source.point,
-                        &body.vertices[right.vertices[other]].source.point,
-                        dec,
-                    )?;
+                    let from = &body.vertices[left.vertices[endpoint]].source.point;
+                    let to = &body.vertices[right.vertices[other]].source.point;
+                    dec.charge_work(1)?;
+                    if plainly_apart(from, to, cap) {
+                        endpoints_fit = false;
+                        break;
+                    }
+                    gaps[endpoint] = distance_squared(from, to, dec)?;
                     if compare(&gaps[endpoint], &cap_squared, dec)?.is_gt() {
                         endpoints_fit = false;
                         break;

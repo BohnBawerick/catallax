@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Audit raw replay STEP solids and measure the part a STEP file holds."""
-import contextlib
-import json
+"""Reads STEP files in OpenCASCADE without healing, and measures the part each holds."""
 import math
-import os
-from pathlib import Path
-import sys
 
 from OCP.Bnd import Bnd_Box
 from OCP.BRepBndLib import BRepBndLib
@@ -20,8 +15,6 @@ from OCP.StepToTopoDS import StepToTopoDS_Builder
 from OCP.TopAbs import TopAbs_FACE
 from OCP.TopExp import TopExp_Explorer
 from OCP.Transfer import Transfer_TransientProcess
-
-from checks import RAW_POLICY, ROOT, raw_step_errors, read, sha, indexed_replay_cases
 
 
 def raw_shapes(path):
@@ -55,11 +48,6 @@ def raw_shapes(path):
     finally:
         for name, value in previous.items():
             Interface_Static.SetIVal_s(name, value)
-
-
-def valid(path):
-    shapes = raw_shapes(path)
-    return bool(shapes) and all(BRepCheck_Analyzer(shape).IsValid() for shape in shapes)
 
 
 def solid_properties(shape):
@@ -130,63 +118,3 @@ def measure(path, deviation):
             'centroid': [about(value, arm) for value in (centre.X(), centre.Y(), centre.Z())],
             'inertia': [[about(matrix.Value(r, c), moment) for c in (1, 2, 3)] for r in (1, 2, 3)],
             'bounding_box': [about(value, deviation + 1e-6 * reach) for value in corners]}
-
-
-@contextlib.contextmanager
-def quiet():
-    """OpenCASCADE prints entity diagnostics through native stdout and stderr.
-    Keep them off public logs, with any path or geometry of the private corpus."""
-    saved = [os.dup(fd) for fd in (1, 2)]
-    try:
-        with open(os.devnull, 'w') as sink:
-            for fd in (1, 2):
-                os.dup2(sink.fileno(), fd)
-            yield
-    finally:
-        for fd, original in zip((1, 2), saved):
-            os.dup2(original, fd)
-            os.close(original)
-
-
-def main(report):
-    replay = json.loads(Path(report).read_text())
-    policy = read(ROOT / RAW_POLICY)
-    observations, checked = [], 0
-    with quiet():
-        for index, case in indexed_replay_cases(replay):
-            path = Path(case['path']) / 'answer.step'
-            if path.exists():
-                checked += 1
-                try:
-                    passed = valid(path)
-                except Exception:
-                    passed = False
-                observations.append({'index': index, 'step_sha256': sha(path), 'valid': passed})
-            else:
-                observations.append({'index': index, 'step_sha256': None, 'valid': None})
-    errors = raw_step_errors(observations, policy)
-    print(json.dumps({'raw_step_checked': checked,
-                      'raw_step_invalid': [row['index'] for row in observations if row['valid'] is False],
-                      'known_raw_invalid': policy['known_raw_invalid'],
-                      'raw_step_failures': errors}))
-    return bool(errors)
-
-
-def measure_all(items):
-    """A file that breaks the reader holds no valid part."""
-    found = []
-    with quiet():
-        for path, deviation in items:
-            try:
-                found.append(measure(path, deviation))
-            except Exception:
-                found.append({'valid': False})
-    return found
-
-
-if __name__ == '__main__':
-    # --measure is how grade.py compares the STEP files of two answers.
-    if sys.argv[1:] == ['--measure']:
-        print(json.dumps(measure_all(json.load(sys.stdin))))
-        sys.exit()
-    sys.exit(main(sys.argv[-1]))

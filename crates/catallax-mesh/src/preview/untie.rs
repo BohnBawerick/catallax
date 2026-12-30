@@ -19,19 +19,15 @@
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Refusal};
-use spade::{
-    CdtEdge, Triangulation,
-    handles::{DirectedEdgeHandle, FixedVertexHandle},
-};
+use spade::{Triangulation, handles::FixedVertexHandle};
 
 use super::{
-    imported::{Cdt, Node, SurfaceSamples, insert, push},
+    imported::{Cdt, Node, Side, SurfaceSamples, bound, insert, push},
     region::failure,
 };
 use crate::{PreviewMesh, PreviewOptions};
 
 type Uv = [f64; 2];
-type Side<'a> = DirectedEdgeHandle<'a, Node, (), CdtEdge<()>, ()>;
 /// A place of the chart by the lines of its grid, on which every sum is exact.
 type Place = [i64; 2];
 
@@ -139,13 +135,7 @@ pub(super) fn untie(
         if a == b {
             continue;
         }
-        if cdt.can_add_constraint(a, b) {
-            cdt.add_constraint(a, b);
-        }
-        if cdt
-            .get_edge_from_neighbors(a, b)
-            .is_none_or(|side| !side.is_constraint_edge())
-        {
+        if !bound(&mut cdt, [a, b]) {
             return Err(failure("the face's boundary crosses itself"));
         }
         let [a, b] = [a.index(), b.index()];

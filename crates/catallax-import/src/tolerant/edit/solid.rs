@@ -11,6 +11,7 @@ use super::chart::{Chart, Side, Visits};
 use super::geom::{
     Bounds, Curve, Frame, Patch, Surface, V, add, along, cross, dist, dot, mul, norm, sub, unit,
 };
+use crate::tolerant::gaps::Gap;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Vertex {
@@ -30,6 +31,19 @@ pub(crate) struct Edge {
 impl Edge {
     pub fn middle(&self) -> f64 {
         0.5 * (self.range[0] + self.range[1])
+    }
+
+    /// Whether the two are one stretch of one curve, for edges between the same
+    /// corners. Two arcs of a circle have its curve and their corners in common
+    /// and are not: the middle of the one is off the other.
+    pub fn one_stretch(&self, other: &Self) -> bool {
+        let [low, high] = other.range;
+        let from_low = self.middle() - low;
+        let from_low = match other.curve.period() {
+            Some(turn) => from_low.rem_euclid(turn),
+            None => from_low,
+        };
+        *self.curve == *other.curve && (0.0..=high - low).contains(&from_low)
     }
 }
 
@@ -51,6 +65,10 @@ pub(crate) struct Face {
     pub points: Vec<usize>,
     pub origins: Vec<Origin>,
     pub tol: f64,
+    /// How far healing moved a corner of it, or of the face it was made from. The face
+    /// may be that far from the part's own, and its edges are as close to it as "tol"
+    /// says: what is told of the shape holds it, and no question of what meets what does.
+    pub moved: f64,
     /// Which body of the solid it belongs to. The bodies of a file may run into
     /// each other, and only the file says whose a hollow is.
     pub body: usize,
@@ -79,6 +97,9 @@ pub(crate) struct Solid {
     /// body, or the gap between two lumps, has no thickness there: one point
     /// for each contact of two faces.
     pub touches: Vec<V>,
+    /// Why it is not sure which side of a face is material, where it is not: a file whose
+    /// marks do not agree and whose faces could bound more than one solid.
+    pub unsure: Option<String>,
 }
 
 /// Where a point is on a face.
@@ -293,7 +314,7 @@ impl<'a> Read<'a> {
     }
 
     /// A face's boundary in the parameters of its surface.
-    fn chart(&self, face: usize) -> &Chart {
+    pub(super) fn chart(&self, face: usize) -> &Chart {
         self.charts[face].get_or_init(|| {
             let uses = || self.solid.faces[face].loops.iter().flatten();
             let pieces = uses().map(|u| {
@@ -448,6 +469,17 @@ impl<'a> Read<'a> {
 
     /// Points inside a face, those with the most room first.
     pub fn points_in(&self, face: usize) -> Vec<V> {
+        self.points_by(face, Chart::interiors)
+    }
+
+    /// The first so many of [`Self::points_in`], for less where they are few.
+    pub fn first_in(&self, face: usize, count: usize) -> Vec<V> {
+        let mut out = self.points_by(face, |chart, sides| chart.first_interiors(sides, count));
+        out.truncate(count);
+        out
+    }
+
+    fn points_by(&self, face: usize, open: impl Fn(&Chart, &[Side]) -> Vec<V>) -> Vec<V> {
         let f = &self.solid.faces[face];
         let mut uses = f.loops.iter().flatten();
         if uses.all(|u| self.is_seam(face, u.edge)) {
@@ -478,7 +510,7 @@ impl<'a> Read<'a> {
             .flatten()
             .map(|u| (u.edge, u.forward))
             .collect();
-        self.chart(face).interiors(&sides)
+        open(self.chart(face), &sides)
     }
 
     /// Whether separate sheets of the boundary meet at a point.
@@ -705,6 +737,15 @@ pub(super) fn patch_range(
             }
         }
     }
+    // A face that goes all the way round one parameter may go on over a pole, where the
+    // surface comes to a point and no edge has to be.
+    if closed.contains(&true) {
+        for (_, i, value) in super::outline::collapsed(p) {
+            if closed[1 - i] && range[i][0] <= range[i][1] {
+                range[i] = [range[i][0].min(value), range[i][1].max(value)];
+            }
+        }
+    }
     for i in 0..2 {
         let slack = 0.01 * (domain[i][1] - domain[i][0]);
         range[i] = if closed[i] || range[i][0] > range[i][1] {
@@ -850,6 +891,17 @@ impl Solid {
             .fold(0.0, f64::max)
     }
 
+    /// How far healing moved a corner of the solid.
+    pub fn moved(&self) -> f64 {
+        self.faces.iter().map(|face| face.moved).fold(0.0, f64::max)
+    }
+
+    /// How far the solid may be from the part it stands for: what it is told to be
+    /// known to.
+    pub fn known_to(&self) -> f64 {
+        self.tolerance().max(self.moved())
+    }
+
     /// Drops the vertices and edges no face uses.
     pub fn compact(&mut self) {
         let mut edge_map = vec![usize::MAX; self.edges.len()];
@@ -885,8 +937,15 @@ impl Solid {
     }
 
     /// Makes one corner of the two ends of an edge that is no longer than their
-    /// tolerances and `join` together, and drops the edge.
-    pub fn join_corners(&mut self, join: f64) {
+    /// tolerances and `join` together, and drops the edge. An edge longer than
+    /// `join` that one of the bodies `before` had is no such edge: where a file
+    /// has a loose corner, its own short edges are as short as that.
+    pub fn join_corners(&mut self, join: f64, before: &[&Self]) {
+        let had = |e: &Edge| {
+            let range = |e: &Edge| e.range.map(f64::to_bits);
+            let mut known = before.iter().flat_map(|solid| &solid.edges);
+            known.any(|own| range(own) == range(e) && own.curve == e.curve)
+        };
         for i in 0..self.edges.len() {
             let e = &self.edges[i];
             let [a, b] = e.ends;
@@ -904,7 +963,7 @@ impl Solid {
                 .iter()
                 .flat_map(|f| &f.loops)
                 .any(|row| row.len() < 2 && row.iter().any(|u| u.edge == i));
-            if a == b || far > reach || alone {
+            if a == b || far > reach || alone || far > join && had(e) {
                 continue;
             }
             self.vertices[a].tol = self.vertices[a].tol.max(far + self.vertices[b].tol);
@@ -1283,6 +1342,17 @@ impl Solid {
         fresh: &dyn Fn(usize) -> bool,
         dec: &mut Decider,
     ) -> Result<f64, Refusal> {
+        self.measure_told(fresh, &mut |_, _, _| (), dec)
+    }
+
+    /// [`Self::measure`], which also tells each gap it finds: the edge, the face it
+    /// is from, or `None` for a corner at its end, and where it is widest.
+    pub fn measure_told(
+        &mut self,
+        fresh: &dyn Fn(usize) -> bool,
+        told: &mut dyn FnMut(usize, Option<usize>, Gap),
+        dec: &mut Decider,
+    ) -> Result<f64, Refusal> {
         let mut users = vec![Vec::new(); self.edges.len()];
         for (i, face) in self.faces.iter().enumerate() {
             for u in face.loops.iter().flatten() {
@@ -1300,22 +1370,42 @@ impl Solid {
             let mut gap = 0.0f64;
             for &face in faces {
                 let surface = &self.faces[face].surface;
-                if let Some(whole) = super::bound::whole_gap(&e.curve, e.range, surface) {
-                    gap = gap.max(whole);
+                if let Some((gap_mm, at_mm)) =
+                    super::bound::whole_gap_at(&e.curve, e.range, surface)
+                {
+                    told(i, Some(face), Gap { gap_mm, at_mm });
+                    gap = gap.max(gap_mm);
                     continue;
                 }
                 let mut seed = None;
+                let mut widest = (0.0, e.range[0]);
                 for &t in &stations {
                     let foot = surface.foot_on(e.curve.point(t), seed, e.tol);
                     if matches!(**surface, Surface::Patch(_)) {
                         seed = Some(foot.uv);
                     }
-                    gap = gap.max(foot.signed.abs());
+                    if foot.signed.abs() > widest.0 {
+                        widest = (foot.signed.abs(), t);
+                    }
                 }
+                gap = gap.max(widest.0);
+                let at_mm = e.curve.point(widest.1);
+                told(
+                    i,
+                    Some(face),
+                    Gap {
+                        gap_mm: widest.0,
+                        at_mm,
+                    },
+                );
             }
             let ends: [f64; 2] = std::array::from_fn(|k| {
                 dist(e.curve.point(e.range[k]), self.vertices[e.ends[k]].p)
             });
+            for (gap_mm, end) in ends.into_iter().zip(e.ends) {
+                let at_mm = self.vertices[end].p;
+                told(i, None, Gap { gap_mm, at_mm });
+            }
             let tol = (1.1 * gap + 1e-12).max(1e-9);
             let ends_at = e.ends;
             self.edges[i].tol = tol.max(if gap <= self.edges[i].tol {
@@ -1343,6 +1433,9 @@ impl Solid {
             .max()
             .unwrap_or(0);
         self.touches.extend(&other.touches);
+        if self.unsure.is_none() {
+            self.unsure.clone_from(&other.unsure);
+        }
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -1374,6 +1467,7 @@ impl Solid {
         let mirrors = map.mirrors();
         Self {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
+            unsure: self.unsure.clone(),
             vertices: self
                 .vertices
                 .iter()
@@ -1431,4 +1525,66 @@ pub(crate) fn turn(normal: V, from: V, to: V) -> f64 {
 pub(crate) fn tangential(d: V, n: V) -> V {
     let t = along(d, n, -dot(d, n));
     if norm(t) > 0.0 { t } else { d }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat face round four corners, each 1 loose, with a side of 1.5.
+    fn loose() -> Solid {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 1.5, 0.0],
+            [0.0, 1.5, 0.0],
+        ];
+        let mut out = Solid {
+            vertices: corners.map(|p| Vertex { p, tol: 1.0 }).to_vec(),
+            ..Solid::default()
+        };
+        for i in 0..4 {
+            let ends = [i, (i + 1) % 4];
+            let [a, b] = ends.map(|v| corners[v]);
+            out.edges.push(Edge {
+                curve: Arc::new(Curve::Line {
+                    o: a,
+                    d: unit(sub(b, a)).unwrap(),
+                }),
+                range: [0.0, dist(a, b)],
+                ends,
+                tol: 0.0,
+            });
+        }
+        let row = (0..4).map(|edge| Use {
+            edge,
+            forward: true,
+        });
+        out.faces.push(Face {
+            surface: Arc::new(Surface::Plane(
+                Frame::new(corners[0], [0.0, 0.0, 1.0], None).unwrap(),
+            )),
+            same: true,
+            loops: vec![row.collect()],
+            points: Vec::new(),
+            origins: Vec::new(),
+            tol: 0.0,
+            moved: 0.0,
+            body: 0,
+        });
+        out
+    }
+
+    #[test]
+    fn a_body_keeps_its_own_short_edges_between_loose_corners() {
+        let before = loose();
+        let mut kept = before.clone();
+        kept.join_corners(1e-6, &[&before]);
+        assert_eq!(kept.faces[0].loops[0].len(), 4);
+        assert!(kept.vertices.iter().all(|v| v.tol <= 1.0));
+        // The same edges are slivers where the operation made them.
+        let mut made = before;
+        made.join_corners(1e-6, &[]);
+        assert_eq!(made.faces[0].loops[0].len(), 2);
+    }
 }

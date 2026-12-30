@@ -13,7 +13,9 @@ use catallax_features::evaluate;
 use catallax_intersect::{CurveForm, curve_form};
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_shapes::{BSplineCurve, Curve, Point3, PointDef, Pose, RPoint3, RVector3, Rotation};
+use catallax_shapes::{
+    BSplineCurve, Curve, Ellipse, Point3, PointDef, Pose, RPoint3, RVector3, Rotation, Vector3,
+};
 use catallax_topology::{BodyId, Model, block, cone, cylinder, sphere};
 
 mod view_records;
@@ -560,4 +562,58 @@ fn an_exact_parameter_shift_draws_the_same_spline() {
     let curve = model.geom_mut().add_curve(Curve::BSpline(spline));
     let refused = drawing_curve(&model, curve, Some(ends[0]), Some(ends[1]), &mut dec).unwrap_err();
     assert_eq!(refused.code, "app.drawing-curve", "{}", refused.detail);
+}
+
+/// Two arcs of ellipses whose centres and axes are far larger than the arcs, in
+/// the plane z = 2. One of 40 mm beside the middle of a side, 1e15 mm from
+/// either end, is a line. The other goes round the end of an ellipse of 1e12
+/// by 3e6 mm, which has its tip on the origin and a radius of 9 mm there.
+#[test]
+fn an_arc_of_a_far_larger_ellipse_is_drawn_where_it_is() {
+    let q = |s: &str| Real::from_rational(Rational::parse(s).unwrap());
+    let drawn = |center: &str, major: &str, minor: &str, x: [&str; 2]| {
+        let mut dec = Decider::default();
+        let (center, major, minor) = (q(center), q(major), q(minor));
+        let mut model = Model::new();
+        let ends = [(x[0], 1), (x[1], if x[0] == x[1] { -1 } else { 1 })].map(|(x, side)| {
+            let along = &(&q(x) - &center) / &major;
+            let y = &minor * &(&Real::one() - &along.square()).sqrt();
+            let p = Point3::new(q(x), y * Real::from_i64(side), Real::from_i64(2));
+            model.geom_mut().add_point(PointDef::Explicit(p))
+        });
+        let ellipse = Ellipse::new(
+            Point3::new(center, Real::zero(), Real::from_i64(2)),
+            Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            Vector3::new(Real::one(), Real::zero(), Real::zero()),
+            major.square(),
+            minor.square(),
+            &mut dec,
+        )
+        .unwrap();
+        let curve = model.geom_mut().add_curve(Curve::Ellipse(ellipse));
+        // Counter-clockwise from above, the end of the ellipse comes last.
+        let [a, b] = if x[0] == x[1] {
+            [ends[1], ends[0]]
+        } else {
+            ends
+        };
+        drawing_curve(&model, curve, Some(a), Some(b), &mut dec)
+            .unwrap()
+            .value
+            .curve
+    };
+    let straight = drawn("0", "1000000000000000", "15", ["20", "-20"]);
+    let DrawingCurve::Line { a, b } = straight else {
+        panic!("a side of 1e15 mm is straight over 40 mm: {straight:?}");
+    };
+    assert_eq!((a, b), ([20.0, 15.0, 2.0], [-20.0, 15.0, 2.0]));
+    let tip = drawn("-1000000000000", "1000000000000", "3000000", ["-1", "-1"]);
+    assert!(
+        matches!(tip, DrawingCurve::Nurbs { .. }),
+        "the end of an ellipse is bent: {tip:?}"
+    );
+    let middle = eval(&tip, 0.5);
+    for (got, want) in middle.into_iter().zip([0.0, 0.0, 2.0]) {
+        assert!((got - want).abs() < 1e-9, "{middle:?}");
+    }
 }

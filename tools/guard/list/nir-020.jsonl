@@ -1,9 +1,0 @@
-{"part":"nir-020","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-CR-08_Crown_pearl.step","sha256":"a00ab1afef2339e390a5d92d006f21801f50dc3c035d9d80cc22cd1b351d85eb","chord":"0.001","seconds":66,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":111.37728219331457,"within":0.11197939957805694,"file":111.4376688},"truth":111.4376688,"truth_by":"occt"}
-
-{"part":"nir-020","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["0.715493","0.715412","4.239"]},"size":["3","3","3"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":108.13376729398975,"within":0.11545093627963512,"file":108.1914488},"truth":108.1914825,"truth_by":"occt"}
-
-{"part":"nir-020","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["0.000065","0","6.706387"]}],"depth":"through","diameter":"0.86","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":107.93715439488186,"within":0.12677952956001085,"file":107.994375},"truth":107.9942402,"truth_by":"occt"}
-
-{"part":"nir-020","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"0.21"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":21.894925969364785,"within":0.20875686432175364,"file":21.90396289}}
-
-{"part":"nir-020","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":111.37728190567019,"within":0.11197940018588809,"file":111.4376813}}

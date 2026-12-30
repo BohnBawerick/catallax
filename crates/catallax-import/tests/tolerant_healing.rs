@@ -476,25 +476,7 @@ fn an_existing_wire_is_reordered_without_losing_any_edge_use() {
         opened.bodies()[0].tier(),
         tolerant::opened::Tier::SurfaceBody
     );
-    let repairs = match opened.body(0).unwrap() {
-        tolerant::opened::BodyView::Tolerant { import, .. } => &import.evidence().repairs,
-        _ => {
-            &opened.bodies()[0]
-                .healing()
-                .expect("the checked admission must retain its wire-repair history")
-                .report()
-                .changes
-        }
-    };
-    assert!(
-        repairs
-            .iter()
-            .any(|change| matches!(change, HealingChange::WireReordered { .. }))
-    );
     match opened.body(0).unwrap() {
-        tolerant::opened::BodyView::Numerical(body) => {
-            assert_eq!((body.counts().faces, body.counts().edges), (6, 12));
-        }
         tolerant::opened::BodyView::Tolerant { import, body } => {
             let counts = import.bodies()[body].counts();
             assert_eq!((counts.faces, counts.edges), (6, 12));
@@ -502,7 +484,7 @@ fn an_existing_wire_is_reordered_without_losing_any_edge_use() {
         tolerant::opened::BodyView::Certified { model, body } => {
             assert_eq!(model.body(body).kind, catallax_topology::BodyKind::Solid);
         }
-        tolerant::opened::BodyView::Surfaces { .. } => panic!("wire repair must retain a solid"),
+        _ => panic!("wire repair must retain a solid"),
     }
 }
 
@@ -516,8 +498,21 @@ fn reverse_last_flag(line: &str) -> String {
     }
 }
 
+/// The faces of the one solid of a file that it has the wrong way round.
+fn turned_faces(text: &str) -> Vec<catallax_import::geometry_source::TurnedFace> {
+    use catallax_import::geometry_source::{ModelDeclarationKind, ParsedStep};
+    let dec = &mut Decider::default();
+    let parsed = ParsedStep::read(text.as_bytes(), dec).unwrap();
+    let solids = parsed.model_declarations(dec).unwrap();
+    let solid = solids
+        .iter()
+        .find(|model| model.kind == ModelDeclarationKind::Solid)
+        .unwrap();
+    parsed.turned_faces(solid.entity).to_vec()
+}
+
 #[test]
-fn a_reversed_face_boundary_gets_an_explicit_orientation_repair() {
+fn a_reversed_face_boundary_is_turned_before_anything_reads_it() {
     let mut text = box_step(BoxFixture::new(["2", "3", "4"]));
     let line = text
         .lines()
@@ -525,21 +520,17 @@ fn a_reversed_face_boundary_gets_an_explicit_orientation_repair() {
         .unwrap()
         .to_owned();
     text = text.replacen(&line, &reverse_last_flag(&line), 1);
+    let turned = turned_faces(&text);
+    assert_eq!(turned.len(), 1, "{turned:?}");
+    assert_eq!((turned[0].normal, &turned[0].bounds[..]), (false, &[0][..]));
     let input = read(&text);
     let result = healing::heal(&input, &mut Decider::default()).unwrap();
-    assert!(
-        result
-            .report()
-            .changes
-            .iter()
-            .any(|c| matches!(c, HealingChange::BoundaryReversed { .. }))
-    );
     checked_planar_fixture(&result.definition(&mut Decider::default()).unwrap());
     assert!(input.bodies()[0].tolerance_changes().is_empty());
 }
 
 #[test]
-fn an_inside_out_polyhedral_shell_is_oriented_outwards_as_one_candidate() {
+fn an_inside_out_shell_is_turned_outwards_before_anything_reads_it() {
     let text = box_step(BoxFixture::new(["2", "3", "4"]))
         .lines()
         .map(|line| {
@@ -551,11 +542,12 @@ fn an_inside_out_polyhedral_shell_is_oriented_outwards_as_one_candidate() {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let turned = turned_faces(&text);
+    assert_eq!(turned.len(), 6, "{turned:?}");
+    assert!(turned.iter().all(|face| face.normal && face.bounds == [0]));
     let input = read(&text);
     let result = healing::heal(&input, &mut Decider::default()).unwrap();
-    assert_eq!(result.report().changes.iter().filter(|c|matches!(c,HealingChange::FaceReversed{cause,..} if cause=="solid-positive-oriented-polyhedral-volume")).count(),6);
     checked_planar_fixture(&result.definition(&mut Decider::default()).unwrap());
-    assert!(result.report().approximate);
 }
 
 #[test]

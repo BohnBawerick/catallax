@@ -942,21 +942,19 @@ fn a_rebuilt_trace_is_exported_instead_of_an_inconsistent_authored_trace() {
         .unwrap()
         .tolerance_mm()
         .to_f64_nearest();
-    assert_follows(native, trace, 16, 100, tolerance);
+    let (surface, curve) = (native.native_surface(16), native.native_curve(100));
+    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
     let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
 }
 
 /// Each sample of a rebuilt trace lies on the 3D curve of its edge.
 fn assert_follows(
-    native: &tolerant::admission::TolerantImport,
     trace: &tolerant::admission::NativeTrim,
-    surface: u64,
-    curve: u64,
+    surface: &tolerant::native::NativeSurface,
+    curve: &tolerant::native::NativeCurve,
     tolerance: f64,
 ) {
-    let surface = native.native_surface(surface).unwrap();
-    let curve = native.native_curve(curve).unwrap();
     for sample in &trace.samples {
         let actual = surface
             .sample(sample.surface, &mut Decider::default())
@@ -1013,7 +1011,8 @@ fn an_out_of_domain_source_trace_is_rebuilt_from_the_actual_curve() {
             .location([0.0, 100.0])
             .is_err()
     );
-    assert_follows(native, trace, 33, 26, tolerance);
+    let (surface, curve) = (native.native_surface(33), native.native_curve(26));
+    assert_follows(trace, surface.unwrap(), curve.unwrap(), tolerance);
     let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     assert_ne!(written.opened.bodies()[0].tier(), Tier::SurfaceBody);
 }

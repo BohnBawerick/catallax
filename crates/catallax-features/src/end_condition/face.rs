@@ -38,7 +38,7 @@ fn spline_refusal(refusal: Refusal, mut old: Refusal) -> Refusal {
         refusal
     } else {
         old.detail = format!("{}; {}", old.detail, refusal.detail);
-        old
+        old.with_cause(refusal)
     }
 }
 

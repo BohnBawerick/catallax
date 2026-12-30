@@ -44,7 +44,10 @@ pub(crate) fn check(model: &Model, body: BodyId, dec: &mut Decider) -> Result<()
         {
             Ok(())
         }
-        Err(refusal) => Err(Refusal::new(NO_VOLUME, refusal.detail)),
+        Err(refusal) => {
+            let detail = refusal.detail.clone();
+            Err(Refusal::new(NO_VOLUME, detail).with_cause(refusal))
+        }
     }
 }
 

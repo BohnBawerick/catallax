@@ -348,7 +348,7 @@ fn mixed_direct_solids_and_replica_or_csg_refuse_the_whole_import() {
                 &format!("{definitions}ENDSEC;\nEND-ISO-10303-21;"),
             );
         assert!(
-            matches!(read_step(text.as_bytes()), Err(catallax_import::ImportRefusal::Unsupported { entity: key, type_name })
+            matches!(read_step(text.as_bytes()), Err(catallax_import::ImportRefusal::Unsupported { entity: key, type_name, .. })
             if key == "#902" && type_name == entity)
         );
         let files = ImportFiles::from([(sha256_hex(text.as_bytes()), text.as_bytes())]);

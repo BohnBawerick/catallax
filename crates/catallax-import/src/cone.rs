@@ -42,11 +42,15 @@ fn unsupported(face: &Face, why: &str) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: face.name.clone(),
         type_name: format!("CONICAL_SURFACE ({why})"),
+        refusal: None,
     }
 }
 
 fn not_solid(detail: String) -> ImportRefusal {
-    ImportRefusal::NotSolid { detail }
+    ImportRefusal::NotSolid {
+        detail,
+        refusal: None,
+    }
 }
 
 /// Encloses tan(semi-angle), refusing an angle outside (0, 90) degrees.
@@ -609,7 +613,7 @@ mod tests {
             self_intersect: Some(false),
         });
         assert!(
-            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail }) if detail.contains("automatic cap"))
+            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail, .. }) if detail.contains("automatic cap"))
         );
     }
 
@@ -630,7 +634,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail }) if detail.contains("nearest feature"))
+            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail, .. }) if detail.contains("nearest feature"))
         );
     }
 
@@ -659,7 +663,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail }) if detail.contains("nearest feature"))
+            matches!(rim_cone(&f), Err(ImportRefusal::NotSolid { detail, .. }) if detail.contains("nearest feature"))
         );
     }
 
@@ -685,7 +689,7 @@ mod tests {
     #[test]
     fn rims_beyond_the_cap_are_refused_with_numbers() {
         let f = face("30", true, vec![rim("0", "1"), rim("2", "2.17")]);
-        let ImportRefusal::NotSolid { detail } = rim_cone(&f).unwrap_err() else {
+        let ImportRefusal::NotSolid { detail, .. } = rim_cone(&f).unwrap_err() else {
             panic!("expected not_solid")
         };
         assert!(
@@ -699,7 +703,7 @@ mod tests {
         // The declared radius 1 + h tan 30 is negative at both rims, so the rims
         // are nearest the opposite nappe: at h = -4, |1 - 1.3094...| cos 30.
         let f = face("30", true, vec![rim("-4", "1"), rim("-5", "2")]);
-        let ImportRefusal::NotSolid { detail } = rim_cone(&f).unwrap_err() else {
+        let ImportRefusal::NotSolid { detail, .. } = rim_cone(&f).unwrap_err() else {
             panic!("expected not_solid")
         };
         let bounds = detail.split("lie ").nth(1).unwrap();

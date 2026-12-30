@@ -77,6 +77,9 @@ pub enum ImportRefusal {
         entity: String,
         /// STEP type name, such as `"B_SPLINE_SURFACE_WITH_KNOTS"`.
         type_name: String,
+        /// The detailed refusal that produced this one, kept in process.
+        #[serde(skip)]
+        refusal: Option<Box<catallax_numbers::Refusal>>,
     },
     /// Length unit missing or not one of millimetre, inch, metre.
     UnknownUnit {
@@ -94,6 +97,9 @@ pub enum ImportRefusal {
     NotSolid {
         /// Why.
         detail: String,
+        /// The detailed refusal that produced this one, kept in process.
+        #[serde(skip)]
+        refusal: Option<Box<catallax_numbers::Refusal>>,
     },
     /// The repair policy the request gives is not valid.
     InvalidDecision {
@@ -134,4 +140,33 @@ pub enum ImportRefusal {
     },
     /// The work allowance ended first. Incomplete, not impossible.
     ResourceLimit,
+}
+
+impl ImportRefusal {
+    /// The detailed refusal carried by this import refusal, where one was
+    /// wrapped; its code and explanation stay available without parsing text.
+    pub fn refusal(&self) -> Option<&catallax_numbers::Refusal> {
+        match self {
+            Self::Unsupported { refusal, .. }
+            | Self::NotSolid { refusal, .. }
+            | Self::SelfIntersectionNotVerified { refusal, .. } => refusal.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Stable code for programs. The human message carries only the detail.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Malformed { .. } => "import.malformed",
+            Self::Unsupported { .. } => "import.unsupported",
+            Self::UnknownUnit { .. } => "import.unknown-unit",
+            Self::HashMismatch { .. } => "import.hash-mismatch",
+            Self::NotSolid { .. } => "import.not-solid",
+            Self::InvalidDecision { .. } => "import.invalid-decision",
+            Self::ValidationFailed { .. } => "import.validation-failed",
+            Self::SelfIntersecting { .. } => "import.self-intersecting",
+            Self::SelfIntersectionNotVerified { .. } => "import.self-intersection-not-verified",
+            Self::ResourceLimit => "import.resource-limit",
+        }
+    }
 }

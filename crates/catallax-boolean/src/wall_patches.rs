@@ -49,10 +49,10 @@ pub(crate) fn neither(mut first: Refusal, mut second: Refusal) -> Refusal {
         return second;
     }
     first.detail = format!(
-        "{}; with the wall as a patch, {}: {}",
-        first.detail, second.code, second.detail
+        "{}; with the wall as a patch, {}",
+        first.detail, second.detail
     );
-    first
+    first.with_cause(second)
 }
 
 /// Both bodies with every extruded spline wall as a patch. `None` where

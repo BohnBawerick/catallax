@@ -124,6 +124,15 @@ pub enum BuildError {
         refusal: Refusal,
     },
 }
+impl BuildError {
+    /// Stable code for programs, without parsing the explanation.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Recipe(error) => error.code(),
+            Self::Geometry { refusal, .. } => refusal.code,
+        }
+    }
+}
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1052,20 +1061,7 @@ fn evaluate_impl(
 
 pub(crate) fn import_refusal(error: catallax_import::ImportRefusal) -> Refusal {
     use catallax_import::ImportRefusal;
-    let code = match &error {
-        ImportRefusal::Malformed { .. } => "import.malformed",
-        ImportRefusal::Unsupported { .. } => "import.unsupported",
-        ImportRefusal::UnknownUnit { .. } => "import.unknown-unit",
-        ImportRefusal::HashMismatch { .. } => "import.hash-mismatch",
-        ImportRefusal::NotSolid { .. } => "import.not-solid",
-        ImportRefusal::InvalidDecision { .. } => "import.invalid-decision",
-        ImportRefusal::ValidationFailed { .. } => "import.validation-failed",
-        ImportRefusal::SelfIntersecting { .. } => "import.self-intersecting",
-        ImportRefusal::SelfIntersectionNotVerified { .. } => {
-            "import.self-intersection-not-verified"
-        }
-        ImportRefusal::ResourceLimit => "import.resource-limit",
-    };
+    let code = error.code();
     // An undecided pair keeps the decision it stopped on, so a work or
     // precision limit is not reported as unsupported geometry.
     let undecided = match &error {

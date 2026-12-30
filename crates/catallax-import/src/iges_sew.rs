@@ -55,6 +55,7 @@ pub(crate) struct Patch {
 fn not_solid(detail: impl Into<String>) -> ImportRefusal {
     ImportRefusal::NotSolid {
         detail: detail.into(),
+        refusal: None,
     }
 }
 
@@ -437,6 +438,7 @@ pub(crate) fn sew(
                         "IGES edge shared by {} trimmed surfaces (a non-manifold edge)",
                         list.len()
                     ),
+                    refusal: None,
                 });
             }
             [] => {}

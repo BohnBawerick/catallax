@@ -260,6 +260,12 @@ pub struct BuildError {
     pub stage: Option<String>,
 }
 
+impl BuildError {
+    /// Stable code for programs, without parsing the explanation.
+    pub fn code(&self) -> &'static str {
+        self.refusal.code
+    }
+}
 impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(step) = &self.step {

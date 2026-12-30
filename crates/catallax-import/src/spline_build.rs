@@ -12,9 +12,11 @@ pub(crate) fn refused(entity: &str, kind: &str, step: &str, error: Refusal) -> I
     if current_operation_work().exhausted {
         return ImportRefusal::ResourceLimit;
     }
+    let detail = error.detail.clone();
     ImportRefusal::Unsupported {
         entity: entity.into(),
-        type_name: format!("{kind} (spline {step}: {})", error.detail),
+        type_name: format!("{kind} (spline {step}: {detail})"),
+        refusal: Some(Box::new(error)),
     }
 }
 
@@ -191,6 +193,7 @@ pub(crate) fn curve(edge: &OrientedEdge, dec: &mut Decider) -> Result<Curve, Imp
                     "spline endpoint incidence: a vertex of edge {} is outside its finite curve",
                     edge.edge
                 ),
+                refusal: None,
             });
         }
     }
@@ -219,6 +222,7 @@ pub(crate) fn curve(edge: &OrientedEdge, dec: &mut Decider) -> Result<Curve, Imp
                     "spline endpoint order: edge {} disagrees with its finite curve direction",
                     edge.edge
                 ),
+                refusal: None,
             });
         }
         Outcome::NotExact(error) => {

@@ -183,6 +183,7 @@ impl ParsedStep {
                     detail: format!(
                         "#{id}: complete source-model interpretation is required before admission"
                     ),
+                    refusal: None,
                 });
             }
         }
@@ -212,6 +213,7 @@ impl Adapter<'_> {
             Topology::GeometricSet { .. } => {
                 return Err(ImportRefusal::NotSolid {
                     detail: format!("#{entity}: geometric set has no finite face topology"),
+                    refusal: None,
                 }
                 .into());
             }
@@ -525,9 +527,13 @@ impl Adapter<'_> {
 fn mapping_error(error: MappingError) -> ImportRefusal {
     match error {
         MappingError::Source(error) => error,
-        MappingError::Geometry(error) => ImportRefusal::NotSolid {
-            detail: error.detail,
-        },
+        MappingError::Geometry(error) => {
+            let detail = error.detail.clone();
+            ImportRefusal::NotSolid {
+                detail,
+                refusal: Some(Box::new(error)),
+            }
+        }
     }
 }
 fn polygon_plane(id: EntityId, loops: &[FaceLoop]) -> Result<S, ImportRefusal> {

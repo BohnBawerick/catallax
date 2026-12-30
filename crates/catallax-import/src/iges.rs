@@ -437,6 +437,7 @@ fn unsupported(sequence: usize, what: impl Into<String>) -> ImportRefusal {
     ImportRefusal::Unsupported {
         entity: format!("D{sequence}"),
         type_name: what.into(),
+        refusal: None,
     }
 }
 

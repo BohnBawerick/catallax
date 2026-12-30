@@ -256,6 +256,7 @@ fn geometry_fields(
         return Err(ImportRefusal::Unsupported {
             entity: format!("#{id}"),
             type_name: e.type_name().into(),
+            refusal: None,
         });
     };
     declaration(source, e, kind, a, id)
@@ -475,6 +476,7 @@ fn declaration(
             return Err(ImportRefusal::Unsupported {
                 entity: format!("#{id}"),
                 type_name: kind.into(),
+                refusal: None,
             });
         }
     })

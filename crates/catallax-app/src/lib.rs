@@ -427,15 +427,13 @@ impl Error {
     /// Stable code for UI error classification, without parsing human explanations.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Conversion(soliddraft::ConversionError::Invalid { .. }) => "soliddraft.invalid",
-            Self::Conversion(soliddraft::ConversionError::NotYet { code, .. }) => code,
-            Self::Build(BuildError::Recipe(error)) => error.code(),
-            Self::Build(BuildError::Geometry { refusal, .. })
-            | Self::Display(refusal)
-            | Self::ConstructionPreview(refusal) => refusal.code,
+            Self::Conversion(error) => error.code(),
+            Self::Build(error) => error.code(),
+            Self::Display(refusal)
+            | Self::ConstructionPreview(refusal)
+            | Self::Allocation(refusal) => refusal.code,
             Self::InvalidBody(_) => "application.invalid-body",
             Self::ResourceLimit => "application.work-limit",
-            Self::Allocation(refusal) => refusal.code,
         }
     }
 

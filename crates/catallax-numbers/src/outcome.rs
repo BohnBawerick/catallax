@@ -122,6 +122,9 @@ pub struct Refusal {
     pub code: &'static str,
     /// Free text for people; not part of the contract.
     pub detail: String,
+    /// Refusals this one combined with, kept so their codes stay available as
+    /// data after the human detail joins the explanations.
+    causes: Vec<Refusal>,
     undecided: Option<Box<NotExact>>,
     blocks_fitted_continuation: bool,
     representation_limit: bool,
@@ -133,10 +136,23 @@ impl Refusal {
         Self {
             code,
             detail: detail.into(),
+            causes: Vec::new(),
             undecided: None,
             blocks_fitted_continuation: false,
             representation_limit: false,
         }
+    }
+
+    /// This refusal with another refusal's code and explanation recorded as a
+    /// cause. The human detail is the caller's; the cause stays data.
+    pub fn with_cause(mut self, cause: Refusal) -> Self {
+        self.causes.push(cause);
+        self
+    }
+
+    /// Refusals joined into this one, in the order they were joined.
+    pub fn causes(&self) -> &[Refusal] {
+        &self.causes
     }
 
     /// This refusal, stopped on `decision`. Code and detail stay as they are.

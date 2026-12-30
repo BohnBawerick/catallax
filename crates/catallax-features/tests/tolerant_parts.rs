@@ -9,9 +9,9 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
-use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened};
 use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use serde_json::{Value, json};
@@ -32,9 +32,9 @@ const SAMPLED: &[u8] = include_bytes!("fixtures/bored-block-split-rim.step");
 /// OpenCASCADE's volume of either block.
 const BLOCK: f64 = 1750.5235967061512;
 
-/// The tolerance in millimetres that a result of either block states: the corner is
-/// put where its three flats meet.
-const STATED: std::ops::Range<f64> = 0.0..1e-6;
+/// The tolerance in millimetres that a result of either block states: how far the corner
+/// went to where its three flats meet.
+const STATED: std::ops::Range<f64> = 0.003..0.0034;
 
 struct Part {
     bytes: &'static [u8],
@@ -3375,6 +3375,78 @@ fn a_hollow_left_by_a_spline_ball_is_built_and_read() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A hole through the middle of the spline ball, whose rim is clear of the ball's seam,
+/// touches it or crosses it: at one height and another, on either side. What is left is
+/// a ring as Archimedes had it, of 4/3 pi (R^2 - r^2)^(3/2) whatever way the hole goes.
+///
+/// The ball's own file has no edge along the seam. The second ball has one: it was saved
+/// with a first hole, square to the seam, and the two holes share 16/3 r^3 over the sine
+/// of the angle between them.
+#[test]
+fn a_spline_ball_takes_a_hole_wherever_its_rim_meets_the_seam() {
+    let (large, small) = (7.0f64, 2.0f64);
+    let whole = 4.0 / 3.0 * std::f64::consts::PI * large.powi(3);
+    let ring = 4.0 / 3.0 * std::f64::consts::PI * (large * large - small * small).powf(1.5);
+    let hole = |way: [f64; 3]| {
+        let turn = [1.0 + way[2], -way[1], way[0], 0.0].map(|x| format!("{x:.17}"));
+        let centre = [30.0, 30.0, 20.0];
+        let foot: [String; 3] =
+            std::array::from_fn(|i| format!("{:.17}", centre[i] - 20.0 * way[i]));
+        [
+            json!({"id": "rod", "op": "cylinder", "radius": "2", "height": "40",
+                "pose": {"rotation": turn, "translation": foot}}),
+            boolean("cut", "subtract", "part", "rod"),
+        ]
+    };
+    let ball = part(SPLINE_BALL);
+    let first = ball.tolerant("a hole square to the seam", &hole([0.0, 1.0, 0.0]));
+    let drilled = part(first.step_bytes().unwrap().to_vec().leak());
+    // The seam is in the plane through the axis on the side of x. A rim touches that
+    // plane where the hole leans from it by this much.
+    let touch = small / large;
+    let whole_ball = ("whole", &ball);
+    let drilled_ball = ("drilled", &drilled);
+    let mut wrong = Vec::new();
+    for ((which, ball), high, side) in [
+        (whole_ball, 0.0f64, touch),
+        (whole_ball, 0.0, -touch - 1e-7),
+        (whole_ball, 0.3, touch),
+        (whole_ball, 0.3, 1e-7 - touch),
+        (whole_ball, -0.5, -touch),
+        (whole_ball, -0.5, 0.3 * touch),
+        (drilled_ball, 0.0, -touch),
+        (drilled_ball, 0.3, touch),
+        (drilled_ball, 0.3, 0.999 * touch),
+    ] {
+        let name = format!("{which}, {high} high, {side} beside");
+        let way = [(1.0 - high * high - side * side).sqrt(), side, high];
+        let left = if which == "whole" {
+            ring
+        } else {
+            2.0 * ring - whole + 16.0 / 3.0 * small.powi(3) / (1.0 - side * side).sqrt()
+        };
+        let result = match ball.build(&hole(way)).0 {
+            Ok(EvaluationOutcome::Tolerant(result)) => result,
+            other => {
+                wrong.push(format!("{name}: {:?}", other.map(|_| "not tolerant")));
+                continue;
+            }
+        };
+        let found = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default());
+        let holds = found.as_ref().is_ok_and(|(weight, _)| {
+            let volume = weight.volume;
+            (volume.value - left).abs() <= volume.error && volume.error < 1e-2
+        });
+        if !holds {
+            wrong.push(format!(
+                "{name}: {:?} for {left}",
+                found.map(|w| w.0.volume)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A spline ellipsoid or ball takes a block at any size and however it
 /// stands: an ellipsoid stretched from a ball and one turned from an ellipse,
 /// balls of a twentieth of a millimetre and of a hundred, and one whose poles
@@ -5553,7 +5625,7 @@ fn a_file_is_read_after_its_proofs_ran_out() {
 /// with no edge of its own come back through the tolerant opening as the same solid.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
-    use catallax_import::tolerant::edit::{IgesAppearance, weigh_opened, write_iges};
+    use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
     let pi = std::f64::consts::PI;
     let loose = part(tube([10.0, 6.0], 2).leak());
     let block = part(NUMERICAL);
@@ -5626,11 +5698,32 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         .collect();
     assert_eq!(placed.len(), 15);
     assert!(placed.iter().all(|far| *far < 3e-4), "{placed:?}");
-    // The edges go with their corners, so nothing is off its flats any more.
-    assert!(matches!(
-        part.opened.body(0),
-        Some(BodyView::Certified { .. })
-    ));
+    // The edges go with their corners, so nothing is off its flats any more. How far that
+    // took the corners is what the body and its weight are known to.
+    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
+        panic!("{:?}", part.opened.bodies()[0]);
+    };
+    let known = import.bodies()[body].definition().maximum_tolerance_mm();
+    assert!(placed.iter().all(|far| *far <= known.to_f64_nearest()));
+    let again = |bytes: &[u8]| {
+        let (sha, step) = (
+            catallax_import::sha256_hex(bytes),
+            StepId::new("again").unwrap(),
+        );
+        let dec = &mut Decider::default();
+        open_step(bytes, &sha, &step, Default::default(), dec).unwrap()
+    };
+    let holds = |name: &str, opened: &OpenedStep, drawn: f64| {
+        let (weight, _) = weigh_opened(opened, 0, 1e-9, &mut Decider::default()).unwrap();
+        let found = weight.volume;
+        assert!(
+            (found.value - drawn).abs() <= found.error && found.error < 3.0,
+            "{name}: {found:?} for {drawn}"
+        );
+        assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid, "{name}");
+    };
+    let drawn = 30.0 * 40.0 * 20.0 - 30.0 * 16.0 * 14.0;
+    holds("opened", &part.opened, drawn);
     let tool = |at: [&str; 3]| {
         json!({"id": "tool", "op": "block", "size": ["200", "200", "200"], "pose": {
             "rotation": ["1", "0.39952486286338", "-0.12852536154201", "-0.05134907744454"],
@@ -5661,7 +5754,13 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         // The floor leans by 0.0002 mm over 480 square millimetres.
         let found = volume(&result);
         assert!((found - expected).abs() < 0.3, "{name}: {found}");
+        holds(name, result.opened(), expected);
+        holds(name, &again(result.step_bytes().unwrap()), expected);
     }
+    // A copy of the part as it was opened knows it too, though its own corners are where
+    // its flats meet.
+    let copy = import.export_body(body, &mut Decider::default()).unwrap();
+    holds("a copy", &again(&copy.into_bytes()), drawn);
     // The same with the plane of the floor alone.
     for (keep, expected) in [("above", walls), ("below", floor)] {
         let split = json!({"id": "cut", "op": "split", "target": "part",

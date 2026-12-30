@@ -383,12 +383,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         })
         .fold(1e-7, f64::max);
     let ring: Vec<Uv> = paths[around].samples.iter().map(|s| s.uv).collect();
-    let turns = |i: usize| -> Vec<f64> {
-        match shape.periods[i] {
-            Some(turn) => vec![0.0, turn, -turn],
-            None => vec![0.0],
-        }
-    };
+    let reach = spans(&ring);
     for (k, path) in paths.iter().enumerate() {
         if k == around {
             continue;
@@ -396,8 +391,9 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
         for s in path.samples.iter().step_by(3) {
             let (_, du, dv) = f.surface.at(s.uv);
             let scale = [norm(du), norm(dv)];
-            let inside = turns(0).into_iter().any(|a| {
-                turns(1).into_iter().any(|b| {
+            let turns = |i: usize| onto(s.uv[i], reach[i], shape.periods[i]);
+            let inside = turns(0).any(|a| {
+                turns(1).any(|b| {
                     let p = [s.uv[0] + a, s.uv[1] + b];
                     let mut odd = false;
                     let mut near = f64::INFINITY;
@@ -625,7 +621,7 @@ fn crossings(
                         let u = solid.faces_use(*row, s.at);
                         solid.edges[u.edge].curve.point(s.t)
                     };
-                    if on.iter().any(|m| dist(p(*m), p(on[0])) > 1e-6) {
+                    if a == b || on.iter().any(|m| dist(p(*m), p(on[0])) > 1e-6) {
                         return None;
                     }
                     let s = reading(on[0]);
@@ -994,15 +990,36 @@ fn planned(
 type Laid = (Arc<Surface>, Shape, Vec<(usize, Flat)>);
 
 /// The same for a closed patch that starts at a line clear of the boundaries,
-/// where one runs along the line it starts at. Any other surface is as it was, and
-/// so is a patch that has no such line.
+/// where one runs along the line it starts at or turns back beside it. Any other
+/// surface is as it was, and so is a patch that has no such line.
 fn clear_border(solid: &Solid, face: usize, way: usize, laid: Laid) -> Laid {
+    /// A boundary that turns back this near the line, in turns, touches it as far as
+    /// its readings tell: they miss the place it turns at by up to half of this.
+    const BESIDE: f64 = 1e-4;
     let clear = |(surface, shape, paths): &Laid| {
         let Surface::Patch(patch) = &**surface else {
             return true;
         };
-        let start = patch.domain()[way][0];
-        crossings(solid, surface, paths, shape, way, start).is_some()
+        let [start, end] = patch.domain()[way];
+        let turn = end - start;
+        let turns_beside = |(_, path): &(usize, Flat)| {
+            // Once round and on, with each corner read once.
+            let mut off: Vec<f64> = (path.samples.iter().map(|s| s.uv[way]))
+                .chain(
+                    path.samples
+                        .iter()
+                        .take(3)
+                        .map(|s| s.uv[way] + path.gap[way]),
+                )
+                .map(|x| (x - start) / turn)
+                .collect();
+            off.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+            off.windows(3).any(|x| {
+                (x[1] - x[0]) * (x[2] - x[1]) < 0.0 && (x[1] - x[1].round()).abs() <= BESIDE
+            })
+        };
+        !paths.iter().any(turns_beside)
+            && crossings(solid, surface, paths, shape, way, start).is_some()
     };
     let Surface::Patch(patch) = &*laid.0 else {
         return laid;
@@ -1555,17 +1572,40 @@ fn cut(solid: &mut Solid, plans: Vec<Plan>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// What some places span of each parameter.
+pub(super) fn spans(places: &[Uv]) -> [[f64; 2]; 2] {
+    std::array::from_fn(|i| {
+        let all = places.iter().map(|uv| uv[i]);
+        all.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        })
+    })
+}
+
+/// The whole turns that bring a place onto a stretch of its parameter, with the
+/// last one before the stretch and the first one past it. Each boundary is read from
+/// where it starts, so two of one face may lie any number of turns apart.
+pub(super) fn onto(
+    place: f64,
+    [low, high]: [f64; 2],
+    turn: Option<f64>,
+) -> impl Iterator<Item = f64> {
+    let (from, to) = turn.map_or((0, 0), |turn| {
+        (
+            ((low - place) / turn).floor() as i64,
+            ((high - place) / turn).ceil() as i64,
+        )
+    });
+    (from..=to).map(move |k| k as f64 * turn.unwrap_or(0.0))
+}
+
 /// Whether a point of a surface's parameters is inside a closed path of
 /// them, on any turn of a parameter that closes.
 fn within(ring: &[Uv], shape: &Shape, p: Uv) -> bool {
-    let turns = |i: usize| -> Vec<f64> {
-        match shape.periods[i] {
-            Some(turn) => vec![0.0, turn, -turn],
-            None => vec![0.0],
-        }
-    };
-    turns(0).into_iter().any(|a| {
-        turns(1).into_iter().any(|b| {
+    let reach = spans(ring);
+    let turns = |i: usize| onto(p[i], reach[i], shape.periods[i]);
+    turns(0).any(|a| {
+        turns(1).any(|b| {
             let p = [p[0] + a, p[1] + b];
             let mut odd = false;
             for m in 0..ring.len() {
@@ -1871,6 +1911,7 @@ pub(super) fn rejoin(solid: &mut Solid, across: bool) -> Result<(), Refusal> {
             }
             face.points.extend(gone.points);
             face.tol = face.tol.max(gone.tol);
+            face.moved = face.moved.max(gone.moved);
         }
         let face = &mut solid.faces[a];
         face.points.retain(|p| !on.contains(p));

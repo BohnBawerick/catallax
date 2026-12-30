@@ -426,6 +426,7 @@ impl Builder<'_> {
             points: Vec::new(),
             origins: face.origins.clone(),
             tol: 0.0,
+            moved: face.moved,
             body: 0,
         });
         Ok(())
@@ -1246,6 +1247,7 @@ impl Ball {
             points: Vec::new(),
             origins: self.origins.clone(),
             tol: 0.0,
+            moved: body.moved(),
             body: 0,
         });
         (!gone.is_empty()).then_some(Sheet {
@@ -2264,6 +2266,7 @@ impl Builder<'_> {
             points: Vec::new(),
             origins,
             tol: 0.0,
+            moved: self.read.solid.moved(),
             body: 0,
         });
         Ok(end)
@@ -2381,6 +2384,7 @@ impl Builder<'_> {
             points: Vec::new(),
             origins,
             tol: 0.0,
+            moved: self.read.solid.moved(),
             body: 0,
         });
         Ok(())
@@ -2448,6 +2452,8 @@ pub(super) fn unite(solid: &mut Solid, one: usize, other: usize) {
     let points = std::mem::take(&mut solid.faces[one].points);
     solid.faces[other].loops = loops;
     solid.faces[other].points.extend(points);
+    let gone = solid.faces[one].moved;
+    solid.faces[other].moved = solid.faces[other].moved.max(gone);
     solid.faces.remove(one);
 }
 

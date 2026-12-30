@@ -6,27 +6,99 @@
 //! - [`form_solid`] gives the checked solid, as the recipe step `form` does
 //!   (RECIPE.md section 4.28).
 
-use crate::{
-    BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation,
-    evaluate_incremental_outcome,
-};
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use crate::{BuildError, EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::{EditSolid, Published};
+use catallax_numbers::{Decider, MarkLog, Rational, Real, Refusal};
 use catallax_recipe::{Cage, Operation, Origin, Recipe, Role, Step, StepId};
 use catallax_shapes::form::{
     CageFault, CageMirror, ExactFace, FormCage, FormLayout, FormSurface, named,
 };
 use catallax_shapes::{
-    BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineBoundary, SplineSupport,
-    Surface,
+    BSplineCurve, BSplineSurface, Curve, Point3, PointDef, RationalAtlas, SplineBoundary,
+    SplineSupport, Surface,
 };
-use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
-    NumericalFace, NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex,
-    build_with_sampled_carriers, tolerance,
+    CopyRule, CopySource, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace,
+    NumericalNativeTrim, NumericalOptions, NumericalTrim, NumericalVertex, tolerance,
+};
+use catallax_topology::{
+    Body, BodyId, BodyKind, Coedge, Edge, EntityCounts, Face, Loop, Lump, Model, Sense, Shell,
+    Trace, TracePath, Vertex,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// A form kept as one body of the model, with the recipe that built it.
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
+pub struct ModelBody {
+    recipe: Arc<Recipe>,
+    model: Model,
+    body: BodyId,
+    tolerance_mm: Rational,
+}
+
+impl ModelBody {
+    pub(crate) fn new(recipe: Arc<Recipe>, form: HeldForm) -> Self {
+        Self {
+            recipe,
+            model: form.model,
+            body: form.body,
+            tolerance_mm: form.options.tolerance_mm,
+        }
+    }
+
+    /// The tolerance the form was checked within, in millimetres. No vertex or
+    /// edge of it has a wider one.
+    pub fn tolerance_mm(&self) -> &Rational {
+        &self.tolerance_mm
+    }
+
+    /// The STEP file of the form, written as every solid within a tolerance is,
+    /// and opened from the written bytes.
+    pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
+        EditSolid::of_model(&self.model, self.body, dec)?.publish(dec)
+    }
+
+    /// The recipe the form was built from.
+    pub fn recipe(&self) -> &Recipe {
+        &self.recipe
+    }
+
+    /// The model that holds the form. It may also hold the body as it was
+    /// before a tolerance was stored.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// The form.
+    pub fn body(&self) -> BodyId {
+        self.body
+    }
+
+    /// How many lumps, shells, faces, edges and vertices the form has.
+    pub fn counts(&self) -> EntityCounts {
+        self.model.counts(self.body)
+    }
+
+    /// The origin of each face, keyed by the face.
+    pub fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
+        self.model
+            .faces_of_body(self.body)
+            .into_iter()
+            .map(|face| (format!("{face:?}"), self.model.face_origins(face).to_vec()))
+            .collect()
+    }
+}
+
+/// What a later bend or twist needs of a form, besides the model itself.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldForm {
+    pub(crate) model: Model,
+    pub(crate) body: BodyId,
+    pub(crate) floor_mm: Rational,
+    pub(crate) options: NumericalOptions,
+    pub(crate) origins: BTreeMap<String, Vec<Origin>>,
+}
 
 /// Reads a cage and checks that it is legal.
 pub fn form_cage(cage: &Cage) -> Result<FormCage, CageFault> {
@@ -183,17 +255,15 @@ fn proved(face: &ExactFace, dec: &mut Decider) -> Result<RationalAtlas, Refusal>
 }
 
 /// The solid of a cage, checked as every body that is not exact is, with the
-/// origins of each face by its key.
+/// origins of each face.
 ///
 /// The faces are the splines [`FormLayout::exact`] gives, with rational
-/// control points. An edge is the boundary of one of its two faces, which the
-/// other has exactly too: both come from the same points of the refined cage,
-/// where one of them may only be cut into more pieces. So no gap is measured.
-pub(crate) fn admit(
-    cage: &Cage,
-    step: &StepId,
-    dec: &mut Decider,
-) -> Result<(NumericalBody, BTreeMap<String, Vec<Origin>>), Refusal> {
+/// control points. An edge is the boundary of one of its two faces. Each copy
+/// is derived, with a bound of zero. The faces are proved not to run into one
+/// another, so
+/// [`measured_proved_body`](catallax_topology::numerical::measured_proved_body)
+/// only applies the tolerance rules and checks the topology.
+pub(crate) fn admit(cage: &Cage, step: &StepId, dec: &mut Decider) -> Result<HeldForm, Refusal> {
     let cage = form_cage(cage)?;
     let layout = FormLayout::new(&cage);
     if let Some(fault) = crossing(&cage, &layout, dec)? {
@@ -323,29 +393,261 @@ pub(crate) fn admit(
     }
     let positions: Vec<[Rational; 3]> = vertices.iter().map(|v| v.position.clone()).collect();
     let floor = tolerance::BodyFrame::of_points(&positions).floor_mm();
-    let body = build_with_sampled_carriers(
+    let cap = tolerance::own_fitted(&floor, None).cap_mm;
+    let mut model = Model::new();
+    let points: Vec<_> = vertices
+        .iter()
+        .map(|vertex| {
+            let [x, y, z] = vertex.position.clone();
+            model.geom_mut().add_point(PointDef::Explicit(Point3::new(
+                x.into(),
+                y.into(),
+                z.into(),
+            )))
+        })
+        .collect();
+    let curves: Vec<_> = edges
+        .iter()
+        .map(|edge| model.geom_mut().add_curve(edge.curve.clone()))
+        .collect();
+    let surfaces: Vec<_> = faces
+        .iter()
+        .map(|face| model.geom_mut().add_surface(face.surface.clone()))
+        .collect();
+    let vertex_ids: Vec<_> = points
+        .iter()
+        .map(|point| {
+            model.add_vertex(Vertex {
+                point: *point,
+                tolerance: None,
+            })
+        })
+        .collect();
+    let edge_ids: Vec<_> = edges
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| {
+            model.add_ranged_edge(
+                Edge {
+                    curve: curves[index],
+                    sense: Sense::Same,
+                    start: Some(vertex_ids[edge.vertices[0]]),
+                    end: Some(vertex_ids[edge.vertices[1]]),
+                    tolerance: None,
+                },
+                [Rational::zero(), Rational::one()],
+            )
+        })
+        .collect();
+    let mut copies = native.into_iter();
+    let mut face_ids = Vec::with_capacity(faces.len());
+    for (index, face) in faces.iter().enumerate() {
+        let mut loops = Vec::with_capacity(face.loops.len());
+        for boundary in &face.loops {
+            let mut coedges = Vec::with_capacity(boundary.len());
+            for trim in boundary {
+                let copy = copies.next().ok_or_else(|| {
+                    Refusal::new("form.source", "a form edge has no copy on its face")
+                })?;
+                coedges.push(model.add_traced_coedge(
+                    Coedge {
+                        edge: edge_ids[trim.edge],
+                        sense: trim.sense,
+                    },
+                    Trace {
+                        path: TracePath::Curve(copy.curve),
+                        tag: trim.tag.clone(),
+                    },
+                ));
+            }
+            loops.push(model.add_loop(Loop::Coedges(coedges)));
+        }
+        face_ids.push(model.add_named_face(
+            Face {
+                surface: surfaces[index],
+                sense: face.sense,
+                loops,
+                tolerance: None,
+            },
+            origins.get(&face.key).cloned().unwrap_or_default(),
+        ));
+    }
+    let shell = model.add_shell(Shell { faces: face_ids });
+    let lump = model.add_lump(Lump {
+        shells: vec![shell],
+    });
+    let body = model.add_body(Body {
+        kind: BodyKind::Solid,
+        lumps: vec![lump],
+        wires: Vec::new(),
+        marks: MarkLog::new(),
+    });
+    let measured =
+        catallax_topology::numerical::measured_proved_body(&mut model, body, &cap, &cap, dec)?;
+    Ok(HeldForm {
+        model,
+        body: measured.body,
+        floor_mm: floor,
+        options: NumericalOptions {
+            tolerance_mm: cap,
+            vertex_tolerance_mm: None,
+        },
+        origins,
+    })
+}
+
+/// The definition a bend or a twist still refits, read back from the model.
+///
+/// The form itself is not stored as one. Face keys are `{step}/face/{id}`
+/// from the form origin, which is what the refit looks up.
+pub(crate) fn definition_of(
+    model: &Model,
+    body: BodyId,
+) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+    let faces = model.faces_of_body(body);
+    let step = faces
+        .first()
+        .and_then(|face| model.face_origins(*face).first())
+        .map(|origin| origin.step.clone())
+        .ok_or_else(|| Refusal::new("form.source", "a form face has no origin"))?;
+    let vertex_ids = model.vertices_of_body(body);
+    let edge_ids = model.edges_of_body(body);
+    let vertex_at: BTreeMap<_, _> = vertex_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    let edge_at: BTreeMap<_, _> = edge_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    let number = |value: &Real| {
+        value
+            .as_rational()
+            .or_else(|| value.plain_rational())
+            .ok_or_else(|| {
+                Refusal::new(
+                    "form.source",
+                    "a coordinate of a form is not a rational number",
+                )
+            })
+    };
+    let vertices = vertex_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let point = model.geom().position(model.vertex(*id).point);
+            Ok(NumericalVertex {
+                key: format!("{step}/point/{index}"),
+                position: [number(&point.x)?, number(&point.y)?, number(&point.z)?],
+            })
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let edges = edge_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let edge = model.edge(*id);
+            let range = model.edge_range(*id).ok_or_else(|| {
+                Refusal::new(
+                    "form.source",
+                    "a form edge does not say which part of its curve it is",
+                )
+            })?;
+            let (Some(start), Some(end)) = (edge.start, edge.end) else {
+                return Err(Refusal::new("form.source", "a form edge has no end"));
+            };
+            let parameters = if edge.sense == Sense::Same {
+                range.clone()
+            } else {
+                [range[1].clone(), range[0].clone()]
+            };
+            Ok(NumericalEdge {
+                key: format!("{step}/edge/{index}"),
+                curve: model.geom().curve(edge.curve).clone(),
+                vertices: [vertex_at[&start], vertex_at[&end]],
+                parameters,
+            })
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let mut native = Vec::new();
+    let mut definition_faces = Vec::with_capacity(faces.len());
+    for face_id in faces {
+        let face = model.face(face_id);
+        let form_face = model
+            .face_origins(face_id)
+            .iter()
+            .find_map(|origin| match origin.role {
+                Role::Form { face } => Some(face),
+                _ => None,
+            })
+            .ok_or_else(|| Refusal::new("form.source", "a form face lost its origin"))?;
+        let key = format!("{step}/face/{form_face}");
+        let mut loops = Vec::with_capacity(face.loops.len());
+        for (boundary, loop_id) in face.loops.iter().enumerate() {
+            let Loop::Coedges(coedges) = model.loop_(*loop_id) else {
+                return Err(Refusal::new(
+                    "form.source",
+                    "a form face has a point boundary",
+                ));
+            };
+            let mut row = Vec::with_capacity(coedges.len());
+            for (use_index, coedge_id) in coedges.iter().enumerate() {
+                let coedge = model.coedge(*coedge_id);
+                let trace = model.trace(*coedge_id).ok_or_else(|| {
+                    Refusal::new("form.source", "a form edge has no copy on its face")
+                })?;
+                let TracePath::Curve(curve) = &trace.path else {
+                    return Err(Refusal::new("form.source", "a form copy is not a curve"));
+                };
+                let at = |control: usize| -> Result<[Rational; 2], Refusal> {
+                    let point = curve.control(control);
+                    Ok([number(&point.x)?, number(&point.y)?])
+                };
+                let [low, high] = [at(0)?, at(1)?];
+                let uv = if coedge.sense == Sense::Same {
+                    [low, high]
+                } else {
+                    [high, low]
+                };
+                native.push(NumericalNativeTrim {
+                    face: key.clone(),
+                    boundary,
+                    use_index,
+                    edge: edges[edge_at[&coedge.edge]].key.clone(),
+                    curve: curve.clone(),
+                    tag: trace.tag.clone(),
+                });
+                row.push(NumericalTrim {
+                    edge: edge_at[&coedge.edge],
+                    sense: coedge.sense,
+                    uv,
+                    tag: trace.tag.clone(),
+                });
+            }
+            loops.push(row);
+        }
+        definition_faces.push(NumericalFace {
+            key,
+            surface: model.geom().surface(face.surface).clone(),
+            sense: face.sense,
+            loops,
+        });
+    }
+    Ok((
         NumericalDefinition {
             name: step.to_string(),
             vertices,
             edges,
-            faces,
+            faces: definition_faces,
         },
         native,
-        keys.into_iter().collect(),
-        NumericalOptions {
-            tolerance_mm: tolerance::own_fitted(&floor, None).cap_mm,
-            vertex_tolerance_mm: None,
-        },
-        dec,
-    )?;
-    Ok((body, origins))
+    ))
 }
 
 /// The checked solid of a cage: the result of a recipe with this one step.
-pub fn form_solid(
-    cage: &Cage,
-    dec: &mut Decider,
-) -> Result<Arc<NumericalFilletEvaluation>, BuildError> {
+pub fn form_solid(cage: &Cage, dec: &mut Decider) -> Result<Arc<ModelBody>, BuildError> {
     let id = StepId::new("form").expect("a plain step name");
     let recipe = Recipe {
         format: catallax_recipe::FORMAT_V6.into(),
@@ -359,7 +661,8 @@ pub fn form_solid(
         materials: Vec::new(),
     };
     match evaluate_incremental_outcome(&recipe, None, &ImportFiles::new(), dec)? {
-        EvaluationOutcome::Numerical(form) => Ok(form),
+        EvaluationOutcome::Model(form) => Ok(form),
+        EvaluationOutcome::Numerical(_) => unreachable!("a form is a body of the model"),
         EvaluationOutcome::Exact(_) => unreachable!("a form is admitted within a tolerance"),
         EvaluationOutcome::Tolerant(_) => unreachable!("nothing was cut from the form"),
     }

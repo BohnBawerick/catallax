@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
-    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
+    NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict, form::ModelBody,
 };
 use catallax_import::tolerant::edit::{Published, write_fitted};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
@@ -169,6 +169,7 @@ fn follow(
                 // A hole or a tool against a fitted body leaves one that
                 // states a tolerance.
                 EvaluationOutcome::Tolerant(body) => Fitted::Tolerant(body),
+                EvaluationOutcome::Model(body) => Fitted::Model(body),
                 EvaluationOutcome::Exact(_) => {
                     unreachable!("the exact evaluation refused this recipe")
                 }
@@ -239,6 +240,8 @@ enum Fitted {
     Numerical(Arc<NumericalFilletEvaluation>),
     /// The body was written as STEP, opened from it, and states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
+    /// A form stored as one body of the model.
+    Model(Arc<ModelBody>),
 }
 
 /// The evaluator never took the request. The exact verdict stands, also
@@ -456,6 +459,9 @@ fn publish_recipe(
                 Err(error) => preflight(error, dec),
             };
         }
+        Ok(Fitted::Model(built)) => {
+            return publish_model(&built, recipe, out, export_tolerance, dec);
+        }
         Err(error) => return Ok(build_refusal(error)),
     };
     let admitted = match Admitted::retained(built, export_tolerance) {
@@ -538,6 +544,75 @@ fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     let _ = fs::remove_file(&path);
     Err(error)
+}
+
+/// The file of a form, checked before it is given out.
+fn publish_model(
+    built: &ModelBody,
+    recipe: &Recipe,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let largest = widest_tolerance(built.model(), built.body());
+    if let Some(tolerance) = export_tolerance
+        && let Err(error) = within_tolerance(&largest, tolerance)
+    {
+        let span = OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
+        span.finish(dec, Some(&error), None);
+        return Ok(refused(error.code, error.detail));
+    }
+    // What the form was checked within, which the request caps and never loosens.
+    let tolerance = export_tolerance
+        .filter(|wrapper| *wrapper < built.tolerance_mm())
+        .unwrap_or(built.tolerance_mm())
+        .to_string();
+    let recipe_work = current_operation_work().used;
+    let span = OperationSpan::begin("brep", &recipe.result, "numerical-step", dec);
+    let file = built.publish(dec).and_then(|file| {
+        catallax_step::check_seams(&file.bytes)?;
+        Ok(file)
+    });
+    span.finish(dec, file.as_ref().err(), None);
+    let file = match file {
+        Ok(file) => file,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    deliver(out, &file.bytes)?;
+    let counts = built.model().counts(built.body());
+    let declared = built.tolerance_mm().to_string();
+    Ok(
+        json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+            "category":"approximate","marks":[],"refusal":null,
+            "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,
+                "edges":counts.edges,"vertices":counts.vertices},
+            "numerical":{"source":{"tolerance_mm":declared,"checks":[{
+                "kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
+                "largest_mm":largest.to_string()}],"repairs":[]},
+                "written":written_summary(&file),
+                "sweep_fitting":null,
+                "admission":{"verdict":"admitted","largest_entity_tolerance_mm":largest.to_string()},
+                "complete_body_bound":"unestablished"},
+            "step":{"file":"answer.step","category":"approximate","seams":"required",
+                "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
+                "checks":FILE_CHECKS,"tolerance_mm":tolerance,
+                "complete_body_bound":"unestablished"},
+            "work_stages":{"recipe":recipe_work,"numerical_admission":0,
+                "step_and_reread":current_operation_work().used-recipe_work}
+        }),
+    )
+}
+
+/// The widest tolerance stored on a body, or zero where every entity is exact.
+fn widest_tolerance(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> Rational {
+    let edges = model.edges_of_body(body).into_iter();
+    let vertices = model.vertices_of_body(body).into_iter();
+    edges
+        .filter_map(|edge| model.edge(edge).tolerance.as_ref())
+        .chain(vertices.filter_map(|vertex| model.vertex(vertex).tolerance.as_ref()))
+        .map(|tolerance| tolerance.mm().clone())
+        .max()
+        .unwrap_or_else(Rational::zero)
 }
 
 /// The file of a fitted body ([`write_fitted`]), checked before it is given out.

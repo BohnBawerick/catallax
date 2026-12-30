@@ -1,6 +1,10 @@
 //! Cross-instance body adoption through the public byte API.
 
-use catallax_app::handover::{read_body, read_numerical, write_body, write_numerical};
+use catallax_app::handover::{
+    read_body, read_model, read_numerical, write_body, write_model, write_numerical,
+};
+use catallax_app::{EvaluatedApplicationOutcome, build_incremental_with_files_without_display};
+use catallax_features::form::ModelBody;
 use catallax_features::{Built, evaluate};
 use catallax_import::tolerant::edit::write_fitted;
 use catallax_measure::Accuracy;
@@ -463,4 +467,34 @@ fn a_body_with_a_spline_wall_answers_as_before() {
         "dome",
         &catallax_app::soliddraft::convert(&source).unwrap().recipe,
     );
+}
+
+#[test]
+fn a_form_is_saved_and_reopened_as_it_was() {
+    let cage: Value = serde_json::from_str(include_str!(
+        "../../catallax-features/tests/fixtures/forms/palm-stone.json"
+    ))
+    .unwrap();
+    let recipe = recipe(
+        &json!({"format": catallax_recipe::FORMAT_V6, "name": "stone", "result": "stone",
+        "steps": [{"id": "stone", "op": "form", "cage": cage}]})
+        .to_string(),
+    );
+    let built = build_incremental_with_files_without_display(
+        &recipe,
+        None,
+        &Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let EvaluatedApplicationOutcome::Model(source) = built else {
+        panic!("a form is a body of the model");
+    };
+    let bytes = write_model(&source, &mut Decider::default()).unwrap();
+    let back = read_model(&bytes, &mut Decider::default()).unwrap();
+    assert_eq!(back.counts(), source.counts());
+    assert_eq!(back.tolerance_mm(), source.tolerance_mm());
+    assert_eq!(back.recipe(), source.recipe());
+    let file = |form: &ModelBody| form.publish(&mut Decider::default()).unwrap().bytes;
+    assert_eq!(file(&back), file(&source));
 }

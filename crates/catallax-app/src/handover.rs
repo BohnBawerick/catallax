@@ -5,6 +5,7 @@
 //! or damaged transfers. Display meshes and incremental evaluation caches are separate.
 
 use catallax_features::Built;
+use catallax_features::form::ModelBody;
 use catallax_numbers::{
     Decider, Refusal, operation_budget_active, transfer, with_operation_budget,
 };
@@ -47,5 +48,15 @@ pub fn write_numerical(body: &NumericalBody, decider: &mut Decider) -> Result<Ve
 
 /// Restores numerical admission and evidence without promoting the result to exact.
 pub fn read_numerical(bytes: &[u8], decider: &mut Decider) -> Result<NumericalBody, Refusal> {
+    bounded(|| transfer::decode(bytes, decider))
+}
+
+/// Writes a body of the model with its recipe and the tolerance it was checked within.
+pub fn write_model(body: &ModelBody, decider: &mut Decider) -> Result<Vec<u8>, Refusal> {
+    bounded(|| transfer::encode(body, decider))
+}
+
+/// Restores a body of the model into an independent store, without rebuilding it.
+pub fn read_model(bytes: &[u8], decider: &mut Decider) -> Result<ModelBody, Refusal> {
     bounded(|| transfer::decode(bytes, decider))
 }

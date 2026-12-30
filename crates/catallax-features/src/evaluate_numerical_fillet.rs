@@ -57,6 +57,8 @@ pub enum EvaluationOutcome {
     /// A recipe on an imported part that is not exact, built within the
     /// part's stored tolerances. It always states a tolerance.
     Tolerant(Arc<TolerantEvaluation>),
+    /// A form stored as one body of the model.
+    Model(Arc<crate::form::ModelBody>),
 }
 
 /// Immutable authored controls, numerical geometry and canonical face origins.
@@ -108,6 +110,8 @@ impl NumericalFilletEvaluation {
 #[derive(Default)]
 pub(super) struct Context {
     pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
+    /// Forms, held as one body of the model.
+    pub(super) held: BTreeMap<StepId, Arc<crate::form::HeldForm>>,
     /// Bodies held as solids with stored tolerances (`tolerant`).
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
     /// Files the caller has already opened.
@@ -124,15 +128,12 @@ impl Context {
     /// construction of its own that decides against the tolerances. The
     /// step dispatcher handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
-        if self.bodies.is_empty() && self.edits.is_empty() {
+        if self.bodies.is_empty() && self.edits.is_empty() && self.held.is_empty() {
             return Ok(());
         }
-        if let Some((input, _)) = step
-            .op
-            .inputs()
-            .into_iter()
-            .find(|(id, _)| self.bodies.contains_key(*id) || self.has_edited(id))
-        {
+        if let Some((input, _)) = step.op.inputs().into_iter().find(|(id, _)| {
+            self.bodies.contains_key(*id) || self.has_edited(id) || self.held.contains_key(*id)
+        }) {
             return Err(Refusal::new(
                 "features.tolerant-input",
                 format!(
@@ -146,7 +147,7 @@ impl Context {
 
     /// Whether `step` built a body with tolerant entities.
     pub(super) fn has(&self, step: &StepId) -> bool {
-        self.bodies.contains_key(step)
+        self.bodies.contains_key(step) || self.held.contains_key(step)
     }
 
     pub(super) fn has_fitted_corner(&self, id: &StepId) -> bool {
@@ -830,22 +831,59 @@ impl Context {
         &mut self,
         cage: &catallax_recipe::Cage,
         step: &StepId,
+        _recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let held = crate::form::admit(cage, step, dec)?;
+        self.held.insert(step.clone(), Arc::new(held));
+        Ok(())
+    }
+
+    /// Bends or twists a form. The refit still reads a definition, and that
+    /// definition is taken from the model for this step only. The bent body
+    /// is admitted as the other fitted bodies are, until bends themselves
+    /// write the model.
+    pub(super) fn deform_held(
+        &mut self,
+        target: &StepId,
+        warp: &crate::deform::Warp,
+        bounds: &crate::deform::WarpBounds,
+        step: &StepId,
         recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        let (body, origins) = crate::form::admit(cage, step, dec)?;
-        self.bodies.insert(
-            step.clone(),
-            Arc::new(NumericalFilletEvaluation {
-                recipe: Arc::new(recipe.clone()),
-                body,
-                origins,
-                deformation: None,
-                provenance: None,
-                offset: None,
-            }),
-        );
-        Ok(())
+        let source = Arc::clone(&self.held[target]);
+        let (definition, trims) = crate::form::definition_of(&source.model, source.body)?;
+        let stated: Vec<Vec<Vec<Option<Rational>>>> = definition
+            .faces
+            .iter()
+            .map(|face| {
+                face.loops
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|trim| match &trim.tag {
+                                catallax_topology::numerical::CopyTag::Derived {
+                                    bound, ..
+                                } => Some(bound.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        self.admit_warp(
+            &definition,
+            &trims,
+            (warp, bounds),
+            (&source.floor_mm, Some(&source.options)),
+            &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
+            &source.origins,
+            step,
+            recipe,
+            dec,
+        )
     }
 
     /// Bends or twists a body with tolerant entities: the body's own
@@ -1881,7 +1919,12 @@ pub fn evaluate_outcome_with_opened(
     if let Some(result) = context.bodies.remove(&recipe.result) {
         return Ok(EvaluationOutcome::Numerical(result));
     }
-    if !context.bodies.is_empty() || !context.edits.is_empty() {
+    if let Some(result) = context.held.remove(&recipe.result) {
+        let form =
+            crate::form::ModelBody::new(Arc::new(recipe.clone()), Arc::unwrap_or_clone(result));
+        return Ok(EvaluationOutcome::Model(Arc::new(form)));
+    }
+    if !context.bodies.is_empty() || !context.edits.is_empty() || !context.held.is_empty() {
         return Err(BuildError::Geometry {
             step: recipe.result.clone(),
             refusal: Refusal::new(

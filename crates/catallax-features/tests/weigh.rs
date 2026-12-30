@@ -33,6 +33,7 @@ fn weight(outcome: &EvaluationOutcome) -> Weight {
             weigh_body(&built.model, built.result, WITHIN, dec)
         }
         EvaluationOutcome::Numerical(built) => weigh_numerical(built.body(), WITHIN, dec),
+        EvaluationOutcome::Model(built) => weigh_body(built.model(), built.body(), WITHIN, dec),
         EvaluationOutcome::Tolerant(built) => {
             edit::weigh_opened(built.opened(), 0, WITHIN, dec).map(|found| found.0)
         }

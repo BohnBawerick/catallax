@@ -48,6 +48,43 @@ pub fn measured_body(
     vertex_cap_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<MeasuredBody, Refusal> {
+    let out = with_tolerances(model, body, [edge_cap_mm, vertex_cap_mm], dec)?;
+    let check = model.check_tolerances(out.body, dec)?;
+    if let Some(fault) = check.faults.into_iter().next() {
+        return Err(Refusal::new(fault.code, fault.detail));
+    }
+    if let Some((face, reason)) = check.unread.first() {
+        return Err(bad("unsupported", format!("face {face:?}: {reason}")));
+    }
+    Ok(out)
+}
+
+/// [`measured_body`] for a maker that has proved that no face of the body runs
+/// into another, and that the body is not inside out. The last check is of the
+/// topology alone ([`Model::check`]): the search for crossing faces works in
+/// floating point, and on long flat faces takes minutes to find what such a
+/// proof has settled.
+pub fn measured_proved_body(
+    model: &mut Model,
+    body: BodyId,
+    edge_cap_mm: &Rational,
+    vertex_cap_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<MeasuredBody, Refusal> {
+    let out = with_tolerances(model, body, [edge_cap_mm, vertex_cap_mm], dec)?;
+    match model.check(out.body).into_iter().next() {
+        Some(fault) => Err(Refusal::new(fault.code, fault.detail)),
+        None => Ok(out),
+    }
+}
+
+/// The body with the tolerances of its vertices and edges.
+fn with_tolerances(
+    model: &mut Model,
+    body: BodyId,
+    caps: [&Rational; 2],
+    dec: &mut Decider,
+) -> Result<MeasuredBody, Refusal> {
     precision_allowed(dec)?;
     if let Some(fault) = crate::check::structure(model, body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
@@ -55,7 +92,7 @@ pub fn measured_body(
     let (frame, found) = guarded(|| {
         let frame = BodyFrame::of_body(model, body, dec)?;
         let floor = frame.floor_mm();
-        let found = tolerances(model, body, &floor, [edge_cap_mm, vertex_cap_mm], dec)?;
+        let found = tolerances(model, body, &floor, caps, dec)?;
         Ok((frame, found))
     })?;
     let out = if found.edges.is_empty() && found.vertices.is_empty() {
@@ -76,13 +113,6 @@ pub fn measured_body(
             frame,
         }
     };
-    let check = model.check_tolerances(out.body, dec)?;
-    if let Some(fault) = check.faults.into_iter().next() {
-        return Err(Refusal::new(fault.code, fault.detail));
-    }
-    if let Some((face, reason)) = check.unread.first() {
-        return Err(bad("unsupported", format!("face {face:?}: {reason}")));
-    }
     Ok(out)
 }
 

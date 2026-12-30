@@ -4,12 +4,15 @@
 
 use catallax_features::BuildError;
 use catallax_features::form::{form_cage, form_crossing, form_solid, form_surface};
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
 use catallax_import::{sha256_hex, tolerant::opened};
+use catallax_measure::weigh::{WITHIN, weigh_body};
+use catallax_mesh::preview_body;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Cage, Role, StepId};
 use catallax_shapes::form::FormLayout;
 use catallax_topology::numerical::DEFAULT_WORK;
+use serde_json::json;
 
 mod form_cages;
 use form_cages::{boxed, fixture, inches, sheet, shell, spikes, spindle, strip};
@@ -284,7 +287,7 @@ fn long_and_flat_forms_are_solids() {
         let (solid, work) =
             with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
         let solid = solid.unwrap_or_else(|error| panic!("{name}: {error} {work:?}"));
-        assert_eq!(solid.body().counts().faces, cage.faces.len(), "{name}");
+        assert_eq!(solid.counts().faces, cage.faces.len(), "{name}");
     }
 }
 
@@ -373,7 +376,7 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         let solid = solid.unwrap();
         // One closed ball: a vertex, an edge and a face for each of the cage's.
         let legal = form_cage(&cage).unwrap();
-        let counts = solid.body().counts();
+        let counts = solid.counts();
         assert_eq!(
             (
                 counts.lumps,
@@ -405,13 +408,40 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         named.sort_unstable();
         assert_eq!(named, cage.face_ids, "{name}");
 
-        let (file, work) = with_operation_budget(DEFAULT_WORK, || {
-            write_fitted(solid.body(), None, &mut Decider::default())
-        });
-        within("write", work);
-        let file = file.unwrap();
         if cage.faces.len() < 20 {
-            opens_as_a_solid(name, &file.bytes, DEFAULT_WORK);
+            let dec = &mut Decider::default();
+            let (weight, weigh_work) = with_operation_budget(DEFAULT_WORK, || {
+                weigh_body(solid.model(), solid.body(), WITHIN, dec)
+            });
+            within("weigh", weigh_work);
+            let weight = weight.unwrap();
+            let known = cages()
+                .into_iter()
+                .find(|(found, _, _)| *found == name)
+                .map(|(_, _, volume)| volume);
+            if let Some(known) = known {
+                let found = weight.volume.value;
+                assert!(
+                    (found - known).abs() <= weight.volume.error,
+                    "{name}: {found} give or take {} for {known}",
+                    weight.volume.error
+                );
+            }
+            let (drawn, draw_work) = with_operation_budget(DEFAULT_WORK, || {
+                preview_body(
+                    solid.model(),
+                    solid.body(),
+                    &Default::default(),
+                    &mut Decider::default(),
+                )
+            });
+            within("draw", draw_work);
+            let drawn = drawn.unwrap();
+            assert!(!drawn.triangles.is_empty(), "{name}");
+            let (file, work) =
+                with_operation_budget(DEFAULT_WORK, || solid.publish(&mut Decider::default()));
+            within("write", work);
+            opens_as_a_solid(name, &file.unwrap().bytes, DEFAULT_WORK);
         }
     }
 }
@@ -447,9 +477,7 @@ fn a_form_of_many_hard_points_is_written_and_opened_within_its_share() {
     let cage = spikes([4, 4, 4]);
     let share = DEFAULT_WORK * cage.faces.len() as u64 / 2_000;
     let solid = form_solid(&cage, &mut Decider::default()).unwrap();
-    let (file, work) = with_operation_budget(share, || {
-        write_fitted(solid.body(), None, &mut Decider::default())
-    });
+    let (file, work) = with_operation_budget(share, || solid.publish(&mut Decider::default()));
     assert!(!work.exhausted, "write {work:?}");
     opens_as_a_solid("many hard points", &file.unwrap().bytes, share);
 }
@@ -468,7 +496,7 @@ fn thin_walls_and_many_hard_points_build_within_the_default_allowance() {
             with_operation_budget(DEFAULT_WORK, || form_solid(&cage, &mut Decider::default()));
         assert!(!work.exhausted, "{name}: {work:?}");
         let solid = solid.unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(solid.body().counts().faces, cage.faces.len(), "{name}");
+        assert_eq!(solid.counts().faces, cage.faces.len(), "{name}");
     }
 }
 
@@ -602,4 +630,37 @@ fn a_cage_that_is_not_legal_names_what_is_wrong() {
     assert_eq!(serde_json::from_str::<Cage>(&text).unwrap(), base());
     let creased = text.replacen('{', "{\"creases\":[],", 1);
     assert!(serde_json::from_str::<Cage>(&creased).is_err());
+}
+
+/// A bend and a twist read the form from the model and still build.
+#[test]
+fn a_bend_and_a_twist_of_a_form_build() {
+    let cage = serde_json::to_value(boxed([1, 1, 1])).unwrap();
+    let form = json!({"id": "form", "op": "form", "cage": cage});
+    let bend = json!({"id": "bent", "op": "bend", "body": "form", "radius": "400",
+        "axis": {"point": ["0", "-500", "0"], "direction": ["0", "0", "1"]},
+        "toward": ["0", "1", "0"]});
+    let twist = json!({"id": "turned", "op": "twist", "body": "form",
+        "axis": {"point": ["5", "5", "0"], "direction": ["0", "0", "1"]},
+        "angle": "5", "length": "20"});
+    for (name, step) in [("bend", bend), ("twist", twist)] {
+        let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": name,
+            "steps": [form.clone(), step.clone()], "result": step["id"]});
+        let recipe = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
+        let (built, work) = with_operation_budget(DEFAULT_WORK, || {
+            evaluate_incremental_outcome(
+                &recipe,
+                None,
+                &ImportFiles::new(),
+                &mut Decider::default(),
+            )
+        });
+        assert!(!work.exhausted, "{name}: {work:?}");
+        let built = built.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let EvaluationOutcome::Numerical(built) = built else {
+            panic!("{name}: a bend or a twist of a form is admitted as a fitted body");
+        };
+        assert!(built.deform_bounds().is_some(), "{name}");
+        assert!(built.body().counts().faces > 0, "{name}");
+    }
 }

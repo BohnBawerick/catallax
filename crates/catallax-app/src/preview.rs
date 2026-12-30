@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use catallax_features::form::ModelBody;
 use catallax_features::{Built, evaluate};
 use catallax_mesh::float::{
     DisplayDescription, DisplayOptions, describe_body, describe_numerical_body,
@@ -75,6 +76,20 @@ pub fn numerical_display_description(
         Ok(DescribedNumericalDisplay {
             description: describe_numerical_body(built.body(), options).map_err(Error::Display)?,
             face_origins: built.face_origins().clone(),
+        })
+    })
+}
+
+/// Describe a body of the model, such as a form, for GPU preview.
+pub fn model_display_description(
+    built: &ModelBody,
+    options: &DisplayOptions,
+) -> Result<DescribedDisplay, Error> {
+    guarded(|| {
+        Ok(DescribedDisplay {
+            description: describe_body(built.model(), built.body(), options)
+                .map_err(Error::Display)?,
+            names: result_names(built.model(), built.body()),
         })
     })
 }

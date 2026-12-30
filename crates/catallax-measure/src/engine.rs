@@ -85,6 +85,8 @@ struct Arc<'a> {
     exact: Option<[Rational; 5]>,
     meridian: Option<(&'a Point3, i64)>,
     parallel: Option<Parallel>,
+    /// Whether the edge is one of a cone's.
+    cone: bool,
     /// A meridian arc of an outer torus sheet: `du` vanishes along it, so it
     /// only advances the lifted tube angle to its exact endpoint value.
     still: bool,
@@ -130,11 +132,18 @@ struct Curved<'a> {
 }
 
 impl Curved<'_> {
-    /// Whether the panels of this face are halved only where they are wide. A torus
-    /// carries its angle from one panel to the next, a sphere tries one pole after
-    /// another, and sections have a rule of their own.
+    /// Whether this face can halve its panels one by one. A torus carries its angle from
+    /// one panel to the next, a sphere tries one pole after another, and sections have a
+    /// rule of their own.
     fn halves(&self) -> bool {
         self.torus.is_none() && !self.sections && !matches!(self.surface, Surface::Sphere(_))
+    }
+
+    /// Whether the panels along an arc are halved one by one: along all of them where
+    /// every face of the body can, and else along the edges of a cone, which bend
+    /// sharply beside its apex.
+    fn halved(&self, arc: &Arc<'_>) -> bool {
+        self.halves() && (self.alone || arc.cone)
     }
 }
 
@@ -372,6 +381,22 @@ pub(crate) fn measure_with_work(
                 _ => None,
             },
         )
+        .collect();
+    let cones: BTreeSet<EdgeId> = faces
+        .iter()
+        .filter(|id| {
+            matches!(
+                model.geom().surface(model.face(**id).surface),
+                Surface::Cone(_)
+            )
+        })
+        .flat_map(|id| &model.face(*id).loops)
+        .filter_map(|id| match model.loop_(*id) {
+            Loop::Coedges(coedges) => Some(coedges),
+            Loop::Vertex(_) => None,
+        })
+        .flatten()
+        .map(|coedge| model.coedge(*coedge).edge)
         .collect();
     let mut prepared = Vec::new();
     let mut marginals = crate::rational_patch::Marginals::default();
@@ -699,6 +724,7 @@ pub(crate) fn measure_with_work(
                             exact,
                             meridian,
                             parallel,
+                            cone: cones.contains(&c.edge),
                             still,
                         });
                     }
@@ -1585,7 +1611,11 @@ const PASSES: u32 = 48;
 impl Panels {
     fn cut(&mut self, face: &Curved<'_>) {
         for (boundary, arcs) in face.boundaries.iter().enumerate() {
-            for (at, arc) in arcs.iter().enumerate().filter(|(_, arc)| arc.traced()) {
+            for (at, arc) in arcs
+                .iter()
+                .enumerate()
+                .filter(|(_, arc)| arc.traced() && face.halved(arc))
+            {
                 for (piece, own) in arc.trace.iter().flat_map(|t| t.pieces()).enumerate() {
                     let (lo, hi) = own.range();
                     self.list.push(Panel {
@@ -1604,8 +1634,8 @@ impl Panels {
     /// Halves the wide panels until none is wider than this round asks, against
     /// what all of them come to: a thousandth of the accuracy asked in the second
     /// round, and 2^-20 less in each one after that. Beside a face that cuts all its
-    /// panels alike each round costs twice the last. There the second round goes on
-    /// until only rounding is left, and never asks for another one.
+    /// panels alike each round costs twice the last, so there they go 2^-20 further and
+    /// ask for no other round.
     fn refine(
         &mut self,
         face: &Curved<'_>,
@@ -1623,11 +1653,8 @@ impl Panels {
             }
         }
         let asked = Some(work.relative.to_f64_nearest()).filter(|asked| *asked > 0.0);
-        let share = if face.alone {
-            asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10)
-        } else {
-            0.0
-        };
+        let further = if face.alone { 0 } else { 20 };
+        let share = asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10 + further);
         // What one round may add, so that a face with no enclosure at all ends.
         let most = 3 * self.list.len() + 1024;
         for pass in 0..=PASSES {
@@ -1655,7 +1682,8 @@ impl Panels {
         if self.list.iter().any(|panel| panel.values.is_none()) {
             return Err(Stop::Split);
         }
-        work.quadrature_dominates |= self.wide(0.0).contains(&true);
+        let least = if face.alone { 0.0 } else { share };
+        work.quadrature_dominates |= self.wide(least).contains(&true);
         Ok(())
     }
 
@@ -1771,7 +1799,7 @@ fn integrate_face(
         sums = full.unwrap();
     } else {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
-        let adapted = !rectangle && face.halves();
+
         for boundary in &face.boundaries {
             for arc in boundary {
                 if let Some(exact) = &arc.exact {
@@ -1813,7 +1841,8 @@ fn integrate_face(
                     }
                     continue;
                 }
-                if adapted {
+                let halved = face.halved(arc);
+                if halved && !rectangle {
                     continue;
                 }
                 for piece in arc.trace.as_ref().unwrap().pieces() {
@@ -1845,7 +1874,7 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values = if rectangle && face.halves() {
+                        let values = if halved {
                             compiled.boundary.whole_rectangle(piece, &a, &b, work)?
                         } else {
                             trace_panel(
@@ -1870,7 +1899,7 @@ fn integrate_face(
                 }
             }
         }
-        if adapted {
+        if !rectangle && face.halves() {
             panels.refine(face, compiled, depth, work)?;
             for panel in &panels.list {
                 let reversed = face.boundaries[panel.boundary][panel.arc].reversed;

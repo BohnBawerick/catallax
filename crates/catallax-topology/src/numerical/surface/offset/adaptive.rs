@@ -4,7 +4,7 @@
 
 use super::*;
 use catallax_trace::surface_eval::evaluate_simple;
-use catallax_trace::vector::Vector3;
+use catallax_trace::vector::{Vector2, Vector3};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 

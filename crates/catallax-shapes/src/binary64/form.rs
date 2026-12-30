@@ -1168,12 +1168,11 @@ impl SurfaceForm {
         })
     }
 
-    /// The half of a closed profile about a value, up to where it meets the axis it is
-    /// turned about on either side, where the other half gives the same points once
-    /// more, but for so many millimetres. It starts in the first turn. `None` for any
-    /// other surface.
-    pub fn half(&self, near: f64, at: f64) -> Option<[f64; 2]> {
-        let Self::Revolved(curve, f, None) = self else {
+    /// The side of a closed profile about a value: up to where it meets the axis it is
+    /// turned about on either side, but for so many millimetres. It starts in the first
+    /// turn. `None` where the profile does not go over its axis, and for any other surface.
+    pub fn side(&self, near: f64, at: f64) -> Option<[f64; 2]> {
+        let Self::Revolved(curve, _, None) = self else {
             return None;
         };
         let turn = curve.period()?;
@@ -1185,7 +1184,17 @@ impl SurfaceForm {
         }
         let first = curve.limits().map_or(0.0, |[first, _]| first);
         let by = ((low - first) / turn + 1e-12).floor() * turn;
-        let (low, high) = (low - by, high - by);
+        Some([low - by, high - by])
+    }
+
+    /// The [side](Self::side) of a closed profile about a value, where the other one gives
+    /// the same points once more.
+    pub fn half(&self, near: f64, at: f64) -> Option<[f64; 2]> {
+        let [low, high] = self.side(near, at)?;
+        let Self::Revolved(curve, f, None) = self else {
+            return None;
+        };
+        let turn = curve.period()?;
         let half = Self::Revolved(curve.clone(), *f, Some([low, high]));
         let all = half.all()?;
         [0.1, 0.25, 0.5, 0.75, 0.9]

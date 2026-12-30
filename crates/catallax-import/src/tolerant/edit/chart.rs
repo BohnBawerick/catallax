@@ -267,7 +267,7 @@ impl Chart {
                 at.push(out.uv(curve.point(*t), at.last().copied()));
             }
             if out.at_pole(at[0]) {
-                at[0][0] = at[1][0];
+                at[0] = out.uv(curve.point(t[0]), Some(at[1]));
             }
             let (_, du, dv) = surface.at(at[at.len() / 2]);
             out.scale[0] = out.scale[0].max(norm(du));
@@ -351,8 +351,14 @@ impl Chart {
 
     /// The parameters of a point, on the turn nearest another's.
     fn uv(&self, p: V, near: Option<Uv>) -> Uv {
-        // On a spline the point before leads to the next.
-        let seed = near.filter(|_| matches!(*self.surface, Surface::Patch(_)));
+        // On a spline the point before leads to the next. On a turned profile it
+        // tells which end is meant where both are one point of the axis.
+        let seed = near.filter(|_| {
+            matches!(
+                *self.surface,
+                Surface::Patch(_) | Surface::Revolution { .. }
+            )
+        });
         let uv = self.surface.foot_on(p, seed, 0.0).uv;
         near.map_or(uv, |near| {
             let uv = self.onto(uv, near);

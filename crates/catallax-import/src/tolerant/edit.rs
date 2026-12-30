@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_shapes::{ChartedSurface, Surface as Shape};
+use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
@@ -953,12 +953,15 @@ fn other_halves(
     }
     let geometry = own.model.geom();
     let halved = own.faces.iter().map(|(_, face)| {
-        matches!(
-            geometry.surface(own.model.face(*face).surface),
-            Shape::Charted(ChartedSurface::Revolved(turned)) if turned.part().is_some()
-        )
+        let form = geometry.surface_form(own.model.face(*face).surface, dec)?;
+        let SurfaceForm::Revolved(profile, axis, Some([low, high])) = form else {
+            return Ok(false);
+        };
+        let whole = SurfaceForm::Revolved(profile.clone(), *axis, None);
+        let half = whole.half(super::stored::HALVES_MM, 0.5 * (low + high));
+        Ok(half.is_some())
     });
-    let halved: Vec<bool> = halved.collect();
+    let halved = halved.collect::<Result<Vec<bool>, Refusal>>()?;
     if !halved.contains(&true) || halved.len() != solid.faces.len() {
         return Ok(None);
     }

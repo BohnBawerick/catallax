@@ -153,31 +153,108 @@ fn flattened(lean: f64, aside: f64) -> Vec<u8> {
     f.solid(&faces)
 }
 
-/// How near a point of a file comes to where its ball or cone closes.
-fn to_the_pole(file: &str, cone: bool, lean: f64) -> f64 {
-    let up = [lean, 0.7 * lean, 1.0];
-    let long = up.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let pole = if cone {
-        [0.0, 0.0, HEIGHT]
+/// The entities of a file by their numbers.
+fn entities(file: &str) -> BTreeMap<&str, &str> {
+    (file.split(";\n"))
+        .filter_map(|line| line.trim().strip_prefix('#')?.split_once('='))
+        .map(|(id, body)| (id.trim(), body.trim()))
+        .collect()
+}
+
+/// The entities that one names, in order.
+fn refs<'a>(entities: &BTreeMap<&str, &'a str>, id: &str) -> Vec<&'a str> {
+    let ends = |c: char| !c.is_ascii_digit();
+    let parts = entities[id].split('#').skip(1);
+    parts.filter_map(|part| part.split(ends).next()).collect()
+}
+
+/// The coordinates of a point or a direction.
+fn numbers(entities: &BTreeMap<&str, &str>, id: &str) -> P {
+    let (_, inside) = entities[id].rsplit_once('(').unwrap();
+    let found: Vec<f64> = (inside.trim_end_matches(')').split(','))
+        .map(|x| x.trim().parse().unwrap())
+        .collect();
+    found.try_into().unwrap()
+}
+
+fn less(a: P, b: P) -> P {
+    [0, 1, 2].map(|i| a[i] - b[i])
+}
+
+fn long(a: P) -> f64 {
+    a.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+/// How far a point is along a unit direction, and how far out of the line of it.
+fn along(p: P, way: P) -> [f64; 2] {
+    let far = (0..3).map(|i| p[i] * way[i]).sum::<f64>();
+    [far, long(less(p, way.map(|x| far * x)))]
+}
+
+/// The first point that a shape names, its first direction at length one, and its sizes.
+fn placed(entities: &BTreeMap<&str, &str>, id: &str) -> (P, P, Vec<f64>) {
+    let own = refs(entities, id);
+    let at = if entities[own[0]].starts_with("AXIS2") {
+        refs(entities, own[0])
     } else {
-        up.map(|x| x * RADIUS / long)
+        // A line has a point and a vector.
+        vec![own[0], refs(entities, own[1])[0]]
     };
-    let pole = turned(pole);
-    let points = file.split("CARTESIAN_POINT").skip(1).filter_map(|entity| {
-        let numbers = entity
-            .split(['(', ')'])
-            .find(|part| part.matches(',').count() == 2)?;
-        let at: Vec<f64> = (numbers.split(','))
-            .filter_map(|x| x.trim().parse().ok())
-            .collect();
-        (at.len() == 3).then(|| {
-            (0..3)
-                .map(|i| (at[i] - pole[i]).powi(2))
-                .sum::<f64>()
-                .sqrt()
-        })
-    });
-    points.fold(f64::INFINITY, f64::min)
+    let (o, z) = (numbers(entities, at[0]), numbers(entities, at[1]));
+    let (_, inside) = entities[id].trim_end_matches(')').split_once('#').unwrap();
+    let sizes = inside.split(',').filter_map(|x| x.trim().parse().ok());
+    (o, z.map(|x| x / long(z)), sizes.collect())
+}
+
+/// How near a corner of a file comes to where its own ball or cone closes.
+fn to_the_pole(file: &str) -> f64 {
+    let entities = entities(file);
+    let mut poles: Vec<P> = Vec::new();
+    for (id, body) in &entities {
+        let ball = body.starts_with("SPHERICAL_SURFACE");
+        if ball || body.starts_with("CONICAL_SURFACE") {
+            let (o, z, sizes) = placed(&entities, id);
+            let ends = match sizes[..] {
+                [.., r] if ball => vec![r, -r],
+                [.., r, angle] => vec![-r / angle.tan()],
+                _ => panic!("{body}"),
+            };
+            poles.extend(ends.iter().map(|far| [0, 1, 2].map(|i| o[i] + far * z[i])));
+        }
+    }
+    assert!(!poles.is_empty(), "no ball and no cone");
+    (entities.iter())
+        .filter(|(_, body)| body.starts_with("VERTEX_POINT"))
+        .map(|(id, _)| numbers(&entities, refs(&entities, id)[0]))
+        .flat_map(|p| poles.iter().map(move |pole| long(less(p, *pole))))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// How far a corner of a file is from the circles and lines of its own edges, at most.
+fn off_its_edges(file: &str) -> f64 {
+    let entities = entities(file);
+    let mut most = 0.0_f64;
+    for (id, _) in (entities.iter()).filter(|(_, body)| body.starts_with("EDGE_CURVE")) {
+        let own = refs(&entities, id);
+        let mut curve = own[2];
+        if entities[curve].contains("_CURVE") {
+            curve = refs(&entities, curve)[0];
+        }
+        let round = entities[curve].starts_with("CIRCLE");
+        assert!(round || entities[curve].starts_with("LINE"), "{curve}");
+        let (o, z, sizes) = placed(&entities, curve);
+        for corner in &own[..2] {
+            let p = numbers(&entities, refs(&entities, corner)[0]);
+            let [far, out] = along(less(p, o), z);
+            let off = if round {
+                far.hypot(out - sizes.last().unwrap())
+            } else {
+                out
+            };
+            most = most.max(off);
+        }
+    }
+    most
 }
 
 fn opened(bytes: &[u8]) -> OpenedStep {
@@ -199,15 +276,8 @@ fn weight(opened: &OpenedStep) -> [f64; 2] {
 /// The edges on curved faces of a file that have no curve of their own in the
 /// parameters of the face, and the seams that have one curve twice.
 fn unplaced(file: &str) -> Vec<String> {
-    let entities: BTreeMap<&str, &str> = (file.split(";\n"))
-        .filter_map(|line| line.trim().strip_prefix('#')?.split_once('='))
-        .map(|(id, body)| (id.trim(), body.trim()))
-        .collect();
-    let refs = |id: &str| -> Vec<&str> {
-        let ends = |c: char| !c.is_ascii_digit();
-        let parts = entities[id].split('#').skip(1);
-        parts.filter_map(|part| part.split(ends).next()).collect()
-    };
+    let entities = entities(file);
+    let refs = |id: &str| refs(&entities, id);
     let is = |id: &str, kind: &str| entities[id].starts_with(kind);
     let mut wrong = Vec::new();
     for (face, _) in entities
@@ -285,11 +355,17 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
             let text = std::str::from_utf8(&bytes).unwrap();
             let wrong = unplaced(text);
             assert!(wrong.is_empty(), "{name}: {wrong:?}");
-            let off = to_the_pole(text, cone, lean);
-            assert!(
-                off <= 1e-6,
-                "{name}: the face is not open at its pole, {off} mm off"
-            );
+            let off = off_its_edges(text);
+            assert!(off <= 1e-6, "{name}: a corner is {off} mm off its edges");
+            // A ball may be written about another axis than it was read with, and then has
+            // no corner at a pole.
+            if matches!(kind, "half ball" | "cone") {
+                let off = to_the_pole(text);
+                assert!(
+                    off <= 1e-6,
+                    "{name}: the face is not open at its pole, {off} mm off"
+                );
+            }
             let again = weight(&opened(&bytes))[0];
             assert!(
                 (again - volume).abs() <= 1e-6 * truth,
@@ -350,8 +426,8 @@ fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
     );
     let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
     let bytes = saved.bytes;
-    let off = to_the_pole(std::str::from_utf8(&bytes).unwrap(), false, 0.0);
-    assert!(off <= 1e-6, "the corner is {off} mm off");
+    let off = off_its_edges(std::str::from_utf8(&bytes).unwrap());
+    assert!(off <= 1e-6, "the corner is {off} mm off its edges");
 }
 
 /// How far the axis of the one ball in a file goes along the axis that it was made with.

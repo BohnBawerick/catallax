@@ -1836,9 +1836,13 @@ impl Surface {
         match self {
             Self::Plane(_) | Self::Patch(_) => [None, None],
             Self::Torus { .. } => [Some(TAU), Some(TAU)],
-            // An arc that is no whole turn has two ends.
-            Self::Revolution { curve, range, .. } => {
-                let whole = |turn: &f64| range[1] - range[0] >= turn * (1.0 - 1e-9);
+            // An arc that is no whole turn has two ends, and so has a turn that
+            // starts on the axis: the surface comes to a point there, and what
+            // is past the point is its other side.
+            Self::Revolution { curve, range, f } => {
+                let whole = |turn: &f64| {
+                    range[1] - range[0] >= turn * (1.0 - 1e-9) && !on_axis(curve, f, range[0])
+                };
                 [Some(TAU), curve.period().filter(whole)]
             }
             _ => [Some(TAU), None],
@@ -2185,7 +2189,17 @@ impl Surface {
         // A range of no length is one point.
         let l = f.local(p);
         let (angle, out) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
-        let v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
+        let mut v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
+        // A profile that starts and ends at one point of the axis has that point
+        // at both ends, and it is at the one that the search comes from.
+        if let Some(seed) = seed {
+            const ONE: f64 = 1e-7;
+            let off = |v: f64| dist(curve.point(v), f.point([0.0, 0.0, l[2]]));
+            let late = |v: f64| v > 0.5 * (range[0] + range[1]);
+            if out < ONE && late(v) != late(seed[1]) && range.iter().all(|v| off(*v) < ONE) {
+                v = range[usize::from(late(seed[1]))];
+            }
+        }
         let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
         let (at, slope) = curve.at(v);
         let mut m = f.local(at);

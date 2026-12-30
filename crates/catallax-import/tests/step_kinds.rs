@@ -467,6 +467,23 @@ fn a_part_of_a_ring_without_edges_is_that_part() {
         for (found, expected) in tube.iter().zip(expected) {
             assert!((found - expected).abs() < 1e-12, "{}: {tube:?}", way.name);
         }
+        // Its two sides are not one shape, so a mark that is wrong for the part that is
+        // meant is a wrong mark, and not the other side's.
+        assert!(opened.turned_faces(0).is_empty(), "{}", way.name);
+        let marked = String::from_utf8(way.source.clone()).unwrap();
+        let (before, after) = marked.split_once("=ADVANCED_FACE(").unwrap();
+        let (face, rest) = after.split_once(");").unwrap();
+        let other = match face.strip_suffix(".T.") {
+            Some(face) => format!("{face}.F."),
+            None => format!("{}.T.", face.strip_suffix(".F.").unwrap()),
+        };
+        let wrong = format!("{before}=ADVANCED_FACE({other});{rest}");
+        assert_eq!(
+            open(wrong.as_bytes()).turned_faces(0).len(),
+            1,
+            "{}",
+            way.name
+        );
     }
 }
 

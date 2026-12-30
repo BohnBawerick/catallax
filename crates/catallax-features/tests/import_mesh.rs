@@ -484,7 +484,13 @@ fn missing_or_changed_bytes_are_recipe_errors_and_zero_scale_is_impossible() {
     let wrong = evaluate_with_files(&saved, &files, &mut Decider::default()).unwrap_err();
     assert!(wrong.to_string().contains("sha256 mismatch"), "{wrong}");
     let zero = build_posed(&bytes, "0", ["1", "0", "0", "0"], ["0", "0", "0"]).unwrap_err();
-    assert!(zero.to_string().contains("import.mesh-scale"), "{zero}");
+    assert!(
+        matches!(
+            &zero,
+            BuildError::Geometry { refusal, .. } if refusal.code == "import.mesh-scale"
+        ),
+        "{zero}"
+    );
 }
 
 #[test]

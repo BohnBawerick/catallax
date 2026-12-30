@@ -161,7 +161,11 @@ fn contact_overlap_and_duplicate_material_refuse() {
         let error = evaluate_with_files(&recipe(text.as_bytes()), &files, &mut Decider::default())
             .unwrap_err();
         assert!(
-            error.to_string().contains("import.multisolid-separation"),
+            matches!(
+                &error,
+                catallax_features::BuildError::Geometry { refusal, .. }
+                    if refusal.code == "import.multisolid-separation"
+            ),
             "{error}"
         );
     }
@@ -425,7 +429,11 @@ fn curved_contact_overlap_and_containment_refuse() {
         let error =
             evaluate_with_files(&recipe(&bytes), &files, &mut Decider::default()).unwrap_err();
         assert!(
-            error.to_string().contains("import.multisolid-separation"),
+            matches!(
+                &error,
+                catallax_features::BuildError::Geometry { refusal, .. }
+                    if refusal.code == "import.multisolid-separation"
+            ),
             "{offset}: {error}"
         );
     }

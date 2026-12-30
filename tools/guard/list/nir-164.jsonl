@@ -1,0 +1,13 @@
+{"part":"nir-164","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-TL-212R_Tail_tip_1_enamel.step","sha256":"ca777c7771fa989497af239bd6c9ceb8ef8bd19c1f3d93a6e25f7f2bc89b8a62","chord":"0.0092","seconds":4,"cpu":2.7,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":286.5631000692007,"within":11.459168720586034,"file":286.6938784},"truth":286.6938784,"truth_by":"occt"}
+
+{"part":"nir-164","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["-11.526831","42.418255","180.331876"]},"size":["4.9","30","35"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":283.9890088476147,"within":11.402328077810651,"file":284.1117281},"truth":284.1117544,"truth_by":"occt"}
+
+{"part":"nir-164","step":"hole","do":[{"at":[{"direction":["-0.992839","0.011949","-0.118865"],"id":"a","point":["-8.351262","26.705354","197.992946"]}],"depth":"through","diameter":"0.46","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":286.3958219328255,"within":11.466285502067993,"file":286.515797},"truth":286.5158148,"truth_by":"occt"}
+
+{"part":"nir-164","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#3693"}},"step":"part"}}],"thickness":"1.8"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"nir-164","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":286.5631000692351,"within":11.459168721831661,"file":286.6938827},"truth":286.6938784,"truth_by":"occt"}
+
+{"part":"nir-164","step":"move","do":{"body":0,"by":"1.8","face":"#3693"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":298.2386806354676,"within":11.907788411661851,"file":298.3718195},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"nir-164","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#3693"}},"step":"part"},{"role":{"imported":{"key":"#3728"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.51"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

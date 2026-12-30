@@ -1,0 +1,13 @@
+{"part":"aut-003","step":"open","url":"https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/chassis.step","sha256":"dc7a4f4c8c086c8a8cbdaec0d8b8b2315e244900157690f2fcea9d85504514de","chord":"0.017","seconds":16,"cpu":12.7,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":56840.25702661487,"within":696.534126617778,"file":56842.38756},"truth":56842.38758,"truth_by":"occt"}
+
+{"part":"aut-003","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["16.56","15.84","31.056985"]},"size":["69","41","25"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":55685.96943515016,"within":682.6995012371875,"file":55687.53722},"truth":55687.53723,"truth_by":"occt"}
+
+{"part":"aut-003","step":"hole","do":[{"at":[{"direction":["-0","0","1"],"id":"a","point":["-46.685332","5.495538","-3.363165"]}],"depth":"through","diameter":"14","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":56272.42099408122,"within":693.0364184622991,"file":56273.9643},"truth":56273.96505,"truth_by":"occt"}
+
+{"part":"aut-003","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#5617"}},"step":"part"}}],"thickness":"3.4"}],"answer":{"code":"tolerant.too-thick","is":"refused"}}
+
+{"part":"aut-003","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":56840.44196471211,"within":696.5359362246292,"file":56842.38758},"truth":56842.38758,"truth_by":"occt"}
+
+{"part":"aut-003","step":"move","do":{"body":0,"by":"3.4","face":"#5617"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"aut-003","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#4710"}},"step":"part"},{"role":{"imported":{"key":"#6072"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.92"}],"answer":{"code":"fillet.tolerant-end","is":"refused"}}

@@ -1,0 +1,13 @@
+{"part":"d-plate-1","step":"open","file":"tools/guard/parts/d-plate-1.step","chord":"0.005","seconds":3,"cpu":1.6,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":6000.0,"within":15.500316015644621,"file":6000.0},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-1","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["34.8","23.6","13.1"]},"size":["20","15","2.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5670.768000000001,"within":15.500315689784927,"file":5670.768},"truth":5670.766104,"truth_by":"occt"}
+
+{"part":"d-plate-1","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["16.666667","20","16.004988"]}],"depth":"through","diameter":"4.2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5930.7348397502665,"within":15.691648397718936,"file":5930.727866},"truth":5930.727882,"truth_by":"occt"}
+
+{"part":"d-plate-1","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1742"}},"step":"part"}}],"thickness":"1"}],"answer":{"code":"tolerant.level-edge","is":"refused"},"truth":1744.672589,"truth_by":"occt","why":"The outside volume is computed anew by the judge as merge request 979 left it, which settles its two measurements by a third."}
+
+{"part":"d-plate-1","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6000,"within":15.500316019016928,"file":6000},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-1","step":"move","do":{"body":0,"by":"1","face":"#1742"},"answer":{"code":"direct.support-family","is":"refused"},"truth":7202.768496,"truth_by":"occt"}
+
+{"part":"d-plate-1","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1646"}},"step":"part"},{"role":{"imported":{"key":"#1742"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.84"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5993.934176576042,"within":15.438697910479204,"file":5993.943094},"truth":5993.943181,"truth_by":"occt","why":"The saved file holds the volume the kernel states. The older reading was from before merge request 979 taught the judge to settle its two measurements by a third."}

@@ -1,0 +1,13 @@
+{"part":"d-plate-2","step":"open","file":"tools/guard/parts/d-plate-2.step","chord":"0.005","seconds":3,"cpu":1.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":5999.999999999981,"within":15.507585205127592,"file":6000.0},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["34.8","23.6","12.847425"]},"size":["20","15","2.8"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5627.001752278052,"within":15.50758483745698,"file":5627.001804},"truth":5627.001818,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"hole","do":[{"at":[{"direction":["0","-1","-0"],"id":"a","point":["16.666667","36.006397","12.5"]}],"depth":"through","diameter":"2.6","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5840.785158356104,"within":16.679634993284683,"file":5840.721298},"truth":5840.721253,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1646"}},"step":"part"}}],"thickness":"1"}],"answer":{"code":"tolerant.level-edge","is":"refused"},"truth":2695.448053,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5999.9999999999845,"within":15.507585208503002,"file":6000},"truth":6000,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"move","do":{"body":0,"by":"1","face":"#1646"},"answer":{"code":"direct.support-family","is":"refused"},"truth":6200,"truth_by":"occt"}
+
+{"part":"d-plate-2","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1533"}},"step":"part"},{"role":{"imported":{"key":"#1646"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.84"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":5999.241711102899,"within":15.497051953502593,"file":5999.242892},"truth":5999.242947,"truth_by":"occt"}

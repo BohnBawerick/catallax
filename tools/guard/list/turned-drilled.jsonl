@@ -1,0 +1,19 @@
+{"part":"turned-drilled","step":"open","file":"tools/guard/parts/turned-drilled.step","chord":"0.0031","seconds":7,"cpu":5.0,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":3622.568968456497,"within":4.636192411806954,"file":3622.682569},"truth":3622.682569,"truth_by":"occt"}
+
+{"part":"turned-drilled","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["2.4","2.4","7.44"]},"size":["10","10","6"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":3454.9485987566777,"within":4.689277034594636,"file":3455.002079},"truth":3455.034449,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+
+{"part":"turned-drilled","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["6.666416","-0.040905","-0.614492"]}],"depth":"through","diameter":"0.15","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3622.358276161423,"within":4.653586047262043,"file":3622.436971},"truth":3622.473433,"truth_by":"occt"}
+
+{"part":"turned-drilled","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#45"}},"step":"part"}}],"thickness":"0.61"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":690.7757458559585,"within":7.138923937003539,"file":690.800347},"why":"opening proves a solid exact only where that takes little, and the rest on request"}
+
+{"part":"turned-drilled","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3622.568973983567,"within":4.636192405764915,"file":3622.649029},"truth":3622.682569,"truth_by":"occt"}
+
+{"part":"turned-drilled","step":"move","do":{"body":0,"by":"0.61","face":"#45"},"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":3814.1832467845916,"within":4.754995111682816,"file":3814.286181},"truth":3814.321754,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+
+{"part":"turned-drilled","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#65"}},"step":"part"},{"role":{"imported":{"key":"#77"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.51"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":3619.057227139619,"within":4.592907080018783,"file":3619.181837},"truth":3619.219411,"truth_by":"occt"}
+
+{"part":"turned-drilled","step":"wall0","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[]}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":1356.4260099247101,"within":8.426452084853826,"file":1356.480957},"why":"opening proves a solid exact only where that takes little, and the rest on request"}
+
+{"part":"turned-drilled","step":"wall1","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[{"near":["6","0","12"]}]}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":2,"volume":1140.4512132715608,"within":7.330827897465685,"file":1140.496463},"why":"opening proves a solid exact only where that takes little, and the rest on request"}
+
+{"part":"turned-drilled","step":"wall2","do":[{"id":"wall","op":"offset","body":"part","distance":"1"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":5235.327183649658,"within":5.37883339204149,"file":5235.805059},"why":"opening proves a solid exact only where that takes little, and the rest on request"}

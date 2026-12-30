@@ -1,0 +1,13 @@
+{"part":"pole-ndome_t30_b0.01_cap","step":"open","file":"tools/guard/parts/pole-ndome_t30_b0.01_cap.step","chord":"0.0015","seconds":7,"cpu":3.0,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":63.72576218076632,"within":0.2604920002711632,"file":63.78322593},"truth":63.78322609,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["5.046379","2.928698","5.115755"]},"size":["4.5","5.2","2.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":63.71813644957218,"within":0.260609959305963,"file":63.77543966},"truth":63.7754398,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"hole","do":[{"at":[{"direction":["0.46053","0.194709","0.866025"],"id":"a","point":["1.074762","0.848854","5.912309"]}],"depth":"through","diameter":"0.073","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":63.72251111814333,"within":0.2607482123891252,"file":63.7799472},"truth":63.77994735,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#1202"}},"step":"part"}}],"thickness":"0.29"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":23.31561615219063,"within":0.26734613377194777,"file":23.32665852}}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":63.725762180774,"within":0.26049200044483506,"file":63.78322593},"truth":63.78322609,"truth_by":"occt"}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"move","do":{"body":0,"by":"0.29","face":"#1202"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"pole-ndome_t30_b0.01_cap","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#1202"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.24"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":59.37738380105931,"within":0.20672003193262614,"file":59.42942915}}

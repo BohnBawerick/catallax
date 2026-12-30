@@ -1,0 +1,9 @@
+{"part":"g-twoballs-3-subtract","step":"open","file":"tools/guard/parts/g-twoballs-3-subtract.step","work":100000000,"chord":"0.0021","seconds":9,"cpu":1.7,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":904.2747117213787,"within":1.7184154171552815,"file":904.7786842},"truth":904.7786842,"truth_by":"occt"}
+
+{"part":"g-twoballs-3-subtract","step":"cut","do":[{"id":"tool0","op":"sphere","radius":"3","pose":{"rotation":["1","0","0","0"],"translation":["0","0","6"]}},{"id":"cut0","op":"boolean","kind":"subtract","target":"part","tool":"tool0"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":858.3823616287644,"within":1.7720099328837158,"file":858.8329046},"truth":858.8328917,"truth_by":"occt"}
+
+{"part":"g-twoballs-3-subtract","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["0","0","6.415692"]}],"depth":"through","diameter":"1.7","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":877.1616318326949,"within":1.0734296393268263,"file":877.6758511},"truth":877.6781974,"truth_by":"occt"}
+
+{"part":"g-twoballs-3-subtract","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"0.42"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":176.92686686496523,"within":1.7712315125322222,"file":177.0132495},"truth":177.0136161,"truth_by":"occt"}
+
+{"part":"g-twoballs-3-subtract","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":904.2382459151984,"within":1.7183481650547536,"file":904.778709},"truth":904.7786842,"truth_by":"occt"}

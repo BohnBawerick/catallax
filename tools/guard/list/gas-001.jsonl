@@ -1,0 +1,13 @@
+{"part":"gas-001","step":"open","url":"https://raw.githubusercontent.com/mwolf1989/gastrogarden/0b6fcb41eaeca883e39bb74b3f93f7eaafd6bc2c/3d-druck/quelle_gn1_6/step/gn1_6_apple.step","sha256":"b368e7952bff67114a9905f6510da00ebf999549d112b701523701fcdb7ca04f","chord":"0.047","seconds":82,"cpu":61.6,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":36,"volume":1612223.1650839276,"within":35131.428110918016,"file":1612413.171},"truth":1612413.226,"truth_by":"occt"}
+
+{"part":"gas-001","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["24.24","36.2","229.5"]},"size":["100","110","190"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":33,"volume":1587974.1265499943,"within":34092.54276748812,"file":1588107.036},"truth":1588107.124,"truth_by":"occt"}
+
+{"part":"gas-001","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["-1.666667","65","-9.497979"]}],"depth":"through","diameter":"21","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":36,"volume":1605748.8569001786,"within":34861.45907880784,"file":1605919.34},"truth":1605919.429,"truth_by":"occt"}
+
+{"part":"gas-001","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#6390"}},"step":"part"}}],"thickness":"9.5"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"gas-001","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":36,"volume":1612234.06978244,"within":35131.73483604598,"file":1612413.137},"truth":1612413.226,"truth_by":"occt"}
+
+{"part":"gas-001","step":"move","do":{"body":0,"by":"9.5","face":"#6390"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1017114.1817221219,"within":11588.059011804738,"file":1017119.632},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"gas-001","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#27939"}},"step":"part"},{"role":{"imported":{"key":"#27952"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3.5"}],"answer":{"code":"fillet.radius-too-large","is":"refused"}}

@@ -297,7 +297,7 @@ impl EditSolid {
                 solid::Read::new(&all.solid, dec)?.bounds,
                 solid::Read::new(&other.solid, dec)?.bounds,
             ];
-            let reach = 1e-6 + all.tolerance_mm() + other.tolerance_mm();
+            let reach = 1e-6 + all.solid.tolerance() + other.solid.tolerance();
             if bounds[0].grown(reach).meets(&bounds[1]) {
                 all = all.boolean_unjudged(other, BooleanKind::Unite, dec)?;
                 met = true;
@@ -611,9 +611,10 @@ impl EditSolid {
         self.solid.weigh(within, dec)
     }
 
-    /// The largest tolerance stored on the body, in millimetres.
+    /// How far the body may be from the part it stands for, in millimetres: its largest
+    /// tolerance, or how far healing moved a corner of it where that is more.
     pub fn tolerance_mm(&self) -> f64 {
-        self.solid.tolerance()
+        self.solid.known_to()
     }
 
     /// The origins of each face.
@@ -818,8 +819,18 @@ fn opened_body(
         .iter()
         .map(|(name, face)| (*face, name.as_str()))
         .collect();
-    let named = |face: FaceId| origin(names[&face]);
+    // The solid's faces come in the order they are named in.
+    let order = std::cell::RefCell::new(Vec::new());
+    let named = |face: FaceId| {
+        order.borrow_mut().push(face);
+        origin(names[&face])
+    };
     let mut solid = taken::taken(&filled.model, filled.body, &named, dec)?;
+    let faces = filled.faces.iter().map(|(_, face)| *face);
+    let moved: BTreeMap<FaceId, f64> = faces.zip(filled.moved.iter().copied()).collect();
+    for (face, id) in solid.faces.iter_mut().zip(order.into_inner()) {
+        face.moved = moved[&id];
+    }
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
     if opened.sides_unread(index) {
@@ -854,7 +865,7 @@ pub struct IgesAppearance {
 }
 
 /// Writes every body of an opened file as IGES, with the widest of its stored
-/// tolerances and its measured gaps as the file's resolution. The geometry is
+/// tolerances, its measured gaps and what healing moved as the file's resolution. The geometry is
 /// written in binary64 as read, and
 /// the file says that its deviation is not established; use
 /// [`catallax_iges::write_iges_styled`] for a body with an exact model.
@@ -882,7 +893,7 @@ pub fn write_iges<W: std::io::Write>(
             &|name| appearance.faces.get(name).cloned(),
             dec,
         )?;
-        tolerance = tolerance.max(solid.tolerance()).max(gap);
+        tolerance = tolerance.max(solid.known_to()).max(gap);
         bodies.push(body);
     }
     catallax_iges::tolerant::write(&bodies, tolerance, out)

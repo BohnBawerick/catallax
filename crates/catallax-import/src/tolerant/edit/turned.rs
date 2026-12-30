@@ -629,6 +629,7 @@ mod tests {
                     points: Vec::new(),
                     origins: Vec::new(),
                     tol: 0.0,
+                    moved: 0.0,
                     body: 0,
                 };
                 let strip = |surface: &Surface, t: f64| surface.point([0.7, t]);

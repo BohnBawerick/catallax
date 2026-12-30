@@ -11,6 +11,11 @@
 //! and a cut level with it finds the corners on one side of the cut and the flat on the
 //! other. So the lines go with the corners: an edge of two flats is where they meet, and
 //! that is the line between its two corners.
+//!
+//! Which of the two the part has, the corner or its flats, the file does not say. So a
+//! corner keeps how far it went, each face the most of its corners, and the weight, a
+//! saved copy and every result say it. It is no gap: the flats and their edges meet
+//! exactly now, and nothing that is told by a gap is told by it.
 
 use catallax_numbers::Sign;
 
@@ -45,7 +50,7 @@ pub(super) fn place(
             }
         }
     }
-    let cap = &body.options.maximum_mm;
+    let limit = body.options.maximum_mm.to_f64_nearest();
     let mut places = BTreeMap::new();
     for (vertex, (faces, straight)) in at.iter().enumerate() {
         let written = &body.vertices[vertex].source.point;
@@ -62,12 +67,13 @@ pub(super) fn place(
             continue;
         };
         dec.charge_work(27)?;
-        let Some(place) = meeting(&flats) else {
+        let Some(place) = meeting(&flats).and_then(|place| plain(&place)) else {
             continue;
         };
-        let squared = distance_squared(&place, written, dec)?;
-        if squared <= cap * cap {
-            places.insert(vertex, (place, distance_upper(&squared, cap, dec)?));
+        let moved = distance(&place, written);
+        if moved <= limit {
+            let moved = Rational::from_f64_exact(moved).expect("a finite distance");
+            places.insert(vertex, (place, moved));
         }
     }
     // An edge that the moves would turn round, or leave without length, or whose line
@@ -90,7 +96,6 @@ pub(super) fn place(
         let far = dot(&across, &across).to_f64_nearest();
         far > by * by * dot(along, along).to_f64_nearest()
     };
-    let limit = cap.to_f64_nearest();
     loop {
         let mut kept = Vec::new();
         for edge in body.edges.iter().filter(|edge| moves(&places, edge)) {
@@ -131,6 +136,7 @@ pub(super) fn place(
         edge.source_range = None;
     }
     for (vertex, (place, moved)) in places {
+        body.vertices[vertex].moved_mm = moved.clone();
         let source = &mut body.vertices[vertex].source;
         source.point = place;
         plan.changes.push(HealingChange::CornerPlaced {
@@ -149,6 +155,25 @@ fn off(corner: &Vec3, flat: &Placement) -> bool {
     let sum = |of: &dyn Fn(usize) -> f64| (0..3).map(of).sum::<f64>();
     let miss = sum(&|i| axis[i] * (corner[i] - origin[i]));
     miss.abs() > ROUNDING * sum(&|i| axis[i] * axis[i]).sqrt()
+}
+
+/// The nearest place in binary64. Where three flats with short directions meet is a
+/// fraction of some hundred digits, and each step on the body would pay for them: to say
+/// how far fifty corners went took more than opening a file may take. A body whose corner
+/// was moved is known no better than it moved, so nothing asks for the digits.
+fn plain(place: &Vec3) -> Option<Vec3> {
+    let [x, y, z] = place
+        .each_ref()
+        .map(|value| Rational::from_f64_exact(value.to_f64_nearest()));
+    Some([x?, y?, z?])
+}
+
+/// How far two places are apart at most, with what binary64 loses in it.
+fn distance(a: &Vec3, b: &Vec3) -> f64 {
+    let [a, b] = [a, b].map(|p| p.each_ref().map(Rational::to_f64_nearest));
+    let far = (0..3).fold(0.0, |far, i| libm::hypot(far, a[i] - b[i]));
+    let size = a.iter().chain(&b).fold(far, |most, x| most.max(x.abs()));
+    far + 8.0 * f64::EPSILON * size
 }
 
 /// The one point that three or more flats have in common.

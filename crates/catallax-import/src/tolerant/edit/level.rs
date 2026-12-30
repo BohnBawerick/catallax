@@ -1270,6 +1270,7 @@ impl Build<'_> {
             points,
             origins,
             tol: 0.0,
+            moved: self.read.solid.faces[over].moved,
             body: self.read.solid.faces[over].body,
         });
         self.out.faces.len() - 1

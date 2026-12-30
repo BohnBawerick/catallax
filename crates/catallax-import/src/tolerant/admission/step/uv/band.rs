@@ -413,7 +413,7 @@ impl Writer<'_> {
     /// latitude about 1e-8 off. A reader that projects the rim's curve again
     /// puts the rim on the foot point's latitude, off the ends the cut was
     /// given, and the band's wire then crosses itself beside the vertex.
-    /// Newton steps on the sampled surface stop on the step size instead.
+    /// The nearest place of the surface is on that latitude to rounding.
     /// `None` keeps the sampled ends.
     fn rim_corner(
         &self,
@@ -444,10 +444,9 @@ impl Writer<'_> {
         Ok(moved.then(|| pair.map(|end| [end[0], latitude])))
     }
 
-    /// The surface foot point of the start of a closed rim's 3D curve, found
-    /// by Newton steps on the sampled surface from `start`, with the surface
-    /// speeds there and the length scale of the point. `None` where the steps
-    /// do not settle near `start`.
+    /// The surface foot point of the start of a closed rim's 3D curve, looked
+    /// for from `start`, with the surface speeds there and the length scale of
+    /// the point. `None` where it is not near `start`.
     pub(super) fn rim_foot(
         &self,
         surface: &NativeSurface,
@@ -461,63 +460,24 @@ impl Writer<'_> {
             return Ok(None);
         };
         let target = native.sample(trim.samples[0].curve, dec)?.point_mm;
-        let at = |uv: Uv, dec: &mut Decider| -> Result<Option<Point>, Error> {
-            match surface
-                .location(uv)
-                .and_then(|location| surface.sample(location, dec))
-            {
-                Ok(sample) => Ok(Some(sample.point_mm)),
-                Err(error) if crate::tolerant::native::control(&error) => Err(error),
-                Err(_) => Ok(None),
-            }
-        };
-        let mut uv = start;
-        let mut settled = false;
-        let mut speeds = [0.; 2];
         let scale = target
             .iter()
             .fold(1_f64, |scale, value| scale.max(value.abs()));
-        let dot = |a: &Point, b: &Point| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
-        for _ in 0..8 {
-            let Some(point) = at(uv, dec)? else {
-                return Ok(None);
-            };
-            let residual: Point = std::array::from_fn(|axis| point[axis] - target[axis]);
-            let mut jacobian = [[0.; 3]; 2];
-            for (axis, column) in jacobian.iter_mut().enumerate() {
-                let step = 1e-6 * uv[axis].abs().max(1.);
-                let mut ahead = uv;
-                let mut behind = uv;
-                ahead[axis] += step;
-                behind[axis] -= step;
-                let (Some(a), Some(b)) = (at(ahead, dec)?, at(behind, dec)?) else {
-                    return Ok(None);
-                };
-                *column = std::array::from_fn(|k| (a[k] - b[k]) / (2. * step));
-            }
-            let [su, sv] = &jacobian;
-            let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
-            let (g, h) = (dot(su, &residual), dot(sv, &residual));
-            let determinant = a * c - b * b;
-            if !(determinant.is_finite() && determinant > 1e-12 * a * c) {
-                return Ok(None);
-            }
-            speeds = [a.sqrt(), c.sqrt()];
-            let delta = [(b * h - c * g) / determinant, (b * g - a * h) / determinant];
-            uv = [uv[0] + delta[0], uv[1] + delta[1]];
-            // Stop on the step's size in space: a parameter step alone never
-            // settles where the surface moves little along that parameter.
-            let moved: Point = std::array::from_fn(|k| delta[0] * su[k] + delta[1] * sv[k]);
-            if dot(&moved, &moved).sqrt() <= 1e-12 * scale {
-                settled = true;
-                break;
-            }
-        }
+        let Ok(seed) = surface.location(start) else {
+            return Ok(None);
+        };
+        let found = match surface.project(target, Some(seed), dec) {
+            Ok(found) => found,
+            Err(error) if crate::tolerant::native::control(&error) => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        let uv = found.location.parameters;
+        let speeds = surface.speeds(found.location, dec)?;
         let near = uv
             .iter()
             .zip(start)
             .all(|(a, b)| (a - b).abs() <= 1e-6 * period.max(b.abs()).max(1.));
-        if !settled || !near || !uv.iter().all(|value| value.is_finite()) {
+        if !found.settled || !near || !uv.iter().all(|value| value.is_finite()) {
             return Ok(None);
         }
         Ok(Some((uv, speeds, scale)))

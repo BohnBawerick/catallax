@@ -81,21 +81,13 @@ STAYS = {
     "catallax-import/src/tolerant/edit/series.rs": ("powers of a series", "bernstein"),
     "catallax-shapes/src/curve_offset.rs": ("exact spans of an offset", "bernstein"),
     "catallax-shapes/src/spline_fillet/cut_curve.rs": ("where to cut, then proved", "bernstein"),
-    # The middle of a rolling ball beside a rim or a saddle, which is no spline
-    # and has no evaluator: the best of many places, closed in on.
-    "catallax-field/src/rolling_region/rim.rs": ("a rolling ball's middle", "nearest"),
-    "catallax-field/src/rolling_region/saddle.rs": ("a rolling ball's middle", "nearest"),
-    "catallax-field/src/rolling_region/seam.rs": ("a rolling ball's middle", "nearest"),
     # Halves an edge to where its own foot crosses a knot line of a face.
     "catallax-import/src/tolerant/edit/level.rs": ("the knot lines an edge crosses", "stops"),
     # Steps from a known start on exact or enclosed points.
-    "catallax-app/src/views/hidden/surface.rs": ("steps on exact points", "invert"),
     "catallax-features/src/fillet_native.rs": ("where two contacts meet", "junction"),
     "catallax-shapes/src/spline_fillet/numerical.rs": ("steps on a rolling centre", "foot_gap"),
     # Steps from a known start on points of the one evaluator.
     "catallax-import/src/tolerant/admission/fit/crossing.rs": ("two edges", "intersection"),
-    "catallax-import/src/tolerant/admission/step/uv/band.rs": ("a rim's start", "rim_foot"),
-    "catallax-import/src/tolerant/admission/step/uv/fit.rs": ("between stations", "project"),
     "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
     "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),

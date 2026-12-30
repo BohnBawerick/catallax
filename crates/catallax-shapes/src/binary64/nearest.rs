@@ -51,6 +51,8 @@ macro_rules! room {
 
 /// Newton steps of one climb.
 const STEPS: usize = 40;
+/// Angles about a pole that steps look along for the way on.
+const ANGLES: usize = 8;
 /// The least share of the slopes' squares that is left once the bends are taken
 /// off, for a step to trust it. Below it the figures may not tell its sign.
 const LEAST: f64 = 1e-9;
@@ -95,7 +97,8 @@ pub struct Nearest {
 /// do. `round` marks a direction whose two limits are one place. A place there
 /// has two names, and is given the one beside the start. `stop` is the length
 /// under which a move says nothing: a direction that moves the point by less
-/// from one limit to the other, as at a pole, keeps what the start has.
+/// from one limit to the other, as at a pole, keeps what the start has, unless
+/// the target lies off the pole another way: the steps then turn to it.
 /// `None` once `jet` gives none.
 pub fn climb(
     mut jet: impl FnMut(Uv) -> Option<Jet>,
@@ -142,7 +145,7 @@ pub fn climb(
     let mut at = jet(uv)?;
     let mut gap = length(sub(target, at.p));
     let (mut pull, mut held, mut most) = pulls(uv, &at);
-    let (mut damping, mut settled) = (0.0_f64, false);
+    let (mut damping, mut settled, mut turned) = (0.0_f64, false, false);
     for _ in 0..STEPS {
         let r = sub(target, at.p);
         let ([a, c], b) = (at.d.map(|d| dot(d, d)), dot(at.d[0], at.d[1]));
@@ -150,6 +153,36 @@ pub fn climb(
         let bent = at.dd.map(|d| dot(r, d));
         let [p, q, s] = [a - bent[0], b - bent[1], c - bent[2]];
         let free: [bool; 2] = std::array::from_fn(|i| !held[i] && [a, c][i] > 0.0);
+        // At a pole the way into the surface is that of the angle the start had,
+        // and the target may lie another way. Then nothing pulls on, short of it.
+        // One of a few angles leads nearer.
+        let pole = (0..2).find(|i| length(at.d[*i]) * wide[*i] <= stop);
+        if !turned
+            && most <= stop
+            && gap > stop
+            && let Some(i) = pole
+            && let Some([low, high]) = limits[i]
+        {
+            turned = true;
+            let mut best = None;
+            let mut least = stop;
+            for k in 0..ANGLES {
+                let mut next = uv;
+                next[i] = low + (high - low) * (k as f64 + 0.5) / ANGLES as f64;
+                let there = jet(next)?;
+                let after = pulls(next, &there);
+                if after.2 > least {
+                    least = after.2;
+                    best = Some((next, there, after));
+                }
+            }
+            if let Some((next, there, after)) = best {
+                (uv, at, gap) = (next, there, length(sub(target, there.p)));
+                (pull, held, most) = after;
+                damping = 0.0;
+                continue;
+            }
+        }
         if free == [false; 2] {
             settled = most <= stop;
             break;

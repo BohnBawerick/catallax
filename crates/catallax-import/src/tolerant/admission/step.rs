@@ -8,6 +8,7 @@ use crate::{Curve, Placement, Surface, Vec3};
 
 use super::{Error, TolerantSolid, invalid};
 mod balls;
+mod halves;
 mod uv;
 
 struct Builder<'a> {
@@ -106,6 +107,23 @@ impl Builder<'_> {
                 boolean(forward),
             ],
         )
+    }
+    /// One use of an edge written as one or more edges in a row.
+    fn traversed(&mut self, parts: &[u64], forward: bool) -> Result<Vec<u64>, Error> {
+        if parts.is_empty() {
+            return Err(invalid(
+                "import.tolerant-broken-reference",
+                "native trim references an inactive edge",
+            ));
+        }
+        let mut uses = parts
+            .iter()
+            .map(|&edge| self.oriented(edge, forward))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !forward {
+            uses.reverse();
+        }
+        Ok(uses)
     }
     fn source_surface(&self, name: &str, dec: &mut Decider) -> Result<Option<u64>, Error> {
         let Some(entity) = name.strip_prefix('#').and_then(|value| value.parse().ok()) else {
@@ -286,7 +304,8 @@ pub(super) fn rebuild(
             )?;
             vertices[index] = Some(id);
         }
-        let mut edges = vec![None; body.edges.len()];
+        let touched = halves::touched(body);
+        let mut edges = vec![Vec::new(); body.edges.len()];
         for (index, edge) in body.edges.iter().enumerate() {
             if !active[index] {
                 continue;
@@ -339,15 +358,31 @@ pub(super) fn rebuild(
                     std::mem::swap(a, b);
                 }
             }
-            let curve = uv.edge_geometry(&mut builder, edge, curve, uses, dec)?;
-            let parameters = vec![
-                builder.name(&edge.name),
-                reference_to(endpoints[0]),
-                reference_to(endpoints[1]),
-                reference_to(curve),
-                boolean(edge.curve_same_sense),
-            ];
-            edges[index] = Some(builder.add("EDGE_CURVE", parameters)?);
+            let mut stops = vec![endpoints[0]];
+            let mut cut = None;
+            if touched.contains(&index)
+                && let Some(trim) = uses.first()
+                && let Some((middle, parameter)) = uv.middle(&builder, curve, trim, dec)?
+            {
+                let point = builder.point(&middle, scale)?;
+                stops.push(builder.add("VERTEX_POINT", vec![text(""), reference_to(point)])?);
+                cut = Some(parameter);
+            }
+            stops.push(endpoints[1]);
+            let mut curves = uv.edge_geometry(&mut builder, edge, curve, uses, cut, dec)?;
+            if !edge.curve_same_sense {
+                curves.reverse();
+            }
+            for (ends, curve) in stops.windows(2).zip(curves) {
+                let parameters = vec![
+                    builder.name(&edge.name),
+                    reference_to(ends[0]),
+                    reference_to(ends[1]),
+                    reference_to(curve),
+                    boolean(edge.curve_same_sense),
+                ];
+                edges[index].push(builder.add("EDGE_CURVE", parameters)?);
+            }
         }
         let sheet = solid.kind() == catallax_topology::BodyKind::Surface;
         let mut shells = Vec::with_capacity(body.shells.len());
@@ -402,13 +437,7 @@ pub(super) fn rebuild(
                             if body.edges[usage.edge].degenerate {
                                 continue;
                             }
-                            let edge = edges[usage.edge].ok_or_else(|| {
-                                invalid(
-                                    "import.tolerant-broken-reference",
-                                    "native trim references an inactive edge",
-                                )
-                            })?;
-                            uses.push(builder.oriented(edge, usage.forward)?);
+                            uses.extend(builder.traversed(&edges[usage.edge], usage.forward)?);
                         }
                         builder.add("EDGE_LOOP", vec![text(""), references(uses)])?
                     };

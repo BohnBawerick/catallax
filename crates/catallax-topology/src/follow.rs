@@ -463,6 +463,12 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
         });
         End { foot, slope, bend }
     };
+    // An end without a slope of its own has that of the way to the other end, which a cut
+    // brings nearer.
+    let anew = |own: End, other: &Foot| match own.bend {
+        Some(_) => own,
+        None => end(own.foot, other),
+    };
     let mut pieces: Vec<[[f64; 2]; 6]> = Vec::with_capacity(feet.len() - 1);
     let mut knots = vec![low];
     // From break to break at first. The feet between say whether that is near enough,
@@ -495,8 +501,8 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
             if !near && !own.is_empty() {
                 let (before, after) = own.split_at(own.len() / 2);
                 let middle = after[0];
-                stack.push((end(middle, &to.foot), to, &after[1..], 0));
-                stack.push((from, end(middle, &from.foot), before, 0));
+                stack.push((end(middle, &to.foot), anew(to, &middle), &after[1..], 0));
+                stack.push((anew(from, &middle), end(middle, &from.foot), before, 0));
                 continue;
             }
             let swings = (0..2).any(|i| {
@@ -505,8 +511,9 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
                 })
             });
             let most = if swings { POLE_HALVINGS } else { HALVINGS };
-            if !near && depth < most {
-                let t = from.foot.t + 0.5 * wide;
+            // Two knots can be neighbours in binary64, and nothing is between them.
+            let t = from.foot.t + 0.5 * wide;
+            if !near && depth < most && from.foot.t < t && t < to.foot.t {
                 dec.check_deadline()?;
                 let region = [0, 1].map(|i| {
                     let [a, b] = [from.foot.uv[i], to.foot.uv[i]];
@@ -559,8 +566,8 @@ fn drawn(sheet: &Sheet<'_>, side: &Side<'_>, dec: &mut Decider) -> Result<Follow
                     };
                     // Where both see one bump the halves see it still.
                     let middle = end(foot, &to.foot);
-                    stack.push((middle, to, own, depth + 1));
-                    stack.push((from, middle, own, depth + 1));
+                    stack.push((middle, anew(to, &foot), own, depth + 1));
+                    stack.push((anew(from, &foot), middle, own, depth + 1));
                     dec.charge_work(1)?;
                     continue;
                 }

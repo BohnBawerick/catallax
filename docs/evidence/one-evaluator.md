@@ -138,7 +138,6 @@ With the steps through a pole cured, nine hollows of the pole parts build that w
 | --- | --- |
 | Exact and interval evaluation | Proofs use it. |
 | `catallax-trace` | Ported from SMLib and checked against it step by step. |
-| `catallax-topology/src/numerical/surface/skin/carrier.rs` | Its foot is part of a bound with stated widths, from four starts on a Bernstein form. |
 | `catallax-field/src/patch_distance.rs` | A distance bound with intervals. |
 | Bernstein forms that bound or solve an equation | They place no point. |
 | The middle of a rolling ball beside a rim, a saddle or a seam, and of one on an offset | It is on no curve or surface that has an evaluator. The first three share one search. |

@@ -18,6 +18,8 @@ Roadmap item P19 (section 6.10). This batch is the kernel half; the SolidDraft c
 
 ## Exact sheet extension, measured
 
+The sheet type, its test and its example were removed on 30 December 2026 ([interface change](../interface-changes/2026-12-30-no-separate-spline-sheet.md)). The measurements below are the record of the batch and can no longer be repeated on the present version.
+
 `cargo run -p catallax-step --example surface_bodies` builds a curved sheet, trims it, extends it and thickens it. Work units for the whole chain, construction and export, on one x86_64 Linux build host:
 
 | Thickness | main at a8341f34 | this branch |

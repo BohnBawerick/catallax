@@ -1,7 +1,6 @@
 use super::*;
 use crate::Sense;
-use crate::numerical::CopyTag;
-use crate::numerical::certified_edge_keys;
+use crate::numerical::{CopyTag, NumericalBody, certified_edge_keys};
 use catallax_numbers::Real;
 use catallax_shapes::{Plane, Point3, Vector3};
 
@@ -215,10 +214,7 @@ fn a_carrier_end_row_is_its_own_face_copy() {
             parameters: [q(0), q(1)],
         };
         prove_use_on(
-            &edge,
-            &face,
-            &trim,
-            Some(&pcurve),
+            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
             &Rational::from_ratio(1, 100).unwrap(),
             &mut Work {
                 left,
@@ -315,10 +311,7 @@ fn a_sectioned_proof_starts_each_cell_near_its_neighbours_depth() {
             charged: false,
         };
         let bound = prove_use_on(
-            &edge,
-            &face,
-            &trim,
-            Some(&pcurve),
+            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
             &limit_sq,
             &mut work,
             &mut dec,
@@ -662,12 +655,27 @@ fn public_circle_proof_keeps_its_interval_work_limit() {
         super::super::build_with_native_trims(definition, vec![copy], Default::default(), &mut dec)
             .unwrap();
     let limit = Tolerance::new(Rational::from_ratio(1, 100).unwrap()).unwrap();
-    let public = prove_numerical_edges(&body, &limit, 1_000, &AtomicBool::new(false));
+    let index = body
+        .definition()
+        .edges
+        .iter()
+        .position(|edge| edge.key == key);
+    let (model, solid) = body.solid();
+    let handle = model.edge_handles()[index.unwrap()];
+    let public = prove_edges(model, solid, &limit, 1_000, &AtomicBool::new(false));
     let edge = public
         .edges
         .iter()
-        .find(|edge| edge.edge == EdgeProofKey::Numerical(key.clone()))
+        .find(|edge| edge.edge == EdgeProofKey::Model(handle))
         .unwrap();
+    // Its curve lies on both its faces, so admission left it exact. The copy that
+    // the wall has of it is still off, and that is what is asked.
+    assert!(model.edge(handle).tolerance.is_none());
+    // The edges between flat faces have no gap, whatever this one costs.
+    let none = EdgeProofOutcome::Proved {
+        upper_mm: Rational::zero(),
+    };
+    assert!(public.edges.iter().any(|edge| edge.outcome == none));
     assert_eq!(
         edge.outcome,
         EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap)

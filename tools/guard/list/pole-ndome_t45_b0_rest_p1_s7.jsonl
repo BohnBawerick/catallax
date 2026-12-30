@@ -4,7 +4,7 @@
 
 {"part":"pole-ndome_t45_b0_rest_p1_s7","step":"hole","do":[{"at":[{"direction":["-0.512945","-0.41523","0.751313"],"id":"a","point":["45.090182","11.953309","26.582559"]}],"depth":"through","diameter":"15","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":328415.48521929065,"within":0.042257607231676195,"file":328415.4894},"truth":328415.4852,"truth_by":"occt"}
 
-{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#646"}},"step":"part"}}],"thickness":"3.7"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#646"}},"step":"part"}}],"thickness":"3.7"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":67417.80804425808,"within":0.21497862947097737,"file":67417.67093},"truth":67417.80763,"truth_by":"formula","note":"By a mesh-free integral of the part geometry, after section 4.7 of docs/RECIPE.md."}
 
 {"part":"pole-ndome_t45_b0_rest_p1_s7","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":331887.6671344684,"within":0.04160224730452062,"file":331887.6706},"truth":331887.6672,"truth_by":"occt"}
 

@@ -4,7 +4,7 @@
 
 use super::*;
 use catallax_trace::surface_eval::evaluate_simple;
-use catallax_trace::vector::Vector3;
+use catallax_trace::vector::{Vector2, Vector3};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,7 +119,6 @@ struct Fit<'a> {
     joins: [BTreeSet<Rational>; 2],
     distance64: f64,
     target64: f64,
-    digits: u32,
 }
 
 impl Fit<'_> {
@@ -152,7 +151,7 @@ impl Fit<'_> {
                     for (coordinate, value) in point.iter_mut().zip([value.x, value.y, value.z]) {
                         let exact = Rational::from_f64_exact(value)
                             .ok_or_else(|| failure("nonfinite offset jet"))?;
-                        *coordinate = round_decimal(&exact, self.digits, dec)?;
+                        *coordinate = round_decimal(&exact, dec)?;
                     }
                 }
                 entry.insert(jet)
@@ -368,7 +367,7 @@ impl Fit<'_> {
             let mut rounded = [(); 3].map(|_| Rational::zero());
             let mut shift = Rational::zero();
             for (out, value) in rounded.iter_mut().zip(point) {
-                *out = round_decimal(value, self.digits, dec)?;
+                *out = round_decimal(value, dec)?;
                 let difference = dec.exact_sub(out, value)?.abs();
                 shift = dec.exact_add(&shift, &difference)?;
             }
@@ -419,7 +418,6 @@ pub(super) fn fit(
     initial: &[Vec<OffsetInterval>; 2],
     distance: &Rational,
     tolerance: &Rational,
-    digits: u32,
     dec: &mut Decider,
 ) -> Result<Option<CertifiedSplineOffset>, Refusal> {
     let (ruled, kinked) = fit_kind(source.degrees(), initial);
@@ -447,7 +445,6 @@ pub(super) fn fit(
         target,
         jets: BTreeMap::new(),
         proved: BTreeMap::new(),
-        digits,
         joins,
         distance64,
         target64,

@@ -49,6 +49,7 @@ mod spline_surface;
 pub mod spline_tools;
 mod store;
 mod surface;
+mod swept_region;
 pub mod tessellation;
 mod vector;
 
@@ -124,4 +125,5 @@ pub use surface::{
     Cone, Cylinder, EllipticCylinder, ParamKind, Plane, Sphere, Surface, SurfaceKind, Torus,
     TorusSheet,
 };
+pub use swept_region::SweptRegion;
 pub use vector::{Point3, RPoint3, RVector3, Vector3};

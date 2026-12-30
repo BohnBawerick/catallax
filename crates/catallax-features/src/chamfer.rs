@@ -3,7 +3,7 @@
 use catallax_numbers::{Ball, Decider, Rational, Real, RealPoly, Refusal, Sign};
 use catallax_recipe::Origin;
 use catallax_shapes::{
-    Circle, Cone, Curve, Cylinder, Isometry, Line, Plane, Point3, Surface, Vector3,
+    Circle, Cone, Curve, Cylinder, Isometry, Line, Plane, Point3, Surface, SweptRegion, Vector3,
 };
 
 use crate::profile::sign;
@@ -263,43 +263,28 @@ impl ChamferDefinition {
         Ok(Some(bounds.try_into().expect("three coordinates")))
     }
 
-    fn axial_range(
+    /// The strip's whole affected region: the hull of a line run's vertices,
+    /// which must cover both ends as for [`Self::region_box`], or the full
+    /// ring of a circle run, whose section is the triangle of the edge and
+    /// both contacts.
+    pub(crate) fn region(
         &self,
-        origin: &Point3,
-        axis: &Vector3,
         vertices: &[Point3],
         dec: &mut Decider,
-    ) -> Result<Option<(Real, Real)>, Refusal> {
-        let mut points = Vec::with_capacity(vertices.len() + 3);
-        for curve in std::iter::once(&self.edge).chain(&self.contacts) {
-            let Curve::Circle(circle) = curve else {
-                return Ok(None);
-            };
-            if sign(&circle.normal.norm_squared(), dec)? != Sign::Positive
-                || sign(&circle.normal.cross(axis).norm_squared(), dec)? != Sign::Zero
-            {
-                return Ok(None);
+    ) -> Result<Option<SweptRegion>, Refusal> {
+        let (edge, a, b) = match (&self.edge, &self.contacts) {
+            (Curve::Line(_), _) if vertices.len() >= 6 => {
+                return Ok(Some(SweptRegion::hull(vertices.to_vec())));
             }
-            points.push(&circle.center);
-        }
-        points.extend(vertices);
-        // Each circle projects to its centre; the ruled affected region lies in this hull.
-        let mut coordinates = points.into_iter().map(|p| p.minus(origin).dot(axis));
-        let mut lo = coordinates.next().expect("a circular edge has a centre");
-        let mut hi = lo.clone();
-        for value in coordinates {
-            if sign(&(&value - &lo), dec)? == Sign::Negative {
-                lo = value.clone();
-            }
-            if sign(&(&value - &hi), dec)? == Sign::Positive {
-                hi = value;
-            }
-        }
-        Ok(Some((lo, hi)))
+            (Curve::Circle(edge), [Curve::Circle(a), Curve::Circle(b)]) => (edge, a, b),
+            _ => return Ok(None),
+        };
+        let rims = [edge, a, b].map(|circle| (circle.center.clone(), circle.radius_sq.clone()));
+        SweptRegion::ring(edge.normal.clone(), rims.into(), dec).map(Some)
     }
 
-    /// Proves disjoint affected regions from finite hulls or coaxial radial/axial ranges.
-    /// Finite line vertices have the same coverage requirement as `region_box`.
+    /// Proves the affected regions of two strips disjoint. Finite line
+    /// vertices have the same coverage requirement as `region_box`.
     pub fn avoids_region(
         &self,
         other: &Self,
@@ -307,59 +292,13 @@ impl ChamferDefinition {
         other_vertices: &[Point3],
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        if let (Some(a), Some(b)) = (
-            self.region_box(vertices, dec)?,
-            other.region_box(other_vertices, dec)?,
-        ) && (0..3).any(|i| a[i].hi() < b[i].lo() || b[i].hi() < a[i].lo())
-        {
-            return Ok(true);
+        match (
+            self.region(vertices, dec)?,
+            other.region(other_vertices, dec)?,
+        ) {
+            (Some(own), Some(theirs)) => own.apart(&theirs, dec),
+            _ => Ok(false),
         }
-        let (Curve::Circle(a), Curve::Circle(b)) = (&self.edge, &other.edge) else {
-            return Ok(false);
-        };
-        if sign(&a.normal.cross(&b.normal).norm_squared(), dec)? != Sign::Zero
-            || sign(
-                &a.center.minus(&b.center).cross(&a.normal).norm_squared(),
-                dec,
-            )? != Sign::Zero
-        {
-            return Ok(false);
-        }
-        let radial_range =
-            |definition: &Self, dec: &mut Decider| -> Result<(Real, Real), Refusal> {
-                let Curve::Circle(edge) = &definition.edge else {
-                    return Err(bad("expected circular region"));
-                };
-                let (mut lo, mut hi) = (edge.radius_sq.clone(), edge.radius_sq.clone());
-                for contact in &definition.contacts {
-                    let Curve::Circle(c) = contact else {
-                        return Err(bad("expected circular contact"));
-                    };
-                    if sign(&(&c.radius_sq - &lo), dec)? == Sign::Negative {
-                        lo = c.radius_sq.clone();
-                    }
-                    if sign(&(&c.radius_sq - &hi), dec)? == Sign::Positive {
-                        hi = c.radius_sq.clone();
-                    }
-                }
-                Ok((lo, hi))
-            };
-        let (al, ah) = radial_range(self, dec)?;
-        let (bl, bh) = radial_range(other, dec)?;
-        if sign(&(&bl - &ah), dec)? == Sign::Positive || sign(&(&al - &bh), dec)? == Sign::Positive
-        {
-            return Ok(true);
-        }
-        let (Some((al, ah)), Some((bl, bh))) = (
-            self.axial_range(&a.center, &a.normal, vertices, dec)?,
-            other.axial_range(&a.center, &a.normal, other_vertices, dec)?,
-        ) else {
-            return Ok(false);
-        };
-        Ok(
-            sign(&(&bl - &ah), dec)? == Sign::Positive
-                || sign(&(&al - &bh), dec)? == Sign::Positive,
-        )
     }
 }
 

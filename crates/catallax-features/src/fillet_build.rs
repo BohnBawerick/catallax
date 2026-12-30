@@ -9,7 +9,7 @@ use catallax_numbers::{
 use catallax_recipe::{EdgeSelection, Origin, Role, StepId};
 use catallax_shapes::{
     Circle, Curve, GeomKey, Line, Point3, PointDef, PointId, RollingMitre, SplineSupport, Surface,
-    Torus, TorusSheet, Vector3,
+    SweptRegion, Torus, TorusSheet, Vector3,
 };
 use catallax_topology::{BodyId, Edge, EdgeId, FaceId, Loop, Model, Sense, Vertex, VertexId};
 
@@ -23,10 +23,8 @@ use crate::{
     },
     fillet_corner::CornerDefinition,
     profile::sign,
+    trimmed_region::{clear_of_face, polygon},
 };
-
-#[path = "fillet_clearance.rs"]
-mod fillet_clearance;
 
 #[path = "fillet_collapse.rs"]
 mod fillet_collapse;
@@ -1238,6 +1236,7 @@ fn hull(
     let e = model.edge(run.edge);
     if let (Curve::Circle(_), Some(start), Some(end)) =
         (model.geom().curve(e.curve), e.start, e.end)
+        && start != end
     {
         let mut ends = [start, end].map(|v| model.geom().position(model.vertex(v).point));
         for (i, old) in [start, end].into_iter().enumerate() {
@@ -1271,13 +1270,75 @@ fn hull(
         };
         return run.definition.arc_hull([&from, &to], dec);
     }
-    Ok(match end_cuts(model, run, runs, uses, centres, dec)? {
-        Some([(a, m), (b, n)]) => run
-            .definition
-            .cut_hull([(&a, &m), (&b, &n)], dec)?
-            .map(Vec::from),
-        None => None,
-    })
+    let Some([(a, m), (b, n)]) = end_cuts(model, run, runs, uses, centres, dec)? else {
+        return Ok(None);
+    };
+    let Some(points) = run.definition.cut_hull([(&a, &m), (&b, &n)], dec)? else {
+        return Ok(None);
+    };
+    let mut points = Vec::from(points);
+    for (end, old) in [e.start, e.end].into_iter().enumerate() {
+        let Some(old) = old.filter(|old| !centres.contains_key(&(run.edge, *old))) else {
+            continue;
+        };
+        let others: Vec<_> = runs
+            .iter()
+            .filter(|other| {
+                let edge = model.edge(other.edge);
+                other.edge != run.edge && (edge.start == Some(old) || edge.end == Some(old))
+            })
+            .collect();
+        for other in &others {
+            let Some((index, foot, whole)) = corner_foot(model, run, other, dec)? else {
+                continue;
+            };
+            if whole && others.len() == 1 {
+                points[3 * end + 1 + index] = foot;
+            } else {
+                points.push(foot);
+            }
+        }
+    }
+    Ok(Some(points))
+}
+
+/// Where the contacts of two straight strips cross on the face both share, with
+/// that face's index in `run`. The strips end there. The neighbour's wall,
+/// which cuts the other contact, cuts this one short of the crossing at an
+/// inward corner and past it at a wide outward one. Whether the two strips also
+/// reach one point on their other faces tells that nothing of `run` lies past
+/// the crossing.
+fn corner_foot(
+    model: &Model,
+    run: &Run,
+    other: &Run,
+    dec: &mut Decider,
+) -> Result<Option<(usize, Point3, bool)>, Refusal> {
+    let Some(index) = run.faces.iter().position(|f| other.faces.contains(f)) else {
+        return Ok(None);
+    };
+    let common = run.faces[index];
+    let outer = [run, other].map(|run| run.faces[usize::from(run.faces[0] == common)]);
+    let (Ok(own), Ok(theirs)) = (rail(run, common), rail(other, common)) else {
+        return Ok(None);
+    };
+    if sign(&own.dir.cross(&theirs.dir).norm_squared(), dec)? == Sign::Zero {
+        return Ok(None);
+    }
+    let foot = line_line(own, theirs, dec)?;
+    let mut whole = false;
+    if run.definition.convex == other.definition.convex
+        && let [Surface::Plane(a), Surface::Plane(b)] =
+            outer.map(|face| model.geom().surface(model.face(face).surface))
+        && let (Ok(first), Ok(second)) = (rail(run, outer[0]), rail(other, outer[1]))
+    {
+        whole = same(
+            &line_plane(first, b, dec)?,
+            &line_plane(second, a, dec)?,
+            dec,
+        )?;
+    }
+    Ok(Some((index, foot, whole)))
 }
 
 /// Orders and orients the edges closing one strip end into a path from `from`.
@@ -2170,76 +2231,23 @@ fn close(model: &Model, mut arcs: Vec<(EdgeId, Sense)>) -> Result<Vec<(EdgeId, S
     Ok(path)
 }
 
-/// The finite region a strip occupies, bounded only when a face is asked
-/// about: the strip's hull, and for a closed ring the hull of its whole
-/// sweep, each with its box.
+/// The region a strip changes: a whole ring's, or the hull its ends give it.
 ///
 /// A strip's carrier runs on past the strip. A torus round a boss foot comes
 /// back on the far side of its axis, and a wall there meets the carrier
 /// without coming near the fillet.
-struct FiniteRegion<'a> {
-    run: &'a Run,
-    hull: Option<&'a [Point3]>,
-    hull_box: Option<catallax_measure::BoundingBox>,
-    ring: Option<Option<(Vec<Point3>, catallax_measure::BoundingBox)>>,
-}
-
-impl<'a> FiniteRegion<'a> {
-    fn new(run: &'a Run, hull: Option<&'a [Point3]>) -> Self {
-        Self {
-            run,
-            hull,
-            hull_box: None,
-            ring: None,
-        }
+fn finite_region(
+    model: &Model,
+    run: &Run,
+    hull: Option<&[Point3]>,
+    dec: &mut Decider,
+) -> Result<Option<SweptRegion>, Refusal> {
+    let edge = model.edge(run.edge);
+    if edge.start == edge.end {
+        return run.definition.ring_region(dec);
     }
-
-    /// Whether the trimmed `face`, on surface `other`, is proved off the
-    /// strip's finite region.
-    fn clears(
-        &mut self,
-        model: &Model,
-        face: FaceId,
-        other: &Surface,
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        if let Some(hull) = self.hull {
-            if self.hull_box.is_none() {
-                self.hull_box = Some(fillet_clearance::hull_box(hull, dec)?);
-            }
-            let region = self.hull_box.as_ref().expect("retained hull box");
-            if fillet_clearance::outside_face(model, face, region, dec)? {
-                return Ok(true);
-            }
-        }
-        if self.ring.is_none() {
-            let edge = model.edge(self.run.edge);
-            let ring = if edge.start == edge.end {
-                self.run.definition.ring_hull(dec)?
-            } else {
-                None
-            };
-            self.ring = Some(match ring {
-                Some(points) => {
-                    let region = fillet_clearance::hull_box(&points, dec)?;
-                    Some((points, region))
-                }
-                None => None,
-            });
-        }
-        let Some(Some((points, region))) = &self.ring else {
-            return Ok(false);
-        };
-        if hull_clear(points, other, dec)? {
-            return Ok(true);
-        }
-        if let Some(corners) = polygon(model, face)
-            && hulls_apart(points, &corners, dec)?
-        {
-            return Ok(true);
-        }
-        fillet_clearance::outside_face(model, face, region, dec)
-    }
+    hull.map(|points| run.definition.arc_region(points.to_vec(), dec))
+        .transpose()
 }
 
 fn guard(
@@ -2266,7 +2274,16 @@ fn guard(
     // The finite region of the strip, for the faces its whole carrier
     // reaches. These bounds are only asked for where the carrier tests below
     // would refuse, so a fillet they already pass costs what it did.
-    let mut finite = FiniteRegion::new(run, hull);
+    let mut finite: Option<Option<SweptRegion>> = None;
+    let mut clears = |model: &Model, face: FaceId, dec: &mut Decider| {
+        if finite.is_none() {
+            finite = Some(finite_region(model, run, hull, dec)?);
+        }
+        match finite.as_ref().expect("retained region") {
+            Some(region) => clear_of_face(model, face, region, dec),
+            None => Ok(false),
+        }
+    };
     for face in model.faces_of_body(body) {
         if run.faces.contains(&face) || neighbours.contains(&face) || cut.contains(&face) {
             continue;
@@ -2329,7 +2346,7 @@ fn guard(
             match clear {
                 Some(true) => continue,
                 Some(false) => {
-                    if finite.clears(model, face, &other, dec)? {
+                    if clears(model, face, dec)? {
                         continue;
                     }
                     return Err(Refusal::new(
@@ -2348,44 +2365,19 @@ fn guard(
         if matches!(&met, Ok(pair) if matches!(pair.value, SurfacePair::Disjoint)) {
             continue;
         }
-        if finite.clears(model, face, &other, dec)? {
+        if clears(model, face, dec)? {
             continue;
         }
         met?;
         return Err(Refusal::new(
             "fillet.unsupported-overflow",
-            "a non-end neighbour intersects the blend carrier; its trimmed contact continuation must be resolved before publishing",
+            format!(
+                "a non-end neighbour intersects the blend carrier; its trimmed contact continuation must be resolved before publishing; face {}",
+                serde_json::to_string(model.face_origins(face)).expect("face origins serialize")
+            ),
         ));
     }
     Ok(())
-}
-
-/// The corners of a plane face bounded only by straight edges, whose convex
-/// hull therefore holds the whole face. Corners may repeat.
-fn polygon(model: &Model, face: FaceId) -> Option<Vec<Point3>> {
-    if !matches!(
-        model.geom().surface(model.face(face).surface),
-        Surface::Plane(_)
-    ) {
-        return None;
-    }
-    let mut corners = Vec::new();
-    for lp in &model.face(face).loops {
-        let Loop::Coedges(coedges) = model.loop_(*lp) else {
-            return None;
-        };
-        for coedge in coedges {
-            let edge = model.edge(model.coedge(*coedge).edge);
-            if !matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
-                return None;
-            }
-            // Coedge senses vary, so take both ends: every corner then appears.
-            for end in [edge.start?, edge.end?] {
-                corners.push(model.geom().position(model.vertex(end).point));
-            }
-        }
-    }
-    Some(corners)
 }
 
 fn corner_guard(
@@ -2417,7 +2409,7 @@ fn surface_guard(
 ) -> Result<(), Refusal> {
     // As in `guard`, the corner's finite region is only bounded where its
     // whole carrier would refuse.
-    let mut finite_hull = None;
+    let finite = hull.map(|hull| SweptRegion::hull(hull.to_vec()));
     for face in model.faces_of_body(body) {
         if incident.contains(&face) {
             continue;
@@ -2432,21 +2424,15 @@ fn surface_guard(
         if matches!(&met, Ok(pair) if matches!(pair.value, SurfacePair::Disjoint)) {
             continue;
         }
-        if let Some(hull) = hull {
-            if hull_clear(hull, &other, dec)? {
-                continue;
-            }
-            if finite_hull.is_none() {
-                finite_hull = Some(fillet_clearance::hull_box(hull, dec)?);
-            }
-            if fillet_clearance::outside_face(
-                model,
-                face,
-                finite_hull.as_ref().expect("retained hull"),
-                dec,
-            )? {
-                continue;
-            }
+        if let Some(hull) = hull
+            && hull_clear(hull, &other, dec)?
+        {
+            continue;
+        }
+        if let Some(region) = &finite
+            && clear_of_face(model, face, region, dec)?
+        {
+            continue;
         }
         met?;
         return Err(Refusal::new(
@@ -3085,6 +3071,14 @@ fn build_strips(
             return Err(refusal);
         }
     }
+    let regions = if runs.len() > 1 {
+        runs.iter()
+            .zip(&hulls)
+            .map(|(run, hull)| finite_region(model, run, hull.as_deref(), dec))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     for (i, a) in runs.iter().enumerate() {
         for (j, b) in runs.iter().enumerate().skip(i + 1) {
             if adjacent(model, a, b) {
@@ -3114,13 +3108,26 @@ fn build_strips(
             {
                 continue;
             }
-            if let (Some(first), Some(second)) = (&hulls[i], &hulls[j])
-                && match touch {
-                    Some(touch) => hulls_touch(first, second, touch, dec)?,
-                    None => hulls_apart(first, second, dec)?,
-                }
-            {
+            let apart = match touch {
+                Some(touch) => match (&hulls[i], &hulls[j]) {
+                    (Some(first), Some(second)) => hulls_touch(first, second, touch, dec)?,
+                    _ => false,
+                },
+                None => match (&regions[i], &regions[j]) {
+                    (Some(first), Some(second)) => first.apart(second, dec)?,
+                    _ => false,
+                },
+            };
+            if apart {
                 continue;
+            }
+            // Two strips can meet although their complete surfaces do not, as
+            // when both take one part of a low wall from its two ends.
+            if touch.is_none() && regions[i].is_some() && regions[j].is_some() {
+                return Err(Refusal::new(
+                    "fillet.unsupported-overflow",
+                    "the regions two blends change are not proved apart and need simultaneous trimming",
+                ));
             }
             // Nothing solves a fitted band against another surface.
             if [a, b].iter().any(|run| {
@@ -3138,15 +3145,20 @@ fn build_strips(
             }
             let a = model.geom_mut().add_surface(a.definition.surface.clone());
             let b = model.geom_mut().add_surface(b.definition.surface.clone());
-            if !matches!(
-                catallax_intersect::intersect_surfaces(model.geom_mut(), a, b, dec)?.value,
-                SurfacePair::Disjoint
-            ) {
-                return Err(Refusal::new(
-                    "fillet.unsupported-overflow",
-                    "nonincident blend carriers meet and require simultaneous contact-region trimming",
-                ));
+            // A pair the intersection has no answer for is no proof either way.
+            let met = catallax_intersect::intersect_surfaces(model.geom_mut(), a, b, dec);
+            if matches!(&met, Ok(pair) if matches!(pair.value, SurfacePair::Disjoint)) {
+                continue;
             }
+            if let Err(refusal) = met
+                && !refusal.code.starts_with("intersect.")
+            {
+                return Err(refusal);
+            }
+            return Err(Refusal::new(
+                "fillet.unsupported-overflow",
+                "nonincident blend carriers meet and require simultaneous contact-region trimming",
+            ));
         }
     }
     let mut edit = Replacement::default();

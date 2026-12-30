@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
 use catallax_shapes::{ChartedSurface, Surface as Shape};
-use catallax_topology::{BodyId, BodyKind, FaceId, FaceStyle, Model, numerical as n};
+use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
 
@@ -71,6 +71,7 @@ pub use drill::DrillBand;
 pub use split::EditSheet;
 pub use start::HoleStart;
 
+use super::gaps::{EdgeGap, Gap};
 use solid::{Solid, refuse};
 
 /// A closed solid of one or more separate lumps, in binary64, with a
@@ -648,19 +649,25 @@ impl EditSolid {
     /// result was opened from its bytes when it was judged, and where the
     /// body still writes to those bytes that opening is given out.
     pub fn publish(&self, dec: &mut Decider) -> Result<Published, Refusal> {
-        let written = write::step(&self.solid, dec)?;
         // Every file given out was judged. Where no judged operation made
         // the body as it stands, it is judged here as it is written: this is
         // the one way out, so no step can leave it out.
+        let write =
+            |kept: &gate::Kept, dec: &mut Decider| write::step(&self.solid, kept.patches, dec);
+        let known = match &self.kept {
+            Some(kept) => Some((kept, write(kept, dec)?)),
+            None => None,
+        };
         let judged;
-        let kept = match &self.kept {
-            Some(kept) if kept.bytes == written.bytes => kept,
+        let (kept, written) = match known {
+            Some((kept, written)) if kept.bytes == written.bytes => (&**kept, written),
             _ => {
                 judged = match &self.copies {
                     Some(parts) => gate::moved(&self.solid, parts, dec)?,
                     None => gate::written(&self.solid, dec)?,
                 };
-                &judged
+                let written = write(&judged, dec)?;
+                (&judged, written)
             }
         };
         let (opened, tolerance_mm) = (
@@ -683,6 +690,9 @@ impl EditSolid {
     }
 }
 
+/// How much more than its widest gap a result may state: its corners have a tenth of room.
+const ROOM: f64 = 1.2;
+
 /// What one body of an opened file weighs, over its own faces
 /// ([`EditSolid::weigh`]), with the name of each face in the order of the weight's.
 pub fn weigh_opened(
@@ -699,7 +709,44 @@ pub fn weigh_opened(
     if let Some(side) = opened.unsure_side(index) {
         return Err(refuse("measure.side-not-sure", why(side)));
     }
-    let weight = opened_body(opened, index, &named, dec)?.weigh(within, dec)?;
+    let (mut solid, sources) = opened_body_named(opened, index, &named, dec)?;
+    // A file states one accuracy, and a result states its own widest gap. That is no
+    // accuracy of the other edges, each of which was measured, nor of their faces. One
+    // that no gap explains says how near the shapes are to what they stand for, and holds
+    // for all of them.
+    if let (Some(gaps), Some(BodyView::Tolerant { import, body })) =
+        (opened.gaps(index), opened.body(index))
+    {
+        let widest = |gap: &EdgeGap, corner: Option<Gap>| {
+            let faces = gap.faces.iter().map(|face| face.widest);
+            let all = faces.chain(corner).map(|gap| gap.gap_mm);
+            all.reduce(f64::max)
+        };
+        let most = gaps.iter().filter_map(|gap| widest(gap, gap.corner));
+        let most = most.fold(0.0, f64::max);
+        let stated = opened.stated_accuracy_mm();
+        let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
+        if (most..=ROOM * most).contains(&stated) {
+            let edges = &opened.solid(index, dec).map_err(from_import)?.edges;
+            let own: BTreeMap<_, _> = edges.iter().zip(gaps).collect();
+            // How far healing took an edge is no gap any more, and counts still.
+            let body = import.bodies()[body].definition();
+            let healed = super::filled::healed(body);
+            let healed = |gap: &EdgeGap| healed.get(&(true, gap.edge.as_str())).copied();
+            let floor = n::tolerance::floor_minimum_mm().to_f64_nearest();
+            for (edge, source) in solid.edges.iter_mut().zip(sources) {
+                // A corner that is off counts at the corner.
+                let Some(own) = own.get(&Some(source)) else {
+                    continue;
+                };
+                if let Some(gap) = widest(own, None) {
+                    let gap = gap.max(healed(own).unwrap_or(floor)).max(floor);
+                    edge.tol = edge.tol.min(1.1 * gap);
+                }
+            }
+        }
+    }
+    let weight = solid.weigh(within, dec)?;
     Ok((weight, names.into_inner()))
 }
 
@@ -729,7 +776,39 @@ pub(super) fn check_volume(
 
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
 /// `None` for a body that cannot be read as a solid.
+///
+/// A line written with a direction of few digits leaves its own corners, and may then
+/// cross one that is as near to it as a slot to the edge above it. Its corners do not. So
+/// where nothing sure can be said of a body, it is asked again with its lines between
+/// their corners. Corners that pass each other on a circle are put right before anything
+/// is asked, as the reader puts them: an arc that goes round once too often makes right
+/// marks look wrong.
 pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let untangled = super::healing::untangled(body, parsed, mm_per_unit, dec)?;
+    let body = untangled.as_ref().unwrap_or(body);
+    let found = sides_as_drawn(body, parsed, mm_per_unit, angles, dec)?;
+    if found.as_ref().is_some_and(|sides| sides.unsure.is_some()) {
+        let mut straight = body.clone();
+        if super::healing::straighten(&mut straight, dec)?
+            && let Some(sides) = sides_as_drawn(&straight, parsed, mm_per_unit, angles, dec)?
+            && sides.unsure.is_none()
+        {
+            return Ok(Some(sides::Sides {
+                straight: true,
+                ..sides
+            }));
+        }
+    }
+    Ok(found)
+}
+
+fn sides_as_drawn(
     body: &super::TolerantBody,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,
@@ -808,6 +887,16 @@ fn opened_body(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
+    opened_body_named(opened, index, origin, dec).map(|(solid, _)| solid)
+}
+
+/// [`opened_body`], and which edge of the model each edge is, or is a part of.
+fn opened_body_named(
+    opened: &OpenedStep,
+    index: usize,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let sheet = match opened.body(index) {
         Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
         Some(BodyView::Tolerant { import, body }) => {
@@ -833,7 +922,7 @@ fn opened_body(
         order.borrow_mut().push(face);
         origin(names[&face])
     };
-    let mut solid = taken::taken(&filled.model, filled.body, &named, dec)?;
+    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, &named, dec)?;
     let faces = filled.faces.iter().map(|(_, face)| *face);
     let moved: BTreeMap<FaceId, f64> = faces.zip(filled.moved.iter().copied()).collect();
     for (face, id) in solid.faces.iter_mut().zip(order.into_inner()) {
@@ -850,7 +939,7 @@ fn opened_body(
             (None, None) => None,
         };
     }
-    Ok(solid)
+    Ok((solid, sources))
 }
 
 fn why(side: &crate::geometry_source::UnsureSide) -> String {

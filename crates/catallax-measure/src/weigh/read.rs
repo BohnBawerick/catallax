@@ -25,6 +25,9 @@ impl Carrier for Skin {
     fn foot(&self, p: V, near: Option<Uv>) -> Uv {
         (**self).foot(p, near)
     }
+    fn nearest(&self, p: V, near: Uv) -> Uv {
+        (**self).nearest(p, near)
+    }
 }
 
 fn number(value: &Real, dec: &Decider) -> Result<f64, Refusal> {

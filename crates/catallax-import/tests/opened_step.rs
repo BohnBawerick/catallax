@@ -162,6 +162,34 @@ fn a_gap_that_was_sewn_replays_from_saved_controls_and_is_told() {
     assert_eq!(history(&original), history(&replayed));
 }
 
+/// Until a shell is sewn nothing tells which way its faces look. One whose file marks
+/// every face the wrong way round is the same solid as one that marks them right.
+#[test]
+fn a_shell_that_closes_only_once_it_is_sewn_looks_out_of_its_material() {
+    let mut fixture = BoxFixture::new(["2", "3", "4"]);
+    fixture.shift = Some((0, [r("0.001"), r("0"), r("0")]));
+    let right = boxes_step(&[fixture]);
+    let turned = |line: &str| match line.rsplit_once(",.") {
+        Some((start, flag)) if line.contains("FACE(") || line.contains("BOUND(") => {
+            let flag = if flag.starts_with('T') {
+                "F.);"
+            } else {
+                "T.);"
+            };
+            format!("{start},.{flag}\n")
+        }
+        _ => format!("{line}\n"),
+    };
+    let wrong: String = right.lines().map(turned).collect();
+    assert_ne!(wrong, right);
+    for source in [right, wrong] {
+        let opened = open(&source);
+        let weight = tolerant::edit::weigh_opened(&opened, 0, 1e-9, &mut Decider::default());
+        let volume = weight.unwrap().0.volume;
+        assert!((volume.value - 24.0).abs() < 0.02, "{volume:?}");
+    }
+}
+
 #[test]
 fn a_placed_opening_replays_in_its_pose_and_the_identity_changes_nothing() {
     let mut fixture = BoxFixture::new(["2", "3", "4"]);

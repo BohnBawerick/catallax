@@ -216,26 +216,36 @@ fn a_tube_that_closes_without_repeating_has_its_joint_at_both_ends() {
     let ring = [[4, 0], [4, 3], [-1, 5], [-5, 1], [-3, -5], [4, -3], [4, 0]];
     let knots = [0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4];
     let row = |z: i64| -> Vec<Point3> { ring.iter().map(|[x, y]| p([*x, *y, z])).collect() };
-    let controls: Vec<Point3> = ring
-        .iter()
-        .flat_map(|[x, y]| [p([*x, *y, 0]), p([*x, *y, 6])])
-        .collect();
-    let weights = vec![r(1); controls.len()];
     let knot = |k: &i64| Rational::from_i64(*k);
-    let wall = BSplineSurface::new(
-        [3, 1],
-        [
-            knots.iter().map(knot).collect(),
-            [0, 0, 1, 1].iter().map(knot).collect(),
-        ],
-        [7, 2],
-        controls,
-        weights,
-        &mut Decider::default(),
-    );
-    let wall = surface(Surface::Charted(ChartedSurface::Spline(
-        wall.unwrap().into(),
-    )));
+    // The wall with its last row so much off the first.
+    let wall = |off: &str| {
+        let mut controls: Vec<Point3> = ring
+            .iter()
+            .flat_map(|[x, y]| [p([*x, *y, 0]), p([*x, *y, 6])])
+            .collect();
+        for end in &mut controls[12..] {
+            end.y = Rational::parse(off).unwrap().into();
+        }
+        let weights = vec![r(1); controls.len()];
+        let wall = BSplineSurface::new(
+            [3, 1],
+            [
+                knots.iter().map(knot).collect(),
+                [0, 0, 1, 1].iter().map(knot).collect(),
+            ],
+            [7, 2],
+            controls,
+            weights,
+            &mut Decider::default(),
+        );
+        surface(Surface::Charted(ChartedSurface::Spline(
+            wall.unwrap().into(),
+        )))
+    };
+    // Public part 00003693 has a chamfer that misses itself by so much.
+    assert_eq!(wall("0.0003").periods(), [Some(4.0), None]);
+    assert_eq!(wall("0.003").periods(), [None; 2]);
+    let wall = wall("0");
     let [low, high] = [0, 6].map(|z| form(Curve::BSpline(spline(3, &knots, row(z)))));
     let seam = line([4, 0, 0], [0, 0, 1]);
     let uses = [

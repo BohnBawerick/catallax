@@ -1251,6 +1251,42 @@ fn a_strip_may_go_all_the_way_round() {
     assert_eq!(made, 2);
 }
 
+/// A ring of 20 mm with a slit 0.0005 mm wide. The two ends of its spline walls are nearer
+/// to each other than a file's numbers are exact, and each has a wall of the slit, so they
+/// are not one. A rim that ends at the slit is rounded as on any other part.
+#[test]
+fn a_slit_narrower_than_a_files_digits_stays_open() {
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let round = json!({
+        "id": "round", "op": "fillet", "body": "part", "radius": "0.49",
+        "edges": edge(["#370", "#418"]),
+    });
+    let result = ring.tolerant("a rim at a slit", &[round]);
+    let found = volume(&result);
+    assert!((found - 1608.195).abs() < 0.01, "{found}");
+}
+
+/// A spline cone whose base lies 0.01 mm below the end of its wall. The wall is written
+/// longer to hold the rim, and only there: past the tip it would come back over itself, and
+/// the file would be no solid.
+#[test]
+fn a_loose_cone_is_written_longer_at_its_rim_only() {
+    let cone = part(include_bytes!("fixtures/loose-cone.step"));
+    let tool = json!({
+        "id": "tool", "op": "block", "size": ["8", "8", "6"],
+        "pose": {
+            "rotation": ["1", "0", "0", "0"],
+            "translation": ["1.882313", "1.919866", "7.4362"],
+        },
+    });
+    let cut = boolean("cut", "subtract", "part", "tool");
+    let result = cone.tolerant("a cut in a loose cone", &[tool, cut]);
+    // A solid with a face that may look either way has no weight.
+    let (weight, _) = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default()).unwrap();
+    let found = weight.volume.value;
+    assert!((found - 782.17).abs() < 1.0, "{found}");
+}
+
 /// The rim of a countersink may run almost along the wall it is cut into: the
 /// wall is so wide that the two are a hundredth apart at most.
 #[test]
@@ -2561,8 +2597,8 @@ fn an_unchanged_import_keeps_its_bodies_and_names() {
     assert_eq!(result.face_origins().len(), written);
 }
 
-/// A cone that its file hangs from a loop of one vertex at its tip keeps the
-/// tip in the IGES written from it, as a loop of one vertex there too.
+/// A cone that its file hangs from a loop of one vertex at its tip goes up to the tip
+/// in the IGES written from it.
 #[test]
 fn a_cone_keeps_its_tip_in_iges() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -2588,9 +2624,19 @@ fn a_cone_keeps_its_tip_in_iges() {
     )
     .unwrap();
     assert_eq!((report.solids, report.faces), (1, 2));
-    // A loop of one entry, of the kind that is a vertex.
-    assert!(String::from_utf8_lossy(&out).contains("508,1,1,"));
-    catallax_import::read_iges(&out).unwrap();
+    let step = catallax_import::iges_solids_as_step(&out).unwrap();
+    let back = open_step(
+        &step,
+        &catallax_import::sha256_hex(&step),
+        &StepId::new("part").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    );
+    let (back, dec) = (back.unwrap(), &mut Decider::default());
+    let (weight, _) = catallax_import::tolerant::edit::weigh_opened(&back, 0, 1e-9, dec).unwrap();
+    // A third of its base by its height.
+    let volume = 4.0 * std::f64::consts::PI;
+    assert!((weight.volume.value - volume).abs() < 1e-4, "{weight:?}");
 }
 
 /// The split-rim block with one of its edges written in unequal pieces: the
@@ -5703,8 +5749,8 @@ fn a_file_is_read_after_its_proofs_ran_out() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The IGES of a part with a loose corner, and of a sealed hollow, come back
-/// through the tolerant opening as the same solid.
+/// The IGES of a part with a loose corner, of sealed hollows and of a ball of splines
+/// with no edge of its own come back through the tolerant opening as the same solid.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -5715,12 +5761,19 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
         "hollow",
         &[json!({"id": "hollow", "op": "shell", "body": "part", "thickness": "1", "open": []})],
     );
-    // A tube, and the block with its bore and a wall of 1 mm left all round.
+    let ball = part(SPLINE_BALL);
+    let shell = ball.tolerant(
+        "hollow",
+        &[json!({"id": "hollow", "op": "shell", "body": "part", "thickness": "1", "open": []})],
+    );
+    // A tube, the block with its bore and a wall of 1 mm left all round, and a ball.
     // The tube's corner is 0.002 mm off, and an edit counts a tenth more for a gap
     // that was measured at some places.
     for (opened, shells, expected, stated) in [
         (loose.opened.as_ref(), 1, 512.0 * pi, 0.002..0.00221),
         (hollow.opened(), 2, 912.0 + 10.0 * pi, STATED),
+        (ball.opened.as_ref(), 1, 4.0 / 3.0 * 343.0 * pi, 0.0..1e-6),
+        (shell.opened(), 2, 4.0 / 3.0 * 127.0 * pi, 0.0..1e-6),
     ] {
         let mut file = Vec::new();
         let report = write_iges(
@@ -5753,6 +5806,174 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
             (weight.volume.value - expected).abs() < 0.002 * 1000.0,
             "{expected}: {weight:?}"
         );
+    }
+}
+
+/// A STEP file of an exact part turned in space, with every digit of its places and few of
+/// its directions.
+fn turned_file(steps: &[Value], turn: [f64; 4], digits: usize) -> Vec<u8> {
+    let recipe = json!({
+        "format": "catallax-recipe/6", "name": "part",
+        "result": steps.last().unwrap()["id"], "steps": steps,
+    });
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    let mut bytes = Vec::new();
+    let options = Default::default();
+    catallax_step::write_step(&built.model, &[built.result], &options, dec, &mut bytes).unwrap();
+    let size = turn.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let [w, x, y, z] = turn.map(|x| x / size);
+    let rows = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+    let mut out = String::new();
+    for line in String::from_utf8(bytes).unwrap().lines() {
+        let direction = line.contains("=DIRECTION(");
+        if !direction && !line.contains("=CARTESIAN_POINT(") {
+            out += line;
+            out.push('\n');
+            continue;
+        }
+        let (head, rest) = line.rsplit_once('(').unwrap();
+        let (own, tail) = rest.split_once(')').unwrap();
+        let own: Vec<f64> = own.split(',').map(|x| x.parse().unwrap()).collect();
+        let length = own.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let new = rows.map(|row| {
+            let sum: f64 = row.iter().zip(&own).map(|(a, b)| a * b).sum();
+            if direction {
+                format!("{:.digits$}", sum / length)
+            } else {
+                format!("{:?}", sum + 7.3)
+            }
+        });
+        out += &format!("{head}({}){tail}\n", new.join(","));
+    }
+    out.into_bytes()
+}
+
+/// A slot just above the floor of a pocket, one just below the top, and two pockets with
+/// next to nothing between them, in a plate turned in space. Its corners are written to
+/// every digit and its directions to four, so its flats and its lines lean from the
+/// corners by more than there is room. The corners say on which side of each other things
+/// are, and what is saved opens again.
+#[test]
+fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
+    let block = |id: &str, at: [f64; 3], size: [f64; 3]| {
+        let text = |x: f64| format!("{x:.6}");
+        json!({"id": id, "op": "block", "size": size.map(text), "pose": {
+            "rotation": ["1", "0", "0", "0"], "translation": at.map(text)}})
+    };
+    let open = |bytes: &[u8]| {
+        let (sha, step) = (
+            catallax_import::sha256_hex(bytes),
+            StepId::new("part").unwrap(),
+        );
+        let dec = &mut Decider::default();
+        open_step(bytes, &sha, &step, Default::default(), dec).unwrap()
+    };
+    let mut moved = 0;
+    for d in [1e-6, 1e-5, 1e-4] {
+        let floor = ([10.0, 8.0, 8.0], [20.0, 14.0, 12.0]);
+        let ways = [
+            (
+                "a slot over a floor",
+                [floor, ([15.0, 0.0, 8.0 + d], [8.0, 30.0, 5.0 - d])],
+                20.0 * 14.0 * 12.0 + 8.0 * (5.0 - d) * 16.0,
+            ),
+            (
+                "a slot under the top",
+                [floor, ([15.0, 0.0, 12.0], [8.0, 30.0, 8.0 - d])],
+                20.0 * 14.0 * 12.0 + 8.0 * (8.0 - d) * 16.0,
+            ),
+            (
+                "pockets side by side",
+                [
+                    ([5.0, 5.0, 10.0], [10.0, 20.0, 10.0]),
+                    ([15.0 + d, 5.0 + d, 12.0], [10.0 - d, 20.0 - 2.0 * d, 8.0]),
+                ],
+                10.0 * 20.0 * 10.0 + (10.0 - d) * (20.0 - 2.0 * d) * 8.0,
+            ),
+        ];
+        for (name, tools, gone) in ways {
+            let mut steps = vec![block("plate", [0.0; 3], [40.0, 30.0, 20.0])];
+            for (k, (at, size)) in tools.into_iter().enumerate() {
+                let (tool, part) = (format!("tool-{k}"), steps.last().unwrap()["id"].clone());
+                steps.push(block(&tool, at, size));
+                steps.push(boolean(
+                    &format!("cut-{k}"),
+                    "subtract",
+                    part.as_str().unwrap(),
+                    &tool,
+                ));
+            }
+            for turn in [
+                [4.0, 1.0, 2.0, 3.0],
+                [5.0, 1.0, 3.0, -2.0],
+                [11.0, 0.3, -0.7, 0.9],
+            ] {
+                let name = format!("{name}, {d} mm, {turn:?}");
+                let opened = open(&turned_file(&steps, turn, 4));
+                let volume = 40.0 * 30.0 * 20.0 - gone;
+                let holds = |opened: &OpenedStep| {
+                    let of = &opened.bodies()[0];
+                    assert_eq!(of.tier(), Tier::TolerantSolid, "{name}: {of:?}");
+                    let dec = &mut Decider::default();
+                    let weight = weigh_opened(opened, 0, 1e-9, dec).unwrap().0.volume;
+                    // Its flats lean by 0.00005, over a part of 50 mm.
+                    let off = (weight.value - volume).abs();
+                    assert!(off <= weight.error && off < 10.0, "{name}: {weight:?}");
+                };
+                holds(&opened);
+                moved += opened.bodies()[0].changes().len();
+                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+                    panic!("{name}");
+                };
+                let copy = import.export_body(body, &mut Decider::default()).unwrap();
+                holds(&open(&copy.into_bytes()));
+            }
+        }
+    }
+    // Where that leaves them on their own side, the corners go where their flats meet.
+    assert!(moved > 0);
+}
+
+/// Three quarters of a cone, 12 mm wide and 25 high, cut 0.00001 mm beside its seam. Two
+/// corners stand on its rim there, and one of them is written 0.003 mm off, past the
+/// other. The arc between them is next to nothing, and no whole turn more.
+#[test]
+fn corners_that_pass_each_other_on_a_rim_add_no_turn() {
+    let part = part(include_bytes!("fixtures/cone-corner-past-its-seam.step"));
+    let volume = std::f64::consts::PI * 144.0 * 25.0 / 3.0 * 0.75;
+    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
+        panic!("{:?}", part.opened.bodies()[0]);
+    };
+    let copy = import.export_body(body, &mut Decider::default()).unwrap();
+    let copy = copy.into_bytes();
+    let dec = &mut Decider::default();
+    let (sha, step) = (
+        catallax_import::sha256_hex(&copy),
+        StepId::new("part").unwrap(),
+    );
+    let again = open_step(&copy, &sha, &step, Default::default(), dec).unwrap();
+    for opened in [&part.opened, &again] {
+        let weight = weigh_opened(opened, 0, 1e-9, dec).unwrap().0.volume;
+        let off = (weight.value - volume).abs();
+        assert!(off <= weight.error && off < 5.0, "{weight:?} for {volume}");
     }
 }
 

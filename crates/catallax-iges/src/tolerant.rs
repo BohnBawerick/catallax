@@ -98,6 +98,31 @@ pub struct Edge {
     pub ends: [usize; 2],
 }
 
+/// Where an edge runs in the parameters of a face's surface as IGES has them, over
+/// the edge's own range: angles in degrees, lengths in millimetres, and a cone's
+/// second parameter along its slant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    /// The degree.
+    pub degree: usize,
+    /// The knots, repeated by multiplicity.
+    pub knots: Vec<f64>,
+    /// The control points.
+    pub controls: Vec<[f64; 2]>,
+}
+
+/// One use of an edge by a face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    /// The edge.
+    pub edge: usize,
+    /// Whether it is travelled forward.
+    pub forward: bool,
+    /// Its path on the surface, along the edge and not the use; none on a plane, and
+    /// none where it is not known for sure.
+    pub path: Option<Path>,
+}
+
 /// A face, with its material on the left of each loop as seen from outside
 /// the body.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,8 +131,8 @@ pub struct Face {
     pub surface: Surface,
     /// Whether the surface's normal points out of the body.
     pub outward: bool,
-    /// The loops as edges and whether each is travelled forward.
-    pub loops: Vec<Vec<(usize, bool)>>,
+    /// The loops.
+    pub loops: Vec<Vec<Use>>,
     /// The loop round the outside, where one is.
     pub outer: Option<usize>,
     /// Loops of one vertex each: the tip of a cone, or the pole that a
@@ -241,19 +266,25 @@ fn write_body(graph: &mut Graph, body: &Body, report: &mut Report) -> Result<(),
             let mut uses = face.loops[k].clone();
             if !face.outward {
                 uses.reverse();
-                for (_, forward) in &mut uses {
-                    *forward = !*forward;
+                for used in &mut uses {
+                    used.forward = !used.forward;
                 }
             }
             let mut row = vec![uses.len().into()];
-            for (edge, forward) in uses {
+            for used in uses {
                 row.extend([
                     0usize.into(),
                     edges.into(),
-                    (edge + 1).into(),
-                    usize::from(forward).into(),
-                    0usize.into(),
+                    (used.edge + 1).into(),
+                    usize::from(used.forward).into(),
                 ]);
+                match &used.path {
+                    None => row.push(0usize.into()),
+                    Some(path) => {
+                        let (along, id) = flat(graph, path, &body.edges[used.edge], used.forward)?;
+                        row.extend([1usize.into(), usize::from(along).into(), id.into()]);
+                    }
+                }
             }
             rows.push(graph.add(508, 1, row).into());
         }
@@ -360,6 +391,53 @@ fn curve(graph: &mut Graph, edge: &Edge) -> Result<usize, IgesError> {
             graph.add(126, 0, rows)
         }
     })
+}
+
+/// The path of a use, and whether it keeps to one parameter.
+/// It runs the way the use does, and backwards over the edge's range where that is
+/// against the edge.
+fn flat(
+    graph: &mut Graph,
+    path: &Path,
+    edge: &Edge,
+    forward: bool,
+) -> Result<(bool, usize), IgesError> {
+    // An arc is written from its own start, and so is its path.
+    let start = match edge.curve {
+        Curve::Circle { .. } => edge.range[0],
+        _ => 0.0,
+    };
+    let [from, to] = edge.range.map(|t| t - start);
+    let count = path.controls.len();
+    let mut rows = vec![
+        (count - 1).into(),
+        path.degree.into(),
+        1usize.into(),
+        0usize.into(),
+        1usize.into(),
+        0usize.into(),
+    ];
+    let mut knots: Vec<f64> = path.knots.iter().map(|t| t - start).collect();
+    let mut controls = path.controls.clone();
+    if !forward {
+        controls.reverse();
+        knots.reverse();
+        for knot in &mut knots {
+            *knot = from + (to - *knot);
+        }
+    }
+    rows.extend(numbers(&knots)?);
+    rows.extend(numbers(&vec![1.0; count])?);
+    for [u, v] in controls {
+        rows.extend(numbers(&[u, v, 0.0])?);
+    }
+    rows.extend(numbers(&[from, to, 0.0, 0.0, 1.0])?);
+    let first = path.controls[0];
+    let along = (0..2).any(|i| {
+        let same = |p: &[f64; 2]| p[i].total_cmp(&first[i]).is_eq();
+        path.controls.iter().all(same)
+    });
+    Ok((along, graph.add(126, 0, rows)))
 }
 
 fn surface(graph: &mut Graph, surface: &Surface) -> Result<usize, IgesError> {
@@ -486,5 +564,50 @@ mod tests {
         };
         assert!(why.contains("whole ball"), "{why}");
         assert!(file.is_empty());
+    }
+
+    /// A path follows its loop (IGES 5.3, entity 508): where the loop runs against the
+    /// edge, so does the path, over the same parameters. A reader finds out by itself on
+    /// an edge with two ends, and cannot on a closed one.
+    #[test]
+    fn a_path_runs_the_way_its_loop_does() {
+        let path = Path {
+            degree: 1,
+            knots: vec![1.0, 1.0, 2.0, 4.0, 4.0],
+            controls: vec![[0.0, 5.0], [90.0, 5.0], [360.0, 5.0]],
+        };
+        let edge = Edge {
+            curve: Curve::Circle {
+                frame: frame(),
+                radius: 2.0,
+            },
+            range: [1.0, 4.0],
+            ends: [0, 0],
+        };
+        let written = |forward| {
+            let mut graph = Graph::default();
+            let (along, id) = flat(&mut graph, &path, &edge, forward).unwrap();
+            assert!(along);
+            let rows = graph.entities[index(id)]
+                .values
+                .iter()
+                .map(|value| match value {
+                    Value::Text(text) => text.parse::<f64>().unwrap(),
+                    _ => f64::NAN,
+                });
+            let rows: Vec<f64> = rows.collect();
+            (rows[6..11].to_vec(), rows[14..23].to_vec())
+        };
+        // The arc is written from its own start.
+        let there = [0.0, 5.0, 0.0, 90.0, 5.0, 0.0, 360.0, 5.0, 0.0];
+        let back = [360.0, 5.0, 0.0, 90.0, 5.0, 0.0, 0.0, 5.0, 0.0];
+        assert_eq!(
+            written(true),
+            (vec![0.0, 0.0, 1.0, 3.0, 3.0], there.to_vec())
+        );
+        assert_eq!(
+            written(false),
+            (vec![0.0, 0.0, 2.0, 3.0, 3.0], back.to_vec())
+        );
     }
 }

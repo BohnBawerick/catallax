@@ -823,27 +823,43 @@ impl<C: SurfaceSamples> Even<'_, C> {
         dec: &mut Decider,
     ) -> Result<(f64, f64), Refusal> {
         const STEPS: u32 = 16;
+        const MOST: u32 = 4096;
         const ROWS: [f64; 3] = [0.25, 0.5, 0.75];
-        let mut length = 0.0;
-        let mut bow = 0.0f64;
-        for across in ROWS {
-            let mut row: Vec<P> = Vec::with_capacity(STEPS as usize + 1);
-            for step in 0..=STEPS {
-                let mut uv = [from + (to - from) * f64::from(step) / f64::from(STEPS); 2];
-                uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                row.push(self.carrier.position(uv, dec)?);
+        let mut steps = STEPS;
+        loop {
+            let mut length = 0.0;
+            let mut longer = 0.0;
+            let mut bow = 0.0f64;
+            for across in ROWS {
+                let mut at = |step: f64| {
+                    let mut uv = [from + (to - from) * step / f64::from(steps); 2];
+                    uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
+                    self.carrier.position(uv, dec)
+                };
+                let mut row: Vec<P> = Vec::with_capacity(steps as usize + 1);
+                for step in 0..=steps {
+                    row.push(at(f64::from(step))?);
+                }
+                for (step, pair) in (0..steps).zip(row.windows(2)) {
+                    let between = at(f64::from(step) + OUT_OF_STEP)?;
+                    length += distance(pair[0], pair[1]);
+                    longer += distance(pair[0], between) + distance(between, pair[1]);
+                }
+                for three in row.windows(3) {
+                    bow = bow.max(off_chord(three[1], [three[0], three[2]]));
+                }
             }
-            for pair in row.windows(2) {
-                length += distance(pair[0], pair[1]);
+            // A thread turns many times, and steps of about a turn each see a line. A
+            // place out of step with them is off that line, and finer steps follow it.
+            if longer > 1.1 * length && longer - length > chord && steps < MOST {
+                steps *= 2;
+                continue;
             }
-            for three in row.windows(3) {
-                bow = bow.max(off_chord(three[1], [three[0], three[2]]));
-            }
+            // The bow of a chord goes with the square of its length, and each of these
+            // spans two steps.
+            let chords = f64::from(steps) * 0.5 * (2.0 * bow / chord).sqrt();
+            return Ok((length / ROWS.len() as f64, chords));
         }
-        // The bow of a chord goes with the square of its length, and each of these
-        // spans two steps.
-        let chords = f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt();
-        Ok((length / ROWS.len() as f64, chords))
     }
     /// Lays a grid over the part of the chart between two corners: powers of two,
     /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
@@ -1798,6 +1814,27 @@ mod tests {
             })
             .sum();
         [area, whole - removed]
+    }
+
+    /// The flank of a thread: a strip 0.6 wide that goes round nearly 16 times, as in
+    /// public part 00000776. Steps of a sixteenth of it see a line.
+    #[test]
+    fn a_thread_is_stretched_by_all_its_turns() {
+        struct Flank;
+        impl SurfaceSamples for Flank {
+            fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                let [out, turn] = [1.2 + 0.6 * u, 15.7 * TAU * v];
+                Ok([out * turn.cos(), out * turn.sin(), 12.7 * v])
+            }
+            fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                unreachable!("no angle is asked for")
+            }
+        }
+        let bounds = [[0.0; 2], [1.0; 2]];
+        let even = Even::new(&Flank, bounds, [None; 2], 0.01, &mut Decider::default()).unwrap();
+        // A chord of 0.01 of sag spans 0.23 of a turn's angle: some 430 of them.
+        let chords = 1.0 / even.stretch;
+        assert!((256.0..=1024.0).contains(&chords), "{chords}");
     }
 
     /// A hole that touches the outline in one corner, and starts there a turn away

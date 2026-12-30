@@ -348,7 +348,9 @@ pub(crate) fn follow_feet<S: Copy>(
                     near = Some(chart.ahead([a, b], sample.0));
                 }
                 let uv = read(edge, sample, near, dec)?;
-                let known = before[1].filter(|(at, _)| *at != sample.0).or(before[0]);
+                let known = before[1]
+                    .filter(|(at, _)| (*at - sample.0).abs() > 0.0)
+                    .or(before[0]);
                 before = [known, Some((sample.0, uv))];
                 near = Some(uv);
             }

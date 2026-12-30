@@ -40,8 +40,9 @@ use crate::geometry_source::{
 const HALVES_MM: f64 = 1e-6;
 
 /// How far apart the two sides of a tear along a knot of a surface may be, in
-/// millimetres, for the surface to be read as one that is whole there.
-const TEAR_MM: f64 = 1e-3;
+/// millimetres, for the surface to be read as one that is whole there: as far as an edge
+/// may be off without anyone allowing more.
+const TEAR_MM: f64 = 1e-2;
 
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]
@@ -875,10 +876,11 @@ fn one_half(
 /// A spline surface whole along its knots, and how far it is from the one given, in
 /// millimetres.
 ///
-/// A knot written once more than the degree cuts the surface in two there, and each side
+/// A knot written more often than the degree cuts the surface in two there, and each side
 /// ends on a row of controls of its own. Rows that lie closer together than [`TEAR_MM`]
-/// become the one row half way between them, and the surplus knot goes. A wider tear stays,
-/// for the spline rules to refuse.
+/// become the one row half way between them, and the surplus knots go, with the rows
+/// between the two, which no point of the surface asks for. A wider tear stays, for the
+/// spline rules to refuse.
 fn mended(
     mut spline: RationalSplineSurface,
     dec: &mut Decider,
@@ -887,28 +889,31 @@ fn mended(
     for axis in 0..2 {
         let degree = spline.degrees()[axis];
         // From the last, so that the places of the others stay.
-        let mut at = spline.control_count()[axis];
-        while at > degree + 1 {
-            at -= 1;
+        let mut end = spline.control_count()[axis];
+        while end > degree + 1 {
             let knots = spline.knots()[axis];
-            if at + degree < spline.control_count()[axis] && knots[at] == knots[at + degree] {
-                let Some((whole, moved)) = joined(&spline, axis, at, dec)? else {
+            let run = knots[..end].iter().rev();
+            let first = end - run.take_while(|knot| **knot == knots[end - 1]).count();
+            if first > degree && end - first > degree {
+                let sides = [first - 1, end - 1 - degree];
+                let Some((whole, moved)) = joined(&spline, axis, sides, dec)? else {
                     return Ok((spline, off));
                 };
                 spline = whole;
                 off += moved;
             }
+            end = first;
         }
     }
     Ok((spline, off))
 }
 
-/// The surface with the row of controls at a place and the one before it made one, and how
-/// far that moves it. None where the two are too far apart.
+/// The surface with two rows of controls and all between them made one, and how far that
+/// moves it. None where the two are too far apart.
 fn joined(
     spline: &RationalSplineSurface,
     axis: usize,
-    at: usize,
+    [one, other]: [usize; 2],
     dec: &mut Decider,
 ) -> Result<Option<(RationalSplineSurface, f64)>, Error> {
     let (points, weights) = (spline.controls(), spline.weights());
@@ -932,21 +937,21 @@ fn joined(
         for v in 0..count[1] {
             let here = place([u, v]);
             let row = [u, v][axis];
-            if row == at {
+            if row > one && row <= other {
                 continue;
             }
-            if row + 1 != at {
+            if row != one {
                 controls.push(points[here].clone());
                 heavy.push(weights[here].clone());
                 continue;
             }
-            let mut other = [u, v];
-            other[axis] = at;
-            let other = place(other);
+            let mut across = [u, v];
+            across[axis] = other;
+            let across = place(across);
             let point: Vec3 =
-                std::array::from_fn(|i| &(&points[here][i] + &points[other][i]) * &half);
-            let weight = &(&weights[here] + &weights[other]) * &half;
-            let apart = vector::length(vector::sub(near(&points[here]), near(&points[other])));
+                std::array::from_fn(|i| &(&points[here][i] + &points[across][i]) * &half);
+            let weight = &(&weights[here] + &weights[across]) * &half;
+            let apart = vector::length(vector::sub(near(&points[here]), near(&points[across])));
             if apart > TEAR_MM {
                 return Ok(None);
             }
@@ -959,8 +964,8 @@ fn joined(
         }
     }
     let mut knots = spline.knots().map(<[Rational]>::to_vec);
-    knots[axis].remove(at);
-    count[axis] -= 1;
+    knots[axis].drain(one + 1..=other);
+    count[axis] -= other - one;
     let whole = RationalSplineSurface::new(spline.degrees(), knots, count, controls, heavy, dec)?;
     Ok(Some((whole, moved)))
 }

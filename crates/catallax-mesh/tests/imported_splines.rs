@@ -216,13 +216,15 @@ fn a_line_that_misses_its_corners_says_by_how_much() {
 }
 
 /// The roof written in two halves, each with a row of controls of its own where they
-/// meet, and the middle of those rows as far apart as asked.
+/// meet, and the middle of those rows as far apart as asked. The knot there is written
+/// twice, once more than two halves need, and a row between them that is on neither.
 fn torn_roof(apart: f64) -> Vec<u8> {
     let at = |x: f64, y: f64, z: f64| format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\n");
     let middle = 7.0 / 6.0;
     let rows = [
         (0.25, 1.0 / 3.0, middle),
         (0.5, 0.5, middle - apart / 2.0),
+        (0.5, 9.0, 9.0),
         (0.5, 0.5, middle + apart / 2.0),
         (0.75, 2.0 / 3.0, middle),
     ];
@@ -244,11 +246,11 @@ fn torn_roof(apart: f64) -> Vec<u8> {
         ),
         (
             "(3,3),(3,3),(0.1,0.9),(0.2,0.8)",
-            "(3,3,3),(3,3),(0.1,0.5,0.9),(0.2,0.8)",
+            "(3,3,1,3),(3,3),(0.1,0.5,0.5,0.9),(0.2,0.8)",
         ),
         (
             "((1.,1.,1.),(1.,2.,1.),(1.,1.,1.))",
-            "((1.,1.,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.,1.))",
+            "((1.,1.,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.,1.))",
         ),
     ] {
         assert_eq!(source.matches(old).count(), 1, "{old}");
@@ -262,7 +264,7 @@ fn torn_roof(apart: f64) -> Vec<u8> {
 fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
     // The halves meet at 1.1 mm in the middle of the roof; torn, each is 0.12 of the
     // distance between the two rows away from that.
-    let apart = 4e-4;
+    let apart = 4e-3;
     let mut dec = Decider::default();
     let open = |source: &[u8], dec: &mut Decider| {
         import_step(source, &sha256_hex(source), Default::default(), dec).unwrap()

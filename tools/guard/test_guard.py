@@ -52,6 +52,22 @@ class Worse(unittest.TestCase):
         self.assertTrue(guard.worse(refused, {'is': 'refused', 'code': 'crash'}))
 
 
+class Better(unittest.TestCase):
+    def test_a_gain_is_to_be_recorded(self):
+        refused = {'is': 'refused', 'code': 'tolerant.hole'}
+        self.assertTrue(guard.better_than(refused, SOLID))
+        self.assertTrue(guard.better_than(changed(reopen='approx'), SOLID))
+        self.assertTrue(guard.better_than(changed(file=900.0), changed(file=1000.0), 1000.0))
+        self.assertTrue(guard.better_than(changed(volume=1500.0), SOLID, 1000.0))
+
+    def test_the_same_answer_is_no_gain(self):
+        refused = {'is': 'refused', 'code': 'tolerant.hole'}
+        for answer in (SOLID, refused, changed(file=900.0), changed(volume=1500.0)):
+            for truth_known in (None, 1000.0):
+                with self.subTest(answer=answer, truth=truth_known):
+                    self.assertFalse(guard.better_than(answer, dict(answer), truth_known))
+
+
 class Against(unittest.TestCase):
     """The full run compares two engines, and neither is known to be right."""
     def test_what_both_have_wrong_is_named_and_does_not_fail(self):

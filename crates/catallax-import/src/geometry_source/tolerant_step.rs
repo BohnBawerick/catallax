@@ -97,7 +97,8 @@ impl ParsedStep {
             write_instance(&mut output, id, entity);
         }
         output.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-        dec.charge_work(output.len() as u64)?;
+        // As much as reading it: a unit for four bytes.
+        dec.charge_work((output.len() as u64).div_ceil(4))?;
         Ok(output.into_bytes())
     }
 }
@@ -138,21 +139,20 @@ pub(crate) fn step_extend_reachable(
     seen: &mut BTreeSet<u64>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    fn references(value: &Param, pending: &mut Vec<u64>, dec: &mut Decider) -> Result<(), Refusal> {
-        dec.charge_work(1)?;
+    fn references(value: &Param, pending: &mut Vec<u64>) {
         match value {
             Param::Ref(id) => pending.push(*id),
-            Param::List(values) | Param::Typed(_, values) => {
-                for value in values {
-                    references(value, pending, dec)?;
+            value => {
+                for value in value.inner().unwrap_or_default() {
+                    references(value, pending);
                 }
             }
-            _ => {}
         }
-        Ok(())
     }
     let mut pending = roots.to_vec();
     while let Some(id) = pending.pop() {
+        // Looking an entity up is what costs. Its numbers are passed over.
+        dec.charge_work(1)?;
         if !seen.insert(id) {
             continue;
         }
@@ -167,7 +167,7 @@ pub(crate) fn step_extend_reachable(
             })?;
         for (_, parameters) in &entity.parts {
             for value in parameters {
-                references(value, &mut pending, dec)?;
+                references(value, &mut pending);
             }
         }
     }
@@ -239,21 +239,23 @@ fn validate(
         changes: &Graph,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        dec.charge_work(1)?;
         match value {
-            Param::Ref(id) if !source.contains_key(id) && !changes.contains_key(id) => {
+            Param::Ref(id) => {
+                dec.charge_work(1)?;
+                if source.contains_key(id) || changes.contains_key(id) {
+                    return Ok(());
+                }
                 Err(Refusal::new(
                     "import.tolerant-broken-reference",
                     format!("repaired STEP references absent entity #{id}"),
                 ))
             }
-            Param::List(values) | Param::Typed(_, values) => {
-                for value in values {
+            value => {
+                for value in value.inner().unwrap_or_default() {
                     visit(value, source, changes, dec)?;
                 }
                 Ok(())
             }
-            _ => Ok(()),
         }
     }
     for (_, parameters) in &entity.parts {
@@ -283,12 +285,14 @@ fn parameters_text(output: &mut String, values: &[Param]) {
         }
         match value {
             Param::Ref(id) => write!(output, "#{id}").expect("string formatting"),
-            Param::Number(text) => match text.contains('/').then(|| Rational::parse(text)) {
-                Some(Ok(exact)) => {
-                    write!(output, "{:.17e}", exact.to_f64_nearest()).expect("string formatting")
+            Param::Number(number) => {
+                let text = number.text();
+                match text.contains('/').then(|| Rational::parse(&text)) {
+                    Some(Ok(exact)) => write!(output, "{:.17e}", exact.to_f64_nearest())
+                        .expect("string formatting"),
+                    _ => output.push_str(&text),
                 }
-                _ => output.push_str(text),
-            },
+            }
             Param::Str(text) => quoted(output, text),
             Param::Enum(text) => {
                 output.push('.');
@@ -296,9 +300,9 @@ fn parameters_text(output: &mut String, values: &[Param]) {
                 output.push('.');
             }
             Param::List(values) => parameters_text(output, values),
-            Param::Typed(name, values) => {
-                output.push_str(name);
-                parameters_text(output, values);
+            Param::Typed(typed) => {
+                output.push_str(&typed.0);
+                parameters_text(output, &typed.1);
             }
             Param::Unset => output.push('$'),
             Param::Derived => output.push('*'),

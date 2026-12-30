@@ -1080,11 +1080,25 @@ impl Chart {
     /// Points inside the part of the face on the left of some sides, those
     /// with the most room first.
     pub fn interiors(&self, mine: &[Side]) -> Vec<V> {
-        self.told(|exact| Some(self.inside(mine, exact)).filter(|found| !found.is_empty()))
+        const FIRST: usize = 8;
+        self.interiors_by(mine, FIRST)
+    }
+
+    /// The first so many of [`Self::interiors`].
+    pub fn first_interiors(&self, mine: &[Side], count: usize) -> Vec<V> {
+        let mut out = self.interiors_by(mine, count);
+        out.truncate(count);
+        out
+    }
+
+    fn interiors_by(&self, mine: &[Side], first: usize) -> Vec<V> {
+        self.told(|exact| Some(self.inside(mine, exact, first)).filter(|found| !found.is_empty()))
             .unwrap_or_default()
     }
 
-    fn inside(&self, mine: &[Side], exact: bool) -> Vec<V> {
+    /// The points, so many of them in the order of their room and the others in that
+    /// of their paths.
+    fn inside(&self, mine: &[Side], exact: bool, first: usize) -> Vec<V> {
         let own: BTreeSet<Side> = mine.iter().copied().collect();
         let limits = self.limits();
         let n = mine.len();
@@ -1170,11 +1184,10 @@ impl Chart {
         // A path that runs beside a piece has a long way on it and no room, so
         // the distance to the boundary decides. It is no more than the way is
         // long, so only those that may be the best are measured.
-        const FIRST: usize = 8;
         let mut best: Vec<(f64, Uv)> = Vec::new();
         let mut ready: Vec<(f64, Uv)> = Vec::new();
         let mut rest = found.into_iter().peekable();
-        while best.len() < FIRST {
+        while best.len() < first {
             let top = (0..ready.len()).max_by(|i, j| ready[*i].0.total_cmp(&ready[*j].0));
             let room = top.map_or(0.0, |i| ready[i].0);
             if let Some((_, uv)) = rest.next_if(|next| top.is_none() || next.0 > room) {

@@ -17,7 +17,7 @@ use crate::geometry_source::Topology;
 use crate::tolerant::plain::PlainReader;
 
 /// How near a seam's end is to the axis where it was meant to be on it, against the
-/// size of the ball or the other end on the cone: directions of three digits. One that
+/// size of the ball or of the face on the cone: directions of three digits. One that
 /// ends further away is a real slit.
 const MEANT: f64 = 0.01;
 
@@ -73,18 +73,24 @@ pub(crate) fn settle_loose_seams(
                     None => None,
                 };
                 let Some(surface) = surface else { continue };
+                let at = |body: &TolerantBody, vertex: usize| -> [f64; 3] {
+                    let point = &body.vertices[vertex].source.point;
+                    point.each_ref().map(Rational::to_f64_nearest)
+                };
+                // A piece of the seam can be all of it that is near the tip of a cone.
+                let corners = edges.iter().flat_map(|own| body.edges[own.edge].vertices);
+                let wide = corners
+                    .filter_map(|corner| surface.arm(at(body, corner)))
+                    .fold(0.0, f64::max);
                 for [index, start, end] in loose {
                     dec.charge_work(1)?;
-                    let at = |vertex: usize| -> [f64; 3] {
-                        let point = &body.vertices[vertex].source.point;
-                        point.each_ref().map(Rational::to_f64_nearest)
-                    };
+                    let at = |vertex: usize| at(body, vertex);
                     let [Some(rim), Some(off)] = [start, end].map(|vertex| surface.arm(at(vertex)))
                     else {
                         continue;
                     };
                     let pole = surface.pole(at(end));
-                    let size = pole.map_or(rim, |(_, radius, _)| radius);
+                    let size = pole.map_or(wide, |(_, radius, _)| radius);
                     if surface.on_axis(at(end)) || off > MEANT * size || off > 0.5 * rim {
                         continue;
                     }

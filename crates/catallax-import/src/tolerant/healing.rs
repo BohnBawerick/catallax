@@ -17,6 +17,7 @@ mod checks;
 pub(crate) mod constructed;
 mod corners;
 mod native_sewing;
+pub(crate) mod poles;
 mod sewing;
 pub(crate) mod slits;
 mod wire;

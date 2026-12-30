@@ -2162,7 +2162,7 @@ fn tight(out: &Solid, bodies: [&Solid; 2], work: &Work<'_>) -> Result<(), Refusa
 }
 
 /// Makes a solid of the parts that are kept of the bodies `before`.
-fn finish(out: &mut Solid, before: &[&Solid], dec: &mut Decider) -> Result<(), Refusal> {
+pub(super) fn finish(out: &mut Solid, before: &[&Solid], dec: &mut Decider) -> Result<(), Refusal> {
     out.part_edges();
     out.part_vertices();
     out.check_closed().map_err(|why| {

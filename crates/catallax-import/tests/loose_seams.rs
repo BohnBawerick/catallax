@@ -63,11 +63,45 @@ fn topped(lean: f64, cone: bool) -> Vec<u8> {
     f.solid(&faces)
 }
 
+/// A quarter of a ball between two flats through its axis, which leans from the ball's own.
+/// Both edges of the round face run from pole to pole.
+fn quarter(lean: f64) -> Vec<u8> {
+    let mut f = File::default();
+    let up = [lean, 0.7 * lean, 1.0];
+    let [top, bottom] = [RADIUS, -RADIUS].map(|z| [0.0, 0.0, z]);
+    let [high, low] = [top, bottom].map(|p: P| f.vertex(turned(p)));
+    let y = [0.0, 1.0, 0.0];
+    // Each counts from the bottom, out by its own side, and passes the corners by a little
+    // as the digits of its own directions have it.
+    let halves = [(X, 0.6), (y, -0.8)].map(|(out, by): (P, f64)| {
+        let across = [-out[1], out[0], by * lean];
+        let circle = f.on(
+            "CIRCLE",
+            [[0.0; 3], across.map(|c| -c), DOWN].map(turned),
+            "9.0",
+        );
+        f.edge(low, high, circle)
+    });
+    let middle = f.segment((low, turned(bottom)), (high, turned(top)));
+    let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], up, X].map(turned), "9.0");
+    let flats = [
+        f.on("PLANE", [[0.0; 3], y.map(|c| -c), X].map(turned), ""),
+        f.on("PLANE", [[0.0; 3], X.map(|c| -c), y].map(turned), ""),
+    ];
+    let faces = [
+        f.face(ball, &[vec![(halves[1], true), (halves[0], false)]], true),
+        f.face(flats[0], &[vec![(halves[0], true), (middle, false)]], true),
+        f.face(flats[1], &[vec![(middle, true), (halves[1], false)]], true),
+    ];
+    f.solid(&faces)
+}
+
 /// How far the flat is from the middle of the ball.
 const FLAT: f64 = 8.5;
 
-/// A half ball with a flat across its seam, half way up: the seam is in two pieces.
-fn flattened(lean: f64) -> Vec<u8> {
+/// A half ball with a flat across its seam, half way up: the seam is in two pieces. The
+/// lower one runs beside its corners, at an angle of `aside` round the axis.
+fn flattened(lean: f64, aside: f64) -> Vec<u8> {
     let mut f = File::default();
     let up = [lean, 0.7 * lean, 1.0];
     let half = 0.5_f64.sqrt();
@@ -82,8 +116,18 @@ fn flattened(lean: f64) -> Vec<u8> {
     let [rim, below, above, top] = ends.map(|p: P| f.vertex(turned(p)));
     let circle = f.on("CIRCLE", [[0.0; 3], Z, X].map(turned), "9.0");
     let round = f.edge(rim, rim, circle);
-    let circle = f.on("CIRCLE", [[0.0; 3], [0.0, -1.0, 0.0], X].map(turned), "9.0");
-    let seams = [f.edge(rim, below, circle), f.edge(above, top, circle)];
+    let circles = [aside, 0.0].map(|angle: f64| {
+        let (s, c) = angle.sin_cos();
+        f.on(
+            "CIRCLE",
+            [[0.0; 3], [s, -c, 0.0], [c, s, 0.0]].map(turned),
+            "9.0",
+        )
+    });
+    let seams = [
+        f.edge(rim, below, circles[0]),
+        f.edge(above, top, circles[1]),
+    ];
     let frame = [on(FLAT, 0.0), on(1.0, 0.0), on(0.0, 1.0)];
     let circle = f.on("CIRCLE", frame.map(turned), &format!("{wide:?}"));
     let arcs = [f.edge(below, above, circle), f.edge(above, below, circle)];
@@ -208,6 +252,7 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
     let half = 2.0 * PI * RADIUS.powi(3) / 3.0;
     let kinds = [
         ("half ball", half),
+        ("quarter", 0.5 * half),
         ("cone", PI * RADIUS * RADIUS * HEIGHT / 3.0),
         (
             "flattened",
@@ -219,10 +264,10 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
         for lean in [0.0, 1e-7, 3e-6, 4e-5, 5e-4] {
             let name = format!("{kind}, lean {lean}");
             let cone = kind == "cone";
-            let first = opened(&if kind == "flattened" {
-                flattened(lean)
-            } else {
-                topped(lean, cone)
+            let first = opened(&match kind {
+                "flattened" => flattened(lean, 0.0),
+                "quarter" => quarter(lean),
+                _ => topped(lean, cone),
             });
             let [volume, error] = weight(&first);
             assert!(
@@ -252,4 +297,18 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
         // An exact solid is written another way.
         assert!(loose >= 3, "{kind}: {loose} opened within a tolerance");
     }
+}
+
+/// Edges of a loose file miss each other at their corners. Away from a pole that is no
+/// reason to leave a face without the curves of its edges.
+#[test]
+fn a_seam_that_runs_beside_its_corners_keeps_its_curves() {
+    let first = opened(&flattened(0.0, 2e-3));
+    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+        panic!("an exact solid")
+    };
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let bytes = saved.into_bytes();
+    let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

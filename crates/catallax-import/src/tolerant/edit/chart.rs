@@ -1004,9 +1004,9 @@ impl Chart {
         strands: &[Vec<Side>],
         seams: &BTreeSet<usize>,
         loose: &dyn Fn(usize) -> f64,
-    ) -> Option<(Vec<bool>, bool)> {
+    ) -> Option<(Vec<bool>, bool, bool)> {
         if strands.is_empty() {
-            return Some((Vec::new(), false));
+            return Some((Vec::new(), false, false));
         }
         self.told(|exact| self.parted_by(strands, seams, loose, exact))
             .or_else(|| self.told(|exact| self.parted_by(strands, seams, &|_| 0.0, exact)))
@@ -1018,7 +1018,7 @@ impl Chart {
         seams: &BTreeSet<usize>,
         loose: &dyn Fn(usize) -> f64,
         exact: bool,
-    ) -> Option<(Vec<bool>, bool)> {
+    ) -> Option<(Vec<bool>, bool, bool)> {
         let strand_of: BTreeMap<usize, (usize, bool)> = strands
             .iter()
             .enumerate()
@@ -1122,7 +1122,7 @@ impl Chart {
                 told[strand] = Some(left);
             }
         }
-        Some((told.into_iter().collect::<Option<_>>()?, either))
+        Some((told.into_iter().collect::<Option<_>>()?, either, torn > 0))
     }
 
     /// The borders of the surface that no bounded face reaches: along which parameter each

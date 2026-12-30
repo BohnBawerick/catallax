@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        set: [ops-0, ops-1, ops-2, ops-3]
+        set: [shell, cross]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -50,6 +50,9 @@ jobs:
             python3 "$RUNNER_TEMP/kit/make_form_probe.py"
             cargo build --locked --release -p catallax-features --example form_probe
             cp target/release/examples/form_probe "$RUNNER_TEMP/bins/${pair%:*}-probe"
+            git checkout -f -- crates
+            cargo build --locked --release -p catallax-features --example guard_probe
+            cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/${pair%:*}-guard"
           done
       - name: Make forms and compare
         run: |

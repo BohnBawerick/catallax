@@ -270,7 +270,7 @@ def recipes(part, hole, mirror):
                                     "radius": fmt(diameter * 0.08), "edges": [{"between": [flat, wall]}]}]
     first = len(pts) + 1
     out["shell"] = [form, {"id": "hollow", "op": "shell", "body": "form", "thickness": fmt(0.06 * min(ext)),
-                           "open": [{"step": "form", "role": {"form": {"face": first}}}]}]
+                           "open": [{"face": {"step": "form", "role": {"form": {"face": first}}}}]}]
     out["mirror"] = [form, {"id": "other", "op": "mirror", "body": "form", "keep_original": False,
                             "plane": {"point": ["0", "0", fmt(hi[2] + 0.3 * big)], "normal": ["0", "0", "1"]}}]
     R = 4 * big
@@ -393,6 +393,43 @@ def families():
             ("small", lambda s: block((1, 1, 1), lambda x, y, z: [s * x, s * y, s * z]), 1.0, 1e-9, True)]
 
 
+def cross(main_bin, head_bin, work, out):
+    """Each build's saved file of a near-touching form, read by each build."""
+    readers = {"main": str(Path(main_bin).parent / "main-guard"), "head": str(Path(main_bin).parent / "head-guard")}
+    made = {name: make for name, make, *_ in families()}
+    cases = [("cee-thin", v) for v in (0.2, 1e-17, -0.05, -0.075, -0.0875, -0.089)]
+    cases += [("cee", v) for v in (0.2, 1e-17, -0.075)]
+    cases += [("eight", v) for v in (4.25774, 4.257738748565316)]
+    cases += [("closing", v) for v in (0.835, 0.8333349609374999, 0.8333333358, 0.8333333333581686)]
+    rows = []
+    for k, (name, value) in enumerate(cases):
+        part = made[name](value)
+        pts = part["points"]
+        big = max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3))
+        built = {"open": [{"id": "form", "op": "form", "cage": cage(pts, part["faces"])}]}
+        for writer, binary in (("main", main_bin), ("head", head_bin)):
+            saves = work / f"{k}-{writer}"
+            saves.mkdir(parents=True, exist_ok=True)
+            answer = probe(binary, {"recipes": built, "saves": str(saves), "chord": fmt(big / 200.0)}, saves / "job.json", 900)["open"]
+            files = answer.pop("files", None)
+            row = {"case": name, "value": value, "writer": writer, "made": answer}
+            if files:
+                row["occ"] = occ("judge.py", files[0])
+                for reader, guard in readers.items():
+                    job = saves / f"read-{reader}.json"
+                    job.write_text(json.dumps({"file": files[0], "steps": {"open": None}, "chord": fmt(big / 200.0), "saves": str(saves / reader)}))
+                    (saves / reader).mkdir(exist_ok=True)
+                    try:
+                        p = subprocess.run([guard, str(job)], capture_output=True, text=True, timeout=900)
+                        row["read-" + reader] = [json.loads(line)["answer"] for line in p.stdout.splitlines() if line.startswith("{")][0]
+                        row["read-" + reader].pop("files", None)
+                    except (subprocess.TimeoutExpired, IndexError, ValueError, KeyError) as error:
+                        row["read-" + reader] = {"is": "refused", "code": type(error).__name__}
+            print(json.dumps(row)[:600], flush=True)
+            rows.append(row)
+    Path(out).write_text(json.dumps(rows, indent=1))
+
+
 def bisect(main_bin, head_bin, work, out):
     def family(item):
         name, make, good, bad, ratio = item
@@ -496,10 +533,17 @@ def main():
     work = Path(work)
     if kind == "bisect":
         return bisect(main_bin, head_bin, work, out)
+    if kind == "cross":
+        return cross(main_bin, head_bin, work, out)
+    shell_only = kind == "shell"
+    if shell_only:
+        kind = "ops"
     tasks = []
     if kind == "ops":
         for name, part, hole, mirror in catalogue():
             built, info = recipes(part, hole, mirror)
+            if shell_only:
+                built = {"shell": built["shell"]}
             extra = {}
             if "grid" in part:
                 extra = {"own": volume_of(part), "own_bend": bent_volume(part, info["oy"], info["R"])}

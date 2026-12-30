@@ -970,6 +970,7 @@ fn write(
     mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<NumericalStep, SelectionWriteError> {
+    dump(body);
     guarded(|| {
         let (prepared, receiver) = match &options.receiver {
             Some(profile) => {
@@ -990,6 +991,36 @@ fn write(
         }))
     })?
     .ok_or(SelectionWriteError::UnprovedSourceWinding)
+}
+
+/// For the comparison of the two writers only: keeps each body written where
+/// `CATALLAX_KEEP_BODIES` names a folder.
+fn dump(body: &NumericalBody) {
+    use std::hash::{Hash, Hasher};
+    let Some(folder) = std::env::var_os("CATALLAX_KEEP_BODIES") else {
+        return;
+    };
+    let kept = catallax_numbers::with_operation_budget(u64::MAX / 4, || {
+        catallax_numbers::transfer::encode(body, &mut Decider::default())
+    })
+    .0;
+    let test = std::env::args().skip(1).filter(|a| !a.starts_with('-'));
+    let test: Vec<String> = test.collect();
+    let Ok(bytes) = kept else {
+        eprintln!("body not kept: {test:?}");
+        return;
+    };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    let at = std::path::Path::new(&folder).join(format!("{:016x}", hash.finish()));
+    let _ = std::fs::write(at.with_extension("body"), bytes);
+    let own = std::env::current_exe().unwrap_or_default();
+    let own = own
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let _ = std::fs::write(at.with_extension("from"), format!("{own} {test:?}"));
 }
 
 /// Rule T8 before writing: refit edges above the receiver's tolerance, list

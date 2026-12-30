@@ -1487,13 +1487,13 @@ pub(crate) fn ready(
     Ok((in_first_turn(&solid), sources))
 }
 
-/// Turns each seam that ends at a pole of its face to run from there.
+/// Turns each seam that ends at a pole of its face so that the use listed last
+/// ([`listed`]) leaves the pole.
 ///
 /// OpenCASCADE's reader adds the edge of no length that a face has at a pole only between
-/// two uses that follow each other in the list, not from the last to the first. The use
-/// that goes the seam's way is listed last ([`listed`]), so the pole has to be where the
-/// seam starts. A pointed cone, a dome and a spline ball were each valid with nothing
-/// repaired so, and in no other listing.
+/// two uses that follow each other in the list, not from the last to the first. A pointed
+/// cone, a dome, a spline ball and the pointed end of a drilled hole were each valid with
+/// nothing repaired so, and in no other listing.
 fn from_poles(solid: &mut Solid) {
     for i in 0..solid.faces.len() {
         let mut uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
@@ -1508,10 +1508,11 @@ fn from_poles(solid: &mut Solid) {
             continue;
         }
         let written = surface_written(solid, i);
+        let to_pole = [!solid.faces[i].same, solid.faces[i].same];
         for edge in seams {
             let e = &mut solid.edges[edge];
             let [low, high] = e.range;
-            if [low, high].map(|t| pole_at(&written, e.curve.point(t))) != [false, true] {
+            if [low, high].map(|t| pole_at(&written, e.curve.point(t))) != to_pole {
                 continue;
             }
             e.curve = std::sync::Arc::new(e.curve.reversed());
@@ -2211,15 +2212,8 @@ fn names(name: &super::solid::Name) -> [String; 2] {
 /// question again and puts the other listing right, so with the repair both
 /// listings of those faces read valid.
 ///
-/// A face on a turned or a spline surface is listed as one on a cylinder is, unless a
-/// seam of a spline surface ends at a pole. Of 82 files of spline faces with the use that
-/// goes against the seam last, 32 read valid only with the repair, and of 18 files of
-/// turned faces none read valid without it; listed as here they do, and with the repair
-/// both listings read the same.
-///
-/// A ball's face is written with its poles off it where that can be ([`surface_of`]).
-/// Where a seam of one ends at a pole both listings read right with the repair, and
-/// neither without it.
+/// Faces on turned and on spline surfaces are listed as one on a cylinder is. Where a seam
+/// ends at a pole the listing alone does not do it, and [`from_poles`] turns the seam.
 ///
 /// So each boundary is listed from a use that leaves every seam of it in
 /// its order, and of two boundaries that share a seam the one with the later
@@ -2228,17 +2222,6 @@ fn names(name: &super::solid::Name) -> [String; 2] {
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
     let written = surface_written(solid, at);
-    let ends_at_pole = |edge: usize| {
-        let e = &solid.edges[edge];
-        (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
-    };
-    // Whether the use of a seam that is listed last goes the seam's way.
-    //
-    // A seam that ends at a pole leaves that reader no angle there, and its repair does
-    // not put the other listing right. There it is the last whichever way the face looks:
-    // of the pointed cones hollowed at every number of digits, all read valid so and those
-    // that look inward never the other way.
-    let onward = |edge: usize| face.same || ends_at_pole(edge);
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -2250,10 +2233,10 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
                 seen.entry(u.edge).or_default().push((r, k, u.forward));
             }
         }
-        seen.into_iter()
-            .filter_map(|(edge, uses)| match uses[..] {
+        seen.into_values()
+            .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    let (late, early) = if a.2 == onward(edge) { (a, b) } else { (b, a) };
+                    let (late, early) = if a.2 == face.same { (a, b) } else { (b, a) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,
@@ -2275,11 +2258,22 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             .map(|[early, late]| [early.1, late.1])
             .collect();
         let count = row.len();
-        let start = (0..count).find(|start| {
+        let mut starts = (0..count).filter(|start| {
             own.iter().all(|[early, late]| {
                 (early + count - start) % count < (late + count - start) % count
             })
         });
+        // Where a seam ends at a pole its later use is the last of the list, if that can
+        // be: the pointed end of a drilled hole was valid with nothing repaired so, and
+        // not with its rim at the end.
+        let ends_so = |start: &usize| {
+            let last = (start + count - 1) % count;
+            (own.iter()).any(|[_, late]| *late == last) && {
+                let e = &solid.edges[row[last].edge];
+                (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+            }
+        };
+        let start = starts.clone().find(ends_so).or_else(|| starts.next());
         if let Some(start) = start {
             row.rotate_left(start);
         }

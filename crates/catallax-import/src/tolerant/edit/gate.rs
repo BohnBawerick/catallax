@@ -1168,22 +1168,9 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             };
-                            // Whether the seam ends at a pole: half a turn on from
-                            // an end of it is the same point.
-                            let across = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
-                            let half = 0.5 * (q[across] - p[across]);
-                            let ends_at_pole =
-                                [p, [p[0] + way[0], p[1] + way[1]]].iter().any(|end| {
-                                    let mut on = *end;
-                                    on[across] += half;
-                                    let [here, there] =
-                                        [*end, on].map(|uv| surface.point(uv, &mut meter));
-                                    dist(here, there) <= 2.0 * super::write::POLE
-                                });
                             // Whether the use listed last goes the seam's way
                             // ("write::listed").
-                            let onward = ends_at_pole || face.same_sense;
-                            if closing.get(&usage.edge) != Some(&onward) {
+                            if closing.get(&usage.edge) != Some(&face.same_sense) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)

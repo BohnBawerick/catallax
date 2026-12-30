@@ -543,6 +543,9 @@ struct Crossing {
     along: f64,
 }
 
+/// A line to cut a face open along: its place across the face, and where it crosses.
+type Line = (f64, Vec<Crossing>);
+
 /// One part of the line that lies in the face: the other parameter at its two
 /// ends, and the crossing at each end, or none at a pole.
 struct Stretch {
@@ -1422,7 +1425,7 @@ fn corner_line(
     (surface, shape, paths): &Laid,
     face: usize,
     dec: &mut Decider,
-) -> Result<Option<(f64, Vec<Crossing>)>, Refusal> {
+) -> Result<Option<Line>, Refusal> {
     /// The corners that are tried at most.
     const CORNERS: usize = 12;
     /// How far the line keeps from the boundaries, against its own length.
@@ -1473,7 +1476,7 @@ fn corner_line(
             values.push(value);
         }
     }
-    let mut best: Option<([usize; 2], (f64, Vec<Crossing>))> = None;
+    let mut best: Option<([usize; 2], Line)> = None;
     for value in values {
         dec.charge_work(8 + 4 * pairs.len() as u64)?;
         let Some(found) = crossings(solid, surface, paths, shape, way, value) else {

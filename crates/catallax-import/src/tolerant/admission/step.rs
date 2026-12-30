@@ -7,6 +7,7 @@ use crate::part21::{Entity, Graph, Name, Param};
 use crate::{Curve, Placement, Surface, Vec3};
 
 use super::{Error, TolerantSolid, invalid};
+mod balls;
 mod uv;
 
 struct Builder<'a> {
@@ -234,6 +235,10 @@ pub(super) fn rebuild(
         let mut active_vertices = vec![false; body.vertices.len()];
         for shell in &body.shells {
             for face in &shell.faces {
+                if let Some(ball) = balls::turned(&mut builder, import, body, face, &trims, dec)? {
+                    uv.balls.insert(face.name.clone(), ball);
+                }
+                let turned = uv.balls.contains_key(&face.name);
                 uv.plan_band(&builder, body, face, &trims, dec)?;
                 for (i, boundary) in face.loops.iter().enumerate() {
                     if let Some(start) = starts.get_mut(&(face.name.as_str(), i)) {
@@ -249,7 +254,7 @@ pub(super) fn rebuild(
                             dec,
                         )?;
                     }
-                    if let Some(vertex) = boundary.vertex {
+                    if let Some(vertex) = boundary.vertex.filter(|_| !turned) {
                         active_vertices[vertex] = true;
                     }
                     // An edge has a length above zero (ISO 10303-42, `edge`),
@@ -350,7 +355,9 @@ pub(super) fn rebuild(
         for (shell_index, shell) in body.shells.iter().enumerate() {
             for face in &shell.faces {
                 dec.charge_work(1)?;
-                let surface = match builder.source_surface(&face.name, dec)? {
+                let turned = uv.balls.get(&face.name).copied();
+                let own = builder.source_surface(&face.name, dec)?;
+                let surface = match turned.or(own) {
                     Some(surface) => surface,
                     None => match &face.surface {
                         Surface::Plane(placement) => {
@@ -375,6 +382,10 @@ pub(super) fn rebuild(
                     &face.loops[..]
                 };
                 for (i, boundary) in boundaries.iter().enumerate() {
+                    // It marks a pole that the ball has elsewhere now.
+                    if turned.is_some() && boundary.vertex.is_some() {
+                        continue;
+                    }
                     let loop_id = if let Some(vertex) = boundary.vertex {
                         builder.add(
                             "VERTEX_LOOP",

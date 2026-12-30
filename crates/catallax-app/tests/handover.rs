@@ -470,31 +470,42 @@ fn a_body_with_a_spline_wall_answers_as_before() {
 }
 
 #[test]
-fn a_form_is_saved_and_reopened_as_it_was() {
+fn a_form_and_a_bend_of_it_are_saved_and_reopened_as_they_were() {
     let cage: Value = serde_json::from_str(include_str!(
         "../../catallax-features/tests/fixtures/forms/palm-stone.json"
     ))
     .unwrap();
-    let recipe = recipe(
-        &json!({"format": catallax_recipe::FORMAT_V6, "name": "stone", "result": "stone",
-        "steps": [{"id": "stone", "op": "form", "cage": cage}]})
-        .to_string(),
-    );
-    let built = build_incremental_with_files_without_display(
-        &recipe,
-        None,
-        &Default::default(),
-        &mut Decider::default(),
-    )
-    .unwrap();
-    let EvaluatedApplicationOutcome::Model(source) = built else {
-        panic!("a form is a body of the model");
-    };
-    let bytes = write_model(&source, &mut Decider::default()).unwrap();
-    let back = read_model(&bytes, &mut Decider::default()).unwrap();
-    assert_eq!(back.counts(), source.counts());
-    assert_eq!(back.tolerance_mm(), source.tolerance_mm());
-    assert_eq!(back.recipe(), source.recipe());
-    let file = |form: &ModelBody| form.publish(&mut Decider::default()).unwrap().bytes;
-    assert_eq!(file(&back), file(&source));
+    let form = json!({"id": "stone", "op": "form", "cage": cage});
+    let bend = json!({"id": "bent", "op": "bend", "body": "stone", "radius": "400",
+        "axis": {"point": ["0", "-500", "0"], "direction": ["0", "0", "1"]},
+        "toward": ["0", "1", "0"]});
+    for steps in [vec![form.clone()], vec![form, bend]] {
+        let result = steps.last().unwrap()["id"].clone();
+        let recipe = recipe(
+            &json!({"format": catallax_recipe::FORMAT_V6, "name": "stone", "result": result,
+            "steps": steps})
+            .to_string(),
+        );
+        let built = build_incremental_with_files_without_display(
+            &recipe,
+            None,
+            &Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let EvaluatedApplicationOutcome::Model(source) = built else {
+            panic!("a form and its bend are bodies of the model");
+        };
+        let bytes = write_model(&source, &mut Decider::default()).unwrap();
+        let back = read_model(&bytes, &mut Decider::default()).unwrap();
+        assert_eq!(back.counts(), source.counts());
+        assert_eq!(back.tolerance_mm(), source.tolerance_mm());
+        assert_eq!(back.deform_bounds(), source.deform_bounds());
+        for face in back.model().faces_of_body(back.body()) {
+            assert_eq!(back.face_bound(face), source.face_bound(face));
+        }
+        assert_eq!(back.recipe(), source.recipe());
+        let file = |body: &ModelBody| body.publish(&mut Decider::default()).unwrap().bytes;
+        assert_eq!(file(&back), file(&source));
+    }
 }

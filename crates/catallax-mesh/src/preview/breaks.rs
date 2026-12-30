@@ -23,15 +23,6 @@ struct Way {
     at: [f64; 2],
 }
 
-/// The side of a strip that a node is on.
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Low,
-    High,
-    /// The two sides are one there.
-    Both,
-}
-
 /// A surface with a strip over each line where it breaks off.
 pub(super) struct Bridged<'a, C> {
     carrier: &'a C,
@@ -46,7 +37,7 @@ pub(super) struct Bridged<'a, C> {
     beside: Uv,
     /// How near a line a place is that is on it.
     near: Uv,
-    /// Two sides no farther apart than this are one.
+    /// A way no longer than this is none.
     same: f64,
 }
 
@@ -211,73 +202,54 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
 
     /// The nodes of a boundary with their places in the chart.
     ///
-    /// One on a line is where its own point is between the two sides. Where these are one,
-    /// the boundary goes over the whole strip at that point.
+    /// Those on a line go over its strip as far as they get from one side to the other.
+    /// Where the two sides are one, a node is on both.
     pub(super) fn boundary(
         &self,
         nodes: &[Node],
         positions: &[P],
         dec: &mut Decider,
     ) -> Result<Vec<Node>, Refusal> {
-        if self.ways.iter().all(Vec::is_empty) {
-            return Ok(nodes.to_vec());
-        }
         let count = nodes.len();
         // For each node its place on the way in and on the way out.
         let mut placed: Vec<[Uv; 2]> = nodes.iter().map(|node| [node.uv; 2]).collect();
         for axis in 0..2 {
             let near = self.near[axis];
-            let mut on = Vec::with_capacity(count);
-            for node in nodes {
-                dec.charge_traversal(1)?;
-                let own = node.uv[axis];
-                let within = |way: &&Way| way.own[0] - near <= own && own <= way.own[1] + near;
-                let Some(way) = self.ways[axis].iter().find(within) else {
-                    on.push((self.moved(axis, own), None));
+            dec.charge_traversal(count as u64)?;
+            let on: Vec<Option<usize>> = nodes
+                .iter()
+                .map(|node| {
+                    let own = node.uv[axis];
+                    let on = |way: &Way| way.own[0] - near <= own && own <= way.own[1] + near;
+                    self.ways[axis].iter().position(on)
+                })
+                .collect();
+            for (i, on) in on.iter().enumerate() {
+                if on.is_none() {
+                    let at = self.moved(axis, nodes[i].uv[axis]);
+                    placed[i].iter_mut().for_each(|place| place[axis] = at);
+                }
+            }
+            // Each row of nodes on one line, from where the boundary comes to it.
+            for first in (0..count).filter(|i| on[*i].is_some()) {
+                let before = (first + count - 1) % count;
+                if on[before] == on[first] && first > 0 {
+                    continue;
+                }
+                let Some(way) = on[first].map(|at| self.ways[axis][at]) else {
                     continue;
                 };
-                let mut ends = [node.uv; 2];
-                for (end, hand) in ends.iter_mut().zip(self.hands(axis, way)) {
-                    end[axis] = hand;
-                }
-                let [a, b] = ends.map(|uv| self.carrier.position(uv, dec));
-                let (a, b) = (a?, b?);
-                let (go, own) = (sub(b, a), sub(positions[node.mesh], a));
-                let (part, side) = if norm(go) <= self.same {
-                    (0.5, Side::Both)
-                } else {
-                    let part = (dot(own, go) / dot(go, go)).clamp(0.0, 1.0);
-                    (part, if part < 0.5 { Side::Low } else { Side::High })
-                };
-                let at = way.at[0] + (way.at[1] - way.at[0]) * part;
-                on.push((at, Some((*way, side))));
-            }
-            // The side of a strip that a node is on, if it is on one.
-            let side = |at: usize, way: &Way| {
-                let (at, on) = on[at % count];
-                match on {
-                    Some((other, side)) if other.at[0].total_cmp(&way.at[0]).is_eq() => side,
-                    _ if at < way.at[0] => Side::Low,
-                    _ => Side::High,
-                }
-            };
-            for (i, (at, on)) in on.iter().enumerate() {
-                let mut both = [*at; 2];
-                if let Some((way, Side::Both)) = on {
-                    let one = |side: Option<Side>| usize::from(side == Some(Side::High));
-                    let sides = |steps: &mut dyn Iterator<Item = usize>| {
-                        steps
-                            .map(|at| side(at, way))
-                            .find(|side| *side != Side::Both)
-                    };
-                    let from = one(sides(&mut (1..count).map(|step| i + count - step)));
-                    let to = one(sides(&mut (1..count).map(|step| i + step)));
-                    // The first of a row of them goes over.
-                    let first = side(i + count - 1, way) != Side::Both;
-                    both = [way.at[if first { from } else { to }], way.at[to]];
-                }
-                for (place, at) in placed[i].iter_mut().zip(both) {
-                    place[axis] = at;
+                let row: Vec<usize> = (first..first + count)
+                    .map(|i| i % count)
+                    .take_while(|i| on[*i] == on[first])
+                    .collect();
+                let side = |i: usize| nodes[i % count].uv[axis] > way.own[1];
+                let sides = [side(before), side(first + row.len())];
+                let places = self.over((axis, way), (nodes, &row), sides, positions, dec)?;
+                for (i, both) in row.into_iter().zip(places) {
+                    for (place, part) in placed[i].iter_mut().zip(both) {
+                        place[axis] = way.at[0] + (way.at[1] - way.at[0]) * part;
+                    }
                 }
             }
         }
@@ -288,6 +260,61 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
             out.extend(places.iter().map(|uv| Node { uv: *uv, ..*node }));
         }
         Ok(out)
+    }
+
+    /// How far over a strip each of a row of nodes is, on the way in and on the way out.
+    /// The boundary comes from one side of it and goes on to the other or the same, the
+    /// high one where `sides` says so.
+    fn over(
+        &self,
+        (axis, way): (usize, Way),
+        (nodes, row): (&[Node], &[usize]),
+        sides: [bool; 2],
+        positions: &[P],
+        dec: &mut Decider,
+    ) -> Result<Vec<[f64; 2]>, Refusal> {
+        let mut hand = |node: &Node, high: bool| {
+            let mut uv = node.uv;
+            uv[axis] = self.hands(axis, &way)[usize::from(high)];
+            self.carrier.position(uv, dec)
+        };
+        let points: Vec<P> = row.iter().map(|i| positions[nodes[*i].mesh]).collect();
+        let [from, to] = sides.map(|high| if high { 1.0 } else { 0.0 });
+        let (Some(first), Some(last)) = (row.first(), row.last()) else {
+            return Ok(Vec::new());
+        };
+        if sides[0] == sides[1] {
+            let mut places = Vec::with_capacity(row.len());
+            for (i, point) in row.iter().zip(points) {
+                let [a, b] = [hand(&nodes[*i], false)?, hand(&nodes[*i], true)?];
+                let (go, own) = (sub(b, a), sub(point, a));
+                let part = dot(own, go) / dot(go, go);
+                places.push(
+                    [if part.is_finite() {
+                        part.clamp(0.0, 1.0)
+                    } else {
+                        from
+                    }; 2],
+                );
+            }
+            return Ok(places);
+        }
+        let mut last_point = hand(&nodes[*first], sides[0])?;
+        let mut length = 0.0;
+        let mut lengths = Vec::with_capacity(row.len());
+        for point in points {
+            length += distance(last_point, point);
+            lengths.push(length);
+            last_point = point;
+        }
+        length += distance(last_point, hand(&nodes[*last], sides[1])?);
+        Ok(if length > self.same {
+            let place = |own: f64| from + (to - from) * (own / length);
+            lengths.into_iter().map(|own| [place(own); 2]).collect()
+        } else {
+            let after = std::iter::repeat_n([to; 2], row.len() - 1);
+            std::iter::once([from, to]).chain(after).collect()
+        })
     }
 }
 

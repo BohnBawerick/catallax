@@ -1019,7 +1019,7 @@ pub(super) fn share(
 ) -> Result<Share, Refusal> {
     let surface = &*face.surface;
     let mut ways = surface.ways();
-    let left_open = close_ends(face, edges, &mut ways, reach);
+    let closed = close_ends(face, edges, &mut ways, reach);
     let follower = Follower {
         surface,
         ways: &ways,
@@ -1040,6 +1040,12 @@ pub(super) fn share(
         outlines.push(outline);
     }
     let plan = plan(&mut outlines, &ways, side)?;
+    let whole: f64 = closed.iter().map(|end| end.open).sum();
+    let left_open: f64 = closed
+        .iter()
+        .filter(|end| end.is_reached(&outlines, &plan))
+        .map(|end| end.open)
+        .sum();
     // Every piece of the boundary has the same part of what the face is allowed.
     let count: usize = outlines.iter().map(|own| own.pieces.len()).sum();
     let part_of = 1.0 / count.max(1) as f64;
@@ -1081,6 +1087,7 @@ pub(super) fn share(
             Some(all) if place > all * (1.0 + 1e-9) => -1.0,
             _ => 0.0,
         };
+        let left_open = if turns == 0.0 { left_open } else { whole };
         if turns != 0.0 {
             let whole = inner.whole();
             for k in 0..PLACE {
@@ -1157,15 +1164,39 @@ fn stated(face: &Face<'_>, edges: &[Edge<'_>], reach: f64, part: &Part, apart: &
     out
 }
 
-/// Takes each end of a surface that is nearly closed for the point it stands for, and
-/// gives the area that is left open there.
+/// An end of a surface that is nearly closed and stands for a point.
+struct Closed {
+    axis: usize,
+    value: f64,
+    /// The area that is left open there.
+    open: f64,
+}
+
+impl Closed {
+    /// Whether a face goes to it: its boundary comes there, or goes round the surface with
+    /// the face on this side. A part that was cut off below it has nothing to do with it.
+    fn is_reached(&self, outlines: &[Outline<'_>], plan: &Plan) -> bool {
+        let here = |axis: usize, value: f64| axis == self.axis && (value - self.value).abs() <= 0.0;
+        let wound: i64 = outlines.iter().map(|own| own.wound[1 - self.axis]).sum();
+        let pieces = outlines.iter().flat_map(|own| &own.pieces);
+        let mut held = pieces.filter_map(|piece| match piece {
+            Piece::Run(run) => Some(run.held.iter().flatten()),
+            Piece::Line(..) => None,
+        });
+        outlines.is_empty()
+            || (wound != 0 && here(plan.across, plan.base))
+            || held.any(|mut held| held.any(|own| here(own.pole.axis, own.pole.value)))
+    }
+}
+
+/// Takes each end of a surface that is nearly closed for the point it stands for.
 ///
 /// A line turned about an axis that it ends a little beside leaves a ring there, as wide
 /// as the digits of the file leave out. No edge runs round it, so the boundary of the face
 /// says that there is nothing to close: the face goes on to a point.
-fn close_ends(face: &Face<'_>, edges: &[Edge<'_>], ways: &mut [Way; 2], reach: f64) -> f64 {
+fn close_ends(face: &Face<'_>, edges: &[Edge<'_>], ways: &mut [Way; 2], reach: f64) -> Vec<Closed> {
     const PLACES: u32 = 8;
-    let mut open = 0.0;
+    let mut closed = Vec::new();
     for axis in 0..2 {
         let (Some(ends), Some([low, high])) = (ways[axis].limits, ways[1 - axis].limits) else {
             continue;
@@ -1198,12 +1229,16 @@ fn close_ends(face: &Face<'_>, edges: &[Edge<'_>], ways: &mut [Way; 2], reach: f
             let mut uses = face.loops.iter().flatten();
             if wide <= LOOSE * reach && !uses.any(|used| round(&edges[used.edge])) {
                 ways[axis].points.push(end);
-                open += std::f64::consts::PI * wide * wide;
+                closed.push(Closed {
+                    axis,
+                    value: end,
+                    open: std::f64::consts::PI * wide * wide,
+                });
             }
         }
         ways[axis].points.sort_by(f64::total_cmp);
     }
-    open
+    closed
 }
 
 fn poles(surface: &dyn Carrier, ways: &[Way; 2]) -> Vec<Pole> {

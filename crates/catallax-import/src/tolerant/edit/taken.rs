@@ -859,8 +859,8 @@ const BESIDE_AXIS: f64 = 1e-3;
 /// the end.
 const ROUND_END: f64 = 4.0;
 
-/// Ends each turned line on its axis where it misses that by a hair and no edge of the
-/// face runs round the end.
+/// Ends each turned line on its axis where it misses that by a hair, the face goes there
+/// and no edge of it runs round the end.
 ///
 /// A file of five digits turns a line about an axis that the line ends a little beside.
 /// The surface then has a small ring there and the face no boundary round it, so no
@@ -872,6 +872,7 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
         place.take(v.p);
     }
     let allowed = BESIDE_AXIS * place.size();
+    let (solid_edges, solid_vertices) = (&solid.edges, &solid.vertices);
     for face in &mut solid.faces {
         let Surface::Revolution { curve, f, range } = &*face.surface else {
             continue;
@@ -885,7 +886,7 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
             face.loops
                 .iter()
                 .flatten()
-                .map(|used| &solid.edges[used.edge])
+                .map(|used| &solid_edges[used.edge])
         };
         for end in 0..2 {
             let at = if end == 0 { 0 } else { line.controls.len() - 1 };
@@ -902,7 +903,7 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
                 let mut points = edge.curve.samples(edge.range).into_iter();
                 points.all(|t| dist(edge.curve.point(t), foot) <= ROUND_END * off)
             };
-            if uses().any(round) {
+            if uses().any(round) || !goes_to(face, solid_edges, solid_vertices, (end, foot, off)) {
                 continue;
             }
             line.controls[at] = foot;
@@ -920,6 +921,49 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
             face.tol += moved;
         }
     }
+}
+
+/// Whether a face of a turned line goes to an end of it, `off` beside the place `foot` of
+/// the axis: it has a corner there, or its boundaries go round the axis with the face on
+/// this side of them. What a cut leaves below a tip has a boundary round either side.
+fn goes_to(
+    face: &Face,
+    edges: &[Edge],
+    vertices: &[Vertex],
+    (end, foot, off): (usize, V, f64),
+) -> bool {
+    let Surface::Revolution { f, .. } = &*face.surface else {
+        return false;
+    };
+    let uses = || face.loops.iter().flatten();
+    let mut corners = uses()
+        .flat_map(|used| edges[used.edge].ends)
+        .chain(face.points.iter().copied());
+    if corners.any(|v| dist(vertices[v].p, foot) <= 2.0 * off + vertices[v].tol) {
+        return true;
+    }
+    let turned: f64 = uses()
+        .map(|used| {
+            let turned = turned(&edges[used.edge], f);
+            if used.forward { turned } else { -turned }
+        })
+        .sum();
+    face.loops.is_empty()
+        || (turned.abs() > 0.5 * TAU && ((turned > 0.0) == face.same) == (end == 1))
+}
+
+/// How far an edge goes round the axis of a frame.
+fn turned(edge: &Edge, f: &Frame) -> f64 {
+    const STEPS: u8 = 64;
+    let [from, to] = edge.range;
+    let angle = |k: u8| {
+        let part = f64::from(k) / f64::from(STEPS);
+        let l = f.local(edge.curve.point(from + (to - from) * part));
+        libm::atan2(l[1], l[0])
+    };
+    (0..STEPS)
+        .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
+        .sum()
 }
 
 /// The places where a surface is one point.
@@ -1247,15 +1291,7 @@ fn own_tips(solid: &mut Solid) {
             let e = &edges[u.edge];
             at_tip |=
                 (e.ends.iter()).any(|v| norm(sub(vertices[*v].p, tip)) <= 1e-6 + vertices[*v].tol);
-            const STEPS: u8 = 64;
-            let angle = |k: u8| {
-                let part = f64::from(k) / f64::from(STEPS);
-                let l = f.local(e.curve.point(e.range[0] + (e.range[1] - e.range[0]) * part));
-                libm::atan2(l[1], l[0])
-            };
-            let turned: f64 = (0..STEPS)
-                .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
-                .sum();
+            let turned = turned(e, f);
             round += if u.forward { turned } else { -turned };
         }
         if !at_tip && round.abs() > 0.5 * TAU {

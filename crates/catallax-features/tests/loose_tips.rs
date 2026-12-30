@@ -109,8 +109,8 @@ fn turned(off: f64, bent: bool, angle: Option<f64>) -> (Vec<u8>, f64) {
     (f.solid(&faces), PI * WIDE * WIDE * TALL * area * share)
 }
 
-/// What the part weighs after some steps, and drawn with every face.
-fn edited(source: &[u8], steps: &[Value]) -> Result<f64, String> {
+/// What the part weighs after some steps, and how surely, drawn with every face.
+fn edited(source: &[u8], steps: &[Value]) -> Result<[f64; 2], String> {
     let sha256 = sha256_hex(source);
     let still = json!({"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]});
     let mut all = vec![json!({"id": "part", "op": "import_step", "pose": still,
@@ -135,7 +135,7 @@ fn edited(source: &[u8], steps: &[Value]) -> Result<f64, String> {
             drawn
                 .and_then(|mesh| mesh.closed())
                 .and_then(|()| weigh_opened(done.opened(), 0, WITHIN, dec))
-                .map(|(weight, _)| weight.volume.value)
+                .map(|(weight, _)| [weight.volume.value, weight.volume.error])
                 .map_err(|refusal| format!("{refusal:?}"))
         }
         Ok(_) => Err("not an approximate part".into()),
@@ -178,7 +178,7 @@ fn a_part_with_such_a_tip_is_drilled_beside_it() {
             // Further off, a line that is straight up to its tip may be refused.
             let may_refuse = off > 5e-5 || (off > 0. && !bent);
             let right = match &found {
-                Ok(value) => near(*value),
+                Ok([value, _]) => near(*value),
                 Err(_) => may_refuse,
             };
             if !right {
@@ -192,6 +192,69 @@ fn a_part_with_such_a_tip_is_drilled_beside_it() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A top that does end in a flat, of a radius that a file could leave out by its digits.
+/// The flat is a face with an edge round it. What a cut leaves of the top below it does
+/// not go there, and is not taken to end in a point.
+#[test]
+fn a_top_with_a_small_flat_is_cut_below_it_and_through_it() {
+    const FLAT: f64 = 0.02;
+    let mut f = File::default();
+    let points = [[WIDE, 0., 0.], [FLAT, 0., TALL]];
+    let row = points.map(|p| format!("#{}", f.point(p))).join(",");
+    let line = f.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({row}),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.)"
+    ));
+    let (at, up) = (f.point([0.; 3]), f.direction(Z));
+    let axis = f.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+    let side = f.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"));
+    let ends = points.map(|p| f.vertex(p));
+    let rise = f.edge(ends[0], ends[1], line);
+    let [low, high] = [0, 1].map(|k| {
+        let [out, _, z] = points[k];
+        let circle = f.on("CIRCLE", [[0., 0., z], Z, X], &format!("{out:?}"));
+        f.edge(ends[k], ends[k], circle)
+    });
+    let bottom = f.on("PLANE", [[0.; 3], DOWN, X], "");
+    let top = f.on("PLANE", [[0., 0., TALL], Z, X], "");
+    let round = vec![(low, true), (rise, true), (high, false), (rise, false)];
+    let faces = [
+        f.face(side, &[round], true),
+        f.face(bottom, &[vec![(low, false)]], true),
+        f.face(top, &[vec![(high, true)]], true),
+    ];
+    let source = f.solid(&faces);
+    // Between two heights.
+    let part = |from: f64, to: f64| {
+        let [a, b] = [from, to].map(|z| WIDE + (FLAT - WIDE) * z / TALL);
+        PI * (to - from) * (a * a + a * b + b * b) / 3.
+    };
+    let slab = json!({"id": "tool", "op": "block", "size": ["40", "40", "3"],
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-20", "-20", "2"]}});
+    let joined = json!({"id": "cut", "op": "boolean", "kind": "union", "target": "part",
+        "tool": "tool"});
+    let hole = json!({"id": "hole", "op": "hole", "target": "part", "diameter": "1.5",
+        "at": [{"id": "a", "point": ["0", "0", "30"], "direction": ["0", "0", "-1"]}],
+        "depth": "through", "tip": "flat"});
+    // Where the side of the hole leaves the top, and the ring outside it.
+    let up_to = TALL * (WIDE - 0.75) / (WIDE - FLAT);
+    let drilled = part(0., up_to) - PI * 0.75 * 0.75 * up_to;
+    let cases = [
+        (
+            "slab",
+            vec![slab, joined],
+            part(0., 2.) + 4800. + part(5., TALL),
+        ),
+        ("hole", vec![hole], drilled),
+    ];
+    for (name, steps, truth) in cases {
+        let [value, error] = edited(&source, &steps).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert!(
+            (value - truth).abs() <= error && error < 3e-3,
+            "{name}: {value} give or take {error}, not {truth}"
+        );
+    }
 }
 
 #[test]

@@ -114,6 +114,10 @@ trait Scalar: Clone {
     fn is_zero(&self) -> bool {
         false
     }
+    /// The narrower one of two enclosures of one number.
+    fn narrower(self, _: Self) -> Self {
+        self
+    }
     fn constant(
         x: &Real,
         cache: &Enclosures,
@@ -175,6 +179,9 @@ impl Scalar for Ball {
     }
     fn is_zero(&self) -> bool {
         self.is_exact_zero()
+    }
+    fn narrower(self, b: Self) -> Self {
+        if b.rad() < self.rad() { b } else { self }
     }
     fn constant(
         x: &Real,
@@ -350,6 +357,8 @@ impl JetProgram {
 
 struct JetValues<'a, S> {
     program: &'a JetProgram,
+    /// The same jets at one place of the range, and the range less that place.
+    middle: Option<(&'a JetValues<'a, S>, S)>,
     starts: Vec<Option<usize>>,
     coefficients: Vec<S>,
     products: Vec<Option<S>>,
@@ -359,6 +368,7 @@ impl<'a, S: Scalar> JetValues<'a, S> {
     fn new(program: &'a JetProgram, n: usize) -> Self {
         Self {
             program,
+            middle: None,
             starts: vec![None; program.nodes.len()],
             coefficients: Vec::with_capacity(program.nodes.len() * (n + 1)),
             products: Vec::new(),
@@ -516,8 +526,38 @@ impl<'a, S: Scalar> JetValues<'a, S> {
                 }
             }
         }
+        if !matches!(node.expression.0.as_ref(), Node::T | Node::Constant(..)) {
+            self.tighten(index, start, n, p, dec)?;
+        }
         self.starts[index] = Some(start);
         Ok(start)
+    }
+
+    /// The derivative of coefficient `k` is `k + 1` times the next one. So over the
+    /// range it is within that, times the way to the middle, of what it is there. Taken
+    /// from its operands' ranges alone, a difference of two numbers that are nearly equal
+    /// is as wide as they are, and next to a sharp bend its root has no enclosure.
+    fn tighten(
+        &mut self,
+        index: usize,
+        start: usize,
+        n: usize,
+        p: u32,
+        dec: Option<&Decider>,
+    ) -> Result<(), JetError> {
+        let Some((middle, way)) = &self.middle else {
+            return Ok(());
+        };
+        let own = middle.starts[index].expect("the same expressions at the middle");
+        for k in (0..n).rev() {
+            S::step(dec)?;
+            let next = &self.coefficients[start + k + 1];
+            let slope = next.times(&S::integer(k as i64 + 1, p));
+            let from = middle.coefficients[own + k].plus(&slope.times(way));
+            let wide = std::mem::replace(&mut self.coefficients[start + k], S::integer(0, p));
+            self.coefficients[start + k] = wide.narrower(from);
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Debug)]
@@ -813,25 +853,39 @@ pub(super) fn exact_position(
     ))
 }
 
-/// The jets over all of `t` at once. None where the expression has no enclosure over it.
-pub(super) fn whole_ball_jets(
+/// The jets at `middle`, a place in `t`, and those over all of `t` at once. None where
+/// the expression has no enclosure over it.
+pub(super) fn panel_jets(
     program: &JetProgram,
     t: &Ball,
+    middle: &Rational,
     n: usize,
     dec: &Decider,
-) -> Result<Option<Vec<[Ball; 3]>>, Refusal> {
+) -> Result<Option<[Vec<[Ball; 3]>; 2]>, Refusal> {
     dec.check_deadline()?;
     let p = t.precision();
-    let wide = t.with_precision(p.saturating_add(64));
-    match enclose_jets(program, &wide, n, dec) {
-        Ok(j) => Ok(Some(
-            j.into_iter()
-                .map(|v| v.map(|b| b.with_precision(p)))
-                .collect(),
-        )),
-        Err(JetError::Deadline(refusal)) => Err(refusal),
-        Err(JetError::Split) => Ok(None),
-    }
+    let bits = p.saturating_add(64);
+    let roots = |own: &mut JetValues<'_, Ball>, at: &Ball| {
+        let mut starts = [0; 3];
+        for (start, root) in starts.iter_mut().zip(program.roots) {
+            match own.jets(root, at, n, bits, Some(dec)) {
+                Ok(found) => *start = found,
+                Err(JetError::Deadline(refusal)) => return Err(refusal),
+                Err(JetError::Split) => return Ok(None),
+            }
+        }
+        let read = |k: usize| starts.map(|start| own.coefficients[start + k].with_precision(p));
+        Ok(Some((0..=n).map(read).collect()))
+    };
+    let place = Ball::from_rational(middle, bits);
+    let mut at_middle = JetValues::new(program, n);
+    let Some(center) = roots(&mut at_middle, &place)? else {
+        return Ok(None);
+    };
+    let wide = t.with_precision(bits);
+    let mut over = JetValues::new(program, n);
+    over.middle = Some((&at_middle, &wide - &place));
+    Ok(roots(&mut over, &wide)?.map(|range| [center, range]))
 }
 
 pub(super) fn ball_jets(
@@ -840,10 +894,19 @@ pub(super) fn ball_jets(
     n: usize,
     dec: &Decider,
 ) -> Result<Vec<[Ball; 3]>, Refusal> {
-    if let Some(jets) = whole_ball_jets(program, t, n, dec)? {
-        return Ok(jets);
-    }
+    dec.check_deadline()?;
     let p = t.precision();
+    let wide = t.with_precision(p.saturating_add(64));
+    match enclose_jets(program, &wide, n, dec) {
+        Ok(j) => {
+            return Ok(j
+                .into_iter()
+                .map(|v| v.map(|b| b.with_precision(p)))
+                .collect());
+        }
+        Err(JetError::Deadline(refusal)) => return Err(refusal),
+        Err(JetError::Split) => {}
+    }
     let mid = t.mid();
     let left = Ball::from_rational(&t.lo(), p.saturating_add(64))
         .hull(&Ball::from_rational(&mid, p.saturating_add(64)));

@@ -1123,12 +1123,11 @@ impl Program {
         work: &mut Work,
     ) -> Checked<Vec<Ball>> {
         let midpoint = (a + b).mul_pow2(-1);
-        let center = work.rational(&midpoint)?;
         let range = work.interval(a, b)?;
-        let on_range = piece.taylor_whole(&range, SIZE, work.dec)?;
-        let on_range = inputs::<SIZE>(&on_range.ok_or(Stop::Split)?, work)?;
-        let at_center = piece.taylor_whole(&center, ORDER - 1, work.dec)?;
-        let at_center = inputs::<{ ORDER - 1 }>(&at_center.ok_or(Stop::Split)?, work)?;
+        let jets = piece.taylor_about(&range, &midpoint, SIZE, work.dec)?;
+        let [at_center, on_range] = jets.ok_or(Stop::Split)?;
+        let at_center = inputs::<{ ORDER - 1 }>(&at_center, work)?;
+        let on_range = inputs::<SIZE>(&on_range, work)?;
         let range = self.evaluate(&on_range, Coefficients::Remainder, work)?;
         let center = self.evaluate(&at_center, Coefficients::Center, work)?;
         center

@@ -447,23 +447,28 @@ impl TracePiece {
         self.enclose_jets(t, order, dec)
     }
 
-    /// As [`Self::taylor`], where one evaluation over all of `t` gives an enclosure, and
-    /// None where only cutting `t` up would. Next to a sharp bend that takes many cuts,
-    /// and their hull is too wide to be of use. A caller that halves its own ranges asks
-    /// here.
-    pub fn taylor_whole(
+    /// As [`Self::taylor`], at `middle`, a place in `t`, and over all of `t`. None where
+    /// only cutting `t` up would give an enclosure: next to a sharp bend that takes many
+    /// cuts, and their hull is too wide to be of use. A caller that halves its own ranges
+    /// asks here.
+    pub fn taylor_about(
         &self,
         t: &Ball,
+        middle: &Rational,
         order: usize,
         dec: &Decider,
-    ) -> Result<Option<Vec<[Ball; 3]>>, Refusal> {
+    ) -> Result<Option<[Vec<[Ball; 3]>; 2]>, Refusal> {
         let TraceCoordinates::Explicit(explicit) = &self.coords else {
-            return self.taylor(t, order, dec).map(Some);
+            let place = Ball::from_rational(middle, t.precision());
+            return Ok(Some([
+                self.taylor(&place, order, dec)?,
+                self.taylor(t, order, dec)?,
+            ]));
         };
         let program = explicit
             .program
             .get_or_init(|| uncounted_memo(|| chart::JetProgram::new(&explicit.coords)));
-        chart::whole_ball_jets(program, t, order, dec)
+        chart::panel_jets(program, t, middle, order, dec)
     }
 
     /// Ball Taylor enclosures for display sampling. Patch sections use

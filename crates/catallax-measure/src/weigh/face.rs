@@ -672,7 +672,8 @@ impl Follower<'_> {
         let axis = leg.pole.axis;
         node.uv[1 - axis] = leg.uv[1 - axis];
         node.rate[1 - axis] = 0.0;
-        let jet = self.surface.jet(node.uv);
+        // The boundary may have come to the pole on another turn than the surface has.
+        let jet = self.surface.jet(self.own(node.uv));
         let up = cross(jet.d[0], jet.d[1]);
         let size = length(up);
         let up = scaled(up, if size > 0.0 { 1.0 / size } else { 0.0 });
@@ -1786,7 +1787,7 @@ fn step(
     // The edge stays where it is, and the strip to it turns about that place.
     let mut beside = [0.0; COUNT];
     if let Piece::Run(run) = piece {
-        let [a, b] = ends.map(|uv| by.surface.jet(uv).p);
+        let [a, b] = ends.map(|uv| by.surface.jet(by.own(uv)).p);
         let middle = scaled(add(a, b), 0.5);
         let c = run.edge.path.at(from)[0];
         let own = [sub(b, a), [0.0; 3]];

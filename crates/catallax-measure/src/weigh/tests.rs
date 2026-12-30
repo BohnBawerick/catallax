@@ -29,10 +29,50 @@ fn circle(frame: Frame, radius: f64, tolerance: f64) -> Edge<'static> {
     }
 }
 
+/// A round surface that is only read in its first turn, as a spline surface has to be:
+/// past its ends that has other points.
+struct Once {
+    skin: RoundSkin,
+    ways: [Way; 2],
+}
+
+impl Once {
+    fn new(frame: Frame, round: Round) -> Self {
+        let skin = RoundSkin { frame, round };
+        let ways = skin.ways();
+        Self { skin, ways }
+    }
+    /// The turn of a parameter that closes.
+    fn turn(&self, i: usize) -> Option<[f64; 2]> {
+        self.ways[i].limits.filter(|_| self.ways[i].closes)
+    }
+}
+
+impl Carrier for Once {
+    fn ways(&self) -> [Way; 2] {
+        self.ways.clone()
+    }
+    fn jet(&self, uv: Uv) -> Jet {
+        for (i, x) in uv.iter().enumerate() {
+            if let Some([low, high]) = self.turn(i) {
+                assert!((low - 1e-6..=high + 1e-6).contains(x), "read at {uv:?}");
+            }
+        }
+        self.skin.jet(uv)
+    }
+    fn foot(&self, p: V, near: Option<Uv>) -> Uv {
+        let uv = self.skin.foot(p, near);
+        std::array::from_fn(|i| match self.turn(i) {
+            Some([low, high]) => low + (uv[i] - low).rem_euclid(high - low),
+            None => uv[i],
+        })
+    }
+}
+
 /// A face whose loops are single edges.
 fn face(frame: Frame, round: Round, same: bool, rims: &[(usize, bool)]) -> Face<'static> {
     Face {
-        surface: Box::new(RoundSkin { frame, round }),
+        surface: Box::new(Once::new(frame, round)),
         same,
         loops: rims
             .iter()

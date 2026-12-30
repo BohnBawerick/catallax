@@ -22,8 +22,8 @@ For each, the list records:
 | --- | --- |
 | `is` | `exact`, `approx` or `refused` (with its `code`) |
 | `solids` | how many solids |
-| `volume`, `within` | the volume and what the figure can be off by: the exact interval, or the surface area times the stored tolerance and the drawing's chord |
-| `closed` | whether the drawing is a closed mesh |
+| `volume`, `within` | the volume and what the figure can be off by: the exact interval, or the weight over the solid's own faces with the error it states. None where the solid has no weight. It never comes from the drawing |
+| `closed` | whether the drawing is a closed mesh: `closed`, `open` where a face is left out or a side has no twin, `refused`, or `another volume` where it is closed and does not hold what the solid weighs |
 | `read` | on `open`: whether the opening left work to read the solid, in the one allowance a job on a file has |
 | `request` | on `open`: `exact` where every solid is exact once the proofs that opening left are asked for |
 | `reopen` | what saving and opening again gave: `exact`, `request` for exact on request, or `approx`. An exact solid may be fitted by 1 nm to the rounded numbers of its file, so a volume that differs by no more than that over its surface is the same |
@@ -43,7 +43,7 @@ with `"truth_by":"none"` and a `"note"`.
 - a saved file OpenCASCADE reads with another volume
 - built to refused, or a crash where there was a refusal
 - exact to exact on request, or either to approximate
-- drawing closed to open
+- drawing closed to anything else
 - an opening that no longer leaves work to read the solid
 - another number of solids
 - a volume outside what the recorded figure states

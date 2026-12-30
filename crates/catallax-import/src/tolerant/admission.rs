@@ -1444,6 +1444,17 @@ fn admit_rounds(
                 });
             }
             let mut body = repaired.candidate;
+            // The record of a file is of its edges as they are.
+            if recorded.is_none() {
+                for name in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
+                    evidence.warnings.push(NativeWarning {
+                        body: Some(body.name.clone()),
+                        scope: name,
+                        code: "loose-seam-redrawn",
+                        detail: "It ended beside the point where its surface closes, and is drawn to that point.".into(),
+                    });
+                }
+            }
             let mut gaps = Vec::new();
             let counts = match (round, recorded) {
                 (Round::Plain, _) => {

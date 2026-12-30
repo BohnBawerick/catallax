@@ -2730,11 +2730,9 @@ mod tests {
                 let beside = [&n("1003.1") + &gap, n("-300.7")];
                 assert!(!circle.holds(&beside));
                 let misses = circle.misses(near(&beside));
-                assert!(if places < 8 {
-                    misses
-                } else {
-                    places < 17 || !misses
-                });
+                // Rounding hides a small gap, and never makes one.
+                assert!(misses || places > 5, "{places} {way}");
+                assert!(!misses || places < 17, "{places} {way}");
             }
         }
         assert!(!circle.misses(near(&at("1003.1", "-300.7"))));

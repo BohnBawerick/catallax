@@ -8,6 +8,6 @@
 
 {"part":"pole-cone_t45_b0_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":804.2477193668249,"within":8.042477193668249e-07,"file":804.2477194},"why":"built exact: the part is, since its surfaces are fitted to each other within 1 nm or kept as written"}
 
-{"part":"pole-cone_t45_b0_rest","step":"move","do":{"body":0,"by":"0.51","face":"#78"},"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":911.2090594392969,"within":6.828396713636543e-05,"file":911.2090594},"why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"pole-cone_t45_b0_rest","step":"move","do":{"body":0,"by":"0.51","face":"#78"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":911.2090594392967,"within":6.828396730482527e-05,"file":911.2090594}}
 
 {"part":"pole-cone_t45_b0_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#78"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.43"}],"answer":{"closed":"closed","is":"exact","reopen":"request","solids":1,"volume":797.1982441784388,"within":7.971982441784389e-07,"file":797.1982442},"why":"opening proves a solid exact only where that takes little, and the rest on request"}

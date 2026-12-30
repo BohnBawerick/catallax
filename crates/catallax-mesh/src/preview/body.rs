@@ -124,6 +124,28 @@ impl<'a> Chart<'a> {
         }
         uv
     }
+    /// Where an edge comes next that goes on as it went between two feet, each with its
+    /// fraction of the way.
+    ///
+    /// A surface that folds over itself has two places for each point beside the fold,
+    /// and an edge crosses the fold where the two are one. Steps from the foot before it
+    /// can end on either side. Those from here end on the side that the edge goes on to.
+    fn ahead(&self, [(a, from), (b, to)]: [(f64, Uv); 2], fraction: f64) -> Uv {
+        // A step much longer than the last says little of where it ends.
+        let part = ((fraction - b) / (b - a)).clamp(0.0, 2.0);
+        let periods = self.periods();
+        std::array::from_fn(|axis| {
+            let mut step = to[axis] - from[axis];
+            if let Some(period) = periods[axis] {
+                step -= (step / period).round() * period;
+            }
+            let next = to[axis] + part * step;
+            match (periods[axis], self.limits[axis]) {
+                (None, Some([low, high])) => next.clamp(low, high),
+                _ => next,
+            }
+        })
+    }
     /// The nearest place to a point and how far off it is: the one that steps from a
     /// place near it lead to, or where that is further off than `missed` the nearest
     /// there is.
@@ -716,6 +738,8 @@ fn find_feet(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let mut last: Option<Uv> = None;
+    // A formula has one place for a point whatever the start.
+    let folds = !matches!(chart.form, SurfaceForm::Round(..));
     for usage in uses {
         let missed = usage.missed(chord);
         let own: Vec<(f64, usize)> = usage.travelled().collect();
@@ -730,18 +754,32 @@ fn find_feet(
                 }
             })
         };
-        if last.is_none() {
-            let middle = own.len() / 2;
-            let start = read(own[middle], None, dec)?;
-            let mut near = start;
-            for sample in own[..middle].iter().rev() {
-                near = read(*sample, Some(near), dec)?;
+        let mut follow = |samples: &mut dyn Iterator<Item = (f64, usize)>,
+                          mut near: Option<Uv>,
+                          dec: &mut Decider| {
+            let mut before: Option<[(f64, Uv); 2]> = None;
+            let mut foot: Option<(f64, Uv)> = None;
+            for sample in samples {
+                if let Some(two) = before.filter(|[a, b]| folds && a.0 != b.0) {
+                    near = Some(chart.ahead(two, sample.0));
+                }
+                let uv = read(sample, near, dec)?;
+                before = foot.map(|foot| [foot, (sample.0, uv)]);
+                foot = Some((sample.0, uv));
+                near = Some(uv);
             }
-            last = Some(start);
+            Ok::<_, Refusal>(near)
+        };
+        if last.is_none() {
+            let (first, rest) = own.split_at(own.len() / 2);
+            // Back from the middle, and then on from there with those feet known.
+            follow(
+                &mut rest[..1].iter().chain(first.iter().rev()).copied(),
+                None,
+                dec,
+            )?;
         }
-        for sample in own {
-            last = Some(read(sample, last, dec)?);
-        }
+        last = follow(&mut own.into_iter(), last, dec)?;
     }
     Ok(())
 }

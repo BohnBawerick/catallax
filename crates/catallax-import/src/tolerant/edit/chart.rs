@@ -1027,19 +1027,7 @@ impl Chart {
                     .map(move |(piece, forward)| (*piece, (s, *forward)))
             })
             .collect();
-        let limits = self.limits();
-        let poles = Shape::of(&self.surface).poles;
-        let mut open: Vec<(usize, bool)> = Vec::new();
-        for i in (0..2).filter(|i| self.periods[*i].is_none()) {
-            for (value, up) in limits[i].into_iter().zip([false, true]) {
-                let pole = |(_, axis, at): &(V, usize, f64)| {
-                    *axis == i && (at - value).abs() <= 1e-9 * (1.0 + value.abs())
-                };
-                if value.is_infinite() || !poles.iter().any(pole) {
-                    open.push((i, up));
-                }
-            }
-        }
+        let open = self.open();
         let mut held = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
         for row in self.rows.values() {
             for i in 0..2 {
@@ -1135,6 +1123,25 @@ impl Chart {
             }
         }
         Some((told.into_iter().collect::<Option<_>>()?, either))
+    }
+
+    /// The borders of the surface that no bounded face reaches: along which parameter each
+    /// is, and whether it is at the high end. One that closes has none.
+    pub fn open(&self) -> Vec<(usize, bool)> {
+        let limits = self.limits();
+        let poles = Shape::of(&self.surface).poles;
+        let mut open: Vec<(usize, bool)> = Vec::new();
+        for i in (0..2).filter(|i| self.periods[*i].is_none()) {
+            for (value, up) in limits[i].into_iter().zip([false, true]) {
+                let pole = |(_, axis, at): &(V, usize, f64)| {
+                    *axis == i && (at - value).abs() <= 1e-9 * (1.0 + value.abs())
+                };
+                if value.is_infinite() || !poles.iter().any(pole) {
+                    open.push((i, up));
+                }
+            }
+        }
+        open
     }
 
     /// Whether a boundary of seams alone goes round the parameters anticlockwise. The

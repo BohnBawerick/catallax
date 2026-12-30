@@ -582,6 +582,25 @@ fn a_ring_of_splines_that_touches_its_axis_is_weighed() {
     holds("rod with a horn", found.volume, 14_704.014_964, 1e-3);
 }
 
+/// One edge of a block is written twice, straight and with waves of 0.000005 mm, and a
+/// face lies between the two. They cross again and again, so nothing tells which side of
+/// either the face is on, and neither side is any part of the 20 by 10 by 10 mm.
+#[test]
+fn a_face_between_an_edge_and_its_double_leaves_the_weight() {
+    for text in [
+        include_str!("fixtures/edge-written-twice-4-waves.step"),
+        include_str!("fixtures/edge-written-twice-12-waves.step"),
+    ] {
+        let sha = catallax_import::sha256_hex(text.as_bytes());
+        let step = catallax_recipe::StepId::new("part").unwrap();
+        let dec = &mut Decider::default();
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let (found, _) = edit::weigh_opened(&opened, 0, WITHIN, dec).unwrap();
+        holds("block", found.volume, 2000.0, 1e-3);
+    }
+}
+
 /// A circle turned about a line across it gives a lemon inside an apple. The one face of
 /// this file is on both, and goes through itself where they meet. What its surface goes
 /// round once and what it goes round twice add up to the volume of no solid.

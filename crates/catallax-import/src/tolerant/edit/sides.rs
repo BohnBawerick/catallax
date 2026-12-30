@@ -33,7 +33,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::chart::Side;
 use super::geom::{Surface, V, cross, dist, dot, norm};
-use super::solid::{Edge, Pass, Place, Read, Solid, rays};
+use super::solid::{Edge, Face, Pass, Place, Read, Solid, rays};
 
 /// What has to be turned so that a face looks out of the material with its loops
 /// round it.
@@ -95,6 +95,20 @@ const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
+/// Whether every edge of a face lies on another one, no farther off than `near`.
+fn without_width(solid: &Solid, face: &Face, near: f64) -> bool {
+    let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
+    edges.iter().all(|edge| {
+        let own = &solid.edges[*edge];
+        let [from, to] = own.range;
+        [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
+            let p = own.curve.point(from + share * (to - from));
+            let on = |other: &usize| other != edge && solid.nearest_on(*other, p).gap <= near;
+            edges.iter().any(on)
+        })
+    })
+}
+
 /// Reads the loops of a face without their direction. `None` where no path across the
 /// surface tells which part of it they bound.
 fn region(read: &Read<'_>, face: usize) -> Option<Region> {
@@ -129,7 +143,18 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     }
     let chart = read.chart(face);
     let loose = |edge: usize| read.solid.edges[edge].tol;
-    let (left, either) = chart.parted(&strands, &seams, &loose)?;
+    let near = read.solid.tolerance().max(1e-5);
+    let Some((left, either)) = chart.parted(&strands, &seams, &loose) else {
+        // Two edges as near each other as the solid is loose cross here and there, and no
+        // path tells the one side from the other. Between them is no face to speak of, and
+        // either way round adds nothing, where the rest of the surface is without end.
+        let flat =
+            seams.is_empty() && !chart.open().is_empty() && without_width(read.solid, own, near);
+        return flat.then(|| Region {
+            wrong: vec![false; own.loops.len()],
+            either: false,
+        });
+    };
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
@@ -150,7 +175,6 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     // round that a writer could get wrong. One that is as near the boundary as the solid is
     // loose says nothing. Nor does one in the part that the loops leave out: a writer that
     // cuts a ball in parts may leave the vertex of its pole with any of them.
-    let near = read.solid.tolerance().max(1e-5);
     let part: BTreeSet<Side> = strands
         .iter()
         .zip(&left)

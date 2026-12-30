@@ -13,51 +13,58 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::{
     chart::SAME_MM,
-    imported::{Poles, SurfaceSamples, cross, dot, sub},
+    imported::{SurfaceSamples, cross, dot, norm, sub},
+    region::optional,
 };
 
 type P = [f64; 3];
 type Uv = [f64; 2];
 
+/// A corner of a drawn triangle.
+#[derive(Clone, Copy)]
+pub(super) struct Corner {
+    /// Its point of the mesh.
+    pub mesh: usize,
+    /// The surface's own point there.
+    pub at: P,
+    /// A place of the chart beside it, on the triangle that it was first a corner of.
+    pub beside: Uv,
+    /// Whether the surface has one normal there, whichever side it is come to from.
+    pub smooth: bool,
+}
+
 /// A drawn triangle.
 pub(super) struct Piece {
-    /// Its corners, each by its point of the mesh, its place in the chart and the
-    /// surface's own point there.
-    pub corners: [(usize, Uv, P); 3],
-    /// Of each side, from the corner of the same number on: the surface's point at
-    /// the middle, or `None` where the side is to stay.
-    pub middles: [Option<P>; 3],
+    pub corners: [Corner; 3],
+    /// Of each side, from the corner of the same number on, whether it is to stay.
+    pub stays: [bool; 3],
 }
 
 /// The part of a side at either end where a side across it does not count as across.
 const END: f64 = 1e-6;
 
-/// How much of the way between two sides that cross tells which is nearer. The middle of
-/// a side can lie over a corner of the other, where the two are the same.
+/// How much of the way between two sides that cross tells which is nearer.
 const SURE: f64 = 1.0 / 64.0;
 
 fn ends(a: usize, b: usize) -> [usize; 2] {
     [a.min(b), a.max(b)]
 }
 
-/// Where a side is among the pieces: which, and which of its sides.
-type Places = Vec<(usize, usize)>;
-
 /// Turns sides until none can be turned nearer to the surface. `taken` tells which
 /// sides the body has elsewhere.
 pub(super) fn swap_sides(
     pieces: &mut [Piece],
     chart: &impl SurfaceSamples,
-    (bounds, poles): ([Uv; 2], &Poles),
     taken: impl Fn([usize; 2]) -> bool,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     dec.charge_traversal(pieces.len() as u64)?;
-    let mut sides: HashMap<[usize; 2], Places> = HashMap::with_capacity(pieces.len() * 2);
+    // Where each side is: in which pieces, and which of their sides.
+    let mut sides: HashMap<[usize; 2], Vec<(usize, usize)>> =
+        HashMap::with_capacity(pieces.len() * 2);
     let mut waiting = Vec::with_capacity(pieces.len() * 2);
     for (at, piece) in pieces.iter().enumerate() {
-        for k in 0..3 {
-            let side = ends(piece.corners[k].0, piece.corners[(k + 1) % 3].0);
+        for (side, k) in piece.sides() {
             let places = sides.entry(side).or_default();
             places.push((at, k));
             if places.len() == 2 {
@@ -65,86 +72,83 @@ pub(super) fn swap_sides(
             }
         }
     }
+    let mut normals = HashMap::new();
     // A side that was turned away does not come back, so this ends.
     let mut gone = HashSet::new();
     while let Some(side) = waiting.pop() {
         let Some(&[(one, i), (two, j)]) = sides.get(&side).map(Vec::as_slice) else {
             continue;
         };
-        let (Some(middle), Some(_)) = (pieces[one].middles[i], pieces[two].middles[j]) else {
+        if pieces[one].stays[i] || pieces[two].stays[j] {
             continue;
-        };
+        }
         let [a, b, c] = [0, 1, 2].map(|k| pieces[one].corners[(i + k) % 3]);
-        let mut d = pieces[two].corners[(j + 2) % 3];
-        let across = ends(c.0, d.0);
-        if c.0 == d.0
-            || pieces[two].corners[j].0 != b.0
+        let d = pieces[two].corners[(j + 2) % 3];
+        let across = ends(c.mesh, d.mesh);
+        if c.mesh == d.mesh
+            || pieces[two].corners[j].mesh != b.mesh
             || gone.contains(&across)
             || sides.get(&across).is_some_and(|places| !places.is_empty())
             || taken(across)
         {
             continue;
         }
-        let Some(cross) = Crossing::of([[a.2, b.2], [c.2, d.2]]) else {
+        let Some(crossing) = Crossing::of([[a, b], [c, d]].map(|side| side.map(|end| end.at)))
+        else {
             continue;
         };
-        let gain = cross.gain(middle);
-        let least = cross.rise.abs() * SURE;
-        if cross.rise.abs() <= SAME_MM || gain < -least {
+        if crossing.rise.abs() <= SAME_MM {
             continue;
         }
-        // The other triangle may have its corners on another turn of the chart.
-        let [same, other] = if poles.contains_key(&a.0) {
-            [b, pieces[two].corners[j]]
-        } else {
-            [a, pieces[two].corners[(j + 1) % 3]]
-        };
-        if poles.contains_key(&same.0) {
-            continue;
-        }
-        for axis in 0..2 {
-            d.1[axis] += same.1[axis] - other.1[axis];
-        }
-        let mut uv = poles.halfway([(c.0, c.1), (d.0, d.1)]);
-        for axis in 0..2 {
-            let by = same.1[axis] - other.1[axis];
-            if uv[axis] < bounds[0][axis] || uv[axis] > bounds[1][axis] {
-                uv[axis] -= by;
+        let mut over = 0.0;
+        for (ends, part) in [[a, b], [c, d]].into_iter().zip(crossing.parts) {
+            let mut turned = [[0.0; 3]; 2];
+            for (turned, end) in turned.iter_mut().zip(ends) {
+                let known = normals.get(&end.mesh).filter(|_| end.smooth);
+                let normal = match known {
+                    Some(normal) => *normal,
+                    None => {
+                        dec.charge_traversal(1)?;
+                        let normal = optional(chart.normal(end.beside, dec))?;
+                        *normals.entry(end.mesh).insert_entry(normal).get()
+                    }
+                };
+                // Without a normal the sides are left as they are.
+                *turned = normal.map_or([f64::NAN; 3], |normal| {
+                    let long = norm(normal) * dot(normal, crossing.out).signum();
+                    normal.map(|x| x / long)
+                });
             }
+            let bow = dot(sub(turned[1], turned[0]), sub(ends[1].at, ends[0].at));
+            over += bow * 0.5 * part * (1.0 - part);
         }
-        dec.charge_traversal(1)?;
-        let new = chart.position(uv, dec)?;
-        if gain + cross.gain(new) <= least {
+        // The surface runs over the one side by what it runs over the other and the way
+        // between the two. The nearer one is the one on the hand that the surface is on.
+        let nearer = over * crossing.rise.signum() > crossing.rise.abs() * SURE;
+        if !nearer {
             continue;
         }
         gone.insert(side);
         sides.remove(&side);
-        // What the sides around the two keep.
-        let around = [
-            pieces[one].middles[(i + 1) % 3],
-            pieces[one].middles[(i + 2) % 3],
-            pieces[two].middles[(j + 1) % 3],
-            pieces[two].middles[(j + 2) % 3],
-        ];
         for at in [one, two] {
-            for k in 0..3 {
-                let own = ends(pieces[at].corners[k].0, pieces[at].corners[(k + 1) % 3].0);
+            for (own, _) in pieces[at].sides() {
                 if let Some(places) = sides.get_mut(&own) {
                     places.retain(|(piece, _)| *piece != at);
                 }
             }
         }
+        let [first, second] =
+            [(one, i), (two, j)].map(|(at, side)| [1, 2].map(|k| pieces[at].stays[(side + k) % 3]));
         pieces[one] = Piece {
             corners: [c, a, d],
-            middles: [around[1], around[2], Some(new)],
+            stays: [first[1], second[0], false],
         };
         pieces[two] = Piece {
             corners: [d, b, c],
-            middles: [around[3], around[0], Some(new)],
+            stays: [second[1], first[0], false],
         };
         for at in [one, two] {
-            for k in 0..3 {
-                let own = ends(pieces[at].corners[k].0, pieces[at].corners[(k + 1) % 3].0);
+            for (own, k) in pieces[at].sides() {
                 sides.entry(own).or_default().push((at, k));
                 if own != across {
                     waiting.push(own);
@@ -155,46 +159,40 @@ pub(super) fn swap_sides(
     Ok(())
 }
 
+impl Piece {
+    /// Its sides by their ends, each with its number.
+    fn sides(&self) -> [([usize; 2], usize); 3] {
+        [0, 1, 2].map(|k| {
+            let [from, to] = [k, (k + 1) % 3].map(|k| self.corners[k].mesh);
+            (ends(from, to), k)
+        })
+    }
+}
+
 /// Two sides that cross, seen square to both.
 struct Crossing {
-    /// The ends of the first side, then of the second.
-    ends: [[P; 2]; 2],
     out: P,
-    /// How far the second is over the first where they cross.
+    /// Where they cross, as a part of each.
+    parts: [f64; 2],
+    /// How far the second is over the first there.
     rise: f64,
 }
 
 impl Crossing {
-    fn of(ends: [[P; 2]; 2]) -> Option<Self> {
-        let [one, two] = ends.map(|[from, to]| sub(to, from));
+    fn of([[a, b], [c, d]]: [[P; 2]; 2]) -> Option<Self> {
+        let [one, two] = [sub(b, a), sub(d, c)];
         let out = cross(one, two);
         let square = dot(out, out);
-        let between = sub(ends[1][0], ends[0][0]);
+        let between = sub(c, a);
         let parts = [two, one].map(|other| dot(cross(between, other), out) / square);
         if !parts.iter().all(|part| *part > END && *part < 1.0 - END) {
             return None;
         }
         let long = square.sqrt();
         Some(Self {
-            ends,
             out: out.map(|x| x / long),
+            parts,
             rise: dot(between, out) / long,
         })
-    }
-
-    /// How much nearer a point of the surface is to the two triangles at the second side
-    /// than to the two at the first.
-    fn gain(&self, point: P) -> f64 {
-        let [first, second] = self.ends;
-        self.off(point, first, second) - self.off(point, second, first)
-    }
-
-    /// How far a point is over or under the two triangles that meet in a side.
-    fn off(&self, point: P, [a, b]: [P; 2], corners: [P; 2]) -> f64 {
-        let along = cross(self.out, sub(b, a));
-        let hand = |at: P| dot(along, sub(at, a));
-        let near = usize::from(hand(point) * hand(corners[0]) < 0.0);
-        let normal = cross(sub(b, a), sub(corners[near], a));
-        (dot(sub(point, a), normal) / dot(self.out, normal)).abs()
     }
 }

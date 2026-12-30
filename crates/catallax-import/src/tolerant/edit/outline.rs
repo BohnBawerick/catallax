@@ -17,6 +17,7 @@
 //! to boundary or to a pole. This is the form OpenCASCADE's own Booleans
 //! write, and it needs nothing added by the reader.
 
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Refusal};
@@ -861,11 +862,105 @@ pub(super) fn clear_of_poles(solid: &Solid, face: usize, surface: &Surface) -> b
     frames(solid, face, surface).is_some()
 }
 
+/// The surface of a face that is cut no more, turned about its axis where the face lies
+/// across its first line and leaves another free. Read plainly, OpenCASCADE puts some
+/// paths of such a face a turn away from the others, and its boundary is open there.
+pub(super) fn off_first_line(solid: &Solid, face: usize, surface: Surface) -> Surface {
+    let frame = match &surface {
+        Surface::Cylinder { f, .. }
+        | Surface::Cone { f, .. }
+        | Surface::Sphere { f, .. }
+        | Surface::Torus { f, .. } => Some(*f),
+        Surface::Revolution { .. } => None,
+        _ => return surface,
+    };
+    // The angle a point is at, where it is far enough from the axis to have one.
+    let angle = |p: V| match &frame {
+        Some(f) => {
+            let away = sub(p, f.o);
+            let [x, y] = [dot(away, f.x), dot(away, f.y)];
+            (x.hypot(y) > 1e-6).then(|| libm::atan2(y, x))
+        }
+        None => Some(surface.foot(p, None).uv[0]),
+    };
+    // The angles that each edge covers: where they start, in the first turn, and how far
+    // they go on.
+    let nothing = 1e-9;
+    let mut covered: Vec<[f64; 2]> = Vec::new();
+    for u in solid.faces[face].loops.iter().flatten() {
+        let e = &solid.edges[u.edge];
+        let at = |k: u32| e.range[0] + (e.range[1] - e.range[0]) * f64::from(k) / 48.0;
+        let mut angles = (0..=48).filter_map(|k| angle(e.curve.point(at(k))));
+        let Some(first) = angles.next() else { continue };
+        let (mut last, mut low, mut high) = (first, first, first);
+        for next in angles {
+            last += (next - last + PI).rem_euclid(TAU) - PI;
+            (low, high) = (low.min(last), high.max(last));
+        }
+        let start = low.rem_euclid(TAU);
+        let start = if start > TAU - nothing { 0.0 } else { start };
+        covered.push([start, start + high - low]);
+    }
+    if covered.iter().all(|[_, to]| *to <= TAU + nothing) {
+        return surface;
+    }
+    // The widest gap that the edges leave. The first of them is there again a turn on.
+    covered.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut gap = [0.0; 2];
+    let mut to = covered.iter().fold(0.0f64, |far, x| far.max(x[1])) - TAU;
+    for [from, end] in &covered {
+        if from - to > gap[1] - gap[0] {
+            gap = [to, *from];
+        }
+        to = to.max(*end);
+    }
+    let [low, high] = gap;
+    if high - low < 1e-6 {
+        return surface;
+    }
+    let quarter = (1..4).map(|k| f64::from(k) * FRAC_PI_2);
+    let clear = |by: &f64| (by - low).min(high - by) > 1e-6;
+    turned_by(
+        &surface,
+        quarter
+            .into_iter()
+            .find(clear)
+            .unwrap_or(0.5 * (low + high)),
+    )
+}
+
+/// A face whose whole boundary is its own seams is all of its surface, and one of its
+/// corners says so as well. OpenCASCADE then makes the seams itself, and its poles with
+/// them, which it does not add to a seam that a file has.
+pub(super) fn unseam_whole(solid: &mut Solid) {
+    let mut changed = false;
+    for i in 0..solid.faces.len() {
+        let face = &solid.faces[i];
+        let [row] = &face.loops[..] else { continue };
+        let twice = |u: &Use| row.iter().filter(|v| v.edge == u.edge).count() == 2;
+        if !face.points.is_empty() || !row.iter().all(twice) || row.is_empty() {
+            continue;
+        }
+        let corner = solid.run(row[0])[0];
+        let face = &mut solid.faces[i];
+        face.loops.clear();
+        face.points.push(corner);
+        changed = true;
+    }
+    if changed {
+        solid.compact();
+    }
+}
+
 /// The same surface turned about its axis, so that its first line, where
 /// the parameter that goes round is nothing, is where that parameter was
 /// "by". A patch has its first line where it is.
 fn turned_by(surface: &Surface, by: f64) -> Surface {
-    let (s, c) = libm::sincos(by);
+    // A quarter turn has no rounding.
+    let quarters = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)];
+    let (s, c) = (0..4)
+        .find(|k| (by - f64::from(*k) * FRAC_PI_2).abs() <= 0.0)
+        .map_or_else(|| libm::sincos(by), |k| quarters[k as usize]);
     let turn = |f: &super::geom::Frame| super::geom::Frame {
         o: f.o,
         x: super::geom::add(mul(f.x, c), mul(f.y, s)),
@@ -874,6 +969,12 @@ fn turned_by(surface: &Surface, by: f64) -> Surface {
     };
     match surface {
         Surface::Sphere { f, r } => Surface::Sphere { f: turn(f), r: *r },
+        Surface::Cylinder { f, r } => Surface::Cylinder { f: turn(f), r: *r },
+        Surface::Torus { f, major, minor } => Surface::Torus {
+            f: turn(f),
+            major: *major,
+            minor: *minor,
+        },
         Surface::Cone { f, r, slope } => Surface::Cone {
             f: turn(f),
             r: *r,

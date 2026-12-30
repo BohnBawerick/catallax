@@ -867,10 +867,6 @@ impl PlainSurface {
         let arm = self.arm(point).filter(|arm| *arm > AXIS_MM)?;
         Some(4.0 * self.rounding(point) / (arm * self.angle))
     }
-    /// Whether it is a ball.
-    pub(super) fn is_ball(&self) -> bool {
-        matches!(self.form, SurfaceForm::Round(_, Round::Sphere(_)))
-    }
     /// Whether it is a cylinder, a cone, a ball or a ring.
     pub(super) fn is_round(&self) -> bool {
         matches!(&self.form, SurfaceForm::Round(_, round) if *round != Round::Plane)

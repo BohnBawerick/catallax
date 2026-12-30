@@ -898,6 +898,11 @@ const CORNER_SHARE: f64 = 6.0;
 /// parameter from the rim's, at a corner 0.0024 wide, and is read right.
 const ROUND_SHARE: f64 = 0.5;
 
+/// The share of [`CORNER_SHARE`] or [`ROUND_SHARE`] that a kind of surface has.
+pub(super) fn corner_share(round: bool) -> f64 {
+    if round { ROUND_SHARE } else { CORNER_SHARE }
+}
+
 /// How far apart in space the places along a way across a surface's
 /// parameters may be, where one curve of a boundary ends at a pole and the
 /// next starts there: the way is the side of the parameters that is the pole,
@@ -976,10 +981,10 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes the seam's
-/// way, counting a boundary or a face that is turned round; on a turned surface,
-/// and at a pole of a spline surface, the file is held to the other order, which is
-/// the one that reader's repair leaves valid ("write::listed" has what was measured). A
-/// file listed otherwise is refused. So is a ball's seam that ends at a pole.
+/// way, counting a boundary or a face that is turned round; at a pole of a spline
+/// surface the file is held to the other order, which is the one that reader's repair
+/// leaves valid ("write::listed" has what was measured). A file listed otherwise is
+/// refused.
 ///
 /// The outline must be one that such a reader can only read one way, after
 /// its own repair by whole turns
@@ -1185,22 +1190,12 @@ fn outlines(
                                 }
                                 ends_at_pole |= dist(surface.point(on, &mut meter), end) <= within;
                             }
-                            // A ball has no axis of its own, and its face is
-                            // written with its poles off it. A seam of a
-                            // ball that ends at a pole is what OpenCASCADE
-                            // read as another part of the ball.
-                            if ends_at_pole && surface.is_ball() {
-                                return Err(failed(format!(
-                                    "a seam of a ball's face ends at a pole, where a reader has nothing to tell its two sides by, near {}",
-                                    near(&mut meter)
-                                )));
-                            }
                             // Whether the use listed last goes the seam's way
                             // ("write::listed").
                             let onward = if ends_at_pole && (patch || surface.tip().is_some()) {
                                 !patch
                             } else {
-                                (patch || surface.is_round()) == face.same_sense
+                                face.same_sense
                             };
                             if closing.get(&usage.edge) != Some(&onward) {
                                 return Err(failed(format!(
@@ -1501,11 +1496,7 @@ fn outlines(
                             <= 0.125 * (inner[0] - own[0]).hypot(inner[1] - own[1])
                 };
                 let fitted = room(next, true, a) || room(c, false, b);
-                let share = if surface.is_round() {
-                    ROUND_SHARE
-                } else {
-                    CORNER_SHARE
-                };
+                let share = corner_share(surface.is_round());
                 // A way across the parameters is a side of them that is one
                 // point: to the last digits, or all of it within the corner,
                 // as where a boundary passes beside a pole more closely than

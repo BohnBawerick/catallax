@@ -1410,7 +1410,17 @@ impl Filling {
 
 #[cfg(test)]
 mod refinement_tests {
-    use super::{P, gap_over_side, needs_point, sliver};
+    use super::{P, Places, gap_over_side, needs_point, sliver};
+
+    #[test]
+    fn places_apart_by_rounding_are_one() {
+        let mut places = Places::of([[-8.0, 0.0], [8.0, 1.0]]);
+        places.take([-7.0, 0.2]);
+        for by in [0.0, 1e-13, -1e-13] {
+            assert!(places.has([-7.0 + by, 0.2 - by]), "{by}");
+        }
+        assert!(!places.has([-7.0, 0.2 + 1e-6]) && !places.has([-7.0 + 1e-5, 0.2]));
+    }
 
     #[test]
     fn a_sample_off_the_carrier_is_refined_however_short_the_sides() {

@@ -66,8 +66,9 @@ impl Way<'_> {
     }
 }
 
-/// Two points are one where they are this much of an edge apart or less.
-const SAME_PART: f64 = 1e-9;
+/// Two points are one where they are this much of an edge apart or less: more than the
+/// place of a corner on it is off, and less than the finest halving of a chord.
+const SAME_PART: f64 = 1.0 / (1u64 << 34) as f64;
 
 /// How many times closer than the chord target an edge is traced. Its samples are taken
 /// from the chords between those points.
@@ -442,21 +443,26 @@ fn build(
         }
         let mut added = false;
         for (edge, fractions) in requests {
-            let row = kept.refined.entry(edge).or_default();
-            for fraction in fractions {
-                let at = row.partition_point(|f| *f < fraction);
-                // Two faces that find the edge at one line of theirs find it to rounding.
-                let known = row[..at].last().into_iter().chain(row.get(at));
-                if known.into_iter().all(|f| (f - fraction).abs() > SAME_PART) {
-                    row.insert(at, fraction);
-                    added = true;
-                }
-            }
+            added |= add_places(kept.refined.entry(edge).or_default(), fractions);
         }
         // A pass that asks for points leaves the faces undrawn that want them. Where it
         // has them all already, the last pass draws what there is.
         round = if added { round + 1 } else { SPLIT_ROUNDS };
     }
+}
+
+/// Puts places along an edge in the order of those it has. Whether any is new: two faces
+/// that find the edge at one line of theirs find it to rounding.
+fn add_places(row: &mut Vec<f64>, places: Vec<f64>) -> bool {
+    let before = row.len();
+    for place in places {
+        let at = row.partition_point(|known| *known < place);
+        let mut beside = row[..at].last().into_iter().chain(row.get(at));
+        if beside.all(|known| (known - place).abs() > SAME_PART) {
+            row.insert(at, place);
+        }
+    }
+    row.len() > before
 }
 
 /// The mesh points of a body's corners, and the places they are at. Those at one place
@@ -1318,6 +1324,21 @@ DATA;
 #25=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#22),#24);
 ENDSEC;
 END-ISO-10303-21;";
+
+    #[test]
+    fn a_place_that_two_faces_ask_for_is_added_once() {
+        let mut row = vec![0.25];
+        let place = 1.0 / 3.0;
+        assert!(add_places(
+            &mut row,
+            vec![place, place + 1e-13, 0.25 - 1e-13]
+        ));
+        assert_eq!(row, [0.25, place]);
+        assert!(!add_places(&mut row, vec![place - 1e-13]));
+        // The finest halving of a chord is another place.
+        assert!(add_places(&mut row, vec![0.25 + libm::ldexp(1.0, -32)]));
+        assert_eq!(row.len(), 3);
+    }
 
     #[test]
     fn a_welded_digon_is_left_out_rather_than_refused() {

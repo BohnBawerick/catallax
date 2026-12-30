@@ -850,7 +850,6 @@ fn slacks(
 /// A body's edges and corners as the faces need them.
 struct Outline<'k, 'a> {
     model: &'a Model,
-    vertices: &'k BTreeMap<VertexId, usize>,
     lines: &'k BTreeMap<EdgeId, Line<'a>>,
     rows: &'k BTreeMap<EdgeId, Row>,
     corners: &'k Corners,
@@ -1076,7 +1075,6 @@ fn once<'a>(
     let corners = slacks(model, &vertices, &lines, &rows, &mesh.positions);
     let outline = Outline {
         model,
-        vertices: &vertices,
         lines: &lines,
         rows: &rows,
         corners: &corners,

@@ -65,30 +65,12 @@ fn vector(p: &[Rational; 3]) -> Vector3 {
         p[2].clone().into(),
     )
 }
-fn point(p: &[Rational; 3]) -> Result<P, Refusal> {
-    let p = p.each_ref().map(Rational::to_f64_nearest);
-    if p.iter().all(|v| v.is_finite()) {
-        Ok(p)
-    } else {
-        Err(failure("source coordinates exceed binary64 preview range"))
-    }
-}
 fn q(t: f64) -> Result<Rational, Refusal> {
     Rational::from_f64_exact(t).ok_or_else(|| failure("nonfinite preview parameter"))
 }
 fn parameter(t: f64, domain: [&Rational; 2]) -> Result<Rational, Refusal> {
     let fraction = q(t)?;
     Ok(domain[0] + &(&fraction * &(domain[1] - domain[0])))
-}
-fn normalized(p: &Placement) -> Result<[P; 3], Refusal> {
-    let z = point(&p.axis)?;
-    let x = point(&p.ref_dir)?;
-    let (nz, nx) = (norm(z), norm(x));
-    if nz == 0.0 || nx == 0.0 || !nz.is_finite() || !nx.is_finite() {
-        return Err(failure("source frame is not finite"));
-    }
-    let (x, z) = (x.map(|v| v / nx), z.map(|v| v / nz));
-    Ok([x, cross(z, x), z])
 }
 
 // Spline charts use normalized parameters, transformed back to exact source
@@ -225,11 +207,6 @@ impl SourceChart {
             Self::Retained(chart) => chart.limits,
         }
     }
-    /// Whether its parameters can run unevenly over the surface, so that a line in
-    /// space bends on the chart although the surface does not turn.
-    fn uneven(&self) -> bool {
-        !matches!(self, Self::Analytic(..))
-    }
     /// Whether the surface's normal is against that of its u and v.
     pub(super) fn faces_back(&self) -> bool {
         matches!(self, Self::Retained(chart) if chart.faces_back)
@@ -276,63 +253,6 @@ impl SourceChart {
                 ))
             }
         }
-    }
-    fn project(
-        &self,
-        p: P,
-        previous: Option<Uv>,
-        tolerance: f64,
-        dec: &mut Decider,
-    ) -> Result<Uv, Refusal> {
-        let (net, closed) = match self {
-            Self::Analytic(c, _) => {
-                let uv = c.project(p);
-                return if uv.iter().all(|v| v.is_finite()) {
-                    Ok(uv)
-                } else {
-                    Err(failure("source chart projection is not finite"))
-                };
-            }
-            Self::Retained(chart) => {
-                let mut found = chart.project(p, previous, dec)?;
-                if found.1 > tolerance && previous.is_some() {
-                    found = chart.project(p, None, dec)?;
-                }
-                return if found.1 <= tolerance {
-                    Ok(found.0)
-                } else {
-                    Err(failure(format!(
-                        "a trim point is {:e} mm off its surface",
-                        found.1
-                    )))
-                };
-            }
-            Self::Spline(_, closed, net) => (net, *closed),
-        };
-        let domain = net.domain();
-        let previous = previous.map(|uv| on_net(net, uv, closed));
-        let mut refused = None;
-        let found = net.nearest(p, previous, closed, || {
-            refused = dec.charge_traversal(1).err();
-            refused.is_none()
-        });
-        if let Some(refusal) = refused {
-            return Err(refusal);
-        }
-        dec.check_deadline()?;
-        let at = found
-            .ok_or_else(|| failure("a trim point has no nearest point on its surface"))?
-            .at;
-        if at.gap > tolerance {
-            return Err(failure(format!(
-                "a trim point is {:e} mm off its surface",
-                at.gap
-            )));
-        }
-        Ok(std::array::from_fn(|i| {
-            let [low, high] = domain[i];
-            ((at.uv[i] - low) / (high - low)).clamp(0.0, 1.0)
-        }))
     }
 }
 

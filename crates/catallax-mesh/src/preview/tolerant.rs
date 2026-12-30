@@ -105,15 +105,6 @@ impl NativeChart {
         }
         uv
     }
-    /// A trim's place as a search can start from it. A trim runs on past the seam
-    /// of a surface that closes without saying so, and the surface does not.
-    fn start(&self, place: NativeLocation) -> NativeLocation {
-        let wrapped = self.wrap(place.parameters);
-        if wrapped.map(f64::to_bits) == place.parameters.map(f64::to_bits) {
-            return place;
-        }
-        self.surface.location(wrapped).unwrap_or(place)
-    }
     /// The parameters of a point of the surface, and how far off it is.
     pub(super) fn project(
         &self,

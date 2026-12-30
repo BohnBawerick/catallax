@@ -90,10 +90,9 @@ struct Arc<'a> {
     still: bool,
 }
 impl Arc<'_> {
-    /// Whether a form is integrated along the arc's trace. An antiderivative belongs to
-    /// the first form of its face.
-    fn traced(&self, first: bool) -> bool {
-        self.exact.is_none() && self.analytic.is_none() && !(first && self.integral.is_some())
+    /// Whether the boundary form is integrated along the arc's trace.
+    fn traced(&self) -> bool {
+        self.exact.is_none() && self.analytic.is_none() && self.integral.is_none()
     }
 }
 
@@ -119,13 +118,22 @@ struct Curved<'a> {
     /// A panel contribution already within the face's share of the target.
     /// Only a round that reuses narrow faces reads it.
     kept: Option<Vec<Ball>>,
-    /// The panels along the traces, for each compiled form. See [`Panels`].
-    panels: Vec<Panels>,
+    /// The panels along the traces, where they are halved one by one.
+    panels: Panels,
     /// Whether panels along finite patch sections take the disk-bounded
     /// Gauss rule and halve where their jets refuse. Only a body with a
     /// trimmed patch face does, so every body measured before keeps its
     /// panels and its work.
     sections: bool,
+}
+
+impl Curved<'_> {
+    /// Whether the panels of this face are halved only where they are wide. A torus
+    /// carries its angle from one panel to the next, a sphere tries one pole after
+    /// another, and sections have a rule of their own.
+    fn halves(&self) -> bool {
+        self.torus.is_none() && !self.sections && !matches!(self.surface, Surface::Sphere(_))
+    }
 }
 
 enum Prepared<'a> {
@@ -710,7 +718,7 @@ pub(crate) fn measure_with_work(
             analytic_only,
             last: None,
             kept: None,
-            panels: Vec::new(),
+            panels: Panels::default(),
             sections: false,
         }));
     }
@@ -752,9 +760,8 @@ fn refine(
     dec: &mut Decider,
 ) -> Answered<Vec<Enclosure>> {
     let policy = *dec.policy();
-    // Whether every face halves its own panels where they are wide.
     let halved = prepared.iter().all(|face| match face {
-        Prepared::Curved(face) => face.torus.is_none() && !face.sections,
+        Prepared::Curved(face) => face.halves(),
         Prepared::PlanarArea { .. } => true,
         _ => false,
     });
@@ -1382,10 +1389,7 @@ fn evaluate(
                             .unwrap(),
                         );
                     }
-                    if face.panels.len() <= candidate {
-                        face.panels.push(Panels::default());
-                    }
-                    let mut panels = std::mem::take(&mut face.panels[candidate]);
+                    let mut panels = std::mem::take(&mut face.panels);
                     let values = integrate_face(
                         face,
                         &face.compiled[candidate],
@@ -1395,7 +1399,7 @@ fn evaluate(
                         rectangle,
                         work,
                     );
-                    face.panels[candidate] = panels;
+                    face.panels = panels;
                     match values {
                         Ok(values) => {
                             answer = Some(values);
@@ -1571,9 +1575,9 @@ struct Panel {
 }
 
 impl Panels {
-    fn cut(&mut self, face: &Curved<'_>, first: bool) {
+    fn cut(&mut self, face: &Curved<'_>) {
         for (boundary, arcs) in face.boundaries.iter().enumerate() {
-            for (at, arc) in arcs.iter().enumerate().filter(|(_, arc)| arc.traced(first)) {
+            for (at, arc) in arcs.iter().enumerate().filter(|(_, arc)| arc.traced()) {
                 for (piece, own) in arc.trace.iter().flat_map(|t| t.pieces()).enumerate() {
                     let (lo, hi) = own.range();
                     self.list.push(Panel {
@@ -1590,8 +1594,8 @@ impl Panels {
     }
 
     /// Halves the wide panels until none is wider than this round asks, against
-    /// what all of them come to: 2^-40 in the second round, and 2^-20 less in each one
-    /// after that.
+    /// what all of them come to: a thousandth of the accuracy asked in the second
+    /// round, and 2^-20 less in each one after that.
     fn refine(
         &mut self,
         face: &Curved<'_>,
@@ -1600,8 +1604,7 @@ impl Panels {
         work: &mut Work,
     ) -> Result<(), Stop> {
         if self.list.is_empty() {
-            let first = std::ptr::eq(compiled, &face.compiled[0]);
-            self.cut(face, first);
+            self.cut(face);
         }
         if self.precision != work.precision {
             self.precision = work.precision;
@@ -1609,15 +1612,11 @@ impl Panels {
                 panel.values = None;
             }
         }
-        let share = 0.5_f64.powi(20 * (depth as i32 + 1));
+        let asked = Some(work.relative.to_f64_nearest()).filter(|asked| *asked > 0.0);
+        let share = asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10);
         // A round of equal panels would have made twice as many as there are.
         let most = 3 * self.list.len() + 256;
-        let passes = match depth {
-            0 => 0,
-            // Another pole may serve a sphere where this one has no enclosure.
-            _ if compiled.sphere => 12,
-            _ => 48,
-        };
+        let passes = if depth == 0 { 0 } else { 48 };
         for pass in 0..=passes {
             for panel in self.list.iter_mut().filter(|panel| panel.values.is_none()) {
                 let arc = &face.boundaries[panel.boundary][panel.arc];
@@ -1759,7 +1758,7 @@ fn integrate_face(
         sums = full.unwrap();
     } else {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
-        let adapted = !rectangle && !face.sections;
+        let adapted = !rectangle && face.halves();
         for boundary in &face.boundaries {
             for arc in boundary {
                 if let Some(exact) = &arc.exact {

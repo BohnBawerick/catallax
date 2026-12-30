@@ -1258,6 +1258,14 @@ fn on_side(
             _ => 0.0,
         };
         let left_open = if turns == 0.0 { left_open } else { whole };
+        // More than that is no face: its boundaries go round a part of it twice.
+        if let Some(all) = plan.all
+            && !(-0.01 * all..=1.01 * all).contains(&(place + turns * all))
+        {
+            return Err(open(
+                "its boundaries go round more than the whole of its surface",
+            ));
+        }
         if turns != 0.0 {
             let whole = inner.whole();
             for k in 0..PLACE {

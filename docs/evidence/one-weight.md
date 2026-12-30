@@ -195,9 +195,9 @@ Whole mass properties of rounds on a spline wall, on one GitHub runner, before a
 | Three bosses | 747.3M, 528 s | 127.4M, 77 s |
 | Pocket | 439.2M, 258 s | 49.5M, 34 s |
 
-The threaded boss of P8 takes 35.2M instead of 64.4M. The [whole P8 part](p15-trimmed-patch-properties.md#the-limit-is-gone) had no centre at this accuracy in 450.4M. It has one in 269.4M.
+The threaded boss of P8 takes 35.2M instead of 64.4M. The [whole P8 part](p15-trimmed-patch-properties.md#the-limit-is-gone) had no centre at this accuracy in 450.4M. It has one in 269.4M, and in [94.2M](p15-trimmed-patch-properties.md#the-whole-part-fits-100m) since 29 December 2026.
 
-What is left is the area of the trimmed spline faces, 16 to 90 million units. It has a square root and does not separate. The weigher needs under two million units for any of these parts, so only a proof waits.
+What is left in this table is the area of the trimmed spline faces, 16 to 90 million units. It has a square root and does not separate exactly. A [sum of products with a proved rest](p15-trimmed-patch-properties.md#the-whole-part-fits-100m) now stands in for it on sweeps; the parts above have not been measured again. The weigher needs under two million units for any of these parts, so only a proof waits.
 
 ## Answers that changed
 

@@ -116,6 +116,118 @@ A full census of `b567000ca` with #932's change gave these results:
 - **00007177:** stays a surface model. Spline support admission cannot prove a positive projected Jacobian bound over one rational patch.
 - **00009392:** the plane face of its first solid, described above. OpenCASCADE reads the source face only because its healing splits the hole's circle into two edges. Leaving the band open there fixes the face but costs four files their strict raw check. The phase 7 item is to split the circle only where the source loop needs it.
 
+## The 17 files on 29 December 2026
+
+The 17 files ran again on base `c86ce7ccd` with the census profile: 600 s over
+opening, export and raw check, a 6,144 MiB guard and one kernel thread. An
+export is saved before its raw check starts, so the normal read has an answer
+where that check runs out of time.
+
+All 17 open. 15 pass the normal read on that base, so changes between the census
+above and the base cured them. The raw check of 00005427,
+00001054 and 00009442 runs past 600 s there. The other two are cured here:
+
+| File | Base | Now | Cause |
+| --- | --- | --- | --- |
+| 00009392 | 145 of 147 solids valid | 147 of 147, accepted | [A closed edge that touches its own face's boundary](closed-edge-touching-its-face.md) |
+| 00009272 | guard reached, no export | 20 of 20, accepted | [Memory of a large file's export](large-file-export-memory.md) |
+
+So all 17 pass the normal read. All 17 then ran once more, with the same
+profile, on this change merged with main `eef441f97` and the
+[work on large files](large-files.md) at `847f1361d`:
+
+| File | Open work | Export work | Normal read | Strict raw |
+| --- | ---: | ---: | --- | --- |
+| 00002176 | 17,985,395 | 28,502,109 | accepted, 4 of 4 | refused |
+| 00002042 | 17,985,395 | 28,502,109 | accepted, 4 of 4 | refused |
+| 00009757 | 1,095,250 | 3,639,953 | accepted, 2 of 2 | refused |
+| 00005235 | 1,355,133 | 2,920,796 | accepted, 9 of 9 | refused |
+| 00000118 | 761,377 | 1,949,275 | accepted, 6 of 6 | refused |
+| 00002784 | 757,075 | 1,949,274 | accepted, 6 of 6 | refused |
+| 00000604 | 757,118 | 1,949,276 | accepted, 6 of 6 | refused |
+| 00009392 | 5,003,319 | 16,544,851 | accepted, 147 of 147 | refused |
+| 00007177 | 5,211,985 | 13,000,036 | accepted, 1 of 1 | refused |
+| 00005427 | 76,021,490 | 139,580,988 | accepted, 505 of 505 | no answer in 600 s |
+| 00005604 | 5,309,184 | 17,063,636 | accepted, 25 of 25 | refused |
+| 00007846 | 1,511,146 | 3,800,363 | accepted, 1 of 1 | refused |
+| 00008265 | 383,990 | 320,056 | accepted, 1 of 1 | refused |
+| 00002446 | 3,762,901 | 11,070,867 | accepted, 14 of 14 | refused |
+| 00001054 | 45,182,155 | 120,530,393 | accepted, 100 of 100 | refused |
+| 00009442 | 28,770,073 | 77,996,249 | accepted, 34 of 34 | refused |
+| 00009272 | 188,827,396 | not reported | accepted, 20 of 20 | no answer, guard reached |
+
+All 17 open and pass there. 00009272 stops after its export is saved and
+before its export work is reported ([where](large-file-export-memory.md#results)). The raw checks of 00001054 and 00009442 end after 503 s and 451 s,
+near the limit, so a slower or busy machine may give no answer. None of the 17
+has a strict raw pass.
+This is not a census: the 2,689 above has not been counted again.
+
+### Again on 30 December 2026
+
+The same 17 files ran on main `c1ff99d88`, which holds the final form of the
+[work on large files](large-files.md), with the cures above merged on top. All
+17 open. 16 pass the normal read:
+
+| File | Open work | Export work | Normal read | Strict raw |
+| --- | ---: | ---: | --- | --- |
+| 00002176 | 17,989,675 | 35,018,330 | accepted, 4 of 4 | refused |
+| 00002042 | 17,989,675 | 35,018,330 | accepted, 4 of 4 | refused |
+| 00009757 | 1,102,414 | 3,738,924 | accepted, 2 of 2 | refused |
+| 00005235 | 1,359,789 | 3,449,784 | accepted, 9 of 9 | refused |
+| 00000118 | 764,173 | 1,958,078 | accepted, 6 of 6 | refused |
+| 00002784 | 759,871 | 1,958,077 | accepted, 6 of 6 | refused |
+| 00000604 | 759,914 | 1,958,080 | accepted, 6 of 6 | refused |
+| 00009392 | 5,037,146 | 16,886,246 | accepted, 147 of 147 | refused |
+| 00007177 | 5,223,962 | 14,884,658 | accepted, 1 of 1 | refused |
+| 00005427 | 76,215,551 | 217,675,684 | accepted, 505 of 505 | no answer in 600 s |
+| 00005604 | 5,332,517 | 19,134,109 | **not accepted**, 24 of 25 | refused |
+| 00007846 | 1,525,437 | 4,021,927 | accepted, 1 of 1 | refused |
+| 00008265 | 385,184 | 321,352 | accepted, 1 of 1 | refused |
+| 00002446 | 3,788,652 | 12,222,688 | accepted, 14 of 14 | refused |
+| 00001054 | 45,329,255 | 139,904,408 | accepted, 100 of 100 | refused |
+| 00009442 | 28,865,167 | 116,254,506 | accepted, 34 of 34 | refused |
+| 00009272 | 190,623,676 | not reported | accepted, 20 of 20 | no answer, guard reached |
+
+**00005604 lost one solid.** Main `c1ff99d88` without the cures gives the same
+24 of 25 at the same work, so the loss came with main. The face OpenCASCADE
+refuses is `#5957`, a quarter of a ball. Its edge `#48290` is an arc that
+passes through the ball's pole on its way. Since #1003 the export writes a
+curve in the ball's parameters for such an edge
+([fit.rs](../../crates/catallax-import/src/tolerant/admission/step/uv/fit.rs)).
+Before, it left the edge to the reader, by the rule of #908. The angle has to
+turn by half a turn at the pole, and the curve written there jumps about
+instead. This cause is read from the code and the document. No run without that
+change has proved it.
+
+Main `c1ff99d88` alone also gives 145 of 147 on 00009392 and reaches the guard
+on 00009272 with no document, so both cures are still needed.
+
+The raw checks of 00009442 and 00001054 end after 478 s and 483 s, near the
+limit. Main `6de993a9d` was merged after these runs. It changes one part of the
+edits, and the 17 files were not run again on it.
+
+### With the work on poles, exports and weights
+
+The cures were then merged with the exports and weights at `b9df08260` and the
+work on poles at `5dc0affca`. Two of the 17 files ran again, opening and export
+under the same guard, then the normal read. The raw check did not run:
+
+| File | Both heads without the cures | With the cures |
+| --- | --- | --- |
+| 00009392 | not accepted, 145 of 147 | accepted, 147 of 147 |
+| 00009272 | guard reached, no document | accepted, 20 of 20 |
+
+With the cures, 00009392 takes 5,040,789 to open and 16,984,798 to export, and
+00009272 takes 190,623,676 to open.
+
+Both ran again with the later head `009caadd3` merged, which adds work on corners
+and on the weight of cones. Both are accepted as before. 00009392 takes 16,988,137
+to export there, and the opening work of both is the same.
+
+`5dc0affca` writes a ball about another axis where an edge goes through its
+pole, which is the case of 00005604. The work on poles reports 25 of 25 solids
+for that file. It was not run again here, and neither were the other 14.
+
 ## Files
 
 [p6-normal-read-parity-p1.csv](p6-normal-read-parity-p1.csv) has one row per P1 file: Catallax's document, normal read, strict raw, first blocker, open outcome and work, beside the frozen OpenCASCADE self-export results. Its SHA-256 is `1c8d2b637ee4101301a88f7c7261385a496b86ecd49e8710ec7f418aabb3e923`.

@@ -109,7 +109,7 @@ fn a_ball_drilled_at_its_pole_is_written_about_another_axis() {
     let mut model = Model::new();
     let mut dec = Decider::default();
     let ball = sphere(&mut model, n(2), &translated("0", "0", "0")).unwrap();
-    let place = translated("1/2", "0", "-3");
+    let place = translated("0", "1/2", "-3");
     let tool = cylinder(&mut model, r("1/2"), n(6), &place).unwrap();
     let cut = catallax_boolean::BoolOp::Subtract;
     let body = catallax_boolean::boolean(&mut model, ball, tool, cut, &mut dec)

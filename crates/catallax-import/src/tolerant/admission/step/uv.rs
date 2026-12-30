@@ -109,6 +109,8 @@ pub(super) struct Writer<'a> {
     // The traces of each face, and the faces asked of [`Self::over_a_start`].
     faces: BTreeMap<&'a str, Vec<&'a NativeTrim>>,
     over_a_start: BTreeMap<String, bool>,
+    /// What each face on a turned ball is written on ([`balls`]).
+    pub(super) balls: BTreeMap<String, u64>,
 }
 
 impl<'a> Writer<'a> {
@@ -121,6 +123,7 @@ impl<'a> Writer<'a> {
             bands: BTreeMap::new(),
             faces: BTreeMap::new(),
             over_a_start: BTreeMap::new(),
+            balls: BTreeMap::new(),
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -992,6 +995,12 @@ impl<'a> Writer<'a> {
         let mut surfaces = Vec::with_capacity(trims.len());
         let mut all_pcurves = true;
         for trim in trims {
+            if let Some(&ball) = self.balls.get(&trim.face) {
+                surfaces.push(ball);
+                associated.push(ball);
+                all_pcurves = false;
+                continue;
+            }
             let Some(surface) = builder.source_surface(&trim.face, dec)? else {
                 continue;
             };
@@ -1102,10 +1111,9 @@ fn passes_a_start(
 }
 
 /// How much further than two edges miss each other an axis can be for the corner to be
-/// beside its pole. A notch cut 0.02 mm beside the axis of a ball has its corners up to 250
-/// times as far from it as its edges miss each other in a file of five digits. A loose corner
-/// well away from a pole starts at 850 times, and its paths close to what the file is off by.
-const BESIDE: f64 = 250.0;
+/// beside its pole. Away from a pole a loose corner misses by far less, and its paths close
+/// to what the file is off by.
+const BESIDE: f64 = 10.0;
 
 /// Whether two edges of a face meet beside a pole and come to it by different angles. Their
 /// corner was meant to be on the pole and misses it by what a file's digits leave out, and

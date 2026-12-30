@@ -120,6 +120,8 @@ struct Curved<'a> {
     kept: Option<Vec<Ball>>,
     /// The panels along the traces, where they are halved one by one.
     panels: Panels,
+    /// Whether every face of the body halves its panels one by one.
+    alone: bool,
     /// Whether panels along finite patch sections take the disk-bounded
     /// Gauss rule and halve where their jets refuse. Only a body with a
     /// trimmed patch face does, so every body measured before keeps its
@@ -719,6 +721,7 @@ pub(crate) fn measure_with_work(
             last: None,
             kept: None,
             panels: Panels::default(),
+            alone: false,
             sections: false,
         }));
     }
@@ -733,6 +736,16 @@ pub(crate) fn measure_with_work(
             if let Prepared::Curved(face) = face {
                 face.sections = true;
             }
+        }
+    }
+    let alone = prepared.iter().all(|face| match face {
+        Prepared::Curved(face) => face.halves(),
+        Prepared::PlanarArea { .. } => true,
+        _ => false,
+    });
+    for face in &mut prepared {
+        if let Prepared::Curved(face) = face {
+            face.alone = alone;
         }
     }
     // A band sets its effort by what the other faces leave, so it comes last.
@@ -1590,7 +1603,9 @@ impl Panels {
 
     /// Halves the wide panels until none is wider than this round asks, against
     /// what all of them come to: a thousandth of the accuracy asked in the second
-    /// round, and 2^-20 less in each one after that.
+    /// round, and 2^-20 less in each one after that. Beside a face that cuts all its
+    /// panels alike each round costs twice the last. There the second round goes on
+    /// until only rounding is left, and never asks for another one.
     fn refine(
         &mut self,
         face: &Curved<'_>,
@@ -1608,7 +1623,11 @@ impl Panels {
             }
         }
         let asked = Some(work.relative.to_f64_nearest()).filter(|asked| *asked > 0.0);
-        let share = asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10);
+        let share = if face.alone {
+            asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10)
+        } else {
+            0.0
+        };
         // What one round may add, so that a face with no enclosure at all ends.
         let most = 3 * self.list.len() + 1024;
         for pass in 0..=PASSES {

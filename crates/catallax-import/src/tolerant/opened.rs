@@ -82,6 +82,8 @@ pub struct BodyOutcome {
     repaired_faces: Option<Arc<[crate::Face]>>,
     /// The body in the one solid model, once somebody has asked for it.
     solid: OnceLock<Arc<super::Filled>>,
+    /// The same with a copy of every edge on each of its faces, for edits.
+    followed: OnceLock<Arc<super::Filled>>,
     moved: Vec<crate::FaceTolerance>,
 }
 
@@ -98,6 +100,7 @@ impl BodyOutcome {
             changes: Vec::new(),
             repaired_faces: None,
             solid: OnceLock::new(),
+            followed: OnceLock::new(),
             moved: Vec::new(),
         }
     }
@@ -436,8 +439,35 @@ impl OpenedStep {
     /// that nobody looks at, and one takes more room than all else kept of it.
     /// No request is charged for it: the first could run out where the next, which finds
     /// it made, does not.
+    ///
+    /// Its tolerances are those found when the file was opened. An edge has no copy on
+    /// its faces, but where only a copy tells which part of a surface is meant.
     pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
-        let kept = &self.bodies[index].solid;
+        let asked = super::filled::Asked {
+            as_listed: false,
+            ..super::filled::Asked::DRAWN
+        };
+        self.made(&self.bodies[index].solid, index, asked, dec)
+    }
+
+    /// [`Self::solid`] for an edit, which needs each edge's copy on its faces and the gap
+    /// between the two. The copies take most of the time and the room.
+    pub(super) fn followed(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<&super::Filled, Error> {
+        let asked = super::filled::Asked::KEPT;
+        self.made(&self.bodies[index].followed, index, asked, dec)
+    }
+
+    fn made<'a>(
+        &'a self,
+        kept: &'a OnceLock<Arc<super::Filled>>,
+        index: usize,
+        asked: super::filled::Asked<'_>,
+        dec: &mut Decider,
+    ) -> Result<&'a super::Filled, Error> {
         if let Some(solid) = kept.get() {
             return Ok(solid);
         }
@@ -448,9 +478,13 @@ impl OpenedStep {
         let stated = self
             .parsed_source()
             .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
+        let asked = super::filled::Asked {
+            stated: stated.as_ref(),
+            ..asked
+        };
         let made = uncharged_memo(|| match read {
-            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec),
-            None => self.filled_from_source(index, stated.as_ref(), dec),
+            Some((import, body)) => import.filled_with(body, asked, dec),
+            None => self.filled_from_source(index, asked, dec),
         })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
@@ -468,7 +502,7 @@ impl OpenedStep {
     fn filled_from_source(
         &self,
         index: usize,
-        stated: Option<&Rational>,
+        asked: super::filled::Asked<'_>,
         dec: &mut Decider,
     ) -> Result<super::Filled, Error> {
         let parsed = self
@@ -484,10 +518,6 @@ impl OpenedStep {
             }
         };
         let body = self.source.bodies()[index].materialize(dec)?;
-        let asked = super::filled::Asked {
-            stated,
-            ..super::filled::Asked::KEPT
-        };
         super::filled::fill(parsed, self.source.mm_per_unit(), angles, &body, asked, dec)
     }
 

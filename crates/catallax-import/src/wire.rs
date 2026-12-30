@@ -63,7 +63,7 @@ pub struct RepairRecord {
 
 /// Typed refusals of an import. None of these is an impossible-geometry claim
 /// unless named so.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ImportRefusal {
     /// Not a readable Part 21 file.
@@ -140,6 +140,61 @@ pub enum ImportRefusal {
     },
     /// The work allowance ended first. Incomplete, not impossible.
     ResourceLimit,
+}
+
+impl std::fmt::Debug for ImportRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed { detail } => {
+                f.debug_struct("Malformed").field("detail", detail).finish()
+            }
+            Self::Unsupported {
+                entity, type_name, ..
+            } => f
+                .debug_struct("Unsupported")
+                .field("entity", entity)
+                .field("type_name", type_name)
+                .finish(),
+            Self::UnknownUnit { found } => {
+                f.debug_struct("UnknownUnit").field("found", found).finish()
+            }
+            Self::HashMismatch { expected, actual } => f
+                .debug_struct("HashMismatch")
+                .field("expected", expected)
+                .field("actual", actual)
+                .finish(),
+            Self::NotSolid { detail, .. } => {
+                f.debug_struct("NotSolid").field("detail", detail).finish()
+            }
+            Self::InvalidDecision { id, detail } => f
+                .debug_struct("InvalidDecision")
+                .field("id", id)
+                .field("detail", detail)
+                .finish(),
+            Self::ValidationFailed { id, detail } => f
+                .debug_struct("ValidationFailed")
+                .field("id", id)
+                .field("detail", detail)
+                .finish(),
+            Self::SelfIntersecting { solid, faces } => f
+                .debug_struct("SelfIntersecting")
+                .field("solid", solid)
+                .field("faces", faces)
+                .finish(),
+            Self::SelfIntersectionNotVerified {
+                solid,
+                faces,
+                reason,
+                ..
+            } => f
+                .debug_struct("SelfIntersectionNotVerified")
+                .field("solid", solid)
+                .field("faces", faces)
+                .field("reason", reason)
+                .finish(),
+            Self::ResourceLimit => f.write_str("ResourceLimit"),
+        }
+    }
 }
 
 impl ImportRefusal {

@@ -9,7 +9,7 @@
 //! for the edge itself, and can take the rest of the surface for the face.
 use super::*;
 use crate::tolerant::admission::ReparametrisedTrace;
-use crate::tolerant::native::{Binary64Carrier, NativeLocation, NativeSurface};
+use crate::tolerant::native::Binary64Carrier;
 
 type Station = (f64, [f64; 2]);
 
@@ -27,8 +27,7 @@ const ASTRAY: f64 = 1e-5;
 /// How much further from the edge than its surface is a path may be, in millimetres.
 const SLACK: f64 = 5e-8;
 
-struct Fit<'a> {
-    native: &'a NativeSurface,
+struct Fit {
     curve: Binary64Carrier,
     surface: Binary64Carrier,
     curve_work: u64,
@@ -39,7 +38,7 @@ struct Fit<'a> {
     trace: ReparametrisedTrace,
 }
 
-impl Fit<'_> {
+impl Fit {
     fn inside(&self, mut uv: [f64; 2]) -> [f64; 2] {
         for (x, [lo, hi]) in uv.iter_mut().zip(self.limits) {
             *x = crate::geometry_source::rules::held(*x, [lo, hi]);
@@ -47,69 +46,12 @@ impl Fit<'_> {
         uv
     }
 
-    // Refinement starts between two admitted stations, not on a global
-    // projection grid. Where steps from there do not arrive, as beside a pole, the
-    // surface's own search does. What either finds is checked below.
-    fn project(&self, t: f64, mut uv: [f64; 2], dec: &mut Decider) -> Result<[f64; 2], Error> {
+    // The nearest place of the surface to a point of the curve, from between two
+    // admitted stations. What it finds is checked below.
+    fn project(&self, t: f64, uv: [f64; 2], dec: &mut Decider) -> Result<[f64; 2], Error> {
         dec.charge_work(self.curve_work)?;
         let (point, _) = self.curve.evaluate([t, 0.]);
-        let mut best = uv;
-        let mut error = f64::INFINITY;
-        for _ in 0..6 {
-            dec.charge_work(self.surface_work)?;
-            let (at, bound) = self.surface.evaluate(uv);
-            let gap = distance(&at, &point) + bound;
-            if !gap.is_finite() || gap >= error {
-                break;
-            }
-            best = uv;
-            error = gap;
-            if gap <= self.tolerance * 0.01 {
-                break;
-            }
-            let mut derivatives = [[0.; 3]; 2];
-            for (axis, derivative) in derivatives.iter_mut().enumerate() {
-                let mut nearby = uv;
-                let step = 1e-7 * (1. + uv[axis].abs());
-                nearby[axis] += if uv[axis] + step > self.limits[axis][1] {
-                    -step
-                } else {
-                    step
-                };
-                nearby = self.inside(nearby);
-                let h = nearby[axis] - uv[axis];
-                if h == 0. {
-                    continue;
-                }
-                dec.charge_work(self.surface_work)?;
-                let (next, _) = self.surface.evaluate(nearby);
-                *derivative = std::array::from_fn(|i| (next[i] - at[i]) / h);
-            }
-            let [u, v] = derivatives;
-            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-            let residual = std::array::from_fn(|i| point[i] - at[i]);
-            let (uu, uv_dot, vv) = (dot(u, u), dot(u, v), dot(v, v));
-            let det = uu * vv - uv_dot * uv_dot;
-            if !det.is_finite() || det <= 1e-24 * (uu + vv).powi(2) {
-                break;
-            }
-            let (du, dv) = (dot(u, residual), dot(v, residual));
-            uv = self.inside([
-                uv[0] + (vv * du - uv_dot * dv) / det,
-                uv[1] + (uu * dv - uv_dot * du) / det,
-            ]);
-        }
-        if error > self.tolerance * 0.01 {
-            let seed = NativeLocation {
-                chart: 0,
-                parameters: best,
-            };
-            let found = self.native.project(point, Some(seed), dec)?;
-            if found.residual_mm < error {
-                best = self.inside(found.location.parameters);
-            }
-        }
-        Ok(best)
+        Ok(self.inside(self.surface.nearest(point, uv, dec)?))
     }
 
     // Whether the surface comes no nearer to a place of the edge than the path does. The
@@ -301,7 +243,6 @@ impl Writer<'_> {
             }];
             (sample.curve.parameters[0], sample.surface.parameters)
         };
-        let native = surface;
         let (curve, surface) = (curve.binary64(), surface.binary64());
         let limits = std::array::from_fn(|i| {
             let [lo, hi] = surface.extent(i);
@@ -313,7 +254,6 @@ impl Writer<'_> {
             .map(|sample| sample.residual_mm)
             .fold(0_f64, f64::max);
         let mut fit = Fit {
-            native,
             curve_work: curve.work(),
             surface_work: surface.work(),
             limits,

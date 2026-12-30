@@ -1002,9 +1002,13 @@ fn dump(body: &NumericalBody) {
     };
     // On its own thread: the caller's work allowance stays as it was.
     let kept = std::thread::scope(|scope| {
-        let encode = || catallax_numbers::transfer::encode(body, &mut Decider::default());
         scope
-            .spawn(|| catallax_numbers::with_operation_budget(u64::MAX / 4, encode).0)
+            .spawn(move || {
+                catallax_numbers::with_operation_budget(u64::MAX / 4, move || {
+                    catallax_numbers::transfer::encode(body, &mut Decider::default())
+                })
+                .0
+            })
             .join()
             .expect("the body is encoded")
     });

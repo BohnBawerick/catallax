@@ -135,6 +135,14 @@ impl HasPosition for Node {
         Point2::new(self.uv[0], self.uv[1])
     }
 }
+/// The chords of a face's boundaries, each of which ends where it began.
+pub(super) fn chords(loops: &[Vec<Node>]) -> impl Iterator<Item = [Node; 2]> + '_ {
+    loops.iter().flat_map(|nodes| {
+        let next = nodes.iter().cycle().skip(1);
+        nodes.iter().zip(next).map(|(from, to)| [*from, *to])
+    })
+}
+
 /// The points of a face that are a whole line of its chart, each with the axis that the
 /// line runs along: every place on the line is that one point.
 #[derive(Default)]
@@ -142,8 +150,7 @@ pub(super) struct Poles(BTreeMap<usize, usize>);
 
 impl Poles {
     fn of(loops: &[Vec<Node>]) -> Self {
-        let sides = loops.iter().flat_map(|nodes| nodes.windows(2));
-        let poles = sides.filter(|pair| pair[0].mesh == pair[1].mesh);
+        let poles = chords(loops).filter(|pair| pair[0].mesh == pair[1].mesh);
         Self(
             poles
                 .filter_map(|pair| {

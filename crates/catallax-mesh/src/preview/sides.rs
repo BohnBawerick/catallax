@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use spade::{Triangulation, handles::FixedFaceHandle, handles::InnerTag};
 
-use super::imported::{Cdt, Node, on_trim};
+use super::imported::{Cdt, Node, chords, on_trim};
 use crate::PreviewMesh;
 
 type Uv = [f64; 2];
@@ -50,7 +50,7 @@ impl Shared {
         loops: &[Vec<Node>],
     ) -> Vec<Uv> {
         let mut bounds: BTreeMap<[usize; 2], u32> = BTreeMap::new();
-        for pair in loops.iter().flat_map(|nodes| nodes.windows(2)) {
+        for pair in chords(loops) {
             *bounds.entry(ends(pair[0].mesh, pair[1].mesh)).or_default() += 1;
         }
         let mut own: BTreeMap<[usize; 2], u32> = BTreeMap::new();

@@ -5,7 +5,7 @@ mod drawing;
 
 use catallax_import::{Surface, read_step, sha256_hex, tolerant::admission::import_step};
 use catallax_mesh::PreviewOptions;
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/spline-roof.step");
@@ -284,6 +284,57 @@ fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
     let wide = open(&torn_roof(0.1), &mut dec);
     let refused = wide.filled_to_draw(0, &mut dec).unwrap_err();
     assert_eq!(refused.code, "shapes.bspline-data");
+}
+
+/// A flat arch swept sideways in its own plane. Where the arch runs the way it is swept,
+/// two thirds along, the sheet folds back over itself.
+fn folded_sheet() -> Vec<u8> {
+    let spline = |a, b, c| {
+        format!(
+            "=B_SPLINE_CURVE_WITH_KNOTS('',2,(#{a},#{b},#{c}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);"
+        )
+    };
+    let mut source =
+        include_str!("../../catallax-import/tests/fixtures/surface-square.step").to_owned();
+    for (old, new) in [
+        ("(2.,0.,0.)", "(10.,0.,0.)".to_owned()),
+        ("(2.,3.,0.)", "(7.,2.,0.)".to_owned()),
+        ("(0.,3.,0.)", "(-3.,2.,0.)".to_owned()),
+        ("(0.,1.,0.)", "(-3.,2.,0.)".to_owned()),
+        ("=LINE('',#1,#14);", spline(1, 40, 2)),
+        ("=LINE('',#4,#14);", spline(4, 41, 3)),
+        (
+            "=PLANE('',#8);",
+            "=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#4),(#40,#41),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(5.,10.,0.));\n#41=CARTESIAN_POINT('',(2.,12.,0.));"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source = source.replace(old, &new);
+    }
+    source.into_bytes()
+}
+
+#[test]
+fn a_flat_sheet_that_folds_over_itself_is_drawn_on_both_sides_of_the_fold() {
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.001").unwrap(),
+        ..PreviewOptions::default()
+    };
+    let drawn = drawing::of_file(&folded_sheet(), &options, &mut Decider::default()).unwrap();
+    assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
+    // One side faces up and the other down. The arch goes (10, 20 - 40 t) and the sweep
+    // (-3, 2), so a strip of the sheet has the area 80 - 120 t: 80/3 before the fold and
+    // -20/3 after it.
+    let mut sides = [0.0; 2];
+    for triangle in &drawn.triangles {
+        let [a, b, c] = triangle.vertices.map(|i| drawn.positions[i]);
+        let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
+        sides[usize::from(area < 0.0)] += area;
+    }
+    for (side, area) in sides.into_iter().zip([80.0 / 3.0, -20.0 / 3.0]) {
+        assert!((side - area).abs() < 0.02, "{side} for {area}");
+    }
 }
 
 fn concave_prism(notch_y: f64, reversed: bool) -> Vec<u8> {

@@ -6,8 +6,8 @@
 // Rectangle subdivision adapted from rust-brep
 // crates/kernel/src/tess_subdivide_mesh.rs, ST_TessSubdivideSrf,
 // commit 4c83df59d777ccfcb14f441b1c8d984d1b5d93ab.
-//! Unproved preview of imported source geometry. STEP entity names remain pick
-//! keys; no fictitious certified Model or SplineSupport is constructed.
+//! How a face is filled with triangles on the chart of its surface, for every
+//! approximate drawing. Nothing here is proved.
 
 use super::{
     crease::Crease,

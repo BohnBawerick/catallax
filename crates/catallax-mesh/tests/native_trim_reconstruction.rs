@@ -1466,7 +1466,7 @@ fn a_tall_tube_with_staggered_windows_opens() {
             }
         }
         let side = step.face(&bounds, tube, true);
-        let source = step.solid(&[side], false);
+        let source = step.surfaces(&[side], false);
         let options = PreviewOptions::default();
         let (view, work) = with_operation_budget(100_000_000, || {
             drawing::of_file(source.as_bytes(), &options, &mut Decider::default())

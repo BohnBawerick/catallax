@@ -113,6 +113,10 @@ pub struct Published {
 pub(super) fn from_import(error: super::Error) -> Refusal {
     match error {
         super::Error::Numerical(refusal) => refusal,
+        super::Error::Source(crate::ImportRefusal::ResourceLimit) => refuse(
+            "numbers.operation-budget",
+            "the work allowed ran out while the body was read",
+        ),
         super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),
     }
 }

@@ -3,7 +3,7 @@
 #[path = "common/drawing.rs"]
 mod drawing;
 
-use catallax_import::{Surface, read_step};
+use catallax_import::{Surface, read_step, sha256_hex, tolerant::admission::import_step};
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, with_operation_budget};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,7 +134,15 @@ fn flat_roof_with_hole() -> Vec<u8> {
     let changed = line.replacen("),#", &format!(",#{hole}),#"), 1);
     let mut source = source.replace(line, &changed);
     source.insert_str(source.rfind("ENDSEC;").unwrap(), &records.concat());
-    source.into_bytes()
+    // Nothing lines the hole, so the faces enclose nothing.
+    source
+        .replace("CLOSED_SHELL(", "OPEN_SHELL(")
+        .replace(
+            "MANIFOLD_SOLID_BREP('weighted spline roof',#118)",
+            "SHELL_BASED_SURFACE_MODEL('',(#118))",
+        )
+        .replace("ADVANCED_BREP_", "MANIFOLD_SURFACE_")
+        .into_bytes()
 }
 
 #[test]
@@ -142,7 +150,7 @@ fn trims_a_hole_and_respects_reversed_bound_orientation() {
     let source = flat_roof_with_hole();
     let preview =
         drawing::of_file(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
-    let file = read_step(&source).unwrap();
+    let file = read_step(SOURCE).unwrap();
     let roof = file.solids[0]
         .faces
         .iter()
@@ -167,8 +175,10 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
         ..PreviewOptions::default()
     };
     assert!(drawing::of_file(SOURCE, &options, &mut Decider::default()).is_err());
+    let mut dec = Decider::default();
+    let import = import_step(SOURCE, &sha256_hex(SOURCE), Default::default(), &mut dec).unwrap();
     let (result, work) = with_operation_budget(10, || {
-        drawing::of_file(SOURCE, &PreviewOptions::default(), &mut Decider::default())
+        drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec)
     });
     assert!(result.is_err());
     assert!(work.exhausted && work.used <= 10);

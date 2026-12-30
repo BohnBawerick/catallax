@@ -1,10 +1,10 @@
 # Drawing faces that turn round on themselves
 
-How `preview_tolerant_body`, `preview_numerical_body` and `preview_step` open a face on a surface that closes on itself, and what is still written by hand. The code is `crates/catallax-mesh/src/preview/region.rs`.
+How `preview_body` and `preview_numerical_body` open a face on a surface that closes on itself, and what is still written by hand. The code is `crates/catallax-mesh/src/preview/region.rs`.
 
 ## Method
 
-A chart of a cylinder, ball or ring repeats every turn, and draws a pole as a line. A face is drawn from one closed outline in that chart, so its boundary has to be opened first. The steps are the same for a body opened from a file, a file read directly and a fitted body.
+A chart of a cylinder, ball or ring repeats every turn, and draws a pole as a line. A face is drawn from one closed outline in that chart, so its boundary has to be opened first. The steps are the same for a body of the model and a fitted body.
 
 - **Which part of the surface a face covers** is one rule (`turning.rs`): the part its boundary keeps on its left, seen against the normal its sense flag gives. Each boundary is unrolled and its whole turns along each axis counted. One with none is an outline or a hole, by the way it runs. One with some is a rim, and which way it runs says whether the face lies above or below it. The other end is the next rim or the next pole that way, on any turn of a ring. If the surface has no such part in one finite piece, the flag is wrong and the face is the other part.
 - **Beside a pole, the edge says where its points lie** (`turning.rs`). There the two parameters are polar, and one point of the surface has many places in the chart or next to it. A search for the nearest place finds one of them, on its own, and the boundary then jumps. So every place is tied to the boundary it belongs to:
@@ -21,7 +21,7 @@ A chart of a cylinder, ball or ring repeats every turn, and draws a pole as a li
 
 ## Proof
 
-`preview/table.rs` generates a solid for every cell of: cylinder, cone, ball and ring; written plainly, as a surface of revolution and as a spline that closes without saying so; 35 places of the rims on both sides of the chart's start, among them caps, elbows and bands over half the ring; edges run either way; the sense flag right and wrong; opened, read directly and fitted; chord target 0.01 and 0.64 mm. The area of the face and the volume of the solid are compared with those of its outline in a half plane. All 2,240 cells are right. A fitted body has no surface of revolution, so its splines stand for both. The usual test run leaves out three of four direction and flag pairs for the splines and turned curves at 0.01 mm; `cargo test --release -p catallax-mesh --lib every_cell -- --ignored` draws all.
+`preview/table.rs` generates a solid for every cell of: cylinder, cone, ball and ring; written plainly, as a surface of revolution and as a spline that closes without saying so; 35 places of the rims on both sides of the chart's start, among them caps, elbows and bands over half the ring; edges run either way; the sense flag right and wrong; opened and fitted; chord target 0.01 and 0.64 mm. The area of the face and the volume of the solid are compared with those of its outline in a half plane. All 1,400 cells are right. A fitted body has no surface of revolution, so its splines stand for both. The usual test run leaves out three of four direction and flag pairs for the splines and turned curves at 0.01 mm; `cargo test --release -p catallax-mesh --lib every_cell -- --ignored` draws all.
 
 A wrong flag can describe another solid. The edge of a disc becomes the edge of a pulley, and a dome on a thick block becomes a round pocket. The table draws what the file says there. On a thinner block the pocket would break through the bottom, and the dome is drawn.
 

@@ -1719,6 +1719,17 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     // right either way.
     let plain = matches!(surface_written(solid, at), Surface::Patch(_));
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
+    // A seam that ends in a tip leaves that reader no angle there, and its repair does
+    // not put the other listing right. There the use that goes the seam's way is
+    // listed last whichever way the face looks: of the pointed cones hollowed at every
+    // number of digits, all read valid so and those that look inward never the other
+    // way.
+    let written = surface_written(solid, at);
+    let tipped = |edge: usize| {
+        let e = &solid.edges[edge];
+        matches!(written, Surface::Cone { .. })
+            && (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+    };
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -1729,11 +1740,11 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
                 seen.entry(u.edge).or_default().push((r, k, u.forward));
             }
         }
-        seen.into_values()
-            .filter_map(|uses| match uses[..] {
+        seen.into_iter()
+            .filter_map(|(edge, uses)| match uses[..] {
                 [a, b] if a.2 != b.2 => {
                     // Whether the first of the two is the one listed first.
-                    let own = (a.2 == (face.same || plain)) != onward;
+                    let own = (a.2 == (face.same || plain || tipped(edge))) != onward;
                     let (late, early) = if own { (b, a) } else { (a, b) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }

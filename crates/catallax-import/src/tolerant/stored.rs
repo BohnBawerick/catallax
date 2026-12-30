@@ -168,6 +168,21 @@ pub(super) fn line(origin: &Vec3, along: &Vec3, dec: &mut Decider) -> Result<Sto
     let line = Line::new(position(origin.clone()), vector(along.clone()), dec)?;
     Ok(Stored::new(Curve::Line(line), false))
 }
+/// A circle that the file does not have, in millimetres.
+pub(super) fn circle(
+    at: &crate::Placement,
+    radius: &Rational,
+    dec: &mut Decider,
+) -> Result<Stored<Curve>, Error> {
+    let circle = Circle::new(
+        position(at.origin.clone()),
+        vector(at.axis.clone()),
+        Real::from(radius * radius),
+        vector(at.ref_dir.clone()),
+        dec,
+    )?;
+    Ok(Stored::new(Curve::Circle(circle), false))
+}
 fn sized(at: At<'_>, x: Rational) -> Rational {
     at.map_or_else(|| x.clone(), |at| &x * &at.size)
 }

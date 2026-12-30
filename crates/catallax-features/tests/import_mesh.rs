@@ -337,7 +337,7 @@ fn faces_that_a_mesh_step_makes_of_one_face_do_not_share_its_name() {
     let face = |key: &str| json!({"step": "m0", "role": {"imported": {"key": key}}});
     let lost = |more: Value| after(more).unwrap_err().to_string();
     let old = lost(round(json!([face("t8"), face("t0")])));
-    assert!(old.contains("fillet.lost-edge"), "{old}");
+    assert!(old.contains("no input edge"), "{old}");
     let old = lost(json!({"id": "last", "op": "shell", "body": "fewer",
         "open": [{"face": face("t8")}], "thickness": "2"}));
     assert!(

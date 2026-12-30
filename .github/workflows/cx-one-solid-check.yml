@@ -1,17 +1,17 @@
 name: cx-one-solid-check
 
-# One scratch run. Same parts on the drawing head and on its merge base.
+# One scratch run. Same parts on the lost-files head and on its merge base.
 on:
   push:
     branches:
-      - scratch/cx-one-solid-check-draw
+      - scratch/cx-one-solid-check-lost
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cx-one-solid-check
+  group: cx-one-solid-check-lost
   cancel-in-progress: true
 
 env:
@@ -30,7 +30,7 @@ jobs:
         with:
           step-name: Set up Rust toolchain
       - name: Fetch the two commits
-        run: git fetch --no-tags origin scratch/cx-one-solid-model-2
+        run: git fetch --no-tags origin scratch/cx-lost-files
       - name: OpenCASCADE
         run: |
           python3 -m venv "$RUNNER_TEMP/ocp"
@@ -46,7 +46,7 @@ jobs:
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/main-probe"
       - name: Build the head probe
         run: |
-          git checkout -f --detach b994f4dc45e1f90ef9c0b38b24b135846207c662
+          git checkout -f --detach c24dbd37b79194e9caae56a3c161485badde1b65
           python3 "$RUNNER_TEMP/kit/apply_iges.py" crates/catallax-features/examples/guard_probe.rs
           cargo build --locked --release -p catallax-features --example guard_probe
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
@@ -60,10 +60,10 @@ jobs:
           "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/cmp.py" \
             "$RUNNER_TEMP/answers.jsonl" "$RUNNER_TEMP/result.json" \
             76a49a03567a19b75a33865a3aa5cb9c78899204 \
-            b994f4dc45e1f90ef9c0b38b24b135846207c662
+            c24dbd37b79194e9caae56a3c161485badde1b65
       - uses: actions/upload-artifact@v4
         with:
-          name: draw-result
+          name: lost-result
           path: |
             ${{ runner.temp }}/result.json
             ${{ runner.temp }}/answers.jsonl

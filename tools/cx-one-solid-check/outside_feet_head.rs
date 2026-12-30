@@ -287,3 +287,75 @@ fn outside_feet() {
         }
     }
 }
+
+/// The drawing views' point of a crossing curve nearest a point, old steps and the shared search.
+#[test]
+fn outside_draw_foot() {
+    use catallax_shapes::binary64::{Jet, climb};
+    let mut rng = Rng(0x1234567812345678);
+    for n in 0..60 {
+        let size = [1e-3, 1.0, 40.0, 3000.0][n % 4];
+        let p: Vec<[f64; 2]> = (0..4).map(|i| [size * (i as f64 / 3.0 + 0.4 * rng.about()), size * 0.6 * rng.about()]).collect();
+        let ellipse = n % 5 == 4;
+        let (ea, eb) = (size, size * [1.0, 0.1, 0.01][n % 3]);
+        let jet2 = |t: f64| -> ([f64; 2], [f64; 2]) {
+            if ellipse {
+                let (s, c) = (6.0 * t).sin_cos();
+                return ([ea * c, eb * s], [-6.0 * ea * s, 6.0 * eb * c]);
+            }
+            let u = 1.0 - t;
+            let at = std::array::from_fn(|k| u * u * u * p[0][k] + 3.0 * u * u * t * p[1][k] + 3.0 * u * t * t * p[2][k] + t * t * t * p[3][k]);
+            let d = std::array::from_fn(|k| 3.0 * (u * u * (p[1][k] - p[0][k]) + 2.0 * u * t * (p[2][k] - p[1][k]) + t * t * (p[3][k] - p[2][k])));
+            (at, d)
+        };
+        for i in 0..60 {
+            let range = if i % 4 == 0 { [0.0, 1.0] } else { let a = 0.8 * rng.next(); [a, a + 0.2 * rng.next() + 1e-4] };
+            let t = range[0] + (range[1] - range[0]) * rng.next();
+            let base = jet2(t).0;
+            let reach = [0.0, 1e-6, 0.002, 0.02, 0.2][i % 5] * size;
+            let q = [base[0] + reach * rng.about(), base[1] + reach * rng.about()];
+            let start = (t + 0.3 * (range[1] - range[0]) * rng.about()).clamp(range[0], range[1]);
+            let gap = |u: f64| { let a = jet2(u).0; (a[0] - q[0]).hypot(a[1] - q[1]) };
+            // Main's steps.
+            let mut u = start;
+            for _ in 0..16 {
+                let (a, d) = jet2(u);
+                let r = [a[0] - q[0], a[1] - q[1]];
+                let h = d[0] * d[0] + d[1] * d[1];
+                if h == 0.0 || !h.is_finite() { break; }
+                let next = (u - (r[0] * d[0] + r[1] * d[1]) / h).clamp(range[0], range[1]);
+                let done = (next - u).abs() <= 1e-15;
+                u = next;
+                if done { break; }
+            }
+            let old = gap(u);
+            // The head's search.
+            let jet = |uv: [f64; 2]| {
+                let (a, d) = jet2(uv[0]);
+                Some(Jet { p: [a[0], a[1], 0.0], d: [[d[0], d[1], 0.0], [0.0; 3]], ..Jet::default() })
+            };
+            let grain = 16.0 * f64::EPSILON * q[0].hypot(q[1]);
+            let found = climb(jet, [q[0], q[1], 0.0], [start, 0.0], [Some(range), None], [false; 2], grain).expect("found");
+            let new = found.gap;
+            let claim = (gap(found.uv[0]) - new).abs();
+            // Whether small steps from each answer lead nearer still.
+            let down = |mut u: f64| {
+                let (mut g, mut s) = (gap(u), 1e-4 * (range[1] - range[0]));
+                while s > 1e-15 {
+                    let mut moved = false;
+                    for next in [(u + s).min(range[1]), (u - s).max(range[0])] {
+                        if gap(next) < g { (g, u, moved) = (gap(next), next, true); }
+                    }
+                    if !moved { s *= 0.5; }
+                }
+                g
+            };
+            let truth = (0..=20000).map(|k| gap(range[0] + (range[1] - range[0]) * k as f64 / 20000.0)).fold(f64::INFINITY, f64::min);
+            println!("X {n} {i} size={size:e} truth={:e} old={old:e} new={new:e} oldlocal={:e} newlocal={:e} claim={claim:e}", down_min(truth, down(start)), down(u), down(found.uv[0]));
+        }
+    }
+}
+
+fn down_min(a: f64, b: f64) -> f64 {
+    a.min(b)
+}

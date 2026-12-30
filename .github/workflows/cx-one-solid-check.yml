@@ -38,14 +38,14 @@ jobs:
           git checkout -f --detach 206d5411fb31f48e8a021ecf3bfd304edbb89dd9
           python3 "$RUNNER_TEMP/kit/add_feet.py" "$RUNNER_TEMP/kit/outside_feet_main.rs"
           set -o pipefail
-          cargo test --locked --release -p catallax-topology --lib outside_feet -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-main.txt" | tail -30
+          cargo test --locked --release -p catallax-topology --lib outside_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-main.txt" | tail -30
       - name: Nearest points on the head
         run: |
           git checkout -f --detach 4a0349901deca3c4144210bf9f479db2ef90226c
           git clean -fdq crates
           python3 "$RUNNER_TEMP/kit/add_feet.py" "$RUNNER_TEMP/kit/outside_feet_head.rs"
           set -o pipefail
-          cargo test --locked --release -p catallax-topology --lib outside_feet -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-head.txt" | tail -30
+          cargo test --locked --release -p catallax-topology --lib outside_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-head.txt" | tail -30
       - uses: actions/upload-artifact@v4
         if: always()
         with:

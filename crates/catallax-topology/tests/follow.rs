@@ -3,7 +3,7 @@
 //! wrong end of a joint or at the wrong side of a pole shows.
 
 use catallax_numbers::{Decider, Rational, Real};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+use catallax_shapes::binary64::{CurveForm, Frame, SurfaceForm};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedSurface, Circle, Curve, Cylinder, Ellipse, Line, Point3,
     Sphere, Surface, Vector3,
@@ -304,5 +304,32 @@ fn an_edge_beside_a_pole_keeps_its_copy() {
                 assert!(copy.gap_mm < 1e-6, "{power}, {range:?}: {}", copy.gap_mm);
             }
         }
+    }
+}
+
+/// A meridian of a dome that runs over it unevenly, so that its copy bends, from the top.
+/// At the top it has the slope of the way to the next foot, which has to come nearer as the
+/// copy is cut there. The edge is on the dome in every digit.
+#[test]
+fn an_edge_to_a_pole_has_the_slope_that_it_has_there() {
+    let bend = |degree, knots: &[i64], row: &[[i64; 2]]| {
+        let controls = row.iter().map(|[x, z]| p([*x, 0, *z])).collect();
+        form(Curve::BSpline(spline(degree, knots, controls)))
+    };
+    // z = 24 - x^2 / 96, by x = 48 t and by x = 24 (s + s^2).
+    let profile = bend(2, &[0, 0, 0, 1, 1, 1], &[[0, 24], [24, 24], [48, 0]]);
+    let edge = [[0, 24], [6, 24], [16, 23], [30, 18], [48, 0]];
+    let edge = bend(4, &[0, 0, 0, 0, 0, 1, 1, 1, 1, 1], &edge);
+    let axis = Frame {
+        o: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+    let dome = SurfaceForm::Revolved(profile, axis, None);
+    for forward in [true, false] {
+        let copies = follow(&dome, &[(&edge, [0.0, 1.0], forward)], true);
+        assert!(matches!(copies[0].trace.path, TracePath::Curve(_)));
+        assert!(copies[0].gap_mm < 2e-8, "{}", copies[0].gap_mm);
     }
 }

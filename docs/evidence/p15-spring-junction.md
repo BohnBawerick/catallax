@@ -305,13 +305,14 @@ round, because a [centre is held to the size of the part](one-weight.md).
   cancellation but charges no additional work. Its recorded work is not
   the cost of a fresh inversion.
 
-ROADMAP tracks the property and display allowances and graph-pass bounds
-as P15 follow-ups. The head-to-head harness
+ROADMAP tracked the property and display allowances and graph-pass bounds
+as P15 follow-ups. The whole part's display and
+[properties](p15-trimmed-patch-properties.md#the-whole-part-fits-100m) fit the
+100M allowance since 29 December 2026, so the points above about display and
+trimmed walls describe this change only. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))
 asks display and properties of the built part at the default accuracy, each
-as its own request. Until the follow-up lands, its P8 row will report those
-two as not finished, as it would the properties of the threaded boss and
-the display of the thread asked on their own.
+as its own request. Its P8 row has not been rerun.
 
 ## Display of the thread and the threaded boss
 
@@ -342,10 +343,45 @@ the threaded boss 139,032, at 49.2M and 25.0M units.
 [p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
 check both requests at 100M and the proved chord of every face.
 
-Display of the whole part still exceeds 100M with local bounds. The plate's
-top face cuts the shallow spring tube along a closed curve about 140 mm long,
-sampled at 5,874 points for 60.4M units. The planar mesher then checks
-orientations on those exact section points and spends the rest.
+At that change the whole part still exceeded 100M with local bounds. The
+plate's top face cuts the shallow spring tube along a closed curve about
+140 mm long, sampled at 5,874 points for 60.4M units.
+
+## Display of the whole part
+
+On base `c86ce7ccd` the mesh with local bounds takes 140,209,638 units. The
+largest single cost, 38.8M, is not geometry. The Taylor series that encloses a
+section trace turns each rational coefficient and weight into a ball, 992,784
+times, and each conversion was charged as a decision of about 38 units.
+A rational is rounded, not decided. `Decider::ball_at` gives the same ball and
+charges nothing for a rational; it charges as before for an algebraic number.
+[trace_series.rs](../../crates/catallax-shapes/src/rational_patch/trace_series.rs),
+[trace.rs](../../crates/catallax-shapes/src/rational_patch/section/branch/trace.rs)
+and [model.rs](../../crates/catallax-shapes/src/rational_patch/section/branch/trace/model.rs)
+now use it. Every arithmetic step on the balls is charged as before.
+
+The last column was measured after the merge with main `eef441f97` and the
+[work on large files](large-files.md) at `847f1361d`. Main's own changes
+account for the difference from the column before it.
+
+| Whole P8 part, one thread | Base | This change on the base | Merged with main |
+| --- | ---: | ---: | ---: |
+| Build | 36,727,674 | 26,512,651 | 25,853,141 |
+| Display with local bounds on every patch | 140,209,638 | 90,357,122 | 89,701,626 |
+| Display as one request at 100M | refuses `numbers.operation-budget` | answers | answers |
+
+As one request, the whole-span mesh first spends the allowance and refuses. Its
+charges go back, 99,999,989 units on the merged code, and the local mesh fits.
+
+The mesh with local bounds is the same in all three: 391,184 triangles,
+worst proved chord 0.0099985 mm against the 0.01 mm asked for.
+`whole_part_display_fits_100m` in
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs)
+holds the request to a real 100M allowance and checks the proved chord of
+every face.
+
+The allowance counts charged operations, not time. This change removes a
+charge, and it does not make the display faster.
 
 ## Tests
 

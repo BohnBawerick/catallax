@@ -5754,3 +5754,147 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
         assert!((found - expected).abs() < 0.3, "{keep}: {found}");
     }
 }
+
+/// A block of 30 by 20 by 8 mm with an upright hole or pocket that starts 3 mm
+/// from one long side, turned in space and written to so many digits: its file,
+/// the edge along that side, and the way back from a place in it.
+fn beside_a_hole(square: bool, digits: Option<usize>) -> (Vec<u8>, EdgeSelection) {
+    let dec = &mut Decider::default();
+    let made = json!({"id": "tool", "op": "block", "size": ["30", "20", "8"],
+        "pose": turned(UP, ["-15", "-20", "-8"])});
+    let hole = if square {
+        json!({"id": "tool", "op": "block", "size": ["6", "5", "4"],
+            "pose": turned(UP, ["-3", "-8", "-3"])})
+    } else {
+        rod(["0", "-5", "-9"], "2", "10")
+    };
+    let part = tool_solid(&made)
+        .boolean(&tool_solid(&hole), BooleanKind::Subtract, dec)
+        .unwrap()
+        .placed(leant(), AWAY, &Clone::clone);
+    let written = part.publish(dec).unwrap();
+    let sides = [json!("end"), json!({"side": {"segment": "y_max"}})].map(|role| {
+        let face = json!({"step": "tool", "role": role});
+        let named = |all: &Vec<Origin>| {
+            all.iter()
+                .any(|own| serde_json::to_value(own).unwrap() == face)
+        };
+        let (key, _) = written.origins.iter().find(|(_, all)| named(all)).unwrap();
+        json!({"step": "part", "role": {"imported": {"key": key}}})
+    });
+    let edge = serde_json::from_value(json!([{"between": sides}])).unwrap();
+    let Some(digits) = digits else {
+        return (written.bytes, edge);
+    };
+    let mut text = String::new();
+    for entity in String::from_utf8(written.bytes)
+        .unwrap()
+        .split_inclusive(';')
+    {
+        let numbers = entity.contains("CARTESIAN_POINT(") || entity.contains("DIRECTION(");
+        let Some((start, rest)) = entity.rsplit_once('(').filter(|_| numbers) else {
+            text += entity;
+            continue;
+        };
+        let (list, end) = rest.split_once(')').unwrap();
+        let list = list
+            .split(',')
+            .map(|x| format!("{:.digits$}", x.trim().parse::<f64>().unwrap()));
+        text += &format!("{start}({}){end}", list.collect::<Vec<_>>().join(","));
+    }
+    (text.into_bytes(), edge)
+}
+
+/// A turn of 0.7 about (1, 2, 3), and a shift.
+fn leant() -> [[f64; 3]; 3] {
+    let long = 14f64.sqrt();
+    let [x, y, z] = [1.0, 2.0, 3.0].map(|k| k / long);
+    let (s, c) = 0.7f64.sin_cos();
+    let u = 1.0 - c;
+    [
+        [u * x * x + c, u * x * y - s * z, u * x * z + s * y],
+        [u * x * y + s * z, u * y * y + c, u * y * z - s * x],
+        [u * x * z - s * y, u * y * z + s * x, u * z * z + c],
+    ]
+}
+const AWAY: [f64; 3] = [12.5, -7.25, 31.0];
+
+/// A round or a bevel takes in the hole, the pocket or the bore it reaches: just past
+/// where it first touches one, and far past it, in a file of every digit and in one of
+/// four, whose edges are up to 0.0002 mm off their faces.
+#[test]
+fn a_strip_takes_in_the_hole_it_reaches() {
+    let step = StepId::new("strip").unwrap();
+    // How far a place is inside the strip's side, by its depths from the edge's two faces.
+    let strip = |blend: Blend, a: f64, b: f64| match blend {
+        Blend::Bevel([d, _]) => (a + b - d) * 0.5f64.sqrt(),
+        Blend::Round(r) if a < r && b < r => r - (r - a).hypot(r - b),
+        Blend::Round(_) => f64::MAX,
+    };
+    let mut wrong = Vec::new();
+    let mut judge = |name: String,
+                     body: &EditSolid,
+                     edge: &EdgeSelection,
+                     blend,
+                     inside: &dyn Fn([f64; 3]) -> f64,
+                     around| {
+        let made = body.blend(edge, blend, false, &step, &mut Decider::default());
+        let why = match &made {
+            Ok(made) => wrong_place(made, around, inside),
+            Err(refusal) => Some(format!("{refusal:?}")),
+        };
+        wrong.extend(why.map(|why| format!("{name}: {why}")));
+    };
+    for (square, digits, blend) in [
+        (false, None, Blend::Round(3.0001)),
+        (true, None, Blend::Round(3.001)),
+        (false, Some(4), Blend::Round(5.0)),
+        (false, Some(4), Blend::Bevel([4.0, 4.0])),
+        (true, Some(4), Blend::Round(3.0)),
+        (true, Some(4), Blend::Bevel([5.0, 5.0])),
+    ] {
+        let (bytes, edge) = beside_a_hole(square, digits);
+        let turn = leant();
+        let inside = |p: [f64; 3]| {
+            let from: [f64; 3] = std::array::from_fn(|k| p[k] - AWAY[k]);
+            let q: [f64; 3] = std::array::from_fn(|k| (0..3).map(|i| turn[i][k] * from[i]).sum());
+            let hole = if square {
+                within(q, [-3.0, -8.0, -3.0], [3.0, -3.0, 1.0])
+            } else {
+                2.0 - q[0].hypot(q[1] + 5.0)
+            };
+            within(q, [-15.0, -20.0, -8.0], [15.0, 0.0, 0.0])
+                .min(-hole)
+                .min(strip(blend, -q[1], -q[2]))
+        };
+        // About the middle of the edge.
+        let around = [AWAY.map(|x| x - 5.0), AWAY.map(|x| x + 5.0)];
+        judge(
+            format!("{blend:?}, square {square}, {digits:?}"),
+            &read(&bytes),
+            &edge,
+            blend,
+            &inside,
+            around,
+        );
+    }
+    let bored = read(NUMERICAL);
+    let edge = serde_json::from_value(edge(["#127", "#163"])).unwrap();
+    for size in [5.001, 6.0] {
+        let blend = Blend::Round(size);
+        let inside = |p: [f64; 3]| {
+            within(p, [-10.0, -8.0, 0.0], [10.0, 8.0, 6.0])
+                .min(p[0].hypot(p[1]) - 3.0)
+                .min(strip(blend, 8.0 - p[1], 6.0 - p[2]))
+        };
+        judge(
+            format!("bored, {size}"),
+            &bored,
+            &edge,
+            blend,
+            &inside,
+            [[-6.0, 1.0, 0.0], [6.0, 9.0, 7.0]],
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

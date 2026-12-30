@@ -58,6 +58,11 @@ fn widest_corner(size: f64) -> f64 {
     (8.0 * size * CONTACT).sqrt()
 }
 
+/// The least sine of the angle between two crossing edges that a corner of them
+/// is made wider for. Two that run along each other more than this meet over a
+/// stretch, and a corner as long as that would take in others.
+const LEAN: f64 = 0.5;
+
 /// How far a fitted curve may be off its two faces.
 pub(super) const FIT: f64 = 2e-6;
 
@@ -108,6 +113,10 @@ struct Work<'a> {
     /// Faces of the other solid whose surface each edge lies in, and the
     /// stretch of the edge that does.
     lies: [Vec<Vec<Lie>>; 2],
+    /// Edges that were not asked whether they meet a face of the other solid,
+    /// since a sheet rests on a face beside them: by the edge's side, the edge
+    /// and that face.
+    unasked: BTreeSet<[usize; 3]>,
     /// Where an edge goes through a face of the other solid: the edge's
     /// side, the edge and that face, and the corner there.
     through: BTreeSet<([usize; 3], usize)>,
@@ -150,6 +159,7 @@ impl<'a> Work<'a> {
             }),
             held: std::array::from_fn(|s| vec![BTreeSet::new(); solids[s].faces.len()]),
             lies: std::array::from_fn(|s| vec![Vec::new(); solids[s].edges.len()]),
+            unasked: BTreeSet::new(),
             through: BTreeSet::new(),
             least: {
                 let loose = |s: &Solid| {
@@ -384,6 +394,16 @@ impl<'a> Work<'a> {
                     let p = self.reads[0].solid.edges[a].curve.point(s);
                     let q = self.reads[1].solid.edges[b].curve.point(t);
                     let v = self.vertex_at(super::geom::mid(p, q), 0.5 * dist(p, q));
+                    // Each edge is off its own faces by its tolerance, so the
+                    // other goes through those faces that far beside the
+                    // corner, and farther the more it runs along the edge. It
+                    // is one corner (`BOPTools_AlgoTools::MakeNewVertex`).
+                    let sine = match (edges[0].curve.tangent(s), edges[1].curve.tangent(t)) {
+                        (Some(u), Some(w)) => norm(cross(u, w)),
+                        _ => 1.0,
+                    };
+                    let loose = edges[0].tol.max(edges[1].tol) / sine.max(LEAN);
+                    self.vertices[v].tol = self.vertices[v].tol.max(loose);
                     self.pave(0, a, s, v);
                     self.pave(1, b, t, v);
                 }
@@ -436,6 +456,9 @@ impl<'a> Work<'a> {
                             sheet.replaces(face) && !sheet.on.contains(&edge)
                         }
                     });
+                    if known {
+                        self.unasked.insert([side, edge, face]);
+                    }
                     if known || gone {
                         continue;
                     }
@@ -1846,7 +1869,17 @@ fn cuts<'a>(
             }
         }
         let first = work.pieces.len();
-        add_curve(&mut work, &parts, &mut inner, [a, b], curve, &both, dec)?;
+        add_curve(
+            &mut work,
+            &parts,
+            &stands,
+            &mut shared,
+            &mut inner,
+            [a, b],
+            curve,
+            &both,
+            dec,
+        )?;
         if touches {
             work.touching.extend(first..work.pieces.len());
         }
@@ -2859,9 +2892,12 @@ fn stake(
 /// end to end, and one point clear of the boundary tells which. A part is added,
 /// or is outside one face, or runs along an edge that lies in the other face.
 /// Any other is refused: no part of a curve that was found is dropped.
+#[allow(clippy::too_many_arguments)]
 fn add_curve(
     work: &mut Work<'_>,
     parts: &[Vec<Vec<usize>>; 2],
+    stands: &[(usize, bool)],
+    shared: &mut BTreeSet<usize>,
     inner: &mut [Vec<BTreeSet<usize>>; 2],
     faces: [usize; 2],
     section: Section,
@@ -2953,16 +2989,19 @@ fn add_curve(
         })
     };
     // A part that runs along an edge of the face which lies in the other
-    // face is on the boundary, and stays untold.
+    // face is on the boundary, and stays untold. So does one along an edge that
+    // was not asked if it does.
     let along = |work: &Work<'_>, side: usize, k: usize| {
         let p = place_at(0.5 * (stops[k].0 + stops[k + 1].0));
         let read = &work.reads[side];
         let uses = read.solid.faces[faces[side]].loops.iter();
         uses.flatten().any(|u| {
+            let other = faces[1 - side];
             read.nearest_on(u.edge, p).gap <= CONTACT + read.solid.edges[u.edge].tol
-                && work.lies[side][u.edge]
-                    .iter()
-                    .any(|(face, _)| *face == faces[1 - side])
+                && (work.unasked.contains(&[side, u.edge, other])
+                    || work.lies[side][u.edge]
+                        .iter()
+                        .any(|(face, _)| *face == other))
         })
     };
     for side in 0..2 {
@@ -3038,6 +3077,48 @@ fn add_curve(
                                 .iter()
                                 .any(|(face, _)| *face == faces[1 - side])
                     });
+                // An edge that was not asked whether it lies in the other face,
+                // as one of the face a strip rests on is not, may still keep
+                // within a touch of it from corner to corner. The curve and the
+                // edge are one there, and the edge's own piece is what the two
+                // faces share.
+                let run = match known {
+                    [Some(a), Some(b)] if !added && on(from) < on(to) => {
+                        // A closed spline read by itself has one place for its
+                        // joint and two for its ends.
+                        let part = match &*curve {
+                            Curve::Spline(whole) => {
+                                Arc::new(Curve::Spline(whole.part([on(from), on(to)])))
+                            }
+                            _ => Arc::clone(&curve),
+                        };
+                        let piece = Piece {
+                            curve: part,
+                            range: [on(from), on(to)],
+                            ends: [a, b],
+                            tol: 0.0,
+                        };
+                        let off = aside(piece.middle());
+                        let uses = read.solid.faces[faces[side]].loops.iter().flatten();
+                        uses.flat_map(|u| &parts[side][u.edge])
+                            .map(|own| stands[*own].0)
+                            .find(|own| runs_with(&piece, &work.pieces[*own], off).is_some())
+                    }
+                    _ => None,
+                };
+                if let Some(own) = run {
+                    let other = 1 - side;
+                    let uses = work.reads[other].solid.faces[faces[other]].loops.iter();
+                    let bounds = uses
+                        .flatten()
+                        .flat_map(|u| &parts[other][u.edge])
+                        .any(|piece| stands[*piece].0 == own);
+                    if !bounds {
+                        inner[other][faces[other]].insert(own);
+                        shared.insert(own);
+                    }
+                    continue;
+                }
                 if !added {
                     return Err(refuse(
                         "tolerant.section",

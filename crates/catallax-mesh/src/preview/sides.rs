@@ -62,6 +62,11 @@ impl Shared {
             .collect()
     }
 
+    /// Whether the body has a side already.
+    pub(super) fn has(&self, side: [usize; 2]) -> bool {
+        self.sides.contains(&side)
+    }
+
     /// Notes a finished face's sides between shared points.
     pub(super) fn add(&mut self, triangles: &[[usize; 3]]) {
         for &[a, b, c] in triangles {

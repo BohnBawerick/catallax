@@ -23,6 +23,7 @@ mod places;
 mod region;
 mod shell;
 mod sides;
+mod swap;
 #[cfg(test)]
 mod table;
 mod turning;

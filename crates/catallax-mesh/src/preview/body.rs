@@ -42,13 +42,18 @@ pub(crate) fn mm(tolerance: Option<&Tolerance>) -> f64 {
     tolerance.map_or(0.0, |tolerance| tolerance.mm().to_f64_nearest())
 }
 
+/// Points along an edge, each with its fraction of the way.
+type Points = Rc<[(f64, P)]>;
+/// Those of the edges that have to be traced.
+type Traces = BTreeMap<EdgeId, Points>;
+
 /// Where the points of an edge come from.
 enum Way<'a> {
     /// Its curve.
     Form(&'a CurveForm),
     /// Points along it from its start to its end, each with its fraction of the way:
     /// its curve is known only as where other shapes meet.
-    Traced(Rc<[(f64, P)]>),
+    Traced(Points),
 }
 
 /// How many times closer than the chord target an edge is traced. Its samples are taken
@@ -162,12 +167,7 @@ fn between(points: &[(f64, P)], fraction: f64) -> P {
 
 /// Points along an edge whose curve has no parameters, or whose centre is so far away
 /// that binary64 cannot follow it from there.
-fn trace_of(
-    model: &Model,
-    id: EdgeId,
-    target: f64,
-    dec: &mut Decider,
-) -> Result<Rc<[(f64, P)]>, Refusal> {
+fn trace_of(model: &Model, id: EdgeId, target: f64, dec: &mut Decider) -> Result<Points, Refusal> {
     for closer in TRACED {
         dec.check_deadline()?;
         let Some(points) = traced_edge(model, id, target / closer) else {
@@ -217,8 +217,7 @@ struct Kept<'a> {
     /// Extra samples of each edge.
     refined: Requests,
     rows: BTreeMap<EdgeId, Vec<(f64, P)>>,
-    /// The points of the edges that have to be traced.
-    traced: BTreeMap<EdgeId, Rc<[(f64, P)]>>,
+    traced: Traces,
     charts: BTreeMap<FaceId, (Chart<'a>, Closure)>,
     /// The foot of each sample and how far off it is, as a search finds it.
     feet: BTreeMap<Station, (Uv, f64)>,
@@ -437,7 +436,7 @@ fn line<'a>(
     model: &'a Model,
     id: EdgeId,
     corners: &BTreeMap<VertexId, usize>,
-    (mesh, traced): (&mut PreviewMesh, &mut BTreeMap<EdgeId, Rc<[(f64, P)]>>),
+    (mesh, traced): (&mut PreviewMesh, &mut Traces),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Line<'a>, Refusal> {

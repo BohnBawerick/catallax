@@ -757,15 +757,14 @@ fn find_feet(
         let mut follow = |samples: &mut dyn Iterator<Item = (f64, usize)>,
                           mut near: Option<Uv>,
                           dec: &mut Decider| {
-            let mut before: Option<[(f64, Uv); 2]> = None;
-            let mut foot: Option<(f64, Uv)> = None;
+            // The two feet before, which are never of one sample.
+            let mut before = [None; 2];
             for sample in samples {
-                if let Some(two) = before.filter(|[a, b]| folds && a.0 != b.0) {
-                    near = Some(chart.ahead(two, sample.0));
+                if let ([Some(a), Some(b)], true) = (before, folds) {
+                    near = Some(chart.ahead([a, b], sample.0));
                 }
                 let uv = read(sample, near, dec)?;
-                before = foot.map(|foot| [foot, (sample.0, uv)]);
-                foot = Some((sample.0, uv));
+                before = [before[1], Some((sample.0, uv))];
                 near = Some(uv);
             }
             Ok::<_, Refusal>(near)

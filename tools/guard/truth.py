@@ -123,8 +123,9 @@ def measures(shape):
     mesh of some is of another part of the surface. Where the two differ, a second
     integration by another rule says which one is right. It is asked for no more
     than that takes: finer, it runs for minutes on some fitted faces.
-    The second value is the volume of its mesh where that is another one: zero
-    where a face could not be meshed, none where the mesh is right."""
+    The second value is the volume of its mesh where that is another one. Some
+    public files come with a sliver that OpenCASCADE cannot mesh, which changes
+    nothing that a mesh is asked for. A large face left out does."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     total = 0.0
@@ -132,11 +133,10 @@ def measures(shape):
         found = GProp_GProps()
         BRepGProp.VolumeProperties_s(solid, found, 1e-7, True)
         total += found.Mass()
-    meshed = mesh_volume(shape)
-    if meshed is None:
-        return total, 0.0
-    if abs(total - meshed) <= AGREE * abs(meshed):
-        return total, None
+    meshed, whole = mesh_volume(shape)
+    off = meshed if abs(meshed - total) > MESH_OFF * abs(total) else None
+    if not whole or abs(total - meshed) <= AGREE * abs(meshed):
+        return total, off
     second = 0.0
     for solid in walk(shape, 'SOLID'):
         found = GProp_GProps()
@@ -144,7 +144,7 @@ def measures(shape):
         second += found.Mass()
     if abs(total - second) > AGREE * abs(second):
         return meshed, None
-    return total, meshed if abs(meshed - total) > MESH_OFF * abs(total) else None
+    return total, off
 
 
 def volume(shape):
@@ -152,29 +152,33 @@ def volume(shape):
 
 
 def mesh_volume(shape):
-    """The volume inside a mesh of the shape's solids, or none if one is not whole."""
+    """The volume inside a mesh of the shape's solids, and whether it has every face. Volumes are
+    taken from the middle of each solid, so that a small face left out changes little."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_REVERSED
     from OCP.TopLoc import TopLoc_Location
     size = box_volume(shape) ** (1 / 3)
     BRepMesh_IncrementalMesh(shape, size * 5e-5, False, 0.1, True)
-    total = 0.0
+    total, whole = 0.0, True
     for solid in walk(shape, 'SOLID'):
+        low, high = box_corners(solid)
+        middle = [(low.X() + high.X()) / 2, (low.Y() + high.Y()) / 2, (low.Z() + high.Z()) / 2]
         for face in walk(solid, 'FACE'):
             where = TopLoc_Location()
             mesh = BRep_Tool.Triangulation_s(face, where)
             if mesh is None:
-                return None
+                whole = False
+                continue
             move = where.Transformation()
             for i in range(1, mesh.NbTriangles() + 1):
                 corners = [mesh.Node(k).Transformed(move) for k in mesh.Triangle(i).Get()]
                 if face.Orientation() == TopAbs_REVERSED:
                     corners.reverse()
-                a, b, c = ((p.X(), p.Y(), p.Z()) for p in corners)
+                a, b, c = ([v - m for v, m in zip((p.X(), p.Y(), p.Z()), middle)] for p in corners)
                 total += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
                           + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
-    return total
+    return total, whole
 
 
 def box_corners(shape):

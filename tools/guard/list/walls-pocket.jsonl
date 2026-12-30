@@ -8,6 +8,6 @@
 
 {"part":"walls-pocket","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":52800,"within":5.28e-05,"file":52800},"truth":52800,"truth_by":"occt"}
 
-{"part":"walls-pocket","step":"move","do":{"body":0,"by":"1.5","face":"#425"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":56400,"within":191.13605640000003,"file":56400},"truth":56400,"truth_by":"occt"}
+{"part":"walls-pocket","step":"move","do":{"body":0,"by":"1.5","face":"#425"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":56400.000000000015,"within":5.640014301093644e-05,"file":56400.0},"truth":56400,"truth_by":"occt"}
 
 {"part":"walls-pocket","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#376"}},"step":"part"},{"role":{"imported":{"key":"#425"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.3"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":52778.2393737685,"within":5.27782393737685e-05,"file":52778.23937},"truth":52778.23937,"truth_by":"occt"}

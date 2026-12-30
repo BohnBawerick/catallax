@@ -4,8 +4,8 @@
 
 {"part":"nir-080","step":"hole","do":[{"at":[{"direction":["-0","-0","-1"],"id":"a","point":["1.869931","3.161546","7.266083"]}],"depth":"through","diameter":"0.067","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":151.26562617096596,"within":1.5126562617096597e-07,"file":151.2656262},"truth":151.2656262,"truth_by":"occt"}
 
-{"part":"nir-080","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#65"}},"step":"part"}}],"thickness":"0.27"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":85.98282832897077,"within":0.8435349337183816,"file":85.9840589},"truth":85.98405889,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"nir-080","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#65"}},"step":"part"}}],"thickness":"0.27"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":85.98405889346756,"within":7.145707792289928e-05,"file":85.9840589},"truth":85.98405889,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
 
 {"part":"nir-080","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"exact","reopen":"exact","solids":1,"volume":151.2903057374544,"within":1.512903057374544e-07,"file":151.2903057},"truth":151.2903057,"truth_by":"occt"}
 
-{"part":"nir-080","step":"move","do":{"body":0,"by":"0.27","face":"#65"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":157.12097696690157,"within":4.111894036167267,"file":157.125789},"truth":157.125789,"truth_by":"occt"}
+{"part":"nir-080","step":"move","do":{"body":0,"by":"0.27","face":"#65"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":157.12578895875615,"within":1.5712702222372517e-07,"file":157.125789},"truth":157.125789,"truth_by":"occt"}

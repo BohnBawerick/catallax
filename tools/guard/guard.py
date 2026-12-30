@@ -92,10 +92,6 @@ def worse(old, new, truth=None, fault=False):
         right = agrees(new, truth)
         if not right and not (fault and same):
             wrong = [f"wrong volume {new['volume']:.9g}, outside measure gives {truth:.9g}"]
-    # Its own fault: the file holds the volume and OpenCASCADE's mesh of it
-    # does not, so other programs draw and weigh it wrong.
-    if built(new) and 'mesh' in new and not (fault and built(old) and 'mesh' in old):
-        wrong.append(f"OpenCASCADE meshes the saved file to {new['mesh']:.9g}, not {new['file']:.9g}")
     if built(new) and misread(new, truth):
         read = new['file'] is not None
         unchanged = (read and built(old) and old.get('file') is not None and abs(new['file'] - old['file'])
@@ -103,6 +99,10 @@ def worse(old, new, truth=None, fault=False):
         if not (fault and unchanged):
             wrong.append('the saved file reads {:.9g} in OpenCASCADE, not {:.9g}'.format(*misread(new, truth))
                          if read else 'OpenCASCADE does not finish reading the saved file')
+    elif built(new) and 'mesh' in new and not (fault and built(old) and 'mesh' in old):
+        # Its own fault: the file holds the volume and OpenCASCADE's mesh of it
+        # does not, so other programs draw and weigh it wrong.
+        wrong.append(f"OpenCASCADE meshes the saved file to {new['mesh']:.9g}, not {new['file']:.9g}")
     if not built(old):
         return wrong
     if not built(new):

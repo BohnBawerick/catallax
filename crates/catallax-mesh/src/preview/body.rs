@@ -259,6 +259,8 @@ impl Line<'_> {
 
 /// An edge's samples: the fraction of the way along it, and the mesh point.
 type Row = Vec<(f64, usize)>;
+type Rows = BTreeMap<EdgeId, Row>;
+type Lines<'a> = BTreeMap<EdgeId, Line<'a>>;
 
 /// Extra samples that a round asks for, by edge and fraction.
 type Requests = BTreeMap<EdgeId, Vec<f64>>;
@@ -626,8 +628,8 @@ fn crossing_chords(loops: &[Vec<Node>], dec: &mut Decider) -> Result<Vec<[usize;
 /// face that uses it.
 fn request_splits(
     loops: &[Vec<Node>],
-    rows: &BTreeMap<EdgeId, Row>,
-    lines: &BTreeMap<EdgeId, Line<'_>>,
+    rows: &Rows,
+    lines: &Lines<'_>,
     requests: &mut Requests,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -756,7 +758,7 @@ fn rows_of<'a>(
     mesh: &mut PreviewMesh,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<(BTreeMap<EdgeId, Line<'a>>, BTreeMap<EdgeId, Row>), Refusal> {
+) -> Result<(Lines<'a>, Rows), Refusal> {
     let mut pieces: BTreeMap<EdgeId, u32> = BTreeMap::new();
     for face in model.faces_of_body(body) {
         for ring in &model.face(face).loops {
@@ -824,8 +826,8 @@ fn rows_of<'a>(
 fn slacks(
     model: &Model,
     vertices: &BTreeMap<VertexId, usize>,
-    lines: &BTreeMap<EdgeId, Line<'_>>,
-    rows: &BTreeMap<EdgeId, Row>,
+    lines: &Lines<'_>,
+    rows: &Rows,
     positions: &[P],
 ) -> Corners {
     let mut corners = Corners::new();
@@ -850,8 +852,8 @@ fn slacks(
 /// A body's edges and corners as the faces need them.
 struct Outline<'k, 'a> {
     model: &'a Model,
-    lines: &'k BTreeMap<EdgeId, Line<'a>>,
-    rows: &'k BTreeMap<EdgeId, Row>,
+    lines: &'k Lines<'a>,
+    rows: &'k Rows,
     corners: &'k Corners,
 }
 

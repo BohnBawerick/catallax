@@ -205,6 +205,25 @@ fn outside_feet() {
             let near = c.foot(p, Some(start));
             let claim_free = dist(c.at(free.0), p) - free.1;
             let claim_near = dist(c.at(near.0), p) - near.1;
+            // Whether small steps from the answer lead nearer still.
+            let local = {
+                let (mut uv, mut g) = (near.0, near.1);
+                let mut step = [(d[0][1] - d[0][0]) * 1e-4, (d[1][1] - d[1][0]) * 1e-4];
+                for _ in 0..4000 {
+                    let mut moved = false;
+                    for (a, b) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.), (1., 1.), (-1., -1.), (1., -1.), (-1., 1.)] {
+                        let next = [(uv[0] + a * step[0]).clamp(d[0][0], d[0][1]), (uv[1] + b * step[1]).clamp(d[1][0], d[1][1])];
+                        let h = dist(c.at(next), p);
+                        if h < g { (g, uv, moved) = (h, next, true); }
+                    }
+                    if !moved {
+                        step = [step[0] * 0.5, step[1] * 0.5];
+                        if step[0] < 1e-13 && step[1] < 1e-13 { break; }
+                    }
+                }
+                g
+            };
+            println!("L {name} {i} local={local:e} near={:e} start={start:?} at={:?} uv={:?}", near.1, near.0, uv);
             println!("S {name} {i} {kind} size={size:e} truth={truth:e} free={:e} near={:e} claim={:e}", free.1, near.1, claim_free.abs().max(claim_near.abs()));
         }
     }

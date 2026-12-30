@@ -701,10 +701,8 @@ impl Chart {
                     } else {
                         1.0
                     };
-                    if low >= high {
-                        // Where along a chord that leads to a corner the boundary goes over
-                        // from one piece to the next, nothing says.
-                        reach = if exact { LAST } else { reach }.max(long);
+                    if exact && low >= high {
+                        reach = LAST;
                     } else if exact {
                         // False position, with a halving where it stalls.
                         for step in 0..48 {

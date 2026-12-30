@@ -903,6 +903,38 @@ pub(super) fn corner_share(round: bool) -> f64 {
     if round { ROUND_SHARE } else { CORNER_SHARE }
 }
 
+/// A surface's greatest stretch along each parameter over a window of them, in
+/// millimetres for one of the parameter.
+pub(super) fn greatest_stretch(
+    low: [f64; 2],
+    high: [f64; 2],
+    mut at: impl FnMut([f64; 2]) -> V,
+) -> [f64; 2] {
+    let mut most = [0.0f64; 2];
+    for i in 0..=4 {
+        for j in 0..=4 {
+            let uv = [
+                low[0] + (high[0] - low[0]) * f64::from(i) / 4.0,
+                low[1] + (high[1] - low[1]) * f64::from(j) / 4.0,
+            ];
+            let p = at(uv);
+            for axis in 0..2 {
+                // Towards the middle, so that no step leaves a surface that ends
+                // where the face does.
+                let inwards = if [i, j][axis] == 4 { -1.0 } else { 1.0 };
+                let step = inwards * 1e-6 * (1.0 + (high[axis] - low[axis]).abs());
+                let mut on = uv;
+                on[axis] += step;
+                let q = at(on);
+                if p.iter().chain(&q).all(|x| x.is_finite()) {
+                    most[axis] = most[axis].max(dist(p, q) / step.abs());
+                }
+            }
+        }
+    }
+    most
+}
+
 /// How far apart in space the places along a way across a surface's
 /// parameters may be, where one curve of a boundary ends at a pole and the
 /// next starts there: the way is the side of the parameters that is the pole,
@@ -1395,29 +1427,7 @@ fn outlines(
                     )
                 }),
             );
-            let mut most = [0.0f64; 2];
-            for i in 0..=4 {
-                for j in 0..=4 {
-                    let uv = [
-                        low[0] + (high[0] - low[0]) * f64::from(i) / 4.0,
-                        low[1] + (high[1] - low[1]) * f64::from(j) / 4.0,
-                    ];
-                    let p = at(uv, &mut meter);
-                    for axis in 0..2 {
-                        // Towards the middle, so that no step leaves a
-                        // surface that ends where the face does.
-                        let inwards = if [i, j][axis] == 4 { -1.0 } else { 1.0 };
-                        let step = inwards * 1e-6 * (1.0 + (high[axis] - low[axis]).abs());
-                        let mut on = uv;
-                        on[axis] += step;
-                        let q = at(on, &mut meter);
-                        if p.iter().chain(&q).all(|x| x.is_finite()) {
-                            most[axis] = most[axis].max(dist(p, q) / step.abs());
-                        }
-                    }
-                }
-            }
-            most
+            greatest_stretch(low, high, |uv| at(uv, &mut meter))
         };
         for (r, path) in paths.iter().enumerate() {
             for k in (READINGS - 1..path.len()).step_by(READINGS) {

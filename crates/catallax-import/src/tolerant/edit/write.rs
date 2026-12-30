@@ -1573,6 +1573,29 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
     far
 }
 
+/// The greatest stretch of a face's surface along each parameter, over the window that the
+/// check of the written file has it over ([`super::gate::greatest_stretch`]).
+fn stretch_of(written: &Surface, solid: &Solid, traces: &[Vec<(usize, Trace)>]) -> Uv {
+    let limits = match written {
+        Surface::Patch(patch) => patch.domain().map(Some),
+        Surface::Revolution { range, .. } => [None, Some(*range)],
+        _ => [None; 2],
+    };
+    let places = || {
+        (traces.iter().flatten()).flat_map(|(edge, path)| {
+            let [low, high] = solid.edges[*edge].range;
+            (0..=8).map(move |k| path.at(low + (high - low) * f64::from(k) / 8.0))
+        })
+    };
+    let end = |i: usize, high: bool| match limits[i] {
+        Some(range) => range[usize::from(high)],
+        None if high => places().map(|uv| uv[i]).fold(f64::NEG_INFINITY, f64::max),
+        None => places().map(|uv| uv[i]).fold(f64::INFINITY, f64::min),
+    };
+    let [low, high] = [false, true].map(|high| [end(0, high), end(1, high)]);
+    super::gate::greatest_stretch(low, high, |uv| written.point(uv))
+}
+
 /// The path of every use of a face in the parameters of its surface as it is
 /// written, for each of its boundaries, brought `fine` near the edges.
 pub(crate) fn paths(
@@ -1774,6 +1797,7 @@ pub(crate) fn paths(
         uses.filter(|v| v.edge == u.edge).count() > 1
     };
     let mut settled_ends: Vec<(usize, bool)> = Vec::new();
+    let mut stretch: Option<Uv> = None;
     let corners = |r: usize| (0..face.loops[r].len()).map(move |k| (r, k));
     let all: Vec<(usize, usize)> = (0..face.loops.len()).flat_map(corners).collect();
     for seams_first in [true, false] {
@@ -1829,8 +1853,8 @@ pub(crate) fn paths(
             if !one_place && (!seamed || apart <= SEAM_LOOSE) {
                 let corner = solid.vertices[solid.run(first)[0]].p;
                 let off = |u: Use, t: f64| dist(solid.edges[u.edge].curve.point(t), corner);
-                let (_, du, dv) = written.at(a);
-                let long = (a[0] - b[0]).hypot(a[1] - b[1]) * norm(du).min(norm(dv));
+                let [u, v] = *stretch.get_or_insert_with(|| stretch_of(written, solid, &traces));
+                let long = (a[0] - b[0]).hypot(a[1] - b[1]) * u.min(v);
                 let width = off(last, end).max(off(first, start));
                 let closes = (0..2).any(|i| wide(i).is_some());
                 if !closes || long * super::gate::corner_share(is_round(written)) <= width {

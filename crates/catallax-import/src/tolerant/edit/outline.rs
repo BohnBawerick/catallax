@@ -126,6 +126,14 @@ impl Shape {
         self.periods.iter().all(Option::is_none) && self.poles.is_empty()
     }
 
+    /// Whether the surface ends nowhere, as a ball and a ring do, so that a face
+    /// without a boundary is all of it: each way closes on itself or has a pole at
+    /// either end.
+    pub fn whole(&self) -> bool {
+        let tips = |way: usize| self.poles.iter().filter(|(_, j, _)| *j == way).count();
+        (0..2).all(|way| self.periods[way].is_some() || tips(way) == 2)
+    }
+
     pub fn pole_at(&self, p: V) -> Option<(usize, f64)> {
         self.poles
             .iter()
@@ -394,7 +402,7 @@ pub(super) fn outlined(solid: &Solid, face: usize) -> Result<(), &'static str> {
     let f = &solid.faces[face];
     let shape = Shape::of(&f.surface);
     if f.loops.is_empty() {
-        return if shape.open() || !f.points.is_empty() {
+        return if shape.open() || shape.whole() || !f.points.is_empty() {
             Ok(())
         } else {
             Err("a face on a closed surface has no boundary")
@@ -2575,6 +2583,42 @@ mod tests {
     use super::super::geom::Frame;
     use super::super::solid::Face;
     use super::*;
+
+    /// A face with neither a boundary nor a point is all of a ball or a ring, and cannot
+    /// be all of a wall that ends nowhere.
+    #[test]
+    fn only_a_surface_that_ends_nowhere_is_a_face_without_a_boundary() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap();
+        let whole = |surface: Surface| {
+            let face = Face {
+                surface: Arc::new(surface),
+                same: true,
+                loops: Vec::new(),
+                points: Vec::new(),
+                origins: Vec::new(),
+                tol: 0.0,
+                moved: 0.0,
+                body: 0,
+            };
+            let solid = Solid {
+                faces: vec![face],
+                ..Solid::default()
+            };
+            outlined(&solid, 0).is_ok()
+        };
+        assert!(whole(Surface::Sphere { f, r: 10.0 }));
+        assert!(whole(Surface::Torus {
+            f,
+            major: 10.0,
+            minor: 3.0
+        }));
+        assert!(!whole(Surface::Cylinder { f, r: 10.0 }));
+        assert!(!whole(Surface::Cone {
+            f,
+            r: 10.0,
+            slope: 0.5
+        }));
+    }
 
     /// A ball of 10 mm cut by a plane that goes by its pole: the rim goes once round the
     /// pole where that is on its own side, and not where it is on the other.

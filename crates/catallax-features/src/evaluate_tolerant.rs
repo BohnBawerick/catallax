@@ -172,9 +172,11 @@ fn reach(solid: &EditSolid, dec: &mut Decider) -> Result<Rational, Refusal> {
 }
 
 impl numerical_fillet::Context {
-    /// A context that takes the parts in `opened` as they were opened.
-    pub(super) fn with_opened(opened: &OpenedFiles) -> Self {
+    /// A context that takes the parts in `opened` as they were opened, for the part of
+    /// that name.
+    pub(super) fn with_opened(name: &str, opened: &OpenedFiles) -> Self {
         Self {
+            name: name.to_owned(),
             opened: opened.clone(),
             ..Self::default()
         }
@@ -197,9 +199,11 @@ impl numerical_fillet::Context {
         }
         if let Some(source) = self.bodies.get(id) {
             let origins = |face: &str| source.face_origins().get(face).cloned().unwrap_or_default();
-            return EditSolid::of_numerical(source.body(), &origins, dec).map(Arc::new);
+            let solid = EditSolid::of_numerical(source.body(), &origins, dec)?;
+            return Ok(Arc::new(solid.named(&self.name)));
         }
-        EditSolid::of_model(model, bodies[id].body, dec).map(Arc::new)
+        let solid = EditSolid::of_model(model, bodies[id].body, dec)?;
+        Ok(Arc::new(solid.named(&self.name)))
     }
 
     fn keep(&mut self, step: &Step, solid: EditSolid) {
@@ -318,7 +322,7 @@ impl numerical_fillet::Context {
         let whole = still
             && (opened.source().bodies().iter())
                 .all(|body| only.is_none_or(|name| name == body.name()));
-        let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?;
+        let mut solid = EditSolid::of_opened(opened, &step.id, only, dec)?.named(&self.name);
         if !still {
             let (rows, shift) = rows(&Isometry::from(&map), dec)?;
             solid = solid.placed(rows, shift, &Origin::clone);

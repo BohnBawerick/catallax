@@ -408,7 +408,7 @@ impl OpenedStep {
                     (bytes, "certified", options.curve_tolerance.to_string())
                 }
                 BodyView::Tolerant { .. } => {
-                    let file = crate::tolerant::edit::write_opened(opened, index, dec)?;
+                    let file = crate::tolerant::edit::write_opened_part(opened, index, dec)?;
                     let tolerance = file.tolerance_mm.to_string();
                     (file.bytes, "native_sampled", tolerance)
                 }

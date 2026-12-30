@@ -1214,6 +1214,10 @@ fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
 
 /// Puts the start of every arc in the first turn and away from its ends, where
 /// a reader finds the same parameter from the vertex.
+///
+/// A whole circle starts at its corner. OpenCASCADE takes one from its curve's own start,
+/// wherever the corner is, and its path on a wall then starts away from the seam. Its
+/// repair moves the path. Read without that, eight of ten such files were not valid.
 fn in_first_turn(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for e in &mut out.edges {
@@ -1223,6 +1227,19 @@ fn in_first_turn(solid: &Solid) -> Solid {
         let turn = std::f64::consts::TAU;
         let start = e.range[0].rem_euclid(turn);
         let span = e.range[1] - e.range[0];
+        if e.ends[0] == e.ends[1] && (span - turn).abs() < 1e-9 && e.curve.radius().is_some() {
+            // A start that is there but for its last digits stays, so that a file written
+            // again has the same circle.
+            let away = |t: f64| unit(sub(e.curve.point(t), f.o));
+            if start.min(turn - start) > 1e-12
+                && let [Some(x), Some(y)] = [away(start), away(start + 0.25 * turn)]
+            {
+                let f = Frame { x, y, ..*f };
+                e.curve = std::sync::Arc::new(Curve::Ellipse { f, a: *a, b: *b });
+            }
+            e.range = [0.0, turn];
+            continue;
+        }
         if start > 1e-6 && start < turn - 1e-6 || start.abs() <= 0.0 {
             e.range = [start, start + span];
             continue;
@@ -1997,15 +2014,19 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         };
         out.add(&format!("{kind}('',{})", ids(&own)))
     };
+    let [name, product] = names(&solid.name);
     let mut solids = Vec::new();
     if solid.sheet {
         let shells: Vec<u64> = (0..shells.len()).map(|i| shell(&mut out, i)).collect();
-        solids.push(out.add(&format!("SHELL_BASED_SURFACE_MODEL('',{})", ids(&shells))));
+        solids.push(out.add(&format!(
+            "SHELL_BASED_SURFACE_MODEL({name},{})",
+            ids(&shells)
+        )));
     }
     for (outer, inner) in &outers {
         let whole = shell(&mut out, *outer);
         if inner.is_empty() {
-            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP('',#{whole})")));
+            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP({name},#{whole})")));
         } else {
             let inner: Vec<u64> = inner
                 .iter()
@@ -2014,7 +2035,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
                     out.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
                 })
                 .collect();
-            solids.push(out.add(&format!("BREP_WITH_VOIDS('',#{whole},{})", ids(&inner))));
+            solids.push(out.add(&format!("BREP_WITH_VOIDS({name},#{whole},{})", ids(&inner))));
         }
     }
     let kind = if solid.sheet {
@@ -2028,7 +2049,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering_mim_lf',2020,#{app})"
     ));
     let mechanical = out.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = out.add(&format!("PRODUCT('part','part','',(#{mechanical}))"));
+    let product = out.add(&format!("PRODUCT({product},{product},'',(#{mechanical}))"));
     let formation = out.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
     let design = out.add(&format!(
         "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
@@ -2050,7 +2071,20 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     })
 }
 
-/// Whether a point is where a surface's angle has no value.
+/// The names of a body's solid and of its product as strings of the file. The one stands
+/// in for the other, and a product has to have a name.
+fn names(name: &super::solid::Name) -> [String; 2] {
+    let first = |own: &str, other: &str, last: &str| {
+        let found = [own, other, last].into_iter().find(|text| !text.is_empty());
+        let text = crate::assembly::encode(found.unwrap_or_default());
+        format!("'{}'", text.replace('\'', "''"))
+    };
+    [
+        first(&name.solid, &name.product, ""),
+        first(&name.product, &name.solid, "part"),
+    ]
+}
+
 /// The boundaries of a face in the order they are listed in the file, each
 /// with its place among the face's boundaries.
 ///
@@ -2210,6 +2244,57 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
 mod tests {
     use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    /// A whole circle has its corner at its own start in the file, and keeps the way it
+    /// goes. An arc, and an ellipse that is no circle, keep their curves.
+    #[test]
+    fn a_whole_circle_starts_at_its_corner() {
+        let turn = std::f64::consts::TAU;
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], None).unwrap();
+        let solid = |b: f64, start: f64, span: f64| {
+            let curve = Curve::Ellipse { f, a: 5.0, b };
+            let corner = |t: f64| Vertex {
+                p: curve.point(t),
+                tol: 1e-7,
+            };
+            Solid {
+                vertices: vec![corner(start), corner(start + span)],
+                edges: vec![Edge {
+                    ends: if span < turn { [0, 1] } else { [0, 0] },
+                    range: [start, start + span],
+                    tol: 1e-7,
+                    curve: std::sync::Arc::new(curve),
+                }],
+                ..Solid::default()
+            }
+        };
+        for start in [
+            0.0,
+            1e-9,
+            1.0,
+            0.75 * turn,
+            0.75 * turn - 3.0 * turn,
+            turn - 1e-9,
+        ] {
+            let (own, put) = (
+                solid(5.0, start, turn),
+                in_first_turn(&solid(5.0, start, turn)),
+            );
+            assert_eq!(put.edges[0].range, [0.0, turn], "{start}");
+            for part in [0.0, 0.1, 0.5, 0.9] {
+                let [a, b] = [(&own, start), (&put, 0.0)]
+                    .map(|(s, from)| s.edges[0].curve.point(from + part * turn));
+                assert!(dist(a, b) < 1e-13 * 100.0, "{start} {part}: {a:?} {b:?}");
+            }
+            let again = in_first_turn(&put);
+            assert_eq!(*again.edges[0].curve, *put.edges[0].curve, "{start}");
+        }
+        for (b, span) in [(5.0, 1.0), (4.0, turn)] {
+            let (own, put) = (solid(b, 1.0, span), in_first_turn(&solid(b, 1.0, span)));
+            assert_eq!(put.edges[0].range, own.edges[0].range);
+            assert_eq!(*put.edges[0].curve, *own.edges[0].curve);
+        }
+    }
 
     /// A square face whose one edge is loose and lies past the side of its patch, as in
     /// public part 00000866. The patch is written long enough to hold it.

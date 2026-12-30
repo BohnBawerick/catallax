@@ -87,6 +87,28 @@ impl Face {
     }
 }
 
+/// What a body is called. Its solid and its product may have names of their own.
+/// Either is empty where nothing gives it one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Name {
+    pub solid: String,
+    pub product: String,
+}
+
+impl Name {
+    /// One name for the solid and its product.
+    pub fn both(name: &str) -> Self {
+        Self {
+            solid: name.to_owned(),
+            product: name.to_owned(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.solid.is_empty() && self.product.is_empty()
+    }
+}
+
 /// A solid of one or more separate shells.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Solid {
@@ -103,6 +125,8 @@ pub(crate) struct Solid {
     /// The faces are a sheet and bound no solid, whether or not they close. A sheet is
     /// only ever read and written: no edit takes one.
     pub sheet: bool,
+    /// What its file calls it.
+    pub name: Name,
 }
 
 /// Where a point is on a face.
@@ -1451,6 +1475,9 @@ impl Solid {
         if self.unsure.is_none() {
             self.unsure.clone_from(&other.unsure);
         }
+        if self.name.is_empty() {
+            self.name.clone_from(&other.name);
+        }
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -1484,6 +1511,7 @@ impl Solid {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
             unsure: self.unsure.clone(),
             sheet: self.sheet,
+            name: self.name.clone(),
             vertices: self
                 .vertices
                 .iter()

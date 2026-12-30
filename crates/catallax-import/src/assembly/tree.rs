@@ -740,6 +740,20 @@ impl Tree {
         Ok(found)
     }
 
+    /// The name of the product that a representation item is the shape of, or its number
+    /// where it has no name.
+    pub(crate) fn product_of(&self, graph: &Graph, item: u64) -> Option<String> {
+        let holds =
+            |id: &u64| representation(graph, *id).is_some_and(|(own, _)| own.contains(&item));
+        let named = |own: &Definition| {
+            let mut texts = [&own.name, &own.number].into_iter().flatten();
+            texts.find(|text| !text.is_empty()).cloned()
+        };
+        let mut homes = (self.definitions.values())
+            .filter(|definition| definition.representations.iter().any(holds));
+        homes.find_map(named)
+    }
+
     /// The representations a definition shows without another: its own and those
     /// placed inside it.
     pub(crate) fn within(&self, graph: &Graph, definition: u64) -> BTreeSet<u64> {

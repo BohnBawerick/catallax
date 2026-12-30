@@ -6,7 +6,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
     NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
 };
-use catallax_import::tolerant::edit::{Published, write_fitted};
+use catallax_import::tolerant::edit::{Published, write_fitted_as};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_topology::numerical::{self, NumericalOptions};
@@ -223,7 +223,7 @@ fn follow(
             };
             Ok(answered(publish(
                 Admitted::hole(built),
-                recipe.result.as_str(),
+                [recipe.result.as_str(), &recipe.name],
                 &tolerance,
                 out,
                 dec,
@@ -394,7 +394,7 @@ fn publish_sweep_definition(
     };
     publish(
         admitted,
-        &definition.name,
+        [&definition.name; 2],
         tolerance,
         out,
         &mut dec,
@@ -428,7 +428,7 @@ fn publish_saved_recipe(
     };
     publish(
         admitted,
-        &result,
+        [&result; 2],
         &tolerance,
         out,
         &mut dec,
@@ -465,7 +465,7 @@ fn publish_recipe(
     let tolerance = capped_tolerance(&admitted.body, export_tolerance);
     publish(
         admitted,
-        recipe.result.as_str(),
+        [recipe.result.as_str(), &recipe.name],
         &tolerance,
         out,
         dec,
@@ -540,13 +540,14 @@ fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
     Err(error)
 }
 
-/// The file of a fitted body ([`write_fitted`]), checked before it is given out.
+/// The file of a fitted body ([`write_fitted_as`]), checked before it is given out.
 pub(crate) fn fitted_file(
     body: &numerical::NumericalBody,
+    name: &str,
     within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
-    let file = write_fitted(body, within, dec)?;
+    let file = write_fitted_as(body, name, within, dec)?;
     catallax_step::check_seams(&file.bytes)?;
     Ok(file)
 }
@@ -570,9 +571,10 @@ enum Publication {
     New,
 }
 
+/// Publishes a body, given the step it is the result of and what its file calls it.
 fn publish(
     admitted: Admitted,
-    result: &str,
+    [result, name]: [&str; 2],
     tolerance: &Rational,
     out: &Path,
     dec: &mut Decider,
@@ -586,7 +588,7 @@ fn publish(
     } = admitted;
     let admitted_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
-    let file = fitted_file(&body, Some(tolerance), dec);
+    let file = fitted_file(&body, name, Some(tolerance), dec);
     span.finish(dec, file.as_ref().err(), None);
     let file = match file {
         Ok(file) => file,
@@ -721,7 +723,7 @@ pub(crate) fn embedded_exact(
             },
             dec,
         )?;
-        let file = fitted_file(&embedded, None, dec)?;
+        let file = fitted_file(&embedded, &recipe.name, None, dec)?;
         Ok((embedded, file))
     };
     let built = if catallax_numbers::operation_budget_active() {
@@ -869,7 +871,7 @@ fn publish_swept(
     match admitted {
         Ok(admitted) => publish(
             admitted,
-            recipe.result.as_str(),
+            [recipe.result.as_str(), &recipe.name],
             tolerance,
             out,
             dec,
@@ -970,7 +972,7 @@ fn publish_explicit_recipe(
         RecipeBuild::Standard(Ok(HoleEvaluation::Numerical(built))) => {
             return publish(
                 Admitted::hole(*built),
-                recipe.result.as_str(),
+                [recipe.result.as_str(), &recipe.name],
                 tolerance,
                 out,
                 dec,
@@ -983,7 +985,7 @@ fn publish_explicit_recipe(
     match admit_exact(recipe, *built, tolerance, dec) {
         Ok(admitted) => publish(
             admitted,
-            recipe.result.as_str(),
+            [recipe.result.as_str(), &recipe.name],
             tolerance,
             out,
             dec,

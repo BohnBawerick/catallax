@@ -1396,6 +1396,44 @@ fn a_seam_runs_up_to_the_pole_of_a_large_ball() {
     }
 }
 
+/// A changed part is written under the name of its recipe, and one that is only opened
+/// under the name it came with.
+#[test]
+fn a_part_is_written_under_its_own_name() {
+    let part = part(SAMPLED);
+    let holds = |file: &[u8], name: &str| {
+        let text = std::str::from_utf8(file).unwrap();
+        for entity in [
+            format!("PRODUCT('{name}','{name}',"),
+            format!("MANIFOLD_SOLID_BREP('{name}',"),
+        ] {
+            assert!(text.contains(&entity), "{entity}");
+        }
+    };
+    let opened = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    holds(&opened.bytes, "block with bore");
+    let strip = |op: &str, size: &str| json!({"id": op, "op": op, "body": "part", "edges": edge(SAMPLED_FACES), size: "1"});
+    for steps in [
+        vec![strip("chamfer", "distance")],
+        vec![strip("fillet", "radius")],
+        vec![
+            block("tool", [-2, -9, 4], [4, 3, 3]),
+            boolean("cut", "subtract", "part", "tool"),
+        ],
+    ] {
+        let mut recipe = part.recipe(&steps);
+        recipe.name = "Cover plate".into();
+        let files = ImportFiles::from([(part.sha256.clone(), part.bytes)]);
+        let opened = OpenedFiles::from([(part.sha256.clone(), Arc::clone(&part.opened))]);
+        let mut dec = Decider::default();
+        let built = evaluate_outcome_with_opened(&recipe, None, &files, &opened, &mut dec);
+        let Ok(EvaluationOutcome::Tolerant(result)) = built else {
+            panic!("{built:?}");
+        };
+        holds(result.step_bytes().unwrap(), "Cover plate");
+    }
+}
+
 /// A strip that breaks into a hollow leaves the same body as the hollow cut
 /// after it.
 #[test]

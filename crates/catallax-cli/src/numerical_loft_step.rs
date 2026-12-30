@@ -140,7 +140,7 @@ pub(crate) fn evaluate(
         })?;
         failed_stage = "numerical-step-payload";
         file = Some(measured(failed_stage, recipe, dec, |dec| {
-            fitted_file(&body, None, dec)
+            fitted_file(&body, &recipe.name, None, dec)
         })?);
         Ok(body)
     });

@@ -27,9 +27,9 @@
 //! a closed surface represented with coincident seam boundaries.
 //!
 //! Ball operations share a fresh deterministic budget for each property.
-//! Integral subdivision and precision refine independently. After three rounds of equal
-//! panels along a trace only the wide ones are halved, so that one sharp bend does not
-//! spend the allowance of the whole boundary. The last certified
+//! Integral subdivision and precision refine independently. Only the wide panels
+//! along a trace are halved, so that one sharp bend does not spend the allowance of the
+//! whole boundary. The last certified
 //! integral enclosure survives exhaustion, with a width mark for each unmet property.
 //! Independent spline contributions can run on separate threads. Each attempt
 //! admits their work and adds their enclosures in the original face order.

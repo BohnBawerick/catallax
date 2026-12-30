@@ -756,6 +756,12 @@ fn refine(
     dec: &mut Decider,
 ) -> Answered<Vec<Enclosure>> {
     let policy = *dec.policy();
+    // Whether every face halves its own panels where they are wide.
+    let halved = prepared.iter().all(|face| match face {
+        Prepared::Curved(face) => face.torus.is_none() && !face.sections,
+        Prepared::PlanarArea { .. } => true,
+        _ => false,
+    });
     let mut best = None;
     let mut remaining = work;
     let mut depth = 0u32;
@@ -1034,6 +1040,9 @@ fn refine(
                     let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
                     tensor_depth[axis] += 1;
                     depth += 1;
+                } else if halved && depth == 0 {
+                    // The next round halves the panels that split.
+                    depth = 1;
                 } else if !split_precision && working_precision < policy.max_precision_bits {
                     working_precision = working_precision
                         .saturating_mul(2)
@@ -1541,11 +1550,8 @@ pub(crate) fn trace_panel(
 /// How many times a trace panel may halve where its section jets refuse.
 pub(crate) const SECTION_SPLITS: u32 = 16;
 
-/// The last round in which every trace piece is cut into equal panels, 2^depth of
-/// them. The rounds after it halve only the wide ones.
-const EQUAL_PANELS: u32 = 2;
-
-/// The panels along a face's traces, once equal ones are not enough.
+/// The panels along a face's traces. The first round has one to each piece, and the
+/// rounds after it halve only the wide ones.
 ///
 /// Where an edge bends sharply, as it does beside the tip of a cone, the panels there
 /// have to be a thousand times shorter than elsewhere. Cutting all of them alike
@@ -1569,31 +1575,27 @@ struct Panel {
 }
 
 impl Panels {
-    fn cut(&mut self, face: &Curved<'_>, first: bool, depth: u32) {
+    fn cut(&mut self, face: &Curved<'_>, first: bool) {
         for (boundary, arcs) in face.boundaries.iter().enumerate() {
             for (at, arc) in arcs.iter().enumerate().filter(|(_, arc)| arc.traced(first)) {
                 for (piece, own) in arc.trace.iter().flat_map(|t| t.pieces()).enumerate() {
                     let (lo, hi) = own.range();
-                    let step = (&hi - &lo).mul_pow2(-i64::from(depth));
-                    for i in 0..1_i64 << depth {
-                        let from = &lo + &(&step * &Rational::from_i64(i));
-                        self.list.push(Panel {
-                            boundary,
-                            arc: at,
-                            piece,
-                            range: [from.clone(), &from + &step],
-                            values: None,
-                            quadrature: false,
-                        });
-                    }
+                    self.list.push(Panel {
+                        boundary,
+                        arc: at,
+                        piece,
+                        range: [lo, hi],
+                        values: None,
+                        quadrature: false,
+                    });
                 }
             }
         }
     }
 
     /// Halves the wide panels until none is wider than this round asks, against
-    /// what all of them come to: 2^-40 in the first round after the equal ones, and
-    /// 2^-20 less in each one after that.
+    /// what all of them come to: 2^-40 in the second round, and 2^-20 less in each one
+    /// after that.
     fn refine(
         &mut self,
         face: &Curved<'_>,
@@ -1603,7 +1605,7 @@ impl Panels {
     ) -> Result<(), Stop> {
         if self.list.is_empty() {
             let first = std::ptr::eq(compiled, &face.compiled[0]);
-            self.cut(face, first, EQUAL_PANELS);
+            self.cut(face, first);
         }
         if self.precision != work.precision {
             self.precision = work.precision;
@@ -1611,11 +1613,15 @@ impl Panels {
                 panel.values = None;
             }
         }
-        let share = 0.5_f64.powi(20 * (depth - EQUAL_PANELS + 1) as i32);
+        let share = 0.5_f64.powi(20 * (depth as i32 + 1));
         // A round of equal panels would have made twice as many as there are.
         let most = 3 * self.list.len() + 256;
-        // Another pole may serve a sphere where this one has no enclosure.
-        let passes = if compiled.sphere { 12 } else { 48 };
+        let passes = match depth {
+            0 => 0,
+            // Another pole may serve a sphere where this one has no enclosure.
+            _ if compiled.sphere => 12,
+            _ => 48,
+        };
         for pass in 0..=passes {
             for panel in self.list.iter_mut().filter(|panel| panel.values.is_none()) {
                 let arc = &face.boundaries[panel.boundary][panel.arc];
@@ -1757,7 +1763,7 @@ fn integrate_face(
         sums = full.unwrap();
     } else {
         let count = 1u64.checked_shl(depth).ok_or(Stop::Budget)?;
-        let adapted = !rectangle && !face.sections && depth > EQUAL_PANELS;
+        let adapted = !rectangle && !face.sections;
         for boundary in &face.boundaries {
             for arc in boundary {
                 if let Some(exact) = &arc.exact {

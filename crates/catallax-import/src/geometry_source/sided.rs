@@ -132,7 +132,7 @@ type Looked = (tolerant::TolerantBody, Option<edit::sides::Sides>);
 /// has by default. It is a number and no share of what is left, so that reading a file
 /// costs the same whatever the request has. What does not fit is looked at when the body
 /// is weighed.
-const WORK: u64 = n::DEFAULT_WORK / 40;
+pub(crate) const WORK: u64 = n::DEFAULT_WORK / 40;
 
 /// The source entity that a name such as `#12` gives.
 fn number(name: &str) -> Option<EntityId> {
@@ -176,6 +176,12 @@ impl ParsedStep {
     /// Whoever proves or weighs it looks at the body it takes.
     pub(crate) fn sides_unread(&self, solid: EntityId) -> bool {
         self.too_much(solid) || self.source.marks.open.contains(&solid)
+    }
+
+    /// Whether the edges of a body close only once it is sewn, so that nothing could tell
+    /// yet how its faces lie.
+    pub(crate) fn closes_once_sewn(&self, solid: EntityId) -> bool {
+        self.source.marks.open.contains(&solid)
     }
 
     fn too_much(&self, solid: EntityId) -> bool {

@@ -613,6 +613,7 @@ pub(super) fn prism(ends: &[Vec<V>; 2]) -> Option<Solid> {
             points: Vec::new(),
             origins: Vec::new(),
             tol: 0.0,
+            moved: 0.0,
             body: 0,
         });
         Some(())

@@ -219,6 +219,12 @@ pub(super) fn cut(
                     });
                     ranges[0][usize::from(left.forward)] = parameters[0];
                     ranges[1][usize::from(!right.forward)] = parameters[1];
+                    // The part may have its corner where it was written.
+                    let moved = norm(subtract(point.point_mm, state.vertices[vertex].point_mm));
+                    let known = &mut body.vertices[vertex].moved_mm;
+                    *known = Rational::from_f64_exact(moved)
+                        .expect("finite intersection")
+                        .max(known.clone());
                     body.vertices[vertex].source.point = point
                         .point_mm
                         .map(|v| Rational::from_f64_exact(v).expect("finite intersection"));

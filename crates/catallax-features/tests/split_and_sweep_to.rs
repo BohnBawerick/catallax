@@ -90,7 +90,10 @@ fn volume_of(solid: &EditSolid) -> f64 {
 /// The volume of a result, which reads again from the file it is saved as.
 fn volume(steps: &[Value]) -> f64 {
     let built = build(steps).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(built.tolerance_mm().to_f64_nearest() < 1e-4);
+    // One corner of the block is written 0.003 mm off its flats. What has none of its
+    // three faces is known better.
+    let known = built.tolerance_mm().to_f64_nearest();
+    assert!(known < 1e-4 || (0.003..0.0031).contains(&known), "{known}");
     assert!(built.face_origins().values().all(|own| !own.is_empty()));
     let again = opened(built.step_bytes().unwrap());
     assert_eq!(again.bodies().len(), built.opened().bodies().len());
@@ -272,6 +275,8 @@ fn a_profile_goes_up_to_a_flat_face() {
         up_to("profile", ["0", "0", "1"], TOP),
     ];
     near(volume(&boss), 90.0);
+    // It ends on the top, which has the corner that was moved.
+    assert!(build(&boss).unwrap().tolerance_mm().to_f64_nearest() >= 0.003);
     let [profile, sweep] = boss;
     near(volume(&[profile, sweep, with_part("union")]), WHOLE + 36.0);
     // Down from the top to the base, and along a slant.

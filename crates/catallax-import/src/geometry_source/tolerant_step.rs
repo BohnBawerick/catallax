@@ -9,9 +9,10 @@ use catallax_numbers::{Decider, Rational, Refusal};
 use super::ParsedStep;
 use crate::part21::{Entity, Graph, Param};
 
+/// What is written, with how far healing moved a corner of it, in the file's length unit.
 pub(crate) enum StepGraphKind {
-    Native,
-    Selected,
+    Native(Option<f64>),
+    Selected(Option<f64>),
 }
 
 impl ParsedStep {
@@ -34,17 +35,23 @@ impl ParsedStep {
         let ids = ids.unwrap_or_else(|| self.graph.keys().chain(changes.keys()).copied().collect());
         let mut output = String::with_capacity(evidence_json.len() + ids.len() * 80);
         output.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((");
-        let (description, file_name) = match kind {
-            StepGraphKind::Native => (
+        let (description, file_name, moved) = match kind {
+            StepGraphKind::Native(moved) => (
                 "CATALLAX TOLERANT: sampled native B-rep, not certified; per-entity millimetre tolerances and repair/check record: CATALLAX_REPORT_JSON comments",
                 "catallax-tolerant.step",
+                moved,
             ),
-            StepGraphKind::Selected => (
+            StepGraphKind::Selected(moved) => (
                 "CATALLAX SELECTED BODY DOCUMENT: retained source occurrences and separately labelled selected body exports; CATALLAX_REPORT_JSON comments",
                 "catallax-selected.step",
+                moved,
             ),
         };
         quoted(&mut output, description);
+        if let Some(moved) = moved {
+            output.push(',');
+            quoted(&mut output, &crate::recorded::moved_note(moved));
+        }
         output.push_str("),'2;1');\nFILE_NAME(");
         quoted(&mut output, file_name);
         output.push_str(",'',(''),(''),'Catallax','Catallax','');\nFILE_SCHEMA((");

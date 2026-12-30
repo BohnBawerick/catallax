@@ -1193,7 +1193,7 @@ fn regions(
         (d.piece, Arc::clone(&p.curve), p.range)
     });
     let sides = darts.iter().map(|d| d.side()).collect();
-    let corners = |piece: usize| pieces[piece].ends;
+    let corners = |piece: usize| pieces[piece].ends.map(|v| (v, vertices[v].tol));
     let chart = Arc::new(Chart::new(
         &read.solid.faces[face],
         used,

@@ -322,7 +322,10 @@ impl<'a> Read<'a> {
                 (u.edge, Arc::clone(&e.curve), e.range)
             });
             let sides = uses().map(|u| (u.edge, u.forward)).collect();
-            let corners = |edge: usize| self.solid.edges[edge].ends;
+            let corners = |edge: usize| {
+                let ends = self.solid.edges[edge].ends;
+                ends.map(|v| (v, self.solid.vertices[v].tol))
+            };
             Chart::new(
                 &self.solid.faces[face],
                 pieces,

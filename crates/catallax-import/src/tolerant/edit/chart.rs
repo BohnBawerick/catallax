@@ -306,7 +306,7 @@ impl Chart {
         face: &Face,
         pieces: impl Iterator<Item = (usize, Arc<Curve>, [f64; 2])>,
         sides: BTreeSet<Side>,
-        corners: &dyn Fn(usize) -> [usize; 2],
+        corners: &dyn Fn(usize) -> [(usize, f64); 2],
         loose: &dyn Fn(usize) -> f64,
         visits: &Visits,
     ) -> Self {
@@ -419,18 +419,21 @@ impl Chart {
             .fetch_add(read, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Leads the ends of pieces that share a corner to one place, by a chord from each.
-    /// They may miss each other by any amount: a file says that they meet, and no more.
-    /// Where they did not, a path would slip through between them. The pieces themselves
-    /// stay where they are, so nothing gets less sure than it was.
-    fn close(&mut self, corners: &dyn Fn(usize) -> [usize; 2]) {
-        let mut held: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    /// Brings the ends of pieces that share a corner together, or a path would slip through
+    /// between them. They may miss each other by as much as the corner is loose, and then
+    /// each ends at the corner, as sure as that is. In a careless file they miss it by
+    /// more: a file says that they meet, and no more. There a chord leads from each to the
+    /// corner, and the pieces stay where they are, as sure as they were.
+    fn close(&mut self, corners: &dyn Fn(usize) -> [(usize, f64); 2]) {
+        let mut held: BTreeMap<usize, (f64, Vec<(usize, usize)>)> = BTreeMap::new();
         for id in self.rows.keys() {
-            for (end, corner) in corners(*id).into_iter().enumerate() {
-                held.entry(corner).or_default().push((*id, end));
+            for (end, (corner, tol)) in corners(*id).into_iter().enumerate() {
+                let own = held.entry(corner).or_default();
+                own.0 = own.0.max(tol);
+                own.1.push((*id, end));
             }
         }
-        for ends in held.into_values() {
+        for (tol, ends) in held.into_values() {
             let at = |(id, end): (usize, usize)| {
                 let row = &self.rows[&id].at;
                 if end == 0 { row[0] } else { row[row.len() - 1] }
@@ -451,6 +454,12 @@ impl Chart {
                 .collect();
             for ((id, end), uv) in ends {
                 let row = self.rows.get_mut(&id).expect("a piece of the chart");
+                if off <= 2.0 * tol + 1e-6 {
+                    let k = if end == 0 { 0 } else { row.at.len() - 1 };
+                    row.at[k] = uv;
+                    row.off = row.off.max(off);
+                    continue;
+                }
                 // The chord has no length in the piece's own parameter.
                 let k = if end == 0 { 0 } else { row.at.len() };
                 let t = row.t[k.min(row.t.len() - 1)];
@@ -1414,7 +1423,7 @@ mod tests {
             (u.edge, Arc::clone(&e.curve), e.range)
         });
         let sides = uses().map(|u| (u.edge, u.forward)).collect();
-        let corners = |edge: usize| solid.edges[edge].ends;
+        let corners = |edge: usize| solid.edges[edge].ends.map(|v| (v, solid.vertices[v].tol));
         let loose = |edge: usize| solid.edges[edge].tol;
         Chart::new(&solid.faces[face], pieces, sides, &corners, &loose, visits)
     }
@@ -1516,7 +1525,7 @@ mod tests {
             }
             let corners = |piece: usize| {
                 let (edge, k) = (piece / CUTS, piece % CUTS);
-                [k, (k + 1) % CUTS].map(|k| CUTS * edge + k)
+                [k, (k + 1) % CUTS].map(|k| (CUTS * edge + k, 1e-9))
             };
             let sides = mine.iter().copied().collect();
             let visits = Visits::default();

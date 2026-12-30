@@ -9,7 +9,7 @@ use catallax_features::{
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
 };
 use catallax_import::direct::{DirectSolid, Edit};
-use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened};
+use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened, write_opened};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
@@ -5947,11 +5947,8 @@ fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
                 };
                 holds(&opened);
                 moved += opened.bodies()[0].changes().len();
-                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
-                    panic!("{name}");
-                };
-                let copy = import.export_body(body, &mut Decider::default()).unwrap();
-                holds(&open(&copy.into_bytes()));
+                let copy = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+                holds(&open(&copy.bytes));
             }
         }
     }
@@ -5966,11 +5963,9 @@ fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
 fn corners_that_pass_each_other_on_a_rim_add_no_turn() {
     let part = part(include_bytes!("fixtures/cone-corner-past-its-seam.step"));
     let volume = std::f64::consts::PI * 144.0 * 25.0 / 3.0 * 0.75;
-    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
-        panic!("{:?}", part.opened.bodies()[0]);
-    };
-    let copy = import.export_body(body, &mut Decider::default()).unwrap();
-    let copy = copy.into_bytes();
+    assert_eq!(part.opened.bodies()[0].tier(), Tier::TolerantSolid);
+    let copy = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    let copy = copy.bytes;
     let dec = &mut Decider::default();
     let (sha, step) = (
         catallax_import::sha256_hex(&copy),
@@ -6062,8 +6057,8 @@ fn a_cut_may_be_level_with_a_flat_written_to_few_digits() {
     }
     // A copy of the part as it was opened knows it too, though its own corners are where
     // its flats meet.
-    let copy = import.export_body(body, &mut Decider::default()).unwrap();
-    holds("a copy", &again(&copy.into_bytes()), drawn);
+    let copy = write_opened(&part.opened, 0, &mut Decider::default()).unwrap();
+    holds("a copy", &again(&copy.bytes), drawn);
     // The same with the plane of the floor alone.
     for (keep, expected) in [("above", walls), ("below", floor)] {
         let split = json!({"id": "cut", "op": "split", "target": "part",

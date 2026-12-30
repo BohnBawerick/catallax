@@ -262,7 +262,7 @@ impl OpenedStep {
 
     /// A file that only the native admission has read. No body of it has an
     /// exact or a numerical model.
-    pub(super) fn of_native(native: admission::TolerantImport) -> Self {
+    pub fn of_native(native: admission::TolerantImport) -> Self {
         let step = StepId::new("part").expect("a step name");
         let (parsed, source) = native.shared();
         let mut bodies: Vec<_> = source
@@ -451,6 +451,21 @@ impl OpenedStep {
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
+    /// What the file measures its angles in. Finding that reads the whole file, however
+    /// many bodies there are.
+    fn angles(
+        &self,
+        parsed: &crate::geometry_source::ParsedStep,
+        dec: &mut Decider,
+    ) -> Result<&AngleUnit, Error> {
+        if let Some(angles) = self.angles.get() {
+            return Ok(angles);
+        }
+        let (_, _, contexts) = parsed.native_inventory(dec)?;
+        let angles = admission::source_angles(&contexts)?;
+        Ok(self.angles.get_or_init(|| angles))
+    }
+
     /// A body as its file declares it, before any repair.
     fn filled_from_source(
         &self,
@@ -461,15 +476,7 @@ impl OpenedStep {
         let parsed = self
             .parsed_source()
             .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
-        // Finding the unit reads the whole file, however many bodies there are.
-        let angles = match self.angles.get() {
-            Some(angles) => angles,
-            None => {
-                let (_, _, contexts) = parsed.native_inventory(dec)?;
-                let angles = admission::source_angles(&contexts)?;
-                self.angles.get_or_init(|| angles)
-            }
-        };
+        let angles = self.angles(parsed, dec)?;
         let body = self.source.bodies()[index].materialize(dec)?;
         let asked = super::filled::Asked {
             stated,
@@ -1270,12 +1277,10 @@ END-ISO-10303-21;
             let whole = open(&source, n::DEFAULT_WORK);
             let read = whole.read_work_used() + whole.native_admission_work_used();
             let short = open(&source, read + whole.checked_upgrade_work_used() / 2);
-            let Some(BodyView::Tolerant { import, body }) = short.body(0) else {
-                panic!("{:?}", short.bodies()[0]);
-            };
+            assert_eq!(short.bodies()[0].tier(), Tier::TolerantSolid);
             assert!(short.bodies()[0].proof_left());
-            let saved = import.export_body(body, &mut Decider::default()).unwrap();
-            let text = String::from_utf8(saved.into_bytes()).unwrap();
+            let saved = super::super::edit::write_opened(&short, 0, &mut Decider::default());
+            let text = String::from_utf8(saved.unwrap().bytes).unwrap();
             assert!(text.contains("SEAM_CURVE"));
             let mut again = open(&text, n::DEFAULT_WORK);
             if again.bodies()[0].proof_left() {

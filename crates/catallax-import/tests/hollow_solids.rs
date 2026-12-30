@@ -2,12 +2,11 @@
 #[path = "common/step_file.rs"]
 mod step_file;
 
-use catallax_import::tolerant::edit::write_fitted;
 use std::sync::Arc;
 
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::{EditSolid, write_fitted, write_opened};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_import::{Surface, numerical::ImportError};
 use catallax_measure::{Accuracy, volume};
@@ -247,18 +246,20 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
         let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
         assert_eq!(shells(&moved(&solid, 7, "0.5").unwrap()), [6, 6]);
     }
-    // A block in the hollow is a second piece. It opens and saves as the file
-    // has it, and no edit takes the two for one solid.
+    // A block in the hollow is a second piece. It is saved as a solid of its own, and no
+    // edit takes the two for one.
     let mut f = File::default();
     let mut faces = f.block(BLOCK, &|p| p, true);
     faces.extend(f.block(OTHER, &|p| p, false));
     faces.extend(f.block([[6.; 3], [8.; 3]], &|p| p, true));
     let opened = open(&f.solid(&faces));
-    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+    let Some(BodyView::Tolerant { .. }) = opened.body(0) else {
         panic!("{:?}", opened.first_refusal())
     };
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
-    assert!(!String::from_utf8_lossy(saved.bytes()).contains("BREP_WITH_VOIDS"));
+    let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    let text = String::from_utf8_lossy(&saved.bytes);
+    let count = |kind: &str| text.matches(kind).count();
+    assert_eq!([count("=BREP_WITH_VOIDS("), count("=MANIFOLD_SOLID_BREP(")], [1; 2]);
     let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
     assert!(moved(&solid, 0, "0.5").is_err());
 }

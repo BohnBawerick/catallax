@@ -1801,7 +1801,7 @@ pub(crate) fn paths(
 }
 
 /// Writes the solid's shells as solids of one part, each void in the solid
-/// round it.
+/// round it, or a sheet's as one surface model.
 pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result<Written, Refusal> {
     let (mut solid, sources) = ready(solid, true, dec)?;
     let longer = patches == Patches::Longer && lengthen(&mut solid, dec)?;
@@ -1820,7 +1820,11 @@ pub(super) fn rounding(solid: &Solid) -> f64 {
 /// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
 fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     let shells = solid.shells();
-    let outers = lumps(solid, &shells, dec)?;
+    let outers = if solid.sheet {
+        Vec::new()
+    } else {
+        lumps(solid, &shells, dec)?
+    };
     let rounding = rounding(solid);
     let tolerance = solid.tolerance() + rounding;
     let moved = solid.moved();
@@ -1985,10 +1989,19 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         )));
     }
     let shell = |out: &mut Text, i: usize| {
-        let faces: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
-        out.add(&format!("CLOSED_SHELL('',{})", ids(&faces)))
+        let own: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
+        let kind = if solid.sheet && !solid.closes(&shells[i]) {
+            "OPEN_SHELL"
+        } else {
+            "CLOSED_SHELL"
+        };
+        out.add(&format!("{kind}('',{})", ids(&own)))
     };
     let mut solids = Vec::new();
+    if solid.sheet {
+        let shells: Vec<u64> = (0..shells.len()).map(|i| shell(&mut out, i)).collect();
+        solids.push(out.add(&format!("SHELL_BASED_SURFACE_MODEL('',{})", ids(&shells))));
+    }
     for (outer, inner) in &outers {
         let whole = shell(&mut out, *outer);
         if inner.is_empty() {
@@ -2004,10 +2017,12 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
             solids.push(out.add(&format!("BREP_WITH_VOIDS('',#{whole},{})", ids(&inner))));
         }
     }
-    let shape = out.add(&format!(
-        "ADVANCED_BREP_SHAPE_REPRESENTATION('',{},#{context})",
-        ids(&solids)
-    ));
+    let kind = if solid.sheet {
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+    } else {
+        "ADVANCED_BREP_SHAPE_REPRESENTATION"
+    };
+    let shape = out.add(&format!("{kind}('',{},#{context})", ids(&solids)));
     let app = out.add("APPLICATION_CONTEXT('managed model based 3d engineering')");
     out.add(&format!(
         "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering_mim_lf',2020,#{app})"

@@ -1,7 +1,7 @@
 """One way to write a solid within a tolerance to STEP.
 
 crates/catallax-import/src/tolerant/edit/write.rs writes it, and reads its own
-file again. This check fails when the writer that it replaced comes back, or
+file again. This check fails when a writer that it replaced comes back, or
 when other code writes the record of such a file for itself.
 """
 
@@ -13,12 +13,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
 WRITER = "catallax-import/src/tolerant/edit/write.rs"
 
-GONE = ["catallax-step/src/numerical.rs", "catallax-step/src/numerical"]
+GONE = [
+    "catallax-step/src/numerical.rs",
+    "catallax-step/src/numerical",
+    "catallax-import/src/tolerant/admission/evidence.rs",
+    "catallax-import/src/tolerant/admission/index.rs",
+    "catallax-import/src/tolerant/admission/step.rs",
+    "catallax-import/src/tolerant/admission/step",
+]
 
-# Names of the writer that was replaced, and of what only it offered.
+# Names of the two writers that were replaced, and of what only they offered.
 NAMES = re.compile(
     r"\b(catallax_step::numerical|NumericalStepOptions|NumericalStepReport|NumericalSplineRounding|"
-    r"build_for_selection|check_written|audit_written|LengthScale|Receiver(?:Profile|Report|Feature))\b"
+    r"build_for_selection|check_written|audit_written|LengthScale|Receiver(?:Profile|Report|Feature)|"
+    r"NativeStepFile|ExportEvidence|export_body|standalone_body|StepGraphKind|source_unit_factors)\b"
 )
 # The first words of the record, as a file says them.
 RECORD = re.compile(r"FILE_DESCRIPTION\(\('catallax numerical")
@@ -43,7 +51,7 @@ class OneWriter(unittest.TestCase):
             for path in sorted(CRATES.glob("*/**/*.rs"))
             for match in NAMES.finditer(code(path))
         ]
-        self.assertEqual(found, [], "catallax_import::tolerant::edit::write_fitted writes a body")
+        self.assertEqual(found, [], "catallax_import::tolerant::edit writes a body: write_fitted and write_opened")
 
     def test_only_the_writer_writes_the_record(self):
         found = [place for place, text in sources() if RECORD.search(text)]
@@ -52,6 +60,7 @@ class OneWriter(unittest.TestCase):
     def test_it_sees_a_name_that_comes_back(self):
         self.assertTrue(NAMES.search("use catallax_step::numerical::{self, NumericalStepOptions};"))
         self.assertTrue(NAMES.search("artifact.check_written(&bytes, dec)?;"))
+        self.assertTrue(NAMES.search("import.export_body(body, &mut dec)"))
         self.assertFalse(NAMES.search("let written = write_fitted(&body, None, dec)?;"))
         self.assertTrue(RECORD.search("FILE_DESCRIPTION(('catallax numerical approximate;"))
 

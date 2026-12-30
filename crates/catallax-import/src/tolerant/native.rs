@@ -210,11 +210,6 @@ impl NativeSurface {
             period: turn(angles),
         })
     }
-    /// The centre and radius of a ball in millimetres, and the way of its axis.
-    pub(crate) fn ball(&self) -> Option<([f64; 3], f64, [f64; 3])> {
-        let (centre, radius, _) = self.plain.pole([0.0; 3])?;
-        Some((centre, radius, self.plain.axis()?))
-    }
     /// Whether the source surface's normal is against that of its u and v, as
     /// a face's own sense must be read: a trim can turn a surface over and
     /// keeps its parameters.

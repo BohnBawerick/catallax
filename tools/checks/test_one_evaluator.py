@@ -93,8 +93,6 @@ STAYS = {
     "catallax-shapes/src/spline_fillet/numerical.rs": ("steps on a rolling centre", "foot_gap"),
     # Steps from a known start on points of the one evaluator.
     "catallax-import/src/tolerant/admission/fit/crossing.rs": ("two edges", "intersection"),
-    "catallax-import/src/tolerant/admission/step/uv/band.rs": ("a rim's start", "rim_foot"),
-    "catallax-import/src/tolerant/admission/step/uv/fit.rs": ("between stations", "project"),
     "catallax-import/src/tolerant/edit/boolean.rs": ("where three surfaces meet", "meet"),
     "catallax-import/src/tolerant/edit/sheet.rs": ("where two strips meet", "meet"),
     "catallax-import/src/tolerant/edit/write.rs": ("an edge's copy", "trace"),

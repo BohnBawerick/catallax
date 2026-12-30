@@ -246,13 +246,17 @@ impl Kept {
         }
     }
 
-    /// Whether every body of the file reads back as a solid, with a side to each face.
-    fn solid(&self) -> bool {
+    /// Whether every body of the file reads back as `solid` is, a solid or a sheet, with a
+    /// side to each face.
+    fn is_as(&self, solid: &Solid) -> bool {
+        let kind = if solid.sheet {
+            BodyKind::Surface
+        } else {
+            BodyKind::Solid
+        };
         let of = |index: usize| match self.opened.body(index) {
-            Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Solid,
-            Some(BodyView::Tolerant { import, body }) => {
-                import.bodies()[body].kind() == BodyKind::Solid
-            }
+            Some(BodyView::Certified { model, body }) => model.body(body).kind == kind,
+            Some(BodyView::Tolerant { import, body }) => import.bodies()[body].kind() == kind,
             _ => false,
         };
         (0..self.opened.bodies().len())
@@ -1990,6 +1994,7 @@ fn read_bodies(
             import.source().mm_per_unit(),
             import.angles(),
         );
+        let sheet = import.bodies()[body].kind() == BodyKind::Surface;
         let body = import.bodies()[body].definition();
         let mut carriers = PlainReader::new(parsed, scale, angles);
         carriers.swap(std::mem::take(&mut held));
@@ -2004,7 +2009,7 @@ fn read_bodies(
                 .map_err(super::from_import)?;
         held = carriers.swap(Held::default());
         let (mut solid, sources) =
-            super::taken::taken_named(&filled.model, filled.body, &|_| Vec::new(), dec)?;
+            super::taken::taken_named(&filled.model, filled.body, sheet, &|_| Vec::new(), dec)?;
         let named: BTreeMap<_, _> = filled
             .faces
             .iter()
@@ -2042,7 +2047,8 @@ fn read_bodies(
         // A body whose faces are all copied from the one before is as it was.
         let names = body.shells().iter().flat_map(|shell| &shell.faces);
         let mut ids = names.map(|face| entity(&face.name));
-        if !ids.all(|id| id.is_some_and(|id| carried.contains(&id))) {
+        let known = ids.all(|id| id.is_some_and(|id| carried.contains(&id)));
+        if !solid.sheet && !known {
             solid.check_volume(dec)?;
         }
         measured.push(gaps);
@@ -2104,7 +2110,10 @@ fn judge_along(
     let Some(result) = result else {
         return judge_file(inputs, kind, sheet, None, dec);
     };
-    let solid = |found: &(_, Option<Kept>, _)| found.1.as_ref().is_some_and(Kept::solid);
+    let solid = |found: &(_, Option<Kept>, _)| {
+        let kept = found.1.as_ref();
+        kept.is_some_and(|kept| kept.is_as(result))
+    };
     judged_file(result, dec, solid, |file, patches, dec| {
         judge_file(inputs, kind, sheet, Some((&file, patches)), dec)
     })
@@ -2216,7 +2225,8 @@ fn judge_file(
 /// parameters, and lines through every shell and through faces all over it
 /// must find the file where the body is.
 pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
-    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+    let as_given = |kept: &Kept| kept.is_as(solid);
+    judged_file(solid, dec, as_given, |file, patches, dec| {
         let kept = written_file(solid, &file, dec)?;
         Ok(kept.of(&file, patches))
     })
@@ -2290,7 +2300,8 @@ pub(super) fn moved(
     parts: &[(Arc<Solid>, super::geom::Map)],
     dec: &mut Decider,
 ) -> Result<Kept, Refusal> {
-    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+    let as_given = |kept: &Kept| kept.is_as(solid);
+    judged_file(solid, dec, as_given, |file, patches, dec| {
         let kept = moved_file(solid, parts, &file, dec)?;
         Ok(kept.of(&file, patches))
     })
@@ -2311,8 +2322,10 @@ fn moved_file(
             file.faces.len()
         )));
     }
-    back.check_closed()
-        .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
+    if !solid.sheet {
+        back.check_closed()
+            .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
+    }
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
         .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
@@ -2416,7 +2429,10 @@ fn moved_file(
                 let mut faces: Vec<usize> = Vec::new();
                 for found in boxed {
                     asked += SEARCH;
-                    if read.nearest_on(found, p).gap <= near + back.edges[found].tol {
+                    // A border of a sheet is one in the file.
+                    if read.users[found].len() == from.users[edge].len()
+                        && read.nearest_on(found, p).gap <= near + back.edges[found].tol
+                    {
                         faces.extend(read.users[found].iter().map(|(face, _)| *face));
                     }
                 }
@@ -2448,13 +2464,48 @@ fn moved_file(
         fresh: &all,
     };
     let mut line = |p: V, way: V, dec: &mut Decider| {
-        along_line(&[&own], Kind::Unite, Some(result), p, way, dec).map(|told| told.is_some())
+        let told = if solid.sheet {
+            along_sheet([&own, &read], p, way, dec)?
+        } else {
+            along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?
+        };
+        Ok(told.is_some())
     };
     for shell in back.shells() {
         read_shell(&read, &shell, &mut line, dec)?;
     }
     read.charge(dec)?;
     Ok(kept)
+}
+
+/// Follows a line through a sheet and through what its file holds: it goes through both at
+/// the same places and to the same side. `None` where the line says nothing.
+fn along_sheet(
+    [own, back]: [&Read<'_>; 2],
+    o: V,
+    way: V,
+    dec: &mut Decider,
+) -> Result<Option<()>, Refusal> {
+    let mut passes = Vec::with_capacity(2);
+    for read in [own, back] {
+        let Some(found) = read.passes(o, way, f64::NEG_INFINITY, dec)? else {
+            return Ok(None);
+        };
+        passes.push((read, found));
+    }
+    let [wanted, found] = [&passes[0].1, &passes[1].1];
+    // Passes too near each other to tell apart have no order.
+    if super::check::between(&passes).len() + 1 != wanted.len() {
+        return Ok(None);
+    }
+    let side = |pass: &Pass| pass.lean > 0.0;
+    if !wanted.iter().map(side).eq(found.iter().map(side)) {
+        return Err(failed(format!(
+            "the written sheet is not where the body's is near {}",
+            place(o)
+        )));
+    }
+    Ok(Some(()))
 }
 
 /// How many faces of a body that is judged against itself a line is put

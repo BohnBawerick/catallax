@@ -26,6 +26,7 @@ use super::geom::{
     Curve, Patch, Profile, Surface, Uv, V, along, cross, dist, dot, mul, norm, on_axis, sub, unit,
 };
 use super::solid::{Edge, Place, Read, Solid, Use, Vertex, refuse, tangential, turn};
+use super::write::POLE;
 
 /// How a surface's parameters close: the period of each that comes back to
 /// its start, and the points that whole sides shrink to, each with the
@@ -560,11 +561,15 @@ struct Plan {
 impl Plan {
     /// Where a boundary of a turned line's face passes the end of the line, if that is
     /// nearer than the file will say it is known to. A reader takes the two ends of the
-    /// seam between them for one place then, and does not draw the face.
-    fn unsure_of_a_tip(&self, solid: &Solid) -> Option<V> {
-        let Surface::Revolution { .. } = &*self.surface else {
-            return None;
-        };
+    /// seam between them for one place then, and does not draw the face. On a patch it is
+    /// where an edge goes through the end without a corner there: its curve in the
+    /// parameters jumps along the side that is the pole.
+    fn unsure_of_a_tip(&self, solid: &Solid, read: &Read<'_>) -> Option<V> {
+        match &*self.surface {
+            Surface::Revolution { .. } => {}
+            Surface::Patch(_) => return self.crossed_tip(solid, read),
+            _ => return None,
+        }
         self.stretches.iter().find_map(|stretch| {
             let (tip, crossing) = match stretch.ends {
                 [None, Some(crossing)] => (stretch.range[0], crossing),
@@ -579,6 +584,26 @@ impl Plan {
                 .corner
                 .map_or_else(|| e.curve.point(c.t), |v| solid.vertices[v].p);
             (dist(self.surface.point(uv), p) <= solid.tolerance()).then_some(p)
+        })
+    }
+
+    fn crossed_tip(&self, solid: &Solid, read: &Read<'_>) -> Option<V> {
+        let tips = self.stretches.iter().flat_map(|stretch| {
+            let ends = stretch.ends.iter().zip(stretch.range);
+            ends.filter_map(|(end, along)| end.is_none().then_some(along))
+        });
+        let mut tips = tips.map(|along| {
+            let mut uv = [along; 2];
+            uv[self.way] = self.value;
+            self.surface.point(uv)
+        });
+        let edges = || solid.faces[self.face].loops.iter().flatten();
+        tips.find(|tip| {
+            edges().any(|side| {
+                let ends = solid.edges[side.edge].ends;
+                read.nearest_on(side.edge, *tip).gap < POLE
+                    && ends.iter().all(|v| dist(solid.vertices[*v].p, *tip) >= POLE)
+            })
         })
     }
 }
@@ -1217,7 +1242,7 @@ fn plans(solid: &Solid, way: usize, tips: bool, dec: &mut Decider) -> Result<Vec
             out.push(first);
             continue;
         }
-        if let Some(p) = first.unsure_of_a_tip(solid) {
+        if let Some(p) = first.unsure_of_a_tip(solid, &read) {
             return Err(untraced(
                 "a boundary passes the tip of a face more closely than the file gives the tip, so whether the face still has it is not sure",
                 p,

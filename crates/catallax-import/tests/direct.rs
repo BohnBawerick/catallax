@@ -48,9 +48,7 @@ fn max_x(solid: &DirectSolid) -> String {
             bytes
         }
         opened::BodyView::Numerical(body) => write_fitted(body, None, &mut dec).unwrap().bytes,
-        opened::BodyView::Tolerant { import, body } => {
-            import.export_body(body, &mut dec).unwrap().into_bytes()
-        }
+        opened::BodyView::Tolerant { .. } => solid.stated().expect("an edited body").bytes.clone(),
         _ => panic!("material required"),
     };
     let file = catallax_import::read_step_with_decider(&bytes, &dec).unwrap();

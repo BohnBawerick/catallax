@@ -4,7 +4,7 @@
 //! move takes a translation and, optionally, a turn before it: a point on the
 //! turning line, its direction and an angle in degrees.
 //! Each read/open, edit, and aggregate export has an explicit 100M work ceiling.
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_import::tolerant::edit::{write_fitted, write_opened};
 use catallax_import::{
     Surface,
     direct::{DirectSolid, Edit, Turn},
@@ -83,10 +83,11 @@ fn main() {
     let parse = |index: usize| Rational::parse(&args[index]).unwrap();
     let key = args[4].clone();
     let approximate_source = opened.bodies()[0].approximate();
+    let opened = std::sync::Arc::new(opened);
     let mut stage = "prepare";
     let (result, edit_work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
-        let before = DirectSolid::from_opened(std::sync::Arc::new(opened), 0, &mut dec)?;
+        let before = DirectSolid::from_opened(opened.clone(), 0, &mut dec)?;
         let prepare_work = current_operation_work().used;
         stage = "edit";
         save("prepared.json", &json!({"work":prepare_work}));
@@ -172,16 +173,10 @@ fn main() {
                     let file = write_fitted(body, None, &mut dec)?;
                     file.bytes.clone()
                 }
-                tolerant::opened::BodyView::Tolerant { import, body } => import
-                    .export_body(body, &mut dec)
-                    .map(|file| file.into_bytes())
-                    .map_err(|error| match error {
-                        tolerant::Error::Numerical(error) => error,
-                        other => catallax_numbers::Refusal::new(
-                            "direct.native-export",
-                            format!("{other:?}"),
-                        ),
-                    })?,
+                tolerant::opened::BodyView::Tolerant { .. } => match solid.stated() {
+                    Some(stated) => stated.bytes.clone(),
+                    None => write_opened(&opened, 0, &mut dec)?.bytes,
+                },
                 _ => unreachable!("the editor retains only admitted material"),
             };
             std::fs::write(out.join(name), &bytes).unwrap();

@@ -193,7 +193,7 @@ The same 17 files ran on main `c1ff99d88`, which holds the final form of the
 refuses is `#5957`, a quarter of a ball. Its edge `#48290` is an arc that
 passes through the ball's pole on its way. Since #1003 the export writes a
 curve in the ball's parameters for such an edge
-([fit.rs](../../crates/catallax-import/src/tolerant/admission/step/uv/fit.rs)).
+(`admission/step/uv/fit.rs`, a file that is gone since the one writer took over).
 Before, it left the edge to the reader, by the rule of #908. The angle has to
 turn by half a turn at the pole, and the curve written there jumps about
 instead. This cause is read from the code and the document. No run without that

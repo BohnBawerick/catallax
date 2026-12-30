@@ -6,7 +6,7 @@
 //! Observer metadata, serialization and disk I/O are outside numerical work;
 //! process time is bounded.
 
-use catallax_import::tolerant::edit::write_fitted;
+use catallax_import::tolerant::edit::{write_fitted, write_opened};
 use std::{
     io::{self, Write},
     path::Path,
@@ -69,30 +69,6 @@ fn bodies(opened: &OpenedStep) -> Vec<Value> {
     }).collect()
 }
 
-fn native_record(
-    native: &tolerant::admission::TolerantImport,
-    file: &tolerant::admission::NativeStepFile,
-    indices: impl ExactSizeIterator<Item = usize>,
-    kind: &str,
-) -> Value {
-    let mut bodies = Vec::with_capacity(indices.len());
-    let mut roots = Vec::with_capacity(indices.len());
-    for (written, index) in indices.enumerate() {
-        let solid = &native.bodies()[index];
-        let counts = solid.counts();
-        bodies.push(solid.source_index());
-        roots.push(json!({
-            "body":solid.source_index(), "name":solid.name(),
-            "parts":if solid.definition().declared_solid() {1} else {counts.shells},
-            "counts":{"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-            "tolerance_mm":solid.definition().maximum_tolerance_mm().to_f64_nearest(),
-            "entities":file.source_body_roots()[written],
-        }));
-    }
-    json!({"bodies":bodies,"kind":kind,"source_roots":roots,
-        "unit_factors":native.source_unit_factors(),"authority":"native_sampled","export_checks":file.checks()})
-}
-
 fn selected_record(file: &opened::SelectedStepFile) -> Value {
     let roots: Vec<_> = file.bodies().iter().map(|body| json!({
         "body":body.source_index,"name":format!("#{}",body.source_entity),
@@ -134,20 +110,16 @@ fn export(
             )))
         }
         BodyView::Tolerant { import, body } => {
-            let file = import.export_body(body, dec).map_err(native_error)?;
-            let record = native_record(import, &file, std::iter::once(body), "native_body");
-            Ok(Some((file.into_bytes(), record)))
+            let file = write_opened(opened, index, dec)?;
+            Ok(Some((
+                file.bytes,
+                json!({"bodies":[index],"kind":
+                if import.bodies()[body].kind() == BodyKind::Surface { "surface" } else { "solid" }}),
+            )))
         }
         // No exact/numerical B-rep was admitted, so there is no checked STEP
         // authority. Retained input bytes are separate from a body export.
         BodyView::Surfaces { .. } => Ok(None),
-    }
-}
-
-fn native_error(error: tolerant::Error) -> Refusal {
-    match error {
-        tolerant::Error::Numerical(error) => error,
-        other => Refusal::new("import.native-export", format!("{other:?}")),
     }
 }
 

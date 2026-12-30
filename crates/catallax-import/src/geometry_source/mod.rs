@@ -25,10 +25,7 @@ pub(crate) use mapping::{KnotReading, readable_knots};
 pub use parametric::{AngleUnit, CoordinateSpace, ParameterChart};
 pub use sided::{TurnedFace, UnsureSide};
 pub(crate) use sided::{WORK, face_name};
-pub(crate) use tolerant_step::{
-    StepGraphKind, Written, product_representations, step_extend_reachable, step_reachable,
-    write_instance,
-};
+pub(crate) use tolerant_step::{Written, product_representations, step_reachable, write_instance};
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
@@ -201,16 +198,6 @@ impl ParsedStep {
     /// Read one geometry declaration without replacing its wrappers or units.
     pub fn geometry(&self, id: EntityId, dec: &mut Decider) -> Result<Geometry, ImportRefusal> {
         decode::geometry(self, id, dec)
-    }
-
-    /// Whether an entity is a spline curve, without reading its numbers.
-    pub(crate) fn is_spline_curve(&self, id: EntityId) -> bool {
-        self.graph.get(&id).is_some_and(decode::is_spline_curve)
-    }
-
-    /// Whether an entity is a spline surface, without reading its numbers.
-    pub(crate) fn is_spline_surface(&self, id: EntityId) -> bool {
-        self.graph.get(&id).is_some_and(decode::is_spline_surface)
     }
 
     /// The coordinates of a point or the ratios of a direction as doubles,

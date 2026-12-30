@@ -700,6 +700,39 @@ pub fn write_fitted(
     .publish(dec)
 }
 
+/// Writes one body of an opened file, a solid or an open sheet, and opens it from the
+/// written bytes. The origin of each written face names the face of the source.
+pub fn write_opened(
+    opened: &OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let step = StepId::new("part").expect("a step name");
+    let origin = |key: &str| {
+        vec![Origin {
+            step: step.clone(),
+            role: Role::Imported { key: key.into() },
+        }]
+    };
+    let sheet = kind(opened, index) == Some(BodyKind::Surface);
+    let (mut solid, _) = if sheet {
+        whole_body(opened, index, true, &origin, dec)?
+    } else {
+        opened_body_named(opened, index, &origin, dec)?
+    };
+    if let Some(why) = solid.unsure {
+        return Err(refuse("tolerant.side-not-sure", why));
+    }
+    outline::rejoin(&mut solid, true)?;
+    let copies = Some(vec![(std::sync::Arc::new(solid.clone()), STILL)]);
+    EditSolid {
+        solid,
+        kept: None,
+        copies,
+    }
+    .publish(dec)
+}
+
 /// How much more than its widest gap a result may state: its corners have a tenth of room.
 const ROOM: f64 = 1.2;
 
@@ -758,30 +791,6 @@ pub fn weigh_opened(
     }
     let weight = solid.weigh(within, dec)?;
     Ok((weight, names.into_inner()))
-}
-
-/// Refuses to save a solid of a file that holds no volume. Where the faces of a body were
-/// looked at as its file was opened, they look out of it or nothing is said of it, and
-/// that is not asked again. The rest was too much work then.
-pub(super) fn check_volume(
-    import: &super::admission::TolerantImport,
-    index: usize,
-    dec: &mut Decider,
-) -> Result<(), super::Error> {
-    let body = &import.bodies()[index];
-    let id = body.name().strip_prefix('#').and_then(|id| id.parse().ok());
-    let looked =
-        body.sided().is_some() || !id.is_some_and(|id| import.parsed_source().sides_unread(id));
-    if looked || body.kind() != BodyKind::Solid {
-        return Ok(());
-    }
-    let read = import.filled(index, dec);
-    match read.and_then(|own| Ok(taken::taken(&own.model, own.body, &|_| Vec::new(), dec)?)) {
-        Ok(solid) => Ok(solid.check_volume(dec)?),
-        // What cannot be read here is written as the file has it.
-        Err(error) if super::native::control(&error) => Err(error),
-        Err(_) => Ok(()),
-    }
 }
 
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
@@ -907,19 +916,33 @@ fn opened_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    let sheet = match opened.body(index) {
-        Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
-        Some(BodyView::Tolerant { import, body }) => {
-            import.bodies()[body].kind() == BodyKind::Surface
-        }
-        _ => true,
-    };
-    if sheet {
+    if kind(opened, index) != Some(BodyKind::Solid) {
         return Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
         ));
     }
+    whole_body(opened, index, false, origin, dec)
+}
+
+/// What a body of an opened file is, where it was opened with a side to each edge.
+fn kind(opened: &OpenedStep, index: usize) -> Option<BodyKind> {
+    match opened.body(index)? {
+        BodyView::Certified { model, body } => Some(model.body(body).kind),
+        BodyView::Tolerant { import, body } => Some(import.bodies()[body].kind()),
+        _ => None,
+    }
+}
+
+/// One body of an opened file, a solid or a `sheet`, with which edge of the model each
+/// edge is, or is a part of.
+fn whole_body(
+    opened: &OpenedStep,
+    index: usize,
+    sheet: bool,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let filled = opened.solid(index, dec).map_err(from_import)?;
     let names: BTreeMap<_, _> = filled
         .faces
@@ -932,11 +955,15 @@ fn opened_body_named(
         order.borrow_mut().push(face);
         origin(names[&face])
     };
-    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, &named, dec)?;
+    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, sheet, &named, dec)?;
     let faces = filled.faces.iter().map(|(_, face)| *face);
     let moved: BTreeMap<FaceId, f64> = faces.zip(filled.moved.iter().copied()).collect();
     for (face, id) in solid.faces.iter_mut().zip(order.into_inner()) {
         face.moved = moved[&id];
+    }
+    if sheet {
+        // It bounds nothing, so neither side of it is material.
+        return Ok((solid, sources));
     }
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.

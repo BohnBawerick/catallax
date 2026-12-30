@@ -8,6 +8,7 @@ mod step_parts;
 mod step_ways;
 
 use catallax_import::sha256_hex;
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_mesh::{PreviewMesh, PreviewOptions, preview_step, preview_tolerant_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
@@ -77,10 +78,8 @@ fn drawn(source: &[u8], pose: &Pose) -> Result<(Bulk, Vec<u8>), String> {
     if !preview.omitted.is_empty() {
         return Err(format!("left out {:?}", preview.omitted));
     }
-    let written = import
-        .export_body(body, &mut dec)
-        .map_err(|refusal| format!("{refusal:?}"))?;
-    Ok((solid(&preview), written.into_bytes()))
+    let written = write_opened(&opened, 0, &mut dec).map_err(|refusal| format!("{refusal:?}"))?;
+    Ok((solid(&preview), written.bytes))
 }
 
 /// With `CATALLAX_STEP_WAYS` naming a folder, the files and what is written

@@ -100,6 +100,9 @@ pub(crate) struct Solid {
     /// Why it is not sure which side of a face is material, where it is not: a file whose
     /// marks do not agree and whose faces could bound more than one solid.
     pub unsure: Option<String>,
+    /// The faces are a sheet and bound no solid, whether or not they close. A sheet is
+    /// only ever read and written: no edit takes one.
+    pub sheet: bool,
 }
 
 /// Where a point is on a face.
@@ -1303,6 +1306,18 @@ impl Solid {
         }
     }
 
+    /// Whether every edge of a shell is used twice by its faces, once each way.
+    pub fn closes(&self, shell: &[usize]) -> bool {
+        let mut uses: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
+        for used in shell
+            .iter()
+            .flat_map(|face| self.faces[*face].loops.iter().flatten())
+        {
+            uses.entry(used.edge).or_default()[usize::from(used.forward)] += 1;
+        }
+        uses.values().all(|uses| *uses == [1, 1])
+    }
+
     /// Every edge is used twice, once each way, and every loop closes.
     pub fn check_closed(&self) -> Result<(), String> {
         let mut uses = vec![[0usize; 2]; self.edges.len()];
@@ -1468,6 +1483,7 @@ impl Solid {
         Self {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
             unsure: self.unsure.clone(),
+            sheet: self.sheet,
             vertices: self
                 .vertices
                 .iter()

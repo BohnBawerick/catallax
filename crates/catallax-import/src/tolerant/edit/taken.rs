@@ -238,6 +238,10 @@ fn one_side(
     }
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
+    let whole = |[low, high]: [f64; 2]| {
+        let middle = 0.5 * (low + high);
+        [middle - 0.5 * turn, middle + 0.5 * turn]
+    };
     let (Some(low), Some(high)) = (next(false), next(true)) else {
         let (mut held, mut last) = ([first; 2], first);
         for edge in edges {
@@ -247,15 +251,14 @@ fn one_side(
                 held = [held[0].min(last), held[1].max(last)];
             }
         }
-        let middle = 0.5 * (held[0] + held[1]);
-        return Ok([middle - 0.5 * turn, middle + 0.5 * turn]);
+        return Ok(whole(held));
     };
     for edge in &mut edges {
         let by = ((edge[2] - low.at) / turn).floor() * turn;
         *edge = edge.map(|v| v - by);
     }
     let ends = || edges.iter().flat_map(|edge| [edge[0], edge[4]]);
-    Ok([
+    let part = [
         ends()
             .filter(|v| low.holds(*v))
             .reduce(f64::min)
@@ -264,7 +267,14 @@ fn one_side(
             .filter(|v| high.holds(*v))
             .reduce(f64::max)
             .unwrap_or(high.at),
-    ])
+    ];
+    // One that touches the axis once is on it for a way at either end of its turn. A trim
+    // longer than the turn reads as what it is longer by.
+    Ok(if part[1] - part[0] > turn {
+        whole(part)
+    } else {
+        part
+    })
 }
 
 /// Where a face lies on a closed profile that is turned about an axis.
@@ -621,17 +631,25 @@ pub(crate) fn taken(
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Solid, Refusal> {
-    taken_named(model, body, origin, dec).map(|(solid, _)| solid)
+    taken_named(model, body, false, origin, dec).map(|(solid, _)| solid)
 }
 
-/// [`taken`], and which edge of the model each edge of the solid is, or is a part of.
+/// [`taken`], and which edge of the model each edge of the solid is, or is a part of. A
+/// body taken as a `sheet` need not close.
 pub(super) fn taken_named(
     model: &Model,
     body: BodyId,
+    sheet: bool,
     origin: &dyn Fn(FaceId) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    as_marked(model, body, origin, dec)?.closed(dec)
+    let mut read = as_marked(model, body, origin, dec)?;
+    if !sheet {
+        return read.closed(dec);
+    }
+    read.solid.sheet = true;
+    read.measure(dec)?;
+    Ok((read.solid, read.sources))
 }
 
 /// Takes a body that was admitted within a limit of its own, `most` millimetres. The

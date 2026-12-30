@@ -5,7 +5,7 @@
 mod step_file;
 
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::weigh_opened;
+use catallax_import::tolerant::edit::{weigh_opened, write_opened};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, with_operation_budget};
@@ -276,12 +276,12 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
                 (volume - truth).abs() <= error + truth * lean,
                 "{name}: {volume}, not {truth}"
             );
-            let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+            let Some(BodyView::Tolerant { .. }) = first.body(0) else {
                 continue;
             };
             loose += 1;
-            let saved = import.export_body(body, &mut Decider::default()).unwrap();
-            let bytes = saved.into_bytes();
+            let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
+            let bytes = saved.bytes;
             let text = std::str::from_utf8(&bytes).unwrap();
             let wrong = unplaced(text);
             assert!(wrong.is_empty(), "{name}: {wrong:?}");
@@ -306,11 +306,11 @@ fn a_seam_that_ends_beside_its_pole_goes_to_it() {
 #[test]
 fn a_seam_that_runs_beside_its_corners_keeps_its_curves() {
     let first = opened(&flattened(0.0, 2e-3));
-    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
         panic!("an exact solid")
     };
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
-    let bytes = saved.into_bytes();
+    let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
+    let bytes = saved.bytes;
     let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
     assert!(wrong.is_empty(), "{wrong:?}");
 }
@@ -339,7 +339,7 @@ fn a_loose_corner_that_was_cut_beside_the_pole_stays_there() {
 #[test]
 fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
     let first = opened(&quarter(0.0, 0.0, 0.003));
-    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
         panic!("an exact solid")
     };
     let [volume, error] = weight(&first);
@@ -348,8 +348,8 @@ fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
         (volume - truth).abs() <= error + 1e-6 * truth,
         "{volume}, not {truth}"
     );
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
-    let bytes = saved.into_bytes();
+    let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
+    let bytes = saved.bytes;
     let off = to_the_pole(std::str::from_utf8(&bytes).unwrap(), false, 0.0);
     assert!(off <= 1e-6, "the corner is {off} mm off");
 }
@@ -408,12 +408,12 @@ fn halved() -> Vec<u8> {
     f.solid(&faces)
 }
 
-/// An edge that goes through a pole has no curve in the parameters there, and the ball is
-/// written about another axis.
+/// An edge that goes through a pole has no curve in the parameters there. The ball is written
+/// so that its edges miss the poles or end at them.
 #[test]
-fn a_ball_cut_through_its_poles_is_written_about_another_axis() {
+fn a_ball_cut_through_its_poles_keeps_its_volume_once_saved() {
     let first = opened(&halved());
-    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
         panic!("an exact solid")
     };
     let [volume, error] = weight(&first);
@@ -422,10 +422,10 @@ fn a_ball_cut_through_its_poles_is_written_about_another_axis() {
         (volume - truth).abs() <= error + 1e-9 * truth,
         "{volume}, not {truth}"
     );
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
-    let bytes = saved.into_bytes();
-    let along = along_the_axis(std::str::from_utf8(&bytes).unwrap());
-    assert!(along.abs() < 0.9, "the axis is as it was, {along}");
+    let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
+    let bytes = saved.bytes;
+    let wrong = unplaced(std::str::from_utf8(&bytes).unwrap());
+    assert!(wrong.is_empty(), "{wrong:?}");
     let again = weight(&opened(&bytes))[0];
     assert!(
         (again - volume).abs() <= 1e-6 * truth,
@@ -446,11 +446,11 @@ fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
         (volume - truth).abs() <= error + 1e-4 * truth,
         "{volume}, not {truth}"
     );
-    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+    let Some(BodyView::Tolerant { .. }) = first.body(0) else {
         panic!("an exact solid")
     };
-    let saved = import.export_body(body, &mut Decider::default()).unwrap();
-    let bytes = saved.into_bytes();
+    let saved = write_opened(&first, 0, &mut Decider::default()).unwrap();
+    let bytes = saved.bytes;
     let text = std::str::from_utf8(&bytes).unwrap();
     let along = along_the_axis(text);
     assert!(along.abs() < 0.9, "the axis is as it was, {along}");

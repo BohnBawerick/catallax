@@ -8,12 +8,6 @@ use catallax_numbers::Decider;
 
 use super::common::{BoxFixture, boxes_step, r};
 
-pub struct Fixture {
-    pub source: String,
-    pub roots: [u64; 2],
-    pub first_surfaces: Vec<u64>,
-}
-
 pub fn uses(parsed: &ParsedStep, root: u64, dec: &mut Decider) -> BTreeMap<u64, Vec<u64>> {
     let Topology::Solid { outer, .. } = parsed.topology(root, dec).unwrap() else {
         unreachable!()
@@ -98,7 +92,7 @@ fn references(value: &str, replacements: &BTreeMap<u64, u64>) -> String {
     result
 }
 
-pub fn boxes() -> Fixture {
+pub fn boxes() -> String {
     let source = boxes_step(&[
         BoxFixture::new(["2", "3", "4"]),
         BoxFixture::new(["2", "3", "4"]),
@@ -174,6 +168,30 @@ pub fn boxes() -> Fixture {
         "SURFACE_CURVE('shared nonlinear parameter',#{basis},(#{},#{}),.CURVE_3D.)",
         pcurves[0], pcurves[1]
     );
+    // Each box is a part of its own.
+    let space = source
+        .lines()
+        .find(|line| line.contains("GEOMETRIC_REPRESENTATION_CONTEXT(3)"))
+        .and_then(|line| line.split_once('='))
+        .unwrap()
+        .0;
+    let application = append.add("APPLICATION_CONTEXT('')".into());
+    let context = append.add(format!("PRODUCT_CONTEXT('',#{application},'mechanical')"));
+    let design = append.add(format!(
+        "PRODUCT_DEFINITION_CONTEXT('part definition',#{application},'design')"
+    ));
+    for root in &roots {
+        let shape = append.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{root}),{space})"
+        ));
+        let product = append.add(format!("PRODUCT('{root}','{root}','',(#{context}))"));
+        let version = append.add(format!(
+            "PRODUCT_DEFINITION_FORMATION('','',#{product})"
+        ));
+        let part = append.add(format!("PRODUCT_DEFINITION('','',#{version},#{design})"));
+        let own = append.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
+        append.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{own},#{shape})"));
+    }
     let source = source
         .lines()
         .map(|line| {
@@ -188,13 +206,8 @@ pub fn boxes() -> Fixture {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let source = source.replace(
+    source.replace(
         "ENDSEC;\nEND-ISO-10303-21;",
         &format!("{}\nENDSEC;\nEND-ISO-10303-21;", append.records.join("\n")),
-    );
-    Fixture {
-        source,
-        roots: [roots[0], roots[1]],
-        first_surfaces: a.values().flatten().copied().collect(),
-    }
+    )
 }

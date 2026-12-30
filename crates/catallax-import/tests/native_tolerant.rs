@@ -233,7 +233,7 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
 
     let mut dec = Decider::default();
     let period = catallax_numbers::Ball::pi(128).mid() * r("2");
-    for shift in [r("0"), r("0.002"), period] {
+    for shift in [r("0"), r("0.002"), period.clone()] {
         let mut definition = elliptic_body::definition();
         let wall = definition
             .faces
@@ -250,6 +250,14 @@ fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
             .unwrap()
             .publish(&mut dec)
             .unwrap();
+        // The raw reader test inspects the two curves in the wall that go with the
+        // two uses of its seam.
+        if let Some(folder) = std::env::var_os("CATALLAX_HEALING_EVIDENCE")
+            && shift == period
+        {
+            let path = std::path::Path::new(&folder).join("shifted-ellipse.step");
+            std::fs::write(path, &written.bytes).unwrap();
+        }
         let step = StepId::new("elliptic").unwrap();
         let again = EditSolid::of_opened(&written.opened, &step, None, &mut dec).unwrap();
         let weight = again.weigh(1e-9, &mut dec).unwrap();

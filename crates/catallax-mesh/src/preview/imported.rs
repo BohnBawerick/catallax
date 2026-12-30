@@ -11,6 +11,7 @@
 
 use super::{
     crease::Crease,
+    places::Places,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
         straightened, turns_far,
@@ -18,7 +19,7 @@ use super::{
     shell::settle,
     sides::Shared,
     tolerant::NativeChart,
-    turning::{Chord, Closure, Corners, Turning, closes, travelled},
+    turning::{Chord, Closure, Corners, Turning, closes, note_edge, travelled},
     untie::Untied,
 };
 use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
@@ -578,6 +579,64 @@ fn edge_segment(
     )
 }
 
+/// Takes the spike off each end of an edge that runs past its own end and turns back to
+/// it, where that is thinner than the chord `target`.
+///
+/// A fitted edge can do so. The sampler puts points on such a spike, since the edge
+/// turns by half a turn at its tip. It shows nothing, as both faces of the edge have it,
+/// but where the end is a pole every pass goes round the pole, and the boundary no
+/// longer has the face on one side. How long it is does not matter, as long as the edge
+/// goes on much further: the way back lies on the way out, as closely as anything is
+/// drawn. `at` gives the place of a sample.
+pub(super) fn without_spikes<T>(row: &mut Vec<T>, at: impl Fn(&T) -> P, target: f64) {
+    for back in [false, true] {
+        if back {
+            row.reverse();
+        }
+        let points: Vec<P> = row.iter().map(&at).collect();
+        if let Some(last) = spike(&points, target) {
+            row.drain(1..=last);
+        }
+        if back {
+            row.reverse();
+        }
+    }
+}
+
+/// The last point of the spike that a line starts with, if it does. The line then passes
+/// its own first point again on the way to the next.
+fn spike(points: &[P], target: f64) -> Option<usize> {
+    /// How many times further than its spike the line goes.
+    const FURTHER: f64 = 4.0;
+    let own = points[0];
+    let away: Vec<f64> = points.iter().map(|point| norm(sub(*point, own))).collect();
+    let far = away.iter().fold(0.0f64, |far, away| far.max(*away));
+    let last = (1..points.len() - 1)
+        .take_while(|i| away[*i] * FURTHER <= far)
+        .filter(|i| away[i + 1] > target && off_chord(own, [points[*i], points[i + 1]]) <= target)
+        .last()?;
+    let goal = points[last + 1];
+    let digits = 1e-14 * (1.0 + norm(own));
+    // Within a third of a half turn of the way on.
+    let straight = points[..=last].windows(2).all(|pair| {
+        let gained = norm(sub(pair[0], goal)) - norm(sub(pair[1], goal));
+        gained > 0.5 * norm(sub(pair[1], pair[0])) + digits
+    });
+    if straight {
+        return None;
+    }
+    // Each of its two ways lies along the other.
+    let tip = (0..=last).max_by(|a, b| away[*a].total_cmp(&away[*b]))?;
+    let along = |way: &[P], other: &[P]| {
+        way.iter().all(|point| {
+            let mut chords = other.windows(2);
+            chords.any(|chord| off_chord(*point, [chord[0], chord[1]]) <= target)
+        })
+    };
+    let (out, home) = (&points[..=tip], &points[tip..=last + 1]);
+    (along(out, home) && along(&home[..home.len() - 1], out)).then_some(last)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Node {
     pub(super) uv: Uv,
@@ -1053,7 +1112,7 @@ fn placed<'a>(
         return Err(failure("source face has no finite trimming loop"));
     };
     let slack = ends.filter_map(|end| corners.get(&end));
-    let slack = slack.fold(0.0, |most: f64, slack| most.max(*slack));
+    let slack = slack.fold(0.0, |most: f64, corner| most.max(corner.slack));
     let near = chart.project(mesh.positions[first], None, projection_target, dec)?;
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     let mut loops = Vec::with_capacity(face.loops.len());
@@ -1139,8 +1198,7 @@ fn placed<'a>(
                             Chord {
                                 uv: [before, uv],
                                 points: ends.map(|(_, index)| mesh.positions[index]),
-                                slack: ends
-                                    .map(|(_, index)| corners.get(&index).copied().unwrap_or(0.0)),
+                                corners: ends.map(|(_, index)| corners.get(&index).copied()),
                                 range: ends.map(|(at, _)| at),
                             },
                         ));
@@ -1165,7 +1223,7 @@ fn placed<'a>(
         if missed {
             surface.look(dec)?;
         }
-        if !surface.look_back(&boundaries, dec)? && !missed && !surface.known_pole() {
+        if !surface.look_back(&boundaries, corners, dec)? && !missed && !surface.known_pole() {
             break;
         }
         by_poles = true;
@@ -2016,6 +2074,18 @@ pub fn preview_step(
     let mut order = Vec::new();
     let mut vertices = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let named = source
+        .solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| {
+            let ends = bound.edges.iter().flat_map(|edge| [&edge.start, &edge.end]);
+            ends.chain(bound.vertex.as_ref())
+        })
+        .map(|vertex| point(&vertex.point))
+        .collect::<Result<Vec<P>, _>>()?;
+    let mut places = Places::of(named.into_iter());
     let mut pieces = BTreeMap::new();
     let faces = || source.solids.iter().flat_map(|solid| &solid.faces);
     for boundary in faces().flat_map(|face| &face.loops) {
@@ -2037,7 +2107,7 @@ pub fn preview_step(
                 ends[i] = if let Some(&index) = vertices.get(v.name.as_str()) {
                     index
                 } else {
-                    let index = push(&mut mesh, point(&v.point)?, options)?;
+                    let index = places.corner(point(&v.point)?, &mut mesh, options)?;
                     vertices.insert(v.name.as_str(), index);
                     index
                 };
@@ -2080,11 +2150,16 @@ pub fn preview_step(
                 options,
                 dec,
             )?;
-            if !matches!(curve, EdgeCurve::Line(..)) {
-                for (at, end) in range.into_iter().zip(ends) {
-                    let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
-                    let known = corners.entry(end).or_insert(0.0f64);
-                    *known = known.max(gap);
+            without_spikes(&mut nodes, |(_, node)| mesh.positions[*node], target);
+            let row: Vec<usize> = nodes.iter().map(|(_, node)| *node).collect();
+            note_edge(&mut corners, &row, &mesh.positions, 0.0);
+            for (at, end) in range.into_iter().zip(ends) {
+                let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
+                if let Some(known) = corners.get_mut(&end) {
+                    known.apart = known.apart.max(gap);
+                    if !matches!(curve, EdgeCurve::Line(..)) {
+                        known.slack = known.slack.max(gap);
+                    }
                 }
             }
             order.push(edge.edge.as_str());
@@ -2097,7 +2172,7 @@ pub fn preview_step(
         (distinct.iter().flat_map(|face| &face.loops)).filter_map(|bound| bound.vertex.as_ref())
     {
         if !vertices.contains_key(vertex.name.as_str()) {
-            let index = push(&mut mesh, point(&vertex.point)?, options)?;
+            let index = places.corner(point(&vertex.point)?, &mut mesh, options)?;
             vertices.insert(vertex.name.as_str(), index);
         }
     }

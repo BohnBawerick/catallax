@@ -22,15 +22,16 @@ use catallax_topology::BodyKind;
 
 use super::{
     PreviewOmission,
-    imported::{Node, SourceChart, SurfaceSamples, off_chord, push},
+    imported::{Node, SourceChart, SurfaceSamples, off_chord, push, without_spikes},
     looking_out,
+    places::Places,
     region::{
         Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
         draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corners, Turning, closes, travelled},
+    turning::{Chord, Closure, Corner, Corners, Turning, closes, note_edge, travelled},
 };
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
@@ -553,13 +554,56 @@ pub fn preview_tolerant_body(
             preview.omitted.push(PreviewOmission::Face {
                 face: face.name.clone(),
                 reason: Refusal::new(
-                    "mesh.preview-face-without-area",
+                    super::WITHOUT_AREA,
                     "its boundary runs out and back along one trace",
                 ),
             });
         }
     }
+    name_the_missing(body, &mut preview);
     Ok(preview.joined())
+}
+
+/// Names every face that has no triangles where the drawing has an open side.
+///
+/// A face that encloses nothing as it is drawn is passed over, and the faces beside it
+/// meet. Where they do not, it is missing, whatever let it through.
+fn name_the_missing(body: &TolerantBody, preview: &mut PreviewMesh<String, String>) {
+    let mut known: BTreeSet<&str> = preview.faces.iter().map(|face| &*face.face).collect();
+    known.extend(
+        preview
+            .omitted
+            .iter()
+            .filter_map(|omission| match omission {
+                PreviewOmission::Face { face, .. } => Some(&**face),
+                PreviewOmission::Edge { .. } => None,
+            }),
+    );
+    let faces = body.shells().iter().flat_map(|shell| &shell.faces);
+    let missing: Vec<String> = faces
+        .filter(|face| !known.contains(face.name.as_str()))
+        .map(|face| face.name.clone())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let mut sides: Vec<([usize; 2], i32)> = Vec::with_capacity(preview.triangles.len() * 3);
+    for triangle in &preview.triangles {
+        let [a, b, c] = triangle.vertices;
+        let run = [[a, b], [b, c], [c, a]].into_iter();
+        sides.extend(run.map(|[a, b]| ([a.min(b), a.max(b)], if a < b { 1 } else { -1 })));
+    }
+    sides.sort_unstable();
+    let open = sides
+        .chunk_by(|a, b| a.0 == b.0)
+        .any(|side| side.iter().map(|(_, way)| way).sum::<i32>() != 0);
+    if open || preview.triangles.is_empty() {
+        let omission = |face| PreviewOmission::Face {
+            face,
+            reason: failure("the face has no triangles, and the faces beside it do not meet"),
+        };
+        preview.omitted.extend(missing.into_iter().map(omission));
+    }
 }
 
 /// Draws the body at the chord target, or where the caller's limits do not
@@ -670,6 +714,7 @@ fn build(
             dec,
         )?;
         let mut added = false;
+        let asked = !requests.is_empty();
         for (edge, fractions) in requests {
             let row = kept.refined.entry(edge).or_default();
             for fraction in fractions {
@@ -683,10 +728,12 @@ fn build(
                 }
             }
         }
-        if !added {
+        if !asked {
             return Ok(mesh);
         }
-        round += 1;
+        // A pass that asks for points leaves the faces undrawn that want them. Where it
+        // has them all already, the last pass draws what there is.
+        round = if added { round + 1 } else { SPLIT_ROUNDS };
     }
 }
 
@@ -723,10 +770,15 @@ fn build_once(
     let (first_trim, face_trims) = body_trims(import, body.name());
     let mut mesh = PreviewMesh::default();
     let mut omitted = Vec::new();
-    let vertices = body
+    let points = body
         .vertices()
         .iter()
-        .map(|vertex| push(&mut mesh, point(&vertex.source.point)?, options))
+        .map(|vertex| point(&vertex.source.point))
+        .collect::<Result<Vec<P>, _>>()?;
+    let mut places = Places::of(points.iter().copied());
+    let vertices = points
+        .into_iter()
+        .map(|point| places.corner(point, &mut mesh, options))
         .collect::<Result<Vec<_>, _>>()?;
     let mut pieces = vec![1; body.edges().len()];
     for boundary in body
@@ -788,9 +840,14 @@ fn build_once(
             continue;
         }
         // The edge ends at its shared vertices, not at the curve's own ends.
+        let mut row = row.clone();
         let inner = row.len() - 1;
+        row[0] = (0.0, mesh.positions[ends[0]]);
+        row[inner] = (1.0, mesh.positions[ends[1]]);
+        let target = options.chord_tolerance.to_f64_nearest();
+        without_spikes(&mut row, |(_, point)| *point, target);
         let mut samples = vec![(0.0, ends[0])];
-        for &(fraction, point) in &row[1..inner] {
+        for &(fraction, point) in &row[1..row.len() - 1] {
             samples.push((fraction, push(&mut mesh, point, options)?));
         }
         samples.push((1.0, ends[1]));
@@ -809,10 +866,24 @@ fn build_once(
         .filter(|edge| !matches!(edge.curve, Curve::Line(..)))
         .map(|edge| edge.name.as_str())
         .collect();
-    let corners: Corners = (vertices.iter().zip(body.vertices()))
-        .map(|(at, vertex)| (*at, vertex.tolerance_mm().to_f64_nearest()))
-        .collect();
-    let slack = |at: usize| corners.get(&at).copied().unwrap_or(0.0);
+    let mut corners = Corners::new();
+    for edge in body.edges().iter().filter(|edge| !edge.degenerate) {
+        if let Some(samples) = edges.get(edge.name.as_str()) {
+            let row: Vec<usize> = samples.iter().map(|(_, index)| *index).collect();
+            note_edge(&mut corners, &row, &mesh.positions, 0.0);
+        }
+    }
+    for (at, vertex) in vertices.iter().zip(body.vertices()) {
+        let slack = vertex.tolerance_mm().to_f64_nearest();
+        let corner = corners.entry(*at).or_insert(Corner {
+            slack,
+            long: 0.0,
+            apart: slack,
+        });
+        corner.slack = corner.slack.max(slack);
+        corner.apart = corner.apart.max(slack);
+    }
+    let corner = |at: usize| corners.get(&at).copied();
     let mut sides = Shared::of(&mesh);
     let mut drawn = Vec::new();
     // The boundary of each drawn face whose surface has another part for it.
@@ -1045,7 +1116,7 @@ fn build_once(
                                     let piece = Chord {
                                         uv: [from.uv, uv],
                                         points: ends.map(|at| mesh.positions[at]),
-                                        slack: ends.map(slack),
+                                        corners: ends.map(corner),
                                         range: [start, fraction],
                                     };
                                     let mut along = |at: f64, dec: &mut Decider| {
@@ -1137,7 +1208,7 @@ fn build_once(
                     }
                     boundaries.push(nodes);
                 }
-                if !surface_of_face.look_back(&boundaries, dec)? {
+                if !surface_of_face.look_back(&boundaries, &corners, dec)? {
                     break boundaries;
                 }
                 // Placed beside poles that nobody knew of.

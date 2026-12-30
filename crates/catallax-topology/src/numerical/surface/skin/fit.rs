@@ -20,6 +20,7 @@ use super::trim::Trims;
 use super::{Skin, SkinCurve, SkinSurface, malformed};
 use crate::numerical::surface::failure;
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::{Axis, Knot};
 
 const ROUNDS: usize = 14;
 const CELLS: usize = 16_384;
@@ -27,24 +28,6 @@ const CELLS: usize = 16_384;
 /// The knots a cubic needs at a break of a source of a degree.
 fn needed(degree: usize, count: usize) -> usize {
     (4 + count).saturating_sub(degree).clamp(1, 3)
-}
-
-/// The value of every cubic of a knot row at a point.
-fn cubics(knots: &[f64], t: f64) -> (usize, [f64; 4]) {
-    let count = knots.len() - 4;
-    let span = knots[4..count].partition_point(|k| *k <= t) + 3;
-    let mut row = [1.0, 0.0, 0.0, 0.0];
-    for n in 1..4 {
-        let mut last = 0.0;
-        for i in 0..n {
-            let (low, high) = (knots[span + 1 + i - n], knots[span + 1 + i]);
-            let share = row[i] / (high - low);
-            row[i] = last + (high - t) * share;
-            last = (t - low) * share;
-        }
-        row[n] = last;
-    }
-    (span - 3, row)
 }
 
 /// A knot row with its nodes, factored for solving.
@@ -96,15 +79,17 @@ impl Row {
                 if c <= a { a } else { (a + b + c) / 3.0 }
             })
             .collect();
+        let axis = Axis::new(3, &knots, count)?;
         let mut matrix = Vec::with_capacity(count);
         for (from, t) in nodes.iter().enumerate() {
             let mut band = Band {
                 from,
                 row: [0.0; 2 * REACH],
             };
-            let (first, values) = cubics(&knots, *t);
-            for (k, value) in values.into_iter().enumerate() {
-                band.put(first + k, value);
+            let span = axis.span(*t, Knot::Starts);
+            let [values] = axis.rows::<1>(span, *t);
+            for (k, value) in values.iter().enumerate() {
+                band.put(span - 3 + k, *value);
             }
             matrix.push(band);
         }

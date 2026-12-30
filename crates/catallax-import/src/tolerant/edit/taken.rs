@@ -233,7 +233,8 @@ fn one_side(
     if poles.is_empty()
         && let Some(off) = corner
     {
-        [_, poles] = form.poles(2.0 * off);
+        // The ring there is twice as wide as the corner is off.
+        [_, poles] = form.poles(4.0 * off);
     }
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);

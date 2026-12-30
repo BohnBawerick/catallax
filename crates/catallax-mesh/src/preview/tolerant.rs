@@ -3,38 +3,25 @@
 //! The carriers are sampled in binary64: the preview takes thousands of samples
 //! per face and claims no bound on any of them, and an enclosing evaluation of
 //! each costs a body's whole allowance.
-use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    io::Write,
-};
+use std::collections::BTreeMap;
 
 use catallax_import::{
-    Curve,
     geometry_source::Topology,
     tolerant::{
-        TolerantBody, TolerantEdge, TolerantFace, TolerantUse,
+        TolerantBody, TolerantEdge, TolerantFace,
         admission::{NativeTrim, TolerantImport},
         native::{NativeCurve, NativeLocation, NativeSurface},
     },
 };
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_topology::BodyKind;
 
 use super::{
-    PreviewOmission,
     body::preview_body,
-    imported::{Node, SourceChart, SurfaceSamples, off_chord, push, without_spikes},
-    looking_out,
-    places::Places,
-    region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
-        draw_other, failure, fewest_chords, follows, optional, straightened, turns_far,
-    },
-    shell::settle,
-    sides::Shared,
-    turning::{Chord, Closure, Corner, Corners, Turning, closes, note_edge, travelled},
+    imported::{SourceChart, SurfaceSamples, off_chord},
+    region::{Limits, OUT_OF_STEP, TURN_DEPTH, failure, follows, optional, turns_far},
+    turning::closes,
 };
-use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
+use crate::PreviewOptions;
 
 mod skin;
 pub use skin::TolerantSkin;

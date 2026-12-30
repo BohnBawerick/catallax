@@ -643,7 +643,7 @@ impl<'a> TolerantSkin<'a> {
             let drawn = refund_on_refusal(|| {
                 let filled = import.filled_to_draw(index, dec)?;
                 let mesh = preview_body(&filled.model, filled.body, &options, dec)?;
-                Ok(mesh.named(&filled))
+                Ok::<_, Refusal>(mesh.named(&filled))
             });
             dec.check_deadline()?;
             Ok(drawn.ok())

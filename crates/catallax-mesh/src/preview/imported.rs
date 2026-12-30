@@ -11,25 +11,18 @@
 
 use super::{
     crease::Crease,
-    places::Places,
-    region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, draw, draw_other, fewest_chords, optional,
-        straightened, turns_far,
-    },
-    shell::settle,
+    region::{Limits, OUT_OF_STEP},
     sides::Shared,
     tolerant::NativeChart,
-    turning::{Chord, Closure, Corners, Turning, closes, note_edge, travelled},
+    turning::closes,
     untie::Untied,
 };
-use crate::{PreviewEdge, PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
-use catallax_import::{
-    Curve, Face, OrientedEdge, Placement, StepFile, Surface, read_step_with_decider, sha256_hex,
-};
+use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
+use catallax_import::{Placement, Surface};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
-    BSplineCurve, BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface,
-    Torus, TorusSheet, Vector3,
+    BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface, Torus,
+    TorusSheet, Vector3,
     binary64::{Knot, Net},
 };
 use spade::{
@@ -37,7 +30,7 @@ use spade::{
     Triangulation,
     handles::{DirectedEdgeHandle, FaceHandle, FixedVertexHandle, InnerTag, VertexHandle},
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 type P = [f64; 3];
 type Uv = [f64; 2];

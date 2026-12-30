@@ -197,6 +197,31 @@ fn an_edge_off_its_faces_is_stated_and_the_place_changes_nothing() {
 }
 
 #[test]
+fn a_face_that_goes_round_its_surface_twice_too_often_has_no_weight() {
+    // The seam of a ball, there and back, is the boundary of the whole ball.
+    let r = 2.0;
+    let seam = || Edge {
+        range: [-0.5 * PI, 0.5 * PI],
+        breaks: Vec::new(),
+        ..circle(frame([0.0; 3], [0.0, -1.0, 0.0], EAST, [0.0; 3]), r, 0.0)
+    };
+    let ball = |times: usize| {
+        let mut own = face(
+            frame([0.0; 3], UP, EAST, [0.0; 3]),
+            Round::Sphere(r),
+            true,
+            &[],
+        );
+        let way = |forward| Use { edge: 0, forward };
+        own.loops = vec![vec![way(true), way(false)]; times];
+        weighed(vec![seam()], vec![own])
+    };
+    let whole = ball(1).unwrap();
+    holds("ball", whole.volume, 4.0 / 3.0 * PI * r.powi(3), 1e-7);
+    assert_eq!(ball(3).unwrap_err().code, "measure.open-boundary");
+}
+
+#[test]
 fn a_solid_that_does_not_close_has_no_weight() {
     let code = |found: Result<Weight, Refusal>| found.unwrap_err().code;
     assert!(loose(0.0, [0.0; 3], false).is_ok());

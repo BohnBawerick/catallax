@@ -69,6 +69,7 @@ STAYS = {
         "boxes, and a patch carried on past its border",
         "carried cells rolled smooth_way",
     ),
+    "catallax-import/src/tolerant/tear.rs": ("knots for the way across a tear", "bridge"),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),
     # One Bezier span inside a builder that rounds and proves its own result. A

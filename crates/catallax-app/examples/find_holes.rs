@@ -31,9 +31,12 @@ fn listed(found: Result<Recognised, Refusal>) -> Value {
             })
         })
         .collect();
+    let bosses: Vec<Value> = (found.bosses.iter())
+        .map(|boss| json!({"diameter": boss.diameter, "height": boss.height}))
+        .collect();
     json!({
         "holes": holes, "patterns": found.hole_patterns.len(),
-        "bosses": found.bosses.len(), "slots": found.slots.len(),
+        "bosses": bosses, "slots": found.slots.len(),
         "unread": found.unread.len(),
     })
 }

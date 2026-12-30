@@ -628,6 +628,11 @@ impl<'a> Shapes<'a> {
                 if basis.back != mirror {
                     distance = -&distance;
                 }
+                // The way across a wide tear looks to another side than what it joins, and
+                // the distance goes with it.
+                if basis.off > tear::HAIRLINE_MM {
+                    basis.off += 2.0 * distance.to_f64_nearest().abs();
+                }
                 basis.shape = beside(basis.shape, distance, dec)?;
                 basis.back ^= stack.back;
                 basis

@@ -745,7 +745,10 @@ impl<'a> Reader<'a> {
     /// leads out where it is met has its rims there and the rest outside.
     fn is_filled(&self, round: &Round) -> bool {
         let wall = &round.wall;
-        let widest = round.ends.iter().map(|end| wall.radius_at(end.along).abs());
+        // Its faces need not lie on the one wall to the last hair: what they
+        // reach counts, or the floor of a ring would seem to run on past it.
+        let border = round.faces.iter().flat_map(|face| self.border(*face));
+        let widest = border.map(|(point, _)| norm(wall.split(point).1));
         let limit = widest.fold(0.0, f64::max) * (1.0 + SAME);
         let half = (0.5 - SAME) * round.length();
         let mut seen: HashSet<usize> = round.faces.iter().copied().collect();
@@ -1475,6 +1478,22 @@ mod tests {
             assert!((depth - 4.0).abs() <= 2.0 * off + 1e-9, "{off}: {depth}");
             assert_eq!(told.hole_patterns.len(), 1, "{off}");
         }
+    }
+
+    /// A ring cut round a post, its wall drawn as many pieces that are not quite on
+    /// one circle.
+    #[test]
+    fn a_ring_a_hair_out_of_round_is_no_hole() {
+        let mut skin = skin(true);
+        assert_eq!(found(&skin).holes.len(), 2);
+        for point in skin.edges.iter_mut().flatten() {
+            let off = [point[0] - 22.0, point[1] - 5.0];
+            if off[0] > 0.0 && (libm::hypot(off[0], off[1]) - 4.0).abs() < 1e-6 {
+                point[0] += 2e-3 * off[0];
+                point[1] += 2e-3 * off[1];
+            }
+        }
+        assert_eq!(found(&skin).holes.len(), 2);
     }
 
     /// Rings cut into a disc, one inside the other: each wall is looked at

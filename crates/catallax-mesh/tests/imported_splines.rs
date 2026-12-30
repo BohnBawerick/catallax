@@ -300,19 +300,44 @@ fn both_sides_of_a_tear_are_drawn_however_wide_it_is() {
             (top - (1.1 + 0.3 * apart)).abs() < 0.02,
             "{top} for {apart}"
         );
-        let low = highest(&positions, |p| p[0] < 0.499);
-        assert!(low < 1.1 - 0.3 * apart + 0.02, "{low} for {apart}");
+        // The low side ends under the borders of the roof once the tear is wide.
+        let end = 1.1 - 0.3 * apart;
+        let low = if end > 1.0 {
+            highest(&positions, |p| p[0] < 0.499)
+        } else {
+            let middle = |x: f64| (x - 0.5).abs() < 0.1;
+            (positions.iter())
+                .filter(|p| middle(p[0]) && middle(p[1]) && p[2] > 0.2)
+                .fold(f64::INFINITY, |low, p| low.min(p[2]))
+        };
+        assert!((low - end).abs() < 0.02, "{low} for {apart}");
     }
 }
 
 /// A flat sheet with a step in it, that jumps from one height to the other along a knot.
-/// So do the two edges that go across.
-fn torn_sheet(step: f64) -> Vec<u8> {
+/// So do the two edges that go across. The sheet is written as one set off by `lift` from
+/// another that lies as much lower.
+fn torn_sheet(step: f64, lift: f64) -> Vec<u8> {
     let edge = |a, b, c, d| {
         format!(
             "=B_SPLINE_CURVE_WITH_KNOTS('',1,(#{a},#{b},#{c},#{d}),.UNSPECIFIED.,.F.,.F.,(2,2,2),(0.,0.5,1.),.UNSPECIFIED.);"
         )
     };
+    let mut points = String::new();
+    let mut point = |id: usize, x: f64, y: f64, z: f64| {
+        points += &format!("\n#{id}=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));");
+    };
+    for (row, (x, z)) in [(0.0, 0.0), (1.0, 0.0), (1.0, step), (2.0, step)]
+        .into_iter()
+        .enumerate()
+    {
+        for (side, y) in [0.0, 3.0].into_iter().enumerate() {
+            point(50 + 2 * row + side, x, y, z - lift);
+            if x == 1.0 {
+                point(38 + 2 * row + side, x, y, z);
+            }
+        }
+    }
     let mut source =
         include_str!("../../catallax-import/tests/fixtures/surface-square.step").to_owned();
     for (old, new) in [
@@ -323,7 +348,7 @@ fn torn_sheet(step: f64) -> Vec<u8> {
         (
             "=PLANE('',#8);",
             format!(
-                "=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#4),(#40,#41),(#42,#43),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(2,2),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(1.,0.,0.));\n#41=CARTESIAN_POINT('',(1.,3.,0.));\n#42=CARTESIAN_POINT('',(1.,0.,{step:?}));\n#43=CARTESIAN_POINT('',(1.,3.,{step:?}));"
+                "=OFFSET_SURFACE('',#44,{lift:?},.F.);\n#44=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#50,#51),(#52,#53),(#54,#55),(#56,#57)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2,2),(2,2),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);{points}"
             ),
         ),
     ] {
@@ -337,7 +362,7 @@ fn torn_sheet(step: f64) -> Vec<u8> {
 fn a_sheet_torn_with_its_edges_is_drawn_with_the_way_across() {
     for step in [0.05, 1.0, 40.0] {
         let mut dec = Decider::default();
-        let source = torn_sheet(step);
+        let source = torn_sheet(step, 0.0);
         let drawn = drawing::of_file(&source, &PreviewOptions::default(), &mut dec).unwrap();
         assert!(drawn.omitted.is_empty(), "{step}: {:?}", drawn.omitted);
         let area: f64 = (drawn.triangles.iter())
@@ -360,6 +385,29 @@ fn a_sheet_torn_with_its_edges_is_drawn_with_the_way_across() {
             (whole - cut..whole + 1e-9).contains(&area),
             "{area} for {whole}"
         );
+    }
+}
+
+#[test]
+fn a_sheet_set_off_from_a_torn_one_is_drawn_and_says_how_far_it_may_be_off() {
+    let (step, lift) = (1.0, 0.25);
+    let mut dec = Decider::default();
+    let source = torn_sheet(step, lift);
+    let import = import_step(&source, &sha256_hex(&source), Default::default(), &mut dec).unwrap();
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let off = |(_, face): &(String, _)| {
+        let tolerance = &filled.model.face(*face).tolerance;
+        tolerance.as_ref().unwrap().mm().to_f64_nearest()
+    };
+    // The way across looks along the sheet: what is set off from it is that much farther
+    // from the edges of either side.
+    let most = filled.faces.iter().map(off).fold(0.0, f64::max);
+    assert!(most >= step + lift, "{most}");
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
+    for (x, z) in [(0.0, 0.0), (2.0, step)] {
+        let at = |p: &&[f64; 3]| (p[0] - x).abs() < 1e-9 && (p[2] - z).abs() < 1e-9;
+        assert!(drawn.positions.iter().any(|p| at(&p)), "{x}");
     }
 }
 

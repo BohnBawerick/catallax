@@ -14,7 +14,7 @@ use crate::Vec3;
 
 /// How far apart the two sides of a tear may be, in millimetres, to be joined half way
 /// between them: as far as an edge may be off without anyone allowing more.
-const HAIRLINE_MM: f64 = 1e-2;
+pub(super) const HAIRLINE_MM: f64 = 1e-2;
 
 /// The controls of a spline by their rows across one parameter, each with its weight.
 /// Those of a curve are one to a row.

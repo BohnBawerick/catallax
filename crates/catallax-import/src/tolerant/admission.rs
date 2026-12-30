@@ -1330,9 +1330,34 @@ pub(crate) fn admit(
             }
             AdmissionPolicy::Opening(needed) => needed,
         };
-        // Every body has its solid before the recorded pass, which can cost
-        // the whole allowance, spends any of it.
-        let mut opened = run(&[Round::Plain], Some(needed), None, dec)?;
+        // Declared solids come before sheets in the plain pass: a sheet left
+        // unadmitted is still kept as its surfaces, while a solid left out
+        // loses its material. Run sheets only with what the solids did not need.
+        let declares = |index: usize| source.bodies[index].declared_solid();
+        let has_solids = (0..source.bodies.len()).any(|i| needed[i] && declares(i));
+        let has_sheets = (0..source.bodies.len()).any(|i| needed[i] && !declares(i));
+        let mut opened = if has_solids && has_sheets {
+            let solids: Vec<bool> = (0..source.bodies.len())
+                .map(|i| needed[i] && declares(i))
+                .collect();
+            let sheets: Vec<bool> = (0..source.bodies.len())
+                .map(|i| needed[i] && !declares(i))
+                .collect();
+            let mut opened = run(&[Round::Plain], Some(&solids), None, dec)?;
+            if !catallax_numbers::current_operation_work().exhausted {
+                let later = catallax_numbers::optional_work(|| {
+                    run(&[Round::Plain], Some(&sheets), None, dec)
+                });
+                match later.0 {
+                    Ok(sheets) => opened.take_over(sheets),
+                    Err(error) if super::native::control(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            opened
+        } else {
+            run(&[Round::Plain], Some(needed), None, dec)?
+        };
         if recorded_mm.is_some() && !catallax_numbers::current_operation_work().exhausted {
             let recorded = catallax_numbers::optional_work(|| {
                 run(&[Round::Recorded], Some(needed), recorded_mm, dec)

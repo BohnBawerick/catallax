@@ -2005,6 +2005,7 @@ mod tests {
         };
         let middle = [10.0 + past, 5.0, 0.1 * (10.0 + past)];
         assert!(solid.faces[0].surface.foot(middle, None).border);
+        let short = solid.clone();
         assert!(lengthen(&mut solid, &mut Decider::default()).unwrap());
         let foot = surface_of(&solid, 0).foot(middle, None);
         assert!(!foot.border && foot.signed.abs() < 1e-9, "{foot:?}");
@@ -2017,6 +2018,10 @@ mod tests {
         assert_eq!(longer.controls[0].len(), 2);
         // The loose edge is on its face now, and the body states no more.
         assert!(solid.tolerance() < 2e-6, "{}", solid.tolerance());
+        // It is the same face for whoever compares the two bodies.
+        let dec = &mut Decider::default();
+        let differs = super::super::wedge::differs(&short, &solid, &|_| false, dec).unwrap();
+        assert!(differs.is_none(), "{differs:?}");
     }
 
     /// A ball of 10 mm is cut by a plane that goes by its pole. The path of the circle

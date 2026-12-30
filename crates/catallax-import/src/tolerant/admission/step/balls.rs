@@ -4,11 +4,14 @@
 //! a hair of the pole. Where two edges meet beside one, on purpose or not, a reader that
 //! works in the parameters has them cross, and takes the wrong side for the face.
 //!
-//! A ball is the same about every axis. So a face with a corner beside a pole is written on
-//! the ball turned until its poles are as far from the boundary as they go. Curves in the
+//! An edge that goes right through a pole has no path at all there.
+//!
+//! A ball is the same about every axis. So a face with such an edge is written on the ball
+//! turned until its poles are as far from the boundary as they go. Curves in the
 //! old parameters are left out, and a reader finds its own.
 use super::*;
 use crate::tolerant::admission::{NativeTrim, TolerantImport};
+use crate::tolerant::native::NativeCurve;
 use crate::tolerant::{TolerantBody, TolerantFace};
 use catallax_shapes::binary64::vector::{V, add, cross, dot, length, scaled, sub, unit};
 
@@ -17,6 +20,42 @@ const BESIDE: f64 = 0.1;
 
 /// A corner this near to a pole is on it, against the radius. The edges have paths there.
 const ON: f64 = 1e-9;
+
+/// How near an edge that goes through a pole comes to it, against the radius.
+const THROUGH: f64 = 1e-6;
+
+/// Whether an edge goes through a pole between its corners.
+fn passes(
+    curve: &NativeCurve,
+    trim: &NativeTrim,
+    far: impl Fn(V) -> f64,
+    dec: &mut Decider,
+) -> Result<bool, Error> {
+    let curve = curve.binary64();
+    dec.charge_work(curve.work() * trim.samples.len() as u64)?;
+    let at = |t: f64| far(curve.evaluate([t, 0.0]).0);
+    let times: Vec<f64> = (trim.samples.iter())
+        .map(|sample| sample.curve.parameters[0])
+        .collect();
+    let nearest =
+        (1..times.len().saturating_sub(1)).min_by(|&i, &j| at(times[i]).total_cmp(&at(times[j])));
+    let Some(nearest) = nearest else {
+        return Ok(false);
+    };
+    let (mut low, mut high) = (times[nearest - 1], times[nearest + 1]);
+    const STEPS: u8 = 64;
+    dec.charge_work(2 * u64::from(STEPS) * curve.work())?;
+    for _ in 0..STEPS {
+        let third = (high - low) / 3.0;
+        if at(low + third) < at(high - third) {
+            high -= third;
+        } else {
+            low += third;
+        }
+    }
+    let ends = at(times[0]).min(at(times[times.len() - 1]));
+    Ok(at(0.5 * (low + high)) < THROUGH && ends > BESIDE)
+}
 
 /// The surface to write a face on in place of its own, where that is a ball to be turned.
 pub(super) fn turned(
@@ -52,7 +91,20 @@ pub(super) fn turned(
         let point = &body.vertices[corner].source.point;
         from(out(point.each_ref().map(Rational::to_f64_nearest)), axis)
     });
-    if !beside.into_iter().any(|far| far > ON && far < BESIDE) {
+    let beside = beside.into_iter().any(|far| far > ON && far < BESIDE);
+    let mut through = false;
+    for &edge in edges.iter().filter(|_| !beside) {
+        let Some(curve) = body.edges[edge].source_curve(builder.parsed, dec)? else {
+            continue;
+        };
+        let own = trims.get(body.edges[edge].name.as_str());
+        let own = own.and_then(|own| own.iter().find(|trim| trim.face == face.name));
+        if let (Some(curve), Some(trim)) = (import.native_curve(curve), own) {
+            let far = |place: V| from(out(place), axis);
+            through = through || passes(curve, trim, far, dec)?;
+        }
+    }
+    if !beside && !through {
         return Ok(None);
     }
     let mut places = Vec::new();

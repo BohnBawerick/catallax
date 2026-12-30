@@ -81,6 +81,9 @@ const WELL_AWAY: f64 = 16.0;
 const LOOSE: f64 = 1e-3;
 /// How many times further from the pole than such a corner its edges come from.
 const FROM_AFAR: f64 = 4.0;
+/// How far apart the ends of two edges are that do not meet at such a corner, in shares of
+/// how far it is from the pole.
+const APART: f64 = 0.25;
 /// How much longer each stretch of an edge is than the one before it, away from a pole.
 const GROWS: f64 = 6.0;
 
@@ -401,7 +404,13 @@ struct Pole {
     p: V,
     axis: usize,
     value: f64,
+    /// How far the line of parameters that it is strays from its point. An end that is
+    /// only nearly closed is a small ring.
+    wide: f64,
 }
+
+/// Where an edge is nearest to a pole, and how far it is from it there.
+type Pass = (f64, Pole, f64);
 
 /// The end of a part of an edge that comes to a pole.
 #[derive(Clone, Copy, Debug)]
@@ -583,17 +592,21 @@ impl Follower<'_> {
     fn close(&self, edge: &Edge<'_>) -> f64 {
         (2.0 * edge.tolerance).max(1e-7 * self.reach)
     }
-    /// How near a pole each edge of a boundary counts as at it.
+    /// How near a pole each edge of a boundary counts as at it. `passes` is where each is
+    /// nearest to a pole.
     ///
     /// An edge that ends at a pole goes on through it, so a corner that a file has moved
-    /// along the edge is a little beside the pole and lies on the edge still. It stands for
-    /// the pole where both its edges come from much further away: seen from there the two
-    /// are one place. What lies between them is weighed with the strips.
-    fn closes(&self, row: &[super::Use], edges: &[Edge<'_>]) -> Vec<f64> {
-        let mut out: Vec<f64> = row
+    /// along the edge is a little beside the pole and lies on the edge still. Such a corner
+    /// stands for the pole: its edges come from much further away, and they cross at the
+    /// pole or end apart by about as much as the corner is off it. What lies between the two
+    /// is weighed with the strips. A corner beside a pole where the edges do meet is where
+    /// it is.
+    fn closes(&self, row: &[super::Use], edges: &[Edge<'_>], passes: &[Vec<Pass>]) -> Vec<f64> {
+        let own: Vec<f64> = row
             .iter()
             .map(|used| self.close(&edges[used.edge]))
             .collect();
+        let mut out = own.clone();
         let ends = |used: &super::Use| {
             let edge = &edges[used.edge];
             let [from, to] = edge.range.map(|t| edge.path.at(t)[0]);
@@ -601,11 +614,22 @@ impl Follower<'_> {
         };
         for k in 0..row.len() {
             let next = (k + 1) % row.len();
-            let ([before, own], [other, after]) = (ends(&row[k]), ends(&row[next]));
+            let ([before, end], [start, after]) = (ends(&row[k]), ends(&row[next]));
             for pole in &self.poles {
                 let far = |p: V| length(sub(p, pole.p));
-                let away = far(own).max(far(other));
-                if away <= LOOSE * self.reach && far(before).min(far(after)) >= FROM_AFAR * away {
+                let away = far(end).max(far(start));
+                if away > LOOSE * self.reach || far(before).min(far(after)) < FROM_AFAR * away {
+                    continue;
+                }
+                let reaches = |at: usize| {
+                    let same = |other: &Pole| length(sub(other.p, pole.p)) <= 0.0;
+                    let near = own[at].max(pole.wide);
+                    passes[at]
+                        .iter()
+                        .any(|(_, other, far)| same(other) && *far <= near)
+                };
+                let apart = length(sub(end, start)) > APART * away;
+                if apart || (reaches(k) && reaches(next)) {
                     for at in [k, next] {
                         out[at] = out[at].max(away * (1.0 + 1e-9));
                     }
@@ -622,7 +646,7 @@ impl Follower<'_> {
             .map(|pole| Held { pole: *pole, close })
     }
     /// The places where an edge is nearest to a pole, with how far it is there.
-    fn passes(&self, edge: &Edge<'_>) -> Vec<(f64, Pole, f64)> {
+    fn passes(&self, edge: &Edge<'_>) -> Vec<Pass> {
         let [from, to] = edge.range;
         let mut ends = vec![from];
         ends.extend(edge.breaks.iter().copied().filter(|t| *t > from && *t < to));
@@ -662,12 +686,7 @@ impl Follower<'_> {
         out
     }
     /// The places where an edge goes through a pole, its two ends always among them.
-    fn cuts(
-        &self,
-        edge: &Edge<'_>,
-        passes: &[(f64, Pole, f64)],
-        close: f64,
-    ) -> Vec<(f64, Option<Held>)> {
+    fn cuts(&self, edge: &Edge<'_>, passes: &[Pass], close: f64) -> Vec<(f64, Option<Held>)> {
         let [from, to] = edge.range;
         let mut out = vec![(from, self.pole_at(edge.path.at(from)[0], close))];
         for (t, pole, far) in passes {
@@ -1190,19 +1209,20 @@ fn close_ends(face: &Face<'_>, edges: &[Edge<'_>], ways: &mut [Way; 2], reach: f
 fn poles(surface: &dyn Carrier, ways: &[Way; 2]) -> Vec<Pole> {
     let mut out = Vec::new();
     for axis in 0..2 {
-        let other = ways[1 - axis]
-            .limits
-            .map_or(0.0, |[low, high]| 0.5 * (low + high));
+        let [low, high] = ways[1 - axis].limits.unwrap_or([0.0; 2]);
         for value in &ways[axis].points {
-            let uv = if axis == 0 {
-                [*value, other]
-            } else {
-                [other, *value]
+            let at = |share: f64| {
+                let mut uv = [low + share * (high - low); 2];
+                uv[axis] = *value;
+                surface.jet(uv).p
             };
+            let p = at(0.5);
+            let around = [0.0, 0.25, 0.75].map(|share| length(sub(at(share), p)));
             out.push(Pole {
-                p: surface.jet(uv).p,
+                p,
                 axis,
                 value: *value,
+                wide: around.into_iter().fold(0.0, f64::max),
             });
         }
     }
@@ -1221,10 +1241,14 @@ fn outline<'a>(
     by: &Follower<'_>,
 ) -> Result<Outline<'a>, Refusal> {
     let mut runs: Vec<Run<'a>> = Vec::with_capacity(row.len());
-    for (used, close) in row.iter().zip(by.closes(row, edges)) {
+    let passes: Vec<Vec<Pass>> = row
+        .iter()
+        .map(|used| by.passes(&edges[used.edge]))
+        .collect();
+    let closes = by.closes(row, edges, &passes);
+    for ((used, passes), close) in row.iter().zip(&passes).zip(closes) {
         let edge = &edges[used.edge];
-        let passes = by.passes(edge);
-        let mut cuts = by.cuts(edge, &passes, close);
+        let mut cuts = by.cuts(edge, passes, close);
         let beside: Rc<[[f64; 2]]> = passes
             .iter()
             .filter(|(.., far)| *far > close)

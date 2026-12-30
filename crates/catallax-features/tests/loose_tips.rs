@@ -3,13 +3,19 @@
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
+use catallax_features::{
+    EvaluationOutcome, ImportFiles, OpenedFiles, evaluate_outcome_with_opened,
+};
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::edit::weigh_opened;
-use catallax_import::tolerant::opened::open_step;
+use catallax_import::tolerant::opened::{BodyView, open_step};
 use catallax_measure::weigh::WITHIN;
+use catallax_mesh::{PreviewOptions, preview_tolerant_body};
 use catallax_numbers::Decider;
-use catallax_recipe::StepId;
+use catallax_recipe::{Recipe, StepId};
+use serde_json::{Value, json};
 use std::f64::consts::PI;
+use std::sync::Arc;
 use step_file::{DOWN, File, P, X, Z};
 
 const WIDE: f64 = 9.;
@@ -101,6 +107,91 @@ fn turned(off: f64, bent: bool, angle: Option<f64>) -> (Vec<u8>, f64) {
     };
     let share = angle.unwrap_or(2. * PI) / (2. * PI);
     (f.solid(&faces), PI * WIDE * WIDE * TALL * area * share)
+}
+
+/// What the part weighs after some steps, and drawn with every face.
+fn edited(source: &[u8], steps: &[Value]) -> Result<f64, String> {
+    let sha256 = sha256_hex(source);
+    let still = json!({"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]});
+    let mut all = vec![json!({"id": "part", "op": "import_step", "pose": still,
+        "file": {"name": "part.step", "sha256": sha256}})];
+    all.extend_from_slice(steps);
+    let last = all.last().unwrap()["id"].clone();
+    let recipe = json!({"format": catallax_recipe::FORMAT_V6, "name": "part", "steps": all,
+        "result": last});
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let step = StepId::new("part").unwrap();
+    let opened = open_step(source, &sha256, &step, Default::default(), dec).unwrap();
+    let files = ImportFiles::from([(sha256.clone(), source)]);
+    let opened = OpenedFiles::from([(sha256, Arc::new(opened))]);
+    match evaluate_outcome_with_opened(&recipe, None, &files, &opened, dec) {
+        Ok(EvaluationOutcome::Tolerant(done)) => {
+            let Some(BodyView::Tolerant { import, body }) = done.opened().body(0) else {
+                return Err("no approximate body".into());
+            };
+            let options = PreviewOptions::default();
+            let drawn = preview_tolerant_body(import, body, &options, dec);
+            drawn
+                .and_then(|mesh| mesh.closed())
+                .and_then(|()| weigh_opened(done.opened(), 0, WITHIN, dec))
+                .map(|(weight, _)| weight.volume.value)
+                .map_err(|refusal| format!("{refusal:?}"))
+        }
+        Ok(_) => Err("not an approximate part".into()),
+        Err(refusal) => Err(format!("{refusal:?}")),
+    }
+}
+
+/// A line that misses its axis by a hair ends on it for every edit: no line across the
+/// face would meet a boundary otherwise. The hole lies over the seam, which it parts in
+/// two that both come to the tip. The drawing has all of its faces. Where the edit does
+/// not hold such a tip it says so, and never gives a part that is wrong.
+#[test]
+fn a_part_with_such_a_tip_is_drilled_beside_it() {
+    const BESIDE: f64 = 4.;
+    let hole = json!({"id": "hole", "op": "hole", "target": "part", "diameter": "2",
+        "at": [{"id": "a", "point": ["4", "0", "30"], "direction": ["0", "0", "-1"]}],
+        "depth": "through", "tip": "flat"});
+    // What the hole takes, summed over rings and turns.
+    let taken = |bent: bool| {
+        const STEPS: u32 = 400;
+        let mut sum = 0.;
+        for ring in 0..STEPS {
+            let out = (f64::from(ring) + 0.5) / f64::from(STEPS);
+            for turn in 0..STEPS {
+                let (sin, cos) = (2. * PI * f64::from(turn) / f64::from(STEPS)).sin_cos();
+                let from_axis = (BESIDE + out * cos).hypot(out * sin);
+                let slope = 1. - from_axis / WIDE;
+                sum += out * if bent { 0.5 + 0.5 * slope } else { slope };
+            }
+        }
+        2. * PI * TALL * sum / f64::from(STEPS * STEPS)
+    };
+    let mut wrong = Vec::new();
+    for bent in [false, true] {
+        for off in [0., 1e-5, 1e-4] {
+            let (source, whole) = turned(off, bent, None);
+            let truth = whole - taken(bent);
+            let found = edited(&source, std::slice::from_ref(&hole));
+            let near = |value: f64| (value / truth - 1.).abs() < 1e-4;
+            // Further off, a line that is straight up to its tip may be refused.
+            let may_refuse = off > 5e-5 || (off > 0. && !bent);
+            let right = match &found {
+                Ok(value) => near(*value),
+                Err(_) => may_refuse,
+            };
+            if !right {
+                wrong.push(format!("bent {bent}, off {off}: {found:?}, not {truth}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]

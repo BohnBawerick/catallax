@@ -357,7 +357,9 @@ fn outline<C: SurfaceSamples>(
     };
     let vertex = vertex.filter(|(at, _)| !on_boundary(*at));
     let turns = region.closure.periods.iter().any(Option::is_some);
-    let boundaries = surface.close(&region.boundaries, region.corners, dec)?;
+    let uncut = uncut(&region.boundaries, region.closure.periods);
+    let boundaries = uncut.as_ref().unwrap_or(&region.boundaries);
+    let boundaries = surface.close(boundaries, region.corners, dec)?;
     let read = |sense: bool, dec: &mut Decider| {
         surface.read(&boundaries, sense, (vertex, region.corners), options, dec)
     };
@@ -485,6 +487,49 @@ fn outline<C: SurfaceSamples>(
     }
     gather(&mut loops, region.closure.periods, dec)?;
     Ok(Ok((loops, sense, choice)))
+}
+
+/// A face's boundaries without its cuts, where more than one of them has any.
+///
+/// A cut runs out along edges and straight back, and bounds nothing: the face is on both
+/// sides of it. One from a rim to a pole tells where the face goes round the pole. Where a
+/// hole lies over such a cut, the rim and the hole each have a part of it, both may come
+/// to the pole, and a part between them can be a boundary of its own. The face goes round
+/// the pole once all the same, and what bounds it is what is left without them.
+fn uncut(boundaries: &[Vec<Node>], periods: [Option<f64>; 2]) -> Option<Vec<Vec<Node>>> {
+    let mut parts = 0;
+    let left: Vec<Vec<Node>> = boundaries
+        .iter()
+        .map(|ring| {
+            let mut kept: Vec<Node> = Vec::with_capacity(ring.len());
+            // How far the nodes after a cut are moved, whole turns that it made at its end.
+            let mut by = [0.0; 2];
+            for node in ring {
+                let count = kept.len();
+                if count >= 2 && kept[count - 2].mesh == node.mesh {
+                    kept.pop();
+                    let from = kept[count - 2].uv;
+                    by = std::array::from_fn(|axis| {
+                        let period = periods[axis].unwrap_or(f64::INFINITY);
+                        let away = node.uv[axis] - from[axis];
+                        -(away / period).round() * periods[axis].unwrap_or(0.0)
+                    });
+                    continue;
+                }
+                let uv = [node.uv[0] + by[0], node.uv[1] + by[1]];
+                kept.push(Node { uv, ..*node });
+            }
+            // One that the boundary begins in the middle of.
+            let mut ends = 0..kept.len();
+            while ends.len() > 3 && kept[ends.start + 1].mesh == kept[ends.end - 2].mesh {
+                ends = ends.start + 1..ends.end - 1;
+            }
+            parts += usize::from(ends.len() < ring.len());
+            kept[ends].to_vec()
+        })
+        .filter(|ring| ring.len() > 3)
+        .collect();
+    (parts > 1 && !left.is_empty()).then_some(left)
 }
 
 /// Draws a face: as the part its sense flag gives where its surface has two, or

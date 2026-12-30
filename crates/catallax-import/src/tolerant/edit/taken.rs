@@ -24,7 +24,7 @@ use catallax_topology::{
 
 use super::geom::{
     Bounds, Curve, Frame, Patch, Profile, Spline, Surface, V, add, along as beside, cross, dist,
-    dot, mul, norm, sub, unit,
+    dot, mul, norm, on_axis, sub, unit,
 };
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
@@ -843,11 +843,82 @@ fn as_marked(
         }
     }
     own_halves(&mut solid);
+    onto_axes(&mut solid, &mut fitted);
     Ok(AsMarked {
         solid,
         fitted,
         sources: ids,
     })
+}
+
+/// How far beside its axis a turned line can end and still be meant to end on it, in
+/// shares of the size of the solid.
+const BESIDE_AXIS: f64 = 1e-3;
+/// How many times further than that an edge of the face goes, if it does not run round
+/// the end.
+const ROUND_END: f64 = 4.0;
+
+/// Ends each turned line on its axis where it misses that by a hair and no edge of the
+/// face runs round the end.
+///
+/// A file of five digits turns a line about an axis that the line ends a little beside.
+/// The surface then has a small ring there and the face no boundary round it, so no
+/// line across the face would meet one. The face takes on what the end was moved by as
+/// tolerance, and its edges are measured again.
+fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
+    let mut place = Bounds::EMPTY;
+    for v in &solid.vertices {
+        place.take(v.p);
+    }
+    let allowed = BESIDE_AXIS * place.size();
+    for face in &mut solid.faces {
+        let Surface::Revolution { curve, f, range } = &*face.surface else {
+            continue;
+        };
+        let Curve::Spline(line) = &**curve else {
+            continue;
+        };
+        let (mut line, mut moved) = (line.clone(), 0.0f64);
+        let domain = line.domain();
+        let uses = || {
+            face.loops
+                .iter()
+                .flatten()
+                .map(|used| &solid.edges[used.edge])
+        };
+        for end in 0..2 {
+            let at = if end == 0 { 0 } else { line.controls.len() - 1 };
+            let tip = curve.point(range[end]);
+            let up = dot(sub(tip, f.o), f.z);
+            let foot = beside(f.o, f.z, up);
+            let off = dist(tip, foot);
+            let ends_there = (range[end] - domain[end]).abs() <= 0.0;
+            let ends_beside = ends_there && !on_axis(curve, f, range[end]) && off <= allowed;
+            if !ends_beside || dist(line.controls[at], tip) > off {
+                continue;
+            }
+            let round = |edge: &Edge| {
+                let mut points = edge.curve.samples(edge.range).into_iter();
+                points.all(|t| dist(edge.curve.point(t), foot) <= ROUND_END * off)
+            };
+            if uses().any(round) {
+                continue;
+            }
+            line.controls[at] = foot;
+            moved = moved.max(off);
+        }
+        if moved > 0.0 {
+            line.kept = Default::default();
+            let surface = Surface::Revolution {
+                curve: Profile::from(Curve::Spline(line)),
+                f: *f,
+                range: *range,
+            };
+            fitted.extend(face.loops.iter().flatten().map(|used| used.edge));
+            face.surface = Arc::new(surface);
+            face.tol += moved;
+        }
+    }
 }
 
 /// The places where a surface is one point.

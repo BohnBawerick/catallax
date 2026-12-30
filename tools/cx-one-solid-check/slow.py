@@ -12,11 +12,12 @@ out = []
 for row in slow:
     path = row["path"]
     best = {"main": 1e9, "head": 1e9}
-    for _ in range(3):
+    for _ in range(2):
         for name, binary in (("main", main_bin), ("head", head_bin)):
             start = time.monotonic()
             run.run_probe(binary, {"file": path, "steps": row["steps"], "chord": row["chord"], "saves": "/tmp"}, 600)
             best[name] = min(best[name], time.monotonic() - start)
     out.append({"id": row["id"], **best})
+    Path(sys.argv[5]).write_text(json.dumps(out, indent=1))
     print(row["id"], "main %.2f head %.2f" % (best["main"], best["head"]), flush=True)
 Path(sys.argv[5]).write_text(json.dumps(out, indent=1))

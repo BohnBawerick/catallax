@@ -1548,8 +1548,7 @@ impl<'a> Exporter<'a> {
                 "TOROIDAL_SURFACE",
                 vec![s.major.clone(), s.minor.clone()],
             ),
-            // Charted trims and certified complete bands stay on the regular outer sheet.
-            Surface::TorusSheet(s) if capture || self.bands.references.contains_key(&id) => (
+            Surface::TorusSheet(s) => (
                 &s.center,
                 &s.axis,
                 &s.ref_dir,
@@ -1567,12 +1566,21 @@ impl<'a> Exporter<'a> {
         let mut extent_error = placement.error.clone();
         let mut fields = vec![text("''"), placement.id.into()];
         let mut parameters = None;
+        let mut name = name;
         let mut written = Vec::with_capacity(sizes.len());
         for size in &sizes {
             let n = number::real(size, self.digits(), self.dec)?;
             base_error = &base_error + &n.error;
             written.push(n.value);
             fields.push(text(n.text));
+        }
+        // A tube wider than its core circle crosses itself on the axis, and only
+        // this name says that the outer part is meant.
+        if let (Surface::TorusSheet(_), [major, minor]) = (surface, written.as_slice())
+            && major < minor
+        {
+            name = "DEGENERATE_TOROIDAL_SURFACE";
+            fields.push(text(".T."));
         }
         if capture && !written.is_empty() {
             parameters = Some(match (surface, written.as_slice()) {

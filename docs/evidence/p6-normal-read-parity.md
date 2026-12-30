@@ -125,7 +125,7 @@ where that check runs out of time.
 
 All 17 open. 15 pass the normal read on that base, so changes between the census
 above and the base cured them. The raw check of 00005427,
-00001054 and 00009442 still runs past 600 s. The other two are cured here:
+00001054 and 00009442 runs past 600 s there. The other two are cured here:
 
 | File | Base | Now | Cause |
 | --- | --- | --- | --- |
@@ -152,13 +152,14 @@ profile, on this change merged with main `eef441f97` and the
 | 00007846 | 1,511,146 | 3,800,363 | accepted, 1 of 1 | refused |
 | 00008265 | 383,990 | 320,056 | accepted, 1 of 1 | refused |
 | 00002446 | 3,762,901 | 11,070,867 | accepted, 14 of 14 | refused |
-| 00001054 | 45,182,155 | 120,530,393 | accepted, 100 of 100 | no answer in 600 s |
-| 00009442 | 28,770,073 | 77,996,249 | accepted, 34 of 34 | no answer in 600 s |
+| 00001054 | 45,182,155 | 120,530,393 | accepted, 100 of 100 | refused |
+| 00009442 | 28,770,073 | 77,996,249 | accepted, 34 of 34 | refused |
 | 00009272 | 188,827,396 | not reported | accepted, 20 of 20 | no answer, guard reached |
 
 All 17 open and pass there. 00009272 stops in the raw check, before its export
-work is reported. The raw check of 00009442 ended refused within the 600 s on an
-earlier merge, with main `89f511bea`. None of the 17 has a strict raw pass.
+work is reported. The raw checks of 00001054 and 00009442 end after 503 s and 451 s,
+near the limit, so a slower or busy machine may give no answer. None of the 17
+has a strict raw pass.
 This is not a census: the 2,689 above has not been counted again.
 
 ## Files

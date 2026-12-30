@@ -1,7 +1,6 @@
 use super::*;
 use crate::Sense;
-use crate::numerical::CopyTag;
-use crate::numerical::certified_edge_keys;
+use crate::numerical::{CopyTag, NumericalBody, certified_edge_keys};
 use catallax_numbers::Real;
 use catallax_shapes::{Plane, Point3, Vector3};
 
@@ -215,10 +214,7 @@ fn a_carrier_end_row_is_its_own_face_copy() {
             parameters: [q(0), q(1)],
         };
         prove_use_on(
-            &edge,
-            &face,
-            &trim,
-            Some(&pcurve),
+            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
             &Rational::from_ratio(1, 100).unwrap(),
             &mut Work {
                 left,
@@ -315,10 +311,7 @@ fn a_sectioned_proof_starts_each_cell_near_its_neighbours_depth() {
             charged: false,
         };
         let bound = prove_use_on(
-            &edge,
-            &face,
-            &trim,
-            Some(&pcurve),
+            UseCopies::of_trim(&edge, &face, &trim, Some(&pcurve)),
             &limit_sq,
             &mut work,
             &mut dec,

@@ -375,17 +375,14 @@ blind_test!(a_refusal_without_a_decision_is_unchanged, {
         format!("{refusal:?}"),
         r#"Refusal { code: "boolean.not-solid", detail: "operands must be solid" }"#
     );
-    assert_eq!(
-        refusal.to_string(),
-        "boolean.not-solid: operands must be solid"
-    );
+    assert_eq!(refusal.to_string(), "operands must be solid");
     let recoded = refusal.with_code("boolean.imprint-ambiguous");
     assert_eq!(recoded.undecided(), None);
-    // Display and Debug stay code and detail only, with or without a
-    // decision: answers embed this text.
+    // Debug keeps code and detail, Display gives the detail alone, with or
+    // without a decision.
     let decision = starved_decision();
     let kept = Refusal::new("a.b", "c").keeping(decision);
-    assert_eq!(kept.to_string(), "a.b: c");
+    assert_eq!(kept.to_string(), "c");
     assert_eq!(
         format!("{kept:?}"),
         r#"Refusal { code: "a.b", detail: "c" }"#

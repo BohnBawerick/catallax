@@ -572,7 +572,8 @@ mod tests {
         }
         let error = curve(&edge, &mut Decider::default()).unwrap_err();
         assert!(
-            matches!(error,ImportRefusal::Unsupported{ref type_name,..} if type_name.contains("import.spline-embedding-unproven")),
+            matches!(error, ImportRefusal::Unsupported { ref type_name, .. }
+                if type_name.contains("no strictly monotone endpoint-chord projection")),
             "{error:?}"
         );
     }

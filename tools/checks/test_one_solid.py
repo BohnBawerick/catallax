@@ -1,8 +1,10 @@
-"""One kind of solid, and one way to draw it.
+"""One kind of solid, and one way to draw it and to read its boundary.
 
-Every solid is a body of the model in crates/catallax-topology, and
-crates/catallax-mesh/src/preview/body.rs draws any body of it. This check fails
-when something that these replaced comes back, tests and examples included.
+Every solid is a body of the model in crates/catallax-topology.
+crates/catallax-mesh/src/preview/body.rs draws any body of it, and
+crates/catallax-mesh/src/skin.rs reads the boundary of any for the finding of
+holes. This check fails when something that these replaced comes back, tests and
+examples included.
 """
 
 import pathlib
@@ -11,8 +13,11 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-# The drawings that read an opened file for themselves.
-NAMES = re.compile(r"\b(preview_tolerant_body|preview_step|StepPreview)\b")
+# What drew an opened part or read its boundary from types of its own.
+NAMES = re.compile(
+    r"\b(preview_tolerant_body|preview_step|StepPreview|TolerantSkin"
+    r"|skin_tolerant_body|skin_numerical_body|recognise_tolerant|recognise_numerical)\b"
+)
 
 
 def code(path):
@@ -27,7 +32,7 @@ class OneSolid(unittest.TestCase):
             for path in sorted((ROOT / "crates").glob("**/*.rs"))
             for match in NAMES.finditer(code(path))
         ]
-        self.assertEqual(found, [], "preview_body draws a body of the model")
+        self.assertEqual(found, [], "the calls that take a body of the model do this")
 
     def test_it_sees_a_name_that_comes_back(self):
         self.assertTrue(NAMES.search("let mesh = preview_step(bytes, &options, dec)?;"))

@@ -9,20 +9,17 @@ use std::time::Instant;
 
 use catallax_app::{
     TARGET_BUILD_WORK,
-    recognition::{Recognised, recognise, recognise_numerical, recognise_tolerant},
+    recognition::{Recognised, recognise},
 };
-use catallax_import::{
-    sha256_hex,
-    tolerant::opened::{BodyView, open_step},
-};
+use catallax_import::{sha256_hex, tolerant::opened::open_step};
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use serde_json::{Value, json};
 
-fn listed<F>(kind: &str, found: Result<Recognised<F>, Refusal>) -> Value {
+fn listed(found: Result<Recognised, Refusal>) -> Value {
     let found = match found {
         Ok(found) => found,
-        Err(refusal) => return json!({"kind": kind, "refused": format!("{refusal:?}")}),
+        Err(refusal) => return json!({"refused": format!("{refusal:?}")}),
     };
     let holes: Vec<Value> = found
         .holes
@@ -35,7 +32,7 @@ fn listed<F>(kind: &str, found: Result<Recognised<F>, Refusal>) -> Value {
         })
         .collect();
     json!({
-        "kind": kind, "holes": holes, "patterns": found.hole_patterns.len(),
+        "holes": holes, "patterns": found.hole_patterns.len(),
         "bosses": found.bosses.len(), "slots": found.slots.len(),
         "unread": found.unread.len(),
     })
@@ -63,20 +60,13 @@ fn main() {
             Ok(opened) => (0..opened.bodies().len())
                 .map(|index| {
                     let start = Instant::now();
-                    let (mut found, work) =
-                        with_operation_budget(TARGET_BUILD_WORK, || match opened.body(index) {
-                            Some(BodyView::Certified { model, body }) => {
-                                listed("exact", recognise(model, body, &Decider::default()))
-                            }
-                            Some(BodyView::Numerical(body)) => {
-                                listed("numerical", recognise_numerical(body, &Decider::default()))
-                            }
-                            Some(BodyView::Tolerant { import, body }) => listed(
-                                "tolerant",
-                                recognise_tolerant(import, body, &mut Decider::default()),
-                            ),
-                            Some(BodyView::Surfaces { .. }) | None => json!({"kind": "surfaces"}),
-                        });
+                    let (mut found, work) = with_operation_budget(TARGET_BUILD_WORK, || {
+                        let dec = &mut Decider::default();
+                        match opened.solid(index, dec) {
+                            Ok(solid) => listed(recognise(&solid.model, solid.body, dec)),
+                            Err(error) => json!({"refused": format!("{error:?}")}),
+                        }
+                    });
                     found["seconds"] = start.elapsed().as_secs_f64().into();
                     found["work"] = work.used.into();
                     found

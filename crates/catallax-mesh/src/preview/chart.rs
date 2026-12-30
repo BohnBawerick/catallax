@@ -1,0 +1,236 @@
+//! A surface with where it closes and ends, and the feet of an edge's points on it.
+use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+use catallax_topology::face_region;
+
+use super::{
+    imported::SurfaceSamples,
+    region::{Limits, failure},
+    turning::closes,
+};
+
+type P = [f64; 3];
+type Uv = [f64; 2];
+
+/// How far a point of an exact edge may be from its place, by rounding alone.
+pub(crate) const SAME_MM: f64 = 1e-6;
+
+/// Where a curve can turn sharply.
+fn curve_corners(curve: &CurveForm) -> Vec<f64> {
+    match curve {
+        CurveForm::Spline(strand, _) => strand.net().axis(0).corners(),
+        CurveForm::Offset(basis, ..) => curve_corners(basis),
+        CurveForm::Line(..) | CurveForm::Conic(..) => Vec::new(),
+    }
+}
+
+/// Where a surface can turn sharply along one axis, all the way across.
+fn surface_corners(surface: &SurfaceForm, axis: usize) -> Vec<f64> {
+    match (surface, axis) {
+        (SurfaceForm::Spline(net, _), _) => net.axis(axis).corners(),
+        (SurfaceForm::Extruded(curve, _), 0) | (SurfaceForm::Revolved(curve, ..), 1) => {
+            curve_corners(curve)
+        }
+        (SurfaceForm::Offset(basis, _), _) => surface_corners(basis, axis),
+        _ => Vec::new(),
+    }
+}
+
+/// A surface, and where each parameter closes and ends.
+pub(crate) struct Chart<'a> {
+    pub form: &'a SurfaceForm,
+    /// For each parameter along which the surface closes on itself, where a turn
+    /// starts and its width.
+    seams: Limits,
+    /// The finite limits of its parameters.
+    pub limits: Limits,
+    /// Where a point of the face is looked for.
+    pub region: [[f64; 2]; 2],
+}
+
+impl<'a> Chart<'a> {
+    /// For a face whose edges and corners are known to a tolerance, and go through
+    /// these points.
+    pub fn new(
+        form: &'a SurfaceForm,
+        tolerance: f64,
+        points: impl IntoIterator<Item = P>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let limits = form
+            .limits()
+            .map(|range| range.filter(|[low, high]| low < high && (high - low).is_finite()));
+        let mut chart = Self {
+            form,
+            seams: [None; 2],
+            limits,
+            region: face_region(form, [None; 2], points),
+        };
+        let mut seams = [None; 2];
+        for (axis, seam) in seams.iter_mut().enumerate() {
+            *seam = match (form.periods()[axis], limits[axis]) {
+                (Some(period), range) => Some([range.map_or(0.0, |[low, _]| low), period]),
+                (None, Some([low, high])) if closes(&chart, (axis, limits), tolerance, dec)? => {
+                    Some([low, high - low])
+                }
+                _ => None,
+            };
+        }
+        chart.seams = seams;
+        Ok(chart)
+    }
+    pub fn periods(&self) -> [Option<f64>; 2] {
+        self.seams.map(|seam| seam.map(|[_, width]| width))
+    }
+    /// How far each parameter goes, where that is finite.
+    pub fn whole(&self) -> Limits {
+        let turn = |axis: usize| self.seams[axis].map(|[low, width]| [low, low + width]);
+        std::array::from_fn(|axis| self.limits[axis].or(turn(axis)))
+    }
+    /// A parameter past either end of a closed one is read a turn back, and one past
+    /// an open end by rounding alone at that end.
+    pub fn wrap(&self, mut uv: Uv) -> Uv {
+        for ((value, seam), limits) in uv.iter_mut().zip(self.seams).zip(self.limits) {
+            if let Some([low, width]) = seam {
+                if !(low..=low + width).contains(value) {
+                    *value = low + (*value - low).rem_euclid(width);
+                }
+            } else if let Some([low, high]) = limits {
+                let slack = 1e-12 * (high - low + low.abs());
+                if (low - slack..=high + slack).contains(value) {
+                    *value = value.clamp(low, high);
+                }
+            }
+        }
+        uv
+    }
+    /// Where an edge comes next that goes on as it went between two feet, each with its
+    /// fraction of the way.
+    ///
+    /// A surface that folds over itself has two places for each point beside the fold,
+    /// and an edge crosses the fold where the two are one. Steps from the foot before it
+    /// can end on either side. Those from here end on the side that the edge goes on to.
+    fn ahead(&self, [(a, from), (b, to)]: [(f64, Uv); 2], fraction: f64) -> Uv {
+        // A step much longer than the last says little of where it ends.
+        let part = ((fraction - b) / (b - a)).clamp(0.0, 2.0);
+        let periods = self.periods();
+        std::array::from_fn(|axis| {
+            let mut step = to[axis] - from[axis];
+            if let Some(period) = periods[axis] {
+                step -= (step / period).round() * period;
+            }
+            let next = to[axis] + part * step;
+            match (periods[axis], self.limits[axis]) {
+                (None, Some([low, high])) => next.clamp(low, high),
+                _ => next,
+            }
+        })
+    }
+    /// The nearest place to a point and how far off it is: the one that steps from a
+    /// place near it lead to, or where that is further off than `missed` the nearest
+    /// there is.
+    pub fn foot(
+        &self,
+        target: P,
+        near: Option<Uv>,
+        missed: f64,
+        dec: &mut Decider,
+    ) -> Result<(Uv, f64), Refusal> {
+        let near = near.map(|near| self.wrap(near));
+        let mut refused = None;
+        let mut pay = || {
+            refused = dec.charge_traversal(1).err();
+            refused.is_none()
+        };
+        let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
+        let found = match beside {
+            Some(by) if by.settled && by.gap <= missed => Some(by),
+            _ => self
+                .form
+                .nearest(self.region, target, near, &mut pay)
+                .map(|found| found.at),
+        };
+        if let Some(refusal) = refused {
+            return Err(refusal);
+        }
+        dec.check_deadline()?;
+        found
+            .map(|at| (at.uv, at.gap))
+            .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
+            .ok_or_else(|| failure("an edge has no place on its face"))
+    }
+}
+
+impl SurfaceSamples for Chart<'_> {
+    fn corners(&self, axis: usize) -> Vec<f64> {
+        surface_corners(self.form, axis)
+    }
+    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
+        dec.check_deadline()?;
+        let point = self.form.point(self.wrap(uv));
+        if point.iter().all(|value| value.is_finite()) {
+            Ok(point)
+        } else {
+            Err(failure("a sampled point is not finite"))
+        }
+    }
+    fn normal(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
+        self.form
+            .normal(self.wrap(uv))
+            .ok_or_else(|| failure("a sampled normal collapsed"))
+    }
+}
+
+/// The place whole turns away that is nearest to another.
+pub(crate) fn unrolled(periods: [Option<f64>; 2], mut uv: Uv, near: Uv) -> Uv {
+    for (axis, period) in periods.into_iter().enumerate() {
+        if let Some(period) = period {
+            uv[axis] += ((near[axis] - uv[axis]) / period).round() * period;
+        }
+    }
+    uv
+}
+
+/// Goes along the edges of a loop, given by their samples in the order that the loop
+/// comes to them, and has each sample's foot read from the ones before it. The first
+/// edge is read from its middle outwards, so that no search from nothing begins at a
+/// corner, where two parts of the surface can be as near.
+///
+/// `read` gets which edge it is, the sample with its fraction of the way, and the place
+/// to look from. It is asked again for the samples of the first edge, and has to
+/// remember them.
+pub(crate) fn follow_feet<S: Copy>(
+    chart: &Chart<'_>,
+    edges: impl IntoIterator<Item = Vec<(f64, S)>>,
+    mut read: impl FnMut(usize, (f64, S), Option<Uv>, &mut Decider) -> Result<Uv, Refusal>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    // A formula has one place for a point whatever the start.
+    let folds = !matches!(chart.form, SurfaceForm::Round(..));
+    let mut last: Option<Uv> = None;
+    for (edge, own) in edges.into_iter().enumerate() {
+        let mut follow = |samples: &mut dyn Iterator<Item = (f64, S)>,
+                          mut near: Option<Uv>,
+                          dec: &mut Decider| {
+            // The two feet before, which are never of one sample.
+            let mut before = [None; 2];
+            for sample in samples {
+                if let ([Some(a), Some(b)], true) = (before, folds) {
+                    near = Some(chart.ahead([a, b], sample.0));
+                }
+                let uv = read(edge, sample, near, dec)?;
+                before = [before[1], Some((sample.0, uv))];
+                near = Some(uv);
+            }
+            Ok::<_, Refusal>(near)
+        };
+        if last.is_none() {
+            let (first, rest) = own.split_at(own.len() / 2);
+            // Back from the middle, and then on from there with those feet known.
+            let mut back = rest.iter().take(1).chain(first.iter().rev()).copied();
+            follow(&mut back, None, dec)?;
+        }
+        last = follow(&mut own.into_iter(), last, dec)?;
+    }
+    Ok(())
+}

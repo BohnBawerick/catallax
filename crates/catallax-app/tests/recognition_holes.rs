@@ -1,13 +1,10 @@
 //! Every hole a person would call one, on parts made here with known holes,
 //! and none where there is only an outside round, a groove or a notch.
 
-use catallax_app::recognition::{Recognised, recognise, recognise_numerical, recognise_tolerant};
+use catallax_app::recognition::{Recognised, recognise};
 use catallax_features::evaluate;
-use catallax_import::{
-    sha256_hex,
-    tolerant::opened::{BodyView, open_step},
-};
-use catallax_numbers::{Decider, Refusal, with_operation_budget};
+use catallax_import::{sha256_hex, tolerant::opened::open_step};
+use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 
 /// Along z, and turned so that z runs along x.
@@ -68,7 +65,7 @@ fn part(name: &str, base: &str, tools: &[String]) -> Recognised {
     let recipe = Recipe::parse(&text).unwrap();
     let built = evaluate(&recipe, &mut Decider::default())
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));
-    recognise(&built.model, built.result, &Decider::default()).unwrap()
+    recognise(&built.model, built.result, &mut Decider::default()).unwrap()
 }
 
 /// A hole's diameter, whether it goes through, and its depth.
@@ -386,17 +383,10 @@ fn opened(step: &[u8]) -> (Vec<Size>, usize) {
     .0
     .unwrap();
     assert_eq!(opened.bodies().len(), 1);
-    fn read<F>(found: Result<Recognised<F>, Refusal>) -> (Vec<Size>, usize) {
-        let found = found.unwrap();
-        assert!(found.unread.is_empty());
-        (holes(&found), found.bosses.len())
-    }
-    match opened.body(0).unwrap() {
-        BodyView::Certified { model, body } => read(recognise(model, body, &dec)),
-        BodyView::Numerical(body) => read(recognise_numerical(body, &dec)),
-        BodyView::Tolerant { import, body } => read(recognise_tolerant(import, body, &mut dec)),
-        BodyView::Surfaces { .. } => panic!("the part opens as a solid"),
-    }
+    let solid = opened.solid(0, &mut dec).unwrap();
+    let found = recognise(&solid.model, solid.body, &mut dec).unwrap();
+    assert!(found.unread.is_empty());
+    (holes(&found), found.bosses.len())
 }
 
 /// A rod with a counterbored hole in its side, slightly off square, every face

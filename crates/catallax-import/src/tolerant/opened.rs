@@ -432,7 +432,7 @@ impl OpenedStep {
     /// that nobody looks at, and one takes more room than all else kept of it.
     /// No request is charged for it: the first could run out where the next, which finds
     /// it made, does not.
-    pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
+    pub fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
         let kept = &self.bodies[index].solid;
         if let Some(solid) = kept.get() {
             return Ok(solid);

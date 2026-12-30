@@ -13,6 +13,7 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 use crate::{Mesh, MeshOptions, Triangle};
 
 mod body;
+pub(crate) mod chart;
 mod crease;
 mod cut;
 pub(crate) mod edges;
@@ -24,11 +25,11 @@ mod shell;
 mod sides;
 #[cfg(test)]
 mod table;
-mod tolerant;
 mod turning;
 mod untie;
+pub(crate) use body::mm;
 pub use body::preview_body;
-pub use tolerant::TolerantSkin;
+pub(crate) use region::optional;
 pub(crate) mod strips;
 
 /// Visual sampling targets, not promised deviation bounds.

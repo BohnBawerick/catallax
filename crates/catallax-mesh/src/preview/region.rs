@@ -1101,7 +1101,7 @@ pub(super) fn control(reason: &Refusal) -> bool {
 }
 
 /// A position, or `None` where the face's own geometry has none.
-pub(super) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
+pub(crate) fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(reason) if control(&reason) => Err(reason),

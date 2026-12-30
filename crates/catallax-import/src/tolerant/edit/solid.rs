@@ -65,6 +65,10 @@ pub(crate) struct Face {
     pub points: Vec<usize>,
     pub origins: Vec<Origin>,
     pub tol: f64,
+    /// How far healing moved a corner of it, or of the face it was made from. The face
+    /// may be that far from the part's own, and its edges are as close to it as "tol"
+    /// says: what is told of the shape holds it, and no question of what meets what does.
+    pub moved: f64,
     /// Which body of the solid it belongs to. The bodies of a file may run into
     /// each other, and only the file says whose a hollow is.
     pub body: usize,
@@ -874,6 +878,17 @@ impl Solid {
             .chain(self.edges.iter().map(|e| e.tol))
             .chain(self.faces.iter().map(|f| f.tol))
             .fold(0.0, f64::max)
+    }
+
+    /// How far healing moved a corner of the solid.
+    pub fn moved(&self) -> f64 {
+        self.faces.iter().map(|face| face.moved).fold(0.0, f64::max)
+    }
+
+    /// How far the solid may be from the part it stands for: what it is told to be
+    /// known to.
+    pub fn known_to(&self) -> f64 {
+        self.tolerance().max(self.moved())
     }
 
     /// Drops the vertices and edges no face uses.

@@ -769,7 +769,7 @@ fn creased(crease: f64, floor: f64, under: f64) -> (Vec<Edge<'static>>, Vec<Face
 /// 00000064. The nearest place on the wall jumps over both ends of the floor at once there.
 #[test]
 fn an_edge_over_a_crease_is_weighed_where_its_nearest_place_jumps() {
-    for crease in [0.123_456_7, -2.718_28, 3.3, 5.017] {
+    for crease in [0.123_456_7, -2.618_03, 3.3, 5.017] {
         let (edges, faces, whole) = creased(crease, 1e-5, 0.0);
         let found = weighed(edges, faces).unwrap();
         holds("block", found.volume, whole, 1.0);
@@ -781,7 +781,7 @@ fn an_edge_over_a_crease_is_weighed_where_its_nearest_place_jumps() {
 /// while: it does not move, and is a rounding to this side of a knot or to that.
 #[test]
 fn an_edge_off_a_ridge_stays_on_its_knot() {
-    for crease in [0.123_456_7, -2.718_28, 3.3, 5.017] {
+    for crease in [0.123_456_7, -2.618_03, 3.3, 5.017] {
         let (edges, faces, whole) = creased(crease, 1e-7, 2.0 * ROUND);
         let found = weighed(edges, faces).unwrap();
         holds("block", found.volume, whole, 2.0);

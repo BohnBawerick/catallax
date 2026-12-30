@@ -458,6 +458,20 @@ fn a_sliver_face_on_a_large_body_leaves_its_weight() {
     }
 }
 
+/// A thin plate whose thin face has one bound written the wrong way round opens, weighs
+/// and edits. A width share wider than the old micrometre would take that face as having
+/// no width on a 1000 mm body.
+#[test]
+fn a_wide_part_with_one_bound_wrong_still_weighs() {
+    let text = include_str!("fixtures/thin-plate-wide-wrong-bound.step");
+    let known = 1000.0 * 600.0 * 0.05;
+    weighed("thin plate with a wrong bound", text, 0, known);
+    let opened = open(text);
+    let dec = &mut Decider::default();
+    edit::EditSolid::of_opened(&opened, &StepId::new("part").unwrap(), None, dec)
+        .unwrap_or_else(|refusal| panic!("thin plate edit: {}", refusal.code));
+}
+
 /// A tiny body beside a sliver face on a large body is weighed by its own size, and the
 /// large body by its own.
 #[test]

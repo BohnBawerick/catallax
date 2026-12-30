@@ -551,6 +551,29 @@ struct Plan {
     ring: bool,
 }
 
+impl Plan {
+    /// Where a boundary of a turned line's face passes the end of the line, if that is
+    /// nearer than the face is known to. The seam from there to the end would be shorter
+    /// than that, and no reader draws the face by it.
+    fn unsure_of_a_tip(&self, solid: &Solid) -> Option<V> {
+        let Surface::Revolution { .. } = &*self.surface else {
+            return None;
+        };
+        self.stretches.iter().find_map(|stretch| {
+            let (tip, crossing) = match stretch.ends {
+                [None, Some(crossing)] => (stretch.range[0], crossing),
+                [Some(crossing), None] => (stretch.range[1], crossing),
+                _ => return None,
+            };
+            let mut uv = [tip; 2];
+            uv[self.way] = self.value;
+            let c = &self.crossings[crossing];
+            let p = solid.edges[c.edge].curve.point(c.t);
+            (dist(self.surface.point(uv), p) <= solid.faces[self.face].tol).then_some(p)
+        })
+    }
+}
+
 /// The crossings of the boundaries of a face with the line where parameter
 /// "way" is "value". "None" where a boundary runs along the line or only
 /// touches it, which another line avoids.
@@ -1162,6 +1185,12 @@ fn plans(solid: &Solid, way: usize, dec: &mut Decider) -> Result<Vec<Plan>, Refu
         if !polar {
             out.push(first);
             continue;
+        }
+        if let Some(p) = first.unsure_of_a_tip(solid) {
+            return Err(untraced(
+                "a boundary passes the tip of a face more closely than the file gives the tip, so whether the face still has it is not sure",
+                p,
+            ));
         }
         // A ball has no axis of its own. It is cut in three, along lines a
         // third of a turn apart: each part then lies inside half the ball,

@@ -194,6 +194,35 @@ fn a_part_with_such_a_tip_is_drilled_beside_it() {
     );
 }
 
+/// Cut in half beside its axis, by less than the tip is off it, such a part has its tip
+/// or not, and the file does not tell. The half is right and drawn whole, or refused.
+#[test]
+fn a_part_with_such_a_tip_is_halved_or_refused() {
+    let mut wrong = Vec::new();
+    for off in [1e-5, 1e-4] {
+        for share in [-2., -0.5, -0.1, 0., 0.1, 0.5, 2.] {
+            let (source, whole) = turned(off, true, None);
+            let place = format!("{:.7}", share * off);
+            let tool = json!({"id": "tool", "op": "block", "size": ["40", "40", "40"],
+                "pose": {"rotation": ["1", "0", "0", "0"],
+                    "translation": ["-20", place, "-1"]}});
+            let cut = json!({"id": "cut", "op": "boolean", "kind": "subtract",
+                "target": "part", "tool": "tool"});
+            match edited(&source, &[tool, cut]) {
+                Ok([value, _]) if (value / whole * 2. - 1.).abs() < 1e-4 => {}
+                Err(why) if why.contains("\"tolerant.") => {}
+                found => wrong.push(format!("{off} {share}: {found:?} of {}", whole / 2.)),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 /// A top that does end in a flat, of a radius that a file could leave out by its digits.
 /// The flat is a face with an edge round it. What a cut leaves of the top below it does
 /// not go there, and is not taken to end in a point.

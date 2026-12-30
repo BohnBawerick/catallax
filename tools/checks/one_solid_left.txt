@@ -162,6 +162,7 @@ TolerantBody catallax-import/src/tolerant/admission/fit/crossing.rs
 TolerantBody catallax-import/src/tolerant/admission/fit/plain.rs
 TolerantBody catallax-import/src/tolerant/admission/fit/poles.rs
 TolerantBody catallax-import/src/tolerant/admission/step/balls.rs
+TolerantBody catallax-import/src/tolerant/admission/step/halves.rs
 TolerantBody catallax-import/src/tolerant/admission/step/uv/band.rs
 TolerantBody catallax-import/src/tolerant/edit.rs
 TolerantBody catallax-import/src/tolerant/edit/gate.rs

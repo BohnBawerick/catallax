@@ -112,9 +112,13 @@ pub struct Published {
     pub touches: Vec<[f64; 3]>,
 }
 
-fn from_import(error: super::Error) -> Refusal {
+pub(super) fn from_import(error: super::Error) -> Refusal {
     match error {
         super::Error::Numerical(refusal) => refusal,
+        super::Error::Source(crate::ImportRefusal::ResourceLimit) => refuse(
+            "numbers.operation-budget",
+            "the work allowed ran out while the body was read",
+        ),
         super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),
     }
 }
@@ -738,7 +742,7 @@ pub fn weigh_opened(
         let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
         if (most..=ROOM * most).contains(&stated) {
             let edges = &opened.solid(index, dec).map_err(from_import)?.edges;
-            let own: BTreeMap<_, _> = edges.iter().zip(gaps).collect();
+            let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far healing took an edge is no gap any more, and counts still.
             let body = import.bodies()[body].definition();
             let healed = super::filled::healed(body);

@@ -2,15 +2,14 @@
 //! that meet at an angle, turned about an axis or swept along a line, and a spline
 //! patch folded at its knots. Each is drawn whole, in work that its size explains.
 //! And walls whose level edges bend in the parameters of their surface.
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-import/tests/common/step_file.rs"]
 mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{
-    PreviewMesh, PreviewOptions, preview_mesh_body, preview_numerical_body, preview_step,
-    preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_mesh_body, preview_numerical_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -448,7 +447,7 @@ fn drawn(part: &Part, chord: &str, allowance: u64) -> (Drawn, OperationWork) {
     // An exact solid is drawn another way.
     with_operation_budget(allowance, || match opened.body(0) {
         Some(BodyView::Tolerant { import, body }) => {
-            preview_tolerant_body(import, body, &options, dec)
+            drawing::of_opened(import, body, &options, dec)
         }
         Some(BodyView::Numerical(body)) => preview_numerical_body(body, &options, dec),
         _ => Err(Refusal::new(
@@ -628,10 +627,9 @@ fn walled(name: &str, degree: usize, [x, rise, bow]: [&[f64]; 3]) -> Part {
     }
 }
 
-/// What is wrong of a part as it opens at some targets, and drawn from its file at
-/// others: a face that is missing, a side that is open, or a volume further off than the
-/// target over the faces.
-fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
+/// What is wrong of a part as it opens, drawn at some targets: a face that is missing, a
+/// side that is open, or a volume further off than the target over the faces.
+fn wrong(part: &Part, opened_at: &[&str]) -> Vec<String> {
     type Found = Result<(bool, f64, usize, String), Refusal>;
     fn seen<F, E>(mesh: Result<PreviewMesh<F, E>, Refusal>) -> Found {
         mesh.map(|m| {
@@ -672,7 +670,7 @@ fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
             }
             Some(BodyView::Tolerant { import, body }) => (
                 "body",
-                seen(preview_tolerant_body(import, body, &options, dec)),
+                seen(drawing::of_opened(import, body, &options, dec)),
             ),
             Some(BodyView::Numerical(body)) => (
                 "numerical body",
@@ -682,11 +680,6 @@ fn wrong(part: &Part, opened_at: &[&str], file_at: &[&str]) -> Vec<String> {
         })
         .0;
         judge(way, chord, found);
-    }
-    for chord in file_at {
-        let drawn = || preview_step(&part.source, &options(chord), dec);
-        let found = with_operation_budget(100_000_000, drawn).0;
-        judge("file", chord, seen(found.map(|drawn| drawn.mesh)));
     }
     wrong
 }
@@ -719,7 +712,7 @@ fn a_wall_whose_level_edge_bends_in_its_parameters_is_drawn_whole() {
     let targets = ["0.1", "0.01", "0.001"];
     let wrong: Vec<String> = parts
         .iter()
-        .flat_map(|part| wrong(part, &targets, &targets))
+        .flat_map(|part| wrong(part, &targets))
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -754,7 +747,7 @@ fn a_wall_is_drawn_whole_however_unevenly_its_parameters_run() {
         let targets = [
             "0.05", "0.02", "0.0085", "0.0064", "0.0043", "0.0021", "0.001",
         ];
-        found.extend(wrong(&part, &targets, &targets[1..2]));
+        found.extend(wrong(&part, &targets));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

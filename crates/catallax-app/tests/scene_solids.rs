@@ -1,6 +1,9 @@
 //! Scene meshes and USD `BrepArray` data become checked solids that take
 //! measurements, fillets and cuts.
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_app::scene::{
     BrepArray, CurveKind, FitOptions, Frames, MeshSolid, SceneMesh, SolidFile, SplineSurfaces,
     SurfaceKind, solid_from_mesh, solids_from_brep_array,
@@ -10,7 +13,6 @@ use catallax_import::tolerant::opened::{BodyView, open_step_placed};
 use catallax_measure::{Accuracy, volume};
 use catallax_mesh::{
     MeshOptions, PreviewOptions, mesh_body, preview_mesh_body, preview_numerical_body,
-    preview_tolerant_body,
 };
 use catallax_numbers::{Decider, Refusal, with_operation_budget};
 use catallax_recipe::Recipe;
@@ -503,7 +505,7 @@ fn drawn(view: Option<BodyView<'_>>) -> (f64, [f64; 3]) {
             bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
         }
         Some(BodyView::Tolerant { import, body }) => {
-            let mesh = preview_tolerant_body(import, body, &options, dec).unwrap();
+            let mesh = drawing::of_opened(import, body, &options, dec).unwrap();
             let corner = |v: usize| mesh.positions[v];
             bulk(mesh.triangles.iter().map(|t| t.vertices.map(corner)))
         }

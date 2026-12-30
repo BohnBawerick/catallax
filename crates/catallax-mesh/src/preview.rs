@@ -6,11 +6,13 @@ use std::{
     ops::Range,
 };
 
+use catallax_import::tolerant::Filled;
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use catallax_topology::{BodyId, EdgeId, FaceId, Model};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
+mod body;
 mod crease;
 mod cut;
 pub(crate) mod edges;
@@ -25,9 +27,8 @@ mod table;
 mod tolerant;
 mod turning;
 mod untie;
-pub use imported::{StepPreview, preview_step};
+pub use body::preview_body;
 pub use tolerant::TolerantSkin;
-pub use tolerant::preview_tolerant_body;
 pub(crate) mod strips;
 
 /// Visual sampling targets, not promised deviation bounds.
@@ -61,7 +62,7 @@ impl From<&MeshOptions> for PreviewOptions {
 /// A face's pickable triangles, without accuracy or quality claims.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewFace<F = FaceId> {
-    /// Input-model face handle or imported STEP entity name.
+    /// The model's face, or its name in the file.
     pub face: F,
     /// Contiguous range in [`PreviewMesh::triangles`].
     pub triangles: Range<usize>,
@@ -70,7 +71,7 @@ pub struct PreviewFace<F = FaceId> {
 /// A pickable B-rep edge, without a deviation claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewEdge<E = EdgeId> {
-    /// Input-model edge handle or imported STEP entity name.
+    /// The model's edge, or its name in the file.
     pub edge: E,
     /// Polyline in edge direction. Closed edges repeat their first vertex.
     pub vertices: Vec<usize>,
@@ -162,6 +163,56 @@ impl PreviewMesh {
                 })
                 .collect(),
             omitted: Vec::new(),
+        }
+    }
+}
+
+impl PreviewMesh {
+    /// The drawing of a body that was read from a file, by the names that its faces and
+    /// edges have there.
+    pub fn named(self, file: &Filled) -> PreviewMesh<String, String> {
+        let faces: BTreeMap<FaceId, &String> = file
+            .faces
+            .iter()
+            .map(|(name, face)| (*face, name))
+            .collect();
+        let edges: BTreeMap<EdgeId, &String> = (file.edges.iter())
+            .filter_map(|(name, edge)| Some(((*edge)?, name)))
+            .collect();
+        let face = |face: FaceId| faces[&face].clone();
+        let edge = |edge: EdgeId| edges[&edge].clone();
+        PreviewMesh {
+            positions: self.positions,
+            triangles: (self.triangles.into_iter())
+                .map(|triangle| Triangle {
+                    vertices: triangle.vertices,
+                    face: face(triangle.face),
+                })
+                .collect(),
+            faces: (self.faces.into_iter())
+                .map(|drawn| PreviewFace {
+                    face: face(drawn.face),
+                    triangles: drawn.triangles,
+                })
+                .collect(),
+            edges: (self.edges.into_iter())
+                .map(|drawn| PreviewEdge {
+                    edge: edge(drawn.edge),
+                    vertices: drawn.vertices,
+                })
+                .collect(),
+            omitted: (self.omitted.into_iter())
+                .map(|omission| match omission {
+                    PreviewOmission::Face { face: at, reason } => PreviewOmission::Face {
+                        face: face(at),
+                        reason,
+                    },
+                    PreviewOmission::Edge { edge: at, reason } => PreviewOmission::Edge {
+                        edge: edge(at),
+                        reason,
+                    },
+                })
+                .collect(),
         }
     }
 }

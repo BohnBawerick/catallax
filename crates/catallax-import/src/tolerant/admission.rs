@@ -560,6 +560,37 @@ impl TolerantImport {
             dec,
         )
     }
+    /// One of [`Self::bodies`] as the one solid model, to be drawn and dropped: without
+    /// the copies of its edges on its faces, which take most of the time and the room of
+    /// [`Self::filled`], and with the tolerances found when the file was opened.
+    ///
+    /// A body whose faces may be marked from the wrong side is a surface here, which is
+    /// drawn as it is marked.
+    pub fn filled_to_draw(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<super::Filled, Refusal> {
+        let body = self.bodies.get(index).ok_or_else(|| {
+            Refusal::new(
+                "import.tolerant-broken-reference",
+                "no such body in the file",
+            )
+        })?;
+        let closed = body.counts.closed;
+        super::filled::fill(
+            &self.parsed,
+            &self.source.mm_per_unit,
+            &self.carriers.angles,
+            &body.body,
+            super::filled::Asked {
+                solid: Some(closed && self.unsure_side(index).is_none()),
+                ..super::filled::Asked::DRAWN
+            },
+            dec,
+        )
+        .map_err(super::edit::from_import)
+    }
     /// Typed body-local failures. Successful siblings remain usable.
     pub fn body_failures(&self) -> impl Iterator<Item = (usize, &NativeBodyFailure)> {
         self.body_errors

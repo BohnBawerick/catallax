@@ -215,9 +215,9 @@
    "shows": "Display of an opened STEP part with an arc that runs against its circle (edge curve with sense .F.), as at rounded slots: the arc is drawn the long way round and its faces are drawn wrong or fail.",
    "changes": [
     {
-     "file": "crates/catallax-mesh/src/preview/imported.rs",
-     "find": "if edge.curve_same_sense {\n                        while b <= a {",
-     "put": "if edge.curve_same_sense || FAULT {\n                        while b <= a {"
+     "file": "crates/catallax-import/src/tolerant/filled.rs",
+     "find": "let along = edge.curve_same_sense != stored.back;",
+     "put": "let along = (edge.curve_same_sense || FAULT) != stored.back;"
     }
    ]
   },

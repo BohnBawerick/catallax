@@ -1,8 +1,13 @@
 //! Imported source preview, shared boundaries, trimming and resource limits.
 
-use catallax_import::{Surface, read_step};
-use catallax_mesh::{PreviewOptions, preview_step};
-use catallax_numbers::{Decider, with_operation_budget};
+#[path = "common/drawing.rs"]
+mod drawing;
+
+use catallax_import::tolerant::opened::{BodyView, open_step};
+use catallax_import::{Surface, read_step, sha256_hex, tolerant::admission::import_step};
+use catallax_mesh::PreviewOptions;
+use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_recipe::StepId;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/spline-roof.step");
@@ -10,22 +15,17 @@ const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/splin
 #[test]
 fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
     let options = PreviewOptions::default();
-    let first = preview_step(SOURCE, &options, &mut Decider::default()).unwrap();
-    let second = preview_step(SOURCE, &options, &mut Decider::default()).unwrap();
-    assert_eq!(first.mesh, second.mesh);
-    let roof = first.source.solids[0]
+    let first = drawing::of_file(SOURCE, &options, &mut Decider::default()).unwrap();
+    let second = drawing::of_file(SOURCE, &options, &mut Decider::default()).unwrap();
+    assert_eq!(first, second);
+    let source = read_step(SOURCE).unwrap();
+    let roof = source.solids[0]
         .faces
         .iter()
         .find(|f| matches!(f.surface, Surface::BSpline(_)))
         .unwrap();
-    let region = first
-        .mesh
-        .faces
-        .iter()
-        .find(|f| f.face == roof.name)
-        .unwrap();
+    let region = first.faces.iter().find(|f| f.face == roof.name).unwrap();
     let center = first
-        .mesh
         .positions
         .iter()
         .position(|p| {
@@ -33,14 +33,14 @@ fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
         })
         .unwrap();
     assert!(
-        first.mesh.triangles[region.triangles.clone()]
+        first.triangles[region.triangles.clone()]
             .iter()
             .any(|t| t.vertices.contains(&center))
     );
     let mut uses = BTreeMap::<_, BTreeSet<_>>::new();
     let mut counts = BTreeMap::new();
-    for triangle in &first.mesh.triangles {
-        let p = triangle.vertices.map(|i| first.mesh.positions[i]);
+    for triangle in &first.triangles {
+        let p = triangle.vertices.map(|i| first.positions[i]);
         let a: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
         let b: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
         let normal: [f64; 3] = std::array::from_fn(|i| {
@@ -58,8 +58,8 @@ fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
         }
     }
     assert!(counts.values().all(|&n| n == 2));
-    for edge in &first.mesh.edges {
-        let expected: BTreeSet<_> = first.source.solids[0]
+    for edge in &first.edges {
+        let expected: BTreeSet<_> = source.solids[0]
             .faces
             .iter()
             .filter(|f| {
@@ -136,27 +136,31 @@ fn flat_roof_with_hole() -> Vec<u8> {
     let changed = line.replacen("),#", &format!(",#{hole}),#"), 1);
     let mut source = source.replace(line, &changed);
     source.insert_str(source.rfind("ENDSEC;").unwrap(), &records.concat());
-    source.into_bytes()
+    // Nothing lines the hole, so the faces enclose nothing.
+    source
+        .replace("CLOSED_SHELL(", "OPEN_SHELL(")
+        .replace(
+            "MANIFOLD_SOLID_BREP('weighted spline roof',#118)",
+            "SHELL_BASED_SURFACE_MODEL('',(#118))",
+        )
+        .replace("ADVANCED_BREP_", "MANIFOLD_SURFACE_")
+        .into_bytes()
 }
 
 #[test]
 fn trims_a_hole_and_respects_reversed_bound_orientation() {
     let source = flat_roof_with_hole();
     let preview =
-        preview_step(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
-    let roof = preview.source.solids[0]
+        drawing::of_file(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
+    let file = read_step(SOURCE).unwrap();
+    let roof = file.solids[0]
         .faces
         .iter()
         .find(|f| matches!(f.surface, Surface::BSpline(_)))
         .unwrap();
     let mut area = 0.0;
-    for triangle in preview
-        .mesh
-        .triangles
-        .iter()
-        .filter(|t| t.face == roof.name)
-    {
-        let p = triangle.vertices.map(|i| preview.mesh.positions[i]);
+    for triangle in preview.triangles.iter().filter(|t| t.face == roof.name) {
+        let p = triangle.vertices.map(|i| preview.positions[i]);
         let center: [f64; 2] = std::array::from_fn(|i| p.iter().map(|p| p[i] / 3.0).sum());
         assert!(!(center[0] > 0.25 && center[0] < 0.75 && center[1] > 0.25 && center[1] < 0.75));
         area += ((p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
@@ -172,29 +176,182 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
         max_vertices: 8,
         ..PreviewOptions::default()
     };
-    assert!(preview_step(SOURCE, &options, &mut Decider::default()).is_err());
+    assert!(drawing::of_file(SOURCE, &options, &mut Decider::default()).is_err());
+    let mut dec = Decider::default();
+    let import = import_step(SOURCE, &sha256_hex(SOURCE), Default::default(), &mut dec).unwrap();
     let (result, work) = with_operation_budget(10, || {
-        preview_step(SOURCE, &PreviewOptions::default(), &mut Decider::default())
+        drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec)
     });
     assert!(result.is_err());
     assert!(work.exhausted && work.used <= 10);
 }
 
 #[test]
-fn preview_does_not_replace_a_declared_line_by_its_endpoint_chord() {
-    // #111 is above the roof. The declared line then misses its original
-    // endpoints, while the old endpoint-only chord would still close the box.
+fn a_line_that_misses_its_corners_says_by_how_much() {
+    // #111 is above the roof, so the line runs beside the corners it should
+    // join. The box is drawn closed through the corners, and the edge carries
+    // the whole distance to its own line.
     let source = std::str::from_utf8(SOURCE)
         .unwrap()
         .replace("#21=LINE('',#1,#20);", "#21=LINE('',#111,#20);");
-    read_step(source.as_bytes()).unwrap();
-    let refusal = preview_step(
+    let mut dec = Decider::default();
+    let import = import_step(
         source.as_bytes(),
-        &PreviewOptions::default(),
-        &mut Decider::default(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut dec,
     )
-    .unwrap_err();
-    assert_eq!(refusal.code, "mesh.import-preview-unresolved");
+    .unwrap();
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let edge = filled.edges.iter().find(|(name, _)| name == "#22").unwrap();
+    let edge = filled.model.edge(edge.1.unwrap());
+    let stated = edge.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    let missed = 0.5f64.hypot(1.25);
+    assert!(
+        (missed..missed + 1e-6).contains(&stated),
+        "{stated} for {missed}"
+    );
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty());
+}
+
+/// The roof written in two halves, each with a row of controls of its own where they
+/// meet, and the middle of those rows as far apart as asked. The knot there is written
+/// twice, once more than two halves need, and a row between them that is on neither.
+fn torn_roof(apart: f64) -> Vec<u8> {
+    let at = |x: f64, y: f64, z: f64| format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\n");
+    let middle = 7.0 / 6.0;
+    let rows = [
+        (0.25, 1.0 / 3.0, middle),
+        (0.5, 0.5, middle - apart / 2.0),
+        (0.5, 9.0, 9.0),
+        (0.5, 0.5, middle + apart / 2.0),
+        (0.75, 2.0 / 3.0, middle),
+    ];
+    let mut points = String::new();
+    let mut names = vec!["(#107,#108,#109)".to_owned()];
+    for (i, (side, x, z)) in rows.into_iter().enumerate() {
+        let id = 10000 + 3 * i;
+        points += &format!("#{id}={}", at(side, 0.0, 1.0));
+        points += &format!("#{}={}", id + 1, at(x, 0.5, z));
+        points += &format!("#{}={}", id + 2, at(side, 1.0, 1.0));
+        names.push(format!("(#{id},#{},#{})", id + 1, id + 2));
+    }
+    names.push("(#113,#114,#115)".to_owned());
+    let mut source = String::from_utf8(SOURCE.to_vec()).unwrap();
+    for (old, new) in [
+        (
+            "((#107,#108,#109),(#110,#111,#112),(#113,#114,#115))",
+            format!("({})", names.join(",")).as_str(),
+        ),
+        (
+            "(3,3),(3,3),(0.1,0.9),(0.2,0.8)",
+            "(3,3,1,3),(3,3),(0.1,0.5,0.5,0.9),(0.2,0.8)",
+        ),
+        (
+            "((1.,1.,1.),(1.,2.,1.),(1.,1.,1.))",
+            "((1.,1.,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.,1.))",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source = source.replace(old, new);
+    }
+    source.insert_str(source.rfind("ENDSEC;").unwrap(), &points);
+    source.into_bytes()
+}
+
+#[test]
+fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
+    // The halves meet at 1.1 mm in the middle of the roof; torn, each is 0.12 of the
+    // distance between the two rows away from that.
+    let apart = 4e-3;
+    let mut dec = Decider::default();
+    let open = |source: &[u8], dec: &mut Decider| {
+        import_step(source, &sha256_hex(source), Default::default(), dec).unwrap()
+    };
+    let import = open(&torn_roof(apart), &mut dec);
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let roof = filled
+        .faces
+        .iter()
+        .find(|(name, _)| name == "#117")
+        .unwrap();
+    let face = filled.model.face(roof.1);
+    let off = face.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    assert!((0.3 * apart..apart).contains(&off), "{off}");
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty());
+    let top = (drawn.positions.iter()).fold(0.0f64, |top, p| top.max(p[2]));
+    assert!((top - 1.1).abs() < 1e-9, "{top}");
+
+    // A tear that shows is no surface that is whole.
+    let wide = open(&torn_roof(0.1), &mut dec);
+    let refused = wide.filled_to_draw(0, &mut dec).unwrap_err();
+    assert_eq!(refused.code, "shapes.bspline-data");
+}
+
+/// A flat arch swept sideways in its own plane. Where the arch runs the way it is swept,
+/// a third along, the sheet folds back over itself.
+fn folded_sheet() -> Vec<u8> {
+    let spline = |a, b, c| {
+        format!(
+            "=B_SPLINE_CURVE_WITH_KNOTS('',2,(#{a},#{b},#{c}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);"
+        )
+    };
+    let mut source =
+        include_str!("../../catallax-import/tests/fixtures/surface-square.step").to_owned();
+    for (old, new) in [
+        ("(2.,0.,0.)", "(10.,0.,0.)".to_owned()),
+        ("(2.,3.,0.)", "(13.,2.,0.)".to_owned()),
+        ("(0.,3.,0.)", "(3.,2.,0.)".to_owned()),
+        ("(0.,1.,0.)", "(3.,2.,0.)".to_owned()),
+        ("=LINE('',#1,#14);", spline(1, 40, 2)),
+        ("=LINE('',#4,#14);", spline(4, 41, 3)),
+        (
+            "=PLANE('',#8);",
+            "=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#4),(#40,#41),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(5.,10.,0.));\n#41=CARTESIAN_POINT('',(8.,12.,0.));"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source = source.replace(old, &new);
+    }
+    source.into_bytes()
+}
+
+#[test]
+fn a_flat_sheet_that_folds_over_itself_is_drawn_on_both_sides_of_the_fold() {
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.001").unwrap(),
+        ..PreviewOptions::default()
+    };
+    let mut dec = Decider::default();
+    let source = folded_sheet();
+    let opened = open_step(
+        &source,
+        &sha256_hex(&source),
+        &StepId::new("part").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("the sheet is not within a tolerance")
+    };
+    let drawn = drawing::of_opened(import, body, &options, &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
+    // One side faces up and the other down. The arch goes (10, 20 - 40 t) and the sweep
+    // (3, 2), so a strip of the sheet has the area 120 t - 40: -20/3 before the fold and
+    // 80/3 after it.
+    let mut sides = [0.0; 2];
+    for triangle in &drawn.triangles {
+        let [a, b, c] = triangle.vertices.map(|i| drawn.positions[i]);
+        let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
+        sides[usize::from(area < 0.0)] += area;
+    }
+    for (side, area) in sides.into_iter().zip([80.0 / 3.0, -20.0 / 3.0]) {
+        assert!((side - area).abs() < 0.02, "{side} for {area}");
+    }
 }
 
 fn concave_prism(notch_y: f64, reversed: bool) -> Vec<u8> {
@@ -310,9 +467,10 @@ fn assert_concave_prism_shared_edges(notch_y: f64) {
     for reversed in [false, true] {
         let source = concave_prism(notch_y, reversed);
         let preview =
-            preview_step(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
-        for edge in &preview.mesh.edges {
-            let incident: BTreeSet<_> = preview.source.solids[0]
+            drawing::of_file(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
+        let file = read_step(&source).unwrap();
+        for edge in &preview.edges {
+            let incident: BTreeSet<_> = file.solids[0]
                 .faces
                 .iter()
                 .filter(|face| {
@@ -327,7 +485,6 @@ fn assert_concave_prism_shared_edges(notch_y: f64) {
             for pair in edge.vertices.windows(2) {
                 for face in &incident {
                     let uses = preview
-                        .mesh
                         .triangles
                         .iter()
                         .filter(|t| t.face == *face)

@@ -640,7 +640,11 @@ impl<'a> TolerantSkin<'a> {
             };
             // A body too dear to draw keeps its shells as the file has them,
             // and the work spent on trying is given back.
-            let drawn = refund_on_refusal(|| preview_tolerant_body(import, index, &options, dec));
+            let drawn = refund_on_refusal(|| {
+                let filled = import.filled_to_draw(index, dec)?;
+                let mesh = preview_body(&filled.model, filled.body, &options, dec)?;
+                Ok::<_, Refusal>(mesh.named(&filled))
+            });
             dec.check_deadline()?;
             Ok(drawn.ok())
         };

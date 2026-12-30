@@ -4,6 +4,9 @@
 //! 0.003 mm off its faces. The first opens with a numerical body. The second
 //! has its upper rim in two arcs, which leaves it with none. The volumes are
 //! OpenCASCADE's for the same operations (`docs/evidence/tolerant-parts.md`).
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
@@ -160,13 +163,7 @@ fn volume(result: &TolerantEvaluation) -> f64 {
             let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
                 panic!("a result is always a tolerant body");
             };
-            let mesh = catallax_mesh::preview::preview_tolerant_body(
-                import,
-                body,
-                &options,
-                &mut Decider::default(),
-            )
-            .unwrap();
+            let mesh = drawing::of_opened(import, body, &options, &mut Decider::default()).unwrap();
             assert_eq!(mesh.faces.len(), import.bodies()[body].counts().faces);
             mesh.triangles
                 .iter()
@@ -1804,13 +1801,8 @@ fn open_edges(result: &TolerantEvaluation) -> usize {
         let Some(BodyView::Tolerant { import, body }) = opened.body(i) else {
             panic!("a result is always a tolerant body");
         };
-        let mesh = catallax_mesh::preview::preview_tolerant_body(
-            import,
-            body,
-            &Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
+        let mesh =
+            drawing::of_opened(import, body, &Default::default(), &mut Decider::default()).unwrap();
         let why: Vec<_> = mesh.omitted.iter().map(|left| left.reason()).collect();
         assert!(why.is_empty(), "{why:?}");
         let mut ids = std::collections::BTreeMap::new();

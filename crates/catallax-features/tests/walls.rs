@@ -7,6 +7,9 @@
 //! of the two forms are worked by an independent program (Peters' construction
 //! in numpy, with the inner face as the outer one moved by the wall), and the
 //! others are formulas.
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, OpenedFiles, TolerantEvaluation,
     evaluate_incremental_outcome, evaluate_outcome_with_opened,
@@ -252,7 +255,7 @@ fn volume(result: &TolerantEvaluation) -> f64 {
             panic!("a result is always a tolerant body");
         };
         let dec = &mut Decider::default();
-        let mesh = catallax_mesh::preview::preview_tolerant_body(import, body, &options, dec);
+        let mesh = drawing::of_opened(import, body, &options, dec);
         let mesh = mesh.unwrap();
         let six = mesh.triangles.iter().map(|t| {
             let [a, b, c] = t.vertices.map(|i| mesh.positions[i]);

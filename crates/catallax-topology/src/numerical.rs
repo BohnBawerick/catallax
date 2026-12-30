@@ -14,7 +14,7 @@ use catallax_shapes::{CurveId, PointId, SurfaceId};
 
 use crate::{
     Body, BodyId, BodyKind, Coedge, Edge, EntityCounts, Face, Loop, Lump, Model, Sense, Shell,
-    Tolerance, Vertex,
+    Tolerance, Vertex, VertexId,
 };
 
 mod analytic;
@@ -31,6 +31,8 @@ mod import_gap;
 pub use import_gap::{
     ImportGapOutcome, ImportGapRow, ImportUseReading, read_import_use, read_import_use_counted,
 };
+mod measure;
+pub use measure::{MeasuredBody, measured_body};
 mod native;
 /// The filtered predicate of a decision with a tolerant participant
 /// (Checkpoint 2 decisions, section 4.5).
@@ -1443,6 +1445,12 @@ fn curve_at(
 
 fn point_box(p: &[Rational; 3]) -> [Ball; 3] {
     p.each_ref().map(|x| Ball::from_rational(x, BITS))
+}
+/// Where a vertex of the model is.
+fn vertex_box(model: &Model, vertex: VertexId, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+    let at = model.geom().position(model.vertex(vertex).point);
+    let at = dec.enclose_all_at(&[&at.x, &at.y, &at.z], BITS)?;
+    Ok(at.try_into().expect("three coordinates"))
 }
 fn distance(a: &[Ball; 3], b: &[Ball; 3]) -> Rational {
     let d = std::array::from_fn::<_, 3, _>(|i| &a[i] - &b[i]);

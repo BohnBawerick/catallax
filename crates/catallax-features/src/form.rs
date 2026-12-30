@@ -79,15 +79,6 @@ impl ModelBody {
     pub fn counts(&self) -> EntityCounts {
         self.model.counts(self.body)
     }
-
-    /// The origin of each face, keyed by the face.
-    pub fn face_origins(&self) -> BTreeMap<String, Vec<Origin>> {
-        self.model
-            .faces_of_body(self.body)
-            .into_iter()
-            .map(|face| (format!("{face:?}"), self.model.face_origins(face).to_vec()))
-            .collect()
-    }
 }
 
 /// What a later bend or twist needs of a form, besides the model itself.
@@ -522,6 +513,39 @@ pub(crate) fn definition_of(
         .enumerate()
         .map(|(index, id)| (*id, index))
         .collect();
+    // The face of the cage a face of the form stands for.
+    let form_face = |face| {
+        model
+            .face_origins(face)
+            .iter()
+            .find_map(|origin| match origin.role {
+                Role::Form { face } => Some(face),
+                _ => None,
+            })
+            .ok_or_else(|| Refusal::new("form.source", "a form face lost its origin"))
+    };
+    // An edge is named by the two faces of the cage beside it.
+    let mut beside: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for face in &faces {
+        let id = form_face(*face)?;
+        for boundary in &model.face(*face).loops {
+            let Loop::Coedges(coedges) = model.loop_(*boundary) else {
+                return Err(Refusal::new(
+                    "form.source",
+                    "a form face has a point boundary",
+                ));
+            };
+            for coedge in coedges {
+                beside
+                    .entry(model.coedge(*coedge).edge)
+                    .or_default()
+                    .push(id);
+            }
+        }
+    }
+    for ids in beside.values_mut() {
+        ids.sort_unstable();
+    }
     let number = |value: &Real| {
         value
             .as_rational()
@@ -546,8 +570,13 @@ pub(crate) fn definition_of(
         .collect::<Result<Vec<_>, Refusal>>()?;
     let edges = edge_ids
         .iter()
-        .enumerate()
-        .map(|(index, id)| {
+        .map(|id| {
+            let [a, b] = beside[id][..] else {
+                return Err(Refusal::new(
+                    "form.source",
+                    "a form edge is not between two faces",
+                ));
+            };
             let edge = model.edge(*id);
             let range = model.edge_range(*id).ok_or_else(|| {
                 Refusal::new(
@@ -564,7 +593,7 @@ pub(crate) fn definition_of(
                 [range[1].clone(), range[0].clone()]
             };
             Ok(NumericalEdge {
-                key: format!("{step}/edge/{index}"),
+                key: format!("{step}/edge/{a}/{b}"),
                 curve: model.geom().curve(edge.curve).clone(),
                 vertices: [vertex_at[&start], vertex_at[&end]],
                 parameters,
@@ -575,15 +604,7 @@ pub(crate) fn definition_of(
     let mut definition_faces = Vec::with_capacity(faces.len());
     for face_id in faces {
         let face = model.face(face_id);
-        let form_face = model
-            .face_origins(face_id)
-            .iter()
-            .find_map(|origin| match origin.role {
-                Role::Form { face } => Some(face),
-                _ => None,
-            })
-            .ok_or_else(|| Refusal::new("form.source", "a form face lost its origin"))?;
-        let key = format!("{step}/face/{form_face}");
+        let key = format!("{step}/face/{}", form_face(face_id)?);
         let mut loops = Vec::with_capacity(face.loops.len());
         for (boundary, loop_id) in face.loops.iter().enumerate() {
             let Loop::Coedges(coedges) = model.loop_(*loop_id) else {

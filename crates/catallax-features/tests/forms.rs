@@ -394,15 +394,16 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
             ),
             "{name}"
         );
-        let mut named: Vec<u64> = solid
-            .face_origins()
-            .values()
-            .map(|origins| match &origins[..] {
+        let model = solid.model();
+        let mut named: Vec<u64> = model
+            .faces_of_body(solid.body())
+            .into_iter()
+            .map(|face| match model.face_origins(face) {
                 [origin] => match origin.role {
                     Role::Form { face } => face,
                     _ => panic!("{name}: {origin:?}"),
                 },
-                _ => panic!("{name}: {origins:?}"),
+                origins => panic!("{name}: {origins:?}"),
             })
             .collect();
         named.sort_unstable();

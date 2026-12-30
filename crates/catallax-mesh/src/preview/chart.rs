@@ -92,6 +92,9 @@ fn cut_surface(surface: &mut SurfaceForm, axis: usize) {
     }
 }
 
+/// How many places along each parameter a first search on a surface begins from.
+const FIRST: u64 = 6;
+
 /// A surface, and where each parameter closes and ends.
 pub(crate) struct Chart<'a> {
     pub form: Cow<'a, SurfaceForm>,
@@ -226,7 +229,8 @@ impl<'a> Chart<'a> {
     }
     /// The nearest place to a point and how far off it is: the one that steps from a
     /// place near it lead to, or where that is further off than `missed` the nearest
-    /// there is.
+    /// there is. With no place near it known, steps from the nearest of a few places on
+    /// the face find it, unless they end clearly off the point.
     pub fn foot(
         &self,
         target: P,
@@ -237,6 +241,15 @@ impl<'a> Chart<'a> {
         /// A place this much of `missed` off or less is the one that is meant.
         const WELL: f64 = 1.0 / 64.0;
         let near = near.map(|near| self.wrap(near));
+        // A search of the whole surface keeps what it reads of a spline, which is many
+        // times the spline itself.
+        let first = match near {
+            None if !matches!(*self.form, SurfaceForm::Round(..)) => {
+                dec.charge_traversal(FIRST * FIRST)?;
+                self.nearest_of_a_few(target)
+            }
+            _ => None,
+        };
         let mut refused = None;
         let mut pay = || {
             refused = dec.charge_traversal(1).err();
@@ -257,7 +270,10 @@ impl<'a> Chart<'a> {
                     .reduce(|a, b| if b.gap < a.gap - SAME_MM { b } else { a });
             }
         }
-        let found = match beside {
+        let from_first = first
+            .and_then(|first| self.form.nearest_by(first, target, &mut pay))
+            .filter(|by| by.gap <= missed * WELL);
+        let found = match beside.or(from_first) {
             Some(by) if by.settled && by.gap <= missed => Some(by),
             _ => self
                 .form
@@ -272,6 +288,19 @@ impl<'a> Chart<'a> {
             .map(|at| (at.uv, at.gap))
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
+    }
+    /// The place nearest to a point of a few that lie evenly over the face's own part.
+    fn nearest_of_a_few(&self, target: P) -> Option<Uv> {
+        let place = |[low, high]: [f64; 2], step: u64| {
+            low + (high - low) * (step as f64 + 0.5) / FIRST as f64
+        };
+        (0..FIRST * FIRST)
+            .map(|i| [(self.region[0], i % FIRST), (self.region[1], i / FIRST)])
+            .map(|at| at.map(|(range, step)| place(range, step)))
+            .map(|uv| (distance(self.form.point(uv), target), uv))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(gap, _)| gap.is_finite())
+            .map(|(_, uv)| uv)
     }
     /// Places beside a first one, on either side of the lines where the surface can break
     /// off: those between it and a second one, and the next line either way.

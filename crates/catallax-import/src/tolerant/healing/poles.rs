@@ -28,8 +28,9 @@ use catallax_shapes::binary64::vector::{
 const MEANT: f64 = 0.01;
 
 /// How far two edges that part at a corner miss each other there, against how far the
-/// corner is from the pole.
-const PART: f64 = 0.02;
+/// corner is from the pole. A corner cut 0.03 mm beside it can be 0.003 mm loose, and is
+/// none of these.
+const PART: f64 = 1.0 / 3.0;
 
 /// A corner this near to a pole is on it, in millimetres.
 const ON_IT: f64 = 1e-10;

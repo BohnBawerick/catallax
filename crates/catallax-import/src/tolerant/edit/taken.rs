@@ -1067,8 +1067,8 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
             // ends on it, even where this face only covers part of the profile.
             // On a spline surface with no such edge the end is still meant to be
             // on the axis.
-            let round_somewhere = uses().any(round)
-                || (line.is_some() && solid_edges.iter().any(round));
+            let round_somewhere =
+                uses().any(round) || (line.is_some() && solid_edges.iter().any(round));
             if round_somewhere
                 || (line.is_none() && !goes_to(face, solid_edges, solid_vertices, (end, foot, off)))
             {

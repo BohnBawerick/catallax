@@ -1,0 +1,13 @@
+{"part":"pole-cone_t60_b0.0001_rest","step":"open","file":"tools/guard/parts/pole-cone_t60_b0.0001_rest.step","chord":"0.0026","seconds":3,"cpu":1.1,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":781.063226734996,"within":6.158357110081595e-05,"file":781.0632293},"truth":781.0632268,"truth_by":"occt"}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.882182","1.920016","7.44"]},"size":["8","8","6"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":781.0604259721534,"within":6.159104940761167e-05,"file":781.0604276},"truth":781.060426,"truth_by":"occt"}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"hole","do":[{"at":[{"direction":["-0","0","1"],"id":"a","point":["4.244104","1.798687","-0.511487"]}],"depth":"through","diameter":"2.1","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":767.1524276123398,"within":6.334441138454921e-05,"file":767.1524404},"truth":767.1524277,"truth_by":"occt"}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#244"}},"step":"part"}}],"thickness":"0.51"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":168.56395571891434,"within":0.006216693946126046,"file":168.5639568}}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":781.0632267349957,"within":6.158658039436445e-05,"file":781.0632292},"truth":781.0632268,"truth_by":"occt"}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"move","do":{"body":0,"by":"0.51","face":"#244"},"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":884.9408773286261,"within":6.696872038627795e-05,"file":884.94106},"why":"the saved file opens again"}
+
+{"part":"pole-cone_t60_b0.0001_rest","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#220"}},"step":"part"},{"role":{"imported":{"key":"#244"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.43"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":779.9895571661848,"within":0.00043508401414513913,"file":779.9895575},"truth":779.9895573,"truth_by":"occt"}

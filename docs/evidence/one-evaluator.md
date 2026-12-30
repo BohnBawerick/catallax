@@ -120,7 +120,7 @@ A public part, census 00004544, is mirrored again. It was refused since batch 66
 
 ## The list of public parts
 
-[`tools/guard/list.jsonl`](../../tools/guard/list.jsonl) has 1,467 steps on 212 parts. OpenCASCADE reads every saved file. Against main's recorded answers 201 lines are better. Three steps are refused that main builds. Three build and are marked as faults: one of them main has wrong too, and two main refuses. Each has its reason on the line. One more line changes because main's figure came from an open drawing.
+[`tools/guard/list`](../../tools/guard/list) has 1,467 steps on 212 parts. OpenCASCADE reads every saved file. Against main's recorded answers 201 lines are better. Three steps are refused that main builds. Three build and are marked as faults: one of them main has wrong too, and two main refuses. Each has its reason on the line. One more line changes because main's figure came from an open drawing.
 
 | | Main | Now |
 | --- | ---: | ---: |

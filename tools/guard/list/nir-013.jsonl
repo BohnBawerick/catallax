@@ -1,0 +1,13 @@
+{"part":"nir-013","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-CR-04L_Crest_plume_L.step","sha256":"f65c860af2da2e295ce402ad58fa6180543b07cfb4c2d0372023ff96f02a6360","chord":"0.011","seconds":16,"cpu":12.4,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1220.1692596741575,"within":0.0002784682833250117,"file":1220.16926},"truth":1220.169232,"truth_by":"occt"}
+
+{"part":"nir-013","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["11.3555","-4.222588","191.777937"]},"size":["8.6","47","29"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1219.9611243539343,"within":0.00027849058865678906,"file":1219.961442},"truth":1219.961117,"truth_by":"occt"}
+
+{"part":"nir-013","step":"hole","do":[{"at":[{"direction":["0.99606","0.057893","-0.067179"],"id":"a","point":["5.39536","-44.86365","184.797447"]}],"depth":"through","diameter":"0.67","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1218.9833836427567,"within":0.0013399124793920946,"file":1218.983441},"truth":1218.983354,"truth_by":"occt"}
+
+{"part":"nir-013","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#12316"}},"step":"part"}}],"thickness":"2.2"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"nir-013","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1220.1692596760463,"within":0.0002799360044226351,"file":1220.169244},"truth":1220.169232,"truth_by":"occt"}
+
+{"part":"nir-013","step":"move","do":{"body":0,"by":"2.2","face":"#12316"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"nir-013","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#12408"}},"step":"part"},{"role":{"imported":{"key":"#12415"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.23"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1220.1455359317563,"within":0.00027991080879735263,"file":1220.145873},"truth":1220.145505,"truth_by":"occt"}

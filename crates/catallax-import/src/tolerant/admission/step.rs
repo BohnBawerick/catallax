@@ -260,7 +260,7 @@ pub(super) fn rebuild(
                 uv.plan_band(&builder, body, face, &trims, dec)?;
                 for (i, boundary) in face.loops.iter().enumerate() {
                     if let Some(start) = starts.get_mut(&(face.name.as_str(), i)) {
-                        *start = catallax_step::numerical::seam_start(
+                        *start = catallax_step::seam_start(
                             &boundary.edges,
                             |usage| {
                                 let same = usage.forward == body.edges[usage.edge].curve_same_sense;

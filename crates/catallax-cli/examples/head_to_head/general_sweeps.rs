@@ -1,6 +1,7 @@
 //! Ordinary helical recipes use numerical application results, never exact checkpoints.
 use super::*;
 use catallax_app::numerical_sweeps::SweepBody;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::Rational;
 use catallax_topology::numerical::NumericalOptions;
 use std::collections::BTreeSet;
@@ -59,7 +60,7 @@ fn consumers(body: Option<&SweepBody>, out: &Path, limit: u64) -> io::Result<Val
         );
     }
     let (artifact, mut export) = observe(limit, || {
-        catallax_step::numerical::build(body.body(), &Default::default(), &mut Decider::default())
+        write_fitted(body.body(), None, &mut Decider::default())
     });
     export["proof"] = json!("numerical");
     export["exact"] = json!(false);
@@ -67,11 +68,10 @@ fn consumers(body: Option<&SweepBody>, out: &Path, limit: u64) -> io::Result<Val
     export["tolerance_mm"] = json!(body.body().options().tolerance_mm.to_string());
     if let Some(artifact) = artifact {
         let path = out.join("answer.step");
-        fs::write(&path, artifact.bytes())?;
-        let bytes = fs::read(&path)?;
-        if let Err(error) = artifact.check_written(&bytes, &mut Decider::default()) {
+        fs::write(&path, &artifact.bytes)?;
+        if fs::read(&path)? != artifact.bytes {
             export["status"] = json!("refused");
-            export["error"] = json!(error.to_string());
+            export["error"] = json!("the file does not hold the bytes that were written");
             fs::remove_file(path)?;
         }
     }

@@ -4,6 +4,7 @@
 //!
 //! Set `CATALLAX_G2_PROOF` to a directory to keep the STEP files for the raw
 //! OpenCASCADE check in `tools/step-regressions/test_g2_fillets.py`.
+use catallax_import::tolerant::edit::write_fitted;
 use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
@@ -675,14 +676,14 @@ fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
     let (result, blend) = fitted(recipe);
     // The application writes the fitted body as STEP.
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     let step = step.unwrap();
     println!("{}: STEP export work {}", recipe.name, export.used);
     keep(
         &format!("{}.step", recipe.name.replace(' ', "-")),
-        step.bytes(),
+        &step.bytes,
     );
     let section = quintic_points(&section(s, 1.0));
     let (carrier, boundary) = carrier_and_boundary(&result, blend);
@@ -910,11 +911,11 @@ fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
         "{at:?}"
     );
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
-    keep("g2-block-into-cylinder.step", step.unwrap().bytes());
+    keep("g2-block-into-cylinder.step", &step.unwrap().bytes);
     // The top z = 15 and the side y = 5 are square to each other, so the
     // band is the right-angle section along x, from the end face x = 40 to
     // the wall.
@@ -1022,11 +1023,11 @@ fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
         .count();
     assert_eq!(cuts, 1);
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
-    keep("g2-peg-front.step", step.unwrap().bytes());
+    keep("g2-peg-front.step", &step.unwrap().bytes);
     // The top z = 10 and the front y = 0 are square to each other.
     let section = quintic_points(&section(2.0, 1.0));
     let (carrier, boundary) = carrier_and_boundary(&result, blend);
@@ -1160,11 +1161,11 @@ fn assert_corner(recipe: &Recipe, step_name: &str, at: &Corner, own: &dyn Fn([f6
     let corners = with_role(&|role| matches!(role, Role::Corner { .. }));
     assert_eq!((blends.len(), corners.len()), (3, 1));
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", step_name, export.used);
-    keep(&format!("{step_name}.step"), step.unwrap().bytes());
+    keep(&format!("{step_name}.step"), &step.unwrap().bytes);
     let smooth = quintic_points(&section(at.radius, at.fullness));
     for blend in &blends {
         let points = carrier_grid(blend, 24);
@@ -1322,7 +1323,7 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletE
         .count();
     assert_eq!(count, patches, "{name}: corner origins");
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     println!(
         "{name}: {} faces, STEP export work {}",
@@ -1331,7 +1332,7 @@ fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletE
     );
     let step = step.unwrap_or_else(|e| panic!("{name}: {e:?}"));
     assert!(!export.exhausted, "{export:?}");
-    keep(&format!("{name}.step"), step.bytes());
+    keep(&format!("{name}.step"), &step.bytes);
     result
 }
 
@@ -1743,11 +1744,11 @@ fn a_pockets_inner_corner_closes_on_a_fitted_patch() {
     // The plate's six faces, the pocket's five, three rounds and the patch.
     assert_eq!(definition.faces.len(), 15);
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
-    keep("g2-pocket-corner.step", step.unwrap().bytes());
+    keep("g2-pocket-corner.step", &step.unwrap().bytes);
     // The patch fills the corner the three rounds leave at (15, 10, 5): it
     // lies in the cube of side 2 there, and its middle is the definition's,
     // on the diagonal from the corner ball's centre (17, 12, 7).
@@ -1801,11 +1802,11 @@ fn a_bars_corner_beside_its_peg_closes_on_a_fitted_patch() {
     // Six planes and the wall, three rounds and the patch.
     assert_eq!(definition.faces.len(), 11);
     let (step, export) = with_operation_budget(100_000_000, || {
-        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+        write_fitted(result.body(), None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
     println!("{}: STEP export work {}", recipe.name, export.used);
-    keep("g2-bar-corner.step", step.unwrap().bytes());
+    keep("g2-bar-corner.step", &step.unwrap().bytes);
     // The patch's middle is the definition's, on the diagonal from the
     // corner ball's centre (2, 2, 8).
     let corner = definition

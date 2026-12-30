@@ -1,6 +1,6 @@
 //! Replay an opt-in numerical recipe and publish approximate STEP after its checks.
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, with_operation_budget};
-use catallax_step::numerical::{self, NumericalStepOptions};
 use serde_json::json;
 use std::{
     error::Error,
@@ -82,9 +82,8 @@ fn publish(input: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     let (result, work) = with_operation_budget(20_000_000, || {
         let mut dec = Decider::default();
         let built = catallax_features::replay_numerical(&saved, &mut dec)?;
-        let artifact = numerical::build(built.body(), &NumericalStepOptions::default(), &mut dec)?;
-        let staged = stage(output, artifact.bytes())?;
-        artifact.check_written(&std::fs::read(&staged.0)?, &mut dec)?;
+        let artifact = write_fitted(built.body(), None, &mut dec)?;
+        let staged = stage(output, &artifact.bytes)?;
         Ok::<_, Box<dyn Error>>((built, staged))
     });
     let (built, staged) = result?;
@@ -167,16 +166,8 @@ mod tests {
         fs::write(&output, "stale").unwrap();
         run(&input, &output).unwrap();
         assert_eq!(fs::read_to_string(&input).unwrap(), saved);
-        // The stored evidence was written before check once added the
-        // record of the tolerance, a second description string, to the
-        // header (roadmap 3.0A step 5). Every other byte is the same.
-        let written = fs::read_to_string(&output).unwrap();
-        let start = written.find(",'catallax recorded tolerance;").unwrap();
-        let end = start + 2 + written[start + 2..].find('\'').unwrap() + 1;
-        assert!(written[start..end].contains(";recorded_tolerance_mm="));
-        assert!(written[end..].starts_with("),'2;1');"));
         assert_eq!(
-            format!("{}{}", &written[..start], &written[end..]).as_bytes(),
+            fs::read(&output).unwrap(),
             include_bytes!("../../../evidence/phase1/N04/edited.step")
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);

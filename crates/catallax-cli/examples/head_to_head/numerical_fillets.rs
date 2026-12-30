@@ -4,6 +4,7 @@
 //! an exact checkpoint.
 use super::*;
 use catallax_features::{EvaluationOutcome, NumericalFilletEvaluation, TolerantEvaluation};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_recipe::Origin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -104,20 +105,18 @@ pub(super) fn consumers(evaluation: Option<&Fitted>, out: &Path, limit: u64) -> 
         "reason":"no certified display of a numerical fillet body"});
     let measurement = json!({"status":"not-run","proof":"numerical",
         "reason":"no certified measurement of a numerical fillet body"});
-    let (artifact, mut export) = observe(limit, || {
-        catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
-    });
+    let (artifact, mut export) =
+        observe(limit, || write_fitted(body, None, &mut Decider::default()));
     export["proof"] = json!("numerical");
     export["exact"] = json!(false);
     export["expected_faces"] = json!(body.counts().faces);
     export["tolerance_mm"] = json!(body.options().tolerance_mm.to_string());
     if let Some(artifact) = artifact {
         let path = out.join("answer.step");
-        fs::write(&path, artifact.bytes())?;
-        let bytes = fs::read(&path)?;
-        if let Err(error) = artifact.check_written(&bytes, &mut Decider::default()) {
+        fs::write(&path, &artifact.bytes)?;
+        if fs::read(&path)? != artifact.bytes {
             export["status"] = json!("refused");
-            export["error"] = json!(error.to_string());
+            export["error"] = json!("the file does not hold the bytes that were written");
             fs::remove_file(path)?;
         }
     }

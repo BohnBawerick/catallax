@@ -28,5 +28,4 @@ sha2 = "0.10"
 workspace = true
 
 [dev-dependencies]
-catallax-step = { workspace = true, features = ["test-winding-work"] }
 catallax-numbers = { workspace = true, features = ["test-deadline"] }

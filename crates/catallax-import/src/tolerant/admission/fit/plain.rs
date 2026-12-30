@@ -314,7 +314,6 @@ fn join(
 /// [`super::check_body`] for the plain pass, with each edge's gaps.
 pub(in super::super) fn check_body(
     context: &mut Context<'_>,
-    reader: &mut PlainReader<'_>,
     body: &mut TolerantBody,
     evidence: &mut TolerantEvidence,
     dec: &mut Decider,
@@ -334,7 +333,7 @@ pub(in super::super) fn check_body(
             edges.push(None);
             continue;
         }
-        let read = edge(reader, body, index, &vertices, &mut meter, dec)?;
+        let read = edge(&mut context.reader, body, index, &vertices, &mut meter, dec)?;
         let name = &body.edges[index].name;
         let accumulator = &mut tolerances.edges[index];
         for (_, sample) in &read.points {
@@ -365,14 +364,14 @@ pub(in super::super) fn check_body(
     for face in body.shells.iter().flat_map(|shell| &shell.faces) {
         dec.check_deadline()?;
         let entity = match id(&face.name) {
-            Some(entity) => match reader.source().topology(entity, dec)? {
+            Some(entity) => match context.reader.source().topology(entity, dec)? {
                 Topology::Face { surface, .. } => surface,
                 _ => None,
             },
             None => None,
         };
-        let surface =
-            surface_of(reader, face, entity, dec)?.ok_or_else(|| unread(&face.name, "surface"))?;
+        let surface = surface_of(&mut context.reader, face, entity, dec)?
+            .ok_or_else(|| unread(&face.name, "surface"))?;
         let mut tolerance = Accumulator::new(body.options.initial_mm.to_f64_nearest());
         let mut fit_residual: f64 = 0.0;
         let mut sample_count = 0;

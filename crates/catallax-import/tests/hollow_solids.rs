@@ -2,6 +2,7 @@
 #[path = "common/step_file.rs"]
 mod step_file;
 
+use catallax_import::tolerant::edit::write_fitted;
 use std::sync::Arc;
 
 use catallax_import::direct::{DirectSolid, Edit};
@@ -69,8 +70,8 @@ fn saved(solid: &DirectSolid) -> Vec<u8> {
         panic!("an edited solid is fitted")
     };
     let dec = &mut Decider::default();
-    let file = catallax_step::numerical::build(body, &Default::default(), dec).unwrap();
-    file.bytes().to_vec()
+    let file = write_fitted(body, None, dec).unwrap();
+    file.bytes.clone()
 }
 
 fn exact_volume(source: &[u8]) -> f64 {

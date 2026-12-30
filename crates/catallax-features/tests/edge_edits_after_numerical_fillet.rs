@@ -13,6 +13,7 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
@@ -79,15 +80,14 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
 fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
-        let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
+        let written = write_fitted(body, None, &mut dec)?;
         if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_EDGE_STEP_DIR") {
             let file = std::path::PathBuf::from(directory).join(format!("{name}.step"));
-            std::fs::write(&file, written.bytes()).unwrap();
-            written.check_written(&std::fs::read(&file).unwrap(), &mut dec)?;
+            std::fs::write(&file, &written.bytes).unwrap();
         } else {
-            catallax_step::check_seams(written.bytes())?;
+            catallax_step::check_seams(&written.bytes)?;
         }
-        Ok::<_, catallax_numbers::Refusal>(written.bytes().len())
+        Ok::<_, catallax_numbers::Refusal>(written.bytes.len())
     });
     assert!(!work.exhausted, "{name}: {work:?}");
     written.unwrap()

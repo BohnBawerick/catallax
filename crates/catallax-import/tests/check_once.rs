@@ -19,12 +19,12 @@ use catallax_import::{
 };
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::StepId;
-use catallax_step::numerical::{self, LengthScale, NumericalStepOptions};
-use catallax_topology::numerical::{
-    self as n, NumericalBody, NumericalOptions, tolerance::ReceiverProfile,
-};
+use catallax_topology::numerical::{self as n, NumericalBody, NumericalOptions};
 use fixture::{q, quarter};
-use topped_tube::{spline_topped_tube, unstamped, with_one_uv_curve_at_another_speed, written};
+use topped_tube::{
+    spline_topped_tube, unstamped, with_one_uv_curve_at_another_speed, with_uv_curve,
+    with_uv_curve_over, written,
+};
 
 fn options() -> NumericalOptions {
     NumericalOptions {
@@ -122,13 +122,7 @@ fn with_spline_edges(text: &str) -> String {
 /// edges that bound it. With every face on its edges the written file is
 /// exact; this one has a real gap, so it opens with its tolerance.
 fn gapped_quarter() -> NumericalBody {
-    gapped_quarter_named(&quarter().name)
-}
-
-/// [`gapped_quarter`] under a name of the caller's.
-fn gapped_quarter_named(name: &str) -> NumericalBody {
     let mut definition = quarter();
-    definition.name = name.into();
     let side = definition
         .faces
         .iter_mut()
@@ -248,15 +242,7 @@ fn a_body_the_reader_cannot_take_as_written_is_measured() {
     let text = std::str::from_utf8(&bytes).unwrap();
     // One u/v curve of the spline face, with its interval cut from [0, 1]
     // to [0, 0.9].
-    let curve = text
-        .lines()
-        .find(|line| {
-            line.contains("=B_SPLINE_CURVE_WITH_KNOTS('',1,") && line.contains("(2,2),(0.,1.),")
-        })
-        .expect("a straight u/v curve over the edge's interval");
-    let cut = text
-        .replace(curve, &curve.replace("(2,2),(0.,1.),", "(2,2),(0.,0.9),"))
-        .into_bytes();
+    let cut = with_uv_curve_over(text, "0.,0.9").into_bytes();
     assert_ne!(cut, bytes);
     assert!(recorded_tolerance(&cut).is_some());
 
@@ -419,21 +405,10 @@ fn a_file_uv_curve_the_gap_rule_does_not_read_is_never_kept() {
     let body = spline_topped_tube();
     let (bytes, _) = written(&body);
     let plain = with_spline_edges(std::str::from_utf8(&unstamped(&bytes)).unwrap());
-    let curve = plain
-        .lines()
-        .find(|line| {
-            line.contains("=B_SPLINE_CURVE_WITH_KNOTS('',1,") && line.contains("(2,2),(0.,1.),")
-        })
-        .expect("a straight u/v curve over the edge's interval")
-        .to_owned();
-    let name = curve.split('=').next().expect("an entity name");
-    let controls = curve
-        .split("'',1,(")
-        .nth(1)
-        .and_then(|rest| rest.split(')').next())
-        .expect("two controls");
-    let shifted = plain.replace(&curve, &curve.replace("(2,2),(0.,1.),", "(2,2),(10.,11.),"));
-    let polyline = plain.replace(&curve, &format!("{name}=POLYLINE('',({controls}));"));
+    let shifted = with_uv_curve_over(&plain, "10.,11.");
+    let polyline = with_uv_curve(&plain, &[0.0, 1.0], |controls| {
+        format!("POLYLINE('',{controls})")
+    });
     assert_ne!(shifted, plain);
     assert_ne!(polyline, plain);
 
@@ -518,30 +493,31 @@ fn nothing_binds_the_record_to_the_geometry_under_it() {
     let body = n::build(quarter(), options(), &mut Decider::default()).unwrap();
     let (bytes, recorded) = written(&body);
     let text = std::str::from_utf8(&bytes).unwrap();
-    let reference = |line: &str| -> String {
-        let start = line.rfind('(').unwrap();
-        let id: String = line[start..]
-            .chars()
-            .skip_while(|c| *c != '#')
-            .skip(1)
-            .take_while(char::is_ascii_digit)
-            .collect();
-        format!("#{id}=")
+    let entity = |id: &str| -> &str {
+        let start = format!("{id}=");
+        text.lines()
+            .find(|line| line.starts_with(&start))
+            .expect("an entity")
     };
-    let plane = text.lines().find(|s| s.contains("=PLANE('f2',")).unwrap();
-    let placement = text
+    // The wall that stands across y: its plane's placement, and that one's origin.
+    let origin = text
         .lines()
-        .find(|s| s.starts_with(&reference(plane)))
-        .unwrap();
-    let origin = placement.split(['(', ',']).nth(2).unwrap();
-    let original = text
-        .lines()
-        .find(|s| s.starts_with(&format!("{origin}=")))
-        .unwrap();
+        .filter(|line| line.contains("=PLANE("))
+        .find_map(|plane| {
+            let placement = plane.split(['(', ',', ')']).nth(2).unwrap();
+            let parts: Vec<&str> = entity(placement).split(['(', ',', ')']).collect();
+            let across = entity(parts[3]);
+            ["(0.0,-1.0,0.0)", "(0.0,1.0,0.0)", "(-0.0,-1.0,-0.0)"]
+                .iter()
+                .any(|normal| across.contains(normal))
+                .then_some(parts[2])
+        })
+        .expect("the wall across y");
     let moved = text
-        .replace(
-            original,
+        .replacen(
+            entity(origin),
             &format!("{origin}=CARTESIAN_POINT('',(0.,0.00001,0.));"),
+            1,
         )
         .into_bytes();
     assert_ne!(moved, bytes);
@@ -562,74 +538,25 @@ fn reopened_at(bytes: &[u8], recorded: &Rational, what: &str) {
     assert!(held.iter().all(|mm| mm.to_bits() == recorded), "{what}");
 }
 
-/// The stamp names the body and the receiver, and both names are a caller's
-/// text. Here both look like the writer's own fields, a scale among them.
-/// The file is not scaled, and it reopens with the tolerance its export
-/// reports: the record is a string of its own, and the scale is the file's
-/// length unit.
+/// A file whose length unit is a metre holds the same numbers for lengths a
+/// thousand times larger, its record among them. It reopens with every length, and
+/// the record, at that size.
 #[test]
-fn names_that_look_like_fields_do_not_change_what_an_unscaled_file_records() {
-    let name = "part;scaled_export=x1000;written_values=millimetres;rounding_error_mm=3;recorded_tolerance_mm=5;source_tolerance_mm=7";
-    let body = gapped_quarter_named(name);
-    let (_, plain) = written(&gapped_quarter());
-    let receivers = [
-        None,
-        Some(ReceiverProfile {
-            name: "NX;recorded_tolerance_mm=9;scaled_export=x10;written_values=millimetres".into(),
-            tolerance_mm: q("0.01"),
-        }),
-    ];
-    for receiver in receivers {
-        let what = format!(
-            "receiver {:?}",
-            receiver.as_ref().map(|profile| &profile.name)
-        );
-        let options = NumericalStepOptions {
-            receiver,
-            ..Default::default()
-        };
-        let file = numerical::build(&body, &options, &mut Decider::default()).unwrap();
-        let text = std::str::from_utf8(file.bytes()).unwrap();
-        assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"), "{what}");
-        assert!(text.contains(name), "{what}");
-        // The name changes nothing the file records.
-        let recorded = file.report().uncertainty_mm.clone();
-        assert_eq!(recorded, plain, "{what}");
-        reopened_at(file.bytes(), &recorded, &what);
-    }
-}
-
-/// A scaled export writes the model's millimetre values under a larger
-/// length unit, and its record is one of those values. The file reopens
-/// with every length, and the record, that many times larger. The body's
-/// name claims another scale, and it is not read.
-#[test]
-fn a_scaled_file_is_reopened_at_the_scale_of_its_length_unit() {
-    let body = gapped_quarter_named("part;scaled_export=x10;written_values=millimetres");
-    let (_, plain) = written(&body);
-    for scale in LengthScale::ALL {
-        let what = format!("{scale:?}");
-        let options = NumericalStepOptions {
-            scale: Some(scale),
-            ..Default::default()
-        };
-        let file = numerical::build(&body, &options, &mut Decider::default()).unwrap();
-        // The written record is the unscaled file's: the model's value.
-        assert_eq!(file.report().uncertainty_mm, plain, "{what}");
-        let recorded = &plain * &Rational::from_i64(scale.factor());
-        reopened_at(file.bytes(), &recorded, &what);
-    }
-
-    // The native tolerant path, at a thousand times.
-    let tube = spline_topped_tube();
-    let (_, plain) = written(&tube);
-    let options = NumericalStepOptions {
-        scale: Some(LengthScale::Thousand),
-        ..Default::default()
+fn a_file_is_reopened_at_the_scale_of_its_length_unit() {
+    let in_metres = |bytes: &[u8]| -> Vec<u8> {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"));
+        text.replacen("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)", 1)
+            .into_bytes()
     };
-    let file = numerical::build(&tube, &options, &mut Decider::default()).unwrap();
-    let recorded = &plain * &Rational::from_i64(1000);
-    let (opened, _) = open(file.bytes());
+    let (bytes, plain) = written(&gapped_quarter());
+    let recorded = &plain * &q("1000");
+    reopened_at(&in_metres(&bytes), &recorded, "the quarter");
+
+    // The native tolerant path.
+    let (bytes, plain) = written(&spline_topped_tube());
+    let recorded = &plain * &q("1000");
+    let (opened, _) = open(&in_metres(&bytes));
     let import = opened
         .tolerant_admission()
         .expect("the native admission ran");

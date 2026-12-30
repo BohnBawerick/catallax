@@ -8,6 +8,7 @@
 //! for the OpenCASCADE check in
 //! `tools/step-regressions/slow_revolved_vase_shell.py`.
 use catallax_features::{BuildError, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{SplineSupport, Surface};
@@ -159,15 +160,9 @@ fn vase_shell_builds_a_fitted_cavity_within_its_bound() {
     }
     println!("largest cavity distance error {largest:e} mm");
     let mut dec = Decider::default();
-    let written = catallax_step::numerical::build(
-        body,
-        &catallax_step::numerical::NumericalStepOptions::default(),
-        &mut dec,
-    )
-    .unwrap();
-    written.check_written(written.bytes(), &mut dec).unwrap();
+    let written = write_fitted(body, None, &mut dec).unwrap();
     if let Ok(dir) = std::env::var("CATALLAX_REVOLVED_SHELL_PROOF") {
-        std::fs::write(format!("{dir}/vase-shell.step"), written.bytes()).unwrap();
+        std::fs::write(format!("{dir}/vase-shell.step"), &written.bytes).unwrap();
     }
 }
 

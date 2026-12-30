@@ -23,6 +23,7 @@ use catallax_topology::{
     Model, Sense, Shell, ShellId, Tolerance, Vertex, VertexId, follow_loop, widest_gap,
 };
 
+use super::plain::PlainReader;
 use super::stored::{Shapes, first_turn, whole};
 use super::{Error, ToleranceEntity, TolerantBody, TolerantUse};
 use crate::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology, rules};
@@ -154,8 +155,22 @@ pub(super) fn fill(
     asked: Asked<'_>,
     dec: &mut Decider,
 ) -> Result<Filled, Error> {
+    let reader = &mut PlainReader::new(source, length_mm, angles);
+    fill_from(reader, length_mm, angles, body, asked, dec)
+}
+
+/// [`fill`], going on with what `reader` has read of the file.
+pub(super) fn fill_from(
+    reader: &mut PlainReader<'_>,
+    length_mm: &Rational,
+    angles: &AngleUnit,
+    body: &TolerantBody,
+    asked: Asked<'_>,
+    dec: &mut Decider,
+) -> Result<Filled, Error> {
     let mut model = Model::new();
-    let mut shapes = Shapes::new(source, length_mm, angles);
+    let source = reader.source();
+    let mut shapes = Shapes::new(reader, length_mm, angles);
     let corners: Vec<V> = body
         .vertices
         .iter()
@@ -291,7 +306,7 @@ fn steps(uses: &[TolerantUse], orientation: bool, spans: &[Option<Span>]) -> Vec
 fn span(
     model: &mut Model,
     source: &ParsedStep,
-    shapes: &mut Shapes<'_>,
+    shapes: &mut Shapes<'_, '_>,
     edge: &super::TolerantEdge,
     corners: &[V],
     dec: &mut Decider,

@@ -1000,10 +1000,14 @@ fn dump(body: &NumericalBody) {
     let Some(folder) = std::env::var_os("CATALLAX_KEEP_BODIES") else {
         return;
     };
-    let kept = catallax_numbers::with_operation_budget(u64::MAX / 4, || {
-        catallax_numbers::transfer::encode(body, &mut Decider::default())
-    })
-    .0;
+    // On its own thread: the caller's work allowance stays as it was.
+    let kept = std::thread::scope(|scope| {
+        let encode = || catallax_numbers::transfer::encode(body, &mut Decider::default());
+        scope
+            .spawn(|| catallax_numbers::with_operation_budget(u64::MAX / 4, encode).0)
+            .join()
+            .expect("the body is encoded")
+    });
     let test = std::env::args().skip(1).filter(|a| !a.starts_with('-'));
     let test: Vec<String> = test.collect();
     let Ok(bytes) = kept else {

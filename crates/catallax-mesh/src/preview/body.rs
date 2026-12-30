@@ -106,8 +106,9 @@ impl Line<'_> {
         let target = whole * 0.125;
         // The halves of a chord turn by half of what the curve does along it. At a kink
         // they turn however short they are, so the angle stops at the chord target.
+        let angle = (options.angular_deviation.as_ref()).map(|angle| angle.to_f64_nearest());
         let turns = |[first, last]: [P; 2], actual: P| {
-            options.angular_deviation.is_some_and(|angle| {
+            angle.is_some_and(|angle| {
                 let [a, b] = [sub(actual, first), sub(last, actual)];
                 distance(first, last) > whole
                     && libm::atan2(length(cross(a, b)), dot(a, b)) > angle * 0.5

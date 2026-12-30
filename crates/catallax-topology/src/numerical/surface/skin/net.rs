@@ -3,6 +3,8 @@
 //! coefficients, and the quotient of two is nowhere outside the range of the
 //! coefficient quotients where the lower ones are positive.
 
+use catallax_shapes::binary64::{UNIT_ROUNDOFF, roundings};
+
 pub(super) type V = [f64; 3];
 
 /// How far directions may be out of one plane. The surface about a pole whose
@@ -386,7 +388,9 @@ impl Bezier {
             .iter()
             .map(|p| norm(sub(*p, hull[0])))
             .fold(0.0, f64::max);
-        let rounding = 1e-11 * size + 1e-15 * norm(hull[0]);
+        // What cutting the piece out of its surface may have rounded.
+        let lost = UNIT_ROUNDOFF * (roundings(m) + roundings(n));
+        let rounding = 1e-11 * size + lost * norm(hull[0]);
         let mut out = Vec::new();
         for (axis, end) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let side = |k: usize| match axis {

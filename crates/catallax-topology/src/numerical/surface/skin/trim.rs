@@ -373,26 +373,9 @@ impl Trims {
     ) -> Option<(f64, f64)> {
         let away = |i: &usize| norm(sub(row[*i], p));
         let near = (0..row.len()).min_by(|i, j| away(i).total_cmp(&away(j)))?;
-        (away(&near) <= step + far).then(|| self.foot(edge, near, p))
-    }
-
-    /// The point of an edge nearest to a point, about a station: how far it
-    /// is and where.
-    fn foot(&self, edge: usize, near: usize, p: V) -> (f64, f64) {
-        let (row, rail) = (&self.at[edge], &self.rails[edge]);
-        let far = |t: f64| norm(sub(rail.at(t), p));
-        let mut low = row[near.saturating_sub(1)];
-        let mut high = row[(near + 1).min(row.len() - 1)];
-        for _ in 0..40 {
-            let third = (high - low) / 3.0;
-            if far(low + third) < far(high - third) {
-                high -= third;
-            } else {
-                low += third;
-            }
-        }
-        let t = 0.5 * (low + high);
-        (far(t), t)
+        let at = &self.at[edge];
+        let about = [near.saturating_sub(1), (near + 1).min(at.len() - 1)].map(|k| at[k]);
+        (away(&near) <= step + far).then(|| self.rails[edge].foot(about, at[near], p))
     }
 
     /// Puts the edge's stations on its faces, with more stations where a path

@@ -3,7 +3,7 @@
 use super::linalg::{V, add, cross, dot, mul, norm, perpendicular, solve, sub, unit};
 use super::surface::{FittedSurface, cylindrical};
 use FittedSurface::{Cone, Cylinder, Plane, Sphere, Torus};
-use catallax_shapes::binary64::{Axis, Knot, blend};
+use catallax_shapes::binary64::{Axis, Conic, Knot, blend};
 
 /// An edge's curve. Angles run counter-clockwise about `axis` from `x`.
 #[derive(Clone, Debug)]
@@ -67,21 +67,9 @@ impl Curve {
                 let y = cross(axis, x);
                 let d = sub(p, center);
                 let (a, b) = (dot(d, x), dot(d, y));
-                let mut t = libm::atan2(b / minor, a / major);
-                for _ in 0..30 {
-                    let (s, c) = (libm::sin(t), libm::cos(t));
-                    let f = (major * c - a) * -major * s + (minor * s - b) * minor * c;
-                    let g = major * major * s * s + minor * minor * c * c;
-                    let step = f / g;
-                    t -= step;
-                    if step.abs() < 1e-15 {
-                        break;
-                    }
-                }
-                Some(add(
-                    center,
-                    add(mul(x, major * libm::cos(t)), mul(y, minor * libm::sin(t))),
-                ))
+                let conic = Conic::Ellipse([major, minor]);
+                let [[a, b], ..] = conic.jet(conic.foot([a, b]));
+                Some(add(center, add(mul(x, a), mul(y, b))))
             }
             Traced => None,
         }

@@ -212,19 +212,6 @@ fn bezier(from: &(f64, Jet), to: &(f64, Jet)) -> [[f64; 3]; 4] {
     ]
 }
 
-/// De Casteljau's algorithm (Piegl and Tiller, section 1.4).
-fn bezier_point(b: &[[f64; 3]; 4], t: f64) -> [f64; 3] {
-    let mut level = *b;
-    for round in 1..4 {
-        for i in 0..4 - round {
-            for axis in 0..3 {
-                level[i][axis] = level[i][axis] + t * (level[i + 1][axis] - level[i][axis]);
-            }
-        }
-    }
-    level[0]
-}
-
 /// Measures one span: the polished largest deviation, the unresolved
 /// estimate, and the work spent.
 fn measure(
@@ -235,7 +222,7 @@ fn measure(
 ) -> (f64, f64, u64) {
     let span = to.0 - from.0;
     let residual = |t: f64| -> [f64; 3] {
-        let fitted = bezier_point(controls, t);
+        let [fitted] = catallax_shapes::binary64::bezier(controls, t);
         let (exact, _) = generator(from.0 + t * span);
         [
             fitted[0] - exact[0],
@@ -395,7 +382,7 @@ mod tests {
             for k in 0..=1000 {
                 let t = k as f64 / 1000.0;
                 let u = fitted.breaks[i] + t * (fitted.breaks[i + 1] - fitted.breaks[i]);
-                let p = bezier_point(&b, t);
+                let [p] = catallax_shapes::binary64::bezier(&b, t);
                 let q = helix(u).0;
                 let gap = length([p[0] - q[0], p[1] - q[1], p[2] - q[2]]);
                 assert!(gap <= fitted.deviation_mm, "{gap} at {u}");

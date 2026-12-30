@@ -2,7 +2,7 @@
 
 use super::{
     Axis, Climb, Frame, Jet, Knot, Nearest, UNIT_ROUNDOFF, Uv,
-    basis::Row,
+    basis::{FEW, Row},
     climb,
     nearest::{Found, Hold, Kept, Law, Loose, Part, Piece, SetOff, Slopes, search, shares},
     roundings,
@@ -351,15 +351,43 @@ impl Net {
     fn sums<const O: usize>(&self, uv: Uv, knot: Knot) -> [[f64; 4]; 6] {
         let axes = [self.axis(0), self.axis(1)];
         let spans: [usize; 2] = std::array::from_fn(|i| axes[i].span(uv[i], knot));
-        let [us, vs]: [[Row; O]; 2] = std::array::from_fn(|i| axes[i].rows(spans[i], uv[i]));
+        if self.degree.iter().any(|degree| *degree >= FEW) {
+            let [us, vs]: [[Row; O]; 2] = std::array::from_fn(|i| axes[i].rows(spans[i], uv[i]));
+            return self.over(
+                spans,
+                us.each_ref().map(|u| &**u),
+                vs.each_ref().map(|v| &**v),
+            );
+        }
+        // This is where most of an opening's time goes, so the rows stay in place.
+        let mut rows = [[[0.0; FEW]; O]; 2];
+        for (i, rows) in rows.iter_mut().enumerate() {
+            let own = rows.each_mut().map(|row| &mut row[..=self.degree[i]]);
+            axes[i].fill(spans[i], uv[i], own);
+        }
+        let [us, vs] = &rows;
+        self.over(
+            spans,
+            us.each_ref().map(|u| &u[..]),
+            vs.each_ref().map(|v| &v[..]),
+        )
+    }
+    /// The sums of the controls of two spans with these shares of each.
+    fn over<const O: usize>(
+        &self,
+        spans: [usize; 2],
+        us: [&[f64]; O],
+        vs: [&[f64]; O],
+    ) -> [[f64; 4]; 6] {
+        const ORDERS: [[usize; 2]; 6] = [[0, 0], [1, 0], [0, 1], [2, 0], [1, 1], [0, 2]];
         let used = O * (O + 1) / 2;
         let mut sums = [[0.0; 4]; 6];
         for i in 0..=self.degree[0] {
             let row = (spans[0] - self.degree[0] + i) * self.count[1] + spans[1] - self.degree[1];
             let mut inner = [[0.0; 4]; O];
-            for j in 0..=self.degree[1] {
-                let control = &self.controls[row + j];
-                for (sum, share) in inner.iter_mut().zip(&vs) {
+            let controls = &self.controls[row..=row + self.degree[1]];
+            for (j, control) in controls.iter().enumerate() {
+                for (sum, share) in inner.iter_mut().zip(vs) {
                     for x in 0..4 {
                         sum[x] += share[j] * control[x];
                     }
@@ -707,6 +735,10 @@ impl Strand {
     /// the domain.
     pub fn jet(&self, t: f64, knot: Knot) -> Jet {
         self.0.jet([t, 0.0], knot)
+    }
+    /// The point with its first derivative, held to the domain, which costs less.
+    pub fn slopes(&self, t: f64, knot: Knot) -> Jet {
+        self.0.slopes([t, 0.0], knot)
     }
     /// The point alone.
     pub fn point(&self, t: f64) -> V {

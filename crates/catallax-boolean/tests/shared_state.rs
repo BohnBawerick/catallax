@@ -416,11 +416,10 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "read",
         Kind::PerThread,
     ),
-    // A face as one check of a body reads it: its places and its finer outlines are
-    // found when they are asked for, and the reading ends with the check. The count
+    // A face as one check of a body reads it: its places are found when they are
+    // asked for, and the reading ends with the check. The count
     // of what a line looked at is charged by whoever drew the line.
     ("catallax-topology/src/lines.rs", "looked", Kind::PerThread),
-    ("catallax-topology/src/region.rs", "finer", Kind::PerThread),
     ("catallax-topology/src/region.rs", "spots", Kind::PerThread),
     // Local to one moment computation, never shared.
     (

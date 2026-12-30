@@ -664,7 +664,7 @@ impl Lines<'_> {
     /// most.
     fn through(&self, face: usize, points: usize, dec: &mut Decider) -> Result<Told, Refusal> {
         let mut odd = 0;
-        for p in self.read.points_in(face).into_iter().take(points) {
+        for p in self.read.first_in(face, points) {
             for dir in rays() {
                 let Some(passes) = self.read.passes(p, dir, f64::NEG_INFINITY, dec)? else {
                     continue;

@@ -866,7 +866,10 @@ fn a_part_closed_at_a_pole_opens_again_from_its_own_saved_file() {
     let half = 2.0 * std::f64::consts::PI / 3.0;
     for source in [&half_ball(), &saved, &saved_again] {
         let found = volume(source);
-        assert!((found.value - half).abs() <= found.error + 1e-9, "{found:?}");
+        assert!(
+            (found.value - half).abs() <= found.error + 1e-9,
+            "{found:?}"
+        );
     }
     // The same from a file taken as written, at the tolerance it records.
     let recorded = stating(&saved, "0.00001");

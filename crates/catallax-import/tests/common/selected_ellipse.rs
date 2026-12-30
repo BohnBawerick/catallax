@@ -1,6 +1,4 @@
-use super::geometry_source::{
-    Curve, Geometry, ParsedStep, PlacementLink, Surface, Topology,
-};
+use super::geometry_source::{Curve, Geometry, ParsedStep, PlacementLink, Surface, Topology};
 use catallax_numbers::Decider;
 
 pub fn selected_faces(parsed: &ParsedStep, occurrence: u64) -> (u64, Vec<u64>) {

@@ -185,9 +185,7 @@ pub fn boxes() -> String {
             "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{root}),{space})"
         ));
         let product = append.add(format!("PRODUCT('{root}','{root}','',(#{context}))"));
-        let version = append.add(format!(
-            "PRODUCT_DEFINITION_FORMATION('','',#{product})"
-        ));
+        let version = append.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
         let part = append.add(format!("PRODUCT_DEFINITION('','',#{version},#{design})"));
         let own = append.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{part})"));
         append.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{own},#{shape})"));

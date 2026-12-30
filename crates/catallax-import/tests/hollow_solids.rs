@@ -259,7 +259,10 @@ fn a_hollow_written_among_the_faces_of_one_shell_is_found() {
     let saved = write_opened(&opened, 0, &mut Decider::default()).unwrap();
     let text = String::from_utf8_lossy(&saved.bytes);
     let count = |kind: &str| text.matches(kind).count();
-    assert_eq!([count("=BREP_WITH_VOIDS("), count("=MANIFOLD_SOLID_BREP(")], [1; 2]);
+    assert_eq!(
+        [count("=BREP_WITH_VOIDS("), count("=MANIFOLD_SOLID_BREP(")],
+        [1; 2]
+    );
     let solid = DirectSolid::from_opened(opened, 0, &mut Decider::default()).unwrap();
     assert!(moved(&solid, 0, "0.5").is_err());
 }

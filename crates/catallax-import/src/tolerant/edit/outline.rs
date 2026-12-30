@@ -602,7 +602,9 @@ impl Plan {
             edges().any(|side| {
                 let ends = solid.edges[side.edge].ends;
                 read.nearest_on(side.edge, *tip).gap < POLE
-                    && ends.iter().all(|v| dist(solid.vertices[*v].p, *tip) >= POLE)
+                    && ends
+                        .iter()
+                        .all(|v| dist(solid.vertices[*v].p, *tip) >= POLE)
             })
         })
     }

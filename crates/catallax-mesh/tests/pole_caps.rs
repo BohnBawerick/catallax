@@ -206,7 +206,10 @@ fn opened(source: &[u8]) -> Result<Option<Drawn>, String> {
             }
             let saved = write_opened(&opened, 0, dec);
             let saved = saved.map(|saved| saved.bytes);
-            Ok(Some((volume(&drawn), saved.map_err(|refusal| refusal.code))))
+            Ok(Some((
+                volume(&drawn),
+                saved.map_err(|refusal| refusal.code),
+            )))
         }
         _ => Err(format!("{:?}", opened.first_refusal())),
     }
@@ -893,7 +896,8 @@ fn a_corner_a_hair_off_its_pole_is_drawn_as_the_pole() {
                     Ok(None) => {}
                     Ok(Some((volume, Ok(_)))) if (volume / truth - 1.).abs() < 0.01 => {}
                     found => {
-                        let found = found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
+                        let found =
+                            found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
                         wrong.push(format!("{name} {by} {way}: {found:?} of {truth}"));
                     }
                 }
@@ -925,7 +929,8 @@ fn a_corner_truly_beside_a_pole_is_not_taken_for_it() {
                     Ok(None) => {}
                     Ok(Some((volume, Ok(_)))) if (volume / truth - 1.).abs() < 0.01 => {}
                     found => {
-                        let found = found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
+                        let found =
+                            found.map(|found| found.map(|(volume, saved)| (volume, saved.err())));
                         wrong.push(format!("{angle} {off} {about}: {found:?} of {truth}"));
                     }
                 }

@@ -326,17 +326,6 @@ impl NativeSurface {
         meter.charge(dec)?;
         Ok(normal)
     }
-    /// How fast the point moves with each parameter.
-    pub(crate) fn speeds(
-        &self,
-        location: NativeLocation,
-        dec: &mut Decider,
-    ) -> Result<[f64; 2], Error> {
-        let mut meter = Meter::default();
-        let speeds = self.plain.speeds(location.parameters, &mut meter);
-        meter.charge(dec)?;
-        Ok(speeds)
-    }
     /// The nearest place of the surface to a point, on the turn of `seed` where
     /// there is one, which is also looked at first.
     pub fn project(
@@ -633,22 +622,6 @@ impl Binary64Carrier {
         } else {
             ([0.0; 3], f64::INFINITY)
         }
-    }
-    /// The parameters of the surface's nearest place to a point, on the turn of
-    /// `seed`, which is looked at first. A curve keeps the seed.
-    pub(crate) fn nearest(
-        &self,
-        point: [f64; 3],
-        seed: [f64; 2],
-        dec: &mut Decider,
-    ) -> Result<[f64; 2], Error> {
-        let Self::Surface(surface) = self else {
-            return Ok(seed);
-        };
-        let mut meter = Meter::default();
-        let found = surface.project(point, Some(seed), &mut meter);
-        meter.charge(dec)?;
-        Ok(found.uv)
     }
     /// The work one evaluation counts, so that the checker takes it from its
     /// edge's allowance before it evaluates.

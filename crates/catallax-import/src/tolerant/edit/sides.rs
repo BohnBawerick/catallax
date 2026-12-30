@@ -145,27 +145,25 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         wrong.push(own_way == Some(false));
     }
     // A vertex on its own is a bound as well, and a place in the face. It has no way
-    // round that a writer could get wrong.
-    let near = own.loops.iter().flatten();
-    let near = near.fold(1e-5, |most: f64, used| {
-        most.max(read.solid.edges[used.edge].tol)
-    });
-    if either
-        && let Some(held) = own.points.iter().find_map(|point| {
-            let part = strands.iter().zip(&left).flat_map(|(row, left)| {
-                row.iter()
-                    .map(|(piece, forward)| (*piece, *forward == *left))
-            });
-            chart.within(read.solid.vertices[*point].p, &part.collect(), near)
+    // round that a writer could get wrong. One that is as near the boundary as the solid is
+    // loose says nothing. Nor does one in the part that the loops leave out: a writer that
+    // cuts a ball in parts may leave the vertex of its pole with any of them.
+    let near = read.solid.tolerance().max(1e-5);
+    let part: BTreeSet<Side> = strands
+        .iter()
+        .zip(&left)
+        .flat_map(|(row, left)| {
+            row.iter()
+                .map(|(piece, forward)| (*piece, *forward == *left))
         })
-    {
-        let wrong = wrong.into_iter().map(|own| own == held).collect();
-        return Some(Region {
-            wrong,
-            either: false,
-        });
-    }
-    Some(Region { wrong, either })
+        .collect();
+    let in_it = |p: V| chart.within(p, &part, near) == Some(true);
+    let mut alone = own.points.iter();
+    let told = either && alone.any(|point| in_it(read.solid.vertices[*point].p));
+    Some(Region {
+        wrong,
+        either: either && !told,
+    })
 }
 
 /// Turns some loops of a solid.

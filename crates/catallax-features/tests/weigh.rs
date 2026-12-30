@@ -516,6 +516,12 @@ fn a_careless_file_weighs_what_its_formula_says() {
             file!("slab-with-a-groove"),
             Some(78.0 * PI - groove),
         ),
+        // The vertex of its pole is 7e-4 mm from the corner of its face, in the next one.
+        (
+            "ball in three",
+            file!("ball-in-three"),
+            Some(500.0 / 3.0 * PI),
+        ),
         // The marks alone are one witness.
         (
             "slab without the vertex",

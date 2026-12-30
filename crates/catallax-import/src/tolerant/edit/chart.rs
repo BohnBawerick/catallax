@@ -160,7 +160,8 @@ impl Path {
     /// Crossings at one place have no order, so the last of them says nothing of what is
     /// past the place: an edge that ends on another is crossed there with it. What all of
     /// them change together says it, and where they change nothing, the stretch on the
-    /// other side of the place.
+    /// other side of the place. Where a crossing may be missing among them, nothing adds up
+    /// and they are taken as they are listed.
     fn inside(&self, sides: &BTreeSet<Side>) -> Vec<bool> {
         let on = |side: &Side| sides.contains(side);
         let all = &self.crossings;
@@ -176,7 +177,12 @@ impl Path {
                 .iter()
                 .map(|c| i32::from(on(&c.to)) - i32::from(on(&c.from)))
                 .sum();
-            if place.len() == 1 {
+            if self.sure[first + 1..past].iter().any(|sure| *sure < 1.0) {
+                for k in first..past {
+                    told[k][1] = Some(on(&all[k].from));
+                    told[k + 1][0] = Some(on(&all[k].to));
+                }
+            } else if place.len() == 1 {
                 told[first][1] = Some(on(&place[0].from));
                 told[past][0] = Some(on(&place[0].to));
             } else if change == 0 {

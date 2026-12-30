@@ -1255,6 +1255,44 @@ impl SurfaceForm {
         grain(own + length(p))
     }
 
+    /// A place on the turn of each repeating parameter that is beside another place.
+    fn beside(&self, mut uv: Uv, near: Uv) -> Uv {
+        for (axis, period) in self.periods().into_iter().enumerate() {
+            if let Some(period) = period {
+                uv[axis] += ((near[axis] - uv[axis]) / period).round() * period;
+            }
+        }
+        uv
+    }
+
+    /// Where steps lead from a place that is near the nearest already. None about it
+    /// is nearer, and [`Self::nearest`] says whether one is elsewhere. A surface that
+    /// a formula has the nearest place for gives that, on the turn beside the one
+    /// given. `None` once `pay` is.
+    pub fn nearest_by(&self, place: Uv, target: V, mut pay: impl FnMut() -> bool) -> Option<Climb> {
+        let stop = self.rounding(target);
+        if let (Core::Round(f, round), 0.0) = self.core() {
+            let uv = self.beside(round.foot(f.local(target), stop, place[0]), place);
+            let jet = self.jet(uv);
+            return Some(Climb {
+                uv,
+                p: jet.p,
+                d: jet.d,
+                gap: length(sub(jet.p, target)),
+                settled: true,
+            });
+        }
+        let (periods, limits) = (self.periods(), self.limits());
+        climb(
+            |uv| pay().then(|| self.jet(uv)),
+            target,
+            place,
+            [0, 1].map(|i| limits[i].filter(|_| periods[i].is_none())),
+            [false; 2],
+            stop,
+        )
+    }
+
     /// The nearest place inside a rectangle of the parameters, which a surface
     /// that a formula has it for does not ask for. `seed` is a place already
     /// known to be near, and says which turn of a repeating parameter is meant.
@@ -1269,37 +1307,18 @@ impl SurfaceForm {
         let (core, off) = self.core();
         let stop = self.rounding(target);
         let periods = self.periods();
-        let limits = self.limits();
-        let limits = [0, 1].map(|i| limits[i].filter(|_| periods[i].is_none()));
-        let mut steps = |start: Uv| -> Option<Climb> {
-            climb(
-                |uv| pay().then(|| self.jet(uv)),
-                target,
-                start,
-                limits,
-                [false; 2],
-                stop,
-            )
-        };
+        let mut steps = |start: Uv| self.nearest_by(start, target, &mut pay);
         let best = match seed {
             Some(seed) if !matches!(core, Core::Round(..)) || off > 0.0 => Some(steps(seed)?),
             _ => None,
         };
         let found = match core {
             Core::Round(f, round) => {
-                let near = seed.map_or(0.0, |seed| seed[0]);
-                let uv = round.foot(f.local(target), stop, near);
+                let near = seed.unwrap_or_default();
                 let at = if off > 0.0 {
-                    steps(uv)?
+                    steps(round.foot(f.local(target), stop, near[0]))?
                 } else {
-                    let jet = self.jet(uv);
-                    Climb {
-                        uv,
-                        p: jet.p,
-                        d: jet.d,
-                        gap: length(sub(jet.p, target)),
-                        settled: true,
-                    }
+                    steps(near)?
                 };
                 let at = match best {
                     Some(best) if best.gap <= at.gap => best,
@@ -1341,7 +1360,7 @@ impl SurfaceForm {
                 )?
             }
             Core::Turned(curve, f) => {
-                let part = limits[1].filter(|_| curve.period().is_some());
+                let part = self.limits()[1].filter(|_| curve.period().is_some());
                 let range = part.map_or(region[1], |[low, high]| {
                     let held = [region[1][0].max(low), region[1][1].min(high)];
                     if held[0] < held[1] { held } else { [low, high] }
@@ -1388,13 +1407,8 @@ impl SurfaceForm {
             }
         };
         let mut found = found;
-        for (axis, period) in periods.into_iter().enumerate() {
-            if let Some(period) = period {
-                let near = seed.map_or(0.5 * (region[axis][0] + region[axis][1]), |s| s[axis]);
-                let uv = &mut found.at.uv[axis];
-                *uv += ((near - *uv) / period).round() * period;
-            }
-        }
+        let near = seed.unwrap_or_else(|| region.map(|[low, high]| 0.5 * (low + high)));
+        found.at.uv = self.beside(found.at.uv, near);
         Some(found)
     }
 

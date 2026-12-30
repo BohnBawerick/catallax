@@ -1872,6 +1872,98 @@ fn walls_that_touch_are_drawn_closed() {
     }
 }
 
+/// The wall of a vase is one closed spline face, and its rims start at the seam. A
+/// corner there that is loose is still where the rim starts, so the vase hollows as one
+/// with a right corner does. Without its wall two plates of 0.8 mm are left.
+#[test]
+fn a_vase_with_a_loose_corner_at_its_seam_is_hollowed() {
+    let loose = include_str!("fixtures/vase-loose-corner.step");
+    let corner = "31.69982091114853,1.1970696009288366,8.899383000431925";
+    assert_eq!(loose.matches(corner).count(), 1);
+    let closer = "31.70000250166878,1.1999997983416335,8.899998356531958";
+    let [far, near] = [loose.to_owned(), loose.replace(corner, closer)]
+        .map(|file| part(file.into_bytes().leak()));
+    let hollow = |wall: &str, open: &[&str]| {
+        let open: Vec<Value> = (open.iter())
+            .map(|key| json!({"face": {"step": "part", "role": {"imported": {"key": key}}}}))
+            .collect();
+        json!({"id": "hollow", "op": "shell", "body": "part", "thickness": wall, "open": open})
+    };
+    for (name, part, step, solids, expected) in [
+        ("0.003 mm, no wall", &far, hollow("0.8", &["#17"]), 2, 832.0),
+        (
+            "0.000003 mm, no wall",
+            &near,
+            hollow("0.8", &["#17"]),
+            2,
+            832.0,
+        ),
+        (
+            "0.003 mm, open end",
+            &far,
+            hollow("1", &["#832"]),
+            1,
+            2506.9,
+        ),
+    ] {
+        let result = part.tolerant(name, &[step]);
+        assert_eq!(result.opened().bodies().len(), solids, "{name}");
+        assert_eq!(open_edges(&result), 0, "{name}");
+        let ratio = volume(&result) / expected;
+        assert!((ratio - 1.0).abs() < 1e-3, "{name}: {ratio}");
+    }
+}
+
+/// The good rim of the vase, with its curve 0.0001 mm on along itself and 0.003 mm off
+/// the end of the vase. So the curve starts beside the seam of the wall, by less than the
+/// rim is loose, and the rim starts at the seam all the same.
+#[test]
+fn a_rim_whose_curve_starts_beside_the_seam_takes_an_edit() {
+    let file = include_str!("fixtures/vase-loose-corner.step");
+    let point = |line: &str| -> Option<(usize, [f64; 3])> {
+        let (id, rest) = line
+            .strip_prefix('#')?
+            .split_once(" = CARTESIAN_POINT('',(")?;
+        let mut at = rest.strip_suffix("));")?.split(',').map(str::parse);
+        let mut next = || at.next()?.ok();
+        Some((id.parse().ok()?, [next()?, next()?, next()?]))
+    };
+    let rim = 629..=721;
+    let ends: Vec<[f64; 3]> = (file.lines().filter_map(point))
+        .filter(|(id, _)| [629, 630].contains(id))
+        .map(|(_, at)| at)
+        .collect();
+    let along: [f64; 3] = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
+    let long = along.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut moved = 0;
+    let lines = file.lines().map(|line| match point(line) {
+        Some((id, at)) if rim.contains(&id) => {
+            moved += 1;
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|i| at[i] + 1e-4 * along[i] / long);
+            format!(
+                "#{id} = CARTESIAN_POINT('',({:?},{y:?},{z:?}));\n",
+                x + 0.003
+            )
+        }
+        _ => format!("{line}\n"),
+    });
+    let file: String = lines.collect();
+    assert_eq!(moved, 93);
+    let mirror = json!({"id": "mirror", "op": "mirror", "body": "part", "keep_original": false,
+        "plane": {"point": ["0", "0", "0"], "normal": ["0", "0", "1"]}});
+    let mirrored = |name: &str, bytes: &'static [u8]| {
+        let result = part(bytes).tolerant(name, std::slice::from_ref(&mirror));
+        assert_eq!(open_edges(&result), 0, "{name}");
+        volume(&result)
+    };
+    let whole = mirrored(
+        "as it was",
+        include_bytes!("fixtures/vase-loose-corner.step"),
+    );
+    let ratio = mirrored("beside the seam", file.into_bytes().leak()) / whole;
+    assert!((ratio - 1.0).abs() < 1e-3, "{ratio}");
+}
+
 /// A part with a loose corner against its own copy, moved or mirrored so that
 /// walls of the two lie in each other and the loose corner of one is on an edge
 /// or a wall of the other. The corner is one place, however far from it its

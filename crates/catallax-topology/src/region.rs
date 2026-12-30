@@ -8,6 +8,7 @@
 //! whoever measures the face, boxes it or asks for a place inside reads it from
 //! the one [`Region`].
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use catallax_numbers::{Decider, Refusal};
@@ -48,13 +49,54 @@ struct Node {
     weight: f64,
 }
 
+/// A loop drawn with straight sides.
+#[derive(Clone, Default)]
+struct Outline {
+    /// The places it passes.
+    places: Vec<Uv>,
+    /// How far the loop may leave each side, in each parameter.
+    bows: Vec<Uv>,
+    /// Which use of an edge each side stands for a part of, and between which of its
+    /// parameters. `None` for the straight way over from one edge to the next.
+    parts: Vec<Option<(usize, [f64; 2])>>,
+    /// The rectangle it lies in.
+    rect: [[f64; 2]; 2],
+    /// The rectangles of so many sides after each other ([`RUN`]).
+    runs: Vec<[[f64; 2]; 2]>,
+    /// The most that any side has of a bow.
+    bow: Uv,
+}
+
+/// Sides that a search passes over together.
+const RUN: usize = 16;
+
+impl Outline {
+    /// Goes on to a place by one side.
+    fn go(&mut self, to: Uv, bow: Uv, part: Option<(usize, [f64; 2])>) {
+        self.places.push(to);
+        self.bows.push(bow);
+        self.parts.push(part);
+    }
+    /// Reads the rectangle and the most of a bow off the sides.
+    fn hold(&mut self) {
+        self.rect = held(&self.places);
+        let count = self.bows.len();
+        let runs = (0..count).step_by(RUN);
+        self.runs = runs
+            .map(|from| held(&self.places[from..=(from + RUN).min(count)]))
+            .collect();
+        self.bow = held(&self.bows).map(|[_, most]| most.max(0.0));
+    }
+    /// Its sides, each with its bow.
+    fn sides(&self) -> impl Iterator<Item = (&[Uv], &Uv)> {
+        self.places.windows(2).zip(&self.bows)
+    }
+}
+
 /// A loop, closed.
 struct Walk {
     nodes: Vec<Node>,
-    /// The places it passes, for a drawing of it with straight sides.
-    outline: Vec<Uv>,
-    /// How far the loop may leave each of those sides, in each parameter.
-    bows: Vec<Uv>,
+    outline: Outline,
     /// How many turns it makes round each parameter that repeats.
     turns: [i64; 2],
 }
@@ -64,17 +106,19 @@ impl Walk {
         for node in &mut self.nodes {
             node.uv[axis] += by;
         }
-        for uv in &mut self.outline {
+        for uv in &mut self.outline.places {
             uv[axis] += by;
         }
     }
     fn mean(&self, axis: usize) -> f64 {
-        self.outline.iter().map(|uv| uv[axis]).sum::<f64>() / self.outline.len() as f64
+        let places = &self.outline.places;
+        places.iter().map(|uv| uv[axis]).sum::<f64>() / places.len() as f64
     }
     /// What it goes round, with its sign: above zero where that is on its left.
     fn round(&self) -> f64 {
-        let first = self.outline[0];
-        self.outline
+        let places = &self.outline.places;
+        let first = places[0];
+        places
             .windows(2)
             .map(|pair| {
                 let [a, b] = [pair[0], pair[1]].map(|p| [p[0] - first[0], p[1] - first[1]]);
@@ -87,18 +131,16 @@ impl Walk {
 /// Whole turns that a loop can take, as the edges of a long thread do.
 const MOST_TURNS: f64 = 4096.0;
 
-/// How many straight sides stand for the way between two places, where one is not
-/// enough.
-const FINER: [u32; 3] = [8, 64, 512];
+/// How many straight sides stand for one that a place is too near to, and how often
+/// one can be divided so.
+const FINER: u32 = 8;
+const FINEST: u32 = 3;
+
+/// Outlines by their place, each with some of its sides.
+type Sides = Vec<(usize, Vec<usize>)>;
 
 /// The outlines of all loops as somebody reads them.
-type Outlines<'a> = (&'a [Walk], &'a [[[f64; 2]; 2]]);
-
-/// The outlines of all loops, and the rectangle each lies in.
-struct Drawn {
-    walks: Vec<Walk>,
-    boxes: Vec<[[f64; 2]; 2]>,
-}
+type Outlines<'o> = [Cow<'o, Outline>];
 
 /// Which loops say where a face is. The others are holes in it.
 enum Main {
@@ -131,21 +173,14 @@ pub(crate) struct Region<'a> {
     /// Where the face goes on to beyond its loops: a side that is one point.
     end: Option<f64>,
     main: Main,
-    /// The rectangle that each loop lies in.
-    boxes: Vec<[[f64; 2]; 2]>,
     /// Where each parameter makes the surface one point.
     poles: [Vec<Pole>; 2],
     /// The rectangle it lies in.
     pub rect: [[f64; 2]; 2],
     /// How many equal steps each smooth piece is summed in, each way.
     steps: u32,
-    /// Two places nearer than this are one.
-    same: f64,
-    /// The loops as they were given, for finer outlines.
+    /// The loops as they were given, for the parts that a place is too near to.
     loops: Vec<Vec<Side<'a>>>,
-    /// The outlines with more straight sides, drawn once a place is too near to
-    /// the ones before to be judged by them.
-    finer: [OnceCell<Option<Drawn>>; FINER.len()],
     spots: OnceCell<Vec<Uv>>,
 }
 
@@ -171,24 +206,23 @@ impl<'a> Region<'a> {
             over: 0,
             end: None,
             main: Main::Closed,
-            boxes: Vec::new(),
             poles: surface.poles(same),
             rect: [[0.0; 2]; 2],
             steps,
-            same,
             loops,
-            finer: Default::default(),
             spots: OnceCell::new(),
         };
         for index in 0..out.loops.len() {
-            match out.walk(&out.loops[index], (same, 1), dec)? {
+            match out.walk(&out.loops[index], same, dec)? {
                 Ok(walk) => out.walks.push(walk),
                 Err(why) => return Ok(Err(why)),
             }
         }
         dec.charge_work(1)?;
         Ok(out.settle(same).map(|()| {
-            out.boxes = out.walks.iter().map(|walk| held(&walk.outline)).collect();
+            for walk in &mut out.walks {
+                walk.outline.hold();
+            }
             out
         }))
     }
@@ -263,7 +297,7 @@ impl<'a> Region<'a> {
         for i in 0..2 {
             let mut own = main
                 .iter()
-                .flat_map(|&k| &self.walks[k].outline)
+                .flat_map(|&k| &self.walks[k].outline.places)
                 .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], uv| {
                     [low.min(uv[i]), high.max(uv[i])]
                 });
@@ -301,51 +335,75 @@ impl<'a> Region<'a> {
         (turns > 0) == (self.along == (self.over == 0))
     }
 
-    /// The outlines at a level: those the face was read by, and then finer ones.
-    fn drawn(&self, level: usize) -> Option<Outlines<'_>> {
-        let Some(before) = level.checked_sub(1) else {
-            return Some((&self.walks, &self.boxes));
+    /// The outlines that the face was read by.
+    fn drawn(&self) -> Vec<Cow<'_, Outline>> {
+        let walks = self.walks.iter();
+        walks.map(|walk| Cow::Borrowed(&walk.outline)).collect()
+    }
+
+    /// The outline of a loop with each of some of its sides, given in their order,
+    /// divided. `None` where a place on it is not found.
+    fn closer(&self, index: usize, drawn: &Outline, near: &[usize]) -> Option<Outline> {
+        let mut out = Outline {
+            places: vec![drawn.places[0]],
+            rect: drawn.rect,
+            ..Outline::default()
         };
-        let drawn = self.finer.get(before)?.get_or_init(|| {
-            let mut dec = Decider::default();
-            let mut walks = Vec::with_capacity(self.walks.len());
-            for (sides, read) in self.loops.iter().zip(&self.walks) {
-                let mut walk = self
-                    .walk(sides, (self.same, FINER[before]), &mut dec)
-                    .ok()?
-                    .ok()?;
-                // On the turn where the face was put.
-                for axis in 0..2 {
-                    walk.shift(axis, read.outline[0][axis] - walk.outline[0][axis]);
-                }
-                walks.push(walk);
+        let mut near = near.iter().copied().peekable();
+        for (k, bow) in drawn.bows.iter().enumerate() {
+            let end = drawn.places[k + 1];
+            let part = drawn.parts[k];
+            let (true, Some((side, [low, high]))) = (near.next_if_eq(&k).is_some(), part) else {
+                out.go(end, *bow, part);
+                continue;
+            };
+            let own = &self.loops[index][side];
+            let start = drawn.places[k];
+            // On the turn where the side was put.
+            let [foot, _] = self.foot(own, low, Some(start), || true)?;
+            let shift = [0, 1].map(|i| start[i] - foot[i]);
+            let place = |t: f64, last: Uv| -> Option<Uv> {
+                let seed = [0, 1].map(|i| last[i] - shift[i]);
+                let [uv, _] = self.foot(own, t, Some(seed), || true)?;
+                Some([0, 1].map(|i| uv[i] + shift[i]))
+            };
+            let at = |share: f64| low + (high - low) * share / f64::from(FINER);
+            let (mut last, mut before) = (start, low);
+            for step in 0..FINER {
+                let middle = place(at(f64::from(step) + 0.5), last)?;
+                let (to, uv) = if step + 1 == FINER {
+                    (high, end)
+                } else {
+                    let to = at(f64::from(step + 1));
+                    (to, place(to, middle)?)
+                };
+                out.go(uv, bowed(last, middle, uv), Some((side, [before, to])));
+                (last, before) = (uv, to);
             }
-            let boxes = walks.iter().map(|walk| held(&walk.outline)).collect();
-            Some(Drawn { walks, boxes })
-        });
-        let drawn = drawn.as_ref()?;
-        Some((&drawn.walks, &drawn.boxes))
+        }
+        out.hold();
+        Some(out)
     }
 
     /// Whether a place is in the face, drawn on any turn of its surface.
     pub(crate) fn holds(&self, uv: Uv) -> bool {
-        self.holds_by((&self.walks, &self.boxes), uv)
+        self.holds_by(&self.drawn(), uv)
     }
 
-    fn holds_by(&self, drawn: Outlines<'_>, uv: Uv) -> bool {
+    fn holds_by(&self, drawn: &Outlines<'_>, uv: Uv) -> bool {
         let inner = 1 - self.over;
         let own = match &self.main {
             Main::Closed => true,
             Main::Around(loops) => {
                 loops
                     .iter()
-                    .filter(|&&i| self.encloses(drawn, i, uv))
+                    .filter(|&&i| self.encloses(&drawn[i], uv))
                     .count()
                     % 2
                     == 1
             }
             Main::Round(loops) => match self.surface.periods()[inner] {
-                None => self.between(drawn.0, loops, uv),
+                None => self.between(drawn, loops, uv),
                 Some(period) => {
                     let [low, high] = self.rect[inner];
                     let slack = 1e-9 * period;
@@ -354,13 +412,13 @@ impl<'a> Region<'a> {
                     (from..=to.min(from + 4)).any(|k| {
                         let mut uv = uv;
                         uv[inner] += k as f64 * period;
-                        self.between(drawn.0, loops, uv)
+                        self.between(drawn, loops, uv)
                     })
                 }
             },
         };
         let main = self.main.loops();
-        own && !(0..self.walks.len()).any(|i| !main.contains(&i) && self.encloses(drawn, i, uv))
+        own && !(0..self.walks.len()).any(|i| !main.contains(&i) && self.encloses(&drawn[i], uv))
     }
 
     /// The whole turns that bring a place into a rectangle grown by `room`.
@@ -400,13 +458,12 @@ impl<'a> Region<'a> {
 
     /// Whether a loop that goes round no parameter has a place inside it, on any
     /// turn: a line from the place crosses it an odd number of times.
-    fn encloses(&self, (walks, boxes): Outlines<'_>, walk: usize, uv: Uv) -> bool {
-        let [first, second] = self.turns_into(uv, &boxes[walk], [0.0; 2]);
+    fn encloses(&self, own: &Outline, uv: Uv) -> bool {
+        let [first, second] = self.turns_into(uv, &own.rect, [0.0; 2]);
         first.into_iter().any(|i| {
             second.clone().any(|k| {
                 let at = self.turned(uv, [i, k]);
-                walks[walk]
-                    .outline
+                own.places
                     .windows(2)
                     .filter(|pair| {
                         let (a, b) = (pair[0], pair[1]);
@@ -422,7 +479,7 @@ impl<'a> Region<'a> {
 
     /// Whether a line from a place, across the parameter the loops go round,
     /// meets them an odd number of times.
-    fn between(&self, walks: &[Walk], loops: &[usize], uv: Uv) -> bool {
+    fn between(&self, drawn: &Outlines<'_>, loops: &[usize], uv: Uv) -> bool {
         let (over, inner) = (self.over, 1 - self.over);
         let period = self.surface.periods()[over];
         let mut odd = false;
@@ -443,7 +500,7 @@ impl<'a> Region<'a> {
             }
         };
         for &walk in loops {
-            for pair in walks[walk].outline.windows(2) {
+            for pair in drawn[walk].places.windows(2) {
                 cut(pair[0], pair[1]);
             }
         }
@@ -457,8 +514,8 @@ impl<'a> Region<'a> {
     }
 
     /// Whether a place is in the face, or `None` where it is no farther from a
-    /// loop than `room` millimetres. A place too near to the straight sides that
-    /// stand for a loop is judged by finer ones.
+    /// loop than `room` millimetres. Where it is too near to a straight side that
+    /// stands for a part of a loop, that part is drawn with finer ones.
     pub(crate) fn place(&self, uv: Uv, room: f64) -> Option<bool> {
         self.clear(uv, room).map(|(holds, _)| holds)
     }
@@ -466,72 +523,111 @@ impl<'a> Region<'a> {
     /// Whether a place is in the face and how far from its loops, by the first
     /// outlines that it is clear of.
     fn clear(&self, uv: Uv, room: f64) -> Option<(bool, f64)> {
-        for level in 0..=FINER.len() {
-            let drawn = self.drawn(level)?;
-            let [least, most] = self.room(drawn, uv, room);
-            if least > room {
-                return Some((self.holds_by(drawn, uv), least));
+        let mut drawn = self.drawn();
+        for level in 0..=FINEST {
+            let (least, near) = self.near(&drawn, uv, room)?;
+            if near.is_empty() {
+                return Some((self.holds_by(&drawn, uv), least));
             }
-            if most <= room {
-                return None;
+            if level < FINEST {
+                for (index, sides) in near {
+                    drawn[index] = Cow::Owned(self.closer(index, &drawn[index], &sides)?);
+                }
             }
         }
         None
     }
 
-    /// How far a place is from the loops at the least and at the most, in
-    /// millimetres as the surface lies there: the straight sides leave a little
-    /// out. Once the most is no more than `enough` the search stops.
-    fn room(&self, (walks, boxes): Outlines<'_>, uv: Uv, enough: f64) -> [f64; 2] {
+    /// How far a place is from the loops at least, in millimetres as the surface lies
+    /// there, and which sides of which outlines may be within `room` of it: the
+    /// straight sides leave a little out. `None` where one surely is.
+    fn near(&self, drawn: &Outlines<'_>, uv: Uv, room: f64) -> Option<(f64, Sides)> {
+        let mut near: Sides = Vec::new();
+        let mut best = f64::INFINITY;
+        if drawn.is_empty() {
+            return Some((best, near));
+        }
         let [du, dv] = self.surface.jet(uv).d;
         let (wide, high) = (length(du), length(dv));
         let across = length(cross(du, dv));
         if across.is_nan() || across <= 0.0 {
-            let room = if walks.is_empty() { f64::INFINITY } else { 0.0 };
-            return [room; 2];
+            return None;
         }
         // Both parameters in millimetres on the plane that touches there.
         let lean = dot(du, dv) / wide;
         let flat = |step: Uv| [wide * step[0] + lean * step[1], across / wide * step[1]];
         // No step this long in one parameter is shorter in space.
         let least = [across / high, across / wide];
-        let (mut best, mut most) = (f64::INFINITY, f64::INFINITY);
-        for (walk, own) in walks.iter().zip(boxes) {
+        let bowed = |bow: &Uv| wide * bow[0] + high * bow[1];
+        for (index, own) in drawn.iter().enumerate() {
+            let mut sides: Vec<usize> = Vec::new();
+            // A side of it farther off than this is neither the nearest nor near.
+            let reach = |best: f64| best.max(room) + bowed(&own.bow);
             // The nearest turns, for a search without a bound yet.
-            let near = [0, 1].map(|axis| {
+            let around = [0, 1].map(|axis| {
                 let period = self.surface.periods()[axis];
-                let wide = own[axis][1] - own[axis][0];
-                (best / least[axis]).min(period.map_or(f64::INFINITY, |p| 0.5 * p + wide))
+                let wide = own.rect[axis][1] - own.rect[axis][0];
+                (reach(best) / least[axis]).min(period.map_or(f64::INFINITY, |p| 0.5 * p + wide))
             });
-            let [first, second] = self.turns_into(uv, own, near);
+            let [first, second] = self.turns_into(uv, &own.rect, around);
             for i in first {
                 for k in second.clone() {
                     let at = self.turned(uv, [i, k]);
-                    let away = [0, 1]
-                        .map(|a| (own[a][0] - at[a]).max(at[a] - own[a][1]).max(0.0) * least[a]);
-                    if away[0].max(away[1]) >= best {
+                    // How far a rectangle is at the least.
+                    let away = |rect: &[[f64; 2]; 2]| {
+                        let [a, b] = [0, 1].map(|a| {
+                            let [low, high] = rect[a];
+                            (low - at[a]).max(at[a] - high).max(0.0) * least[a]
+                        });
+                        a.max(b)
+                    };
+                    if away(&own.rect) > reach(best) {
                         continue;
                     }
-                    for (pair, bow) in walk.outline.windows(2).zip(&walk.bows) {
-                        let [a, b] = [pair[0], pair[1]].map(|p| flat([p[0] - at[0], p[1] - at[1]]));
-                        let way = [b[0] - a[0], b[1] - a[1]];
-                        let size = way[0] * way[0] + way[1] * way[1];
-                        let share = if size > 0.0 {
-                            (-(a[0] * way[0] + a[1] * way[1]) / size).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let off = (a[0] + share * way[0]).hypot(a[1] + share * way[1]);
-                        let bow = wide * bow[0] + high * bow[1];
-                        (best, most) = (best.min(off - bow), most.min(off + bow));
-                        if most <= enough {
-                            return [best, most];
+                    // The nearest first, so that most of the others are passed over.
+                    let runs = own.runs.iter().enumerate();
+                    let first = runs
+                        .map(|(run, rect)| (away(rect), run))
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map_or(0, |(_, run)| run);
+                    let order = std::iter::once(first)
+                        .chain((0..own.runs.len()).filter(|&run| run != first));
+                    for run in order {
+                        if away(&own.runs[run]) > reach(best) {
+                            continue;
+                        }
+                        for side in run * RUN..((run + 1) * RUN).min(own.bows.len()) {
+                            let (pair, bow) = (&own.places[side..side + 2], &own.bows[side]);
+                            let [a, b] =
+                                [pair[0], pair[1]].map(|p| flat([p[0] - at[0], p[1] - at[1]]));
+                            let way = [b[0] - a[0], b[1] - a[1]];
+                            let size = way[0] * way[0] + way[1] * way[1];
+                            let share = if size > 0.0 {
+                                (-(a[0] * way[0] + a[1] * way[1]) / size).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let off = (a[0] + share * way[0]).hypot(a[1] + share * way[1]);
+                            let bow = bowed(bow);
+                            if off + bow <= room {
+                                return None;
+                            }
+                            if off - bow <= room {
+                                sides.push(side);
+                            }
+                            best = best.min(off - bow);
                         }
                     }
                 }
             }
+            if !sides.is_empty() {
+                // One side can be near on more than one turn.
+                sides.sort_unstable();
+                sides.dedup();
+                near.push((index, sides));
+            }
         }
-        [best, most]
+        Some((best, near))
     }
 
     /// Places inside the face, those farthest from the loops first.
@@ -552,17 +648,17 @@ impl<'a> Region<'a> {
             for share in CUTS {
                 let x = low + share * (high - low);
                 let mut cuts = self.rect[along].to_vec();
-                for (walk, own) in self.walks.iter().zip(&self.boxes) {
+                for own in self.walks.iter().map(|walk| &walk.outline) {
                     let turns = match periods[across] {
                         Some(p) => {
-                            ((own[across][0] - x) / p).ceil() as i64
-                                ..=((own[across][1] - x) / p).floor() as i64
+                            ((own.rect[across][0] - x) / p).ceil() as i64
+                                ..=((own.rect[across][1] - x) / p).floor() as i64
                         }
                         None => 0..=0,
                     };
                     for turn in turns.take(MOST_TURNS as usize) {
                         let x = x + turn as f64 * periods[across].unwrap_or(0.0);
-                        for pair in walk.outline.windows(2) {
+                        for pair in own.places.windows(2) {
                             let (a, b) = (pair[0], pair[1]);
                             if (a[across] > x) == (b[across] > x) {
                                 continue;
@@ -615,8 +711,8 @@ impl<'a> Region<'a> {
     pub(crate) fn misses(&self, rect: [[f64; 2]; 2]) -> bool {
         let middle = rect.map(|[low, high]| 0.5 * (low + high));
         let half = rect.map(|[low, high]| 0.5 * (high - low));
-        for (walk, own) in self.walks.iter().zip(&self.boxes) {
-            let [first, second] = self.turns_into(middle, own, half);
+        for own in self.walks.iter().map(|walk| &walk.outline) {
+            let [first, second] = self.turns_into(middle, &own.rect, half);
             for i in first {
                 for k in second.clone() {
                     let at = self.turned(middle, [i, k]);
@@ -628,12 +724,7 @@ impl<'a> Region<'a> {
                             low <= at[a] + room && high >= at[a] - room
                         })
                     };
-                    if walk
-                        .outline
-                        .windows(2)
-                        .zip(&walk.bows)
-                        .any(|(p, b)| near(p, b))
-                    {
+                    if own.sides().any(|(p, b)| near(p, b)) {
                         return false;
                     }
                 }
@@ -732,53 +823,54 @@ impl<'a> Region<'a> {
     fn walk(
         &self,
         sides: &[Side<'_>],
-        (same, fine): (f64, u32),
+        same: f64,
         dec: &mut Decider,
     ) -> Result<Result<Walk, Unread>, Refusal> {
         let periods = self.surface.periods();
         let mut nodes: Vec<Node> = Vec::new();
-        let mut outline: Vec<Uv> = Vec::new();
-        let mut bows: Vec<Uv> = Vec::new();
-        for side in sides {
-            let (first, start) = (nodes.len(), outline.len());
-            if start > 0 {
-                // The straight way over to the next side.
-                bows.push([0.0; 2]);
-            }
-            if !self.run(side, fine, &mut nodes, (&mut outline, &mut bows), dec)? {
+        let mut outline = Outline::default();
+        for (index, side) in sides.iter().enumerate() {
+            let (first, start) = (nodes.len(), outline.places.len());
+            if !self.run((index, side), &mut nodes, &mut outline, dec)? {
                 return Ok(Err("an edge has no place on it"));
             }
             // Whole turns, so that the side starts where the last one ended.
-            let shift = match start.checked_sub(1).map(|last| outline[last]) {
-                Some(last) => self.turn_to([outline[start - 2], last], outline[start], same),
+            let places = &mut outline.places;
+            let shift = match start.checked_sub(1).map(|last| places[last]) {
+                Some(last) => self.turn_to([places[start - 2], last], places[start], same),
                 None => [0.0; 2],
             };
             for node in &mut nodes[first..] {
                 node.uv = [node.uv[0] + shift[0], node.uv[1] + shift[1]];
             }
-            for uv in &mut outline[start..] {
+            for uv in &mut places[start..] {
                 *uv = [uv[0] + shift[0], uv[1] + shift[1]];
             }
             // What the last side did not reach: a whole side of the parameters
             // that is one point, or a gap inside the tolerance.
             if start > 0 {
-                straight(outline[start - 1], outline[start], &mut nodes);
+                straight(places[start - 1], places[start], &mut nodes);
             }
         }
-        let (Some(first), Some(last)) = (outline.first().copied(), outline.last().copied()) else {
+        let (Some(first), Some(last)) = (
+            outline.places.first().copied(),
+            outline.places.last().copied(),
+        ) else {
             return Ok(Err("a loop is empty"));
         };
-        let shift = self.turn_to([outline[outline.len() - 2], last], first, same);
+        let shift = self.turn_to(
+            [outline.places[outline.places.len() - 2], last],
+            first,
+            same,
+        );
         let end = [first[0] + shift[0], first[1] + shift[1]];
         straight(last, end, &mut nodes);
-        outline.push(end);
-        bows.push([0.0; 2]);
+        outline.go(end, [0.0; 2], None);
         let turns = [0, 1]
             .map(|i| periods[i].map_or(0, |period| ((end[i] - first[i]) / period).round() as i64));
         Ok(Ok(Walk {
             nodes,
             outline,
-            bows,
             turns,
         }))
     }
@@ -813,14 +905,36 @@ impl<'a> Region<'a> {
         })
     }
 
+    /// The place at a parameter of an edge, and how it moves with it: the copy's
+    /// own, or the foot's, whose move is that of the curve along the surface.
+    /// `None` where no foot is found.
+    fn foot(
+        &self,
+        side: &Side<'_>,
+        t: f64,
+        seed: Option<Uv>,
+        pay: impl FnMut() -> bool,
+    ) -> Option<[Uv; 2]> {
+        if let Some(trace) = &side.trace {
+            return Some(trace.at(t));
+        }
+        let [p, d, _] = side.curve.jet(t);
+        let found = self.surface.nearest([[0.0; 2]; 2], p, seed, pay)?;
+        // At a pole only the second parameter moves.
+        let [_, dv] = found.at.d;
+        let up = dot(dv, dv);
+        let way = carried_along(found.at.d, d)
+            .unwrap_or([0.0, if up > 0.0 { dot(d, dv) / up } else { 0.0 }]);
+        Some([found.at.uv, way])
+    }
+
     /// One side of a loop: its nodes and the places it passes. `false` where a
     /// foot was not found.
     fn run(
         &self,
-        side: &Side<'_>,
-        fine: u32,
+        (index, side): (usize, &Side<'_>),
         nodes: &mut Vec<Node>,
-        (outline, bows): (&mut Vec<Uv>, &mut Vec<Uv>),
+        outline: &mut Outline,
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let [low, high] = side.range;
@@ -834,55 +948,31 @@ impl<'a> Region<'a> {
         if !side.forward {
             breaks.reverse();
         }
+        // The first foot has no turn to follow and keeps its own.
         let mut seed = None;
-        // The place at a parameter, and how it moves with it: the trace's own,
-        // or the foot's, whose move is that of the curve along the surface.
         let mut place = |t: f64| -> Option<[Uv; 2]> {
-            if let Some(trace) = &side.trace {
-                return Some(trace.at(t));
-            }
-            let [p, d, _] = side.curve.jet(t);
-            let found = self.surface.nearest([[0.0; 2]; 2], p, seed, || {
-                dec.check_deadline_if_set().is_ok()
-            })?;
-            let uv = found.at.uv;
-            // The first foot has no turn to follow and keeps its own.
-            seed = Some(uv);
-            // At a pole only the second parameter moves.
-            let [_, dv] = found.at.d;
-            let up = dot(dv, dv);
-            let way = carried_along(found.at.d, d)
-                .unwrap_or([0.0, if up > 0.0 { dot(d, dv) / up } else { 0.0 }]);
-            Some([uv, way])
+            let found = self.foot(side, t, seed, || dec.check_deadline_if_set().is_ok())?;
+            seed = Some(found[0]);
+            Some(found)
         };
-        // Each place, the outline on the way to it, and how far that leaves its
-        // straight sides.
-        let sides = f64::from(fine);
+        // Each place, with the straight side that leads to it.
         let mut last: Option<(f64, Uv)> = None;
         let mut pass = |t: f64| -> Option<[Uv; 2]> {
-            let Some((before, _)) = last else {
-                let [uv, d] = place(t)?;
-                last = Some((t, uv));
-                outline.push(uv);
-                return Some([uv, d]);
+            let middle = match last {
+                Some((before, _)) => Some(place(before + (t - before) * 0.5)?[0]),
+                None => None,
             };
-            let mut found = None;
-            for k in 0..fine {
-                let at = |share: f64| before + (t - before) * share / sides;
-                let to = if k + 1 == fine {
-                    t
-                } else {
-                    at(f64::from(k + 1))
-                };
-                let (_, from) = last?;
-                let [middle, _] = place(at(f64::from(k) + 0.5))?;
-                let [uv, d] = place(to)?;
-                bows.push([0, 1].map(|i| 1.5 * (middle[i] - 0.5 * (from[i] + uv[i])).abs()));
-                outline.push(uv);
-                last = Some((to, uv));
-                found = Some([uv, d]);
+            let [uv, d] = place(t)?;
+            match (last, middle) {
+                (Some((before, from)), Some(middle)) => {
+                    outline.go(uv, bowed(from, middle, uv), Some((index, [before, t])));
+                }
+                // The straight way over from the side before, if there is one.
+                _ if !outline.places.is_empty() => outline.go(uv, [0.0; 2], None),
+                _ => outline.places.push(uv),
             }
-            found
+            last = Some((t, uv));
+            Some([uv, d])
         };
         for part in breaks.windows(2) {
             let (middle, half) = (0.5 * (part[0] + part[1]), 0.5 * (part[1] - part[0]));
@@ -905,6 +995,12 @@ impl<'a> Region<'a> {
         }
         Ok(true)
     }
+}
+
+/// How far a loop may leave the straight side between two places, by where it is half
+/// way.
+fn bowed(from: Uv, middle: Uv, to: Uv) -> Uv {
+    [0, 1].map(|i| 1.5 * (middle[i] - 0.5 * (from[i] + to[i])).abs())
 }
 
 /// The rectangle that holds some places.

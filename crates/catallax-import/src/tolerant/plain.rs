@@ -21,7 +21,7 @@
 //! Work is counted as a display sample's is: a sixty-fourth of a unit for a
 //! binary64 step. A point is paid for before it is worked out ([`Meter`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, operation_work_left};
@@ -1339,13 +1339,21 @@ fn frame(origin: V3, axis: V3, reference: Option<V3>) -> Option<Frame> {
     })
 }
 
+/// The curves and the surfaces read for a body.
+#[derive(Default)]
+pub(super) struct Held {
+    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
+    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
+}
+
 /// Reads one file's carriers, each once.
 pub(crate) struct PlainReader<'a> {
     source: &'a ParsedStep,
     length: f64,
     angle: f64,
-    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
-    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
+    held: Held,
+    /// The curves and surfaces it has read and given away.
+    past: [BTreeSet<EntityId>; 2],
 }
 impl<'a> PlainReader<'a> {
     pub(crate) fn new(source: &'a ParsedStep, length_mm: &Rational, angles: &AngleUnit) -> Self {
@@ -1357,19 +1365,23 @@ impl<'a> PlainReader<'a> {
                 AngleUnit::Degrees => std::f64::consts::PI / 180.0,
                 AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             },
-            curves: BTreeMap::new(),
-            surfaces: BTreeMap::new(),
+            held: Held::default(),
+            past: Default::default(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
         self.source
     }
-    /// The physical curves and surfaces read, which it lets go of.
-    pub(super) fn release(&mut self) -> [Vec<EntityId>; 2] {
-        [
-            std::mem::take(&mut self.curves).into_keys().collect(),
-            std::mem::take(&mut self.surfaces).into_keys().collect(),
-        ]
+    /// Goes on with what was read before, and gives away what it holds.
+    pub(super) fn swap(&mut self, held: Held) -> Held {
+        self.past[0].extend(self.held.curves.keys());
+        self.past[1].extend(self.held.surfaces.keys());
+        std::mem::replace(&mut self.held, held)
+    }
+    /// The physical curves and surfaces it has read.
+    pub(super) fn into_read(mut self) -> [BTreeSet<EntityId>; 2] {
+        self.swap(Held::default());
+        self.past
     }
 
     pub(super) fn curve(
@@ -1377,13 +1389,13 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainCurve>>, Error> {
-        if let Some(curve) = self.curves.get(&entity) {
+        if let Some(curve) = self.held.curves.get(&entity) {
             return Ok(curve.clone());
         }
         let curve = self
             .read_curve(entity, 0, dec)?
             .map(|curve| Arc::new(curve.whole()));
-        self.curves.insert(entity, curve.clone());
+        self.held.curves.insert(entity, curve.clone());
         Ok(curve)
     }
     /// The curve an edge of a body lies on.
@@ -1402,11 +1414,11 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainSurface>>, Error> {
-        if let Some(surface) = self.surfaces.get(&entity) {
+        if let Some(surface) = self.held.surfaces.get(&entity) {
             return Ok(surface.clone());
         }
         let surface = self.read_surface(entity, 0, dec)?.map(Arc::new);
-        self.surfaces.insert(entity, surface.clone());
+        self.held.surfaces.insert(entity, surface.clone());
         Ok(surface)
     }
 

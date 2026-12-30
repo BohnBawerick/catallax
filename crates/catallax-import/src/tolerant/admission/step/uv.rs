@@ -82,10 +82,13 @@ fn parameter_kind(
     dec: &mut Decider,
 ) -> Result<Option<u8>, Error> {
     for _ in 0..32 {
+        // Its numbers can be most of a file, and are not needed.
+        if builder.parsed.is_spline_curve(entity) {
+            return Ok(Some(2));
+        }
         match builder.parsed.geometry(entity, dec)? {
             Geometry::Curve(Curve::Line(..)) => return Ok(Some(0)),
             Geometry::Curve(Curve::Circle(..) | Curve::Ellipse(..)) => return Ok(Some(1)),
-            Geometry::Curve(Curve::BSpline(_)) => return Ok(Some(2)),
             Geometry::Curve(
                 Curve::SurfaceCurve(parent, ..)
                 | Curve::Replica(parent, _)
@@ -106,7 +109,7 @@ pub(super) struct Writer<'a> {
     checks: Vec<SampledCheck>,
     bases: BTreeMap<u64, u64>,
     bands: BTreeMap<String, band::Band>,
-    // The traces of each face, and the faces asked of [`Self::over_a_start`].
+    // The traces of each face of the body, and the faces asked of [`Self::over_a_start`].
     faces: BTreeMap<&'a str, Vec<&'a NativeTrim>>,
     over_a_start: BTreeMap<String, bool>,
 }
@@ -121,6 +124,13 @@ impl<'a> Writer<'a> {
             bands: BTreeMap::new(),
             faces: BTreeMap::new(),
             over_a_start: BTreeMap::new(),
+        }
+    }
+    /// Goes on to the next body, whose edges have these traces.
+    pub(super) fn start_body(&mut self, trims: impl Iterator<Item = &'a NativeTrim>) {
+        self.faces.clear();
+        for trim in trims {
+            self.faces.entry(&trim.face).or_default().push(trim);
         }
     }
     pub(super) fn into_checks(self) -> Vec<SampledCheck> {
@@ -572,7 +582,7 @@ impl<'a> Writer<'a> {
             "B_SPLINE_CURVE_WITH_KNOTS",
             vec![
                 text(""),
-                Param::Number(copy.degree.to_string()),
+                Param::number(&copy.degree.to_string()),
                 references(controls),
                 Param::Enum("UNSPECIFIED".into()),
                 Param::Enum("U".into()),
@@ -580,7 +590,7 @@ impl<'a> Writer<'a> {
                 Param::List(
                     multiplicities
                         .into_iter()
-                        .map(|count| Param::Number(count.to_string()))
+                        .map(|count| Param::number(&count.to_string()))
                         .collect(),
                 ),
                 Param::List(knots),
@@ -659,7 +669,10 @@ impl<'a> Writer<'a> {
                 "cyclic or excessive curve wrappers",
             ));
         }
-        if !builder.parsed.source_graph().contains_key(&original) {
+        // A spline holds no other curve.
+        if !builder.parsed.source_graph().contains_key(&original)
+            || builder.parsed.is_spline_curve(original)
+        {
             return Ok(original);
         }
         let mut replacements = Vec::new();
@@ -702,12 +715,13 @@ impl<'a> Writer<'a> {
                             *id = *replacement;
                         }
                     }
-                    Param::List(values) | Param::Typed(_, values) => {
-                        for value in values {
-                            rebind(value, replacements);
+                    value => {
+                        if let Some(values) = value.inner_mut() {
+                            for value in values {
+                                rebind(value, replacements);
+                            }
                         }
                     }
-                    _ => {}
                 }
             }
             let mut value = builder.parsed.source_graph()[&original].clone();
@@ -948,14 +962,10 @@ impl<'a> Writer<'a> {
             return Ok(*over);
         }
         let import = self.import;
-        if self.faces.is_empty() {
-            for trim in &import.evidence.native_trims {
-                self.faces.entry(&trim.face).or_default().push(trim);
-            }
-        }
         let mut over = false;
         if let Some(surface) = import.native_surface(surface) {
-            for trim in self.faces.get(face).into_iter().flatten() {
+            let trims = self.faces.get(face).map_or(&[][..], Vec::as_slice);
+            for trim in trims {
                 let edge = (trim.edge.strip_prefix('#')).and_then(|id| id.parse().ok());
                 let curve = match edge {
                     Some(edge) => match builder.parsed.topology(edge, dec)? {
@@ -967,7 +977,7 @@ impl<'a> Writer<'a> {
                 let curve = curve.and_then(|curve| import.native_curve(curve));
                 over |= passes_a_start(surface, curve, trim, dec)?;
             }
-            over = over || parts_at_a_pole(surface, &self.faces[face], dec)?;
+            over = over || parts_at_a_pole(surface, trims, dec)?;
         }
         self.over_a_start.insert(face.to_owned(), over);
         Ok(over)

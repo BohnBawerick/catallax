@@ -114,6 +114,17 @@ def worse(old, new, truth=None, fault=False):
     return found
 
 
+def better_than(old, new, truth=None):
+    """Whether an answer that is not worse than the recorded one is to be recorded.
+
+    What is wrong with the recorded answer counts only where the new one is not
+    wrong the same way: a known fault given again is no gain.
+    """
+    if not built(old) or not built(new):
+        return built(new) and not built(old)
+    return bool(set(worse(new, old, truth)) - set(worse(new, new, truth)))
+
+
 def read_list(text):
     lines = {}
     for number, line in enumerate(text.splitlines(), 1):
@@ -327,7 +338,7 @@ def run(args):
                 reasons = worse(old, new, row.get('truth'), 'fault' in row)
                 if reasons:
                     failures.append(f'{name} {step}: {"; ".join(reasons)}')
-                elif (not built(old) and built(new)) or (built(old) and worse(new, old)):
+                elif better_than(old, new, row.get('truth')):
                     better.append(f'{name} {step}')
             print(f'{name}: {seconds:.0f} s', flush=True)
     failures += stuck(parts, times)

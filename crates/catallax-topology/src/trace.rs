@@ -138,7 +138,7 @@ impl TraceForm {
                 [at, way]
             }
             Self::Curve(strand) => {
-                let jet = strand.jet(t, Knot::Starts);
+                let jet = strand.slopes(t, Knot::Starts);
                 [[jet.p[0], jet.p[1]], [jet.d[0][0], jet.d[0][1]]]
             }
         }

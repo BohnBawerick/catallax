@@ -276,7 +276,7 @@ impl Reader<'_> {
                 return Ok(None);
             };
             for item in items {
-                if let Param::Typed(name, value) = item
+                if let Some((name, value)) = item.as_typed()
                     && name == "PARAMETER_VALUE"
                     && let Some(value) = value.first()
                 {

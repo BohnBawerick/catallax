@@ -373,7 +373,7 @@ fn a_body_keeps_its_name_in_its_file() {
         ("Bracket", "'Bracket'"),
         ("Ø4 pin", r"'\X2\00D8\X0\4 pin'"),
         (r"maker's C:\part", r"'maker''s C:\\part'"),
-        ("支架", r"'\X2\652F67B6\X0\'"),
+        ("支架", r"'\X2\652F\X0\\X2\67B6\X0\'"),
     ] {
         let mut d = tube::tube();
         d.name = name.into();

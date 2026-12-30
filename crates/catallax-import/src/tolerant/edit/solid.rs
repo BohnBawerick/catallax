@@ -332,6 +332,7 @@ impl<'a> Read<'a> {
                 sides,
                 &corners,
                 &|edge| self.solid.edges[edge].tol,
+                true,
                 &self.visits,
             )
         })

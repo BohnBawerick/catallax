@@ -308,6 +308,7 @@ impl Chart {
         sides: BTreeSet<Side>,
         corners: &dyn Fn(usize) -> [(usize, f64); 2],
         loose: &dyn Fn(usize) -> f64,
+        led: bool,
         visits: &Visits,
     ) -> Self {
         let pieces: Vec<(usize, Arc<Curve>, [f64; 2])> = pieces.collect();
@@ -406,7 +407,7 @@ impl Chart {
             .into_iter()
             .map(|(id, curve, _)| (id, curve))
             .collect();
-        out.close(corners);
+        out.close(corners, led);
         for row in out.rows.values_mut() {
             row.boxes();
         }
@@ -424,7 +425,10 @@ impl Chart {
     /// each ends at the corner, as sure as that is. In a careless file they miss it by
     /// more: a file says that they meet, and no more. There, and beside a pole, a chord leads
     /// from each to the corner, and the pieces stay where they are, as sure as they were.
-    fn close(&mut self, corners: &dyn Fn(usize) -> [(usize, f64); 2]) {
+    ///
+    /// `led` is whether wider gaps are closed at all. The parts that a cut leaves of a face
+    /// have edges as short as a rounding, and a chord as long as the edge is only in the way.
+    fn close(&mut self, corners: &dyn Fn(usize) -> [(usize, f64); 2], led: bool) {
         let mut held: BTreeMap<usize, (f64, Vec<(usize, usize)>)> = BTreeMap::new();
         for id in self.rows.keys() {
             for (end, (corner, tol)) in corners(*id).into_iter().enumerate() {
@@ -445,7 +449,8 @@ impl Chart {
             let p = self.surface.point(shared);
             let off = all.iter().map(|uv| dist(self.surface.point(*uv), p));
             let off = off.fold(0.0, f64::max);
-            if off <= 1e-9 || self.at_pole(shared) {
+            let near = off <= 2.0 * tol + 1e-6;
+            if off <= 1e-9 || self.at_pole(shared) || !near && !led {
                 continue;
             }
             let ends: Vec<_> = ends
@@ -463,7 +468,7 @@ impl Chart {
                     self.surface.point(uv)
                 };
                 let swings = dist(half(row.at[k]), half(uv)) > off;
-                if off <= 2.0 * tol + 1e-6 && !swings {
+                if near && !swings {
                     row.at[k] = uv;
                     row.off = row.off.max(off);
                     continue;
@@ -1433,7 +1438,15 @@ mod tests {
         let sides = uses().map(|u| (u.edge, u.forward)).collect();
         let corners = |edge: usize| solid.edges[edge].ends.map(|v| (v, solid.vertices[v].tol));
         let loose = |edge: usize| solid.edges[edge].tol;
-        Chart::new(&solid.faces[face], pieces, sides, &corners, &loose, visits)
+        Chart::new(
+            &solid.faces[face],
+            pieces,
+            sides,
+            &corners,
+            &loose,
+            true,
+            visits,
+        )
     }
 
     /// A path reads the chords its line comes near and tells what it tells
@@ -1537,7 +1550,15 @@ mod tests {
             };
             let sides = mine.iter().copied().collect();
             let visits = Visits::default();
-            let chart = Chart::new(f, pieces.into_iter(), sides, &corners, &|_| 0.0, &visits);
+            let chart = Chart::new(
+                f,
+                pieces.into_iter(),
+                sides,
+                &corners,
+                &|_| 0.0,
+                true,
+                &visits,
+            );
             let found = chart.interiors(&mine);
             assert!(!found.is_empty(), "face {face}, boundary {first} cut");
             for [x, y, z] in found {

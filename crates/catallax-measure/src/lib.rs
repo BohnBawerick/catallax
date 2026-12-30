@@ -477,6 +477,7 @@ fn moved_centroid(
         dec,
     )?;
     let own: [Enclosure; 3] = answer.value.try_into().expect("three coordinates");
+    centre_says_something(model, *source, volume, &own, dec)?;
     let moved = moved_centre(&own, map, &asked.absolute, dec)?;
     let mut marks = MarkLog::default();
     let reached = accuracy.of_centre(&moved, volume);
@@ -810,7 +811,9 @@ fn base_centroid(
         traces,
         dec,
     )?;
-    Ok(Some(answer.value.try_into().unwrap()))
+    let centre: [Enclosure; 3] = answer.value.try_into().unwrap();
+    centre_says_something(model, body, volume, &centre, dec)?;
+    Ok(Some(centre))
 }
 
 /// Volume, area and centroid of a fitted blend's exact definition, without the
@@ -871,7 +874,7 @@ pub fn centroid(
     };
     let traces = &mut engine::TraceCache::grouped();
     let property = surface::Property::Volume;
-    let volume = scalar(model, still, &rough, property, traces, dec)?.value;
+    let volume = unchecked_scalar(model, still, &rough, property, traces, dec)?.value;
     if let Some(source) = source {
         has_centre(model, still, &volume)?;
         return moved_centroid(model, &source, accuracy, &volume, traces, dec)
@@ -1251,7 +1254,10 @@ fn measure_face_area(
     )?;
     let enclosure = answer.value.remove(0);
     accuracy.mark(&mut answer.marks, &[&enclosure], "face area");
-    Ok(Answer::with_marks(enclosure, answer.marks))
+    let answer = Answer::with_marks(enclosure, answer.marks);
+    let area = surface::Property::Area;
+    says_something(model, Whole::Face(face), accuracy, area, &answer, dec)?;
+    Ok(answer)
 }
 
 /// Area-weighted centre of one trimmed face, independent of face orientation.
@@ -1277,6 +1283,16 @@ pub fn face_centroid(
         dec,
     )?;
     let values: [Enclosure; 3] = answer.value.try_into().unwrap();
+    let error = widest(&values);
+    if !values.iter().all(|value| accuracy.reached(value))
+        && let Ok(sides) = sides(model, Whole::Face(face), dec)
+    {
+        within_box(
+            "centre",
+            &error,
+            &sides.into_iter().max().expect("three sides"),
+        )?;
+    }
     let mut marks = answer.marks;
     accuracy.mark(&mut marks, &values.each_ref(), "face centroid");
     Ok(Answer::with_marks(values, marks))
@@ -1545,6 +1561,20 @@ fn scalar(
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Enclosure> {
+    let answer = unchecked_scalar(model, body, accuracy, property, traces, dec)?;
+    says_something(model, Whole::Body(body), accuracy, property, &answer, dec)?;
+    Ok(answer)
+}
+
+/// As [`scalar`], for a caller that only asks how large a body is.
+fn unchecked_scalar(
+    model: &Model,
+    body: BodyId,
+    accuracy: &Accuracy,
+    property: surface::Property,
+    traces: &mut engine::TraceCache,
+    dec: &mut Decider,
+) -> Answered<Enclosure> {
     accuracy.validate();
     let faces = if property == surface::Property::Area {
         body_faces(model, body)?
@@ -1572,6 +1602,85 @@ fn scalar(
         },
     );
     Ok(Answer::with_marks(enclosure, answer.marks))
+}
+
+/// What a number is asked of.
+#[derive(Clone, Copy)]
+enum Whole {
+    Body(BodyId),
+    Face(FaceId),
+}
+
+/// Refuses a volume or an area whose error is larger than the box of its body or
+/// face: the box alone tells more than such a number.
+fn says_something(
+    model: &Model,
+    whole: Whole,
+    accuracy: &Accuracy,
+    property: surface::Property,
+    answer: &Answer<Enclosure>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let value = &answer.value;
+    // A number that is larger than its error is no larger than what it encloses.
+    if accuracy.reached(value) || value.width() <= least_size(value) {
+        return Ok(());
+    }
+    let sides = sides(model, whole, dec)?;
+    let [a, b, c] = &sides;
+    let (name, limit) = if property == surface::Property::Area {
+        ("area", (&(&(a * b) + &(b * c)) + &(c * a)).mul_pow2(1))
+    } else {
+        ("volume", &(a * b) * c)
+    };
+    within_box(name, &value.width(), &limit)
+}
+
+/// As [`says_something`], for the centre of a solid of this volume: an error longer
+/// than the box.
+fn centre_says_something(
+    model: &Model,
+    body: BodyId,
+    volume: &Enclosure,
+    centre: &[Enclosure; 3],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let error = widest(centre);
+    // No solid is narrower than this.
+    if error <= length_within(volume) {
+        return Ok(());
+    }
+    let longest = sides(model, Whole::Body(body), dec)?.into_iter().max();
+    within_box("centre", &error, &longest.expect("three sides"))
+}
+
+fn within_box(name: &str, error: &Rational, limit: &Rational) -> Result<(), Refusal> {
+    if error <= limit {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "measure.budget-exhausted",
+        format!(
+            "no {name} can be given: its error is {:.1e} within the measurement budget, and the whole box allows no more than {:.1e}",
+            error.to_f64_nearest(),
+            limit.to_f64_nearest()
+        ),
+    ))
+}
+
+/// The sides of the box, to about a thousandth.
+fn sides(model: &Model, whole: Whole, dec: &mut Decider) -> Result<[Rational; 3], Refusal> {
+    let near = Rational::one().mul_pow2(-10);
+    let accuracy = Accuracy {
+        relative: near.clone(),
+        absolute: near,
+    };
+    let bounds = match whole {
+        Whole::Body(body) => bounding_box(model, body, &accuracy, dec)?.value,
+        Whole::Face(face) => Some(face_bounding_box(model, face, &accuracy, dec)?.value),
+    }
+    .expect("a body with a volume or an area has faces");
+    Ok(std::array::from_fn(|i| &bounds.max[i] - &bounds.min[i]))
 }
 
 #[cfg(test)]

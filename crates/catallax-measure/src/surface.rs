@@ -149,7 +149,6 @@ pub(crate) fn compile(
         Surface::Cone(c) => {
             let q = displacement(&b, &c.apex);
             let axis = unit(&b, &c.axis);
-            let z = dot(q, axis);
             let slope = b.exact(&c.slope);
             // A cone is swept by the segments from its apex, so `q x dq` is
             // the outward area element integrated along each of them. Every form

@@ -76,7 +76,7 @@ A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones,
 
 1. **Containment.** Every result encloses the true value: `lo <= value <= hi`. A true value outside its enclosure is a wrong proven answer (DESIGN.md, R2).
 2. **Accuracy.** `Accuracy { relative, absolute }` asks for a width `hi - lo` of at most `max(relative * m, absolute)`, where `m` is the smaller of `|lo|` and `|hi|` when `lo` and `hi` have the same sign, and 0 otherwise. The default is `relative = 10^-12`, `absolute = 10^-30`. A centre of mass is one vector and an inertia one tensor, and one of their numbers may be zero. So `m` for each coordinate is the larger of its own and the size of the whole: the largest coordinate plus a length no longer than the solid is wide, and the largest entry of the tensor. A turn of the solid then changes nothing. A `relative` of 0 leaves `absolute` alone.
-3. **When the budget does not allow it.** The answer is still a proven enclosure, only wider, and it carries one mark per property that missed its width: code `measure.accuracy-not-reached`, kind `BoundKind::Value`, bound the width reached. `mass_properties` adds at most four marks, in the order volume, area, centroid, inertia. Centroid and inertia each contribute one mark with the largest entry width if any entry missed its target.
+3. **When the budget does not allow it.** The answer is still a proven enclosure, only wider, and it carries one mark per property that missed its width: code `measure.accuracy-not-reached`, kind `BoundKind::Value`, bound the width reached. `mass_properties` adds at most four marks, in the order volume, area, centroid, inertia. Centroid and inertia each contribute one mark with the largest entry width if any entry missed its target. An enclosure wider than the box of the body or face allows is not an answer: a volume wider than the box's volume, an area wider than the area of the box's six sides, or a centre wider than its longest side. Such a property is refused with `measure.budget-exhausted`, which states both numbers.
 4. **Exact results.** The enclosure has `lo == hi` in exactly these cases, where the property is rational and the computation can be done in rationals:
    - the volume, centroid and inertia of a body whose faces are all planes and whose vertices are all `Explicit` rational points;
    - the area of such a body when every plane's `normal` has a rational length (true for every posed block, since rotations keep the unit normals unit).
@@ -107,7 +107,7 @@ Two traps decide whether such a method is right:
 
 "Along the seam" regression poses test exactly these traps: faces whose edges lie on a seam, or cross it, or pass through a pole.
 
-Complete torus parallel circles use the exact Fourier mean of the boundary form over the azimuth, rather than traced quadrature around a full period. On a certified cone generator through the apex, `q × dq = 0` makes all five boundary forms identically zero; that proof removes the apparent `1/z` endpoint singularity. Neither path substitutes a sampled integral or drops a nonzero boundary term.
+Complete torus parallel circles use the exact Fourier mean of the boundary form over the azimuth, rather than traced quadrature around a full period. On a certified cone generator through the apex, `q × dq = 0` makes all five boundary forms identically zero; so a generator needs no quadrature. The forms are written in `q × dq`, never over the height above the apex, so a boundary that passes close by the apex keeps its digits. Neither path substitutes a sampled integral or drops a nonzero boundary term.
 
 ### Finite distance-feature trims
 
@@ -152,7 +152,7 @@ separation and inertia parallel-axis rules above are unchanged.
 | `measure.not-solid` | the body's kind is neither `Solid` nor `Empty` (piece 3 has no such kind yet, so no test reaches it) |
 | `measure.unsupported-surface` | a face's surface kind this piece does not measure; an entity pair measures only planes, cylinders, cones, spheres and ring tori |
 | `measure.centroid-not-separated` | the normalizing volume or face area enclosure could not be separated from zero |
-| `measure.budget-exhausted` | no enclosure of a property was reached within the budget |
+| `measure.budget-exhausted` | no enclosure of a property was reached within the budget, or only one wider than the box of the body or face allows |
 | `measure.bounds-not-separated` | an exact extrema ordering or membership predicate is unresolved |
 | `measure.unbounded-face` | a face or edge has no finite trimmed extrema |
 | `measure.unsupported-curve` | a future curve kind has no extrema definition, an edge pair names an edge that is not a finite straight line, or an entity pair names an edge that is neither a finite straight line nor a circle |
@@ -332,7 +332,7 @@ width carry the ordinary accuracy marks. No query measures display triangles.
 | --- | --- |
 | `measure.not-solid` | the body is no closed solid |
 | `measure.open-boundary` | an edge has no face on one side, a boundary runs the wrong way round its face, or the outward areas do not sum to nothing |
-| `measure.no-volume` | the volume is not above zero by more than its error, as for a solid inside out |
+| `measure.no-volume` | the volume is not above zero by more than its error, as for a solid inside out; or an error is larger than the solid's box allows |
 | `measure.edge-lost`, `measure.edge-range`, `measure.edge-off-face` | an edge could not be followed, runs against its curve, or has a point with no place on its face |
 | `measure.unsupported-surface` | a face or edge of a kind with no form in ordinary numbers |
 

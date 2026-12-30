@@ -1,7 +1,7 @@
 //! Writes a binary64 solid as STEP, with a u/v curve for every edge on a
 //! curved face and the solid's tolerance in the header.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
@@ -12,7 +12,7 @@ use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
     dot, mul, norm, sub, unit,
 };
-use super::solid::{Read, Solid, Use, refuse};
+use super::solid::{Edge, Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
 /// How the path of a use goes on from a pole, where the parameter that goes
@@ -45,6 +45,8 @@ pub(crate) struct Written {
 struct Text {
     text: String,
     next: u64,
+    /// The points of splines written so far, by the bits of their numbers.
+    controls: HashMap<Vec<u64>, u64>,
 }
 
 fn number(x: f64) -> String {
@@ -78,6 +80,17 @@ impl Text {
     fn point(&mut self, p: &[f64]) -> u64 {
         self.add(&format!("CARTESIAN_POINT('',{})", numbers(p)))
     }
+    /// A point of a spline, written once: neighbours have the points of the side
+    /// between them in common, and a file is read back by its length.
+    fn control(&mut self, p: &[f64]) -> u64 {
+        let bits: Vec<u64> = p.iter().map(|x| (x + 0.0).to_bits()).collect();
+        if let Some(id) = self.controls.get(&bits) {
+            return *id;
+        }
+        let id = self.point(p);
+        self.controls.insert(bits, id);
+        id
+    }
     fn direction(&mut self, d: &[f64]) -> u64 {
         self.add(&format!("DIRECTION('',{})", numbers(d)))
     }
@@ -93,7 +106,7 @@ impl Text {
         self.add(&format!("LINE('',#{p},#{v})"))
     }
     fn spline<const D: usize>(&mut self, s: &Spline<D>) -> u64 {
-        let controls: Vec<u64> = s.controls.iter().map(|p| self.point(p)).collect();
+        let controls: Vec<u64> = s.controls.iter().map(|p| self.control(p)).collect();
         let (times, knots) = knots(&s.knots);
         let head = format!("{},{}", s.degree, ids(&controls));
         let tail = "UNSPECIFIED";
@@ -128,12 +141,25 @@ impl Text {
             Curve::Spline(s) => self.spline(s),
         }
     }
+    /// The curve of an edge. A spline is written over the edge and no farther: one
+    /// that comes by an end of the edge again lets a reader take that place for the
+    /// end, and nothing else in the file says which is meant.
+    fn edge_curve(&mut self, e: &Edge) -> u64 {
+        if let Curve::Spline(s) = &*e.curve {
+            let ([low, high], [from, to]) = (s.domain(), e.range);
+            let near = 1e-9 * (high - low);
+            if from > low + near || to < high - near {
+                return self.spline(&s.stretch([from.max(low), to.min(high)]));
+            }
+        }
+        self.curve(&e.curve)
+    }
     fn patch(&mut self, p: &Patch) -> u64 {
         let rows: Vec<String> = p
             .controls
             .iter()
             .map(|row| {
-                let row: Vec<u64> = row.iter().map(|q| self.point(q)).collect();
+                let row: Vec<u64> = row.iter().map(|q| self.control(q)).collect();
                 ids(&row)
             })
             .collect();
@@ -1784,11 +1810,19 @@ pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result
     Ok(written)
 }
 
+/// How far a corner can lie from where the body has it once its numbers are those of
+/// the file, which are the nearest of binary64.
+pub(super) fn rounding(solid: &Solid) -> f64 {
+    let far = solid.vertices.iter().flat_map(|v| v.p);
+    (far.fold(0.0, |far: f64, x| far.max(x.abs())) * f64::EPSILON).max(1e-12)
+}
+
 /// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
 fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
-    let tolerance = solid.tolerance() + 1e-12;
+    let rounding = rounding(solid);
+    let tolerance = solid.tolerance() + rounding;
     let moved = solid.moved();
     let note = if moved > 0.0 {
         format!(",'{}'", crate::recorded::moved_note(moved))
@@ -1797,10 +1831,11 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     };
     let mut out = Text {
         text: format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0};complete_body_bound=unestablished','catallax recorded tolerance;rounding_error_mm={rounding:?};recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
             format!("{tolerance:?}")
         ),
         next: 1,
+        controls: HashMap::new(),
     };
     let length = out.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let angle = out.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
@@ -1867,7 +1902,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let own = out.curve(&e.curve);
+            let own = out.edge_curve(e);
             let curve = match curves[i].len() {
                 0 => own,
                 _ => {
@@ -2023,11 +2058,14 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// its face reads valid only where the use that goes against the seam is
 /// listed last (six turned faces, every listing: valid for that order and
 /// for no other), which is the order the plain reading has wrong on the
-/// other surfaces. So a face on a turned or a spline surface is listed that
-/// way, as measured with the reader people have, and a plain reading of such
-/// a face is not held to anything. On a spline surface the face's sense is
-/// not counted: the use that goes against the edge comes last. "What is left" in
-/// docs/evidence/tolerant-parts.md has this.
+/// other surfaces. So a face on a turned surface is listed that way, as measured
+/// with the reader people have, and a plain reading of such a face is not held
+/// to anything. "What is left" in docs/evidence/tolerant-parts.md has this.
+///
+/// A face on a spline surface is listed as one on a cylinder is, unless its seam
+/// ends at a pole. Of 82 files of such faces with the use that goes against the seam last,
+/// 32 read valid only with the repair; listed as here they read valid without it too,
+/// and all 82 read the same with it (a twisted rod is one).
 ///
 /// A ball's face has no seam that ends at a pole: there that reader has
 /// nothing to put the curve of a use that leaves the pole by, and it read
@@ -2041,32 +2079,31 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// listed as it is, and the judgement of the written file refuses it.
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
-    // Whether the use that goes the seam's way is the one listed last.
-    let onward = matches!(
-        surface_written(solid, at),
-        Surface::Cylinder { .. }
-            | Surface::Cone { .. }
-            | Surface::Sphere { .. }
-            | Surface::Torus { .. }
-    );
-    // On a spline surface the use that goes against the edge is listed last
-    // whichever way the face looks. Listed the other way on a face that looks
-    // against its surface, the mirror image of a spline ball cut through its
-    // pole was read as the cap that was cut off, and 44 other such faces read
-    // right either way.
-    let plain = matches!(surface_written(solid, at), Surface::Patch(_));
-    let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
-    // A seam that ends in a tip leaves that reader no angle there, and its repair does
-    // not put the other listing right. There the use that goes the seam's way is
-    // listed last whichever way the face looks: of the pointed cones hollowed at every
-    // number of digits, all read valid so and those that look inward never the other
-    // way.
     let written = surface_written(solid, at);
-    let tipped = |edge: usize| {
+    let ends_at_pole = |edge: usize| {
         let e = &solid.edges[edge];
-        matches!(written, Surface::Cone { .. })
-            && (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+        (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
     };
+    // Whether the use of a seam that is listed last goes the seam's way.
+    let onward = |edge: usize| match written {
+        // A seam that ends in a tip leaves that reader no angle there, and its repair
+        // does not put the other listing right. There the use that goes the seam's way
+        // is listed last whichever way the face looks: of the pointed cones hollowed at
+        // every number of digits, all read valid so and those that look inward never
+        // the other way.
+        Surface::Cone { .. } if ends_at_pole(edge) => true,
+        // At a pole of a spline surface the other one is, whichever way the face looks.
+        // Listed the other way, a spline ball cut through its pole was read as the cap
+        // that was cut off, and so was its mirror image.
+        Surface::Patch(_) if ends_at_pole(edge) => false,
+        Surface::Cylinder { .. }
+        | Surface::Cone { .. }
+        | Surface::Sphere { .. }
+        | Surface::Torus { .. }
+        | Surface::Patch(_) => face.same,
+        _ => !face.same,
+    };
+    let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -2080,9 +2117,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
         seen.into_iter()
             .filter_map(|(edge, uses)| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    // Whether the first of the two is the one listed first.
-                    let own = (a.2 == (face.same || plain || tipped(edge))) != onward;
-                    let (late, early) = if own { (b, a) } else { (a, b) };
+                    let (late, early) = if a.2 == onward(edge) { (a, b) } else { (b, a) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,
@@ -2117,7 +2152,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
 }
 
 /// How near a pole a point is taken for it, in millimetres.
-const POLE: f64 = 1e-6;
+pub(super) const POLE: f64 = 1e-6;
 /// The places that the path of an edge on its face goes through at most.
 const PLACES: usize = 1 << 16;
 

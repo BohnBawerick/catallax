@@ -2,8 +2,8 @@
 //!
 //! Two kinds are built here, by the same fit:
 //!
-//! - A refit from the 3D curve (rules T3, T7 and T8: "refit first", "refit
-//!   the 2D copy", "refit edges above the receiver tolerance"). At each node
+//! - A refit from the 3D curve (rules T3 and T7: "refit first", "refit
+//!   the 2D copy"). At each node
 //!   the 3D point's foot on the surface is found from the old copy as a
 //!   seed. The new copy lies under the 3D curve.
 //! - A change of parameter of the copy the use has (decision Q9, and section
@@ -33,7 +33,7 @@
 //! handed what they left, and every foot, every reading of the old copy and
 //! the checker's work on every candidate is drawn from that remainder
 //! (`Drawn`). That holds for the change of parameter and for the refits of
-//! rules T3, T7 and T8 alike. The fit reports what it took, with or without
+//! rules T3 and T7 alike. The fit reports what it took, with or without
 //! a new copy, and the checker's reading of the copy it returns, so that
 //! reading is not taken again.
 
@@ -107,7 +107,7 @@ enum Nodes {
 /// reading of its edge. In an import admission a change of parameter
 /// (decision Q9) comes after the use's same-parameter gap and its geometric
 /// gap, and rule T3's refit after those and after any change of parameter.
-/// The refit of an own build (rules T7 and T8) comes after the refits of
+/// The refit of an own build (rule T7) comes after the refits of
 /// the edge's other uses. So the fit starts from what the earlier readings
 /// of its edge left. Every foot, every reading of the old copy and the
 /// checker's work on every candidate is taken from that one remainder, and
@@ -185,7 +185,7 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// Refits the face copy of one edge use (rules T3, T7 and T8) until rule
+/// Refits the face copy of one edge use (rules T3 and T7) until rule
 /// T4's stored tolerance is at most `target_mm`, and finds the best
 /// candidate the checker read. The copy is `None` for one that has no u/v
 /// of its own (a curve projected on a plane: its gap is the curve's

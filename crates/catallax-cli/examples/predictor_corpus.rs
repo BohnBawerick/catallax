@@ -14,6 +14,7 @@ use catallax_app::{
     build_incremental_with_files_without_display,
 };
 use catallax_features::{ImportFiles, predictor};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_mesh::float::DisplayOptions;
 use catallax_numbers::{Decider, OperationWork, with_operation_budget, with_operation_log};
 use catallax_recipe::Recipe;
@@ -425,13 +426,9 @@ fn measure_here(text: &str, source: Option<&Source>, max_work: u64, report: Repo
             Ok(EvaluatedApplicationOutcome::Numerical(body)) => {
                 let started = Instant::now();
                 let (step, work) = with_operation_budget(max_work, || {
-                    catallax_step::numerical::build(
-                        body.body(),
-                        &Default::default(),
-                        &mut Decider::default(),
-                    )
+                    write_fitted(body.body(), None, &mut Decider::default())
                 });
-                let bytes = step.as_ref().map_or(&[][..], |step| step.bytes());
+                let bytes = step.as_ref().map_or(&[][..], |step| &step.bytes);
                 exported(
                     work,
                     started,

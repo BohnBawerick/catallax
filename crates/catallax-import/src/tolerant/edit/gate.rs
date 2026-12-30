@@ -53,7 +53,7 @@ use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
 use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::{BodyView, OpenedStep};
-use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
+use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -231,9 +231,21 @@ pub(crate) struct Kept {
     pub tolerance_mm: Rational,
     /// How long the patches in it were asked to be.
     pub patches: Patches,
+    /// Each ADVANCED_FACE of the file, with the face of the solid it is or is a part of.
+    pub faces: Vec<(u64, usize)>,
 }
 
 impl Kept {
+    /// What was read back, with what the writer said of the file.
+    fn of(self, file: &Written, patches: Patches) -> Self {
+        let faces = file.faces.iter().copied();
+        Self {
+            patches,
+            faces: faces.zip(file.sources.iter().copied()).collect(),
+            ..self
+        }
+    }
+
     /// Whether every body of the file reads back as a solid, with a side to each face.
     fn solid(&self) -> bool {
         let of = |index: usize| match self.opened.body(index) {
@@ -283,15 +295,17 @@ pub(super) fn read_back(
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
-    // What the file says its edges and corners are off by at the most.
-    let stated = crate::recorded::recorded_tolerance(bytes)
-        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let sha256 = crate::sha256_hex(bytes);
-    let native =
+    let (native, held) =
         admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
     if let Some((_, failure)) = native.body_failures().next() {
         return Err(super::from_import(failure.error.clone()));
     }
+    // What the file says its edges and corners are off by at the most.
+    let stated = native
+        .parsed_source()
+        .recorded_tolerance(native.source().mm_per_unit())
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     // Opening turned what lies the other way round, and another program may not.
     if let Some(face) = native.parsed_source().first_turned() {
         return Err(failed(format!(
@@ -306,7 +320,7 @@ pub(super) fn read_back(
         .unwrap_or_else(Rational::zero);
     let mut opened = OpenedStep::of_native(native);
     let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        read_bodies(&opened, stated, carried, dec)
+        read_bodies(&opened, held, stated, carried, dec)
     })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
@@ -347,6 +361,7 @@ pub(super) fn read_back(
         bytes: bytes.to_vec(),
         tolerance_mm,
         patches: Patches::Longer,
+        faces: Vec::new(),
     };
     Ok((solid, names, probes, kept))
 }
@@ -553,20 +568,14 @@ impl Flat {
 fn copies(
     body: &crate::tolerant::TolerantBody,
     parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
+    carriers: &mut PlainReader<'_>,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    // The writer gives angles in radians, and so do the copies it writes.
-    if !matches!(angles, AngleUnit::Radians) {
-        return Ok(());
-    }
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
-    let mut carriers = PlainReader::new(parsed, scale, angles);
     let mut meter = Meter::default();
     // What each edge's curve is a copy of, read once for the faces that use
     // the edge. From the edge's own curve inwards: the curve in space,
@@ -963,9 +972,9 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes the seam's
-/// way, counting a boundary or a face that is turned round; on a turned or a
-/// spline surface the file is held to the other order, which is the one that
-/// reader's repair leaves valid ("write::listed" has what was measured). A
+/// way, counting a boundary or a face that is turned round; on a turned surface,
+/// and at a pole of a spline surface, the file is held to the other order, which is
+/// the one that reader's repair leaves valid ("write::listed" has what was measured). A
 /// file listed otherwise is refused. So is a ball's seam that ends at a pole.
 ///
 /// The outline must be one that such a reader can only read one way, after
@@ -980,22 +989,17 @@ const READINGS: usize = 13;
 fn outlines(
     body: &crate::tolerant::TolerantBody,
     parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
+    carriers: &mut PlainReader<'_>,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<Vec<Probe>, Refusal> {
     let mut probes = Vec::new();
-    if !matches!(angles, AngleUnit::Radians) {
-        return Ok(probes);
-    }
     // How wide each corner asked about is ("corner_width").
     let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
-    let mut carriers = PlainReader::new(parsed, scale, angles);
     let mut meter = Meter::default();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
@@ -1163,6 +1167,7 @@ fn outlines(
                             // Whether the seam ends at a pole: half a turn
                             // on from its end is the same point.
                             let mut ends_at_pole = false;
+                            let within = if patch { super::write::POLE } else { allow };
                             for v in e.vertices {
                                 let end = body.vertices()[v]
                                     .source
@@ -1171,7 +1176,10 @@ fn outlines(
                                     .map(Rational::to_f64_nearest);
                                 let mut on = surface.project(end, None, &mut meter).uv;
                                 on[across] += half;
-                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= allow;
+                                if limits[across].is_some_and(|ends| on[across] > ends[1]) {
+                                    on[across] -= 2.0 * half;
+                                }
+                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= within;
                             }
                             // A ball has no axis of its own, and its face is
                             // written with its poles off it. A seam of a
@@ -1183,16 +1191,14 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             }
-                            // The use listed last goes the seam's way on a
-                            // cylinder, a cone, a ball or a ring, and against
-                            // it on any other surface ("write::listed"). The
-                            // face's sense is not counted on a spline surface, nor
-                            // for a seam that ends in the tip of a cone.
-                            let tipped = ends_at_pole && surface.tip().is_some();
-                            let last = closing
-                                .get(&usage.edge)
-                                .map(|own| *own == (patch || tipped || face.same_sense));
-                            if last != Some(surface.is_round()) {
+                            // Whether the use listed last goes the seam's way
+                            // ("write::listed").
+                            let onward = if ends_at_pole && (patch || surface.tip().is_some()) {
+                                !patch
+                            } else {
+                                (patch || surface.is_round()) == face.same_sense
+                            };
+                            if closing.get(&usage.edge) != Some(&onward) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)
@@ -1527,14 +1533,8 @@ fn outlines(
                         let width = match widths.get(&vertex) {
                             Some(width) => *width,
                             None => {
-                                let width = corner_width(
-                                    vertex,
-                                    body,
-                                    parsed,
-                                    &mut carriers,
-                                    &mut meter,
-                                    dec,
-                                )?;
+                                let width =
+                                    corner_width(vertex, body, parsed, carriers, &mut meter, dec)?;
                                 widths.insert(vertex, width);
                                 width
                             }
@@ -1970,6 +1970,7 @@ type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
     opened: &OpenedStep,
+    mut held: Held,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
@@ -1990,11 +1991,18 @@ fn read_bodies(
             import.angles(),
         );
         let body = import.bodies()[body].definition();
-        copies(body, parsed, scale, angles, stated, carried, dec)?;
-        probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
+        let mut carriers = PlainReader::new(parsed, scale, angles);
+        carriers.swap(std::mem::take(&mut held));
+        // The writer gives angles in radians, and so do the copies it writes.
+        if matches!(angles, AngleUnit::Radians) {
+            copies(body, parsed, &mut carriers, stated, carried, dec)?;
+            probes.extend(outlines(body, parsed, &mut carriers, stated, carried, dec)?);
+        }
         let asked = crate::tolerant::filled::Asked::READ;
-        let filled = crate::tolerant::filled::fill(parsed, scale, angles, body, asked, dec)
-            .map_err(super::from_import)?;
+        let filled =
+            crate::tolerant::filled::fill_from(&mut carriers, scale, angles, body, asked, dec)
+                .map_err(super::from_import)?;
+        held = carriers.swap(Held::default());
         let (mut solid, sources) =
             super::taken::taken_named(&filled.model, filled.body, &|_| Vec::new(), dec)?;
         let named: BTreeMap<_, _> = filled
@@ -2118,7 +2126,7 @@ fn judge_file(
             let carried: BTreeSet<EntityId> = whose.keys().copied().collect();
             let (back, names, probes, opened) =
                 read_back(&written.bytes, &written.known, &carried, dec)?;
-            kept = Some(Kept { patches, ..opened });
+            kept = Some(opened.of(written, patches));
             if back.faces.len() != written.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
@@ -2210,7 +2218,7 @@ fn judge_file(
 pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
     judged_file(solid, dec, Kept::solid, |file, patches, dec| {
         let kept = written_file(solid, &file, dec)?;
-        Ok(Kept { patches, ..kept })
+        Ok(kept.of(&file, patches))
     })
 }
 
@@ -2284,7 +2292,7 @@ pub(super) fn moved(
 ) -> Result<Kept, Refusal> {
     judged_file(solid, dec, Kept::solid, |file, patches, dec| {
         let kept = moved_file(solid, parts, &file, dec)?;
-        Ok(Kept { patches, ..kept })
+        Ok(kept.of(&file, patches))
     })
 }
 
@@ -4208,8 +4216,12 @@ mod tests {
         let mut refused = Vec::new();
         for by in [3e-9, 1e-8, 3e-8, 1e-7, 3e-7, 1e-6] {
             let moved = first.parse::<f64>().expect("a number") + by;
-            let off = format!("{start}=CARTESIAN_POINT('',({moved:?},{second}));");
-            if let Err(refusal) = read(&text.replace(point, &off), dec) {
+            // The two curves name one point there, so this one gets its own.
+            let own = format!("#99999999=CARTESIAN_POINT('',({moved:?},{second}));");
+            let off = fitted[0].replacen(&format!("({start},"), "(#99999999,", 1);
+            assert_ne!(off, fitted[0]);
+            let text = text.replace(&fitted[0], &format!("{own}\n{off}"));
+            if let Err(refusal) = read(&text, dec) {
                 assert!(refusal.detail.contains("at their corner"), "{refusal:?}");
                 refused.push(by);
             }

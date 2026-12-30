@@ -6,9 +6,9 @@ use catallax_features::{
     BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
     NumericalHoleBuilt, StandIn, TolerantEvaluation, fitted_verdict,
 };
+use catallax_import::tolerant::edit::{Published, write_fitted};
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
-use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -520,17 +520,7 @@ fn publish_tolerant(
     out: &Path,
 ) -> io::Result<Value> {
     let recipe_work = current_operation_work().used;
-    let path = out.join("answer.step");
-    let reread = fs::write(&path, bytes).and_then(|()| fs::read(&path));
-    match &reread {
-        Ok(reread) if reread == bytes => {}
-        _ => {
-            let _ = fs::remove_file(&path);
-            return Err(reread
-                .err()
-                .unwrap_or_else(|| io::Error::other("answer.step is not what was written")));
-        }
-    }
+    deliver(out, bytes)?;
     let [lumps, shells, faces, edges, vertices] = counts;
     let tolerance = built.tolerance_mm().to_string();
     let measured = json!([{"kind":"measured","name":"edge-and-vertex-to-face","scope":"body",
@@ -547,12 +537,39 @@ fn publish_tolerant(
             "complete_body_bound":"unestablished"},
         "step":{"file":"answer.step","category":"approximate","seams":"required",
             "sha256":format!("{:x}",Sha256::digest(bytes)),"bytes":bytes.len(),
-            "checks":["seam-contract","bytes-read-back"],"tolerance_mm":tolerance,
+            "checks":FILE_CHECKS,"tolerance_mm":tolerance,
             "complete_body_bound":"unestablished"},
         "work_stages":{"recipe":recipe_work,"numerical_admission":0,
             "step_and_reread":current_operation_work().used-recipe_work}
         }),
     )
+}
+
+/// What was checked of a file before it is given out.
+const FILE_CHECKS: [&str; 2] = ["seam-contract", "bytes-read-back"];
+
+/// Writes `answer.step` and reads it back. A file that does not hold the bytes it was
+/// given is taken away again.
+fn deliver(out: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = out.join("answer.step");
+    let error = match fs::write(&path, bytes).and_then(|()| fs::read(&path)) {
+        Ok(reread) if reread == bytes => return Ok(()),
+        Ok(_) => io::Error::other("answer.step is not what was written"),
+        Err(error) => error,
+    };
+    let _ = fs::remove_file(&path);
+    Err(error)
+}
+
+/// The file of a fitted body ([`write_fitted`]), checked before it is given out.
+pub(crate) fn fitted_file(
+    body: &numerical::NumericalBody,
+    within: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let file = write_fitted(body, within, dec)?;
+    catallax_step::check_seams(&file.bytes)?;
+    Ok(file)
 }
 
 /// The tolerance a retained or saved body exports under. That is the
@@ -590,50 +607,25 @@ fn publish(
     } = admitted;
     let admitted_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
-    let artifact = step::build(&body, &embedding_step_options(tolerance.clone()), dec);
-    span.finish(dec, artifact.as_ref().err(), None);
-    let artifact = match artifact {
-        Ok(artifact) => artifact,
+    let file = fitted_file(&body, Some(tolerance), dec);
+    span.finish(dec, file.as_ref().err(), None);
+    let file = match file {
+        Ok(file) => file,
         Err(error) => return Ok(refused(error.code, error.detail)),
     };
-    let path = out.join("answer.step");
-    let reread = match fs::write(&path, artifact.bytes()).and_then(|()| fs::read(&path)) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-    };
-    let span = OperationSpan::begin("brep", &result, "numerical-step-reread", dec);
-    let checked = artifact.check_written(&reread, dec);
-    span.finish(dec, checked.as_ref().err(), None);
-    if let Err(error) = checked {
-        fs::remove_file(path)?;
-        return Ok(refused(error.code, error.detail));
-    }
-    let report = artifact.report();
-    let spline = report.spline_rounding.as_ref().map(|rounding| {
-        json!({
-            "max_native_parameter_error":rounding.max_parameter_error.to_string(),
-            "max_weight_error":rounding.max_weight_error.to_string()
-        })
-    });
+    deliver(out, &file.bytes)?;
     let counts = body.counts();
     let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
         "category":"approximate","marks":[],"refusal":null,
         "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-        "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
-            "written":written_summary(report),
+        "numerical":{"source":crate::numerical_evidence_summary(body.evidence()),
+            "written":written_summary(&file),
             "sweep_fitting":sweep_checks,
             "complete_body_bound":"unestablished"},
         "step":{"file":"answer.step","category":"approximate","seams":"required",
-            "sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
-            "checks":report.checks,"tolerance_mm":tolerance.to_string(),
-            "complete_body_bound":"unestablished",
-            "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
-            "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
-            "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
-            "spline_rounding":spline},
+            "sha256":format!("{:x}",Sha256::digest(&file.bytes)),"bytes":file.bytes.len(),
+            "checks":FILE_CHECKS,"tolerance_mm":tolerance.to_string(),
+            "complete_body_bound":"unestablished"},
         "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
             "step_and_reread":current_operation_work().used-admitted_work}
     });
@@ -649,12 +641,12 @@ fn publish(
     Ok(manifest)
 }
 
-/// Whether the numerical STEP writers have a form for every surface of
-/// `body`: planes, cylinders, cones, spheres, ring tori, retained rational
-/// patches or atlases and extruded polynomial spans. The embedding itself
-/// takes more, so that a fillet can read its source body; a body it takes that
-/// no writer can emit keeps its exact refusal rather than paying for an
-/// embedding and reporting the writer's.
+/// Whether every surface of `body` is one a STEP file has a form for: planes,
+/// cylinders, cones, spheres, ring tori, retained rational patches or atlases
+/// and extruded polynomial spans. The embedding itself takes more, so that a
+/// fillet can read its source body; a body it takes that has no such form
+/// keeps its exact refusal rather than paying for an embedding and reporting
+/// the writer's.
 fn written(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> bool {
     use catallax_shapes::{SplineSupport, Surface};
     model.faces_of_body(body).into_iter().all(|face| {
@@ -750,7 +742,8 @@ pub(crate) fn embedded_exact(
             },
             dec,
         )?;
-        step::build(&embedded, &embedding_step_options(target), dec)
+        let file = fitted_file(&embedded, None, dec)?;
+        Ok((embedded, file))
     };
     let built = if catallax_numbers::operation_budget_active() {
         assemble()
@@ -758,63 +751,28 @@ pub(crate) fn embedded_exact(
         catallax_numbers::with_operation_budget(numerical::DEFAULT_WORK, assemble).0
     };
     span.finish(dec, built.as_ref().err(), None);
-    let artifact = match built {
-        Ok(artifact) => artifact,
-        Err(error) => return Ok(Some(Err(error))),
-    };
-    publish_embedded(&artifact, recipe, out, dec).map(Some)
-}
-
-pub(crate) fn embedding_step_options(target: Rational) -> NumericalStepOptions {
-    let defaults = NumericalStepOptions::default();
-    NumericalStepOptions {
-        max_scalar_rounding_error_mm: defaults.max_scalar_rounding_error_mm.min(target),
-        ..defaults
+    match built {
+        Ok((embedded, file)) => publish_embedded(&embedded, &file, out).map(|step| Some(Ok(step))),
+        Err(error) => Ok(Some(Err(error))),
     }
 }
 
+/// Gives out the file of an exact body's fitted form, and says what it is.
 pub(crate) fn publish_embedded(
-    artifact: &step::NumericalStep,
-    recipe: &catallax_recipe::Recipe,
+    body: &numerical::NumericalBody,
+    file: &Published,
     out: &Path,
-    dec: &mut Decider,
-) -> io::Result<Result<Value, catallax_numbers::Refusal>> {
-    let tolerance = artifact.report().source_evidence.tolerance_mm();
-    let path = out.join("answer.step");
-    let reread = match fs::write(&path, artifact.bytes()).and_then(|()| fs::read(&path)) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-    };
-    let span = OperationSpan::begin("brep", &recipe.result, "numerical-step-reread", dec);
-    let checked = artifact.check_written(&reread, dec);
-    span.finish(dec, checked.as_ref().err(), None);
-    if let Err(error) = checked {
-        let _ = fs::remove_file(&path);
-        return Ok(Err(error));
-    }
-    let report = artifact.report();
-    let spline = report.spline_rounding.as_ref().map(|rounding| {
-        json!({
-            "max_native_parameter_error":rounding.max_parameter_error.to_string(),
-            "max_weight_error":rounding.max_weight_error.to_string()
-        })
-    });
-    Ok(Ok(json!({
+) -> io::Result<Value> {
+    deliver(out, &file.bytes)?;
+    Ok(json!({
         "file":"answer.step","approximate":true,"category":"approximate","proof":"numerical",
-        "seams":"required","sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
-        "checks":report.checks,"tolerance_mm":tolerance.to_string(),
+        "seams":"required","sha256":format!("{:x}",Sha256::digest(&file.bytes)),
+        "bytes":file.bytes.len(),"checks":FILE_CHECKS,
+        "tolerance_mm":body.evidence().tolerance_mm().to_string(),
         "complete_body_bound":"unestablished",
-        "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
-            "written":written_summary(report)},
-        "native_trims":report.source_native_trims.len(),
-        "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
-        "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
-        "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
-        "spline_rounding":spline
-    })))
+        "numerical":{"source":crate::numerical_evidence_summary(body.evidence()),
+            "written":written_summary(file)}
+    }))
 }
 
 struct Admitted {
@@ -1125,26 +1083,11 @@ fn geometry_refusal(step: &StepId, refusal: &Refusal) -> Value {
     manifest
 }
 
-/// What a numerical file records of its own values (check once): the
-/// tolerance, and the rounding error inside it with its parts. The written
-/// values are not measured, so this holds no samples.
-fn written_summary(report: &catallax_step::numerical::NumericalStepReport) -> Value {
-    let rounding = &report.rounding;
+/// What a file records of its own values: the tolerance, and how much of it is for
+/// the numbers.
+fn written_summary(file: &Published) -> Value {
     json!({
-        "recorded_tolerance_mm":report.uncertainty_mm.to_string(),
-        "rounding_error_mm":rounding.bound_mm.to_string(),
-        "largest_errors":{
-            "length_mm":rounding.errors.length_mm.to_string(),
-            "line_magnitude":rounding.errors.line_magnitude.to_string(),
-            "direction":rounding.errors.direction.to_string(),
-            "parameter":rounding.errors.parameter.to_string(),
-            "weight":rounding.errors.weight.to_string()},
-        "levers":{
-            "reach_mm":rounding.levers.reach_mm,
-            "parameter":rounding.levers.parameter,
-            "speed_mm":rounding.levers.speed_mm,
-            "face_copy_speed":rounding.levers.face_copy_speed,
-            "face_copy_reach":rounding.levers.face_copy_reach,
-            "least_weight":rounding.levers.least_weight}
+        "recorded_tolerance_mm":file.tolerance_mm.to_string(),
+        "rounding_error_mm":file.rounding_mm.to_string()
     })
 }

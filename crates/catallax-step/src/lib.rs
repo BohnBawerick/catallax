@@ -30,8 +30,6 @@ mod graph;
 mod joint;
 mod junction;
 mod number;
-/// Separate numerical STEP artifacts; no exact or bounded answer conversion.
-pub mod numerical;
 mod partial;
 mod pcurve;
 /// Manufacturing information written as AP242 PMI.
@@ -47,6 +45,7 @@ mod uv_loop;
 mod wire;
 
 pub use certified_spline::{CertifiedSplineStepOptions, write_spline_prism_step};
+pub use seams::seam_start;
 pub use spline_surfaces::{SplineSurfaceStepReport, write_spline_surfaces_step};
 
 /// Export options.

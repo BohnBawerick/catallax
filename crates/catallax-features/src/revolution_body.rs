@@ -442,6 +442,7 @@ pub(crate) fn definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_import::tolerant::edit::write_fitted;
     use catallax_numbers::with_operation_budget;
     use catallax_recipe::{Recipe, Role};
     use catallax_shapes::{RPoint3, RVector3};
@@ -515,20 +516,12 @@ mod tests {
         let body = body.unwrap_or_else(|refusal| panic!("{refusal:?}"));
         println!("{:?}", body.counts());
         let mut dec = Decider::default();
-        let (written, work) = with_operation_budget(200_000_000, || {
-            catallax_step::numerical::build(
-                &body,
-                &catallax_step::numerical::NumericalStepOptions::default(),
-                &mut dec,
-            )
-        });
+        let (written, work) =
+            with_operation_budget(200_000_000, || write_fitted(&body, None, &mut dec));
         println!("step work {}", work.used);
         let written = written.unwrap_or_else(|refusal| panic!("{refusal:?}"));
-        written
-            .check_written(written.bytes(), &mut Decider::default())
-            .unwrap_or_else(|refusal| panic!("reread {refusal:?}"));
         if let Ok(path) = std::env::var("CATALLAX_REVOLVED_VASE_STEP") {
-            std::fs::write(path, written.bytes()).unwrap();
+            std::fs::write(path, &written.bytes).unwrap();
         }
     }
     fn span(degree: usize, meridian: &[[&str; 2]], key: &str, dec: &mut Decider) -> Piece {

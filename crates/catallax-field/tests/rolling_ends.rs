@@ -8,7 +8,7 @@
 //! displays, every display vertex of a B-rep blend face must lie within the
 //! field's guaranteed distance range of the field's own face, at the part's
 //! tolerance: 1 nm on exact faces, and on a fitted rolling envelope its
-//! certified bound (rules T0 to T8), with the same records at 1, 2 and 4
+//! certified bound (rules T0 to T7), with the same records at 1, 2 and 4
 //! workers.
 use catallax_features::evaluate;
 use catallax_field::rolling_region::elementary::{Flat, Ring, Round};

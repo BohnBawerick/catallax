@@ -5,6 +5,11 @@
 //! returns, the decisions an application passes back, the persisted change
 //! record and the typed refusals. Numbers are decimal strings in millimetres.
 
+// The tests inside this crate share fixtures with the tests under `tests/`,
+// which name the crate from outside.
+#[cfg(test)]
+extern crate self as catallax_import;
+
 mod wire;
 
 pub use wire::*;

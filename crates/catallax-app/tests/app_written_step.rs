@@ -3,6 +3,7 @@
 //! SolidDraft's phase 6 work found that such files lost what Catallax's own
 //! fixtures kept: a recess across a cylinder's seam did not reopen, and direct
 //! edits refused every face because no bound is marked `FACE_OUTER_BOUND`.
+use catallax_import::tolerant::edit::write_fitted;
 use std::sync::Arc;
 
 use catallax_import::{
@@ -365,11 +366,8 @@ fn edit(solid: &DirectSolid, edit: Edit) -> (DirectSolid, Vec<[Rational; 3]>) {
     let BodyView::Numerical(body) = after.body() else {
         panic!("an edited body is numerical")
     };
-    let file = catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
-        .unwrap();
-    file.check_written(file.bytes(), &mut Decider::default())
-        .unwrap();
-    let read = catallax_import::read_step(file.bytes()).unwrap();
+    let file = write_fitted(body, None, &mut Decider::default()).unwrap();
+    let read = catallax_import::read_step(&file.bytes).unwrap();
     let points = read.solids[0]
         .faces
         .iter()

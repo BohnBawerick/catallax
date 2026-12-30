@@ -4,6 +4,7 @@
 
 use catallax_features::BuildError;
 use catallax_features::form::{form_cage, form_crossing, form_solid, form_surface};
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{sha256_hex, tolerant::opened};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::{Cage, Role, StepId};
@@ -405,16 +406,12 @@ fn forms_are_checked_solids_that_can_be_written_and_opened_again() {
         assert_eq!(named, cage.face_ids, "{name}");
 
         let (file, work) = with_operation_budget(DEFAULT_WORK, || {
-            catallax_step::numerical::build(
-                solid.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
+            write_fitted(solid.body(), None, &mut Decider::default())
         });
         within("write", work);
         let file = file.unwrap();
         if cage.faces.len() < 20 {
-            opens_as_a_solid(name, file.bytes(), DEFAULT_WORK);
+            opens_as_a_solid(name, &file.bytes, DEFAULT_WORK);
         }
     }
 }
@@ -451,10 +448,10 @@ fn a_form_of_many_hard_points_is_written_and_opened_within_its_share() {
     let share = DEFAULT_WORK * cage.faces.len() as u64 / 2_000;
     let solid = form_solid(&cage, &mut Decider::default()).unwrap();
     let (file, work) = with_operation_budget(share, || {
-        catallax_step::numerical::build(solid.body(), &Default::default(), &mut Decider::default())
+        write_fitted(solid.body(), None, &mut Decider::default())
     });
     assert!(!work.exhausted, "write {work:?}");
-    opens_as_a_solid("many hard points", file.unwrap().bytes(), share);
+    opens_as_a_solid("many hard points", &file.unwrap().bytes, share);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Tolerance rules T0 to T8 (decision Q7, section 4.3 of the Checkpoint 2
+//! Tolerance rules T0 to T7 (decision Q7, section 4.3 of the Checkpoint 2
 //! decisions) on admitted bodies: the cap at its boundary, rule T1's size
 //! warning, rule T3's refit before an opt-in, and rule T7 along a chain.
 #[path = "common/analytic.rs"]

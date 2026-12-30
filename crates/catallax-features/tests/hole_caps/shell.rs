@@ -1,8 +1,8 @@
 use super::*;
 use catallax_boolean::numerical::NumericalCylinderSource;
+use catallax_import::tolerant::edit::write_fitted;
 use catallax_numbers::{current_operation_work, transfer};
 use catallax_shapes::{BSplineCurve, Curve, Line, Surface};
-use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::{
     Sense,
     numerical::{
@@ -250,7 +250,6 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
             tolerance_mm: q("1e-7"),
             vertex_tolerance_mm: None,
         };
-        let step_options = NumericalStepOptions::default();
         let mut previous: Option<n::NumericalBody> = None;
         for (label, diameter) in [("initial", "2"), ("edited", "3/2")] {
             let before = current_operation_work().used;
@@ -273,12 +272,12 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
             assert_eq!(body.native_trims().len(), 24);
             assert_eq!(body.history().len(), usize::from(label == "edited"));
             let admitted = current_operation_work().used;
-            let live = step::build(&body, &step_options, &mut dec).unwrap();
+            let live = write_fitted(&body, None, &mut dec).unwrap();
             let exported = current_operation_work().used;
             let saved = transfer::encode(&body, &mut dec).unwrap();
             let restored: n::NumericalBody = transfer::decode(&saved, &mut dec).unwrap();
-            let reopened = step::build(&restored, &step_options, &mut dec).unwrap();
-            assert_eq!(live.bytes(), reopened.bytes());
+            let reopened = write_fitted(&restored, None, &mut dec).unwrap();
+            assert_eq!(live.bytes, reopened.bytes);
             assert_eq!(restored.native_trims().len(), 24);
             assert_eq!(restored.options(), &options);
             assert_eq!(restored.history().len(), body.history().len());
@@ -297,9 +296,7 @@ fn skew_caps_sew_edit_transfer_and_export_as_a_numerical_shell() {
                 let directory = std::path::PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).unwrap();
                 let path = directory.join(format!("{label}.step"));
-                std::fs::write(&path, live.bytes()).unwrap();
-                live.check_written(&std::fs::read(&path).unwrap(), &mut dec)
-                    .unwrap();
+                std::fs::write(&path, &live.bytes).unwrap();
                 std::fs::write(directory.join(format!("{label}.handover")), saved).unwrap();
             }
             println!(

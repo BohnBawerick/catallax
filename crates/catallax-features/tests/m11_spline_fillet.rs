@@ -3,6 +3,7 @@
 //! the material between them, the fitted face is proved against the
 //! rolling-ball definition, and the loft's caps cut it.
 
+use catallax_import::tolerant::edit::write_fitted;
 use std::num::NonZeroUsize;
 
 use catallax_features::{
@@ -707,12 +708,11 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     }
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
-        let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
+        let written = write_fitted(body, None, &mut dec)?;
         if let Some(path) = std::env::var_os("CATALLAX_M11_SLOT_STEP_OUT") {
-            std::fs::write(path, written.bytes()).unwrap();
+            std::fs::write(path, &written.bytes).unwrap();
         }
-        written.check_written(written.bytes(), &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(written.bytes().to_vec())
+        Ok::<_, catallax_numbers::Refusal>(written.bytes)
     });
     assert!(!export.exhausted, "{export:?}");
     let written = written.unwrap();
@@ -724,13 +724,8 @@ fn a_slot_across_the_rounded_loft_seam_is_cut_and_published() {
     };
     assert_eq!(again_work.used, work.used);
     assert_eq!(again.face_origins(), &cut_origins);
-    let bytes =
-        catallax_step::numerical::build(again.body(), &Default::default(), &mut Decider::default())
-            .unwrap();
-    assert!(
-        bytes.bytes() == written.as_slice(),
-        "four workers wrote another file"
-    );
+    let bytes = write_fitted(again.body(), None, &mut Decider::default()).unwrap();
+    assert!(bytes.bytes == written, "four workers wrote another file");
 }
 
 /// The same cut with less allowance than it needs, about 69 million, refuses by
@@ -1266,14 +1261,10 @@ fn numerical_fillet_builds_on_the_smooth_loft_across_its_station_seam() {
     }
     if let Some(path) = std::env::var_os("CATALLAX_M11_STEP_OUT") {
         let (artifact, work) = with_operation_budget(100_000_000, || {
-            catallax_step::numerical::build(
-                rounded.body(),
-                &Default::default(),
-                &mut Decider::default(),
-            )
+            write_fitted(rounded.body(), None, &mut Decider::default())
         });
         assert!(!work.exhausted, "{work:?}");
-        std::fs::write(path, artifact.unwrap().bytes()).unwrap();
+        std::fs::write(path, &artifact.unwrap().bytes).unwrap();
         println!("initial numerical smooth-loft STEP: {} work", work.used);
     }
 }

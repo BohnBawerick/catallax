@@ -348,7 +348,8 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<(f64, V)> {
                 } else {
                     f64::INFINITY
                 };
-                across.min(e.sqrt()) / (1.0 + slope * slope).sqrt()
+                let even = across.min(e.sqrt()) / (1.0 + slope * slope).sqrt();
+                even.min(beside_line(&rows[2], &rows[space..], *slope))
             }
             Surface::Torus { major, minor, .. } => {
                 let e = e / w.powi(4);
@@ -399,6 +400,33 @@ fn piece_gap(points: &[Point], surface: &Surface) -> Option<(f64, V)> {
         }
     }
     most.is_finite().then_some((most, seen.1))
+}
+
+/// The largest distance of a piece from the straight line of a cone beside the end of
+/// the piece that is farther from the axis, from above.
+///
+/// The cone's equation has no slope at its tip, so near it tells little of a distance.
+/// The distance from a line is convex: no point of the piece is farther from it than the
+/// farthest of its controls.
+fn beside_line(radius: &Row, own: &[Row], slope: f64) -> f64 {
+    let [x, y, w] = [0, 1, 3].map(|i| &own[i]);
+    let across = |k: usize| x[k].hypot(y[k]) / w[k];
+    let last = w.len() - 1;
+    let end = if across(last) > across(0) { last } else { 0 };
+    let q = x[end].hypot(y[end]);
+    let way = if q > 0.0 {
+        [x[end] / q, y[end] / q]
+    } else {
+        [1.0, 0.0]
+    };
+    let side = 1.0f64.copysign(radius[end]);
+    (0..=last)
+        .map(|k| {
+            let out = x[k] * way[0] + y[k] * way[1] - side * radius[k];
+            let aside = y[k] * way[0] - x[k] * way[1];
+            aside.hypot(out / (1.0 + slope * slope).sqrt()) / w[k]
+        })
+        .fold(0.0, f64::max)
 }
 
 /// How far the last digits of a sum of products may be off, over the sizes of
@@ -1150,6 +1178,35 @@ mod tests {
             let wall = Frame::new([3.0, 0.0, 1.0], [0.0, 1.0, 0.0], None).unwrap();
             let gap = whole_gap(&line, [0.0, 1.0], &Surface::Plane(wall)).unwrap();
             assert!((0.2 - 1e-12..0.2 + 1e-9).contains(&gap), "{at}: {gap}");
+        }
+    }
+
+    /// The edge of a chamfer's cone that goes up to its tip, beside a cone moved along
+    /// by a little, as in public part 00003612. No line is farther from the cone than its
+    /// farther end, right up to the tip.
+    #[test]
+    fn a_line_up_to_the_tip_of_a_cone_is_bounded_closely() {
+        for off in [0.0, 2.3245811e-5, 1e-3] {
+            for back in [false, true] {
+                let f = Frame::new([off, 0.0, 0.0], [0.0, 0.0, 1.0], None).unwrap();
+                let cone = Surface::Cone {
+                    f,
+                    r: 2.0,
+                    slope: -1.0,
+                };
+                let half = 0.5f64.sqrt();
+                let (o, d) = if back {
+                    ([0.0, 0.0, 2.0], [-half, 0.0, -half])
+                } else {
+                    ([-2.0, 0.0, 0.0], [half, 0.0, half])
+                };
+                let gap = whole_gap(&Curve::Line { o, d }, [0.0, 8f64.sqrt()], &cone).unwrap();
+                let real = off * half;
+                assert!(
+                    (real - 1e-9..1.1 * real + 1e-9).contains(&gap),
+                    "{off}: {gap}"
+                );
+            }
         }
     }
 

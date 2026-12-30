@@ -1251,6 +1251,42 @@ fn a_strip_may_go_all_the_way_round() {
     assert_eq!(made, 2);
 }
 
+/// A ring of 20 mm with a slit 0.0005 mm wide. The two ends of its spline walls are nearer
+/// to each other than a file's numbers are exact, and each has a wall of the slit, so they
+/// are not one. A rim that ends at the slit is rounded as on any other part.
+#[test]
+fn a_slit_narrower_than_a_files_digits_stays_open() {
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let round = json!({
+        "id": "round", "op": "fillet", "body": "part", "radius": "0.49",
+        "edges": edge(["#370", "#418"]),
+    });
+    let result = ring.tolerant("a rim at a slit", &[round]);
+    let found = volume(&result);
+    assert!((found - 1608.195).abs() < 0.01, "{found}");
+}
+
+/// A spline cone whose base lies 0.01 mm below the end of its wall. The wall is written
+/// longer to hold the rim, and only there: past the tip it would come back over itself, and
+/// the file would be no solid.
+#[test]
+fn a_loose_cone_is_written_longer_at_its_rim_only() {
+    let cone = part(include_bytes!("fixtures/loose-cone.step"));
+    let tool = json!({
+        "id": "tool", "op": "block", "size": ["8", "8", "6"],
+        "pose": {
+            "rotation": ["1", "0", "0", "0"],
+            "translation": ["1.882313", "1.919866", "7.4362"],
+        },
+    });
+    let cut = boolean("cut", "subtract", "part", "tool");
+    let result = cone.tolerant("a cut in a loose cone", &[tool, cut]);
+    // A solid with a face that may look either way has no weight.
+    let (weight, _) = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default()).unwrap();
+    let found = weight.volume.value;
+    assert!((found - 782.17).abs() < 1.0, "{found}");
+}
+
 /// The rim of a countersink may run almost along the wall it is cut into: the
 /// wall is so wide that the two are a hundredth apart at most.
 #[test]
@@ -2561,8 +2597,8 @@ fn an_unchanged_import_keeps_its_bodies_and_names() {
     assert_eq!(result.face_origins().len(), written);
 }
 
-/// A cone that its file hangs from a loop of one vertex at its tip keeps the
-/// tip in the IGES written from it, as a loop of one vertex there too.
+/// A cone that its file hangs from a loop of one vertex at its tip goes up to the tip
+/// in the IGES written from it.
 #[test]
 fn a_cone_keeps_its_tip_in_iges() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -2588,9 +2624,19 @@ fn a_cone_keeps_its_tip_in_iges() {
     )
     .unwrap();
     assert_eq!((report.solids, report.faces), (1, 2));
-    // A loop of one entry, of the kind that is a vertex.
-    assert!(String::from_utf8_lossy(&out).contains("508,1,1,"));
-    catallax_import::read_iges(&out).unwrap();
+    let step = catallax_import::iges_solids_as_step(&out).unwrap();
+    let back = open_step(
+        &step,
+        &catallax_import::sha256_hex(&step),
+        &StepId::new("part").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    );
+    let (back, dec) = (back.unwrap(), &mut Decider::default());
+    let (weight, _) = catallax_import::tolerant::edit::weigh_opened(&back, 0, 1e-9, dec).unwrap();
+    // A third of its base by its height.
+    let volume = 4.0 * std::f64::consts::PI;
+    assert!((weight.volume.value - volume).abs() < 1e-4, "{weight:?}");
 }
 
 /// The split-rim block with one of its edges written in unequal pieces: the
@@ -5703,8 +5749,8 @@ fn a_file_is_read_after_its_proofs_ran_out() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The IGES of a part with a loose corner, and of a sealed hollow, come back
-/// through the tolerant opening as the same solid.
+/// The IGES of a part with a loose corner, of sealed hollows and of a ball of splines
+/// with no edge of its own come back through the tolerant opening as the same solid.
 #[test]
 fn a_tolerant_iges_opens_again_as_its_solid() {
     use catallax_import::tolerant::edit::{IgesAppearance, write_iges};
@@ -5715,12 +5761,19 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
         "hollow",
         &[json!({"id": "hollow", "op": "shell", "body": "part", "thickness": "1", "open": []})],
     );
-    // A tube, and the block with its bore and a wall of 1 mm left all round.
+    let ball = part(SPLINE_BALL);
+    let shell = ball.tolerant(
+        "hollow",
+        &[json!({"id": "hollow", "op": "shell", "body": "part", "thickness": "1", "open": []})],
+    );
+    // A tube, the block with its bore and a wall of 1 mm left all round, and a ball.
     // The tube's corner is 0.002 mm off, and an edit counts a tenth more for a gap
     // that was measured at some places.
     for (opened, shells, expected, stated) in [
         (loose.opened.as_ref(), 1, 512.0 * pi, 0.002..0.00221),
         (hollow.opened(), 2, 912.0 + 10.0 * pi, STATED),
+        (ball.opened.as_ref(), 1, 4.0 / 3.0 * 343.0 * pi, 0.0..1e-6),
+        (shell.opened(), 2, 4.0 / 3.0 * 127.0 * pi, 0.0..1e-6),
     ] {
         let mut file = Vec::new();
         let report = write_iges(

@@ -64,6 +64,11 @@ pub trait Carrier {
     /// The place of the nearest point. `near` is a place close by, where the search may
     /// start.
     fn foot(&self, p: V, near: Option<Uv>) -> Uv;
+    /// The place of the nearest point of the whole surface. `near` makes the search
+    /// shorter and does not change what it finds.
+    fn nearest(&self, p: V, _near: Uv) -> Uv {
+        self.foot(p, None)
+    }
 }
 
 impl<T: Carrier + ?Sized> Carrier for &T {
@@ -75,6 +80,9 @@ impl<T: Carrier + ?Sized> Carrier for &T {
     }
     fn foot(&self, p: V, near: Option<Uv>) -> Uv {
         (**self).foot(p, near)
+    }
+    fn nearest(&self, p: V, near: Uv) -> Uv {
+        (**self).nearest(p, near)
     }
 }
 

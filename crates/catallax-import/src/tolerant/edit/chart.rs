@@ -154,6 +154,60 @@ impl Path {
 }
 
 impl Path {
+    /// For each stretch of the path, the one before the first crossing first, whether it
+    /// is on some sides of the boundary at both its ends.
+    ///
+    /// Crossings at one place have no order, so the last of them says nothing of what is
+    /// past the place: an edge that ends on another is crossed there with it. What all of
+    /// them change together says it, and where they change nothing, the stretch on the
+    /// other side of the place.
+    fn inside(&self, sides: &BTreeSet<Side>) -> Vec<bool> {
+        let on = |side: &Side| sides.contains(side);
+        let all = &self.crossings;
+        // What the place before each stretch and the place after it say.
+        let mut told: Vec<[Option<bool>; 2]> = vec![[None; 2]; all.len() + 1];
+        let mut level: Vec<[usize; 2]> = Vec::new();
+        let mut first = 0;
+        while first < all.len() {
+            let more = (first + 1..all.len()).take_while(|k| self.clear[*k] < 1.0);
+            let past = first + 1 + more.count();
+            let place = &all[first..past];
+            let change: i32 = place
+                .iter()
+                .map(|c| i32::from(on(&c.to)) - i32::from(on(&c.from)))
+                .sum();
+            if place.len() == 1 {
+                told[first][1] = Some(on(&place[0].from));
+                told[past][0] = Some(on(&place[0].to));
+            } else if change == 0 {
+                level.push([first, past]);
+            } else {
+                told[first][1] = Some(change < 0);
+                told[past][0] = Some(change > 0);
+            }
+            first = past;
+        }
+        let known = |[before, after]: [Option<bool>; 2]| match (before, after) {
+            (Some(x), Some(y)) => Some(x && y),
+            (x, y) => x.or(y),
+        };
+        for [before, past] in &level {
+            told[*past][0] = known(told[*before]);
+        }
+        for [before, past] in level.iter().rev() {
+            told[*before][1] = known(told[*past]);
+        }
+        // Where nothing else says it, the crossings do as they are listed.
+        (0..told.len())
+            .map(|k| {
+                known(told[k]).unwrap_or_else(|| {
+                    k.checked_sub(1).is_none_or(|k| on(&all[k].to))
+                        && all.get(k).is_none_or(|c| on(&c.from))
+                })
+            })
+            .collect()
+    }
+
     /// Counts two crossings as at one place that are nearer each other than their pieces
     /// may be off.
     fn loosen(&mut self, loose: &dyn Fn(usize) -> f64) {
@@ -641,8 +695,10 @@ impl Chart {
                     } else {
                         1.0
                     };
-                    if exact && low >= high {
-                        reach = LAST;
+                    if low >= high {
+                        // Where along a chord that leads to a corner the boundary goes over
+                        // from one piece to the next, nothing says.
+                        reach = if exact { LAST } else { reach }.max(long);
                     } else if exact {
                         // False position, with a halving where it stalls.
                         for step in 0..48 {
@@ -1180,9 +1236,8 @@ impl Chart {
         let n = mine.len();
         let mut found: Vec<(f64, Uv)> = Vec::new();
         let take = |found: &mut Vec<(f64, Uv)>, a: Uv, b: Uv, open: bool| {
-            let Path {
-                crossings, clear, ..
-            } = self.crossings(a, b, exact);
+            let path = self.crossings(a, b, exact);
+            let (crossings, clear) = (&path.crossings, &path.clear);
             let way = less(b, a);
             let whole = (way[0] * self.scale[0]).hypot(way[1] * self.scale[1]);
             let mut consider = |from: f64, to: f64| {
@@ -1194,8 +1249,9 @@ impl Chart {
                     found.push((room, [a[0] + s * way[0], a[1] + s * way[1]]));
                 }
             };
-            for (pair, clear) in crossings.windows(2).zip(&clear[1..]) {
-                if *clear >= 1.0 && own.contains(&pair[0].to) && own.contains(&pair[1].from) {
+            let inside = path.inside(&own);
+            for (k, pair) in crossings.windows(2).enumerate() {
+                if clear[k + 1] >= 1.0 && inside[k + 1] {
                     consider(pair[0].at, pair[1].at);
                 }
             }
@@ -1203,7 +1259,7 @@ impl Chart {
             if open
                 && let Some(last) = crossings.last()
                 && clear[crossings.len()] >= 1.0
-                && own.contains(&last.to)
+                && inside[crossings.len()]
             {
                 consider(last.at, whole);
             }

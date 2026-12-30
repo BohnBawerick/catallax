@@ -12,6 +12,7 @@ use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::tolerant::edit::{Blend, BooleanKind, EditSolid, weigh_opened};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
+use catallax_measure::weigh::WITHIN;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Origin, Recipe, StepId};
 use serde_json::{Value, json};
@@ -260,6 +261,40 @@ fn a_part_with_a_loose_corner_takes_every_feature() {
             }
         }
     }
+}
+
+/// A cone from 5 mm to 3 mm over 10 mm stands on a rod 8 mm wide and 6 mm high. The file
+/// writes its directions to five digits, so the seam of the cone misses the corners it
+/// ends at. A path that runs beside the seam goes over it and over the upper rim at one
+/// place, where the order of the two says nothing.
+#[test]
+fn a_seam_that_misses_its_corners_leaves_a_cone_to_be_rounded() {
+    let part = part(include_bytes!("fixtures/cone-on-a-peg.step"));
+    let steps = [
+        json!({"id": "round", "op": "fillet", "body": "part", "radius": "4/5",
+        "edges": edge(["#144", "#105"])}),
+    ];
+    let result = part.tolerant("round", &steps);
+    let found = weigh_opened(result.opened(), 0, WITHIN, &mut Decider::default()).unwrap();
+    // The ball's centre is as far from the cone as from the flat. Between them it fills
+    // two right triangles beside the line to the corner, less a sector (Pappus).
+    let (r, pi) = (0.8f64, std::f64::consts::PI);
+    let lean = 1.04f64.sqrt();
+    let centre = 5.0 - 0.2 * r + r * lean;
+    let at = [centre - r / lean, r - 0.2 * r / lean];
+    let moment = |p: [f64; 2], q: [f64; 2]| (p[0] + q[0]) * (p[0] * q[1] - q[0] * p[1]) / 6.0;
+    let corners = [[5.0, 0.0], [centre, 0.0], [centre, r], at];
+    let kite: f64 = (0..4)
+        .map(|k| moment(corners[k], corners[(k + 1) % 4]))
+        .sum();
+    let angle = (0.2 / lean).acos();
+    let sector = centre * r * r * angle / 2.0 - r.powi(3) / 3.0 * (1.0 - angle.cos());
+    let known = pi * (64.0 * 6.0 + 10.0 / 3.0 * 49.0) + 2.0 * pi * (kite - sector);
+    let volume = found.0.volume;
+    assert!(
+        (volume.value - known).abs() <= volume.error && volume.error <= 1e-4 * known,
+        "{volume:?} for {known}"
+    );
 }
 
 /// A rod 10 mm across and 10 mm high whose wall is one spline closed on itself.

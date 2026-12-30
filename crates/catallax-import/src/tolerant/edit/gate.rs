@@ -1744,12 +1744,6 @@ fn outlines(
         // A point beside a seam is on the far side of the window, a turn
         // away, so every turn of the point is asked.
         let periods = rounds;
-        let turns = |axis: usize| -> Vec<f64> {
-            match periods[axis] {
-                Some(turn) => vec![0.0, turn, -turn],
-                None => vec![0.0],
-            }
-        };
         // The outline by its finer readings: a curve that bends between two
         // readings, as the end of a slot does, is farther from the straight
         // way between them than a point beside it is put.
@@ -1771,9 +1765,11 @@ fn outlines(
             .map(|[x, y]| (x[1] - y[1]).abs())
             .fold(0.0, f64::max);
         let asked = std::cell::Cell::new(0u64);
+        let span = super::outline::spans(&outline.concat());
         let inside = |p: [f64; 2]| {
-            turns(0).into_iter().any(|a| {
-                turns(1).into_iter().any(|b| {
+            let turns = |axis: usize| super::outline::onto(p[axis], span[axis], periods[axis]);
+            turns(0).any(|a| {
+                turns(1).any(|b| {
                     let p = [p[0] + a, p[1] + b];
                     let mut odd = false;
                     let from = outline.partition_point(|s| low(s) < p[1] - tallest);

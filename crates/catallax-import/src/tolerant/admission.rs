@@ -1227,8 +1227,7 @@ fn over_rounds<T>(
             // A lone needed body among others is still tried first under half
             // the allowance: a capped try keeps what it fitted, gives its work
             // back, and the next pass may use all that is left.
-            let cap_lone =
-                round == Round::Plain && passes == 0 && past_first_body(waiting.len(), bodies);
+            let cap_lone = *round == Round::Plain && passes == 0 && waiting == 1 && bodies > 1;
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
             // Whether a try in this pass got less than the request had left.
@@ -1300,10 +1299,6 @@ fn over_rounds<T>(
         }
     }
     (admitted, refusals)
-}
-
-fn past_first_body(waiting: usize, bodies: usize) -> bool {
-    waiting == 1 && bodies > 1
 }
 
 /// `recorded_mm` is the tolerance the file recorded at export, if any

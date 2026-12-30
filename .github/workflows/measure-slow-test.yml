@@ -1,0 +1,42 @@
+name: measure slow test
+
+on:
+  push:
+    branches: [scratch/cx-mesh-join-slow-measure]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - 5f5603379ab6eba717ad0b819de6b6bb862d53bf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step-name: Set up Rust toolchain
+      - name: Build the large display test
+        env:
+          RUSTC_WORKSPACE_WRAPPER: ${{ github.workspace }}/ci/rustc-tests
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test --release --locked -p catallax-app --test rebuild_work --no-run
+      - name: Run the large display test with a clock
+        run: |
+          bin=$(find target/release -type f -name 'rebuild_work-*' -perm -u+x | head -1)
+          start=$(date +%s.%N)
+          timeout 300s "$bin" large_display_above_target_completes_and_reports_stage_work --exact --nocapture
+          status=$?
+          end=$(date +%s.%N)
+          echo "TEST_SECONDS $(echo "$end - $start" | bc)"
+          exit $status

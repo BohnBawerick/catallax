@@ -166,18 +166,16 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     // path tells of the two sides is chance. Only where the loops cannot tell is a face
     // with no width taken as written; one whose loops do tell keeps their answer.
     let thin = seams.is_empty() && !chart.open().is_empty() && without_width(read, own);
-    let no_width = || {
-        thin.then(|| Region {
-            wrong: vec![false; own.loops.len()],
-            either: false,
-            flat: true,
-        })
+    let flat = || Region {
+        wrong: vec![false; own.loops.len()],
+        either: false,
+        flat: true,
     };
     let Some((left, either, torn)) = chart.parted(&strands, &seams, &loose) else {
-        return no_width();
+        return thin.then(flat);
     };
-    if torn && thin {
-        return no_width();
+    if torn {
+        return Some(flat());
     }
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
@@ -189,7 +187,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             // A loop that goes the right way in one place and not in another has edges
             // that do not follow each other.
             if left[strands].iter().any(|other| *other != first) {
-                return no_width();
+                return thin.then(flat);
             }
             Some(first)
         };

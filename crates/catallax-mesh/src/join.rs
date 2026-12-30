@@ -9,7 +9,10 @@
 //! gives the flat ones that are left to their neighbour over the longest side. No
 //! side is opened: every side keeps the triangle on its other hand.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::{Bound, Range},
+};
 
 use catallax_numbers::Rational;
 
@@ -109,6 +112,149 @@ struct Corners {
     /// Its corners among the mesh's positions.
     own: [usize; 3],
     face: usize,
+}
+
+/// A polyline's vertices, ordered by labels that stay ordered when a corner is
+/// inserted between two others, and where each of its edges is.
+struct LineIndex {
+    rows: Vec<BTreeMap<u128, usize>>,
+    edges: BTreeMap<(usize, usize), BTreeSet<(usize, u128)>>,
+}
+
+impl LineIndex {
+    fn key(a: usize, b: usize) -> (usize, usize) {
+        (a.min(b), a.max(b))
+    }
+
+    fn new(rows: Vec<Vec<usize>>, place: &[usize]) -> Self {
+        let mut indexed = Vec::with_capacity(rows.len());
+        let mut edges = BTreeMap::<(usize, usize), BTreeSet<(usize, u128)>>::new();
+        for (row_index, row) in rows.into_iter().enumerate() {
+            let mut nodes = BTreeMap::new();
+            for (position, &own) in row.iter().enumerate() {
+                nodes.insert((position as u128) << 64, own);
+            }
+            let mut before: Option<(u128, usize)> = None;
+            for (&label, &own) in &nodes {
+                if let Some((before_label, before_own)) = before {
+                    let key = Self::key(place[before_own], place[own]);
+                    edges
+                        .entry(key)
+                        .or_default()
+                        .insert((row_index, before_label));
+                }
+                before = Some((label, own));
+            }
+            indexed.push(nodes);
+        }
+        Self {
+            rows: indexed,
+            edges,
+        }
+    }
+
+    /// The first occurrence of the side in each line, lines in order.
+    fn matching(&self, a: usize, c: usize) -> Vec<(usize, u128)> {
+        let mut found = Vec::new();
+        if let Some(edges) = self.edges.get(&Self::key(a, c)) {
+            let mut last_row = None;
+            for &(row, label) in edges {
+                if last_row != Some(row) {
+                    found.push((row, label));
+                    last_row = Some(row);
+                }
+            }
+        }
+        found
+    }
+
+    fn relabel(&mut self, row_index: usize, place: &[usize]) {
+        let old: Vec<(u128, usize)> = self.rows[row_index]
+            .iter()
+            .map(|(&label, &own)| (label, own))
+            .collect();
+        let mut empty = Vec::new();
+        for side in old.windows(2) {
+            let key = Self::key(place[side[0].1], place[side[1].1]);
+            if let Some(edges) = self.edges.get_mut(&key) {
+                edges.remove(&(row_index, side[0].0));
+                if edges.is_empty() {
+                    empty.push(key);
+                }
+            }
+        }
+        for key in empty {
+            self.edges.remove(&key);
+        }
+        let mut nodes = BTreeMap::new();
+        for (position, (_, own)) in old.into_iter().enumerate() {
+            nodes.insert((position as u128) << 64, own);
+        }
+        let mut before: Option<(u128, usize)> = None;
+        for (&label, &own) in &nodes {
+            if let Some((before_label, before_own)) = before {
+                let key = Self::key(place[before_own], place[own]);
+                self.edges
+                    .entry(key)
+                    .or_default()
+                    .insert((row_index, before_label));
+            }
+            before = Some((label, own));
+        }
+        self.rows[row_index] = nodes;
+    }
+
+    /// Inserts `own` after the vertex at `label` in `row`, splitting the edge
+    /// that starts there.
+    fn insert(&mut self, row_index: usize, label: u128, own: usize, place: &[usize]) {
+        let mut label = label;
+        let (left, right, new_label) = loop {
+            let (left, right, next) = {
+                let row = &self.rows[row_index];
+                let left = *row.get(&label).expect("the edge's first corner");
+                let (&next, &right) = row
+                    .range((Bound::Excluded(label), Bound::Unbounded))
+                    .next()
+                    .expect("the edge's second corner");
+                (left, right, next)
+            };
+            if next - label > 1 {
+                break (left, right, label + (next - label) / 2);
+            }
+            let position = self.rows[row_index]
+                .keys()
+                .take_while(|&&key| key < label)
+                .count();
+            let left_label = (position as u128) << 64;
+            self.relabel(row_index, place);
+            label = left_label;
+        };
+        let old = Self::key(place[left], place[right]);
+        if let Some(edges) = self.edges.get_mut(&old) {
+            edges.remove(&(row_index, label));
+            if edges.is_empty() {
+                self.edges.remove(&old);
+            }
+        }
+        self.rows[row_index].insert(new_label, own);
+        let left_new = Self::key(place[left], place[own]);
+        self.edges
+            .entry(left_new)
+            .or_default()
+            .insert((row_index, label));
+        let new_right = Self::key(place[own], place[right]);
+        self.edges
+            .entry(new_right)
+            .or_default()
+            .insert((row_index, new_label));
+    }
+
+    fn into_rows(self) -> Vec<Vec<usize>> {
+        self.rows
+            .into_iter()
+            .map(|row| row.into_values().collect())
+            .collect()
+    }
 }
 
 /// Takes corners that are one in 32 bit numbers for one, and leaves no triangle
@@ -242,6 +388,12 @@ fn join<F: Clone>(
     }
     let is_flat = |t: &Corners| flat(t.at.map(|v| at[v]));
     let mut pending: Vec<usize> = (0..net.len()).filter(|i| is_flat(&net[*i])).collect();
+    let mut plain_rows = Some(rows);
+    let mut indexed = None;
+    if !pending.is_empty() {
+        let rows = plain_rows.take().expect("plain lines");
+        indexed = Some(LineIndex::new(rows, &place));
+    }
     let mut steps = 4 * net.len();
     while let Some(i) = pending.pop() {
         let t = net[i];
@@ -289,17 +441,16 @@ fn join<F: Clone>(
                 pending.push(i);
             }
         }
-        for (row, bent) in rows.iter_mut().zip(&mut bent) {
-            let ends = |w: &[usize]| {
-                let (x, y) = (place[w[0]], place[w[1]]);
-                (x, y) == (a.0, c.0) || (x, y) == (c.0, a.0)
-            };
-            if let Some(k) = row.windows(2).position(ends) {
-                row.insert(k + 1, b.1);
-                *bent = true;
-            }
+        let index = indexed.as_mut().expect("flat lines are indexed");
+        for (row, label) in index.matching(a.0, c.0) {
+            index.insert(row, label, b.1, &place);
+            bent[row] = true;
         }
     }
+    let rows = match indexed {
+        Some(index) => index.into_rows(),
+        None => plain_rows.expect("plain lines"),
+    };
     let after = faults(&net, &at);
     if after
         .iter()

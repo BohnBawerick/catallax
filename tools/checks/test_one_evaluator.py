@@ -31,7 +31,6 @@ STAYS = {
     "catallax-trace/": ("tracing ported from SMLib", ""),
     "catallax-shapes/src/form/": ("a form's own cubic patches, with interval bounds", ""),
     "catallax-shapes/src/tessellation/": ("enclosed points of rational pieces", ""),
-    "catallax-topology/src/numerical/surface/skin/": ("offset proofs on Bernstein forms", ""),
     # Bernstein algebra that bounds or solves, and places no point.
     "catallax-app/src/views/spline/bernstein.rs": ("silhouette equations", "bezier_row"),
     "catallax-field/src/patch_distance.rs": ("a distance bound with intervals", "casteljau"),
@@ -69,11 +68,11 @@ STAYS = {
         "carried cells rolled smooth_way",
     ),
     "catallax-mesh/src/float/numerical.rs": ("where an edge is looked at", "sample"),
+    "catallax-topology/src/numerical/surface/skin/fit.rs": ("the nodes of a knot row", "new"),
     "catallax-preview/src/mesher/surface.rs": ("knots as the screen takes them", "pack_knots"),
-    # One Bezier span inside a builder that rounds and proves its own result. A
-    # changed last digit there is a changed answer, so these keep their own steps.
+    # One Bezier span inside a builder that rounds and proves its own result.
     "catallax-app/src/soliddraft.rs": ("reads a sketch's span", "bezier"),
-    "catallax-app/src/views/fit.rs": ("the spans of a drawn curve's fit", "bezier bezier_point"),
+    "catallax-app/src/views/fit.rs": ("the spans of a drawn curve's fit", "bezier"),
     "catallax-features/src/general_sweep/guided_loft.rs": ("a guide's span", "bezier"),
     "catallax-features/src/tapered_fit.rs": ("the cells of a tapered wall", "bernstein"),
     "catallax-features/src/wrap.rs": ("least squares on one span", "bernstein"),

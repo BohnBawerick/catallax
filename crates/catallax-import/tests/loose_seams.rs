@@ -334,25 +334,28 @@ fn a_loose_corner_that_was_cut_beside_the_pole_stays_there() {
     );
 }
 
-/// Two flats that miss the axis of a ball by 0.02 mm meet beside its pole. The edges go most
-/// of the way round there, and a reader has them cross. The ball is written about another
-/// axis, and has no curves in the parameters of its own.
+/// Two edges that both go through the pole and a corner 0.003 mm beside it: the corner is off,
+/// and goes to them.
 #[test]
-fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
-    let aside = 0.02;
-    let truth = less_two_slabs(aside);
-    let first = opened(&quarter(1e-6, aside, 0.0));
-    let [volume, error] = weight(&first);
-    assert!(
-        (volume - truth).abs() <= error + 1e-4 * truth,
-        "{volume}, not {truth}"
-    );
+fn a_loose_corner_of_edges_through_the_pole_goes_to_it() {
+    let first = opened(&quarter(0.0, 0.0, 0.003));
     let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
         panic!("an exact solid")
     };
+    let [volume, error] = weight(&first);
+    let truth = PI * RADIUS.powi(3) / 3.0;
+    assert!(
+        (volume - truth).abs() <= error + 1e-6 * truth,
+        "{volume}, not {truth}"
+    );
     let saved = import.export_body(body, &mut Decider::default()).unwrap();
     let bytes = saved.into_bytes();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let off = to_the_pole(std::str::from_utf8(&bytes).unwrap(), false, 0.0);
+    assert!(off <= 1e-6, "the corner is {off} mm off");
+}
+
+/// How far the axis of the one ball in a file goes along the axis that it was made with.
+fn along_the_axis(text: &str) -> f64 {
     let entity = |id: &str| {
         let start = format!("#{id}=");
         let line = text
@@ -386,8 +389,71 @@ fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
     .split(',')
     .map(|x| x.trim().parse().unwrap())
     .collect();
-    let along: f64 = way.iter().zip(turned(Z)).map(|(a, b)| a * b).sum();
-    assert!(along.abs() < 0.9, "the axis is {way:?}");
+    way.iter().zip(turned(Z)).map(|(a, b)| a * b).sum()
+}
+
+/// Half a ball, cut through its axis. The rim goes through both poles between its corners.
+fn halved() -> Vec<u8> {
+    let mut f = File::default();
+    let [left, right] = [-RADIUS, RADIUS].map(|x| f.vertex(turned([x, 0.0, 0.0])));
+    let y = [0.0, 1.0, 0.0];
+    let circle = f.on("CIRCLE", [[0.0; 3], y, X].map(turned), "9.0");
+    let arcs = [f.edge(right, left, circle), f.edge(left, right, circle)];
+    let ball = f.on("SPHERICAL_SURFACE", [[0.0; 3], Z, X].map(turned), "9.0");
+    let flat = f.on("PLANE", [[0.0; 3], y.map(|c| -c), X].map(turned), "");
+    let faces = [
+        f.face(ball, &[vec![(arcs[0], true), (arcs[1], true)]], true),
+        f.face(flat, &[vec![(arcs[1], false), (arcs[0], false)]], true),
+    ];
+    f.solid(&faces)
+}
+
+/// An edge that goes through a pole has no curve in the parameters there, and the ball is
+/// written about another axis.
+#[test]
+fn a_ball_cut_through_its_poles_is_written_about_another_axis() {
+    let first = opened(&halved());
+    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+        panic!("an exact solid")
+    };
+    let [volume, error] = weight(&first);
+    let truth = 2.0 * PI * RADIUS.powi(3) / 3.0;
+    assert!(
+        (volume - truth).abs() <= error + 1e-9 * truth,
+        "{volume}, not {truth}"
+    );
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let bytes = saved.into_bytes();
+    let along = along_the_axis(std::str::from_utf8(&bytes).unwrap());
+    assert!(along.abs() < 0.9, "the axis is as it was, {along}");
+    let again = weight(&opened(&bytes))[0];
+    assert!(
+        (again - volume).abs() <= 1e-6 * truth,
+        "{again} once saved, was {volume}"
+    );
+}
+
+/// Two flats that miss the axis of a ball by 0.02 mm meet beside its pole. The edges go most
+/// of the way round there, and a reader has them cross. The ball is written about another
+/// axis, and has no curves in the parameters of its own.
+#[test]
+fn a_ball_with_a_corner_beside_its_pole_is_written_about_another_axis() {
+    let aside = 0.02;
+    let truth = less_two_slabs(aside);
+    let first = opened(&quarter(1e-6, aside, 0.0));
+    let [volume, error] = weight(&first);
+    assert!(
+        (volume - truth).abs() <= error + 1e-4 * truth,
+        "{volume}, not {truth}"
+    );
+    let Some(BodyView::Tolerant { import, body }) = first.body(0) else {
+        panic!("an exact solid")
+    };
+    let saved = import.export_body(body, &mut Decider::default()).unwrap();
+    let bytes = saved.into_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let along = along_the_axis(text);
+    assert!(along.abs() < 0.9, "the axis is as it was, {along}");
     let again = weight(&opened(&bytes))[0];
     assert!(
         (again - volume).abs() <= 1e-6 * truth,

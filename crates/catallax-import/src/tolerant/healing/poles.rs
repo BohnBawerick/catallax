@@ -11,7 +11,7 @@
 //! is off by as much itself, and the corner keeps how far it went.
 //!
 //! **A corner can be meant to be there.** A flat that cuts a cone 0.01 mm beside its tip
-//! has corners as near. Its edges meet in them, and come by one angle.
+//! has corners as near. Its edges meet in them, and come to them by one angle.
 
 use std::sync::Arc;
 
@@ -28,7 +28,11 @@ use catallax_shapes::binary64::vector::{
 const MEANT: f64 = 0.01;
 
 /// The angle at the axis from which two edges part there, in radians.
-const PART: f64 = 0.1;
+const PART: f64 = 0.02;
+
+/// A corner this near to a pole is put on it however its edges meet, in millimetres. No
+/// part has a feature of that size, and edges that miss each other can meet by chance.
+const NOTHING: f64 = 1e-5;
 
 /// Where a corner is put, and the centre and radius of the ball whose pole that is.
 struct Spot {
@@ -182,7 +186,8 @@ fn meant(
         *own = sub(out, scaled(way, dot(out, way)));
     }
     let [a, b] = beside;
-    let part = norm(a).min(norm(b)) <= 1e-3 * off
+    let part = off <= NOTHING
+        || norm(a).min(norm(b)) <= 1e-3 * off
         || libm::atan2(norm(cross(a, b)), dot(a, b)).abs() > PART;
     Ok(part.then_some(spot))
 }

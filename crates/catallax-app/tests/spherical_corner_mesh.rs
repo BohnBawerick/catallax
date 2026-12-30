@@ -533,7 +533,7 @@ fn a_valid_vertex_cap_too_small_for_the_part_refuses_whole() {
         assert_eq!(refusal.code, "mesh.resource-limit");
         let preview = PreviewOptions::from(&options);
         let refusal = preview_body(&built.model, built.result, &preview, &mut dec).unwrap_err();
-        assert_eq!(refusal.code, "mesh.precision-or-budget");
+        assert_eq!(refusal.code, "mesh.preview-resource-limit");
     }
 }
 

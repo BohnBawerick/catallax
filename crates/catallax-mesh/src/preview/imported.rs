@@ -11,6 +11,7 @@
 
 use super::{
     breaks::{Breaks, on_boundary},
+    chart::SAME_MM,
     crease::Crease,
     region::OUT_OF_STEP,
     sides::Shared,
@@ -401,10 +402,18 @@ pub(super) fn seed_rectangles<F, E>(
             }
         }
         if error <= target {
-            // One cell for a whole face still gets its middle: a corner drawn
-            // off a flat face by the body's tolerance then tilts only the part
-            // beside it.
-            let whole = (depth == 0).then_some((mid, places[1][1]));
+            // One cell for a whole face gets its middle where the boundary is
+            // off the surface: a corner drawn off a flat face by the body's
+            // tolerance then tilts only the part beside it.
+            let mut whole = None;
+            for node in loops.iter().flatten().filter(|_| depth == 0) {
+                dec.charge_traversal(1)?;
+                let foot = chart.position(node.uv, dec)?;
+                if norm(sub(foot, mesh.positions[node.mesh])) > SAME_MM {
+                    whole = Some((mid, places[1][1]));
+                    break;
+                }
+            }
             let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
                 .into_iter()
                 .zip(corners);

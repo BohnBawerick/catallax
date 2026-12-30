@@ -186,14 +186,21 @@ fn flange(source: &str) {
     )
     .unwrap()
     .value;
-    assert_eq!(
-        preview
-            .faces
-            .iter()
-            .map(|f| f.face)
-            .collect::<BTreeSet<_>>(),
-        certified.faces.iter().map(|f| f.face).collect()
-    );
+    // A side thinner than a digit of the part's size has no area to draw. The faces
+    // beside it meet, which the count of the sides above has shown.
+    assert!(preview.omitted.is_empty(), "{:?}", preview.omitted);
+    let drawn: BTreeSet<_> = preview.faces.iter().map(|f| f.face).collect();
+    for face in &certified.faces {
+        let size = area(
+            &certified.positions,
+            &certified.triangles[face.triangles.clone()],
+        );
+        assert!(
+            drawn.contains(&face.face) || size < 1e-8,
+            "face {:?} of {size} is not drawn",
+            face.face
+        );
+    }
     assert_eq!(
         preview
             .edges

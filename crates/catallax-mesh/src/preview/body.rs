@@ -56,6 +56,16 @@ enum Way<'a> {
     Traced(Points),
 }
 
+impl Way<'_> {
+    /// The point at a parameter of the curve, or a fraction of the way along a trace.
+    fn point(&self, at: f64) -> P {
+        match self {
+            Way::Form(form) => form.point(at),
+            Way::Traced(points) => between(points, at),
+        }
+    }
+}
+
 /// How many times closer than the chord target an edge is traced. Its samples are taken
 /// from the chords between those points.
 const TRACED: [f64; 3] = [64.0, 8.0, 1.0];
@@ -90,10 +100,10 @@ impl Line<'_> {
             let [from, to] = self.points;
             std::array::from_fn(|axis| from[axis] + fraction * (to[axis] - from[axis]))
         } else {
-            match &self.way {
-                Way::Form(form) => form.point(self.at(fraction)),
-                Way::Traced(points) => between(points, fraction),
-            }
+            self.way.point(match self.way {
+                Way::Form(_) => self.at(fraction),
+                Way::Traced(_) => fraction,
+            })
         }
     }
     /// The edge in `pieces` chords or more that keep to an eighth of the chord target
@@ -403,14 +413,15 @@ fn build(
     }
 }
 
-/// The mesh points of a body's corners. Those at one place are one.
+/// The mesh points of a body's corners, and the places they are at. Those at one place
+/// are one, and a closed edge without a corner starts at the one that is there.
 fn corners_of(
     model: &Model,
     body: BodyId,
-    mesh: &mut PreviewMesh,
+    (mesh, traced): (&mut PreviewMesh, &mut Traces),
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<BTreeMap<VertexId, usize>, Refusal> {
+) -> Result<(BTreeMap<VertexId, usize>, Places), Refusal> {
     let vertices = model.vertices_of_body(body);
     let points = vertices
         .iter()
@@ -423,24 +434,33 @@ fn corners_of(
             }
         })
         .collect::<Result<Vec<P>, _>>()?;
-    let mut places = Places::of(points.iter().copied());
-    vertices
+    let mut starts = Vec::new();
+    for id in model.edges_of_body(body) {
+        let edge = model.edge(id);
+        if edge.start.is_none() || edge.end.is_none() {
+            // One that cannot be read is left out where it is drawn, with the reason.
+            let read = way_of(model, id, traced, options, dec);
+            starts.extend(read.ok().map(|(way, range)| way.point(range[0])));
+        }
+    }
+    starts.retain(|start| start.iter().all(|value| value.is_finite()));
+    let mut places = Places::of(points.iter().copied().chain(starts));
+    let corners = vertices
         .into_iter()
         .zip(points)
         .map(|(vertex, point)| Ok((vertex, places.corner(point, mesh, options)?)))
-        .collect()
+        .collect::<Result<_, Refusal>>()?;
+    Ok((corners, places))
 }
 
-/// An edge with the part of its curve that it is and its mesh points.
-fn line<'a>(
+/// Where the points of an edge come from, with the parameters at its start and end.
+fn way_of<'a>(
     model: &'a Model,
     id: EdgeId,
-    corners: &BTreeMap<VertexId, usize>,
-    (mesh, traced): (&mut PreviewMesh, &mut Traces),
+    traced: &mut Traces,
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<Line<'a>, Refusal> {
-    let edge = model.edge(id);
+) -> Result<(Way<'a>, [f64; 2]), Refusal> {
     let target = options.chord_tolerance.to_f64_nearest();
     // A stored copy on a face goes by the parameter of the curve.
     let copied = |id| {
@@ -449,29 +469,34 @@ fn line<'a>(
     };
     let span =
         (model.edge_span(id, dec)?).filter(|(form, _)| !far_away(form, target) || copied(id));
-    let (way, mut range) = match span {
-        Some((form, range)) => (Way::Form(form), range),
-        None => {
-            let points = match traced.entry(id) {
-                Entry::Occupied(known) => known.get().clone(),
-                Entry::Vacant(empty) => empty.insert(trace_of(model, id, target, dec)?).clone(),
-            };
-            (Way::Traced(points), [0.0, 1.0])
-        }
+    let Some((form, mut range)) = span else {
+        let points = match traced.entry(id) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(empty) => empty.insert(trace_of(model, id, target, dec)?).clone(),
+        };
+        return Ok((Way::Traced(points), [0.0, 1.0]));
     };
-    if edge.sense == Sense::Reversed && matches!(way, Way::Form(_)) {
+    if model.edge(id).sense == Sense::Reversed {
         range.reverse();
     }
+    Ok((Way::Form(form), range))
+}
+
+/// An edge with the part of its curve that it is and its mesh points.
+fn line<'a>(
+    model: &'a Model,
+    id: EdgeId,
+    (corners, places): (&BTreeMap<VertexId, usize>, &mut Places),
+    (mesh, traced): (&mut PreviewMesh, &mut Traces),
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Line<'a>, Refusal> {
+    let edge = model.edge(id);
+    let (way, range) = way_of(model, id, traced, options, dec)?;
     let cornered = edge.start.is_some() && edge.end.is_some();
     let ends = match (edge.start, edge.end) {
         (Some(start), Some(end)) => [corners[&start], corners[&end]],
-        _ => {
-            let first = match &way {
-                Way::Form(form) => form.point(range[0]),
-                Way::Traced(points) => points[0].1,
-            };
-            [push(mesh, first, options)?; 2]
-        }
+        _ => [places.corner(way.point(range[0]), mesh, options)?; 2],
     };
     let tolerance = [edge.start, edge.end]
         .into_iter()
@@ -702,7 +727,7 @@ type Splits<'s, 'a> = (&'s mut Kept<'a>, Option<&'s mut Requests>);
 fn rows_of<'a>(
     model: &'a Model,
     body: BodyId,
-    corners: &BTreeMap<VertexId, usize>,
+    (corners, places): (&BTreeMap<VertexId, usize>, &mut Places),
     (kept, omitted): (&mut Kept<'a>, &mut Vec<PreviewOmission>),
     mesh: &mut PreviewMesh,
     options: &PreviewOptions,
@@ -726,7 +751,14 @@ fn rows_of<'a>(
         let row = kept.rows.entry(id).or_default();
         let (wanted, traced) = (kept.refined.get(&id), &mut kept.traced);
         let mut sample = |mesh: &mut PreviewMesh, dec: &mut Decider| {
-            let line = line(model, id, corners, (mesh, traced), options, dec)?;
+            let line = line(
+                model,
+                id,
+                (corners, &mut *places),
+                (mesh, traced),
+                options,
+                dec,
+            )?;
             if row.is_empty() {
                 *row = line.samples(pieces.get(&id).copied().unwrap_or(1), options, dec)?;
             }
@@ -1005,11 +1037,12 @@ fn once<'a>(
 ) -> Result<PreviewMesh, Refusal> {
     let mut mesh = PreviewMesh::default();
     let mut omitted = Vec::new();
-    let vertices = corners_of(model, body, &mut mesh, options, dec)?;
+    let start = (&mut mesh, &mut kept.traced);
+    let (vertices, mut places) = corners_of(model, body, start, options, dec)?;
     let (lines, rows) = rows_of(
         model,
         body,
-        &vertices,
+        (&vertices, &mut places),
         (kept, &mut omitted),
         &mut mesh,
         options,

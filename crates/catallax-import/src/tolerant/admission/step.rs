@@ -309,6 +309,11 @@ pub(super) fn rebuild(
                             vec![text(""), reference_to(origin), reference_to(vector)],
                         )?
                     }
+                    Curve::Circle(at, radius) => {
+                        let at = builder.placement(at, scale)?;
+                        let radius = decimal(&(radius / scale))?;
+                        builder.add("CIRCLE", vec![text(""), reference_to(at), radius])?
+                    }
                     _ => {
                         return Err(invalid(
                             "import.tolerant-broken-reference",

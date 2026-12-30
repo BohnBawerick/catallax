@@ -66,6 +66,9 @@ impl Way<'_> {
     }
 }
 
+/// Two points are one where they are this much of an edge apart or less.
+const SAME_PART: f64 = 1e-9;
+
 /// How many times closer than the chord target an edge is traced. Its samples are taken
 /// from the chords between those points.
 const TRACED: [f64; 3] = [64.0, 8.0, 1.0];
@@ -442,10 +445,9 @@ fn build(
             let row = kept.refined.entry(edge).or_default();
             for fraction in fractions {
                 let at = row.partition_point(|f| *f < fraction);
-                if row
-                    .get(at)
-                    .is_none_or(|f| f.to_bits() != fraction.to_bits())
-                {
+                // Two faces that find the edge at one line of theirs find it to rounding.
+                let known = row[..at].last().into_iter().chain(row.get(at));
+                if known.into_iter().all(|f| (f - fraction).abs() > SAME_PART) {
                     row.insert(at, fraction);
                     added = true;
                 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_import::{sha256_hex, tolerant::opened::open_step};
 use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
-use catallax_recipe::Recipe;
+use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::Surface;
 use catallax_topology::Sense;
 
@@ -217,15 +217,15 @@ fn a_half_ball_of_a_file_has_no_dents_at_its_poles() {
     let source =
         include_bytes!("../../catallax-import/tests/fixtures/half-ball-poles-on-rim-occt.step");
     let dec = &mut Decider::default();
-    let opened = open_step(source, &sha256_hex(source), Default::default(), dec).unwrap();
-    let model = opened.solid(0, dec).unwrap();
-    let body = model.bodies()[0];
+    let part = StepId::new("part").unwrap();
+    let opened = open_step(source, &sha256_hex(source), &part, Default::default(), dec).unwrap();
+    let solid = opened.solid(0, dec).unwrap();
     for chord in ["0.1", "0.01"] {
         let options = PreviewOptions {
             chord_tolerance: Rational::parse(chord).unwrap(),
             ..PreviewOptions::default()
         };
-        let view = preview_body(model, body, &options, dec).unwrap();
+        let view = preview_body(&solid.model, solid.body, &options, dec).unwrap();
         assert!(view.omitted.is_empty(), "{chord}: {:?}", view.omitted);
         let folds = inwards(&view.positions, &view.triangles);
         let most = folds.iter().copied().fold(0.0, f64::max);

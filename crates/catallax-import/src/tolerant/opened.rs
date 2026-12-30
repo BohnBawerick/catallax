@@ -17,7 +17,7 @@
 
 use catallax_numbers::{
     Decider, Rational, Refusal, cap_attempt, capped_attempt, current_operation_work,
-    operation_budget_active, optional_work_leaving,
+    operation_budget_active, optional_work_leaving, uncharged_memo,
 };
 use catallax_recipe::{Pose, StepId};
 use catallax_topology::{BodyId, BodyKind, Model, numerical as n};
@@ -80,8 +80,7 @@ pub struct BodyOutcome {
     proof_left: bool,
     changes: Vec<healing::HealingChange>,
     repaired_faces: Option<Arc<[crate::Face]>>,
-    /// The body in the one solid model. An opening makes it, and where that could
-    /// not, whoever asks for the body.
+    /// The body in the one solid model, once somebody has asked for it.
     solid: OnceLock<Arc<super::Filled>>,
     moved: Vec<crate::FaceTolerance>,
 }
@@ -429,7 +428,10 @@ impl OpenedStep {
         }
     }
     /// One body as the one solid model holds it, by the file's own geometry. It is
-    /// made once and kept.
+    /// made when it is first asked for, and kept. A file can hold thousands of bodies
+    /// that nobody looks at, and one takes more room than all else kept of it.
+    /// No request is charged for it: the first could run out where the next, which finds
+    /// it made, does not.
     pub(crate) fn solid(&self, index: usize, dec: &mut Decider) -> Result<&super::Filled, Error> {
         let kept = &self.bodies[index].solid;
         if let Some(solid) = kept.get() {
@@ -439,15 +441,23 @@ impl OpenedStep {
             Some(BodyView::Tolerant { import, body }) => Some((import, body)),
             _ => self.read_otherwise(index),
         };
-        let made = match read {
-            Some((import, body)) => import.filled(body, dec)?,
-            None => self.filled_from_source(index, dec)?,
-        };
+        let stated = self
+            .parsed_source()
+            .and_then(|parsed| parsed.recorded_tolerance(self.source.mm_per_unit()));
+        let made = uncharged_memo(|| match read {
+            Some((import, body)) => import.filled_with(body, stated.as_ref(), dec),
+            None => self.filled_from_source(index, stated.as_ref(), dec),
+        })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
     }
 
     /// A body as its file declares it, before any repair.
-    fn filled_from_source(&self, index: usize, dec: &mut Decider) -> Result<super::Filled, Error> {
+    fn filled_from_source(
+        &self,
+        index: usize,
+        stated: Option<&Rational>,
+        dec: &mut Decider,
+    ) -> Result<super::Filled, Error> {
         let parsed = self
             .parsed_source()
             .ok_or_else(|| Refusal::new("tolerant.open", "the file's own geometry was not kept"))?;
@@ -461,7 +471,10 @@ impl OpenedStep {
             }
         };
         let body = self.source.bodies()[index].materialize(dec)?;
-        let asked = super::filled::Asked::KEPT;
+        let asked = super::filled::Asked {
+            stated,
+            ..super::filled::Asked::KEPT
+        };
         super::filled::fill(parsed, self.source.mm_per_unit(), angles, &body, asked, dec)
     }
 
@@ -553,31 +566,12 @@ fn admit_prepared(
         .collect();
     let recorded = parsed.recorded_tolerance(&source.mm_per_unit);
     let before = current_operation_work().used;
-    // The body in the one model is what every later step reads, so it is part of
-    // opening the file and nothing after it can use up its share.
-    let mut fill = |native: &admission::TolerantImport, dec: &mut Decider| -> Result<(), Error> {
-        for (place, body) in native.bodies().iter().enumerate() {
-            let solid = &bodies[body.source_index()].solid;
-            if solid.get().is_some() {
-                continue;
-            }
-            match native.filled_with(place, recorded.as_ref(), dec) {
-                Ok(made) => {
-                    let _ = solid.set(Arc::new(made));
-                }
-                // Whoever asks for the body gets the reason.
-                Err(_) => dec.check_deadline_if_set()?,
-            }
-        }
-        Ok(())
-    };
     let mut native = admission::admit(
         Arc::clone(&parsed),
         Arc::clone(&source),
         angles.clone(),
         admission::AdmissionPolicy::Opening(&vec![true; bodies.len()]),
         recorded.as_ref(),
-        &mut fill,
         dec,
     )?;
     dec.check_deadline_if_set()?;
@@ -641,9 +635,9 @@ fn changes_of(
     native: &admission::TolerantImport,
     body: &admission::TolerantSolid,
 ) -> Vec<healing::HealingChange> {
-    let changes = native.evidence().repairs.iter();
+    let changes = native.repairs_of(body.name());
     changes
-        .filter(|change| change.body() == body.name() && change.connects())
+        .filter(|change| change.connects())
         .cloned()
         .collect()
 }
@@ -1032,6 +1026,18 @@ mod tests {
             assert!(matches!(opened.body(0), Some(BodyView::Certified { .. })));
             assert_eq!(crate::part21::parse_count() - before, 1);
         }
+    }
+
+    /// The first request for a body answers what any later one does.
+    #[test]
+    fn nobody_pays_for_the_solid_of_a_body() {
+        let opened = open(&box_step(BoxFixture::new(["2", "3", "4"])), n::DEFAULT_WORK);
+        assert!(opened.bodies[0].solid.get().is_none());
+        let (faces, work) = with_operation_budget(1, || {
+            let solid = opened.solid(0, &mut Decider::default()).unwrap();
+            solid.model.faces_of_body(solid.body).len()
+        });
+        assert_eq!((faces, work.used), (6, 0));
     }
 
     /// The same solid, opened with too little left to prove it, can be proved

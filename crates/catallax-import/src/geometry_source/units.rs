@@ -169,10 +169,8 @@ fn angle(
             .or_else(|| m.part("PLANE_ANGLE_MEASURE_WITH_UNIT"))
             .ok_or_else(|| malformed(measure, "expected plane-angle measure with unit"))?;
         let value = match args.first() {
-            Some(Param::Typed(kind, values))
-                if kind == "PLANE_ANGLE_MEASURE" && values.len() == 1 =>
-            {
-                decode::number(&values[0], measure)?
+            Some(Param::Typed(typed)) if typed.0 == "PLANE_ANGLE_MEASURE" && typed.1.len() == 1 => {
+                decode::number(&typed.1[0], measure)?
             }
             // Some writers leave the type out. The unit beside it says it.
             Some(bare @ Param::Number(_)) => decode::number(bare, measure)?,

@@ -1,4 +1,6 @@
 //! Conservative finite-edge sewing: mutually unique free-boundary matches.
+use std::collections::BTreeSet;
+
 use super::*;
 
 #[derive(Clone)]
@@ -71,6 +73,66 @@ fn correspondence(
     Ok(alternatives.pop())
 }
 
+/// The ends of free edges by the cell of space they lie in, for finding the edges that
+/// end near another. A cell is wider than the gap that may be closed, so two ends that
+/// can meet are in one cell or in two that touch.
+struct Ends {
+    cell: f64,
+    ends: BTreeMap<[i64; 3], Vec<usize>>,
+}
+
+impl Ends {
+    fn of(body: &TolerantBody, free: &[usize], dec: &mut Decider) -> Result<Self, Error> {
+        let cap = body.options.maximum_mm.to_f64_nearest();
+        let points = free.iter().flat_map(|&edge| body.edges[edge].vertices);
+        let mut size: f64 = 0.0;
+        for vertex in points {
+            dec.charge_work(1)?;
+            for value in &body.vertices[vertex].source.point {
+                size = size.max(value.to_f64_nearest().abs());
+            }
+        }
+        // Twice the gap, with what rounding to binary64 can add to it.
+        let mut found = Self {
+            cell: 2.0 * (cap + 1e-12 * (cap + 2.0 * size)),
+            ends: BTreeMap::new(),
+        };
+        for (place, &edge) in free.iter().enumerate() {
+            for vertex in body.edges[edge].vertices {
+                let cell = found.cell_of(&body.vertices[vertex].source.point);
+                found.ends.entry(cell).or_default().push(place);
+            }
+        }
+        Ok(found)
+    }
+
+    fn cell_of(&self, point: &Vec3) -> [i64; 3] {
+        // The cast holds a value past its range at the range's end.
+        point
+            .each_ref()
+            .map(|value| (value.to_f64_nearest() / self.cell).floor() as i64)
+    }
+
+    /// The edges after `place` in the list, in its order, that have an end near the
+    /// start of the edge there. One that can be sewn to it must.
+    fn after(&self, place: usize, start: &Vec3) -> BTreeSet<usize> {
+        let at = self.cell_of(start);
+        let steps = [-1, 0, 1];
+        let near = steps
+            .iter()
+            .flat_map(|x| steps.iter().map(move |y| [*x, *y]))
+            .flat_map(|[x, y]| steps.iter().map(move |z| [x, y, *z]));
+        near.filter_map(|step| {
+            self.ends
+                .get(&std::array::from_fn(|k| at[k].saturating_add(step[k])))
+        })
+        .flatten()
+        .copied()
+        .filter(|other| *other > place)
+        .collect()
+    }
+}
+
 fn root(aliases: &[usize], mut v: usize, dec: &mut Decider) -> Result<usize, Error> {
     while aliases[v] != v {
         dec.charge_work(1)?;
@@ -114,8 +176,11 @@ pub(super) fn sew_with(
         return Ok(());
     }
     let mut choices: Vec<Vec<Match>> = vec![Vec::new(); body.edges.len()];
+    let ends = Ends::of(body, &free, dec)?;
     for (index, &a) in free.iter().enumerate() {
-        for &b in &free[index + 1..] {
+        dec.charge_work(1)?;
+        let start = &body.vertices[body.edges[a].vertices[0]].source.point;
+        for b in ends.after(index, start).into_iter().map(|at| free[at]) {
             dec.charge_work(1)?;
             if (!allow_cross_shells && before[a][0].shell != before[b][0].shell)
                 || (!allow_same_face
@@ -137,6 +202,8 @@ pub(super) fn sew_with(
         }
     }
     let mut aliases: Vec<_> = (0..body.vertices.len()).collect();
+    // The edge that takes the place of each, and whether it runs the other way.
+    let mut replaced = BTreeMap::<usize, (usize, bool)>::new();
     for &a in &free {
         if choices[a].len() != 1 {
             continue;
@@ -163,19 +230,7 @@ pub(super) fn sew_with(
                 aliases[remove] = keep;
             }
         }
-        for shell in &mut body.shells {
-            for face in &mut shell.faces {
-                for boundary in &mut face.loops {
-                    for coedge in &mut boundary.edges {
-                        dec.charge_work(1)?;
-                        if coedge.edge == b {
-                            coedge.edge = a;
-                            coedge.forward ^= found.reversed;
-                        }
-                    }
-                }
-            }
-        }
+        replaced.insert(b, (a, found.reversed));
         let mut maximum = gaps[0].clone().max(gaps[1].clone());
         if let Some(sampled) = &found.maximum_sample_mm {
             maximum = maximum.max(sampled.clone());
@@ -205,6 +260,17 @@ pub(super) fn sew_with(
                 "mutually-unique-free-boundary-match".into(),
             ],
         });
+    }
+    let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
+    for coedge in faces
+        .flat_map(|face| &mut face.loops)
+        .flat_map(|boundary| &mut boundary.edges)
+    {
+        dec.charge_work(1)?;
+        if let Some(&(edge, reversed)) = replaced.get(&coedge.edge) {
+            coedge.edge = edge;
+            coedge.forward ^= reversed;
+        }
     }
     // Validate final, possibly transitive joins against the immutable source
     // points. A chain of small gaps cannot silently exceed the cap in aggregate.

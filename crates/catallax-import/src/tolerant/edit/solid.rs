@@ -469,6 +469,17 @@ impl<'a> Read<'a> {
 
     /// Points inside a face, those with the most room first.
     pub fn points_in(&self, face: usize) -> Vec<V> {
+        self.points_by(face, Chart::interiors)
+    }
+
+    /// The first so many of [`Self::points_in`], for less where they are few.
+    pub fn first_in(&self, face: usize, count: usize) -> Vec<V> {
+        let mut out = self.points_by(face, |chart, sides| chart.first_interiors(sides, count));
+        out.truncate(count);
+        out
+    }
+
+    fn points_by(&self, face: usize, open: impl Fn(&Chart, &[Side]) -> Vec<V>) -> Vec<V> {
         let f = &self.solid.faces[face];
         let mut uses = f.loops.iter().flatten();
         if uses.all(|u| self.is_seam(face, u.edge)) {
@@ -499,7 +510,7 @@ impl<'a> Read<'a> {
             .flatten()
             .map(|u| (u.edge, u.forward))
             .collect();
-        self.chart(face).interiors(&sides)
+        open(self.chart(face), &sides)
     }
 
     /// Whether separate sheets of the boundary meet at a point.

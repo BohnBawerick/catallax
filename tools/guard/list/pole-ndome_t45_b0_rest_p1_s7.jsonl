@@ -1,0 +1,13 @@
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"open","file":"tools/guard/parts/pole-ndome_t45_b0_rest_p1_s7.step","chord":"0.018","seconds":6,"cpu":1.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":331887.6671344686,"within":0.0061685705232738235,"file":331887.6672},"truth":331887.6672,"truth_by":"occt"}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["42.569926","0.124441","17.292693"]},"size":["57","59","40"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":328704.68716450676,"within":0.04094497336934897,"file":328704.6942},"truth":328704.6872,"truth_by":"occt"}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"hole","do":[{"at":[{"direction":["-0.512945","-0.41523","0.751313"],"id":"a","point":["45.090182","11.953309","26.582559"]}],"depth":"through","diameter":"15","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":328415.48521929065,"within":0.042257607231676195,"file":328415.4894},"truth":328415.4852,"truth_by":"occt"}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#646"}},"step":"part"}}],"thickness":"3.7"}],"answer":{"code":"tolerant.level-edge","is":"refused"}}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":331887.6671344684,"within":0.04160224730452062,"file":331887.6706},"truth":331887.6672,"truth_by":"occt"}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"move","do":{"body":0,"by":"3.7","face":"#646"},"answer":{"code":"direct.support-family","is":"refused"}}
+
+{"part":"pole-ndome_t45_b0_rest_p1_s7","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#623"}},"step":"part"},{"role":{"imported":{"key":"#646"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"3"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":330926.67968669254,"within":0.12287242497809896,"file":330926.6803},"truth":330926.6791,"truth_by":"occt"}

@@ -5,7 +5,9 @@ app sends it, and compares the answers with what main last gave. It exists so
 that a fault shows on the parts that expose it before it reaches main, not only
 in the branch that happened to look at them.
 
-The list is [`tools/guard/list.jsonl`](../tools/guard/list.jsonl). The job is
+The list is [`tools/guard/list`](../tools/guard/list), one file for each part
+and one line for each step, a blank line between, so that two branches that
+change different answers merge by themselves. The job is
 `parts` in `check.yml`, three machines side by side. The recorded answers are a
 watch for lost ability, not a promise about old files.
 
@@ -28,6 +30,7 @@ For each, the list records:
 | `request` | on `open`: `exact` where every solid is exact once the proofs that opening left are asked for |
 | `reopen` | what saving and opening again gave: `exact`, `request` for exact on request, or `approx`. An exact solid may be fitted by 1 nm to the rounded numbers of its file, so a volume that differs by no more than that over its surface is the same |
 | `file` | the volume OpenCASCADE reads in the saved file |
+| `mesh` | the volume of OpenCASCADE's mesh of the saved file, only where it is more than 0.5 % off `file` |
 
 Beside the answer, a line carries `truth`: the volume the step should give, from
 outside the code. It is a formula for the ellipsoids (`"truth_by":"formula"`)
@@ -37,10 +40,31 @@ there is none, and the answer is judged by the record and by the saved file.
 Where it is shown to be wrong, or the two cannot be settled, the line says so
 with `"truth_by":"none"` and a `"note"`.
 
+## Census files
+
+A dozen files of the public STEP census with many spline patches are listed with
+their census id (`"census"`). Opening them is heavy, so a change that costs work
+shows on them first: a solid turns into surfaces. They are fetched one by one,
+checked against the census's pinned SHA-256 and never stored here (see the
+[source and licence scope](archive/milestones/R8-public-step-census.md#source-and-licence-scope)).
+The address is a
+[public copy of the chunk's first 1,000 files](https://github.com/concept-collection/abc-step-1000):
+the census archive itself is one 1.5 GB file on a server that is often down.
+Each is only opened, and its one line records:
+
+| Field | Meaning |
+| --- | --- |
+| `solids`, `surfaces` | the bodies that open as solids, and those left as surfaces |
+| `read_work` | the work the approximate reading of the file took |
+
+It fails on fewer solids, or on more than a third more work with no more solids.
+
 ## What fails a batch
 
 - a volume that differs from `truth`, also on a step that was refused before
 - a saved file OpenCASCADE reads with another volume
+- a saved file OpenCASCADE reads right but meshes to another volume, which is
+  its own fault: other programs would draw and weigh it wrong
 - built to refused, or a crash where there was a refusal
 - exact to exact on request, or either to approximate
 - drawing closed to anything else
@@ -101,15 +125,15 @@ stored in `tools/guard/parts`.
 ## Adding and cutting a part
 
 To add, write one line for the part and let the runner propose its steps and
-record its answers, then append the output to the list:
+write its file in the list:
 
     echo '{"part":"name","file":"tools/guard/parts/name.step"}' > new.jsonl
-    python3 tools/guard/guard.py record --probe target/release/examples/guard_probe --sources new.jsonl --out lines.jsonl
-    python3 tools/guard/truth.py --list lines.jsonl
+    python3 tools/guard/guard.py record --probe target/release/examples/guard_probe --sources new.jsonl --out tools/guard/list
+    python3 tools/guard/truth.py --parts name
 
 `truth.py` prints every line that differs from its truth. Look at each before
-adding it: either the answer is wrong and takes a `"fault"`, or OpenCASCADE is
-and the line takes `"truth_by":"none"` with a `"note"`.
+committing it: either the answer is wrong and takes a `"fault"`, or OpenCASCADE
+is and the line takes `"truth_by":"none"` with a `"note"`.
 
 When the judge itself changes, `truth.py --again` computes the volumes it gave before
 anew and names those that moved. Give each such line a new `"why"`.
@@ -118,8 +142,23 @@ Use `"url"` and `"sha256"` in place of `"file"` for a public file elsewhere. An
 address that ends in `.gz` is unpacked, and the hash is that of the STEP file.
 A step of your own goes in `"steps"`, a recipe step on the import `part`.
 
-To cut a part, delete its lines but the `"open"` one and put
-`"retired":"reason"` on that one. A later change may delete that line too.
+To cut a part, delete the lines of its file but the `"open"` one and put
+`"retired":"reason"` on that one. A later change may delete the file.
+
+## A branch that edited the old list.jsonl
+
+The list was one file, `tools/guard/list.jsonl`, before it was a folder. A
+branch that changed it merges main, where git reports the file as changed on one
+side and removed on the other, then turns its changes into the part files:
+
+    git merge origin/main
+    python3 tools/guard/guard.py convert
+    git add -A tools/guard && git commit
+
+The command keeps both what the branch changed and what main has changed since,
+line by line and figure by figure. Where both changed the same figure it keeps
+the branch's, names the line and ends with status 1: run those parts to see
+which is right.
 
 ## The full run
 

@@ -1,0 +1,13 @@
+{"part":"walls-loft","step":"open","file":"tools/guard/parts/walls-loft.step","chord":"0.0099","seconds":16,"cpu":3.5,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":103289.19329800787,"within":0.0014424966368864701,"file":103289.1933},"truth":103289.1933,"truth_by":"occt"}
+
+{"part":"walls-loft","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["12.86768","5.091578","37.2"]},"size":["35","19","30"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":101681.06382174049,"within":0.020293012134493842,"file":101681.0638},"truth":101681.0638,"truth_by":"occt"}
+
+{"part":"walls-loft","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["14.924167","0.214944","-1.990835"]}],"depth":"through","diameter":"7.2","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":100846.29085057645,"within":0.001580398407561453,"file":100846.2908},"truth":100846.2909,"truth_by":"occt"}
+
+{"part":"walls-loft","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#346"}},"step":"part"}}],"thickness":"2"}],"answer":{"code":"tolerant.too-thick","is":"refused"},"truth":20523.20673,"truth_by":"occt"}
+
+{"part":"walls-loft","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":103289.19329800784,"within":0.0014425088281650835,"file":103289.1933},"truth":103289.1933,"truth_by":"occt"}
+
+{"part":"walls-loft","step":"move","do":{"body":0,"by":"2","face":"#346"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":105815.9347609172,"within":0.024824000513564697,"file":105815.9347},"truth":105809.1643,"truth_by":"occt","why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"walls-loft","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#17"}},"step":"part"},{"role":{"imported":{"key":"#346"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.7"}],"answer":{"code":"fillet.tolerant-support","is":"refused"},"truth":103250.2367,"truth_by":"occt"}

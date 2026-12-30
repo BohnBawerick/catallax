@@ -1,0 +1,21 @@
+{"part":"turned-dome","step":"open","file":"tools/guard/parts/turned-dome.step","chord":"0.0024","seconds":44,"cpu":2.8,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1070.6179149895997,"within":6.737402838856877e-05,"file":1070.633465},"truth":1070.633465,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["1.92","1.92","4.96"]},"size":["8","8","4"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1058.3537315433748,"within":8.594406063875391e-05,"file":1058.365007},"truth":1058.365008,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"hole","do":[{"at":[{"direction":["0","-0","1"],"id":"a","point":["5.333133","-0.032724","-0.48"]}],"depth":"through","diameter":"0.12","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1070.5506226516504,"within":6.761838160757471e-05,"file":1070.565535},"truth":1070.567456,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#21"}},"step":"part"}}],"thickness":"0.48"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":181.4708387477571,"within":8.598386956539002e-05,"file":181.473597},"truth":181.4725971,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1070.6179149896002,"within":6.737463244287415e-05,"file":1070.633465},"truth":1070.633465,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"move","do":{"body":0,"by":"0.48","face":"#21"},"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1167.0131348451337,"within":7.004640669027434e-05,"file":1167.030994},"why":"Moves since a face takes its neighbours along on their own surfaces, where main refuses it."}
+
+{"part":"turned-dome","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#21"}},"step":"part"},{"role":{"imported":{"key":"#42"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.4"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1068.7694570877309,"within":6.635604622873715e-05,"file":1068.786648},"truth":1068.78782,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"wall0","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[]}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":506.44575283286474,"within":0.00011238595495660017,"file":506.4580407},"truth":506.4528751,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"wall1","do":[{"id":"wall","op":"shell","body":"part","thickness":"1","open":[{"near":["0","0","0"]}]}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":353.55191462038607,"within":8.354974879443825e-05,"file":353.5561937},"truth":353.5553422,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"wall2","do":[{"id":"wall","op":"offset","body":"part","distance":"1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1767.282142282431,"within":8.919078150883275e-05,"file":1767.309067},"truth":1767.309561,"truth_by":"occt"}
+
+{"part":"turned-dome","step":"wall3","do":[{"id":"wall","op":"offset","body":"part","distance":"-1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":564.1721621567351,"within":4.613925147366025e-05,"file":564.1754247},"truth":564.1805902,"truth_by":"occt"}

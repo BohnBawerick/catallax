@@ -1,0 +1,13 @@
+{"part":"fin-013","step":"open","url":"https://raw.githubusercontent.com/Eric-Ness/fingerboard-pool-bowl/a6f334b390e0fb6f7af46fa6918b45239ee2be49/step/outside-corner.step","sha256":"ad6115dd19489c1ace9a90094aade4cb4a4970b0c6b5afff314aec9c392d0e73","chord":"0.031","seconds":26,"cpu":22.7,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":478953.94182900095,"within":0.011524795127204033,"file":478953.9418},"truth":478953.9418,"truth_by":"occt"}
+
+{"part":"fin-013","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["125.68","-78.66","50.344"]},"size":["110","100","41"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":478953.94182900095,"within":0.011528404206372956,"file":478953.9418},"truth":478953.9418,"truth_by":"occt"}
+
+{"part":"fin-013","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["142.510059","-58.573274","-6.172145"]}],"depth":"through","diameter":"26","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":476830.2251951742,"within":0.011445389837302283,"file":476830.2252},"truth":476830.2252,"truth_by":"occt"}
+
+{"part":"fin-013","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#5697"}},"step":"part"}}],"thickness":"6.2"}],"answer":{"code":"numbers.operation-budget","is":"refused"}}
+
+{"part":"fin-013","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":478953.9418290007,"within":0.011528403970635412,"file":478953.9418},"truth":478953.9418,"truth_by":"occt"}
+
+{"part":"fin-013","step":"move","do":{"body":0,"by":"6.2","face":"#5697"},"answer":{"code":"direct.move-face","is":"refused"},"why":"Refused since merge request 980 by the new mover, which tries the move and says what stops it."}
+
+{"part":"fin-013","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#5697"}},"step":"part"},{"role":{"imported":{"key":"#7112"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"5.1"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":478326.03242978535,"within":0.02594934267241529,"file":478326.0323},"truth":478326.0326,"truth_by":"occt"}

@@ -325,6 +325,9 @@ fn name_the_missing(model: &Model, body: BodyId, preview: &mut PreviewMesh) {
 /// Draws the body at the finest target that the caller's limits reach. Every pass
 /// measures its triangles against its own target, and a face it cannot cover once is
 /// left out with the reason.
+///
+/// A body no larger than the target would be a point. It is drawn at a finer one, so that
+/// there is something to see.
 fn finest(
     model: &Model,
     body: BodyId,
@@ -334,16 +337,18 @@ fn finest(
     let mut limit = None;
     for scale in [1, 4, 16, 64] {
         dec.check_deadline()?;
-        let coarser = PreviewOptions {
-            chord_tolerance: &options.chord_tolerance * &Rational::from(scale),
-            ..options.clone()
-        };
-        let mut mesh = match refund_on_refusal(|| build(model, body, &coarser, dec)) {
+        let coarser = scaled(options, &Rational::from(scale));
+        let mesh = match refund_on_refusal(|| build(model, body, &coarser, dec)) {
             Ok(mesh) => mesh,
             Err(reason) => {
                 limit.get_or_insert(reason);
                 continue;
             }
+        };
+        let (mut mesh, target) = if is_a_point(&mesh, &coarser) {
+            grown(model, body, &coarser, dec)?.unwrap_or((mesh, coarser))
+        } else {
+            (mesh, coarser)
         };
         let seen = |edge: &PreviewEdge| {
             edge.vertices
@@ -366,13 +371,52 @@ fn finest(
         }
         // The faces of a body that is not taken for a solid are drawn as they are marked.
         return if model.body(body).kind == BodyKind::Solid {
-            looking_out(mesh, &coarser)
+            looking_out(mesh, &target)
         } else {
             Ok(mesh)
         };
     }
     dec.check_deadline()?;
     Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
+}
+
+fn scaled(options: &PreviewOptions, scale: &Rational) -> PreviewOptions {
+    PreviewOptions {
+        chord_tolerance: &options.chord_tolerance * scale,
+        ..options.clone()
+    }
+}
+
+/// Whether a drawing has no triangles, and all there is of it lies within a few chord
+/// targets.
+fn is_a_point(mesh: &PreviewMesh, options: &PreviewOptions) -> bool {
+    let near = 8.0 * options.chord_tolerance.to_f64_nearest();
+    mesh.triangles.is_empty()
+        && mesh
+            .positions
+            .iter()
+            .all(|point| distance(*point, mesh.positions[0]) <= near)
+}
+
+/// The drawing of a very small body at the first of a few finer targets that gives it
+/// triangles, with that target.
+fn grown(
+    model: &Model,
+    body: BodyId,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Option<(PreviewMesh, PreviewOptions)>, Refusal> {
+    for share in [8, 64, 512] {
+        dec.check_deadline()?;
+        let share = Rational::from_ratio(1, share).expect("the share is not zero");
+        let finer = scaled(options, &share);
+        if let Ok(mesh) = refund_on_refusal(|| build(model, body, &finer, dec))
+            && !mesh.triangles.is_empty()
+        {
+            return Ok(Some((mesh, finer)));
+        }
+    }
+    Ok(None)
 }
 
 /// Builds the display, and again with the curve's own points along every chord that

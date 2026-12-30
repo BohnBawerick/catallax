@@ -133,6 +133,16 @@ fn a_ball_has_no_dents() {
             vec![ball("part", "0.8", UPRIGHT, middle)],
             false,
         ),
+        (
+            "ball smaller than the chord",
+            vec![ball("part", "0.03", UPRIGHT, middle)],
+            false,
+        ),
+        (
+            "ball far smaller than the chord",
+            vec![ball("part", "0.002", UPRIGHT, middle)],
+            false,
+        ),
         ("ball", vec![ball("part", "5", UPRIGHT, middle)], false),
         (
             "turned ball",
@@ -192,7 +202,7 @@ fn a_ball_has_no_dents() {
                     wrong.push(format!("{name} {chord}: {dents} of {}", folds.len()));
                 }
             }
-            assert!(balls > 0, "{name}");
+            assert!(balls > 0 && !view.triangles.is_empty(), "{name} {chord}");
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

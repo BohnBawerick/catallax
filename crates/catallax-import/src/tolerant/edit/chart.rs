@@ -461,13 +461,9 @@ impl Chart {
                 let row = self.rows.get_mut(&id).expect("a piece of the chart");
                 let k = if end == 0 { 0 } else { row.at.len() - 1 };
                 // Beside a pole a hair is a long way round, and the last chord would swing
-                // with its end.
-                let next = row.at[if end == 0 { 1 } else { k - 1 }];
-                let half = |end: Uv| {
-                    let uv = std::array::from_fn(|i| 0.5 * (next[i] + end[i]));
-                    self.surface.point(uv)
-                };
-                let swings = dist(half(row.at[k]), half(uv)) > off;
+                // with its end, by more than the paths take it to be off.
+                let way = less(uv, row.at[k]);
+                let swings = (way[0] * self.scale[0]).hypot(way[1] * self.scale[1]) > 4.0 * off;
                 if near && !swings {
                     row.at[k] = uv;
                     row.off = row.off.max(off);

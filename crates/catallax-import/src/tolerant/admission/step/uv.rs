@@ -1102,9 +1102,10 @@ fn passes_a_start(
 }
 
 /// How much further than two edges miss each other an axis can be for the corner to be
-/// beside its pole. Away from a pole a loose corner misses by far less, and its paths close
-/// to what the file is off by.
-const BESIDE: f64 = 10.0;
+/// beside its pole. A notch cut 0.02 mm beside the axis of a ball has its corners up to 250
+/// times as far from it as its edges miss each other in a file of five digits. A loose corner
+/// well away from a pole starts at 850 times, and its paths close to what the file is off by.
+const BESIDE: f64 = 250.0;
 
 /// Whether two edges of a face meet beside a pole and come to it by different angles. Their
 /// corner was meant to be on the pole and misses it by what a file's digits leave out, and

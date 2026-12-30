@@ -399,11 +399,11 @@ fn feet_of(
         .map(|(_, edge)| vec![None; rows[*edge].points.len()])
         .collect();
     let travelled = ring.iter().map(|(id, edge)| {
-        let samples = rows[*edge].along.iter().copied().zip(0..);
+        let samples = (rows[*edge].along.iter().enumerate()).map(|(at, along)| (*along, at));
         if model.coedge(*id).sense == Sense::Same {
             samples.collect()
         } else {
-            samples.rev().collect::<Vec<(f64, usize)>>()
+            samples.rev().collect::<Vec<_>>()
         }
     });
     let read = |usage: usize, (along, at): (f64, usize), near, dec: &mut Decider| {

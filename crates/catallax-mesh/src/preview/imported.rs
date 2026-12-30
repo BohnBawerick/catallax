@@ -9,22 +9,9 @@
 //! How a face is filled with triangles on the chart of its surface, for every
 //! approximate drawing. Nothing here is proved.
 
-use super::{
-    crease::Crease,
-    region::{Limits, OUT_OF_STEP},
-    sides::Shared,
-    tolerant::NativeChart,
-    turning::closes,
-    untie::Untied,
-};
+use super::{crease::Crease, region::OUT_OF_STEP, sides::Shared, turning::closes, untie::Untied};
 use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
-use catallax_import::Surface;
-use catallax_numbers::{Decider, Rational, Real, Refusal};
-use catallax_shapes::{
-    BSplineSurface, Cone, Cylinder, Plane, Point3, Sphere, Surface as GeomSurface, Torus,
-    TorusSheet, Vector3,
-    binary64::{Knot, Net},
-};
+use catallax_numbers::{Decider, Rational, Refusal};
 use spade::{
     CdtEdge, ConstrainedDelaunayTriangulation, HasPosition, Point2, PositionInTriangulation,
     Triangulation,
@@ -34,7 +21,6 @@ use std::collections::{BTreeMap, HashSet};
 
 type P = [f64; 3];
 type Uv = [f64; 2];
-const BITS: u32 = 128;
 
 fn failure(detail: impl Into<String>) -> Refusal {
     Refusal::new("mesh.import-preview-unresolved", detail)
@@ -50,210 +36,6 @@ pub(super) fn cross(a: P, b: P) -> P {
 }
 pub(super) fn norm(a: P) -> f64 {
     dot(a, a).sqrt()
-}
-fn real_point(p: &[Rational; 3]) -> Point3 {
-    Point3::new(
-        p[0].clone().into(),
-        p[1].clone().into(),
-        p[2].clone().into(),
-    )
-}
-fn vector(p: &[Rational; 3]) -> Vector3 {
-    Vector3::new(
-        p[0].clone().into(),
-        p[1].clone().into(),
-        p[2].clone().into(),
-    )
-}
-fn q(t: f64) -> Result<Rational, Refusal> {
-    Rational::from_f64_exact(t).ok_or_else(|| failure("nonfinite preview parameter"))
-}
-fn parameter(t: f64, domain: [&Rational; 2]) -> Result<Rational, Refusal> {
-    let fraction = q(t)?;
-    Ok(domain[0] + &(&fraction * &(domain[1] - domain[0])))
-}
-
-// Spline charts use normalized parameters, transformed back to exact source
-// knots before evaluation. Non-binary decimal endpoints therefore stay inside
-// their exact finite domains even when their binary64 rounding points outward.
-pub(super) enum SourceChart {
-    /// With the limits of its latitude, if it is a ball's.
-    Analytic(Box<chart::Chart>, Limits),
-    /// With the axes along which it closes on itself, and the same in binary64.
-    Spline(BSplineSurface, [bool; 2], Net),
-    /// A kind with no chart of its own here, as the file has it.
-    Retained(NativeChart),
-}
-/// A place of a normalized chart in the parameters of the spline.
-fn on_net(net: &Net, uv: Uv, closed: [bool; 2]) -> Uv {
-    let uv = SourceChart::wrap(uv, closed);
-    let domain = net.domain();
-    std::array::from_fn(|i| {
-        let [low, high] = domain[i];
-        low + (high - low) * uv[i]
-    })
-}
-impl SourceChart {
-    pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
-        let geometry = match surface {
-            Surface::Retained(source) => {
-                let native = source
-                    .native_surface(dec)
-                    .map_err(|e| failure(format!("retained surface: {e:?}")))?;
-                return Ok(Self::Retained(NativeChart::new(&native, 0.0, dec)?));
-            }
-            Surface::BSpline(s) => {
-                let surface = s.geometry.to_surface(dec)?;
-                let net = Net::read(&surface, dec)?;
-                let open = Self::Spline(surface, [false; 2], net);
-                let mut closed = [false; 2];
-                for (axis, closed) in closed.iter_mut().enumerate() {
-                    *closed = closes(&open, (axis, open.limits()), 0.0, dec)?;
-                }
-                let Self::Spline(surface, _, net) = open else {
-                    unreachable!("made as a spline")
-                };
-                return Ok(Self::Spline(surface, closed, net));
-            }
-            Surface::Plane(p) => GeomSurface::Plane(Plane {
-                origin: real_point(&p.origin),
-                normal: vector(&p.axis),
-                ref_dir: vector(&p.ref_dir),
-            }),
-            Surface::Cylinder(p, r) => GeomSurface::Cylinder(Cylinder {
-                origin: real_point(&p.origin),
-                axis: vector(&p.axis),
-                radius_sq: (r * r).into(),
-                ref_dir: vector(&p.ref_dir),
-            }),
-            Surface::Sphere(p, r) => GeomSurface::Sphere(Sphere {
-                center: real_point(&p.origin),
-                axis: vector(&p.axis),
-                radius: r.clone().into(),
-                ref_dir: vector(&p.ref_dir),
-            }),
-            Surface::Torus(p, a, b) => GeomSurface::Torus(Torus {
-                center: real_point(&p.origin),
-                axis: vector(&p.axis),
-                major: a.clone().into(),
-                minor: b.clone().into(),
-                ref_dir: vector(&p.ref_dir),
-            }),
-            Surface::TorusSheet(p, a, b) => GeomSurface::TorusSheet(TorusSheet {
-                center: real_point(&p.origin),
-                axis: vector(&p.axis),
-                major: a.clone().into(),
-                minor: b.clone().into(),
-                ref_dir: vector(&p.ref_dir),
-            }),
-            Surface::Cone(p, r, angle) => {
-                // The declared cone, previewed without proof. tan of the written
-                // angle is irrational, and for most decimal degree angles its
-                // exact algebraic form is far too large, so the slope is the
-                // midpoint of a 256-bit enclosure.
-                let mut a = catallax_numbers::Ball::from_rational(&angle.value, 256);
-                if angle.degrees {
-                    a = a
-                        * catallax_numbers::Ball::pi(256)
-                        * catallax_numbers::Ball::from_rational(
-                            &Rational::from_ratio(1, 180).expect("nonzero"),
-                            256,
-                        );
-                }
-                let tan = a
-                    .sin()
-                    .checked_div(&a.cos())
-                    .ok_or_else(|| failure("cone semi-angle tangent is not enclosed"))?;
-                let slope = Real::from_rational(tan.mid());
-                let axis = vector(&p.axis);
-                let distance =
-                    &(&Real::from_rational(r.clone()) / &slope) / &axis.norm_squared().sqrt();
-                GeomSurface::Cone(Cone {
-                    apex: real_point(&p.origin).plus(&axis.scaled(&(-distance))),
-                    axis,
-                    slope,
-                    ref_dir: vector(&p.ref_dir),
-                })
-            }
-            Surface::Cone45(p, r) => {
-                let axis = vector(&p.axis);
-                let distance = &Real::from_rational(r.clone()) / &axis.norm_squared().sqrt();
-                GeomSurface::Cone(Cone {
-                    apex: real_point(&p.origin).plus(&axis.scaled(&(-distance))),
-                    axis,
-                    slope: Real::one(),
-                    ref_dir: vector(&p.ref_dir),
-                })
-            }
-        };
-        // A ball's latitude ends at its poles, a quarter turn from its middle.
-        let latitude = matches!(surface, Surface::Sphere(..)).then_some([-0.25, 0.25]);
-        let chart = Box::new(chart::Chart::new(&geometry, dec)?);
-        Ok(Self::Analytic(chart, [None, latitude]))
-    }
-    /// The width of a turn along each axis that turns.
-    pub(super) fn periods(&self) -> [Option<f64>; 2] {
-        match self {
-            Self::Analytic(c, _) => c.periodic.map(|turns| turns.then_some(1.0)),
-            Self::Spline(_, closed, _) => closed.map(|turns| turns.then_some(1.0)),
-            Self::Retained(chart) => chart.periods(),
-        }
-    }
-    /// The finite limits of its chart along each axis.
-    pub(super) fn limits(&self) -> Limits {
-        match self {
-            Self::Analytic(_, limits) => *limits,
-            Self::Spline(..) => [Some([0.0, 1.0]); 2],
-            Self::Retained(chart) => chart.limits,
-        }
-    }
-    /// Whether the surface's normal is against that of its u and v.
-    pub(super) fn faces_back(&self) -> bool {
-        matches!(self, Self::Retained(chart) if chart.faces_back)
-    }
-    /// A place of a closed spline past either end is read one turn back.
-    fn wrap(mut uv: Uv, closed: [bool; 2]) -> Uv {
-        for (value, closed) in uv.iter_mut().zip(closed) {
-            if closed && !(0.0..=1.0).contains(value) {
-                *value -= value.floor();
-            }
-        }
-        uv
-    }
-    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        dec.check_deadline()?;
-        match self {
-            Self::Retained(chart) => chart.position(uv, dec),
-            Self::Analytic(c, _) => c.preview_position(c.canonical(uv), dec),
-            Self::Spline(s, closed, _) => {
-                let uv = Self::wrap(uv, *closed);
-                let d = s.domain();
-                let u = parameter(uv[0], d[0])?;
-                let v = parameter(uv[1], d[1])?;
-                chart::position(&s.evaluate_box([&u, &u], [&v, &v], BITS, dec)?)
-            }
-        }
-    }
-    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        match self {
-            Self::Retained(chart) => chart.normal(uv, dec),
-            Self::Analytic(c, _) => c
-                .filtered_normal(c.canonical(uv))
-                .map(|(n, _)| n.map(|v| v.mid()))
-                .ok_or_else(|| failure("preview normal unavailable")),
-            Self::Spline(s, closed, _) => {
-                let uv = Self::wrap(uv, *closed);
-                let d = s.domain();
-                let u = parameter(uv[0], d[0])?;
-                let v = parameter(uv[1], d[1])?;
-                let jet = s.jet_box([&u, &u], [&v, &v], BITS, dec)?;
-                Ok(cross(
-                    chart::position(&jet.first[0])?,
-                    chart::position(&jet.first[1])?,
-                ))
-            }
-        }
-    }
 }
 
 pub(super) fn push<F, E>(
@@ -526,55 +308,10 @@ pub(super) trait SurfaceSamples {
     fn corners(&self, _axis: usize) -> Vec<f64> {
         Vec::new()
     }
-    /// The normal in binary64, where an enclosed one costs far more and only
-    /// where to put a side hangs on it.
-    fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        self.normal(uv, dec)
-    }
-    /// The same of a position, for where only where to put a point hangs on it.
-    fn about(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        self.position(uv, dec)
-    }
     fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
-impl SurfaceSamples for SourceChart {
-    fn corners(&self, axis: usize) -> Vec<f64> {
-        match self {
-            Self::Analytic(..) => Vec::new(),
-            Self::Retained(chart) => chart.corners(axis),
-            Self::Spline(_, _, net) => {
-                let [low, high] = net.domain()[axis];
-                let corners = net.axis(axis).corners().into_iter();
-                corners.map(|at| (at - low) / (high - low)).collect()
-            }
-        }
-    }
-    fn glance(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        let Self::Spline(_, closed, net) = self else {
-            return self.normal(uv, dec);
-        };
-        dec.charge_traversal(1)?;
-        let [u, v] = net.slopes(on_net(net, uv, *closed), Knot::Starts).d;
-        Ok(cross(u, v))
-    }
-    fn about(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        let Self::Spline(_, closed, net) = self else {
-            return SurfaceSamples::position(self, uv, dec);
-        };
-        dec.charge_traversal(1)?;
-        Ok(net.point(on_net(net, uv, *closed)))
-    }
-    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        SourceChart::position(self, uv, dec)
-    }
-    fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        SourceChart::normal(self, uv, dec)
-    }
-}
 
-// Donor rectangle stack, without mutable knot rescaling or legacy
-// status/sentinel arrays. Flatness samples are preview heuristics.
 /// Seeds the inside of a face with the corners of cells flat enough for two
 /// triangles each. The corners make rows and columns, which join up in
 /// triangles as good as the cells are.

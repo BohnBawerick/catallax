@@ -95,7 +95,10 @@ pub(super) fn bends<C: SurfaceSamples>(
     // target. Within three quarters, all of it stays within the whole.
     let target = target * 0.75;
     let carrier = surface.carrier;
-    let ends = [carrier.about(chord[0], dec)?, carrier.about(chord[1], dec)?];
+    let ends = [
+        carrier.position(chord[0], dec)?,
+        carrier.position(chord[1], dec)?,
+    ];
     let periods = surface.closure.periods;
     let strays = |[from, to]: [Uv; 2], dec: &mut Decider| -> Result<Option<Bend>, Refusal> {
         let mut furthest = (target, None);
@@ -111,7 +114,7 @@ pub(super) fn bends<C: SurfaceSamples>(
                     }
                     let mut at = between([from, to], part);
                     at[axis] = place;
-                    let at = carrier.about(at, dec)?;
+                    let at = carrier.position(at, dec)?;
                     let off = off_chord(at, ends);
                     if off > furthest.0 {
                         furthest = (off, Some(Bend::Corner(axis, place)));
@@ -128,7 +131,7 @@ pub(super) fn bends<C: SurfaceSamples>(
         }
         let mut slid = 0.0f64;
         for part in [0.5, 0.25, 0.75, OUT_OF_STEP] {
-            let at = carrier.about(between([from, to], part), dec)?;
+            let at = carrier.position(between([from, to], part), dec)?;
             if off_chord(at, ends) > target {
                 return Ok(Some(Bend::Smooth));
             }
@@ -200,7 +203,7 @@ fn slides<C: SurfaceSamples>(
     let mut along = Vec::with_capacity(PARTS as usize + 1);
     for part in 0..=PARTS {
         let at = between(chord, f64::from(part) / f64::from(PARTS));
-        let at = carrier.about(at, dec)?;
+        let at = carrier.position(at, dec)?;
         let own: P = std::array::from_fn(|i| at[i] - from[i]);
         along.push(dot(own, way) / long);
     }
@@ -919,7 +922,7 @@ impl<C: SurfaceSamples> Even<'_, C> {
             let mut normal = |by: f64| {
                 let mut uv = [at + by; 2];
                 uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                optional(self.carrier.glance(uv, dec))
+                optional(self.carrier.normal(uv, dec))
             };
             if let (Some(before), Some(after)) = (normal(-beside)?, normal(beside)?) {
                 let turn = norm(cross(before, after)).atan2(dot(before, after));

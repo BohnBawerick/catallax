@@ -807,7 +807,7 @@ impl PlainSurface {
         self.back
     }
     /// How far a point of the surface is from the axis it turns about.
-    fn arm(&self, point: V3) -> Option<f64> {
+    pub(super) fn arm(&self, point: V3) -> Option<f64> {
         let frame = match &self.form {
             SurfaceForm::Round(_, Round::Plane | Round::EllipticCylinder(_)) => return None,
             SurfaceForm::Round(frame, _) | SurfaceForm::Revolution(_, frame) => frame,
@@ -818,6 +818,32 @@ impl PlainSurface {
             _ => return None,
         };
         Some(norm(cross(sub(point, frame.o), frame.z)))
+    }
+    /// The tip of a cone.
+    pub(super) fn tip(&self) -> Option<V3> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Cone { r, slope }) => {
+                let tip = frame.point([0.0, 0.0, -r / slope]);
+                tip.iter().all(|x| x.is_finite()).then_some(tip)
+            }
+            SurfaceForm::Moved(surface, motion) => Some(motion.point(surface.tip()?)),
+            _ => None,
+        }
+    }
+    /// The centre and radius of a ball, and its pole on the side of a place.
+    pub(super) fn pole(&self, beside: V3) -> Option<(V3, f64, V3)> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Sphere(r)) => {
+                let up = r.abs().copysign(frame.local(beside)[2]);
+                Some((frame.o, r.abs(), frame.point([0.0, 0.0, up])))
+            }
+            SurfaceForm::Moved(surface, motion) => {
+                let (centre, radius, pole) = surface.pole(motion.back(beside))?;
+                let radius = radius * motion.size.abs();
+                Some((motion.point(centre), radius, motion.point(pole)))
+            }
+            _ => None,
+        }
     }
     /// Whether a point of the surface is on the axis it turns about, where u
     /// is any angle.

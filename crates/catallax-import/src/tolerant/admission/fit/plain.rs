@@ -251,7 +251,12 @@ fn straighten(surface: &PlainSurface, uv: &mut [[f64; 2]], points: &[NativeSampl
 /// all one point. The face lies to the left of its loop, so the jump runs
 /// forwards in u along the lower side and backwards along the upper one.
 /// `leftwards` is `false` where the loop is written the other way round.
-fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &mut Meter) -> bool {
+fn join(
+    surface: &PlainSurface,
+    (traces, edges): (&mut [Trace], &[usize]),
+    leftwards: bool,
+    meter: &mut Meter,
+) -> bool {
     let count = traces.len();
     let closes = surface.closes(meter);
     for axis in (0..2).filter(|&axis| closes[axis]) {
@@ -262,10 +267,19 @@ fn join(surface: &PlainSurface, traces: &mut [Trace], leftwards: bool, meter: &m
         let Some(first) = seam.iter().position(Option::is_none) else {
             continue;
         };
+        let mut sides = vec![None; count];
         for index in (1..count).map(|step| (first + step) % count) {
             let Some(limits) = seam[index] else { continue };
             let end = traces[(index + count - 1) % count].uv[STATIONS][axis];
-            let side = usize::from((limits[1] - end).abs() < (end - limits[0]).abs());
+            let near = usize::from((limits[1] - end).abs() < (end - limits[0]).abs());
+            // A loop that comes back along the seam has the face between the two, so
+            // they are on either side of it. At a pole the way back starts from where
+            // the way out ended, and only this tells them apart.
+            let twin = (0..count).find(|other| edges[*other] == edges[index] && *other != index);
+            let side = twin
+                .and_then(|other| sides[other])
+                .map_or(near, |other: usize| 1 - other);
+            sides[index] = Some(side);
             for uv in &mut traces[index].uv {
                 uv[axis] = limits[side];
             }
@@ -385,7 +399,8 @@ pub(in super::super) fn check_body(
                 traces.push(trace);
             }
             let leftwards = boundary.orientation == (face.same_sense != surface.faces_back());
-            if join(&surface, &mut traces, leftwards, &mut meter) {
+            let used: Vec<usize> = boundary.edges.iter().map(|usage| usage.edge).collect();
+            if join(&surface, (&mut traces, &used), leftwards, &mut meter) {
                 pole_faces.insert(face.name.clone());
             }
             for (use_index, (usage, trace)) in std::iter::zip(&boundary.edges, traces).enumerate() {

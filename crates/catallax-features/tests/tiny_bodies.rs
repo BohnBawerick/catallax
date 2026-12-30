@@ -431,10 +431,8 @@ fn referenced(text: &str) -> Vec<u64> {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         if let Ok(id) = digits.parse::<u64>() {
             out.push(id);
-        } else {
-            continue;
+            rest = &rest[digits.len()..];
         }
-        rest = &rest[digits.len()..];
     }
     out
 }
@@ -464,7 +462,7 @@ fn a_sliver_face_on_a_large_body_leaves_its_weight() {
 /// large body by its own.
 #[test]
 fn a_tiny_body_beside_a_large_body_keeps_both_weights() {
-    let up = json!({"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]});
+    let up = json!({"rotation": ["1", "0", "0", "0"], "translation": ["200", "0", "0"]});
     let sliver = wavy_block(100.0, 50.0, 50.0, 0.01);
     let large = 100.0 * 50.0 * 50.0;
     for short in [0.0001_f64, 0.01] {

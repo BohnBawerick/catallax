@@ -1,0 +1,11 @@
+{"part":"nir-053","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-HD-06R_Iris_jewel_R.step","sha256":"9d37c01f241fa52a0f2ac405ba056878f5691b5c49966026bea131d111e1a819","chord":"0.00052","seconds":6,"cpu":3.3,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":7.1028760111457885,"within":3.0573928471215134e-06,"file":7.102876019},"truth":7.102876004,"truth_by":"occt"}
+
+{"part":"nir-053","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["-10.936795","16.0128","4.562795"]},"size":["0.9","1.7","1.7"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6.562303135514905,"within":3.0276437947775448e-06,"file":6.56230313},"truth":6.562303159,"truth_by":"occt"}
+
+{"part":"nir-053","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["-11.151734","15.600001","5.97367"]}],"depth":"through","diameter":"0.43","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":6.667862155068199,"within":4.69125039329801e-05,"file":6.66786181},"truth":6.667862129,"truth_by":"occt"}
+
+{"part":"nir-053","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"0.1"}],"answer":{"code":"tolerant.section","is":"refused"}}
+
+{"part":"nir-053","step":"mirror","do":[{"body":"part","id":"mirror","keep_original":false,"op":"mirror","plane":{"normal":["1","0","0"],"point":["1","0","0"]}}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":7.102876011145775,"within":3.05743941646427e-06,"file":7.102875999},"truth":7.102876004,"truth_by":"occt"}
+
+{"part":"nir-053","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#868"}},"step":"part"},{"role":{"imported":{"key":"#879"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.086"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":7.078630983560763,"within":0.0001086236558670858,"file":7.078630634}}

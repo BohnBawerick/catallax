@@ -1,0 +1,11 @@
+{"part":"nir-193","step":"open","url":"https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/NV-WG-122L_Shell_feather_2_enamel.step","sha256":"87d8889a54e094aac141c91ded12c9448380f1acf6685cae9e3424a5af9989ac","chord":"0.011","seconds":3,"cpu":1.2,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1849.6295143423886,"within":0.0005850344412010121,"file":1849.629516},"truth":1849.629516,"truth_by":"occt"}
+
+{"part":"nir-193","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["65.239192","25.118597","99.55244"]},"size":["15","25","45"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1849.6295143422894,"within":0.0005850748472583689,"file":1849.629521},"truth":1849.629516,"truth_by":"occt"}
+
+{"part":"nir-193","step":"hole","do":[{"at":[{"direction":["0","0","-1"],"id":"a","point":["61.596015","19.083448","136.16462"]}],"depth":"through","diameter":"9","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1825.780835091919,"within":0.00465936164504247,"file":1825.780802},"truth":1825.780837,"truth_by":"occt"}
+
+{"part":"nir-193","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[],"thickness":"2.2"}],"answer":{"code":"tolerant.too-thick","is":"refused"}}
+
+{"part":"nir-193","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":1849.6295143425996,"within":0.000585074823221502,"file":1849.629521},"truth":1849.629516,"truth_by":"occt"}
+
+{"part":"nir-193","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#1204"}},"step":"part"},{"role":{"imported":{"key":"#1223"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"1.8"}],"answer":{"code":"fillet.tolerant-support","is":"refused"}}

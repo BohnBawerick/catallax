@@ -7,9 +7,12 @@ it, against main's recorded answers.
   record   propose steps for new parts and write their lines, answers included
   full     run every public source with a base probe and this one, and compare
   speed    time some parts with a base probe and this one, turn by turn
+  convert  turn a branch's edits of the old list.jsonl into the part files
 
-The list is one line for each step of each part. A part's "open" line says where
-its file comes from. See docs/PART-CHECK.md.
+The list is a folder with a file for each part and a line for each step, a blank
+line between, so that branches that change different answers merge by
+themselves. A part's "open" line says where its file comes from. See
+docs/PART-CHECK.md.
 """
 import argparse
 import concurrent.futures
@@ -28,9 +31,11 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-LIST = Path(__file__).resolve().parent / 'list.jsonl'
+LIST = Path(__file__).resolve().parent / 'list'
 # A step's work is bounded by the probe. This only stops a part that hangs.
 TIMEOUT = 600
+# How much more a census file's first reading may take than it did.
+MORE_WORK = 4 / 3
 
 
 def built(answer):
@@ -69,6 +74,16 @@ def worse(old, new, truth=None, fault=False):
     """
     if new.get('code') in ('crash', 'died', 'timeout') and new.get('code') != old.get('code'):
         return [f"built -> {new['code']}" if built(old) else f"refused -> {new['code']}"]
+    if 'read_work' in old:
+        # A census file: the bodies that open as solids, and what reading them
+        # first takes.
+        found = []
+        if new['solids'] < old['solids']:
+            found.append(f"solids {old['solids']} -> {new['solids']}, the rest surfaces")
+        if new['solids'] <= old['solids'] and new['read_work'] > old['read_work'] * MORE_WORK:
+            found.append(f"first reading's work {old['read_work']} -> {new['read_work']}, "
+                         'more than a third more')
+        return found
     same = (built(old) and built(new) and old['volume'] is not None and new['volume'] is not None
             and abs(new['volume'] - old['volume']) <= old['within'] + min(old['within'], new['within']))
     wrong = []
@@ -84,6 +99,10 @@ def worse(old, new, truth=None, fault=False):
         if not (fault and unchanged):
             wrong.append('the saved file reads {:.9g} in OpenCASCADE, not {:.9g}'.format(*misread(new, truth))
                          if read else 'OpenCASCADE does not finish reading the saved file')
+    elif built(new) and 'mesh' in new and not (fault and built(old) and 'mesh' in old):
+        # Its own fault: the file holds the volume and OpenCASCADE's mesh of it
+        # does not, so other programs draw and weigh it wrong.
+        wrong.append(f"OpenCASCADE meshes the saved file to {new['mesh']:.9g}, not {new['file']:.9g}")
     if not built(old):
         return wrong
     if not built(new):
@@ -138,8 +157,30 @@ def read_list(text):
     return lines
 
 
+def list_text(path):
+    """The lines of a list folder's part files, or of one file of lines."""
+    path = Path(path)
+    if path.is_dir():
+        return ''.join(part.read_text() for part in sorted(path.glob('*.jsonl')))
+    return path.read_text()
+
+
 def write_list(path, rows):
-    Path(path).write_text(''.join(json.dumps(row, separators=(',', ':')) + '\n' for row in rows))
+    """Rows to one file of lines, or, where the path is not a `.jsonl` file, to a
+    folder with a file for each part. The blank line between two steps lets
+    git merge changes to both."""
+    path = Path(path)
+    line = lambda row: json.dumps(row, separators=(',', ':')) + '\n'
+    if path.suffix == '.jsonl':
+        path.write_text(''.join(line(row) for row in rows))
+        return
+    parts = {}
+    for row in rows:
+        parts.setdefault(row['part'], []).append(row)
+    path.mkdir(parents=True, exist_ok=True)
+    # Only the parts given are written, so new ones can be recorded in place.
+    for name, lines in parts.items():
+        (path / f'{name}.jsonl').write_text('\n'.join(line(row) for row in lines))
 
 
 def weakened(base, head):
@@ -240,6 +281,8 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
     job = {'file': str(path), 'chord': chord, 'steps': steps, 'tools': tools_of(steps, root)}
     if 'work' in part:
         job['work'] = part['work']
+    if 'census' in part:
+        job['read'] = True
     with tempfile.TemporaryDirectory() as saves:
         job['saves'] = saves
         lines, stopped, used = probe(binary, job)
@@ -249,8 +292,11 @@ def run_part(binary, part, steps, cache, chord, root=ROOT):
         for answer in found.values():
             files = answer.pop('files', None)
             if files:
-                volumes = [read[name] for name in files]
+                volumes, meshes = zip(*(read[name] for name in files))
                 answer['file'] = None if None in volumes else float(f'{sum(volumes):.10g}')
+                if None not in volumes and any(mesh is not None for mesh in meshes):
+                    meshed = sum(v if mesh is None else mesh for v, mesh in zip(volumes, meshes))
+                    answer['mesh'] = float(f'{meshed:.10g}')
     for name in steps:
         if name not in found:
             # A file that does not open answers for every step on it.
@@ -310,7 +356,7 @@ def need_judge():
 
 def run(args):
     need_judge()
-    rows = read_list(args.list.read_text())
+    rows = read_list(list_text(args.list))
     parts = by_part(rows)
     shard, shards = (int(n) for n in args.shard.split('/'))
     names = shard_of(parts, shard, shards)
@@ -360,14 +406,21 @@ def say(text):
             out.write(text + '\n')
 
 
+def list_at(commit, path, root=ROOT):
+    """The lines of the list as a commit holds it: the folder, or the one file it was before."""
+    relative = Path(path).resolve().relative_to(root).as_posix()
+    git = lambda *args: subprocess.run(['git', '-C', str(root), *args], capture_output=True, check=True).stdout
+    names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', relative, f'{relative}.jsonl').decode().split('\0')
+    return ''.join(git('show', f'{commit}:{name}').decode() + '\n' for name in names if name.endswith('.jsonl'))
+
+
 def records(args):
-    head = read_list(args.list.read_text())
-    relative = args.list.resolve().relative_to(ROOT).as_posix()
-    show = subprocess.run(['git', '-C', str(ROOT), 'show', f'{args.base}:{relative}'], capture_output=True)
-    if show.returncode:
+    head = read_list(list_text(args.list))
+    base = list_at(args.base, args.list)
+    if not base:
         say('The base has no list.')
         return 0
-    found = weakened(read_list(show.stdout.decode()), head)
+    found = weakened(read_list(base), head)
     say('\n'.join([f'{len(found)} recorded answers weakened without a reason.'] + [f'- {f}' for f in found]))
     return 1 if found else 0
 
@@ -383,6 +436,8 @@ def propose(binary, part, cache, root=ROOT):
 def record_part(binary, part, cache, root=ROOT):
     """The list's lines for one part. A source may carry its own steps and chord."""
     chord, steps = part.get('chord'), part.get('steps')
+    if 'census' in part:
+        chord, steps = '0', {'open': None}
     if chord is None or steps is None:
         picked_chord, picked = propose(binary, part, cache, root)
         chord = chord or picked_chord
@@ -394,7 +449,7 @@ def record_part(binary, part, cache, root=ROOT):
         step = steps[name]
         line = {'part': part['part'], 'step': name}
         if name == 'open':
-            line.update({key: part[key] for key in ('url', 'sha256', 'file', 'work') if key in part})
+            line.update({key: part[key] for key in ('url', 'census', 'sha256', 'file', 'work') if key in part})
             line.update(chord=chord, seconds=max(1, round(seconds)), cpu=max(0.1, round(used, 1)))
         else:
             line['do'] = step
@@ -504,9 +559,10 @@ def least(probes, job):
 
 def speed(args):
     """Fails where this probe is slower than the base's: each part alone, three times on each."""
-    parts = by_part(read_list(args.list.read_text()))
+    parts = by_part(read_list(list_text(args.list)))
     args.cache.mkdir(parents=True, exist_ok=True)
-    fits = [name for name, rows in sorted(parts.items()) if rows[0].get('seconds') in TIMED]
+    fits = [name for name, rows in sorted(parts.items())
+            if rows[0].get('seconds') in TIMED and 'census' not in rows[0]]
     fits = fits[::max(1, len(fits) // TIMED_PARTS)][:TIMED_PARTS]
     slower, other, total, timed = [], [], [0.0, 0.0], 0
     for name in fits:
@@ -529,6 +585,101 @@ def speed(args):
         slower.append(f'only {timed} of {len(fits)} parts could be timed')
     say('\n'.join([f'{timed} parts: {total[0]:.1f} s before, {total[1]:.1f} s now.', *slower, *other]))
     return 1 if slower else 0
+
+
+ABSENT = object()
+
+
+def three_way(base, theirs, ours, key):
+    """One value changed on up to two sides: the merged value, and the names of
+    what both sides changed differently (theirs is kept there)."""
+    if theirs == base or theirs == ours:
+        return ours, []
+    if ours == base:
+        return theirs, []
+    return theirs, [key]
+
+
+def merge_line(base, theirs, ours):
+    """A list line changed by a branch (`theirs`) and since by main (`ours`),
+    field by field, and inside the answer figure by figure."""
+    merged, both = {}, []
+    fields = [*ours, *(k for k in theirs if k not in ours)]
+    for field in fields:
+        b, t, o = (side.get(field, ABSENT) for side in (base, theirs, ours))
+        # An answer that turned from built to refused, or back, is one thing:
+        # its figures mean nothing apart.
+        if field == 'answer' and isinstance(b, dict) and isinstance(o, dict) and t is not ABSENT \
+                and t['is'] == b['is'] == o['is']:
+            value = {}
+            for name in [*o, *(k for k in t if k not in o)]:
+                kept, clash = three_way(*(side.get(name, ABSENT) for side in (b, t, o)), f'answer.{name}')
+                both += clash
+                if kept is not ABSENT:
+                    value[name] = kept
+        elif field in ('seconds', 'cpu'):
+            value = o if t == b else t
+        else:
+            value, clash = three_way(b, t, o, field)
+            both += clash
+        if value is not ABSENT:
+            merged[field] = value
+    return merged, both
+
+
+def converted(base, theirs, ours):
+    """The new list's lines with a branch's edits of the old one file applied:
+    the lines, the parts they touch, and what needs a look."""
+    rows, touched, look = dict(ours), set(), []
+    for key in [*base, *(k for k in theirs if k not in base)]:
+        before, after, now = base.get(key), theirs.get(key), rows.get(key)
+        if before == after or after == now:
+            continue
+        name = f'{key[0]} {key[1]}'
+        if after is None:
+            if now == before:
+                del rows[key]
+                touched.add(key[0])
+            else:
+                look.append(f'{name}: the branch removes it and main changed it. Kept.')
+            continue
+        if now is None:
+            if before is not None:
+                look.append(f'{name}: main removed it and the branch changed it. Added back.')
+            rows[key] = after
+        else:
+            rows[key], both = merge_line(before or {}, after, now)
+            if both:
+                look.append(f'{name}: both changed {", ".join(both)}. The branch\'s is kept.')
+        touched.add(key[0])
+    return rows, touched, look
+
+
+def convert(args):
+    """Turns a branch's edits of the old list.jsonl into the part files, in the
+    middle of merging main (docs/PART-CHECK.md)."""
+    old = ROOT / 'tools' / 'guard' / 'list.jsonl'
+    if not old.exists():
+        print('No tools/guard/list.jsonl here: nothing to convert.')
+        return 0
+    git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True)
+    base = args.base
+    if base is None:
+        merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD').returncode == 0
+        base = git('merge-base', 'HEAD', 'MERGE_HEAD' if merging else 'origin/main').stdout.strip()
+    before = git('show', f'{base}:tools/guard/list.jsonl')
+    if before.returncode:
+        raise SystemExit(f'{base} has no tools/guard/list.jsonl. Give --base the last commit of main '
+                         'that the branch merged and that has it.')
+    rows, touched, look = converted(
+        read_list(before.stdout), read_list(old.read_text()), read_list(list_text(args.list)))
+    write_list(args.list, [row for row in rows.values() if row['part'] in touched])
+    for part in touched - {part for part, _ in rows}:
+        (args.list / f'{part}.jsonl').unlink(missing_ok=True)
+    old.unlink()
+    print(f'{len(touched)} part files changed; tools/guard/list.jsonl removed. Commit with git add -A tools/guard.')
+    print('\n'.join(look))
+    return 1 if look else 0
 
 
 def main():
@@ -556,6 +707,10 @@ def main():
         if name == 'full':
             command.add_argument('--judge', action='store_true',
                                  help='judge volumes by OpenCASCADE too (needs cadquery-ocp)')
+    command = commands.add_parser('convert')
+    command.set_defaults(function=convert)
+    command.add_argument('--list', type=Path, default=LIST)
+    command.add_argument('--base', help='the commit both the branch and main had the old list at')
     args = parser.parse_args()
     return args.function(args)
 

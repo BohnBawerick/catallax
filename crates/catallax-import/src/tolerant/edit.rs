@@ -770,7 +770,7 @@ fn body_name(opened: &OpenedStep, index: usize, product: bool, dec: &mut Decider
         let first = whole.or_else(|| entity.parts.first().map(|(_, args)| args.as_slice()));
         crate::pmi::assembly_name(first?.first())
     });
-    let product = product.then(|| crate::assembly::Tree::read(parsed, dec).product_of(graph, id));
+    let product = product.then(|| opened.product_of(id, dec));
     solid::Name {
         solid: own.unwrap_or_default(),
         product: product.flatten().unwrap_or_default(),

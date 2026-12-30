@@ -186,6 +186,8 @@ pub struct OpenedStep {
     checked_upgrade_work_used: u64,
     /// The plane-angle unit of the file, once a body has needed it.
     angles: OnceLock<AngleUnit>,
+    /// The products of the file, once a body's name has been looked up.
+    products: OnceLock<crate::assembly::Tree>,
     /// The solids whose faces this opening proved not to cross.
     proved: Vec<crate::intersect::Proved>,
     step: StepId,
@@ -285,6 +287,7 @@ impl OpenedStep {
             native_admission_work_used: 0,
             checked_upgrade_work_used: 0,
             angles: OnceLock::new(),
+            products: OnceLock::new(),
             proved: Vec::new(),
             step,
             asked: Default::default(),
@@ -449,6 +452,14 @@ impl OpenedStep {
             None => self.filled_from_source(index, stated.as_ref(), dec),
         })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
+    }
+
+    /// The name of the product that a solid of the file is the shape of. Finding that reads
+    /// the whole file, however small the body, so it is done once.
+    pub(super) fn product_of(&self, solid: u64, dec: &mut Decider) -> Option<String> {
+        let parsed = self.parsed_source()?;
+        let products = (self.products).get_or_init(|| crate::assembly::Tree::read(parsed, dec));
+        products.product_of(parsed.source_graph(), solid)
     }
 
     /// What the file measures its angles in. Finding that reads the whole file, however
@@ -631,6 +642,7 @@ fn admit_prepared(
         native_admission_work_used,
         checked_upgrade_work_used,
         angles: OnceLock::from(angles),
+        products: OnceLock::new(),
         proved: Vec::new(),
         step: step.clone(),
         asked: Default::default(),

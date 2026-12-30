@@ -961,7 +961,8 @@ impl Patch {
     }
     /// The patch closed where two opposite borders miss each other by no more than `slack`
     /// and next to nothing of its size: each goes half of the way. `None` where no two do.
-    pub fn closed_within(&self, slack: f64) -> Option<Self> {
+    /// `apart` says of a direction that its two borders are not one, however near they are.
+    pub fn closed_within(&self, slack: f64, apart: impl Fn(usize) -> bool) -> Option<Self> {
         let mut out = Self {
             samples: Samples::default(),
             ..self.clone()
@@ -984,7 +985,7 @@ impl Patch {
                 .flat_map(|j| (1..last).map(move |k| dist(point(0, j), point(k, j))));
             let size = size.fold(0.0, f64::max);
             let ended = ends_at_controls(self.degree[i], &self.knots[i], count[i]);
-            if !even || !ended || gap > slack.min(1e-2 * size) {
+            if !even || !ended || gap > slack.min(1e-2 * size) || apart(i) {
                 continue;
             }
             for j in across {
@@ -3363,9 +3364,10 @@ mod tests {
             samples: Samples::default(),
         };
         assert_eq!(ring.closed(), [false; 2]);
-        assert!(ring.closed_within(1e-4).is_none());
-        let whole = ring.closed_within(2e-3).expect("a closed patch");
+        assert!(ring.closed_within(1e-4, |_| false).is_none());
+        let whole = ring.closed_within(2e-3, |_| false).expect("a closed patch");
         assert_eq!(whole.closed(), [false, true]);
+        assert!(ring.closed_within(2e-3, |i| i == 1).is_none());
         for v in [0.0, 4.3, 11.9, 12.0] {
             let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
             assert!(dist(own, new) < 1.6e-4, "{v}");

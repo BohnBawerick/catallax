@@ -81,7 +81,7 @@ pub(super) fn swap_sides(
         {
             continue;
         }
-        let Some(cross) = Crossing::of([a.2, b.2], [c.2, d.2]) else {
+        let Some(cross) = Crossing::of([[a.2, b.2], [c.2, d.2]]) else {
             continue;
         };
         let gain = cross.gain(middle);

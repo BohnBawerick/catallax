@@ -287,7 +287,7 @@ fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
 }
 
 /// A flat arch swept sideways in its own plane. Where the arch runs the way it is swept,
-/// two thirds along, the sheet folds back over itself.
+/// a third along, the sheet folds back over itself.
 fn folded_sheet() -> Vec<u8> {
     let spline = |a, b, c| {
         format!(
@@ -298,14 +298,14 @@ fn folded_sheet() -> Vec<u8> {
         include_str!("../../catallax-import/tests/fixtures/surface-square.step").to_owned();
     for (old, new) in [
         ("(2.,0.,0.)", "(10.,0.,0.)".to_owned()),
-        ("(2.,3.,0.)", "(7.,2.,0.)".to_owned()),
-        ("(0.,3.,0.)", "(-3.,2.,0.)".to_owned()),
-        ("(0.,1.,0.)", "(-3.,2.,0.)".to_owned()),
+        ("(2.,3.,0.)", "(13.,2.,0.)".to_owned()),
+        ("(0.,3.,0.)", "(3.,2.,0.)".to_owned()),
+        ("(0.,1.,0.)", "(3.,2.,0.)".to_owned()),
         ("=LINE('',#1,#14);", spline(1, 40, 2)),
         ("=LINE('',#4,#14);", spline(4, 41, 3)),
         (
             "=PLANE('',#8);",
-            "=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#4),(#40,#41),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(5.,10.,0.));\n#41=CARTESIAN_POINT('',(2.,12.,0.));"
+            "=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#4),(#40,#41),(#2,#3)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n#40=CARTESIAN_POINT('',(5.,10.,0.));\n#41=CARTESIAN_POINT('',(8.,12.,0.));"
                 .to_owned(),
         ),
     ] {
@@ -324,8 +324,8 @@ fn a_flat_sheet_that_folds_over_itself_is_drawn_on_both_sides_of_the_fold() {
     let drawn = drawing::of_file(&folded_sheet(), &options, &mut Decider::default()).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
     // One side faces up and the other down. The arch goes (10, 20 - 40 t) and the sweep
-    // (-3, 2), so a strip of the sheet has the area 80 - 120 t: 80/3 before the fold and
-    // -20/3 after it.
+    // (3, 2), so a strip of the sheet has the area 120 t - 40: -20/3 before the fold and
+    // 80/3 after it.
     let mut sides = [0.0; 2];
     for triangle in &drawn.triangles {
         let [a, b, c] = triangle.vertices.map(|i| drawn.positions[i]);

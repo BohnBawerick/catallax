@@ -130,7 +130,9 @@ A public part, census 00004544, is mirrored again. It was refused since batch 66
 
 Of the 60 steps that build now and did not, 48 have the volume worked out for them from outside. The other 12 have none and are judged by whether the drawing and the saved file agree. One of those is the wrong hollow named above. The lost fillet of `nir-186` is on no line, since that part is not in the list.
 
-With the steps through a pole cured, nine hollows of the pole parts build that were refused, and none is worse. Their volume was worked out from outside too. The parts are convex, so each is the common part of the half spaces of its sides, and its inside is that of the same half spaces with the faces that stay moved in by the wall. All nine agree within 0.15 %. The same half spaces give the part's own volume within 0.23 %.
+With the steps through a pole cured, nine hollows of the pole parts build that were refused, and none is worse. Their volume comes from one integral over the height of each part's turned profile, worked out with no mesh from the part geometry for the wall that [section 4.7 of the recipe](../RECIPE.md) defines. The four `t60` caps include the inner rim of the wall rolled round the opened edge. All nine agree within 0.00002 %, which is less than the kernel says it may be off. The same integral gives the parts' own volumes within 0.000001 % of OpenCASCADE.
+
+The first outside volumes came from half spaces of a meshed part and were up to 0.1 % too large. The kernel states its volumes 100 to 1,000 times closer since it was merged with main, and the check then failed on seven right hollows.
 
 ## What stays
 

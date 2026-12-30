@@ -362,8 +362,10 @@ fn surface_of(
                         },
                     }
                 }
-                // No part of a file or a recipe has one yet.
-                Round::EllipticCylinder(_) => return None,
+                Round::EllipticCylinder([a, b]) => {
+                    let profile = Curve::Ellipse { f, a, b };
+                    swept::along(&profile, f.z, [0.0, TAU], place)?
+                }
             }
         }
         SurfaceForm::Spline(net, _) => {

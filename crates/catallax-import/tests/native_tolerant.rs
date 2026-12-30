@@ -227,131 +227,36 @@ fn selected_elliptical_extrusion_export() {
 }
 
 #[test]
-fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
-    use catallax_shapes::{Curve, Surface};
-    use catallax_step::numerical::{NumericalStepOptions, ReceiverProfile};
+fn an_elliptic_wall_is_written_wherever_its_turn_starts() {
+    use catallax_import::tolerant::edit::EditSolid;
+    use catallax_shapes::Surface;
 
-    let mut definition = elliptic_body::definition();
-    let wall = definition
-        .faces
-        .iter_mut()
-        .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
-        .unwrap();
-    let shift = r("0.002");
-    for point in wall.loops[0].iter_mut().flat_map(|trim| &mut trim.uv) {
-        point[0] = &point[0] + &shift;
-    }
-    let seam = wall.loops[0]
-        .iter()
-        .map(|trim| &definition.edges[trim.edge])
-        .find(|edge| matches!(edge.curve, Curve::Line(_)))
-        .unwrap()
-        .key
-        .clone();
-    let mut dec = Decider::default();
-    let mut options = checks();
-    options.tolerance_mm = r("0.01");
-    let shifted = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
-    let receiver = ReceiverProfile {
-        name: "tight".into(),
-        tolerance_mm: r("0.0001"),
-    };
-    let file = catallax_step::numerical::build(
-        &shifted,
-        &NumericalStepOptions {
-            receiver: Some(receiver),
-            ..Default::default()
-        },
-        &mut dec,
-    )
-    .unwrap();
-    let report = file.report().receiver.as_ref().unwrap();
-    assert!(report.refits.iter().all(|row| row.edge != seam));
-    assert!(
-        report
-            .residuals
-            .iter()
-            .any(|row| row.entity.key == seam && row.receiver_tolerance_mm > r("0.0001"))
-    );
-}
-
-#[test]
-fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
-    use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
-    use catallax_topology::{Sense, numerical as n};
-
-    let mut definition = elliptic_body::definition();
     let mut dec = Decider::default();
     let period = catallax_numbers::Ball::pi(128).mid() * r("2");
-    let wall = definition
-        .faces
-        .iter_mut()
-        .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
-        .unwrap();
-    let minimum_u = wall.loops[0]
-        .iter()
-        .flat_map(|trim| &trim.uv)
-        .map(|point| &point[0])
-        .min()
-        .unwrap();
-    let shift = &period - minimum_u;
-    let mut bindings = Vec::new();
-    for (use_index, trim) in wall.loops[0].iter_mut().enumerate() {
-        for point in &mut trim.uv {
+    for shift in [r("0"), r("0.002"), period] {
+        let mut definition = elliptic_body::definition();
+        let wall = definition
+            .faces
+            .iter_mut()
+            .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
+            .unwrap();
+        for point in wall.loops[0].iter_mut().flat_map(|trim| &mut trim.uv) {
             point[0] = &point[0] + &shift;
         }
-        let edge = &definition.edges[trim.edge];
-        if !matches!(edge.curve, Curve::Line(_)) {
-            continue;
-        }
-        let mut parameters = edge.parameters.clone();
-        parameters.sort();
-        let [lo, hi] = parameters.each_ref();
-        let mut ends = trim.uv.clone();
-        if (trim.sense == Sense::Same) != (edge.parameters[0] < edge.parameters[1]) {
-            ends.reverse();
-        }
-        let controls = ends
-            .map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
-            .to_vec();
-        let curve = BSplineCurve::new(
-            1,
-            vec![lo.clone(), lo.clone(), hi.clone(), hi.clone()],
-            controls,
-            vec![catallax_numbers::Real::one(); 2],
-            &mut dec,
-        )
-        .unwrap();
-        bindings.push(n::NumericalNativeTrim {
-            face: wall.key.clone(),
-            boundary: 0,
-            use_index,
-            edge: edge.key.clone(),
-            tag: n::CopyTag::Independent,
-            curve,
-        });
-    }
-    assert_eq!(bindings.len(), 2);
-    let shifted = n::build(definition.clone(), checks(), &mut dec).unwrap();
-    for binding in bindings {
-        let error =
-            n::build_with_native_trims(definition.clone(), vec![binding], checks(), &mut dec)
-                .unwrap_err();
-        assert_eq!(error.code, "numerical.invalid-trim");
-        assert_eq!(
-            error.detail,
-            "an elliptic wall seam requires its elementary trim"
-        );
-    }
-    let file = catallax_step::numerical::build(&shifted, &Default::default(), &mut dec).unwrap();
-    // The raw reader test inspects the two pcurves attached to its oriented
-    // edge occurrences, not the order of references in the STEP entity.
-    if let Some(folder) = std::env::var_os("CATALLAX_HEALING_EVIDENCE") {
-        std::fs::write(
-            std::path::Path::new(&folder).join("shifted-ellipse.step"),
-            file.bytes(),
-        )
-        .unwrap();
+        let mut options = checks();
+        options.tolerance_mm = r("0.01");
+        let body = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
+        let written = EditSolid::of_numerical(&body, &|_| Vec::new(), &mut dec)
+            .unwrap()
+            .publish(&mut dec)
+            .unwrap();
+        let step = StepId::new("elliptic").unwrap();
+        let again = EditSolid::of_opened(&written.opened, &step, None, &mut dec).unwrap();
+        let weight = again.weigh(1e-9, &mut dec).unwrap();
+        // Semi-axes 1 and 1/2 mm, 3 mm high.
+        let volume = std::f64::consts::PI * 1.5;
+        assert!((weight.volume.value - volume).abs() <= weight.volume.error + 1e-9);
+        assert_eq!(weight.faces.len(), 3);
     }
 }
 

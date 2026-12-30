@@ -97,18 +97,22 @@ const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
-/// Whether every edge of a face lies on another one, no farther off than `near`.
-fn without_width(read: &Read<'_>, face: &Face, near: f64) -> bool {
+/// Whether every edge of a face lies on another one, as near as the two are loose. Of most
+/// faces the first place says that it does not.
+fn without_width(read: &Read<'_>, face: &Face) -> bool {
     let edges: Vec<usize> = face.loops.iter().flatten().map(|used| used.edge).collect();
-    edges.iter().all(|edge| {
+    let on_another = |edge: &usize| {
         let own = &read.solid.edges[*edge];
         let [from, to] = own.range;
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
             let p = own.curve.point(from + share * (to - from));
-            let on = |other: &usize| other != edge && read.nearest_on(*other, p).gap <= near;
-            edges.iter().any(on)
+            edges.iter().any(|other| {
+                let near = (own.tol + read.solid.edges[*other].tol).max(1e-5);
+                other != edge && read.nearest_on(*other, p).gap <= near
+            })
         })
-    })
+    };
+    !edges.is_empty() && edges.iter().all(on_another)
 }
 
 /// Reads the loops of a face without their direction. `None` where no path across the
@@ -145,18 +149,17 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     }
     let chart = read.chart(face);
     let loose = |edge: usize| read.solid.edges[edge].tol;
-    let near = read.solid.tolerance().max(1e-5);
-    let Some((left, either)) = chart.parted(&strands, &seams, &loose) else {
-        // Two edges as near each other as the solid is loose cross here and there, and no
-        // path tells the one side from the other. Between them is no face to speak of, and
-        // either way round adds nothing, where the rest of the surface is without end.
-        let flat = seams.is_empty() && !chart.open().is_empty() && without_width(read, own, near);
-        return flat.then(|| Region {
+    // Two edges as near each other as they are loose cross here and there, and what a
+    // path tells of the two sides is chance. Between them is no face to speak of, and either
+    // way round adds nothing, where the rest of the surface is without end.
+    if seams.is_empty() && !chart.open().is_empty() && without_width(read, own) {
+        return Some(Region {
             wrong: vec![false; own.loops.len()],
             either: false,
             flat: true,
         });
-    };
+    }
+    let (left, either) = chart.parted(&strands, &seams, &loose)?;
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
@@ -177,6 +180,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     // round that a writer could get wrong. One that is as near the boundary as the solid is
     // loose says nothing. Nor does one in the part that the loops leave out: a writer that
     // cuts a ball in parts may leave the vertex of its pole with any of them.
+    let near = read.solid.tolerance().max(1e-5);
     let part: BTreeSet<Side> = strands
         .iter()
         .zip(&left)

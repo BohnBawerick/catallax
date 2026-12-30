@@ -1,6 +1,6 @@
 name: cx-one-solid-check
 
-# One scratch run. The 158 parts and a nearest-point check, on one evaluator and on main.
+# One scratch run. Skins of its own, moved on one evaluator and on main.
 on:
   push:
     branches:
@@ -19,7 +19,7 @@ env:
   CARGO_BUILD_JOBS: "4"
 
 jobs:
-  feet:
+  skins:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -33,23 +33,22 @@ jobs:
         run: git fetch --no-tags origin main scratch/cx-one-evaluator-3
       - name: Keep the probe scripts
         run: cp -a tools/cx-one-solid-check "$RUNNER_TEMP/kit"
-      - name: Nearest points on main
+      - name: Build both movers
         run: |
+          mkdir -p "$RUNNER_TEMP/bins"
           git checkout -f --detach 206d5411fb31f48e8a021ecf3bfd304edbb89dd9
-          python3 "$RUNNER_TEMP/kit/add_feet.py" "$RUNNER_TEMP/kit/outside_feet_main.rs"
-          set -o pipefail
-          cargo test --locked --release -p catallax-topology --lib outside_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-main.txt" | tail -30
-      - name: Nearest points on the head
-        run: |
+          cargo build --locked --release -p catallax-topology --example move_skin
+          cp target/release/examples/move_skin "$RUNNER_TEMP/bins/main-move"
           git checkout -f --detach 4a0349901deca3c4144210bf9f479db2ef90226c
-          git clean -fdq crates
-          python3 "$RUNNER_TEMP/kit/add_feet.py" "$RUNNER_TEMP/kit/outside_feet_head.rs"
-          set -o pipefail
-          cargo test --locked --release -p catallax-topology --lib outside_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/feet-head.txt" | tail -30
+          cargo build --locked --release -p catallax-topology --example move_skin
+          cp target/release/examples/move_skin "$RUNNER_TEMP/bins/head-move"
+      - name: Move and measure
+        run: |
+          python3 -I "$RUNNER_TEMP/kit/skins.py" "$RUNNER_TEMP/bins/main-move" "$RUNNER_TEMP/bins/head-move" "$RUNNER_TEMP/skins" "$RUNNER_TEMP/skins.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: feet-local
+          name: skins-result
           path: |
-            ${{ runner.temp }}/feet-main.txt
-            ${{ runner.temp }}/feet-head.txt
+            ${{ runner.temp }}/skins.json
+            ${{ runner.temp }}/skins/*.txt

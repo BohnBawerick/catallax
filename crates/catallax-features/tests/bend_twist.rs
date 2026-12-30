@@ -565,7 +565,7 @@ fn measured(name: &str, recipe: &Recipe) {
     let (step, export) = with_operation_budget(2_000_000_000, || {
         write_fitted(body, None, &mut Decider::default())
     });
-    let step = step.unwrap();
+    step.unwrap();
     println!(
         "{name}: {} faces, build work {}, export work {}, largest tolerance {:e} mm",
         body.definition().faces.len(),

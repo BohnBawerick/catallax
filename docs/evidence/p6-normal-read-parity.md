@@ -220,6 +220,10 @@ under the same guard, then the normal read. The raw check did not run:
 With the cures, 00009392 takes 5,040,789 to open and 16,984,798 to export, and
 00009272 takes 190,623,676 to open.
 
+Both ran again with the later head `009caadd3` merged, which adds work on corners
+and on the weight of cones. Both are accepted as before. 00009392 takes 16,988,137
+to export there, and the opening work of both is the same.
+
 `5dc0affca` writes a ball about another axis where an edge goes through its
 pole, which is the case of 00005604. The work on poles reports 25 of 25 solids
 for that file. It was not run again here, and neither were the other 14.

@@ -52,7 +52,8 @@ The exports and weights at `b9df08260` with the work on poles at `5dc0affca`
 give the same picture. Without this change they reach the guard at 6,146 MiB
 with no document. With it, the document is saved at a peak of 5,174 MiB, has the
 same size as above, and the normal read accepts 20 of 20 solids. The run reaches
-the guard after that, as before.
+the guard after that, as before. With the later head `009caadd3` merged the
+peak up to the saved document is 5,186 MiB, and the rest is the same.
 
 Six other files were saved with and without the change: `00002382`, `00004710`,
 `00005235`, `00005604`, `00008265` and `00009392`. Each document is the same to

@@ -17,11 +17,18 @@
 //! saved copy and every result say it. It is no gap: the flats and their edges meet
 //! exactly now, and nothing that is told by a gap is told by it.
 
+use std::collections::BTreeSet;
+
 use catallax_numbers::Sign;
 
 use super::*;
 use crate::exact::{cross, dot, sub};
 use crate::tolerant::TolerantEdge;
+
+mod turns;
+
+/// Where each corner that moves goes, and how far that is.
+type Places = BTreeMap<usize, (Vec3, Rational)>;
 
 /// A corner this near its flats is off by rounding, in millimetres.
 const ROUNDING: f64 = 1e-6;
@@ -30,12 +37,19 @@ const ROUNDING: f64 = 1e-6;
 /// of its edges whose line misses that place. A corner stays when it would go further
 /// than the body's limit, when its flats have no one point in common, when one of its
 /// edges is not straight or has its line further away than that limit, or when an edge
-/// is so short that the move would turn it round.
+/// is so short that the move would turn it round. None goes when the body would not open
+/// again from a saved copy.
 pub(super) fn place(
     body: &mut TolerantBody,
+    file: NativeSource<'_>,
     plan: &mut Plan,
     dec: &mut Decider,
 ) -> Result<(), Error> {
+    let passed = turns::passed(body, dec)?;
+    put(body, plan, passed);
+    if entity_of(body).is_some_and(|id| file.parsed.lines_cross(id)) {
+        straighten(body, dec)?;
+    }
     let mut at = vec![(Vec::new(), true); body.vertices.len()];
     for (index, face) in body.shells.iter().flat_map(|s| &s.faces).enumerate() {
         for usage in face.loops.iter().flat_map(|bound| &bound.edges) {
@@ -51,7 +65,7 @@ pub(super) fn place(
         }
     }
     let limit = body.options.maximum_mm.to_f64_nearest();
-    let mut places = BTreeMap::new();
+    let mut places = Places::new();
     for (vertex, (faces, straight)) in at.iter().enumerate() {
         let written = &body.vertices[vertex].source.point;
         let flats: Option<Vec<_>> = faces
@@ -78,23 +92,14 @@ pub(super) fn place(
     }
     // An edge that the moves would turn round, or leave without length, or whose line
     // is too far away, keeps its corners. Then its neighbours are asked again.
-    let ends = |places: &BTreeMap<usize, (Vec3, Rational)>, [from, to]: [usize; 2]| {
+    let ends = |places: &Places, [from, to]: [usize; 2]| {
         [from, to].map(|vertex| match places.get(&vertex) {
             Some((place, _)) => place.clone(),
             None => body.vertices[vertex].source.point.clone(),
         })
     };
-    let moves = |places: &BTreeMap<usize, (Vec3, Rational)>, edge: &TolerantEdge| {
+    let moves = |places: &Places, edge: &TolerantEdge| {
         edge.vertices.iter().any(|end| places.contains_key(end))
-    };
-    // Whether a line passes a place by more than so many millimetres.
-    let misses = |curve: &Curve, place: &Vec3, by: f64| {
-        let Curve::Line(origin, along) = curve else {
-            return true;
-        };
-        let across = cross(&sub(place, origin), along);
-        let far = dot(&across, &across).to_f64_nearest();
-        far > by * by * dot(along, along).to_f64_nearest()
     };
     loop {
         let mut kept = Vec::new();
@@ -112,29 +117,146 @@ pub(super) fn place(
         }
         places.retain(|vertex, _| !kept.contains(vertex));
     }
-    let mut lines = Vec::new();
-    for (index, edge) in body.edges.iter().enumerate() {
-        if !moves(&places, edge) {
-            continue;
-        }
-        let [from, to] = ends(&places, edge.vertices);
-        if [&from, &to].map(|end| misses(&edge.curve, end, ROUNDING)) != [false; 2] {
-            let way = sub(&to, &from);
-            let way = if edge.curve_same_sense {
-                way
-            } else {
-                way.map(|value| -value)
-            };
-            lines.push((index, Curve::Line(from, way)));
+    if places.is_empty() {
+        return Ok(());
+    }
+    let moved: BTreeSet<usize> = places.keys().copied().collect();
+    let beside = |edge: &TolerantEdge| edge.vertices.iter().any(|end| moved.contains(end));
+    let corners: Vec<_> = (moved.iter())
+        .map(|vertex| (*vertex, body.vertices[*vertex].clone()))
+        .collect();
+    let edges: Vec<_> = (body.edges.iter().enumerate())
+        .filter(|(_, edge)| beside(edge))
+        .map(|(index, edge)| (index, edge.clone()))
+        .collect();
+    let changes = plan.changes.len();
+    put(body, plan, places);
+    draw(body, limit, beside);
+    if stands(body, file, dec)? {
+        return Ok(());
+    }
+    // The flats have something on the other side of its neighbour than the corners do: a
+    // slot 0.0001 mm above the floor of a pocket is above it by its corners, and below it
+    // by flats that lean by 0.001 mm. The corners hold then, with the lines between them.
+    plan.changes.truncate(changes);
+    for (vertex, written) in corners {
+        body.vertices[vertex] = written;
+    }
+    if draw(body, limit, beside) && !stands(body, file, dec)? {
+        for (edge, written) in edges {
+            body.edges[edge] = written;
         }
     }
-    for (index, line) in lines {
-        let edge = &mut body.edges[index];
-        edge.curve = line;
+    Ok(())
+}
+
+/// Whether something sure can be said of the sides of a body, as whoever opens a copy of
+/// it asks. One that is too much work to look at is taken as it is.
+fn stands(body: &TolerantBody, file: NativeSource<'_>, dec: &mut Decider) -> Result<bool, Error> {
+    if !body.closes() {
+        return Ok(true);
+    }
+    // A copy does not say of each corner how far it went, so that is no room here.
+    let mut body = body.clone();
+    for vertex in &mut body.vertices {
+        vertex.moved_mm = Rational::zero();
+    }
+    let looked = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(crate::geometry_source::WORK);
+        Ok(super::super::edit::sides_of(
+            &body,
+            file.parsed,
+            file.scale,
+            file.angles,
+            dec,
+        ))
+    });
+    match looked {
+        Ok(sides) => Ok(sides?.is_none_or(|sides| sides.unsure.is_none())),
+        Err(_) => Ok(true),
+    }
+}
+
+/// A curve that the reader can still have as the file does, if it is one of these kinds.
+/// `None` for another, and for one that whoever reads it next refuses.
+fn known(curve: &Curve, kinds: &[&str], dec: &mut Decider) -> Result<Option<Curve>, Error> {
+    let Curve::Retained(source) = curve else {
+        return Ok(Some(curve.clone()));
+    };
+    match source.curve_of(kinds, dec) {
+        Err(error @ crate::ImportRefusal::ResourceLimit) => Err(error.into()),
+        found => Ok(found.unwrap_or(None)),
+    }
+}
+
+/// Whether a line passes a place by more than so many millimetres, or is none.
+fn misses(curve: &Curve, place: &Vec3, by: f64) -> bool {
+    let Curve::Line(origin, along) = curve else {
+        return true;
+    };
+    let across = cross(&sub(place, origin), along);
+    let far = dot(&across, &across).to_f64_nearest();
+    far > by * by * dot(along, along).to_f64_nearest()
+}
+
+/// Draws those straight edges anew whose line misses one of their corners by more than
+/// rounding, and none by more than `limit`. Says whether there was one.
+fn draw(body: &mut TolerantBody, limit: f64, which: impl Fn(&TolerantEdge) -> bool) -> bool {
+    let mut any = false;
+    for edge in &mut body.edges {
+        let [from, to] = edge.vertices.map(|end| &body.vertices[end].source.point);
+        let off = |by: f64| [from, to].iter().any(|end| misses(&edge.curve, end, by));
+        if !which(edge) || !off(ROUNDING) || off(limit) || from == to {
+            continue;
+        }
+        let way = sub(to, from);
+        let way = if edge.curve_same_sense {
+            way
+        } else {
+            way.map(|value| -value)
+        };
+        edge.curve = Curve::Line(from.clone(), way);
         edge.redrawn = true;
         // It counts along the file's line.
         edge.source_range = None;
+        any = true;
     }
+    any
+}
+
+/// A body with the corners that pass each other on a circle where [`place`] puts them.
+/// `None` where there are none.
+pub(crate) fn untangled(
+    body: &TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<TolerantBody>, Error> {
+    let passed = turns::passed(body, dec)?;
+    if passed.is_empty() || parsed.recorded_tolerance(mm_per_unit).is_some() {
+        return Ok(None);
+    }
+    let mut body = body.clone();
+    for (vertex, (place, _)) in passed {
+        body.vertices[vertex].source.point = place;
+    }
+    Ok(Some(body))
+}
+
+/// Draws every straight edge from corner to corner whose line misses one of them. What it
+/// is for is no solid otherwise, so a line may miss them by more than a corner may move.
+pub(crate) fn straighten(body: &mut TolerantBody, dec: &mut Decider) -> Result<bool, Error> {
+    for edge in &mut body.edges {
+        if let Some(line) = known(&edge.curve, &["LINE"], dec)? {
+            edge.curve = line;
+        }
+    }
+    let limit = 10.0 * body.options.maximum_mm.to_f64_nearest();
+    Ok(draw(body, limit, |_| true))
+}
+
+/// Puts corners in their places and keeps how far each went.
+fn put(body: &mut TolerantBody, plan: &mut Plan, places: Places) {
     for (vertex, (place, moved)) in places {
         body.vertices[vertex].moved_mm = moved.clone();
         let source = &mut body.vertices[vertex].source;
@@ -145,7 +267,6 @@ pub(super) fn place(
             distance_upper_mm: moved.to_string(),
         });
     }
-    Ok(())
 }
 
 /// Whether a corner is off a flat by more than rounding.
@@ -166,6 +287,11 @@ fn plain(place: &Vec3) -> Option<Vec3> {
         .each_ref()
         .map(|value| Rational::from_f64_exact(value.to_f64_nearest()));
     Some([x?, y?, z?])
+}
+
+/// How far two places are apart.
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).fold(0.0, |far, i| libm::hypot(far, a[i] - b[i]))
 }
 
 /// How far two places are apart at most, with what binary64 loses in it.

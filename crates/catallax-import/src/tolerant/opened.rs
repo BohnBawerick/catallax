@@ -885,7 +885,7 @@ fn build_defined(
             error: Refusal::new(
                 "import.corner-off-its-flats",
                 format!(
-                    "the file writes a corner {far:.1e} mm from where its flats meet, so it does not say exactly what the body is"
+                    "the file writes a corner {far:.1e} mm from where its flats or its edges meet, so it does not say exactly what the body is"
                 ),
             )
             .into(),

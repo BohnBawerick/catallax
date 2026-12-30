@@ -208,11 +208,15 @@ fn reach(curve: &Curve, place: &Bounds) -> [f64; 2] {
 ///
 /// A profile that only touches the axis is on it for a way, and an edge of the
 /// face can end anywhere there. The part then ends where the edge does.
+///
+/// An axis of few digits passes the profile by. Where the face has a `corner` as far
+/// beside the axis, the profile was meant to meet it there.
 fn one_side(
     model: &Model,
     face: FaceId,
     form: &SurfaceForm,
     turn: f64,
+    corner: Option<f64>,
     dec: &mut Decider,
 ) -> Result<[f64; 2], Refusal> {
     let beside = |v: f64, to: f64| v + ((to - v) / turn).round() * turn;
@@ -225,7 +229,12 @@ fn one_side(
             [beside(a, b), b, c, d, beside(e, d)]
         })
         .collect();
-    let [_, poles] = form.poles(1e-7);
+    let [_, mut poles] = form.poles(1e-7);
+    if poles.is_empty()
+        && let Some(off) = corner
+    {
+        [_, poles] = form.poles(2.0 * off);
+    }
     let first = edges.first().map_or(0.62 * turn, |edge| edge[2]);
     let next = |up: bool| binary64::next_pole(&poles, Some(turn), first, up);
     let (Some(low), Some(high)) = (next(false), next(true)) else {
@@ -264,6 +273,29 @@ struct Side {
     range: [f64; 2],
     /// Whether it reaches the axis.
     tip: bool,
+}
+
+/// How far the furthest corner of a face is from an axis, of those that lie beside it and
+/// not on it, up to a limit.
+fn corner_beside(
+    model: &Model,
+    face: FaceId,
+    axis: &binary64::Frame,
+    limit: f64,
+    at: impl Fn(VertexId) -> V,
+) -> Option<f64> {
+    let boundaries = model.face(face).loops.iter();
+    let rows = boundaries.filter_map(|boundary| match model.loop_(*boundary) {
+        Loop::Vertex(_) => None,
+        Loop::Coedges(row) => Some(row),
+    });
+    let edges = rows.flatten().map(|c| model.edge(model.coedge(*c).edge));
+    edges
+        .flat_map(|e| [e.start, e.end])
+        .flatten()
+        .map(|v| norm(cross(sub(at(v), axis.o), axis.z)))
+        .filter(|off| *off <= limit)
+        .reduce(f64::max)
 }
 
 /// Whether a face has a corner on an axis, or all of its surface.
@@ -792,8 +824,11 @@ fn as_marked(
         let range = match (form, form.periods()[1]) {
             // The surface itself says which part of its profile it has.
             (SurfaceForm::Revolved(_, _, Some(part)), _) => Some(*part),
-            (SurfaceForm::Revolved(CurveForm::Conic(..), ..), Some(turn)) => {
-                Some(one_side(model, id, form, turn, dec)?)
+            (SurfaceForm::Revolved(CurveForm::Conic(..), axis, _), Some(turn)) => {
+                let limit = BESIDE_AXIS * place.size();
+                let at = |v| solid.vertices[vertices[&v]].p;
+                let corner = corner_beside(model, id, axis, limit, at);
+                Some(one_side(model, id, form, turn, corner, dec)?)
             }
             _ => None,
         };

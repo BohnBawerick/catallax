@@ -5844,6 +5844,174 @@ fn a_tolerant_iges_opens_again_as_its_solid() {
     }
 }
 
+/// A STEP file of an exact part turned in space, with every digit of its places and few of
+/// its directions.
+fn turned_file(steps: &[Value], turn: [f64; 4], digits: usize) -> Vec<u8> {
+    let recipe = json!({
+        "format": "catallax-recipe/6", "name": "part",
+        "result": steps.last().unwrap()["id"], "steps": steps,
+    });
+    let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+    let dec = &mut Decider::default();
+    let built = catallax_features::evaluate(&recipe, dec).unwrap();
+    let mut bytes = Vec::new();
+    let options = Default::default();
+    catallax_step::write_step(&built.model, &[built.result], &options, dec, &mut bytes).unwrap();
+    let size = turn.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let [w, x, y, z] = turn.map(|x| x / size);
+    let rows = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+    let mut out = String::new();
+    for line in String::from_utf8(bytes).unwrap().lines() {
+        let direction = line.contains("=DIRECTION(");
+        if !direction && !line.contains("=CARTESIAN_POINT(") {
+            out += line;
+            out.push('\n');
+            continue;
+        }
+        let (head, rest) = line.rsplit_once('(').unwrap();
+        let (own, tail) = rest.split_once(')').unwrap();
+        let own: Vec<f64> = own.split(',').map(|x| x.parse().unwrap()).collect();
+        let length = own.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let new = rows.map(|row| {
+            let sum: f64 = row.iter().zip(&own).map(|(a, b)| a * b).sum();
+            if direction {
+                format!("{:.digits$}", sum / length)
+            } else {
+                format!("{:?}", sum + 7.3)
+            }
+        });
+        out += &format!("{head}({}){tail}\n", new.join(","));
+    }
+    out.into_bytes()
+}
+
+/// A slot just above the floor of a pocket, one just below the top, and two pockets with
+/// next to nothing between them, in a plate turned in space. Its corners are written to
+/// every digit and its directions to four, so its flats and its lines lean from the
+/// corners by more than there is room. The corners say on which side of each other things
+/// are, and what is saved opens again.
+#[test]
+fn what_is_a_hair_apart_stays_so_whatever_its_directions_say() {
+    let block = |id: &str, at: [f64; 3], size: [f64; 3]| {
+        let text = |x: f64| format!("{x:.6}");
+        json!({"id": id, "op": "block", "size": size.map(text), "pose": {
+            "rotation": ["1", "0", "0", "0"], "translation": at.map(text)}})
+    };
+    let open = |bytes: &[u8]| {
+        let (sha, step) = (
+            catallax_import::sha256_hex(bytes),
+            StepId::new("part").unwrap(),
+        );
+        let dec = &mut Decider::default();
+        open_step(bytes, &sha, &step, Default::default(), dec).unwrap()
+    };
+    let mut moved = 0;
+    for d in [1e-6, 1e-5, 1e-4] {
+        let floor = ([10.0, 8.0, 8.0], [20.0, 14.0, 12.0]);
+        let ways = [
+            (
+                "a slot over a floor",
+                [floor, ([15.0, 0.0, 8.0 + d], [8.0, 30.0, 5.0 - d])],
+                20.0 * 14.0 * 12.0 + 8.0 * (5.0 - d) * 16.0,
+            ),
+            (
+                "a slot under the top",
+                [floor, ([15.0, 0.0, 12.0], [8.0, 30.0, 8.0 - d])],
+                20.0 * 14.0 * 12.0 + 8.0 * (8.0 - d) * 16.0,
+            ),
+            (
+                "pockets side by side",
+                [
+                    ([5.0, 5.0, 10.0], [10.0, 20.0, 10.0]),
+                    ([15.0 + d, 5.0 + d, 12.0], [10.0 - d, 20.0 - 2.0 * d, 8.0]),
+                ],
+                10.0 * 20.0 * 10.0 + (10.0 - d) * (20.0 - 2.0 * d) * 8.0,
+            ),
+        ];
+        for (name, tools, gone) in ways {
+            let mut steps = vec![block("plate", [0.0; 3], [40.0, 30.0, 20.0])];
+            for (k, (at, size)) in tools.into_iter().enumerate() {
+                let (tool, part) = (format!("tool-{k}"), steps.last().unwrap()["id"].clone());
+                steps.push(block(&tool, at, size));
+                steps.push(boolean(
+                    &format!("cut-{k}"),
+                    "subtract",
+                    part.as_str().unwrap(),
+                    &tool,
+                ));
+            }
+            for turn in [
+                [4.0, 1.0, 2.0, 3.0],
+                [5.0, 1.0, 3.0, -2.0],
+                [11.0, 0.3, -0.7, 0.9],
+            ] {
+                let name = format!("{name}, {d} mm, {turn:?}");
+                let opened = open(&turned_file(&steps, turn, 4));
+                let volume = 40.0 * 30.0 * 20.0 - gone;
+                let holds = |opened: &OpenedStep| {
+                    let of = &opened.bodies()[0];
+                    assert_eq!(of.tier(), Tier::TolerantSolid, "{name}: {of:?}");
+                    let dec = &mut Decider::default();
+                    let weight = weigh_opened(opened, 0, 1e-9, dec).unwrap().0.volume;
+                    // Its flats lean by 0.00005, over a part of 50 mm.
+                    let off = (weight.value - volume).abs();
+                    assert!(off <= weight.error && off < 10.0, "{name}: {weight:?}");
+                };
+                holds(&opened);
+                moved += opened.bodies()[0].changes().len();
+                let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+                    panic!("{name}");
+                };
+                let copy = import.export_body(body, &mut Decider::default()).unwrap();
+                holds(&open(&copy.into_bytes()));
+            }
+        }
+    }
+    // Where that leaves them on their own side, the corners go where their flats meet.
+    assert!(moved > 0);
+}
+
+/// Three quarters of a cone, 12 mm wide and 25 high, cut 0.00001 mm beside its seam. Two
+/// corners stand on its rim there, and one of them is written 0.003 mm off, past the
+/// other. The arc between them is next to nothing, and no whole turn more.
+#[test]
+fn corners_that_pass_each_other_on_a_rim_add_no_turn() {
+    let part = part(include_bytes!("fixtures/cone-corner-past-its-seam.step"));
+    let volume = std::f64::consts::PI * 144.0 * 25.0 / 3.0 * 0.75;
+    let Some(BodyView::Tolerant { import, body }) = part.opened.body(0) else {
+        panic!("{:?}", part.opened.bodies()[0]);
+    };
+    let copy = import.export_body(body, &mut Decider::default()).unwrap();
+    let copy = copy.into_bytes();
+    let dec = &mut Decider::default();
+    let (sha, step) = (
+        catallax_import::sha256_hex(&copy),
+        StepId::new("part").unwrap(),
+    );
+    let again = open_step(&copy, &sha, &step, Default::default(), dec).unwrap();
+    for opened in [&part.opened, &again] {
+        let weight = weigh_opened(opened, 0, 1e-9, dec).unwrap().0.volume;
+        let off = (weight.value - volume).abs();
+        assert!(off <= weight.error && off < 5.0, "{weight:?} for {volume}");
+    }
+}
+
 /// A U block turned in space, its corners written to every digit and the directions of
 /// its flats and edges to five. So its pocket floor leans from the floor's own corners
 /// by up to 0.0002 mm. A tool whose side goes through those corners cuts it all the same.

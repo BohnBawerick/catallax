@@ -59,6 +59,8 @@ pub(crate) struct Sides {
     pub turns: Vec<Turn>,
     /// A face of which it is not sure.
     pub unsure: Option<Unsure>,
+    /// Whether that is so only with every line drawn between its own corners.
+    pub straight: bool,
 }
 
 /// A face of which nothing sure can be said.
@@ -253,6 +255,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
             why: why.to_owned(),
             only_marks: false,
         }),
+        straight: false,
     };
     let unmarked = |face: usize, why: &str| {
         let mut sides = unsure(face, why);
@@ -384,7 +387,7 @@ pub(crate) fn settle(solid: &Solid, dec: &mut Decider) -> Result<Sides, Refusal>
     }
     Ok(Sides {
         turns,
-        unsure: None,
+        ..Sides::default()
     })
 }
 
@@ -437,7 +440,7 @@ fn as_marked(
                 loops: own.wrong.clone(),
             })
             .collect(),
-        unsure: None,
+        ..Sides::default()
     }))
 }
 

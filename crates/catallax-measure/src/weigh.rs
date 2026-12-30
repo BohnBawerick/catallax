@@ -341,6 +341,26 @@ impl face::Share {
             let k = face::FIRST + i;
             quotient(self.value[k], self.error[k], volume, 0.0, 0.0)
         });
+        // A cube as wide as the box is long from corner to corner holds the solid. An
+        // error larger than what that allows says less than the box does.
+        for (name, error, most) in [
+            ("volume", volume.error, reach.powi(3)),
+            ("area", area.error, 6.0 * reach.powi(2)),
+            (
+                "centre",
+                own.iter().map(|x| x.error).fold(0.0, f64::max),
+                reach,
+            ),
+        ] {
+            if error.is_nan() || error > most {
+                return Err(refuse(
+                    "measure.no-volume",
+                    format!(
+                        "no {name} can be given: its error is {error:.1e}, and the whole box allows no more than {most:.1e}"
+                    ),
+                ));
+            }
+        }
         // Second moments about the centre of mass (the parallel axis theorem).
         let mut second = [[Measured::default(); 3]; 3];
         for (k, (i, j)) in crate::saddle::PAIRS.into_iter().enumerate() {

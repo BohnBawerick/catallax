@@ -790,7 +790,39 @@ pub(super) fn check_volume(
 
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
 /// `None` for a body that cannot be read as a solid.
+///
+/// A line written with a direction of few digits leaves its own corners, and may then
+/// cross one that is as near to it as a slot to the edge above it. Its corners do not. So
+/// where nothing sure can be said of a body, it is asked again with its lines between
+/// their corners. Corners that pass each other on a circle are put right before anything
+/// is asked, as the reader puts them: an arc that goes round once too often makes right
+/// marks look wrong.
 pub(crate) fn sides_of(
+    body: &super::TolerantBody,
+    parsed: &crate::geometry_source::ParsedStep,
+    mm_per_unit: &Rational,
+    angles: &crate::geometry_source::AngleUnit,
+    dec: &mut Decider,
+) -> Result<Option<sides::Sides>, super::Error> {
+    let untangled = super::healing::untangled(body, parsed, mm_per_unit, dec)?;
+    let body = untangled.as_ref().unwrap_or(body);
+    let found = sides_as_drawn(body, parsed, mm_per_unit, angles, dec)?;
+    if found.as_ref().is_some_and(|sides| sides.unsure.is_some()) {
+        let mut straight = body.clone();
+        if super::healing::straighten(&mut straight, dec)?
+            && let Some(sides) = sides_as_drawn(&straight, parsed, mm_per_unit, angles, dec)?
+            && sides.unsure.is_none()
+        {
+            return Ok(Some(sides::Sides {
+                straight: true,
+                ..sides
+            }));
+        }
+    }
+    Ok(found)
+}
+
+fn sides_as_drawn(
     body: &super::TolerantBody,
     parsed: &crate::geometry_source::ParsedStep,
     mm_per_unit: &Rational,

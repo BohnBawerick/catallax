@@ -237,6 +237,42 @@ fn zero_work_refuses_transcendental_properties() {
 }
 
 #[test]
+fn a_number_whose_error_is_larger_than_the_box_is_no_answer() {
+    let mut model = Model::new();
+    let body = catallax_topology::sphere(&mut model, r(5), &Pose::identity()).unwrap();
+    let accuracy = Accuracy::default();
+    let dec = &mut Decider::default();
+    let wide = |lo: i64, hi: i64| Enclosure {
+        lo: r(lo),
+        hi: r(hi),
+    };
+    // The box is ten wide, to about a hundredth: 1000 in volume and 600 in area.
+    for (property, limit) in [
+        (surface::Property::Volume, 1000),
+        (surface::Property::Area, 600),
+    ] {
+        for (least, answers) in [(0, true), (-limit, false)] {
+            let answer = Answer::exact(wide(least, limit));
+            let whole = Whole::Body(body);
+            let kept = says_something(&model, whole, &accuracy, property, &answer, dec);
+            match kept {
+                Ok(()) => assert!(answers),
+                Err(refusal) => {
+                    assert!(!answers, "{refusal}");
+                    assert_eq!(refusal.code, "measure.budget-exhausted");
+                }
+            }
+        }
+    }
+    let volume = wide(500, 550);
+    for (far, answers) in [(5, true), (6, false)] {
+        let centre = [wide(-far, far), wide(0, 1), wide(0, 1)];
+        let kept = centre_says_something(&model, body, &volume, &centre, dec);
+        assert_eq!(kept.is_ok(), answers, "{kept:?}");
+    }
+}
+
+#[test]
 fn holes_and_void_shells_are_measured_as_built() {
     let (model, body) = crate::fixtures::void_block();
     let result = mass_properties(

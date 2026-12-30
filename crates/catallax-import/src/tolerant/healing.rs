@@ -16,6 +16,7 @@ use crate::{Curve, Placement, StepFile, Surface, Vec3};
 mod checks;
 pub(crate) mod constructed;
 mod corners;
+pub(crate) use corners::{straighten, untangled};
 mod native_sewing;
 pub(crate) mod poles;
 mod sewing;
@@ -64,7 +65,8 @@ pub enum HealingChange {
         /// Actual point displacement enclosure, in millimetres.
         distance_upper_mm: String,
     },
-    /// A corner off its flats was put where they meet.
+    /// A corner off its flats was put where they meet, or one that lay past its
+    /// neighbour where its edges meet.
     CornerPlaced {
         /// Source body.
         body: String,
@@ -405,6 +407,11 @@ pub(crate) struct NativeTopologyRepair {
 /// What the faces of a sewn body say of their marks. All that was wrong is turned.
 pub(crate) type Sided = Result<(), crate::geometry_source::UnsureSide>;
 
+/// The source entity that declares a body.
+fn entity_of(body: &TolerantBody) -> Option<crate::geometry_source::EntityId> {
+    body.name.strip_prefix('#')?.parse().ok()
+}
+
 /// Turns the faces of a body that closes only now that it is sewn, as they lie. Before,
 /// no line through it could tell ([`crate::geometry_source`]). `None` where the body is
 /// another, or it is too much work: it is then looked at when it is weighed.
@@ -415,8 +422,7 @@ fn put_right(
     dec: &mut Decider,
 ) -> Result<Option<Sided>, Error> {
     use crate::geometry_source::{UnsureSide, WORK};
-    let id = body.name.strip_prefix('#').and_then(|id| id.parse().ok());
-    if !id.is_some_and(|id| file.parsed.closes_once_sewn(id)) || !body.closes() {
+    if !entity_of(body).is_some_and(|id| file.parsed.closes_once_sewn(id)) || !body.closes() {
         return Ok(None);
     }
     let looked = catallax_numbers::capped_attempt(|| {
@@ -437,6 +443,9 @@ fn put_right(
     };
     if let Some(own) = sides.unsure {
         return Ok(Some(Err(UnsureSide::of(body, own))));
+    }
+    if sides.straight {
+        straighten(body, dec)?;
     }
     let name = body.name.clone();
     let faces = body.shells.iter_mut().flat_map(|shell| &mut shell.faces);
@@ -574,7 +583,7 @@ pub(crate) fn repair_native_topology(
     }
     // A file that records how far off its corners are is read as it was saved.
     if file.parsed.recorded_tolerance(file.scale).is_none() {
-        corners::place(&mut candidate, &mut plan, dec)?;
+        corners::place(&mut candidate, file, &mut plan, dec)?;
     }
     *stage = super::admission::NativeStage::Sewing;
     native_sewing::sew(0, &mut candidate, file, curves, &mut plan, dec)?;

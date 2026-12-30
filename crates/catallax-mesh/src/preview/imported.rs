@@ -917,6 +917,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         }
         let places = self.poles.between(nodes);
         let center = middle_of(places);
+        let own = nodes.map(|node| node.uv);
         let drawn = nodes.map(|n| mesh.positions[n.mesh]);
         // The chord and angle targets are measured on the triangle of the
         // carrier's own points at the nodes' parameters: they ask how well the
@@ -940,7 +941,8 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let sides = triangle.adjacent_edges();
         let mut off_carrier = false;
         let mut turned = false;
-        let mut worst = (0.0, center);
+        // The sample that missed most, and its place in the triangle as it is in the chart.
+        let mut worst = (0.0, center, middle_of(own));
         let mut wide = None;
         let creased = self.folds.iter().any(|folds| !folds.is_empty());
         let fold = self.fold(places, p);
@@ -1026,7 +1028,9 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             }
             off_carrier |= miss > chord;
             if miss > worst.0 {
-                worst = (miss, uv);
+                let in_chart =
+                    std::array::from_fn(|i| (0..3).map(|j| weights[j] * own[j][i]).sum());
+                worst = (miss, uv, in_chart);
             }
             if let Some(angle) = angle
                 && !thin
@@ -1048,12 +1052,16 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                 return Err(failure(BREAKS_OFF));
             }
             // Nothing but a point on a crease mends what lies across it.
-            let missed = if off_carrier { worst.1 } else { center };
-            let mut wanted = fold.unwrap_or(missed);
-            // A pole is on every line that ends there, and the triangle only at some.
-            let own = nodes.map(|node| node.uv);
-            if places != own && !holds(own, wanted) {
-                wanted = middle_of(own);
+            let (mut wanted, in_chart) = match fold {
+                Some(uv) => (uv, middle_of(own)),
+                None if off_carrier => (worst.1, worst.2),
+                None => (center, middle_of(own)),
+            };
+            // The straight way to a pole can run outside the triangle, or through one of
+            // its corners, and a point there would leave the triangle as it is.
+            let at_pole = nodes.iter().any(|node| self.poles.contains(node.mesh));
+            if at_pole && !holds(own, wanted) {
+                wanted = in_chart;
             }
             return Ok(Found::Coarse(wanted));
         }
@@ -1164,11 +1172,14 @@ impl<C: SurfaceSamples> Judge<'_, C> {
     }
 }
 
-/// Whether a place of a chart is in a triangle.
+/// Whether a place of a chart is in a triangle, and not at one of its sides.
 fn holds([a, b, c]: [Uv; 3], at: Uv) -> bool {
-    [[a, b], [b, c], [c, a]].into_iter().all(|[from, to]| {
-        (to[0] - from[0]) * (at[1] - from[1]) - (to[1] - from[1]) * (at[0] - from[0]) >= 0.0
-    })
+    let doubled =
+        |[a, b, c]: [Uv; 3]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let least = doubled([a, b, c]) / 64.0;
+    [[a, b, at], [b, c, at], [c, a, at]]
+        .into_iter()
+        .all(|part| doubled(part) > least)
 }
 
 /// The centre of a triangle of a chart.

@@ -1,0 +1,50 @@
+name: census probe linux
+
+on:
+  push:
+    branches:
+      - scratch/cx-lost-files-fix-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: census-probe-linux
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+      - name: Build main census
+        run: |
+          cp crates/catallax-features/examples/census_probe.rs "$RUNNER_TEMP/census_probe.rs"
+          git checkout -f --detach origin/main
+          cp "$RUNNER_TEMP/census_probe.rs" crates/catallax-features/examples/census_probe.rs
+          cargo build --locked --release -p catallax-features --example census_probe
+          mkdir -p "$RUNNER_TEMP/bins"
+          cp target/release/examples/census_probe "$RUNNER_TEMP/bins/main-census"
+      - name: Build head census
+        run: |
+          git checkout -f --detach origin/scratch/cx-lost-files-fix
+          cp "$RUNNER_TEMP/census_probe.rs" crates/catallax-features/examples/census_probe.rs
+          cargo build --locked --release -p catallax-features --example census_probe
+          cp target/release/examples/census_probe "$RUNNER_TEMP/bins/head-census"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: census-probes-linux
+          path: ${{ runner.temp }}/bins/*
+          if-no-files-found: error

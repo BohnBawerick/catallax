@@ -32,6 +32,10 @@ pub(super) struct Piece {
 /// The part of a side at either end where a side across it does not count as across.
 const END: f64 = 1e-6;
 
+/// How much of the way between two sides that cross tells which is nearer. The middle of
+/// a side can lie over a corner of the other, where the two are the same.
+const SURE: f64 = 1.0 / 64.0;
+
 fn ends(a: usize, b: usize) -> [usize; 2] {
     [a.min(b), a.max(b)]
 }
@@ -85,7 +89,8 @@ pub(super) fn swap_sides(
             continue;
         };
         let gain = cross.gain(middle);
-        if cross.rise.abs() <= SAME_MM || gain <= 0.0 {
+        let least = cross.rise.abs() * SURE;
+        if cross.rise.abs() <= SAME_MM || gain < -least {
             continue;
         }
         // The other triangle may have its corners on another turn of the chart.
@@ -109,7 +114,7 @@ pub(super) fn swap_sides(
         }
         dec.charge_traversal(1)?;
         let new = chart.position(uv, dec)?;
-        if gain + cross.gain(new) <= 0.0 {
+        if gain + cross.gain(new) <= least {
             continue;
         }
         gone.insert(side);

@@ -14,3 +14,5 @@ let mesh = preview_body(&filled.model, filled.body, options, dec)?;
 ```
 
 and add `.named(&filled)` where the names of the file are needed. A caller of `preview_step` opens the file first.
+
+`preview_mesh_body`, which drew exact bodies only, is gone too. `preview_body` takes the same arguments in its place. A body that the old call refused whole because one face could not be drawn is now drawn without that face, which `PreviewMesh::omitted` names with the reason: look there before a drawing is taken for a whole one.

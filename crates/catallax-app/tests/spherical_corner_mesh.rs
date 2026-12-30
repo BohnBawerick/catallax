@@ -8,7 +8,7 @@ use std::fmt::Display;
 
 use catallax_features::{Built, evaluate};
 use catallax_mesh::{
-    Mesh, MeshControl, MeshOptions, PreviewMesh, PreviewOptions, mesh_body, preview_mesh_body,
+    Mesh, MeshControl, MeshOptions, PreviewMesh, PreviewOptions, mesh_body, preview_body,
 };
 use catallax_numbers::{
     Answered, Decider, OperationWork, Rational, Refusal, with_operation_budget,
@@ -168,7 +168,7 @@ impl Part {
         let ((built, mesh), work) = with_operation_budget(REQUEST_WORK, || {
             let mut dec = Decider::default();
             let built = evaluate(&self.recipe(), &mut dec).unwrap();
-            let mesh = preview_mesh_body(&built.model, built.result, options, &mut dec);
+            let mesh = preview_body(&built.model, built.result, options, &mut dec);
             (built, mesh)
         });
         (built, mesh, work)
@@ -514,8 +514,7 @@ fn invalid_options_still_refuse_on_a_corner_part() {
             let refusal = mesh_body(&built.model, built.result, &options, &mut dec).unwrap_err();
             assert_eq!(refusal.code, "mesh.invalid-options");
             let preview = PreviewOptions::from(&options);
-            let refusal =
-                preview_mesh_body(&built.model, built.result, &preview, &mut dec).unwrap_err();
+            let refusal = preview_body(&built.model, built.result, &preview, &mut dec).unwrap_err();
             assert_eq!(refusal.code, "mesh.preview-invalid-options");
         }
     }
@@ -533,8 +532,7 @@ fn a_valid_vertex_cap_too_small_for_the_part_refuses_whole() {
         let refusal = mesh_body(&built.model, built.result, &options, &mut dec).unwrap_err();
         assert_eq!(refusal.code, "mesh.resource-limit");
         let preview = PreviewOptions::from(&options);
-        let refusal =
-            preview_mesh_body(&built.model, built.result, &preview, &mut dec).unwrap_err();
+        let refusal = preview_body(&built.model, built.result, &preview, &mut dec).unwrap_err();
         assert_eq!(refusal.code, "mesh.precision-or-budget");
     }
 }
@@ -681,7 +679,7 @@ fn the_caller_owns_the_display_work() {
         assert!(answer.is_err() && work.exhausted, "{work:?}");
         let preview = PreviewOptions::from(&options);
         let (mesh, work) = with_operation_budget(1, || {
-            preview_mesh_body(
+            preview_body(
                 &built.model,
                 built.result,
                 &preview,
@@ -724,7 +722,7 @@ fn check_repeats(options: MeshOptions) {
     let visual = PreviewOptions::from(&options);
     let preview = || {
         with_operation_budget(REQUEST_WORK, || {
-            preview_mesh_body(&built.model, built.result, &visual, &mut Decider::default())
+            preview_body(&built.model, built.result, &visual, &mut Decider::default())
         })
     };
     let (first, first_work) = preview();
@@ -966,7 +964,7 @@ fn other_three_arc_trims_are_drawn_on_their_surface() {
             mesh.is_ok_and(|mesh| !mesh.value.triangles.is_empty()),
             "{name}"
         );
-        let preview = preview_mesh_body(
+        let preview = preview_body(
             model,
             body,
             &PreviewOptions::from(&options),
@@ -1089,7 +1087,7 @@ fn pole_crossing_preview_and_small_circle_trims_keep_their_geometry() {
     let preview_options = PreviewOptions::from(&options);
     let mut model = Model::new();
     let body = pole_split_sphere(&mut model);
-    let preview = preview_mesh_body(&model, body, &preview_options, &mut Decider::default());
+    let preview = preview_body(&model, body, &preview_options, &mut Decider::default());
     let mesh = check_preview("pole split sphere", &model, body, preview);
     check_preview_surface_samples(&model, &mesh, &options.chord_tolerance);
 
@@ -1120,7 +1118,7 @@ fn pole_crossing_preview_and_small_circle_trims_keep_their_geometry() {
             .flatten()
             .all(|coordinate| *coordinate >= 0.5 - 1e-10)
     );
-    let preview = preview_mesh_body(
+    let preview = preview_body(
         &built.model,
         built.result,
         &preview_options,

@@ -13,9 +13,11 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-# What drew an opened part or read its boundary from types of its own.
+# What drew an opened part or read its boundary from types of its own, and what drew an
+# exact body by its own charts or by a grid.
 NAMES = re.compile(
     r"\b(preview_tolerant_body|preview_step|StepPreview|TolerantSkin"
+    r"|preview_mesh_body|preview_checked|shared_spline_preview"
     r"|skin_tolerant_body|skin_numerical_body|recognise_tolerant|recognise_numerical)\b"
 )
 

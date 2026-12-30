@@ -6,10 +6,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Write,
+    rc::Rc,
 };
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_shapes::binary64::CurveForm;
+use catallax_shapes::binary64::{
+    Conic, CurveForm,
+    vector::{cross, dot, length, sub},
+};
 use catallax_topology::{
     BodyId, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, TraceForm, VertexId,
 };
@@ -28,6 +32,7 @@ use super::{
     sides::Shared,
     turning::{Chord, Closure, Corner, Corners, Turning, note_edge, travelled},
 };
+use crate::float::traced_edge;
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
@@ -37,9 +42,22 @@ pub(crate) fn mm(tolerance: Option<&Tolerance>) -> f64 {
     tolerance.map_or(0.0, |tolerance| tolerance.mm().to_f64_nearest())
 }
 
+/// Where the points of an edge come from.
+enum Way<'a> {
+    /// Its curve.
+    Form(&'a CurveForm),
+    /// Points along it from its start to its end, each with its fraction of the way:
+    /// its curve is known only as where other shapes meet.
+    Traced(Rc<[(f64, P)]>),
+}
+
+/// How many times closer than the chord target an edge is traced. Its samples are taken
+/// from the chords between those points.
+const TRACED: [f64; 3] = [64.0, 8.0, 1.0];
+
 /// An edge as it is drawn.
 struct Line<'a> {
-    form: &'a CurveForm,
+    way: Way<'a>,
     /// The parameters at its start and at its end.
     range: [f64; 2],
     /// The mesh points at its ends, and where they are.
@@ -53,7 +71,7 @@ struct Line<'a> {
 
 impl Line<'_> {
     fn straight(&self) -> bool {
-        matches!(self.form, CurveForm::Line(..))
+        matches!(self.way, Way::Form(CurveForm::Line(..)))
     }
     /// The curve's parameter at a fraction of the way. Rounding does not carry it past
     /// either end.
@@ -67,11 +85,14 @@ impl Line<'_> {
             let [from, to] = self.points;
             std::array::from_fn(|axis| from[axis] + fraction * (to[axis] - from[axis]))
         } else {
-            self.form.point(self.at(fraction))
+            match &self.way {
+                Way::Form(form) => form.point(self.at(fraction)),
+                Way::Traced(points) => between(points, fraction),
+            }
         }
     }
-    /// The edge in `pieces` chords or more that keep to an eighth of the chord target,
-    /// each point by its fraction of the way.
+    /// The edge in `pieces` chords or more that keep to an eighth of the chord target
+    /// and to the angle target, each point by its fraction of the way.
     fn samples(
         &self,
         pieces: u32,
@@ -81,7 +102,17 @@ impl Line<'_> {
         if self.straight() {
             return Ok([0.0, 1.0].map(|at| (at, self.point(at))).to_vec());
         }
-        let target = options.chord_tolerance.to_f64_nearest() * 0.125;
+        let whole = options.chord_tolerance.to_f64_nearest();
+        let target = whole * 0.125;
+        // The halves of a chord turn by half of what the curve does along it. At a kink
+        // they turn however short they are, so the angle stops at the chord target.
+        let turns = |[first, last]: [P; 2], actual: P| {
+            options.angular_deviation.is_some_and(|angle| {
+                let [a, b] = [sub(actual, first), sub(last, actual)];
+                distance(first, last) > whole
+                    && libm::atan2(length(cross(a, b)), dot(a, b)) > angle * 0.5
+            })
+        };
         let points = [0.0, 0.5, 1.0].map(|at| self.point(at));
         let mut output = vec![(0.0, points[0])];
         let mut stack = vec![(0.0, 1.0, points, 0)];
@@ -93,6 +124,7 @@ impl Line<'_> {
             let coarse = depth < TURN_DEPTH && turns_far(ends, actual, quarters);
             let fine = 1 << depth >= pieces
                 && !coarse
+                && !turns(ends, actual)
                 && follows(ends, actual, quarters, target)
                 && off_chord(self.point(a + (b - a) * OUT_OF_STEP), ends) <= target;
             if fine {
@@ -115,6 +147,56 @@ impl Line<'_> {
     }
 }
 
+/// The point at a fraction of the way along a row of points.
+fn between(points: &[(f64, P)], fraction: f64) -> P {
+    let after = points.partition_point(|(at, _)| *at < fraction);
+    let [(from, a), (to, b)] =
+        [after.saturating_sub(1), after.min(points.len() - 1)].map(|at| points[at]);
+    if to <= from {
+        return b;
+    }
+    let part = (fraction - from) / (to - from);
+    std::array::from_fn(|axis| a[axis] + part * (b[axis] - a[axis]))
+}
+
+/// Points along an edge whose curve has no parameters, or whose centre is so far away
+/// that binary64 cannot follow it from there.
+fn trace_of(
+    model: &Model,
+    id: EdgeId,
+    target: f64,
+    dec: &mut Decider,
+) -> Result<Rc<[(f64, P)]>, Refusal> {
+    for closer in TRACED {
+        dec.check_deadline()?;
+        let Some(points) = traced_edge(model, id, target / closer) else {
+            continue;
+        };
+        dec.charge_work(points.len() as u64)?;
+        let mut length = 0.0;
+        let mut row = Vec::with_capacity(points.len());
+        for (at, point) in points.iter().enumerate() {
+            length += distance(points[at.saturating_sub(1)], *point);
+            row.push((length, *point));
+        }
+        if length > 0.0 {
+            row.iter_mut().for_each(|(at, _)| *at /= length);
+            return Ok(row.into());
+        }
+    }
+    Err(failure("the points of an edge cannot be found"))
+}
+
+/// Whether the centre of a circle or an ellipse is too far away for binary64 to follow
+/// the curve from there to a thousandth of the chord target.
+fn far_away(form: &CurveForm, target: f64) -> bool {
+    let CurveForm::Conic(frame, Conic::Ellipse(radii)) = form else {
+        return false;
+    };
+    let far = frame.o.iter().map(|x| x.abs()).sum::<f64>() + radii[0].max(radii[1]);
+    far * 4.0 * f64::EPSILON > target * 1e-3
+}
+
 /// An edge's samples: the fraction of the way along it, and the mesh point.
 type Row = Vec<(f64, usize)>;
 type Rows = BTreeMap<EdgeId, Row>;
@@ -134,6 +216,8 @@ struct Kept<'a> {
     /// Extra samples of each edge.
     refined: Requests,
     rows: BTreeMap<EdgeId, Vec<(f64, P)>>,
+    /// The points of the edges that have to be traced.
+    traced: BTreeMap<EdgeId, Rc<[(f64, P)]>>,
     charts: BTreeMap<FaceId, (Chart<'a>, Closure)>,
     /// The foot of each sample and how far off it is, as a search finds it.
     feet: BTreeMap<Station, (Uv, f64)>,
@@ -172,6 +256,9 @@ pub fn preview_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
     super::validate(options)?;
+    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
+        return Ok(preview.joined());
+    }
     let mut preview = finest(model, body, options, dec)?;
     for face in model.faces_of_body(body) {
         if encloses_nothing(model, face, dec)? {
@@ -349,21 +436,42 @@ fn line<'a>(
     model: &'a Model,
     id: EdgeId,
     corners: &BTreeMap<VertexId, usize>,
-    mesh: &mut PreviewMesh,
+    (mesh, traced): (&mut PreviewMesh, &mut BTreeMap<EdgeId, Rc<[(f64, P)]>>),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Line<'a>, Refusal> {
     let edge = model.edge(id);
-    let (form, mut range) = model
-        .edge_span(id, dec)?
-        .ok_or_else(|| failure("an edge has no curve with parameters"))?;
-    if edge.sense == Sense::Reversed {
+    let target = options.chord_tolerance.to_f64_nearest();
+    // A stored copy on a face goes by the parameter of the curve.
+    let copied = |id| {
+        let uses = model.coedges_of_edge(id);
+        uses.into_iter().any(|coedge| model.trace(coedge).is_some())
+    };
+    let span =
+        (model.edge_span(id, dec)?).filter(|(form, _)| !far_away(form, target) || copied(id));
+    let (way, mut range) = match span {
+        Some((form, range)) => (Way::Form(form), range),
+        None => {
+            let points = match traced.entry(id) {
+                Entry::Occupied(known) => known.get().clone(),
+                Entry::Vacant(empty) => empty.insert(trace_of(model, id, target, dec)?).clone(),
+            };
+            (Way::Traced(points), [0.0, 1.0])
+        }
+    };
+    if edge.sense == Sense::Reversed && matches!(way, Way::Form(_)) {
         range.reverse();
     }
     let cornered = edge.start.is_some() && edge.end.is_some();
     let ends = match (edge.start, edge.end) {
         (Some(start), Some(end)) => [corners[&start], corners[&end]],
-        _ => [push(mesh, form.point(range[0]), options)?; 2],
+        _ => {
+            let first = match &way {
+                Way::Form(form) => form.point(range[0]),
+                Way::Traced(points) => points[0].1,
+            };
+            [push(mesh, first, options)?; 2]
+        }
     };
     let tolerance = [edge.start, edge.end]
         .into_iter()
@@ -371,7 +479,7 @@ fn line<'a>(
         .map(|vertex| mm(model.vertex(vertex).tolerance.as_ref()))
         .fold(mm(edge.tolerance.as_ref()), f64::max);
     Ok(Line {
-        form,
+        way,
         range,
         ends,
         points: ends.map(|at| mesh.positions[at]),
@@ -616,9 +724,9 @@ fn rows_of<'a>(
     let (mut lines, mut rows) = (BTreeMap::new(), BTreeMap::new());
     for id in model.edges_of_body(body) {
         let row = kept.rows.entry(id).or_default();
-        let wanted = kept.refined.get(&id);
+        let (wanted, traced) = (kept.refined.get(&id), &mut kept.traced);
         let mut sample = |mesh: &mut PreviewMesh, dec: &mut Decider| {
-            let line = line(model, id, corners, mesh, options, dec)?;
+            let line = line(model, id, corners, (mesh, traced), options, dec)?;
             if row.is_empty() {
                 *row = line.samples(pieces.get(&id).copied().unwrap_or(1), options, dec)?;
             }

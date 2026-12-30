@@ -9,7 +9,7 @@ mod step_file;
 
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_mesh_body, preview_numerical_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, preview_body, preview_numerical_body};
 use catallax_numbers::{Decider, OperationWork, Rational, Refusal, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -666,7 +666,7 @@ fn wrong(part: &Part, opened_at: &[&str]) -> Vec<String> {
         let options = options(chord);
         let (way, found) = with_operation_budget(20_000_000, || match opened.body(0) {
             Some(BodyView::Certified { model, body }) => {
-                ("exact", seen(preview_mesh_body(model, body, &options, dec)))
+                ("exact", seen(preview_body(model, body, &options, dec)))
             }
             Some(BodyView::Tolerant { import, body }) => (
                 "body",

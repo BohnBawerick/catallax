@@ -45,7 +45,7 @@ mod planar;
 pub mod preview;
 pub use preview::{
     PreviewEdge, PreviewFace, PreviewMesh, PreviewOmission, PreviewOptions, preview_body,
-    preview_mesh_body, preview_numerical_body,
+    preview_numerical_body,
 };
 mod rational_atlas;
 mod reuse;

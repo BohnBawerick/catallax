@@ -1,7 +1,7 @@
 //! Unproved display selection, geometry and caller-owned allowance regressions.
 use std::collections::BTreeSet;
 
-use catallax_mesh::{PreviewOptions, preview_mesh_body};
+use catallax_mesh::{PreviewOptions, preview_body};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 
@@ -163,7 +163,7 @@ fn preview_coarsens_within_vertex_and_work_limits() {
         ..PreviewOptions::default()
     };
     let (result, work) = with_operation_budget(u64::MAX, || {
-        preview_mesh_body(model, body, &options, &mut Decider::default())
+        preview_body(model, body, &options, &mut Decider::default())
     });
     let coarse = result.unwrap();
     assert!(!work.exhausted);
@@ -180,12 +180,12 @@ fn preview_coarsens_within_vertex_and_work_limits() {
         }
     }
     let (result, capped) = with_operation_budget(work.used, || {
-        preview_mesh_body(model, body, &options, &mut Decider::default())
+        preview_body(model, body, &options, &mut Decider::default())
     });
     assert_eq!(result.unwrap(), coarse);
     assert!(!capped.exhausted);
     let (result, shared) = with_operation_budget(0, || {
-        preview_mesh_body(model, body, &options, &mut Decider::default())
+        preview_body(model, body, &options, &mut Decider::default())
     });
     assert!(result.is_err());
     assert!(shared.exhausted);
@@ -193,7 +193,7 @@ fn preview_coarsens_within_vertex_and_work_limits() {
         max_vertices: 4,
         ..options
     };
-    assert!(preview_mesh_body(model, body, &constrained, &mut Decider::default()).is_err());
+    assert!(preview_body(model, body, &constrained, &mut Decider::default()).is_err());
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn preview_consumes_the_existing_allowance_and_refuses_without_partial_data() {
         ..options
     };
     assert!(
-        preview_mesh_body(
+        preview_body(
             &built.model,
             built.result,
             &constrained,

@@ -355,13 +355,9 @@ fn signed_spline_prisms_preview_and_mesh_with_shared_pickable_edges() {
                 .all(|face| !face.triangles.is_empty())
         );
         assert!(mesh.value.edges.iter().all(|edge| edge.vertices.len() >= 2));
-        let preview = catallax_mesh::preview_mesh_body(
-            &model,
-            body,
-            &Default::default(),
-            &mut Decider::default(),
-        )
-        .unwrap();
+        let preview =
+            catallax_mesh::preview_body(&model, body, &Default::default(), &mut Decider::default())
+                .unwrap();
         assert_eq!(preview.faces.len(), 4);
         assert_eq!(preview.edges.len(), 6);
     }

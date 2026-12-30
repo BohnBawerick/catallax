@@ -12,7 +12,7 @@ use std::{
 
 use catallax_boolean::{Containment, classify_point};
 use catallax_features::{BuildError, Built, evaluate, evaluate_incremental};
-use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, mesh_body, preview_mesh_body};
+use catallax_mesh::{Mesh, MeshOptions, PreviewOptions, mesh_body, preview_body};
 use catallax_numbers::{
     BudgetPolicy, Decider, Outcome, Rational, Real, StrictSign, with_operation_budget,
 };
@@ -360,7 +360,7 @@ fn the_rounded_slot_meshes_closed_at_the_default_display_limits() {
         );
 
         let (preview, work) = with_operation_budget(APPLICATION_WORK, || {
-            preview_mesh_body(
+            preview_body(
                 model,
                 built.result,
                 &PreviewOptions::from(&options),

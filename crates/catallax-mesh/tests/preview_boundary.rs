@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_mesh_body};
+use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_body};
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::Surface;
@@ -29,7 +29,7 @@ fn viewed(bar: &str, tool: &str) -> (f64, usize, u64) {
     let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
     let (view, work) = with_operation_budget(20_000_000, || {
         let options = &PreviewOptions::default();
-        preview_mesh_body(&built.model, built.result, options, &mut Decider::default())
+        preview_body(&built.model, built.result, options, &mut Decider::default())
     });
     let view = view.unwrap_or_else(|refusal| panic!("{refusal:?} {work:?}"));
     let flat = view.faces.iter().filter(|face| {
@@ -109,7 +109,7 @@ fn flange(source: &str) {
     };
     let start = std::time::Instant::now();
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_mesh_body(
+        preview_body(
             &built.model,
             built.result,
             &PreviewOptions::from(&options),

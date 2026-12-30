@@ -8,7 +8,6 @@ use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense};
 
 mod edges;
 pub(crate) mod evaluate;
-pub(crate) mod grid;
 mod numerical;
 mod sections;
 pub(crate) mod spline;

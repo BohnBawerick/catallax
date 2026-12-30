@@ -68,6 +68,20 @@ pub fn measured_proved_body(
     Ok(out)
 }
 
+/// [`measured_body`] for a bend or a twist of a sound solid, whose map is one
+/// to one over it. The model's check draws no line through the body.
+pub fn measured_carried_body(
+    model: &mut Model,
+    body: BodyId,
+    edge_cap_mm: &Rational,
+    vertex_cap_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<MeasuredBody, Refusal> {
+    let out = with_tolerances(model, body, [edge_cap_mm, vertex_cap_mm], dec)?;
+    passed(model.check_tolerances_carried(out.body, dec)?)?;
+    Ok(out)
+}
+
 /// Refuses what the model's check found. Zones that take up too much of the way
 /// between two entities refuse by the name the pair rule has for it.
 fn passed(check: crate::ToleranceCheck) -> Result<(), Refusal> {

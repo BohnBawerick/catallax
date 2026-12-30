@@ -125,7 +125,7 @@ impl Model {
         body: BodyId,
         dec: &mut Decider,
     ) -> Result<ToleranceCheck, Refusal> {
-        self.check_tolerances_between(body, false, dec)
+        self.check_tolerances_between(body, false, true, dec)
     }
 
     /// [`Self::check_tolerances`] for a body whose maker has proved that no
@@ -137,13 +137,26 @@ impl Model {
         body: BodyId,
         dec: &mut Decider,
     ) -> Result<ToleranceCheck, Refusal> {
-        self.check_tolerances_between(body, true, dec)
+        self.check_tolerances_between(body, true, true, dec)
+    }
+
+    /// [`Self::check_tolerances`] for a sound solid carried through a map that
+    /// is one to one over it, which keeps what is inside it. No line is drawn
+    /// through it: on a face far narrower than it is long a line can miss
+    /// where it leaves, and refuse a solid that is sound.
+    pub(crate) fn check_tolerances_carried(
+        &mut self,
+        body: BodyId,
+        dec: &mut Decider,
+    ) -> Result<ToleranceCheck, Refusal> {
+        self.check_tolerances_between(body, false, false, dec)
     }
 
     fn check_tolerances_between(
         &mut self,
         body: BodyId,
         faces_apart: bool,
+        lines: bool,
         dec: &mut Decider,
     ) -> Result<ToleranceCheck, Refusal> {
         let mut out = ToleranceCheck {
@@ -161,7 +174,7 @@ impl Model {
                 // A line sees nothing of a face without a reading, and would
                 // blame the others. And what is wrong already is wrong along
                 // lines too.
-                if out.passed() {
+                if lines && out.passed() {
                     read.turns(&parts, &mut out, dec)?;
                 }
             }

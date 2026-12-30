@@ -107,11 +107,13 @@ pub(crate) struct HeldModel {
     vertex_keys: BTreeMap<VertexId, String>,
     edge_keys: BTreeMap<EdgeId, String>,
     face_keys: BTreeMap<FaceId, String>,
-    /// The two places each use starts and ends at, the way its loop goes, and
-    /// its tag, by face, loop and place in the loop. A warp reads them.
-    places: BTreeMap<(FaceId, usize, usize), ([[Rational; 2]; 2], CopyTag)>,
+    /// Each use by its face, loop and place in the loop. A warp reads them.
+    places: BTreeMap<(FaceId, usize, usize), Use>,
     deformation: Option<Arc<DeformBounds>>,
 }
+
+/// The two places a use starts and ends at, the way its loop goes, and its tag.
+type Use = ([[Rational; 2]; 2], CopyTag);
 
 /// The faces of each shell of each lump, by their place among a maker's faces.
 pub(crate) type Lumps = Vec<Vec<Vec<usize>>>;
@@ -261,8 +263,10 @@ pub(crate) fn build(
 pub(crate) enum Apart {
     /// The maker has proved that no face runs into another.
     Proved,
-    /// The model's own check looks for one.
-    Searched,
+    /// The faces are those of a sound solid bent or twisted by a map that is
+    /// one to one over it. The model's own check still looks for faces that
+    /// cross.
+    Carried,
 }
 
 impl Built {
@@ -280,7 +284,7 @@ impl Built {
         let vertex_cap = options.vertex_tolerance_mm.as_ref().unwrap_or(cap);
         let measure = match apart {
             Apart::Proved => catallax_topology::numerical::measured_proved_body,
-            Apart::Searched => catallax_topology::numerical::measured_body,
+            Apart::Carried => catallax_topology::numerical::measured_carried_body,
         };
         let measured = measure(&mut self.model, self.body, cap, vertex_cap, dec)?;
         let vertex_keys = self

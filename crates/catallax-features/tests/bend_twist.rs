@@ -666,3 +666,25 @@ fn a_filleted_pocket_twists_outside_the_allowance() {
         &Recipe::parse(&text.to_string()).unwrap(),
     );
 }
+
+/// A thin wall is bent or twisted as long as its two sides are farther apart
+/// than their tolerances, and refused as in every fitted body where not.
+#[test]
+fn a_thin_plate_twists_until_its_sides_touch() {
+    let twisted = |thick: &str| {
+        recipe(
+            json!({"id": "plate", "op": "block", "size": ["100", "100", thick],
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+            json!({"id": "twisted", "op": "twist", "body": "plate",
+                "axis": {"point": ["50", "50", "0"], "direction": ["1", "0", "0"]},
+                "angle": "10", "length": "100"}),
+        )
+    };
+    let (body, _) = fitted(&twisted("0.00001"));
+    assert_eq!(faces(&body).len(), 6);
+    let (outcome, work) = build(&twisted("0.0000004"));
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("a geometric refusal: {work:?}");
+    };
+    assert_eq!(refusal.code, "numerical.tolerance-pair", "{refusal:?}");
+}

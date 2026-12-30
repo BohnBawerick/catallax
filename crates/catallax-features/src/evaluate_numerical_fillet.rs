@@ -1171,12 +1171,13 @@ impl Context {
             &source.lumps,
             &source.origins,
         )?;
-        // A warp proves its fits and not that the faces stay apart.
+        // The warp is one to one over the source. Its fits are proved, and not
+        // that faces nearer than they are accurate stay apart.
         let held = built.admit(
             &warped.definition,
             eps,
             cap,
-            Apart::Searched,
+            Apart::Carried,
             Some(Arc::new(warped.bounds)),
             dec,
         )?;

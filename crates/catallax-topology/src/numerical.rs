@@ -31,7 +31,10 @@ pub use import_gap::{
     ImportGapOutcome, ImportGapRow, ImportUseReading, read_import_use, read_import_use_counted,
 };
 mod measure;
-pub use measure::{MeasuredBody, TraceAudit, audit_traces, measured_body, measured_proved_body};
+pub use measure::{
+    MeasuredBody, TraceAudit, audit_traces, measured_body, measured_carried_body,
+    measured_proved_body,
+};
 mod native;
 /// The filtered predicate of a decision with a tolerant participant
 /// (Checkpoint 2 decisions, section 4.5).

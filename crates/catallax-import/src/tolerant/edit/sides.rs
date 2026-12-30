@@ -79,6 +79,8 @@ struct Region {
     wrong: Vec<bool>,
     /// Whether the rest of the surface could be the face as well.
     either: bool,
+    /// Whether it has no width, so that no line can be drawn through it.
+    flat: bool,
 }
 
 /// What one line allows: for each of some unknowns its value, where it has one.
@@ -152,6 +154,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
         return flat.then(|| Region {
             wrong: vec![false; own.loops.len()],
             either: false,
+            flat: true,
         });
     };
     let mut wrong = Vec::with_capacity(own.loops.len());
@@ -188,6 +191,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     Some(Region {
         wrong,
         either: either && !told,
+        flat: false,
     })
 }
 
@@ -438,6 +442,7 @@ fn as_marked(
         .map(|own| Region {
             wrong: own.wrong.clone(),
             either: false,
+            flat: own.flat,
         })
         .collect();
     let lines = Lines {
@@ -668,6 +673,9 @@ impl Lines<'_> {
         {
             let own = self.owner[face].0;
             let root = self.joined.root(own).0;
+            if self.regions[own].flat {
+                continue;
+            }
             if met[face] || points > 1 && !self.regions[own].either && shells.contains(&root) {
                 continue;
             }

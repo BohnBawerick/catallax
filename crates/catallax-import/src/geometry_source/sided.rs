@@ -76,6 +76,8 @@ pub(super) struct Marks {
     /// The bodies whose edges do not close as the file writes them. What the reader sews
     /// of one may be a solid, and only then can it be told where its material is.
     open: BTreeSet<EntityId>,
+    /// The solids of which this is so only with their lines between their own corners.
+    straight: BTreeSet<EntityId>,
     /// Whether all of them were too much work.
     none_read: bool,
 }
@@ -120,6 +122,7 @@ impl Marks {
             }
             all.unread.extend(self.unread.iter().filter_map(of));
             all.open.extend(self.open.iter().filter_map(of));
+            all.straight.extend(self.straight.iter().filter_map(of));
         }
         all
     }
@@ -182,6 +185,12 @@ impl ParsedStep {
     /// yet how its faces lie.
     pub(crate) fn closes_once_sewn(&self, solid: EntityId) -> bool {
         self.source.marks.open.contains(&solid)
+    }
+
+    /// Whether the lines of a solid cross where their corners do not, so that it is a
+    /// solid only with each drawn from corner to corner.
+    pub(crate) fn lines_cross(&self, solid: EntityId) -> bool {
+        self.source.marks.straight.contains(&solid)
     }
 
     fn too_much(&self, solid: EntityId) -> bool {
@@ -262,6 +271,7 @@ impl ParsedStep {
             turned: self.source.marks.turned.clone(),
             unread: others.into_iter().map(|(id, _)| id).collect(),
             open: self.source.marks.open.clone(),
+            straight: self.source.marks.straight.clone(),
             ..Marks::default()
         };
         let mut stopped = false;
@@ -295,6 +305,9 @@ impl ParsedStep {
             if let Some(own) = sides.unsure {
                 marks.unsure.insert(id, UnsureSide::of(&body, own));
                 continue;
+            }
+            if sides.straight {
+                marks.straight.insert(id);
             }
             let faces = body.shells().iter().flat_map(|shell| &shell.faces);
             for (face, turn) in faces.zip(sides.turns) {

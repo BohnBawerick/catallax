@@ -535,19 +535,28 @@ impl RetainedGeometry {
         &self,
         dec: &mut Decider,
     ) -> Result<Option<crate::Curve>, ImportRefusal> {
+        self.curve_of(&["LINE"], dec)
+    }
+
+    /// The curve below any surface curve, where it is one of these kinds.
+    pub(crate) fn curve_of(
+        &self,
+        kinds: &[&str],
+        dec: &mut Decider,
+    ) -> Result<Option<crate::Curve>, ImportRefusal> {
         let mut entity = self.entity;
         for _ in 0..128 {
             dec.charge_work(1)
                 .map_err(|_| ImportRefusal::ResourceLimit)?;
             let node = self.source.entity(entity)?;
-            if node.parts.iter().any(|(kind, _)| kind == "LINE") {
-                return crate::recognize::source_curve(
-                    &self.source.graph,
-                    entity,
-                    &self.length_mm,
-                    dec,
-                )
-                .map(Some);
+            let kind = node.parts.iter().map(|(kind, _)| kind.as_str());
+            if let Some(kind) = kind.clone().find(|kind| kinds.contains(kind)) {
+                // The first of these reads no hyperbola.
+                let read = match kind {
+                    "HYPERBOLA" => crate::recognize::built_curve,
+                    _ => crate::recognize::source_curve,
+                };
+                return read(&self.source.graph, entity, &self.length_mm, dec).map(Some);
             }
             if !node
                 .parts
@@ -563,7 +572,7 @@ impl RetainedGeometry {
             };
             entity = parent;
         }
-        Err(malformed(self.entity, "cyclic source line wrappers"))
+        Err(malformed(self.entity, "cyclic source curve wrappers"))
     }
 
     pub(crate) fn recognized_plane(

@@ -146,6 +146,15 @@ impl SplineEdge {
         Some(self.0.nearest(place, None, false, || true)?.at.uv[0])
     }
 
+    /// The ends of the curve and the distinct knots between them.
+    pub(crate) fn breaks(&self) -> Vec<f64> {
+        let [low, high] = self.0.domain();
+        let mut breaks = self.0.breaks();
+        breaks.insert(0, low);
+        breaks.push(high);
+        breaks
+    }
+
     pub(super) fn samples(
         &self,
         ends: [Option<Xyz>; 2],

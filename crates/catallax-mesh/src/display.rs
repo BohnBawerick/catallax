@@ -48,6 +48,7 @@ pub(crate) fn rendering(
     source_marks: catallax_numbers::MarkLog,
     method: &'static str,
 ) -> DisplayMesh {
+    let mesh = mesh.joined().unwrap_or(mesh);
     let maximum_deviation = mesh
         .faces
         .iter()

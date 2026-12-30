@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use catallax_numbers::{Decider, Rational, operation_work_left};
 use catallax_shapes::binary64::{
-    Axis, Climb, Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, climb,
+    Axis, Climb, Conic, Frame, Jet, Knot, Net, Round, Strand, Tube, climb, shrunk_normal,
     vector::{V as V3, add, along, cross, dot, length as norm, scaled as scale, sub, unit},
 };
 
@@ -1164,7 +1164,14 @@ impl PlainSurface {
                     add(cross(uu, dv), cross(du, between)),
                     add(cross(between, dv), cross(du, vv)),
                 ];
-                let Some((normal, turns)) = turning(cross(du, dv), changes) else {
+                let across = cross(du, dv);
+                if let Some(normal) = shrunk_normal([u, v], surface.limits(), across, changes) {
+                    return Jet {
+                        p: along(jet.p, normal, *distance),
+                        ..jet
+                    };
+                }
+                let Some((normal, turns)) = turning(across, changes) else {
                     return jet;
                 };
                 Jet {
@@ -1998,6 +2005,38 @@ END-ISO-10303-21;
             let [target, ..] = surface.evaluate([t % 1.0, t], &mut meter);
             let found = surface.project(target, None, &mut meter);
             assert!(norm(sub(found.point, target)) < 1e-10, "at {t}");
+        }
+    }
+
+    /// A side of a surface that is all one point has no normal of its own. An offset is
+    /// as far from it there as anywhere, and keeps to it from inside.
+    #[test]
+    fn an_offset_keeps_its_distance_where_a_side_is_one_point() {
+        use catallax_shapes::binary64;
+        // A bent sail with a corner for each of two sides.
+        let across = [[0.0, 1.0], [1.0, 0.8], [2.0, 0.8], [3.0, 1.0]];
+        let points = across.iter().enumerate().flat_map(|(k, [x, z])| {
+            let wide = [0.0, 1.0, 1.5, 0.0][k];
+            [[*x, wide, *z, 1.0], [*x, -wide, *z + 0.3 * wide, 1.0]]
+        });
+        let ends = |degree: usize| [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+        let points: Vec<[f64; 4]> = points.collect();
+        let net = || Net::new([3, 1], [ends(3), ends(1)], points.clone()).unwrap();
+        let sail = || PlainSurface::new(SurfaceForm::Spline(net()), 1.0, 1.0, 4.0);
+        // The same in the one solid model.
+        let form = binary64::SurfaceForm::Spline(net(), [None; 2]);
+        let form = binary64::SurfaceForm::Offset(Box::new(form), 0.05);
+        let (sail, offset) = (sail(), sail().set_off(0.05));
+        let meter = &mut Meter::default();
+        for u in [0.0, 1.0] {
+            for v in [0.0, 0.4, 1.0] {
+                let [own, ..] = sail.evaluate([u, v], meter);
+                let [at, ..] = offset.evaluate([u, v], meter);
+                assert!((norm(sub(at, own)) - 0.05).abs() < 1e-12, "{u} {v}");
+                assert!(norm(sub(at, form.point([u, v]))) < 1e-12, "{u} {v}");
+                let [beside, ..] = offset.evaluate([(u - 1e-7f64).abs(), v], meter);
+                assert!(norm(sub(at, beside)) < 1e-5, "{u} {v}");
+            }
         }
     }
 

@@ -27,8 +27,13 @@ use catallax_shapes::binary64::vector::{
 /// the shorter of its edges: directions of three digits.
 const MEANT: f64 = 0.01;
 
-/// The angle at the axis from which two edges part there, in radians.
-const PART: f64 = 0.02;
+/// How far two edges that part at a corner miss each other there, against how far the
+/// corner is from the pole. A corner cut 0.03 mm beside it can be 0.003 mm loose, and is
+/// none of these.
+const PART: f64 = 1.0 / 3.0;
+
+/// A corner this near to a pole is on it, in millimetres.
+const ON_IT: f64 = 1e-10;
 
 /// A corner this near to a pole is put on it however its edges meet, in millimetres. No
 /// part has a feature of that size, and edges that miss each other can meet by chance.
@@ -170,7 +175,7 @@ fn meant(
     let Some(way) = surface.axis() else {
         return Ok(None);
     };
-    if surface.on_axis(at) || off > MEANT * short[0].min(short[1]) {
+    if off <= ON_IT || off > MEANT * short[0].min(short[1]) {
         return Ok(None);
     }
     // Where each edge passes the axis beside the corner.
@@ -186,9 +191,7 @@ fn meant(
         *own = sub(out, scaled(way, dot(out, way)));
     }
     let [a, b] = beside;
-    let part = off <= NOTHING
-        || norm(a).min(norm(b)) <= 1e-3 * off
-        || libm::atan2(norm(cross(a, b)), dot(a, b)).abs() > PART;
+    let part = off <= NOTHING || norm(sub(a, b)) > PART * off;
     Ok(part.then_some(spot))
 }
 
@@ -221,7 +224,8 @@ fn draw(
     let middle = curve.point(0.5 * (first + last), meter).0;
     meter.charge(dec)?;
     let near = |p: V3| norm(sub(p, middle)) <= 4.0 * off;
-    if near(scaled(add(new[0], new[1]), 0.5)) {
+    // The line of a file can be further off its own corners than they are off the pole.
+    if matches!(edge.curve, Curve::Line(..)) || near(scaled(add(new[0], new[1]), 0.5)) {
         let [Some(from), Some(to)] = new.map(exact) else {
             return Ok(None);
         };

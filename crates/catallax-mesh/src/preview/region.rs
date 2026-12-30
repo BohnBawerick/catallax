@@ -1,6 +1,7 @@
 //! One face of an approximate part, drawn from its boundary on its carrier:
 //! seams and poles opened, holes brought to the face's turn, the inside
 //! triangulated within the chord target and checked to be covered once.
+use std::collections::HashSet;
 use std::ops::Range;
 
 use catallax_numbers::{Decider, Refusal};
@@ -14,7 +15,9 @@ use super::{
         off_chord, push, seed_rectangles,
     },
     sides::Shared,
-    turning::{Chord, Closure, Corners, Frame, Part, Rim, Turning, mean_height, turn_above},
+    turning::{
+        Chord, Closure, Corner, Corners, Frame, Part, Rim, Turning, mean_height, turn_above,
+    },
     untie::untie,
 };
 use crate::{PreviewMesh, PreviewOptions};
@@ -76,11 +79,13 @@ pub(super) enum Bend {
 /// bends both ways can cross its line in the middle. Between two corners of the
 /// surface it bends smoothly, and at one it can turn: it is judged there too.
 ///
+/// Its ends can be corners of the face.
+///
 /// A chord bends as well where the parameters run unevenly along it, although it stays
 /// on its line: see [`slides`].
 pub(super) fn bends<C: SurfaceSamples>(
     surface: &Turning<'_, C>,
-    chord: [Uv; 2],
+    (chord, corners): ([Uv; 2], [Option<Corner>; 2]),
     target: f64,
     dec: &mut Decider,
 ) -> Result<Option<Bend>, Refusal> {
@@ -141,7 +146,7 @@ pub(super) fn bends<C: SurfaceSamples>(
     // meridian of its other end.
     let [from, to] = chord;
     for (end, [mut pole, other]) in [[from, to], [to, from]].into_iter().enumerate() {
-        if let Some(axis) = surface.at_pole([pole, other], dec)? {
+        if let Some(axis) = surface.at_pole([pole, other], corners[end], dec)? {
             pole[axis] = other[axis];
             return strays(
                 if end == 0 {
@@ -245,9 +250,9 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }))
     };
     let mut found = Vec::new();
-    let mut stack = vec![(chord.range, chord.uv, 0)];
-    while let Some(([a, b], ends, depth)) = stack.pop() {
-        let Some(bend) = bends(surface, ends, target, dec)? else {
+    let mut stack = vec![(chord.range, chord.uv, chord.corners, 0)];
+    while let Some(([a, b], ends, corners, depth)) = stack.pop() {
+        let Some(bend) = bends(surface, (ends, corners), target, dec)? else {
             continue;
         };
         dec.charge_work(1)?;
@@ -268,8 +273,8 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }
         found.push(at);
         if let Some(uv) = uv {
-            stack.push(([a, at], [ends[0], uv], depth + 1));
-            stack.push(([at, b], [uv, ends[1]], depth + 1));
+            stack.push(([a, at], [ends[0], uv], [corners[0], None], depth + 1));
+            stack.push(([at, b], [uv, ends[1]], [None, corners[1]], depth + 1));
         }
     }
     Ok(found)
@@ -352,7 +357,9 @@ fn outline<C: SurfaceSamples>(
     };
     let vertex = vertex.filter(|(at, _)| !on_boundary(*at));
     let turns = region.closure.periods.iter().any(Option::is_some);
-    let boundaries = surface.close(&region.boundaries, dec)?;
+    let uncut = uncut(&region.boundaries, region.closure.periods);
+    let boundaries = uncut.as_ref().unwrap_or(&region.boundaries);
+    let boundaries = surface.close(boundaries, region.corners, dec)?;
     let read = |sense: bool, dec: &mut Decider| {
         surface.read(&boundaries, sense, (vertex, region.corners), options, dec)
     };
@@ -480,6 +487,49 @@ fn outline<C: SurfaceSamples>(
     }
     gather(&mut loops, region.closure.periods, dec)?;
     Ok(Ok((loops, sense, choice)))
+}
+
+/// A face's boundaries without its cuts, where more than one of them has any.
+///
+/// A cut runs out along edges and straight back, and bounds nothing: the face is on both
+/// sides of it. One from a rim to a pole tells where the face goes round the pole. Where a
+/// hole lies over such a cut, the rim and the hole each have a part of it, both may come
+/// to the pole, and a part between them can be a boundary of its own. The face goes round
+/// the pole once all the same, and what bounds it is what is left without them.
+fn uncut(boundaries: &[Vec<Node>], periods: [Option<f64>; 2]) -> Option<Vec<Vec<Node>>> {
+    let mut parts = 0;
+    let left: Vec<Vec<Node>> = boundaries
+        .iter()
+        .map(|ring| {
+            let mut kept: Vec<Node> = Vec::with_capacity(ring.len());
+            // How far the nodes after a cut are moved, whole turns that it made at its end.
+            let mut by = [0.0; 2];
+            for node in ring {
+                let count = kept.len();
+                if count >= 2 && kept[count - 2].mesh == node.mesh {
+                    kept.pop();
+                    let from = kept[count - 2].uv;
+                    by = std::array::from_fn(|axis| {
+                        let period = periods[axis].unwrap_or(f64::INFINITY);
+                        let away = node.uv[axis] - from[axis];
+                        -(away / period).round() * periods[axis].unwrap_or(0.0)
+                    });
+                    continue;
+                }
+                let uv = [node.uv[0] + by[0], node.uv[1] + by[1]];
+                kept.push(Node { uv, ..*node });
+            }
+            // One that the boundary begins in the middle of.
+            let mut ends = 0..kept.len();
+            while ends.len() > 3 && kept[ends.start + 1].mesh == kept[ends.end - 2].mesh {
+                ends = ends.start + 1..ends.end - 1;
+            }
+            parts += usize::from(ends.len() < ring.len());
+            kept[ends].to_vec()
+        })
+        .filter(|ring| ring.len() > 3)
+        .collect();
+    (parts > 1 && !left.is_empty()).then_some(left)
 }
 
 /// Draws a face: as the part its sense flag gives where its surface has two, or
@@ -773,27 +823,43 @@ impl<C: SurfaceSamples> Even<'_, C> {
         dec: &mut Decider,
     ) -> Result<(f64, f64), Refusal> {
         const STEPS: u32 = 16;
+        const MOST: u32 = 4096;
         const ROWS: [f64; 3] = [0.25, 0.5, 0.75];
-        let mut length = 0.0;
-        let mut bow = 0.0f64;
-        for across in ROWS {
-            let mut row: Vec<P> = Vec::with_capacity(STEPS as usize + 1);
-            for step in 0..=STEPS {
-                let mut uv = [from + (to - from) * f64::from(step) / f64::from(STEPS); 2];
-                uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                row.push(self.carrier.position(uv, dec)?);
+        let mut steps = STEPS;
+        loop {
+            let mut length = 0.0;
+            let mut longer = 0.0;
+            let mut bow = 0.0f64;
+            for across in ROWS {
+                let mut at = |step: f64| {
+                    let mut uv = [from + (to - from) * step / f64::from(steps); 2];
+                    uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
+                    self.carrier.position(uv, dec)
+                };
+                let mut row: Vec<P> = Vec::with_capacity(steps as usize + 1);
+                for step in 0..=steps {
+                    row.push(at(f64::from(step))?);
+                }
+                for (step, pair) in (0..steps).zip(row.windows(2)) {
+                    let between = at(f64::from(step) + OUT_OF_STEP)?;
+                    length += distance(pair[0], pair[1]);
+                    longer += distance(pair[0], between) + distance(between, pair[1]);
+                }
+                for three in row.windows(3) {
+                    bow = bow.max(off_chord(three[1], [three[0], three[2]]));
+                }
             }
-            for pair in row.windows(2) {
-                length += distance(pair[0], pair[1]);
+            // A thread turns many times, and steps of about a turn each see a line. A
+            // place out of step with them is off that line, and finer steps follow it.
+            if longer > 1.1 * length && longer - length > chord && steps < MOST {
+                steps *= 2;
+                continue;
             }
-            for three in row.windows(3) {
-                bow = bow.max(off_chord(three[1], [three[0], three[2]]));
-            }
+            // The bow of a chord goes with the square of its length, and each of these
+            // spans two steps.
+            let chords = f64::from(steps) * 0.5 * (2.0 * bow / chord).sqrt();
+            return Ok((length / ROWS.len() as f64, chords));
         }
-        // The bow of a chord goes with the square of its length, and each of these
-        // spans two steps.
-        let chords = f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt();
-        Ok((length / ROWS.len() as f64, chords))
     }
     /// Lays a grid over the part of the chart between two corners: powers of two,
     /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
@@ -1220,9 +1286,27 @@ fn gather(
     let line = usize::from(periods[0].is_none());
     let across = 1 - line;
     let reach = span(outer, across);
+    let corners: HashSet<usize> = outer.iter().map(|node| node.mesh).collect();
     for ring in before.iter_mut().chain(after) {
-        dec.charge_traversal(outer.len() as u64)?;
-        let at = ring[0].uv;
+        dec.charge_traversal((ring.len() + outer.len()) as u64)?;
+        // A corner that the hole has in common with the outline is on neither side
+        // of it: the point asked about is the one farthest from any of them.
+        let shared: Vec<Uv> = (ring.iter())
+            .filter(|node| corners.contains(&node.mesh))
+            .map(|node| node.uv)
+            .collect();
+        let clear = |at: Uv| {
+            let away = shared
+                .iter()
+                .map(|corner| (at[0] - corner[0]).hypot(at[1] - corner[1]));
+            away.fold(f64::INFINITY, f64::min)
+        };
+        let mut at = ring[0].uv;
+        for node in &ring[1..] {
+            if clear(node.uv) > clear(at) {
+                at = node.uv;
+            }
+        }
         let mut found = None;
         for over in turns_over([at[across]; 2], reach, periods[across]) {
             let height = at[across] + over as f64 * periods[across].unwrap_or(0.0);
@@ -1730,6 +1814,63 @@ mod tests {
             })
             .sum();
         [area, whole - removed]
+    }
+
+    /// The flank of a thread: a strip 0.6 wide that goes round nearly 16 times, as in
+    /// public part 00000776. Steps of a sixteenth of it see a line.
+    #[test]
+    fn a_thread_is_stretched_by_all_its_turns() {
+        struct Flank;
+        impl SurfaceSamples for Flank {
+            fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                let [out, turn] = [1.2 + 0.6 * u, 15.7 * TAU * v];
+                Ok([out * turn.cos(), out * turn.sin(), 12.7 * v])
+            }
+            fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                unreachable!("no angle is asked for")
+            }
+        }
+        let bounds = [[0.0; 2], [1.0; 2]];
+        let even = Even::new(&Flank, bounds, [None; 2], 0.01, &mut Decider::default()).unwrap();
+        // A chord of 0.01 of sag spans 0.23 of a turn's angle: some 430 of them.
+        let chords = 1.0 / even.stretch;
+        assert!((256.0..=1024.0).contains(&chords), "{chords}");
+    }
+
+    /// A hole that touches the outline in one corner, and starts there a turn away
+    /// from its face, as those of public part 00000445 do once it is drilled.
+    #[test]
+    fn a_hole_that_starts_on_a_corner_of_the_outline_comes_to_its_turn() {
+        use std::f64::consts::FRAC_PI_2;
+        let ring = |first: usize, places: &[Uv]| -> Vec<Node> {
+            let nodes = places.iter().enumerate();
+            nodes
+                .map(|(i, &uv)| Node {
+                    uv,
+                    mesh: first + i,
+                })
+                .collect()
+        };
+        let outline = ring(
+            0,
+            &[
+                [-FRAC_PI_2, 0.0],
+                [0.7, 2.0],
+                [0.7, 9.0],
+                [-5.5, 9.0],
+                [-5.5, -9.0],
+                [0.7, -9.0],
+                [0.7, -2.0],
+            ],
+        );
+        let corner = TAU - FRAC_PI_2;
+        let mut hole = ring(10, &[[corner, 0.0], [4.2, 2.5], [4.2, -2.5]]);
+        hole[0].mesh = outline[0].mesh;
+        let mut loops = [outline, hole];
+        gather(&mut loops, [Some(TAU), None], &mut Decider::default()).unwrap();
+        for (node, u) in loops[1].iter().zip([corner, 4.2, 4.2]) {
+            assert!((node.uv[0] - (u - TAU)).abs() < 1e-12, "{:?}", node.uv);
+        }
     }
 
     /// The way through winds as far round, and round a ring as often through its

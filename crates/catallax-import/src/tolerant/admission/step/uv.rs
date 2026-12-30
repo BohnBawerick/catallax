@@ -135,6 +135,8 @@ pub(super) struct Writer<'a> {
     // The traces of each face of the body, and the faces asked of [`Self::over_a_start`].
     faces: BTreeMap<&'a str, Vec<&'a NativeTrim>>,
     over_a_start: BTreeMap<String, bool>,
+    /// What each face on a turned ball is written on ([`balls`]).
+    pub(super) balls: BTreeMap<String, u64>,
 }
 
 impl<'a> Writer<'a> {
@@ -147,6 +149,7 @@ impl<'a> Writer<'a> {
             bands: BTreeMap::new(),
             faces: BTreeMap::new(),
             over_a_start: BTreeMap::new(),
+            balls: BTreeMap::new(),
         }
     }
     /// Goes on to the next body, whose edges have these traces.
@@ -1084,6 +1087,14 @@ impl<'a> Writer<'a> {
         let mut surfaces = Vec::with_capacity(trims.len());
         let mut all_pcurves = true;
         for trim in trims {
+            if let Some(&ball) = self.balls.get(&trim.face) {
+                surfaces.push(ball);
+                for half in &mut associated {
+                    half.push(ball);
+                }
+                all_pcurves = false;
+                continue;
+            }
             let Some(surface) = builder.source_surface(&trim.face, dec)? else {
                 continue;
             };

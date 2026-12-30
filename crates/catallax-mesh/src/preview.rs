@@ -1,6 +1,10 @@
 //! Unproved display meshes. None of these records carries a geometric certificate.
 
-use std::ops::Range;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    ops::Range,
+};
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
 use catallax_topology::{BodyId, EdgeId, FaceId, Model};
@@ -12,6 +16,7 @@ mod cut;
 pub(crate) mod edges;
 mod imported;
 mod numerical;
+mod places;
 mod region;
 mod shell;
 mod sides;
@@ -161,6 +166,71 @@ impl PreviewMesh {
     }
 }
 
+impl<F: Clone + Ord + Debug, E> PreviewMesh<F, E> {
+    /// Refuses a drawing that does not close into a solid, and names the faces that are
+    /// missing or open. Ask before a drawing leaves as an STL, a 3MF or a 3D PDF.
+    ///
+    /// Every side of a triangle has another triangle on its other hand, which runs it the
+    /// other way. Corners at one place are one, whichever face lists them. A face left out
+    /// because it has no area leaves nothing open.
+    pub fn closed(&self) -> Result<(), Refusal> {
+        const NAMED: usize = 8;
+        let mut places = BTreeMap::new();
+        let place: Vec<usize> = self
+            .positions
+            .iter()
+            .map(|point| {
+                let next = places.len();
+                *places
+                    .entry(point.map(|value| (value + 0.0).to_bits()))
+                    .or_insert(next)
+            })
+            .collect();
+        let mut sides = Vec::with_capacity(self.triangles.len() * 3);
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            let [a, b, c] = triangle.vertices.map(|at| place[at]);
+            // One with two corners at one place draws nothing.
+            if a == b || b == c || c == a {
+                continue;
+            }
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                sides.push((from.min(to), from.max(to), from < to, index));
+            }
+        }
+        sides.sort_unstable();
+        let mut open = 0usize;
+        let mut faces = BTreeSet::new();
+        for side in sides.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            let forward = side.iter().filter(|side| side.2).count();
+            if 2 * forward != side.len() {
+                open += 1;
+                faces.extend(side.iter().map(|side| self.triangles[side.3].face.clone()));
+            }
+        }
+        if open == 0 && !sides.is_empty() {
+            return Ok(());
+        }
+        let missing = self.omitted.iter().filter_map(|omission| match omission {
+            PreviewOmission::Face { face, reason } if reason.code != WITHOUT_AREA => {
+                Some(format!("{face:?} is missing ({})", reason.detail))
+            }
+            _ => None,
+        });
+        let beside = faces.iter().map(|face| format!("{face:?} is open"));
+        let named: Vec<String> = missing.chain(beside).take(NAMED).collect();
+        Err(Refusal::new(
+            "mesh.preview-not-closed",
+            format!(
+                "the drawing has {open} open sides: face {}",
+                named.join(", face ")
+            ),
+        ))
+    }
+}
+
+/// Why a face without area is left out.
+pub(crate) const WITHOUT_AREA: &str = "mesh.preview-face-without-area";
+
 /// Refuses the drawing of a solid that holds less than nothing: every triangle looks into
 /// it, so it is not the solid that it is given out for. A drawing with something left out
 /// or an open side says nothing, and neither does one that is as thin as its chords.
@@ -226,7 +296,7 @@ pub fn preview_mesh_body(
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
-    preview_checked(model, body, options, dec)
+    preview_checked(model, body, options, dec).map(PreviewMesh::joined)
 }
 
 /// What a refusal says where chords of two edges of one face cross.
@@ -268,6 +338,13 @@ pub(crate) fn preview_checked(
         finer.chord_tolerance = finer.chord_tolerance.mul_pow2(-2);
         direct = draw(&finer, dec);
     }
+    if matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
+        // Chords that never part belong to edges that touch.
+        let touching = refund_on_refusal(|| numerical::of_exact(model, body, options, dec));
+        if touching.is_ok() {
+            return touching;
+        }
+    }
     direct.or_else(|direct_refusal| {
         coarsen(options, dec, |divisions, tolerance, dec| {
             crate::float::grid::build(model, body, options, divisions, tolerance, dec)
@@ -294,7 +371,7 @@ pub fn preview_numerical_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
-    numerical::preview(body, options, dec)
+    numerical::preview(body, options, dec).map(PreviewMesh::joined)
 }
 
 fn coarsen<T>(

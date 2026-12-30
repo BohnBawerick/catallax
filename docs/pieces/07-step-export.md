@@ -499,6 +499,7 @@ Directions are written as unit vectors: the exact direction divided by its exact
 | cone | `CONICAL_SURFACE('',#a,0.,semi_angle)`, placed at `apex`, axis `axis`, reference `ref_dir`, with `semi_angle = atan(slope)` in radians |
 | sphere | `SPHERICAL_SURFACE('',#a,radius)`, placed at `center`, axis `axis`, reference `ref_dir` |
 | torus | `TOROIDAL_SURFACE('',#a,major,minor)`, placed at `center`, axis `axis`, reference `ref_dir` |
+| outer sheet of a torus whose tube is wider than its core circle | `DEGENERATE_TOROIDAL_SURFACE('',#a,major,minor,.T.)`, placed as a torus; with equal written radii it is a `TOROIDAL_SURFACE` |
 | a curve whose `curve_form` is a line | `LINE('',#p,#v)` with `#p` at `origin` and `VECTOR('',#d,1.)`, `#d` along `dir` |
 | a circle form | `CIRCLE('',#a,sqrt(radius_sq))`, placed at `center`, axis `normal`, reference `ref_dir` |
 | an ellipse form | `ELLIPSE('',#a,sqrt(major_sq),sqrt(minor_sq))`, placed at `center`, axis `normal`, reference `major_dir` |

@@ -2974,7 +2974,7 @@ fn without_past(
     if solid.check_closed().is_err() {
         return Err(why);
     }
-    finish(&mut solid, dec)?;
+    finish(&mut solid, &[], dec)?;
     Ok(solid)
 }
 
@@ -3265,7 +3265,7 @@ fn lump_drafted(
     // What is written of the lump as it was, so that only the tilt tells the two
     // apart.
     let mut before = whole.clone();
-    if finish(&mut before, dec).is_err() {
+    if finish(&mut before, &[], dec).is_err() {
         before = whole.clone();
     }
     let given = Given {
@@ -3362,7 +3362,7 @@ impl Given<'_> {
         let breaks = breaks(&cycle, [read, &after], dec)?;
         let made = if breaks.faces.is_empty() {
             let mut made = cycle.solid.clone();
-            finish(&mut made, dec)?;
+            finish(&mut made, &[], dec)?;
             made
         } else {
             let walls = (0..cycle.of.len()).filter(|k| tilted.new.contains_key(&cycle.of[*k]));

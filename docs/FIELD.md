@@ -42,6 +42,22 @@ Point classification compares exact expressions in the distance. Box classificat
 
 `catallax_field::printing::mesh_plan` accepts a plan, explicit output tolerance, cell and vertex limits, and the caller's decider. It supports primitive solid cells, analytic constraint cells, certified convex planar profile extrusions and periodic beams composed by the existing Boolean tape. Other leaf definitions refuse with `field.print-coverage`; no B-rep builder is used.
 
+### Constant lattices and gyroids
+
+A body filled with one constant lattice of a named cell, or with one constant network gyroid, prints from values and not from signs (`printing/conforming.rs`). The rest of this section describes the route of all other plans: graded fields, custom cells, sheets, and bodies with surfaces other than planes, cylinders, cones, spheres and tori.
+
+A beam's distance function and a gyroid's wave function are interpolated linearly on a conforming grid of tetrahedra. The error of an interpolant goes with the square of the cell size, so the number of cells goes with the inverse of the accuracy and not with its inverse square. The grid is Tucker's reflected triangulation with its even vertices on the lattice nodes. Its faces lie on the planes that bisect the beams of a named cell, so joins between beams cost no smaller cells. A grid line that lies close to a body face parallel to the cells is moved onto it, and such faces and their edges are exact. The cells are made up to 1.7 times smaller if that brings all those faces close to a line. Any other face, a round wall or a slanted one too, is interpolated apart from the pattern and cut against it in each tetrahedron, so the rim stays sharp. Tetrahedra are bisected (Maubach) where the error bound asks for it.
+
+The beams are interpolated a little thicker, by the amount that keeps the volume of a straight beam on that grid, and less where cells are halved.
+
+The two-sided distance is proved for the body and not for the mesh. If `|F - G| <= e` for the defining function `F` and the interpolated `G`, and every point with `|F| <= e` reaches a point where `F` is lower by `e` and one where it is higher by `e` within the distance `d`, then each surface is within `d` of the other. Boxes prove this with one direction for all functions that can matter in them, and equal places in the pattern share one proof. Where the body only touches itself or its own outside, the mesh is checked to stay out of the box.
+
+Material thinner than the accuracy, or a gap that thin, may be missing from the mesh: a sliver where a beam runs along the skin of the body, or the last of a sharp edge. Every point of the mesh is still within the accuracy of the true surface. A beam that comes no deeper into the body than a quarter of the accuracy is left out whole, and so is a loose piece whose mean thickness is under half the accuracy. A minimum detail smaller than the accuracy lowers these sizes with it. A place that cannot be proved either way goes to the route below, and if that cannot prove it either, the refusal `field.print-unresolved` gives its position.
+
+The mesh is closed because it bounds a set that is cut alike from both sides of every grid face. It does not intersect itself because no vertex lies nearer to a grid vertex than a fixed share of an edge, which leaves every piece larger than binary32 rounding can turn over.
+
+### Other fields
+
 Interval classification excludes boxes proven wholly inside or outside. Primitive queries use their local frame before evaluating squared radii, avoiding cancellation from expanded world-coordinate polynomials. Beam intervals use cached coefficients and outward-rounded expanded beam bounds. The Boolean traversal skips operands that cannot change a proven result.
 
 Printing classifies primitive and analytic cell leaves only when the ordered traversal visits them. It does not dispatch a field-worker batch for each box.

@@ -214,6 +214,31 @@ fn turning<const N: usize>(v: V, changes: [V; N]) -> Option<(V, [V; N])> {
     ))
 }
 
+/// The normal of a surface at a side that is all one point, where one derivative is
+/// nothing: the one it comes to from inside. `across` is what the derivatives give and
+/// `changes` how that grows along each parameter. `None` anywhere else.
+pub fn shrunk_normal(
+    uv: Uv,
+    limits: [Option<[f64; 2]>; 2],
+    across: V,
+    changes: [V; 2],
+) -> Option<V> {
+    (0..2).find_map(|i| {
+        let [low, high] = limits[i]?;
+        let wide = Some(high - low).filter(|wide| wide.is_finite());
+        let grown = scaled(changes[i], wide.unwrap_or(1.0));
+        if length(across) > 1e-9 * length(grown) {
+            return None;
+        }
+        let inward = if uv[i] - low <= high - uv[i] {
+            1.0
+        } else {
+            -1.0
+        };
+        unit(scaled(grown, inward))
+    })
+}
+
 fn triple([x, y, z]: [&Real; 3], dec: &Decider) -> Result<V, Refusal> {
     Ok([number(x, dec)?, number(y, dec)?, number(z, dec)?])
 }
@@ -275,8 +300,8 @@ fn about(origin: V, axis: V) -> Option<Frame> {
 }
 
 /// Two sides of a spline this near are one, in millimetres: files write numbers
-/// to a few places less than that.
-const CLOSES_MM: f64 = 1e-4;
+/// to three places and more.
+pub const CLOSES_MM: f64 = 1e-3;
 
 /// The width of a spline's parameter where its two sides are one and the same
 /// curve: control for control, with weights in one proportion. Sides that are no
@@ -817,7 +842,14 @@ impl SurfaceForm {
                     add(cross(uu, dv), cross(du, between)),
                     add(cross(between, dv), cross(du, vv)),
                 ];
-                let Some((normal, turns)) = turning(cross(du, dv), changes) else {
+                let across = cross(du, dv);
+                if let Some(normal) = shrunk_normal([u, v], basis.limits(), across, changes) {
+                    return Jet {
+                        p: along(jet.p, normal, *distance),
+                        ..jet
+                    };
+                }
+                let Some((normal, turns)) = turning(across, changes) else {
                     return jet;
                 };
                 Jet {

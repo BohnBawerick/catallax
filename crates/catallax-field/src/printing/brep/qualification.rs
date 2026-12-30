@@ -290,13 +290,17 @@ pub(super) fn motion(
     triangles: &[[usize; 3]],
     dec: &Decider,
 ) -> Result<(), Refusal> {
+    let bounds = original
+        .iter()
+        .map(|p| p.map(|v| Interval::point(v).expect("finite mesh coordinate")))
+        .collect();
     certify_motion(
         encoded,
         triangles,
         dec,
         |v, i| Rational::from_f64_exact(original[v][i]).expect("finite mesh coordinate"),
         |v, i| [original[v][i]; 2],
-        None,
+        motion_filter::Filter::new(bounds, encoded),
     )
 }
 
@@ -316,7 +320,7 @@ pub(super) fn motion_rational(
         dec,
         |v, i| original[v][i].clone(),
         |v, i| [bounds[v][i].lo(), bounds[v][i].hi()],
-        Some(motion_filter::Filter::new(bounds.clone(), encoded)),
+        motion_filter::Filter::new(bounds.clone(), encoded),
     )
 }
 
@@ -326,7 +330,7 @@ fn certify_motion(
     dec: &Decider,
     point: impl Fn(usize, usize) -> Rational,
     extent: impl Fn(usize, usize) -> [f64; 2],
-    filter: Option<motion_filter::Filter>,
+    filter: motion_filter::Filter,
 ) -> Result<(), Refusal> {
     let mut positions = BTreeSet::new();
     for point in encoded {
@@ -349,7 +353,7 @@ fn certify_motion(
         .collect();
     for t in triangles {
         dec.check_deadline()?;
-        if filter.as_ref().is_some_and(|filter| filter.orientation(*t)) {
+        if filter.orientation(*t) {
             continue;
         }
         let n = cross(&sub(&p[t[1]], &p[t[0]]), &sub(&p[t[2]], &p[t[0]]));
@@ -402,10 +406,7 @@ fn certify_motion(
             pending.extend([(a, x), (a, y)]);
         } else {
             let (x, y) = (a_node.triangle, b_node.triangle);
-            if filter
-                .as_ref()
-                .is_some_and(|filter| filter.separated(triangles[x], triangles[y]))
-            {
+            if filter.separated(triangles[x], triangles[y]) {
                 continue;
             }
             if !separated(&triangles[x], &triangles[y], &p, dec)? {

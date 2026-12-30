@@ -133,6 +133,8 @@ pub(crate) struct Exporter<'a> {
     wall_context: Option<Id>,
     /// The written `ADVANCED_FACE` entities of each model face.
     written_faces: BTreeMap<FaceId, Vec<Id>>,
+    /// The axis and reference direction to write a ball with in place of its own.
+    balls: BTreeMap<SurfaceId, [Vector3; 2]>,
     pmi: Option<crate::pmi::Pmi<FaceId>>,
     /// Face colours and layers to write with the faces.
     styles: BTreeMap<FaceId, FaceStyle>,
@@ -176,6 +178,7 @@ impl<'a> Exporter<'a> {
             wall_parameters: BTreeMap::new(),
             wall_context: None,
             written_faces: BTreeMap::new(),
+            balls: BTreeMap::new(),
             pmi: None,
             styles: BTreeMap::new(),
         }
@@ -1524,6 +1527,7 @@ impl<'a> Exporter<'a> {
             .chart_state
             .as_ref()
             .is_some_and(|state| state.plan.surfaces.contains(&id));
+        let aside = self.balls.get(&id).cloned();
         let (origin, axis, reference, name, sizes) = match surface {
             Surface::Plane(s) => (&s.origin, &s.normal, &s.ref_dir, "PLANE", vec![]),
             Surface::Cylinder(s) => (
@@ -1534,13 +1538,14 @@ impl<'a> Exporter<'a> {
                 vec![s.radius()],
             ),
             Surface::Cone(s) => (&s.apex, &s.axis, &s.ref_dir, "CONICAL_SURFACE", vec![]),
-            Surface::Sphere(s) => (
-                &s.center,
-                &s.axis,
-                &s.ref_dir,
-                "SPHERICAL_SURFACE",
-                vec![s.radius.clone()],
-            ),
+            Surface::Sphere(s) => {
+                let [axis, reference] = match &aside {
+                    Some([axis, reference]) if !capture => [axis, reference],
+                    _ => [&s.axis, &s.ref_dir],
+                };
+                let sizes = vec![s.radius.clone()];
+                (&s.center, axis, reference, "SPHERICAL_SURFACE", sizes)
+            }
             Surface::Torus(s) => (
                 &s.center,
                 &s.axis,
@@ -1548,8 +1553,7 @@ impl<'a> Exporter<'a> {
                 "TOROIDAL_SURFACE",
                 vec![s.major.clone(), s.minor.clone()],
             ),
-            // Charted trims and certified complete bands stay on the regular outer sheet.
-            Surface::TorusSheet(s) if capture || self.bands.references.contains_key(&id) => (
+            Surface::TorusSheet(s) => (
                 &s.center,
                 &s.axis,
                 &s.ref_dir,
@@ -1567,12 +1571,21 @@ impl<'a> Exporter<'a> {
         let mut extent_error = placement.error.clone();
         let mut fields = vec![text("''"), placement.id.into()];
         let mut parameters = None;
+        let mut name = name;
         let mut written = Vec::with_capacity(sizes.len());
         for size in &sizes {
             let n = number::real(size, self.digits(), self.dec)?;
             base_error = &base_error + &n.error;
             written.push(n.value);
             fields.push(text(n.text));
+        }
+        // A tube wider than its core circle crosses itself on the axis, and only
+        // this name says that the outer part is meant.
+        if let (Surface::TorusSheet(_), [major, minor]) = (surface, written.as_slice())
+            && major < minor
+        {
+            name = "DEGENERATE_TOROIDAL_SURFACE";
+            fields.push(text(".T."));
         }
         if capture && !written.is_empty() {
             parameters = Some(match (surface, written.as_slice()) {
@@ -1652,6 +1665,63 @@ impl<'a> Exporter<'a> {
         };
         self.surfaces.insert(id, geometry);
         Ok(())
+    }
+
+    /// The directions to write a ball with when a ring of one or two edges of a face has a
+    /// corner on its pole. Such a ring goes from one side of the parameters to the other and
+    /// comes back along the pole, so OpenCASCADE takes what it cuts off for the face. A ball
+    /// is the same about every axis, and about one that no such corner is on the ring closes
+    /// in the parameters. A ring of more edges has one along a meridian, and is read right.
+    fn turned_ball(
+        &self,
+        face: &catallax_topology::Face,
+        written: &Topology,
+    ) -> Option<[Vector3; 2]> {
+        let Surface::Sphere(ball) = self.model.geom().surface(face.surface) else {
+            return None;
+        };
+        let unit = |[x, y, z]: [f64; 3]| {
+            let long = (x * x + y * y + z * z).sqrt();
+            [x / long, y / long, z / long]
+        };
+        let centre = [&ball.center.x, &ball.center.y, &ball.center.z].map(Real::to_f64);
+        let mut corners = Vec::new();
+        for ring in &face.loops {
+            let Loop::Coedges(coedges) = self.model.loop_(*ring) else {
+                continue;
+            };
+            if coedges.len() > 2 {
+                continue;
+            }
+            for coedge in coedges {
+                let edge = self.model.coedge(*coedge).edge;
+                let ends = [self.model.edge(edge).start, self.model.edge(edge).end];
+                let ends = ends.into_iter().flatten();
+                // The writer gives an edge that is a whole ring its corner.
+                let ends = (ends.filter_map(|corner| written.vertices.get(&corner)))
+                    .chain(written.ring_vertices.get(&edge));
+                for corner in ends {
+                    let place = (corner.point.xyz.each_ref()).map(|n| n.value.to_f64_nearest());
+                    corners.push(unit(std::array::from_fn(|i| place[i] - centre[i])));
+                }
+            }
+        }
+        let on = |axis: &Vector3| {
+            let axis = unit([&axis.x, &axis.y, &axis.z].map(Real::to_f64));
+            corners.iter().any(|corner| {
+                let along: f64 = (0..3).map(|i| corner[i] * axis[i]).sum();
+                let off = |i: usize| corner[i] - along * axis[i];
+                off(0).abs().max(off(1).abs()).max(off(2).abs()) <= 1e-6
+            })
+        };
+        if !on(&ball.axis) {
+            return None;
+        }
+        let across = ball.axis.cross(&ball.ref_dir);
+        [&ball.ref_dir, &across]
+            .into_iter()
+            .find(|axis| !on(axis))
+            .map(|axis| [axis.clone(), ball.axis.clone()])
     }
 
     fn origin_bounds(&mut self, point: &Point3) -> Result<Bounds, Refusal> {
@@ -1814,6 +1884,9 @@ impl<'a> Exporter<'a> {
                 "FACE_BOUND",
                 vec![text("''"), loop_entity.into(), boolean(same)],
             ));
+        }
+        if let Some(turned) = self.turned_ball(&face, topology) {
+            self.balls.insert(face.surface, turned);
         }
         self.surface(face.surface)?;
         let surface = &self.surfaces[&face.surface];

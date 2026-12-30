@@ -214,7 +214,7 @@ fn halves_of_lump(
         out[1].faces.push(face);
     }
     for half in &mut out {
-        finish(half, dec)?;
+        finish(half, &[body, sheet], dec)?;
         tight(half, [body, sheet], &cuts.work)?;
     }
     Ok(out)

@@ -257,7 +257,7 @@ pub(super) fn fill(
 
 /// How far healing took each edge and corner from the file's own: whether it is an edge,
 /// and its name.
-fn healed(body: &TolerantBody) -> BTreeMap<(bool, &str), f64> {
+pub(super) fn healed(body: &TolerantBody) -> BTreeMap<(bool, &str), f64> {
     let mut far = BTreeMap::new();
     for change in &body.changes {
         let key = match &change.entity {

@@ -1,6 +1,6 @@
 name: cx-one-solid-check
 
-# One scratch run. Thin faces on large parts, on the width fix and on main.
+# One scratch run. Thin faces on large parts, on main and on the head with the old fixed width.
 on:
   push:
     branches:
@@ -48,6 +48,7 @@ jobs:
       - name: Build the head probe
         run: |
           git checkout -f --detach a249328492cbc8fdba37701627cbca03697b7372
+          python3 "$RUNNER_TEMP/kit/old_width.py"
           python3 "$RUNNER_TEMP/kit/apply_iges.py" crates/catallax-features/examples/guard_probe.rs
           cargo build --locked --release -p catallax-features --example guard_probe
           cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/head-probe"
@@ -64,7 +65,7 @@ jobs:
             a249328492cbc8fdba37701627cbca03697b7372
       - uses: actions/upload-artifact@v4
         with:
-          name: thin-result
+          name: thin-oldwidth-result
           path: |
             ${{ runner.temp }}/result.json
             ${{ runner.temp }}/answers.jsonl

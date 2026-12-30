@@ -2562,14 +2562,15 @@ fn a_round_says_where_its_body_touches_itself() {
 fn an_unchanged_import_keeps_its_bodies_and_names() {
     for (which, bytes, edges) in [("numerical", NUMERICAL, 15), ("sampled", SAMPLED, 16)] {
         let result = part(bytes).tolerant(which, &[]);
-        assert_eq!(result.views().count(), 1, "{which}");
-        assert_eq!(result.counts()[..3], [1, 1, 7], "{which}");
-        let named = if result.bodies().next().is_some() {
-            edges
-        } else {
-            0
-        };
-        assert_eq!(result.edge_names().count(), named, "{which}");
+        assert_eq!(result.opened().bodies().len(), 1, "{which}");
+        let solid = result.opened().solid(0, &mut Decider::default()).unwrap();
+        let counts = solid.model.counts(solid.body);
+        assert_eq!(
+            (counts.lumps, counts.shells, counts.faces),
+            (1, 1, 7),
+            "{which}"
+        );
+        assert_eq!(solid.edges.len(), edges, "{which}");
         assert_eq!(result.face_origins().len(), 7, "{which}");
     }
     // A ball on a block is written in parts, which open as one face.

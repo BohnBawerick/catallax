@@ -333,7 +333,7 @@ fn torn_sheet(step: f64, lift: f64) -> Vec<u8> {
     {
         for (side, y) in [0.0, 3.0].into_iter().enumerate() {
             point(50 + 2 * row + side, x, y, z - lift);
-            if x == 1.0 {
+            if matches!(row, 1 | 2) {
                 point(38 + 2 * row + side, x, y, z);
             }
         }

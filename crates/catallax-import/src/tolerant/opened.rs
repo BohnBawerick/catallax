@@ -140,6 +140,10 @@ impl BodyOutcome {
     pub fn moved(&self) -> &[crate::FaceTolerance] {
         &self.moved
     }
+    /// Whether only surfaces could be read, with no solid or sheet made of them.
+    pub fn is_loose(&self) -> bool {
+        matches!(self.storage, Storage::Source)
+    }
     pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
         self.repaired_faces.as_ref()
     }
@@ -449,6 +453,15 @@ impl OpenedStep {
             None => self.filled_from_source(index, stated.as_ref(), dec),
         })?;
         Ok(kept.get_or_init(|| Arc::new(made)))
+    }
+
+    /// The model a body was built and proved exactly in, and where in it. `None` for a
+    /// body that is not exact. [`Self::solid`] gives any body.
+    pub fn exact(&self, index: usize) -> Option<(&Model, BodyId)> {
+        match &self.bodies.get(index)?.storage {
+            Storage::Certified { model, body } => Some((model, *body)),
+            Storage::Tolerant(_) | Storage::Source => None,
+        }
     }
 
     /// A body as its file declares it, before any repair.

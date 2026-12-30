@@ -38,8 +38,18 @@ fn surface_corners(surface: &SurfaceForm, axis: usize) -> Vec<f64> {
     }
 }
 
-/// A surface as it was before any part of it was set off, if one was. Only then can it
-/// break off along a line.
+/// Whether any part of a surface was set off. Only then can it break off along a line.
+fn is_set_off(surface: &SurfaceForm) -> bool {
+    match surface {
+        SurfaceForm::Offset(..) => true,
+        SurfaceForm::Extruded(profile, _) | SurfaceForm::Revolved(profile, ..) => {
+            matches!(profile, CurveForm::Offset(..))
+        }
+        SurfaceForm::Round(..) | SurfaceForm::Spline(..) => false,
+    }
+}
+
+/// A surface as it was before any part of it was set off, if one was.
 fn without_offset(surface: &SurfaceForm) -> Option<SurfaceForm> {
     fn curve(set_off: &CurveForm) -> Option<CurveForm> {
         match set_off {
@@ -254,7 +264,11 @@ impl SurfaceSamples for Chart<'_> {
         surface_corners(&self.form, axis)
     }
     fn breaks(&self, axis: usize) -> Vec<f64> {
-        without_offset(&self.form).map_or(Vec::new(), |basis| surface_corners(&basis, axis))
+        if is_set_off(&self.form) {
+            surface_corners(&self.form, axis)
+        } else {
+            Vec::new()
+        }
     }
     fn bridge(&self, axis: usize, own: [f64; 2], across: [f64; 2]) -> bool {
         let Some(basis) = without_offset(&self.form) else {

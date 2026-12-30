@@ -43,8 +43,9 @@ pub(super) struct Bridged<'a, C> {
 
 /// A share of a chart that shows nothing of a drawing.
 const BESIDE: f64 = 1.0 / (1u64 << 30) as f64;
-/// How much of a chart a foot can be off its place, with room.
-const NEAR: f64 = 1e-6;
+/// How much of a chart the foot of a point on a line can be off it: a search ends within
+/// about a quarter of this.
+const NEAR: f64 = 1.0 / (1u64 << 28) as f64;
 /// The least share of its chart that a strip gets.
 const NARROW: f64 = 1.0 / 1024.0;
 
@@ -312,8 +313,15 @@ impl<'a, C: SurfaceSamples> Bridged<'a, C> {
             let place = |own: f64| from + (to - from) * (own / length);
             lengths.into_iter().map(|own| [place(own); 2]).collect()
         } else {
-            let after = std::iter::repeat_n([to; 2], row.len() - 1);
-            std::iter::once([from, to]).chain(after).collect()
+            // They are apart by nothing that could tell where each belongs.
+            #[expect(clippy::cast_precision_loss)]
+            let part = |i: usize| i as f64 / (row.len() - 1) as f64;
+            match row.len() {
+                1 => vec![[from, to]],
+                count => (0..count)
+                    .map(|i| [from + (to - from) * part(i); 2])
+                    .collect(),
+            }
         })
     }
 }

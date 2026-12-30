@@ -278,6 +278,10 @@ pub(super) fn straightened<C: SurfaceSamples>(
             carrier.position(ends[0], dec)?,
             carrier.position(ends[1], dec)?,
         ];
+        // A piece over a line where the surface breaks off is off it however short.
+        if distance(places[0], places[1]) <= target && breaks_off(surface, ends) {
+            continue;
+        }
         let apart = |uv: Uv, dec: &mut Decider| -> Result<bool, Refusal> {
             let at = carrier.position(uv, dec)?;
             Ok(places.iter().all(|end| distance(*end, at) > SAME_MM))
@@ -306,6 +310,16 @@ pub(super) fn straightened<C: SurfaceSamples>(
         }
     }
     Ok(found)
+}
+
+/// Whether a chord goes over a line where the surface can break off.
+fn breaks_off<C: SurfaceSamples>(surface: &Turning<'_, C>, [from, to]: [Uv; 2]) -> bool {
+    (0..2).any(|axis| {
+        let onto = [from[axis].min(to[axis]), from[axis].max(to[axis])];
+        let period = surface.closure.periods[axis];
+        (surface.carrier.breaks(axis).into_iter())
+            .any(|place| !turns_over([place; 2], onto, period).is_empty())
+    })
 }
 
 /// Where an edge comes to a place along one axis of a chart between two of its points

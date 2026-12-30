@@ -437,13 +437,14 @@ fn referenced(text: &str) -> Vec<u64> {
     out
 }
 
-/// A sliver face on a body from 10 mm to 1000 mm still leaves the weight of the body.
+/// A sliver face on a body from 10 mm to 1000 mm, narrow enough to have no width under
+/// the old micrometre, still leaves the weight of the body.
 #[test]
 fn a_sliver_face_on_a_large_body_leaves_its_weight() {
     for side in [10.0_f64, 100.0, 1000.0] {
         let (lx, ly, lz) = (side, 0.5 * side, 0.5 * side);
         let known = lx * ly * lz;
-        let text = wavy_block(lx, ly, lz, 1e-4 * lx);
+        let text = wavy_block(lx, ly, lz, 0.001);
         weighed(&format!("sized sliver on {side} mm"), &text, 0, known);
     }
     for amp in [0.00016_f64, 0.001] {
@@ -477,7 +478,7 @@ fn a_wide_part_with_one_bound_wrong_still_weighs() {
 #[test]
 fn a_tiny_body_beside_a_large_body_keeps_both_weights() {
     let up = json!({"rotation": ["1", "0", "0", "0"], "translation": ["200", "0", "0"]});
-    let sliver = wavy_block(100.0, 50.0, 50.0, 0.01);
+    let sliver = wavy_block(100.0, 50.0, 50.0, 0.001);
     let large = 100.0 * 50.0 * 50.0;
     for short in [0.0001_f64, 0.01] {
         let s = number(short);

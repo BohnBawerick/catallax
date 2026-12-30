@@ -93,14 +93,18 @@ pub(super) fn swap_sides(
         {
             continue;
         }
-        // Three points of the boundary in a row make no triangle. Where the face runs out
-        // flat on its neighbour, it would lie in the neighbour itself.
+        // Three points of the boundary in a row make no triangle where there was none. Where
+        // the face runs out flat on its neighbour, it would lie in the neighbour itself.
         let outer = |from: Corner, to: Corner| {
             sides
                 .get(&ends(from.mesh, to.mesh))
                 .is_some_and(|places| places.len() == 1)
         };
-        if [a, b].iter().any(|end| outer(c, *end) && outer(*end, d)) {
+        let row = |ends: [Corner; 2], tips: [Corner; 2]| {
+            tips.iter()
+                .any(|tip| outer(ends[0], *tip) && outer(*tip, ends[1]))
+        };
+        if row([c, d], [a, b]) && !row([a, b], [c, d]) {
             continue;
         }
         let Some(crossing) = Crossing::of([[a, b], [c, d]].map(|side| side.map(|end| end.at)))

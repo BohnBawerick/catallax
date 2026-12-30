@@ -1,12 +1,12 @@
 //! A surface with where it closes and ends, and the feet of an edge's points on it.
 use catallax_numbers::{Decider, Refusal};
-use catallax_shapes::binary64::{Climb, CurveForm, SurfaceForm};
+use catallax_shapes::binary64::{CurveForm, SurfaceForm};
 use catallax_topology::face_region;
 
 use super::{
     imported::SurfaceSamples,
-    region::{Limits, failure},
-    turning::closes,
+    region::{Limits, distance, failure},
+    turning::gap_of_ends,
 };
 
 type P = [f64; 3];
@@ -49,12 +49,12 @@ pub(crate) struct Chart<'a> {
 }
 
 impl<'a> Chart<'a> {
-    /// For a face whose edges and corners are known to a tolerance, and go through
-    /// these points.
+    /// For a face whose edges and corners are known to a tolerance, with the points that
+    /// each edge goes through.
     pub fn new(
         form: &'a SurfaceForm,
         tolerance: f64,
-        points: impl IntoIterator<Item = P>,
+        edges: &[Vec<P>],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let limits = form
@@ -64,20 +64,57 @@ impl<'a> Chart<'a> {
             form,
             seams: [None; 2],
             limits,
-            region: face_region(form, [None; 2], points),
+            region: face_region(form, [None; 2], edges.iter().flatten().copied()),
         };
         let mut seams = [None; 2];
         for (axis, seam) in seams.iter_mut().enumerate() {
             *seam = match (form.periods()[axis], limits[axis]) {
                 (Some(period), range) => Some([range.map_or(0.0, |[low, _]| low), period]),
-                (None, Some([low, high])) if closes(&chart, (axis, limits), tolerance, dec)? => {
-                    Some([low, high - low])
+                (None, Some([low, high])) => {
+                    match gap_of_ends(&chart, (axis, limits), tolerance, dec)? {
+                        Some(gap) if gap <= SAME_MM || !chart.slit(axis, edges, dec)? => {
+                            Some([low, high - low])
+                        }
+                        _ => None,
+                    }
                 }
                 _ => None,
             };
         }
         chart.seams = seams;
         Ok(chart)
+    }
+    /// Whether the two ends of a parameter, which nearly meet, are the two sides of a slit:
+    /// the face has an edge along each of them, and not one that both share.
+    fn slit(&self, axis: usize, edges: &[Vec<P>], dec: &mut Decider) -> Result<bool, Refusal> {
+        let Some(ends) = self.limits[axis] else {
+            return Ok(false);
+        };
+        let mut along = [false; 2];
+        for edge in edges {
+            // Which end the edge has left. One that leaves both goes over the surface.
+            let (mut left, mut near) = ([false; 2], None);
+            for point in edge {
+                let (uv, _) = self.foot(*point, near, SAME_MM, dec)?;
+                near = Some(uv);
+                let [low, high] = ends.map(|end| {
+                    let mut at = uv;
+                    at[axis] = end;
+                    self.form.point(at)
+                });
+                // Where the two meet, as at a pole, a point is on both.
+                let off = (distance(low, high) / 4.0).max(SAME_MM);
+                left[0] |= distance(*point, low) > off;
+                left[1] |= distance(*point, high) > off;
+                if left == [true; 2] {
+                    break;
+                }
+            }
+            if left[0] != left[1] {
+                along[usize::from(left[0])] = true;
+            }
+        }
+        Ok(along == [true; 2])
     }
     pub fn periods(&self) -> [Option<f64>; 2] {
         self.seams.map(|seam| seam.map(|[_, width]| width))
@@ -144,9 +181,7 @@ impl<'a> Chart<'a> {
         };
         let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
         let found = match beside {
-            Some(by) if by.settled && by.gap <= missed => {
-                Some(self.over_seams(by, target, &mut pay))
-            }
+            Some(by) if by.settled && by.gap <= missed => Some(by),
             _ => self
                 .form
                 .nearest(self.region, target, near, &mut pay)
@@ -160,32 +195,6 @@ impl<'a> Chart<'a> {
             .map(|at| (at.uv, at.gap))
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
-    }
-
-    /// A foot at an end of a surface whose two ends meet only within the tolerance, or the
-    /// foot at the other end where that is nearer. Steps never go from the one to the other.
-    fn over_seams(&self, foot: Climb, target: P, mut pay: impl FnMut() -> bool) -> Climb {
-        let mut best = foot;
-        for axis in 0..2 {
-            let (Some([low, width]), None) = (self.seams[axis], self.form.periods()[axis]) else {
-                continue;
-            };
-            let high = low + width;
-            let mut other = best.uv;
-            other[axis] = match best.uv[axis] {
-                at if at <= low => high,
-                at if at >= high => low,
-                _ => continue,
-            };
-            if best.gap > SAME_MM
-                && let Some(by) = self.form.nearest_by(other, target, &mut pay)
-                && by.settled
-                && by.gap < best.gap
-            {
-                best = by;
-            }
-        }
-        best
     }
 }
 

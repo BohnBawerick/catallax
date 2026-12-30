@@ -1079,9 +1079,12 @@ fn once<'a>(
             let chord = options.chord_tolerance.to_f64_nearest();
             let mut fresh = None;
             if !kept.charts.contains_key(face) {
-                let points = walks.iter().flatten().flat_map(|usage| usage.row);
-                let points = points.map(|(_, at)| mesh.positions[*at]);
-                fresh = Some(Chart::new(form, recorded, points, dec)?);
+                let points = |usage: &Use<'_, '_>| {
+                    let row = usage.row.iter();
+                    row.map(|(_, at)| mesh.positions[*at]).collect()
+                };
+                let edges: Vec<Vec<P>> = walks.iter().flatten().map(points).collect();
+                fresh = Some(Chart::new(form, recorded, &edges, dec)?);
             }
             for uses in &walks {
                 let chart = fresh.as_ref().unwrap_or_else(|| &kept.charts[face].0);

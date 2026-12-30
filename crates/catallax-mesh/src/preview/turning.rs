@@ -1578,12 +1578,22 @@ impl<C: SurfaceSamples> Turning<'_, C> {
 /// those ends, and are read on one turn of the axis.
 pub(super) fn closes(
     carrier: &impl SurfaceSamples,
-    (axis, limits): (usize, Limits),
+    along: (usize, Limits),
     tolerance: f64,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    Ok(gap_of_ends(carrier, along, tolerance, dec)?.is_some())
+}
+
+/// How far apart the two ends of an axis are at most, where the surface [`closes`] there.
+pub(super) fn gap_of_ends(
+    carrier: &impl SurfaceSamples,
+    (axis, limits): (usize, Limits),
+    tolerance: f64,
+    dec: &mut Decider,
+) -> Result<Option<f64>, Refusal> {
     let Some([low, high]) = limits[axis] else {
-        return Ok(false);
+        return Ok(None);
     };
     // A sweep has no limits along its lines, and closes on every one of them if
     // it does on one.
@@ -1599,7 +1609,7 @@ pub(super) fn closes(
         for (point, along) in row.iter_mut().zip([low, (low + high) * 0.5, high]) {
             match optional(carrier.position(at(along), dec))? {
                 Some(position) => *point = position,
-                None => return Ok(false),
+                None => return Ok(None),
             }
         }
         gap = gap.max(distance(row[0], row[2]));
@@ -1612,10 +1622,11 @@ pub(super) fn closes(
             .fold(0.0f64, |most, at| most.max(at.abs()))
             * ROUNDING;
         if gap > size.max(rounding) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0)
+    let meets = gap <= tolerance.min(size * 1e-3).max(size * ROUNDING) && size > 0.0;
+    Ok(meets.then_some(gap))
 }
 
 /// A boundary without the edges it runs out along to one of its nodes and straight

@@ -1053,12 +1053,9 @@ impl<C: SurfaceSamples> Judge<'_, C> {
             }
             let mut middles = [None; 3];
             for (middle, side) in middles.iter_mut().zip(triangle.adjacent_edges()) {
-                let [a, b] = [side.from(), side.to()].map(|node| node.data().mesh);
-                // An edge of the body stays, and so does a crease. A seam that only
-                // opens the chart is as good as any other side.
-                let stays = side.is_constraint_edge()
-                    && (!on_trim(&side) || shared.has([a.min(b), a.max(b)]));
-                if !stays {
+                // A crease stays. A trim with the face on both sides of it is a seam,
+                // and as good as any other side.
+                if on_trim(&side) || !side.is_constraint_edge() {
                     *middle = Some(self.middle(side, dec)?);
                 }
             }
@@ -1211,7 +1208,7 @@ pub(super) fn finish_face<F: Clone, E>(
         triangles.retain(|(vertices, _)| twins.binary_search(vertices).is_err());
         let places: Vec<_> = triangles.iter().filter_map(|(_, place)| *place).collect();
         dec.charge_traversal(places.len() as u64)?;
-        let doubled = output.shared.doubled(&cdt, &places);
+        let doubled = output.shared.doubled(&cdt, &places, loops);
         let lines = (&mut cdt, &mut output.creases[..]);
         filling.add(doubled, chart, lines, mesh, options, dec)?;
         if cdt.num_vertices() > count {

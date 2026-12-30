@@ -13,7 +13,7 @@ use catallax_numbers::{Decider, Refusal};
 
 use super::{
     chart::SAME_MM,
-    imported::{Poles, SurfaceSamples, cross, dot, norm, sub},
+    imported::{Poles, SurfaceSamples, cross, dot, sub},
 };
 
 type P = [f64; 3];
@@ -84,9 +84,8 @@ pub(super) fn swap_sides(
         let Some(cross) = Crossing::of([a.2, b.2], [c.2, d.2]) else {
             continue;
         };
-        let now = cross.over([a.2, b.2], middle, cross.parts[0]);
-        // The surface is to be further over than halfway to the other side.
-        if cross.rise.abs() <= SAME_MM || now * cross.rise <= cross.rise * cross.rise * 0.5 {
+        let gain = cross.gain(middle);
+        if cross.rise.abs() <= SAME_MM || gain <= 0.0 {
             continue;
         }
         // The other triangle may have its corners on another turn of the chart.
@@ -110,7 +109,7 @@ pub(super) fn swap_sides(
         }
         dec.charge_traversal(1)?;
         let new = chart.position(uv, dec)?;
-        if cross.over([c.2, d.2], new, cross.parts[1]).abs() >= now.abs() {
+        if gain + cross.gain(new) <= 0.0 {
             continue;
         }
         gone.insert(side);
@@ -151,36 +150,46 @@ pub(super) fn swap_sides(
     Ok(())
 }
 
-/// Two sides that cross, seen square to the four points.
+/// Two sides that cross, seen square to both.
 struct Crossing {
+    /// The ends of the first side, then of the second.
+    ends: [[P; 2]; 2],
     out: P,
-    /// Where they cross, as a part of each.
-    parts: [f64; 2],
-    /// How far the second is over the first there.
+    /// How far the second is over the first where they cross.
     rise: f64,
 }
 
 impl Crossing {
-    fn of([a, b]: [P; 2], [c, d]: [P; 2]) -> Option<Self> {
-        let [one, two] = [sub(b, a), sub(d, c)];
+    fn of(ends: [[P; 2]; 2]) -> Option<Self> {
+        let [one, two] = ends.map(|[from, to]| sub(to, from));
         let out = cross(one, two);
         let square = dot(out, out);
-        let between = sub(c, a);
-        let parts = [cross(between, two), cross(between, one)].map(|part| dot(part, out) / square);
+        let between = sub(ends[1][0], ends[0][0]);
+        let parts = [two, one].map(|other| dot(cross(between, other), out) / square);
         if !parts.iter().all(|part| *part > END && *part < 1.0 - END) {
             return None;
         }
         let long = square.sqrt();
         Some(Self {
+            ends,
             out: out.map(|x| x / long),
-            parts,
             rise: dot(between, out) / long,
         })
     }
 
-    /// How far the surface is over a side at a part of it, by its point at the middle.
-    fn over(&self, [a, b]: [P; 2], middle: P, part: f64) -> f64 {
-        let chord = std::array::from_fn(|i| a[i] * 0.5 + b[i] * 0.5);
-        dot(sub(middle, chord), self.out) * 4.0 * part * (1.0 - part)
+    /// How much nearer a point of the surface is to the two triangles at the second side
+    /// than to the two at the first.
+    fn gain(&self, point: P) -> f64 {
+        let [first, second] = self.ends;
+        self.off(point, first, second) - self.off(point, second, first)
+    }
+
+    /// How far a point is over or under the two triangles that meet in a side.
+    fn off(&self, point: P, [a, b]: [P; 2], corners: [P; 2]) -> f64 {
+        let along = cross(self.out, sub(b, a));
+        let hand = |at: P| dot(along, sub(at, a));
+        let near = usize::from(hand(point) * hand(corners[0]) < 0.0);
+        let normal = cross(sub(b, a), sub(corners[near], a));
+        (dot(sub(point, a), normal) / dot(self.out, normal)).abs()
     }
 }

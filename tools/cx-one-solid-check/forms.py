@@ -395,7 +395,7 @@ def families():
 
 def cross(main_bin, head_bin, work, out):
     """Each build's saved file of a near-touching form, read by each build."""
-    readers = {"main": str(Path(main_bin).parent / "main-guard"), "head": str(Path(main_bin).parent / "head-guard")}
+    readers = {name: str(Path(main_bin).parent / f"{name}-guard") for name in ("main", "draw", "head")}
     made = {name: make for name, make, *_ in families()}
     cases = [("cee-thin", v) for v in (0.2, 1e-17, -0.05, -0.075, -0.0875, -0.089)]
     cases += [("cee", v) for v in (0.2, 1e-17, -0.075)]

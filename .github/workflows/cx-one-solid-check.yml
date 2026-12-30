@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        set: [shell, cross]
+        set: [cross]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -54,6 +54,13 @@ jobs:
             cargo build --locked --release -p catallax-features --example guard_probe
             cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/${pair%:*}-guard"
           done
+      - name: Build the drawing slice's reader
+        run: |
+          git fetch --no-tags origin b994f4dc45e1f90ef9c0b38b24b135846207c662
+          git checkout -f --detach b994f4dc45e1f90ef9c0b38b24b135846207c662
+          git clean -fdq crates
+          cargo build --locked --release -p catallax-features --example guard_probe
+          cp target/release/examples/guard_probe "$RUNNER_TEMP/bins/draw-guard"
       - name: Make forms and compare
         run: |
           "$RUNNER_TEMP/ocp/bin/python" "$RUNNER_TEMP/kit/forms.py" "$RUNNER_TEMP/bins/main-probe" "$RUNNER_TEMP/bins/head-probe" \

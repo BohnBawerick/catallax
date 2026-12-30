@@ -2,7 +2,7 @@
 
 mod support;
 
-#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube_fixture;
 
 use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};

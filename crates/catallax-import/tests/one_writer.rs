@@ -1,0 +1,331 @@
+//! A body fitted within a tolerance is written by the one STEP writer: each file is
+//! read again as any other file is, and the body in it has the faces and the volume of
+//! the one that was written.
+#[path = "../../catallax-topology/tests/common/analytic.rs"]
+#[allow(dead_code)]
+mod analytic;
+#[path = "../../catallax-topology/tests/common/cones.rs"]
+#[allow(dead_code)]
+mod cones;
+#[path = "../../catallax-topology/tests/common/periodic.rs"]
+#[allow(dead_code)]
+mod fixture;
+#[path = "../../catallax-topology/tests/common/tube.rs"]
+mod tube;
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+#[allow(dead_code)]
+mod unit_circle;
+#[path = "../../catallax-topology/tests/common/winding_bore.rs"]
+mod winding_bore;
+
+use catallax_import::tolerant::edit::{EditSolid, Published};
+use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
+use catallax_recipe::StepId;
+use catallax_shapes::{
+    BSplineCurve, BSplineSurface, Curve, Point3, RationalPatch, Surface, Vector3,
+};
+use catallax_topology::numerical::{self as n, NumericalBody, NumericalDefinition};
+use std::f64::consts::PI;
+use tube::q;
+
+fn within(tolerance: &str) -> n::NumericalOptions {
+    n::NumericalOptions {
+        tolerance_mm: q(tolerance),
+        vertex_tolerance_mm: None,
+    }
+}
+
+fn admitted(definition: NumericalDefinition) -> NumericalBody {
+    n::build(definition, Default::default(), &mut Decider::default()).unwrap()
+}
+
+fn written(body: &NumericalBody) -> Published {
+    let mut dec = Decider::default();
+    EditSolid::of_numerical(body, &|_| Vec::new(), &mut dec)
+        .and_then(|solid| solid.publish(&mut dec))
+        .unwrap()
+}
+
+/// The faces and the volume of the body in a file, read with nothing but the file.
+fn read(file: &Published) -> (usize, f64, f64) {
+    let mut dec = Decider::default();
+    let step = StepId::new("read").unwrap();
+    let opened = catallax_import::tolerant::opened::open_step(
+        &file.bytes,
+        &catallax_import::sha256_hex(&file.bytes),
+        &step,
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let solid = EditSolid::of_opened(&opened, &step, None, &mut dec).unwrap();
+    let weight = solid.weigh(1e-9, &mut dec).unwrap();
+    (weight.faces.len(), weight.volume.value, weight.volume.error)
+}
+
+#[track_caller]
+fn holds(name: &str, body: &NumericalBody, faces: usize, volume: f64) -> Published {
+    let file = written(body);
+    let (found, value, error) = read(&file);
+    assert_eq!(found, faces, "{name}: faces");
+    assert!(
+        (value - volume).abs() <= error + 1e-9 * volume,
+        "{name}: volume {value} within {error}, not {volume}"
+    );
+    // The file states what the body needs, and no more than it was admitted within.
+    let rounding = Rational::from_f64_exact(file.rounding_mm).unwrap();
+    let largest = body.tolerances().largest_mm();
+    let limit = body.evidence().tolerance_mm().max(&largest).clone();
+    assert!(file.tolerance_mm >= largest, "{name}: states too little");
+    assert!(
+        file.tolerance_mm <= (&limit + &rounding) * q("1.000000000000001"),
+        "{name}: states {} over {limit}",
+        file.tolerance_mm
+    );
+    file
+}
+
+#[test]
+fn flat_walls_and_a_hole_are_read_again() {
+    holds("tube", &admitted(tube::tube()), 10, 12.0);
+}
+
+/// The tube turned by 7/24/25 about the y axis.
+#[test]
+fn walls_that_lie_along_no_axis_are_read_again() {
+    let turned = |p: [Rational; 3]| {
+        let [a, b, c] = [7, 24, 25].map(Rational::from_i64);
+        [
+            (&a * &p[0] + &b * &p[2]) / c.clone(),
+            p[1].clone(),
+            (&a * &p[2] - &b * &p[0]) / c,
+        ]
+    };
+    let point = |p: &Point3| {
+        let [x, y, z] = turned([&p.x, &p.y, &p.z].map(|v| v.as_rational().unwrap()));
+        Point3::new(x.into(), y.into(), z.into())
+    };
+    let vector = |v: &Vector3| {
+        let p = point(&Point3::new(v.x.clone(), v.y.clone(), v.z.clone()));
+        Vector3::new(p.x, p.y, p.z)
+    };
+    let mut d = tube::tube();
+    for vertex in &mut d.vertices {
+        vertex.position = turned(vertex.position.clone());
+    }
+    for edge in &mut d.edges {
+        let Curve::Line(line) = &mut edge.curve else {
+            unreachable!()
+        };
+        line.origin = point(&line.origin);
+        line.dir = vector(&line.dir);
+    }
+    for face in &mut d.faces {
+        let Surface::Plane(plane) = &mut face.surface else {
+            unreachable!()
+        };
+        plane.origin = point(&plane.origin);
+        plane.normal = vector(&plane.normal);
+        plane.ref_dir = vector(&plane.ref_dir);
+    }
+    holds("turned tube", &admitted(d), 10, 12.0);
+}
+
+/// The curve goes from the first corner to the second, away to (9, 9, 9), and by both
+/// corners again. The edge is its first part, and a reader finds that part in the file.
+#[test]
+fn an_edge_is_written_without_the_rest_of_its_curve() {
+    let mut dec = Decider::default();
+    let mut d = tube::tube();
+    let ends = d.edges[0].vertices.map(|v| {
+        let [x, y, z] = d.vertices[v].position.clone();
+        Point3::new(x.into(), y.into(), z.into())
+    });
+    let [a, b] = ends;
+    let away = Point3::new(9.into(), 9.into(), 9.into());
+    d.edges[0].curve = Curve::BSpline(
+        BSplineCurve::new(
+            1,
+            [0, 0, 1, 2, 3, 4, 4].map(Rational::from).to_vec(),
+            vec![a.clone(), b.clone(), away, a, b],
+            vec![Real::one(); 5],
+            &mut dec,
+        )
+        .unwrap(),
+    );
+    let body = n::build(d, within("1/10000000"), &mut dec).unwrap();
+    let file = holds("curve that comes back", &body, 10, 12.0);
+    let text = std::str::from_utf8(&file.bytes).unwrap();
+    assert!(
+        !text.contains("(9.,9.,9.)"),
+        "the file holds the whole curve"
+    );
+}
+
+#[test]
+fn a_flat_spline_wall_is_read_again() {
+    let mut dec = Decider::default();
+    let mut d = tube::tube();
+    let controls = [(0, 0), (0, 4), (4, 0), (4, 4)]
+        .map(|(x, y)| Point3::new(x.into(), y.into(), 1.into()))
+        .to_vec();
+    let knots = ["0", "0", "1", "1"].map(q).to_vec();
+    let surface = BSplineSurface::new(
+        [1, 1],
+        [knots.clone(), knots],
+        [2, 2],
+        controls,
+        vec![Real::one(); 4],
+        &mut dec,
+    )
+    .unwrap();
+    d.faces[0].surface = Surface::BSpline(RationalPatch::new(surface, &mut dec).unwrap().into());
+    for uv in d.faces[0]
+        .loops
+        .iter_mut()
+        .flatten()
+        .flat_map(|t| &mut t.uv)
+    {
+        *uv = uv.clone().map(|x| x / q("4"));
+    }
+    let file = holds("flat spline wall", &admitted(d), 10, 12.0);
+    let text = std::str::from_utf8(&file.bytes).unwrap();
+    assert!(text.contains("B_SPLINE_SURFACE"));
+}
+
+/// A corner that stands 0.005 mm off its edges, and one that was two before it was sewn.
+#[test]
+fn a_gap_that_was_admitted_is_stated() {
+    let mut off = tube::tube();
+    off.vertices[0].position[0] = &off.vertices[0].position[0] + &q("0.005");
+    let off = n::build(off, within("0.01"), &mut Decider::default()).unwrap();
+
+    let mut parted = tube::tube();
+    let (kept, second) = (parted.edges[0].vertices[0], parted.vertices.len());
+    let mut vertex = parted.vertices[kept].clone();
+    vertex.key = "second".into();
+    vertex.position[0] = &vertex.position[0] + &q("0.005");
+    parted.vertices.push(vertex);
+    parted.edges[0].vertices[0] = second;
+    let sewn = n::sew(
+        &parted,
+        &[[kept, second]],
+        within("0.01"),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    for (name, body) in [("corner off its edges", off), ("sewn corner", sewn)] {
+        let file = written(&body);
+        let (faces, value, error) = read(&file);
+        assert_eq!(faces, 10, "{name}");
+        assert!(
+            (value - 12.0).abs() <= error,
+            "{name}: {value} within {error}"
+        );
+        assert!(
+            file.tolerance_mm >= body.tolerances().largest_mm(),
+            "{name}"
+        );
+        assert!(file.tolerance_mm <= q("0.010001"), "{name}");
+    }
+}
+
+#[test]
+fn round_walls_are_read_again() {
+    let bored = |radius: f64, count: f64| 16.0 - count * PI * radius * radius;
+    for (name, definition, faces, volume) in [
+        ("bore", fixture::bore(), 7, bored(1.0, 1.0)),
+        (
+            "two bores",
+            fixture::bores(&["-0.5", "0.5"], "0.4"),
+            8,
+            bored(0.4, 2.0),
+        ),
+        ("ring", fixture::annulus("2"), 4, 3.0 * PI),
+        ("quarter", analytic::quarter(), 5, PI / 4.0),
+    ] {
+        holds(name, &admitted(definition), faces, volume);
+    }
+}
+
+/// The same round wall drawn a whole turn on, or back.
+#[test]
+fn a_wall_drawn_a_turn_on_is_the_same_wall() {
+    let turn = Ball::pi(128).mid() * q("2");
+    for turns in ["-1", "1", "2"] {
+        let mut d = fixture::bore();
+        let wall = d.faces.last_mut().unwrap();
+        for uv in wall.loops.iter_mut().flatten().flat_map(|t| &mut t.uv) {
+            uv[0] = &uv[0] + &(&turn * &q(turns));
+        }
+        holds(&format!("{turns} turns on"), &admitted(d), 7, 16.0 - PI);
+    }
+}
+
+/// A bore from radius 1 to 3/2, its wall's border listed from each of its four edges.
+#[test]
+fn a_tapered_wall_is_read_again_from_any_start() {
+    let volume = 16.0 - PI * (1.0 + 1.5 + 2.25) / 3.0;
+    for start in 0..4 {
+        let mut d = cones::positive_bore();
+        d.faces.last_mut().unwrap().loops[0].rotate_left(start);
+        holds(&format!("start {start}"), &admitted(d), 7, volume);
+    }
+}
+
+/// A round wall that is a spline surface, with a whole turn in one edge or in two.
+#[test]
+fn a_spline_wall_that_goes_round_is_read_again() {
+    for axis in [0, 1] {
+        for split in [false, true] {
+            let mut dec = Decider::default();
+            let body = winding_bore::body(axis, split, &mut dec);
+            let file = written(&body);
+            let (faces, value, error) = read(&file);
+            assert_eq!(faces, 7, "axis {axis}, split {split}");
+            // The wall is a fitted circle: it holds one of radius 1 within the limit.
+            let slack = 2.0 * PI * 0.02;
+            assert!(
+                (value - (16.0 - PI)).abs() <= error + slack,
+                "axis {axis}, split {split}: {value} within {error}"
+            );
+        }
+    }
+}
+
+/// The numbers of a file are the nearest of binary64, which is coarser far from zero.
+#[test]
+fn a_part_far_from_zero_states_what_its_numbers_lose() {
+    let far = q("1000000.1");
+    let mut d = tube::tube();
+    let moved = |p: &Point3| Point3::new(&p.x + &Real::from(far.clone()), p.y.clone(), p.z.clone());
+    for vertex in &mut d.vertices {
+        vertex.position[0] = &vertex.position[0] + &far;
+    }
+    for edge in &mut d.edges {
+        if let Curve::Line(line) = &mut edge.curve {
+            line.origin = moved(&line.origin);
+        }
+    }
+    for face in &mut d.faces {
+        if let Surface::Plane(plane) = &mut face.surface {
+            plane.origin = moved(&plane.origin);
+        }
+    }
+    let file = written(&admitted(d));
+    assert!(file.rounding_mm >= 1.1e-10, "{}", file.rounding_mm);
+    assert!(file.tolerance_mm >= Rational::from_f64_exact(file.rounding_mm).unwrap());
+    assert_eq!(read(&file).0, 10);
+}
+
+#[test]
+fn writing_stops_at_the_work_limit() {
+    let body = admitted(tube::tube());
+    let (result, work) = with_operation_budget(1, || {
+        let mut dec = Decider::default();
+        EditSolid::of_numerical(&body, &|_| Vec::new(), &mut dec)
+            .and_then(|solid| solid.publish(&mut dec))
+    });
+    assert!(work.exhausted);
+    assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+}

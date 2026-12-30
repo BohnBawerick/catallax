@@ -106,6 +106,8 @@ pub struct Published {
     pub origins: BTreeMap<String, Vec<Origin>>,
     /// The tolerance the body states, in millimetres.
     pub tolerance_mm: Rational,
+    /// How much of it is for the numbers of the file, in millimetres.
+    pub rounding_mm: f64,
     /// Where it touches itself ([`EditSolid::touches`]).
     pub touches: Vec<[f64; 3]>,
 }
@@ -685,6 +687,7 @@ impl EditSolid {
             bytes: written.bytes,
             origins,
             tolerance_mm,
+            rounding_mm: write::rounding(&self.solid),
             touches: self.solid.touches.clone(),
         })
     }
@@ -1005,5 +1008,11 @@ fn numerical(
         .zip(&body.definition().faces)
         .map(|(face, own)| (face, own.key.as_str()))
         .collect();
-    taken::taken(model, id, &|face| origins(names[&face]), dec)
+    let origin = |face| origins(names[&face]);
+    let most = body
+        .evidence()
+        .tolerance_mm()
+        .max(&body.tolerances().largest_mm())
+        .to_f64_nearest();
+    taken::taken_within(model, id, &origin, most, dec)
 }

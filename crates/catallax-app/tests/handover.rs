@@ -25,7 +25,7 @@ fn stores_or_is_exact(
 }
 
 mod numerical_cases;
-#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod numerical_tube;
 mod spline_parts;
 

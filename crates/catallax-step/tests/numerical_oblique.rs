@@ -1,6 +1,6 @@
 //! Independently rotated N03 geometry exercises general line and plane frames.
 
-#[path = "common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube;
 
 use catallax_numbers::{Decider, NumericalCheck, Rational, Real, with_operation_budget};

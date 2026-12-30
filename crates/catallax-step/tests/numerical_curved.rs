@@ -146,7 +146,7 @@ fn recorded_m10_008_keeps_its_hole_and_rejects_broken_loop_controls() {
     assert!(!work.exhausted, "{} work units", work.used);
 }
 
-#[path = "common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube;
 
 #[test]

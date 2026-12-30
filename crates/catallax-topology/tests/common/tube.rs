@@ -1,5 +1,4 @@
-//! N02 square tube construction copied without geometry changes from
-//! catallax-topology/tests/numerical_trim.rs at N02 merge 3e2a929e.
+//! A square tube: flat walls and a square hole through them.
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Curve, Line, Plane, Point3, Surface, Vector3};
 use catallax_topology::{

@@ -12,7 +12,7 @@ use super::geom::{
     Bounds, Curve, Frame, Node, Patch, Profile, Spline, Surface, Uv, V, add, along, cross, dist,
     dot, mul, norm, sub, unit,
 };
-use super::solid::{Read, Solid, Use, refuse};
+use super::solid::{Edge, Read, Solid, Use, refuse};
 use crate::tolerant::admission::Written as Known;
 
 /// How the path of a use goes on from a pole, where the parameter that goes
@@ -127,6 +127,19 @@ impl Text {
             }
             Curve::Spline(s) => self.spline(s),
         }
+    }
+    /// The curve of an edge. A spline is written over the edge and no farther: one
+    /// that comes by an end of the edge again lets a reader take that place for the
+    /// end, and nothing else in the file says which is meant.
+    fn edge_curve(&mut self, e: &Edge) -> u64 {
+        if let Curve::Spline(s) = &*e.curve {
+            let ([low, high], [from, to]) = (s.domain(), e.range);
+            let near = 1e-9 * (high - low);
+            if from > low + near || to < high - near {
+                return self.spline(&s.stretch([from.max(low), to.min(high)]));
+            }
+        }
+        self.curve(&e.curve)
     }
     fn patch(&mut self, p: &Patch) -> u64 {
         let rows: Vec<String> = p
@@ -1784,11 +1797,19 @@ pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result
     Ok(written)
 }
 
+/// How far a corner can lie from where the body has it once its numbers are those of
+/// the file, which are the nearest of binary64.
+pub(super) fn rounding(solid: &Solid) -> f64 {
+    let far = solid.vertices.iter().flat_map(|v| v.p);
+    (far.fold(0.0, |far: f64, x| far.max(x.abs())) * f64::EPSILON).max(1e-12)
+}
+
 /// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
 fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     let shells = solid.shells();
     let outers = lumps(solid, &shells, dec)?;
-    let tolerance = solid.tolerance() + 1e-12;
+    let rounding = rounding(solid);
+    let tolerance = solid.tolerance() + rounding;
     let moved = solid.moved();
     let note = if moved > 0.0 {
         format!(",'{}'", crate::recorded::moved_note(moved))
@@ -1797,7 +1818,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     };
     let mut out = Text {
         text: format!(
-            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm=1e-12;recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('catallax numerical approximate;source=part;source_tolerance_mm={0}','catallax recorded tolerance;rounding_error_mm={rounding:?};recorded_tolerance_mm={0}'{note}),'2;1');\nFILE_NAME('part.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 1 1 4 }}'));\nENDSEC;\nDATA;\n",
             format!("{tolerance:?}")
         ),
         next: 1,
@@ -1867,7 +1888,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let own = out.curve(&e.curve);
+            let own = out.edge_curve(e);
             let curve = match curves[i].len() {
                 0 => own,
                 _ => {

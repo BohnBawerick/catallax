@@ -7,7 +7,7 @@
 //! an export ran before: it is the yardstick here, and no export runs it.
 #[path = "../../catallax-topology/tests/common/analytic.rs"]
 mod fixture;
-#[path = "common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube;
 use catallax_numbers::{
     Decider, NumericalCheck, NumericalEvidence, Rational, with_operation_budget,

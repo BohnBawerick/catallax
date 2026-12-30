@@ -3,7 +3,7 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_shapes::Pose;
 use catallax_topology::Model;
 
-#[path = "common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod n02;
 use catallax_step::numerical::{self, NumericalStepOptions};
 use catallax_topology::numerical::{self as source, NumericalOptions};

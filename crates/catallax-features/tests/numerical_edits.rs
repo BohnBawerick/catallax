@@ -1,5 +1,5 @@
 //! N04 source -> sew -> dimension edit -> cut -> saved-definition replay.
-#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../catallax-topology/tests/common/tube.rs"]
 mod fixture;
 use catallax_features::{
     evaluate_numerical,

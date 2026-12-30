@@ -1,7 +1,7 @@
 //! The square tube with a spline top, written to STEP: a file whose u/v
 //! curves the gap rule for imports reads. Shared by `check_once.rs` and by
 //! the import crate's own test of an edge's work cap.
-#[path = "../../../catallax-step/tests/common/n03_tube.rs"]
+#[path = "../../../catallax-topology/tests/common/tube.rs"]
 pub mod tube;
 
 use catallax_numbers::{Decider, Rational};

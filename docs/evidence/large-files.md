@@ -13,7 +13,7 @@ What was done for one body went over the whole file, and what was worked out for
 | The check for poles went over the traces of all bodies for each boundary | It reads the traces of its own body, once |
 | A saved document wrote each body as text, parsed it and asked again on which side its faces lie | The entities are handed over. Only a body that closes once it is sewn is asked, since nothing could tell before |
 | The writer read all numbers of a spline to learn that it is one | It reads its name |
-| Curves and surfaces read for one body were kept for all | They are let go of before the next body |
+| Curves and surfaces read for one body were kept for all | They are let go of once the body has its answer. One that ran out of its share is tried again, and keeps them until then |
 | A parameter took 48 bytes, its text apart, and each type name was held again | It takes 24 with a number of up to 28 characters in it. A name is held once |
 | The text was held a second time without its comments | Statements are read one after the other |
 | A saved body listed 17 samples for each side of each edge | The curve on the face that the file has says the same |

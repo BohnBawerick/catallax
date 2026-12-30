@@ -1295,14 +1295,20 @@ fn frame(origin: V3, axis: V3, reference: Option<V3>) -> Option<Frame> {
     })
 }
 
+/// The curves and the surfaces read for a body.
+#[derive(Default)]
+pub(super) struct Held {
+    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
+    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
+}
+
 /// Reads one file's carriers, each once.
 pub(crate) struct PlainReader<'a> {
     source: &'a ParsedStep,
     length: f64,
     angle: f64,
-    curves: BTreeMap<EntityId, Option<Arc<PlainCurve>>>,
-    surfaces: BTreeMap<EntityId, Option<Arc<PlainSurface>>>,
-    /// The curves and surfaces it has read and let go of.
+    held: Held,
+    /// The curves and surfaces it has read and given away.
     past: [BTreeSet<EntityId>; 2],
 }
 impl<'a> PlainReader<'a> {
@@ -1315,23 +1321,22 @@ impl<'a> PlainReader<'a> {
                 AngleUnit::Degrees => std::f64::consts::PI / 180.0,
                 AngleUnit::ScaledRadians(factor) => factor.to_f64_nearest(),
             },
-            curves: BTreeMap::new(),
-            surfaces: BTreeMap::new(),
+            held: Held::default(),
             past: Default::default(),
         }
     }
     pub(super) fn source(&self) -> &'a ParsedStep {
         self.source
     }
-    /// Lets go of what it has read. A spline with what is worked out for it takes ten
-    /// times its text, and the bodies of a file hardly ever share one.
-    pub(super) fn let_go(&mut self) {
-        self.past[0].extend(std::mem::take(&mut self.curves).into_keys());
-        self.past[1].extend(std::mem::take(&mut self.surfaces).into_keys());
+    /// Goes on with what was read before, and gives away what it holds.
+    pub(super) fn swap(&mut self, held: Held) -> Held {
+        self.past[0].extend(self.held.curves.keys());
+        self.past[1].extend(self.held.surfaces.keys());
+        std::mem::replace(&mut self.held, held)
     }
     /// The physical curves and surfaces it has read.
     pub(super) fn into_read(mut self) -> [BTreeSet<EntityId>; 2] {
-        self.let_go();
+        self.swap(Held::default());
         self.past
     }
 
@@ -1340,13 +1345,13 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainCurve>>, Error> {
-        if let Some(curve) = self.curves.get(&entity) {
+        if let Some(curve) = self.held.curves.get(&entity) {
             return Ok(curve.clone());
         }
         let curve = self
             .read_curve(entity, 0, dec)?
             .map(|curve| Arc::new(curve.whole()));
-        self.curves.insert(entity, curve.clone());
+        self.held.curves.insert(entity, curve.clone());
         Ok(curve)
     }
     /// The curve an edge of a body lies on.
@@ -1365,11 +1370,11 @@ impl<'a> PlainReader<'a> {
         entity: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<Arc<PlainSurface>>, Error> {
-        if let Some(surface) = self.surfaces.get(&entity) {
+        if let Some(surface) = self.held.surfaces.get(&entity) {
             return Ok(surface.clone());
         }
         let surface = self.read_surface(entity, 0, dec)?.map(Arc::new);
-        self.surfaces.insert(entity, surface.clone());
+        self.held.surfaces.insert(entity, surface.clone());
         Ok(surface)
     }
 

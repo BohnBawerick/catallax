@@ -1429,7 +1429,10 @@ fn admit_rounds(
         native_domains: Vec::new(),
         import_gaps: Vec::new(),
     };
-    let mut at = None;
+    // The body tried last and whether it may be tried again, and what was read of each
+    // other body that may be.
+    let mut last = None;
+    let mut waiting = BTreeMap::new();
     // One source body in one round: its topology repair, then its check.
     // Under a share, a try the share stops leaves the evidence as it found it.
     let attempt = |round: Round, source_index: usize, share: Option<u64>| -> Tried<TolerantSolid> {
@@ -1438,13 +1441,17 @@ fn admit_rounds(
             Round::Recorded => recorded_mm,
             Round::Measured | Round::Plain => None,
         };
-        // What was read for one body serves its later rounds, and no other body.
-        if at
-            .replace(source_index)
-            .is_some_and(|last| last != source_index)
+        // What was read of a body is kept for as long as it may be tried again. A body
+        // that ran out of its share would pay for all of it a second time. No other body
+        // has a use for it.
+        if let Some((before, again)) = last.replace((source_index, true))
+            && before != source_index
         {
-            reader.let_go();
-            fits.let_go();
+            let (plain, native) = waiting.remove(&source_index).unwrap_or_default();
+            let held = (reader.swap(plain), fits.swap(native));
+            if again {
+                waiting.insert(before, held);
+            }
         }
         let checkpoint = evidence.checkpoint();
         let before = catallax_numbers::current_operation_work().used;
@@ -1583,6 +1590,8 @@ fn admit_rounds(
                     .saturating_sub(before),
             }
         });
+        let later = rounds.last() != Some(&round);
+        last = Some((source_index, candidate.is_err() && later));
         match candidate {
             Ok(body) => Tried::Admitted(body),
             Err(failure) => Tried::Refused(failure),
@@ -1819,6 +1828,7 @@ mod round_tests {
                 line.strip_prefix('#')?
                     .split('=')
                     .next()?
+                    .trim()
                     .parse::<u64>()
                     .ok()
             })
@@ -1848,6 +1858,66 @@ mod round_tests {
         .into_bytes()
     }
 
+    /// What reading a file takes before any body is looked at.
+    fn reading(bytes: &[u8]) -> u64 {
+        let dec = &mut Decider::default();
+        let (_, work) = catallax_numbers::with_operation_budget(u64::MAX, || {
+            prepare(
+                bytes,
+                &crate::sha256_hex(bytes),
+                ToleranceOptions::default(),
+                dec,
+            )
+            .unwrap();
+        });
+        work.used
+    }
+
+    fn admit_under(
+        bytes: &[u8],
+        round: Round,
+        allowance: u64,
+        needed: [bool; 2],
+    ) -> (TolerantImport, catallax_numbers::OperationWork) {
+        catallax_numbers::with_operation_budget(allowance, || {
+            let dec = &mut Decider::default();
+            let sha = crate::sha256_hex(bytes);
+            let (parsed, source, angles) =
+                prepare(bytes, &sha, ToleranceOptions::default(), dec).unwrap();
+            let needed = Some(&needed[..]);
+            admit_rounds(parsed, source, angles, &[round], needed, None, None, dec).unwrap()
+        })
+    }
+
+    /// What one body takes as the only one a round needs.
+    fn alone(bytes: &[u8], round: Round, needed: [bool; 2]) -> u64 {
+        let (import, work) = admit_under(bytes, round, u64::MAX, needed);
+        assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
+        work.used - reading(bytes)
+    }
+
+    fn tube_file() -> String {
+        let (bytes, _) = topped_tube::written(&topped_tube::spline_topped_tube());
+        String::from_utf8(topped_tube::unstamped(&bytes)).unwrap()
+    }
+
+    /// A body that runs out of its first share is tried again after the others, and what
+    /// was read of it is not paid for a second time. So the ball, whose two faces have
+    /// 893 points, fits with the box in less than reading both of them once and trying the
+    /// ball twice takes.
+    #[test]
+    fn a_body_that_is_tried_again_is_not_read_again() {
+        let ball = include_str!("../../tests/fixtures/poles/bored-ball-small.step");
+        let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
+        let bytes = one_file(ball, &cube);
+        let admit = |allowance| admit_under(&bytes, Round::Plain, allowance, [true, true]);
+        let (import, all) = admit(u64::MAX);
+        assert_eq!((import.bodies.len(), all.refunded), (2, 0));
+        let (import, work) = admit(all.used - all.used / 50);
+        assert!(work.refunded > 0, "the ball runs out once: {work:?}");
+        assert_eq!(import.bodies.len(), 2, "{:?}", import.body_errors);
+    }
+
     /// ROADMAP 6.1, fair sharing of the native admission allowance: a body
     /// that works on until the request's allowance runs out must not starve
     /// the bodies after it. One file of two bodies, read through the measured
@@ -1862,51 +1932,17 @@ mod round_tests {
     /// for want of work.
     #[test]
     fn a_body_that_spends_the_allowance_does_not_starve_the_next() {
-        let tube = String::from_utf8(topped_tube::unstamped(
-            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
-        ))
-        .unwrap();
+        let tube = tube_file();
         let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
         let bytes = one_file(&tube, &cube);
-        let sha = crate::sha256_hex(&bytes);
-        let (read, _) = catallax_numbers::with_operation_budget(u64::MAX, || {
-            prepare(
-                &bytes,
-                &sha,
-                ToleranceOptions::default(),
-                &mut Decider::default(),
-            )
-            .unwrap();
-            catallax_numbers::current_operation_work().used
-        });
-        let admit_under = |allowance: u64, needed: [bool; 2]| {
-            catallax_numbers::with_operation_budget(allowance, || {
-                let mut dec = Decider::default();
-                let (parsed, source, angles) =
-                    prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
-                admit_rounds(
-                    parsed,
-                    source,
-                    angles,
-                    &[Round::Measured],
-                    Some(&needed),
-                    None,
-                    None,
-                    &mut dec,
-                )
-                .unwrap()
-            })
-        };
-        let alone = |needed: [bool; 2]| {
-            let (import, work) = admit_under(u64::MAX, needed);
-            assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
-            work.used - read
-        };
+        let read = reading(&bytes);
+        let round = Round::Measured;
+        let alone = |needed| alone(&bytes, round, needed);
         let (tube_work, cube_work) = (alone([true, false]), alone([false, true]));
         let allowance = read + 2 * cube_work;
         assert!(tube_work > 2 * cube_work, "{tube_work} {cube_work}");
 
-        let (import, work) = admit_under(allowance, [true, true]);
+        let (import, work) = admit_under(&bytes, round, allowance, [true, true]);
         let admitted: Vec<usize> = import.bodies.iter().map(|body| body.source_index).collect();
         assert_eq!(admitted, [1], "{:?}", import.body_errors);
         let tube = import.body_errors[0].as_ref().expect("the tube is refused");

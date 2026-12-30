@@ -2153,10 +2153,11 @@ pub fn preview_step(
             without_spikes(&mut nodes, |(_, node)| mesh.positions[*node], target);
             let row: Vec<usize> = nodes.iter().map(|(_, node)| *node).collect();
             note_edge(&mut corners, &row, &mesh.positions, 0.0);
-            if !matches!(curve, EdgeCurve::Line(..)) {
-                for (at, end) in range.into_iter().zip(ends) {
-                    let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
-                    if let Some(known) = corners.get_mut(&end) {
+            for (at, end) in range.into_iter().zip(ends) {
+                let gap = norm(sub(curve.value(at, dec)?, mesh.positions[end]));
+                if let Some(known) = corners.get_mut(&end) {
+                    known.apart = known.apart.max(gap);
+                    if !matches!(curve, EdgeCurve::Line(..)) {
                         known.slack = known.slack.max(gap);
                     }
                 }

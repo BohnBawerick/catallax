@@ -41,6 +41,10 @@ const LOOSE: f64 = 1e-3;
 /// How many times further from the pole than such a corner its edges come from.
 const FROM_AFAR: f64 = 4.0;
 
+/// How far apart edges end that do not meet at such a corner, in shares of how far it is
+/// from the pole.
+const APART: f64 = 0.05;
+
 /// How far from a pole, against the widest place of its surface, a point's own
 /// coordinates no longer say on which side of it the point lies.
 const NO_SIDE: f64 = 1e-11;
@@ -105,19 +109,22 @@ impl Poles {
         slack.min(self.widest * LOOSE).max(digits)
     }
 
-    /// Whether a corner that lies `away` from a pole stands for it, by how `long` its
-    /// edges are.
+    /// Whether a corner that lies `away` from a pole stands for it.
     ///
-    /// How far a corner is from its edges does not tell. An edge that ends at a pole
-    /// goes on through it, so a corner that a file has moved along the edge lies on it
-    /// still, past the pole or short of it. Two such edges cross at the pole, and the
-    /// boundary has no left side between there and the corner. What does tell is that
-    /// all come from far away: seen from there, the corner and the pole are one place.
-    /// The edge of a small hole round the pole comes from no further than its corner, and
-    /// a rim that passes beside the pole has a short edge from there to it.
-    fn stands(&self, pole: &Pole, away: f64, long: f64) -> bool {
+    /// An edge that ends at a pole goes on through it, so a corner that a file has moved
+    /// along the edge lies on it still, past the pole or short of it. Two such edges cross
+    /// at the pole, and the boundary has no left side between there and the corner. The
+    /// corner is then off the other edge by about as much as it is off the pole. Where all
+    /// its edges meet it, it is where it is, however near the pole that may be.
+    ///
+    /// They also come from far away: seen from there, the corner and the pole are one
+    /// place. The edge of a small hole round the pole comes from no further than its
+    /// corner, and a rim that passes beside the pole has a short edge from there to it.
+    fn stands(&self, pole: &Pole, away: f64, corner: Corner) -> bool {
         let reach = away.max(pole.spread);
-        reach <= self.widest * LOOSE && long >= reach * FROM_AFAR
+        reach <= self.widest * LOOSE
+            && corner.long >= reach * FROM_AFAR
+            && (corner.apart >= away * APART || away <= pole.spread * 2.0)
     }
 
     fn all(&self) -> impl Iterator<Item = &Pole> {
@@ -132,6 +139,8 @@ pub(super) struct Corner {
     pub slack: f64,
     /// How far from it that one of them goes which goes least far.
     pub long: f64,
+    /// How far it is off the edges that meet there, straight ones too.
+    pub apart: f64,
 }
 
 /// The corners of a body by their mesh points.
@@ -147,8 +156,13 @@ pub(super) fn note_edge(corners: &mut Corners, row: &[usize], positions: &[P], s
             .iter()
             .map(|at| distance(positions[*at], positions[end]))
             .fold(0.0, f64::max);
-        let corner = corners.entry(end).or_insert(Corner { slack, long: far });
+        let corner = corners.entry(end).or_insert(Corner {
+            slack,
+            long: far,
+            apart: slack,
+        });
         corner.slack = corner.slack.max(slack);
+        corner.apart = corner.apart.max(slack);
         corner.long = corner.long.min(far);
     }
 }
@@ -658,13 +672,13 @@ impl<C: SurfaceSamples> Turning<'_, C> {
         if let Some(found) = poles.at.iter().position(meant) {
             return Ok(Some((found, 0.0)));
         }
-        let Some(Corner { long, .. }) = corner else {
+        let Some(corner) = corner else {
             return Ok(None);
         };
         let mut all = poles.all().enumerate();
         Ok(all.find_map(|(i, pole)| {
             let away = away(pole);
-            poles.stands(pole, away, long).then_some((i, away))
+            poles.stands(pole, away, corner).then_some((i, away))
         }))
     }
 
@@ -1044,7 +1058,7 @@ impl<C: SurfaceSamples> Turning<'_, C> {
                     let corner = chord.corners[end];
                     let slack = corner.map_or(0.0, |corner| corner.slack);
                     away[end] <= poles.meant(pole, slack)
-                        || corner.is_some_and(|own| poles.stands(pole, away[end], own.long))
+                        || corner.is_some_and(|own| poles.stands(pole, away[end], own))
                 };
                 if (0..2).any(ends_there) || away[0].max(away[1]) > distance(first, last) * CLEAR {
                     continue;

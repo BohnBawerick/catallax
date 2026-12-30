@@ -872,8 +872,13 @@ fn build_once(
     }
     for (at, vertex) in vertices.iter().zip(body.vertices()) {
         let slack = vertex.tolerance_mm().to_f64_nearest();
-        let corner = corners.entry(*at).or_insert(Corner { slack, long: 0.0 });
+        let corner = corners.entry(*at).or_insert(Corner {
+            slack,
+            long: 0.0,
+            apart: slack,
+        });
         corner.slack = corner.slack.max(slack);
+        corner.apart = corner.apart.max(slack);
     }
     let corner = |at: usize| corners.get(&at).copied();
     let mut sides = Shared::of(&mesh);

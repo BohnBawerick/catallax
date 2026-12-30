@@ -773,8 +773,13 @@ fn named(mesh: &PreviewMesh) -> PreviewMesh<String, String> {
 /// and upper one and the nearer one, how many turns off the angle it is written,
 /// or that there is none.
 fn wedge(angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
+    wedge_of([Z, X], angle, turns)
+}
+
+/// The same of a ball whose surface has this axis and starts there.
+fn wedge_of([up, start]: [P; 2], angle: f64, turns: [Option<f64>; 3]) -> (Vec<u8>, f64) {
     let mut f = File::default();
-    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], Z, X], "10.");
+    let ball = f.on("SPHERICAL_SURFACE", [[0.; 3], up, start], "10.");
     let (sin, cos) = angle.sin_cos();
     let [south, middle, north] = [
         [0., 0., -RADIUS],
@@ -868,6 +873,38 @@ fn a_corner_a_hair_off_its_pole_is_drawn_as_the_pole() {
                     found => {
                         let found = found.map(|found| found.map(|(volume, _)| volume));
                         wrong.push(format!("{name} {by} {way}: {found:?} of {truth}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The poles of the ball lie beside the wedge's corners, where its edges do meet: on one
+/// of its edges, inside the wedge or outside. The corners are where they are.
+#[test]
+fn a_corner_truly_beside_a_pole_is_not_taken_for_it() {
+    let mut wrong = Vec::new();
+    for angle in [0.3, PI / 2., 4.4] {
+        for off in [1e-5, 1e-4, 1e-2, 3e-2] {
+            for about in [0., angle / 2., angle + 0.5] {
+                let (sin, cos) = (off / RADIUS).sin_cos();
+                let way = [about.cos(), about.sin()];
+                let up = [sin * way[0], sin * way[1], cos];
+                let start = [cos * way[0], cos * way[1], -sin];
+                let (source, truth) = wedge_of([up, start], angle, [None; 3]);
+                match opened(&source) {
+                    Ok(None) => {}
+                    Ok(Some((volume, _))) if (volume / truth - 1.).abs() < 0.01 => {}
+                    found => {
+                        let found = found.map(|found| found.map(|(volume, _)| volume));
+                        wrong.push(format!("{angle} {off} {about}: {found:?} of {truth}"));
                     }
                 }
             }

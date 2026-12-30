@@ -87,9 +87,6 @@ const RIDGE: f64 = 1e-3;
 const BESIDE_RIDGE: f64 = 1e-6;
 /// An edge no farther off its face than this share of the size of the solid is on it.
 const OFF: f64 = 1e-9;
-/// Points no farther apart than this share of the size of the solid are one. The search for
-/// the nearest place ends within less.
-const ONE_POINT: f64 = 1e-11;
 /// How wide a surface is beside a pole where an edge is no longer followed to it, in
 /// shares of the size of the solid.
 const BESIDE_POLE: f64 = 1e-5;
@@ -194,12 +191,6 @@ impl Grid {
         let own = x - turns * self.turn();
         let at = self.ends.partition_point(|end| *end <= own).clamp(1, count) - 1;
         turns as i64 * count as i64 + at as i64
-    }
-    /// How far past an end of a stretch still counts as at it. Where a ridge begins to hold
-    /// the nearest place or lets it go, rounding puts it to this side of the knot or to that.
-    fn slack(&self, [low, high]: [f64; 2]) -> f64 {
-        let wide = high - low;
-        (AT_KNOT * wide).max((ONE_PLACE * self.turn()).min(1e-3 * wide))
     }
     /// The stretch in the first turn, and how far that is from the counted one.
     fn own(&self, cell: i64) -> (usize, f64) {
@@ -1953,25 +1944,14 @@ fn round(
         let (i, j) = (1 - inner.across, inner.across);
         let cells = inner.cells(nodes[7].1.uv);
         let cut = if cuts < most {
-            // Between two jumps an edge may be in a stretch no node falls in, but its end does.
-            let ends = [(from, piece.at(from, by)?), (to, piece.at(to, by)?)];
-            leaves(piece, by, &inner.grids, cells, &nodes, &ends)?
+            leaves(piece, by, &inner.grids, cells, &nodes)?
         } else {
             None
         };
         if let Some(cut) = cut {
             cuts += 1;
-            // Where all of a stretch is one point, rounding takes the nearest place to and
-            // fro over the knot, and it would be cut for ever: it is one step. So is one
-            // that is cut at its own end. A boundary may go down its parameter as well.
-            let [mut low, mut high] = cut;
-            let ended = (low - high).abs() <= 0.0 && (low <= from.min(to) || low >= from.max(to));
-            if ended || one_point(piece, by, [from, middle, to]) {
-                (low, high) = (from, to);
-            }
-            step(piece, by, inner, [low, high], out)?;
-            stack.push(([high, to], depth));
-            stack.push(([from, low], depth));
+            stack.push(([cut, to], depth));
+            stack.push(([from, cut], depth));
             continue;
         }
         let turn = if j == 1 { -1.0 } else { 1.0 };
@@ -2082,73 +2062,20 @@ fn round(
     Ok(())
 }
 
-/// Whether an edge is at one point from one value to another, as far as numbers tell.
-fn one_point(piece: &Piece<'_>, by: &Follower<'_>, [from, middle, to]: [f64; 3]) -> bool {
-    let Piece::Run(run) = piece else {
-        return false;
-    };
-    let [a, m, b] = [from, middle, to].map(|t| run.edge.path.at(t)[0]);
-    length(sub(a, m)).max(length(sub(b, m))) <= ONE_POINT * by.reach
-}
-
-/// Adds what a boundary goes over between two places of an edge that no number parts, in
-/// a straight line. Beside a crease of the face the nearest place on it jumps, and what
-/// is under the jump belongs to the face too.
-fn step(
-    piece: &mut Piece<'_>,
-    by: &Follower<'_>,
-    inner: &mut Inner<'_>,
-    [from, to]: [f64; 2],
-    out: &mut Part,
-) -> Result<(), Refusal> {
-    let ends = [piece.at(from, by)?.uv, piece.at(to, by)?.uv];
-    let way: Uv = std::array::from_fn(|i| ends[1][i] - ends[0][i]);
-    let uv: Uv = std::array::from_fn(|i| ends[0][i] + 0.5 * way[i]);
-    let cells = [0, 1].map(|i| inner.grids[i].cell(uv[i]));
-    let (i, j) = (1 - inner.across, inner.across);
-    let turn = if j == 1 { -1.0 } else { 1.0 };
-    let mut value = inner.up_to(cells, uv);
-    value[PLACE] = uv[j] - inner.base;
-    // The edge stays where it is, and the strip to it turns about that place.
-    let mut beside = [0.0; COUNT];
-    if let Piece::Run(run) = piece {
-        let [a, b] = ends.map(|uv| by.surface.jet(by.own(uv)).p);
-        let middle = scaled(add(a, b), 0.5);
-        let c = run.edge.path.at(from)[0];
-        let own = [sub(b, a), [0.0; 3]];
-        strip(
-            [sub(middle, by.about), sub(c, middle)],
-            own,
-            None,
-            &mut beside,
-        );
-    }
-    for k in 0..COUNT {
-        let own = turn * way[i] * value[k] + beside[k];
-        out.value[k] += own;
-        out.size[k] += own.abs();
-        // A straight line stands for a way that is not known.
-        out.error[k] += own.abs();
-    }
-    Ok(())
-}
-
 /// Where a stretch of a boundary first leaves the stretches of the parameters that its
-/// middle is in, seen from the middle: the places before and after, which are one but for
-/// where the nearest place on the face jumps.
+/// middle is in, seen from the middle.
 fn leaves(
     piece: &mut Piece<'_>,
     by: &Follower<'_>,
     grids: &[Grid; 2],
     cells: [i64; 2],
     nodes: &[(f64, Node)],
-    ends: &[(f64, Node); 2],
-) -> Result<Option<[f64; 2]>, Refusal> {
+) -> Result<Option<f64>, Refusal> {
     let ranges = [0, 1].map(|i| grids[i].range(cells[i]));
     let past = |uv: Uv| -> Option<(usize, f64)> {
         (0..2).find_map(|i| {
             let [low, high] = ranges[i]?;
-            let slack = grids[i].slack([low, high]);
+            let slack = AT_KNOT * (high - low);
             if uv[i] < low - slack {
                 Some((i, low))
             } else if uv[i] > high + slack {
@@ -2158,41 +2085,31 @@ fn leaves(
             }
         })
     };
-    // From the middle outwards, each with the one before it.
-    let row = |k: usize| match k {
-        0 => &ends[0],
-        16 => &ends[1],
-        k => &nodes[k - 1],
-    };
-    let found = (1..=8).find_map(|k| {
-        [(8 - k, 9 - k), (8 + k, 7 + k)]
+    let found = (1..=7).find_map(|k| {
+        [(7 - k, 8 - k), (7 + k, 6 + k)]
             .into_iter()
-            .find_map(|(out, before)| past(row(out).1.uv).map(|knot| (row(before), row(out), knot)))
+            .find_map(|(out, before)| past(nodes[out].1.uv).map(|knot| (before, out, knot)))
     });
     let Some((before, out, (i, knot))) = found else {
         return Ok(None);
     };
-    let (mut a, mut b) = (before.0, out.0);
-    let (mut fa, mut fb) = (before.1.uv[i] - knot, out.1.uv[i] - knot);
-    let slack = ranges[i].map_or(0.0, |range| grids[i].slack(range));
-    // It is at the knot already, a place inside the stretch.
-    if fa.abs() <= slack || (fa < 0.0) == (fb < 0.0) {
-        return Ok(Some([a; 2]));
+    let (mut a, mut b) = (nodes[before].0, nodes[out].0);
+    let (mut fa, mut fb) = (nodes[before].1.uv[i] - knot, nodes[out].1.uv[i] - knot);
+    if fa == 0.0 || (fa < 0.0) == (fb < 0.0) {
+        return Ok(Some(a));
     }
     // False position, with the kept end's value halved (the rule of Illinois).
-    for round in 0..80 {
+    let slack = ranges[i].map_or(0.0, |[low, high]| 0.25 * AT_KNOT * (high - low));
+    for _ in 0..60 {
         let t = (a * fb - b * fa) / (fb - fa);
-        let t = if round < 30 && (t - a) * (t - b) < 0.0 {
+        let t = if (t - a) * (t - b) < 0.0 {
             t
         } else {
             0.5 * (a + b)
         };
         let f = piece.at(t, by)?.uv[i] - knot;
-        if f.abs() <= 0.25 * slack {
-            return Ok(Some([t; 2]));
-        }
-        if (b - a).abs() <= 1e-15 * (a.abs() + b.abs()) {
-            break;
+        if f.abs() <= slack || (b - a).abs() <= 1e-15 * (a.abs() + b.abs()) {
+            return Ok(Some(t));
         }
         if (f < 0.0) == (fb < 0.0) {
             fa *= 0.5;
@@ -2201,7 +2118,5 @@ fn leaves(
         }
         (b, fb) = (t, f);
     }
-    // The way the boundary goes.
-    let ahead = (b - a) * (ends[1].0 - ends[0].0) > 0.0;
-    Ok(Some(if ahead { [a, b] } else { [b, a] }))
+    Ok(Some(b))
 }

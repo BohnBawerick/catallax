@@ -565,6 +565,23 @@ fn a_weight_states_what_the_knots_of_its_edges_cost() {
     }
 }
 
+/// The tube of a ring at the end of a rod is as wide as the ring, and the ring is a spline.
+/// All of it that lies on the axis is one point, where the nearest place on it jumps to and
+/// fro. What a jump goes over there is no area. The volume is OpenCASCADE's for the solid
+/// before its faces were written as splines.
+#[test]
+fn a_ring_of_splines_that_touches_its_axis_is_weighed() {
+    let text = include_str!("fixtures/rod-with-a-horn-of-splines.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    let opened = opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+    let (found, work) =
+        with_operation_budget(200_000, || edit::weigh_opened(&opened, 0, WITHIN, dec));
+    let (found, _) = found.unwrap_or_else(|refusal| panic!("{refusal:?} {work:?}"));
+    holds("rod with a horn", found.volume, 14_704.014_964, 1e-3);
+}
+
 /// A surface model whose faces close is taken for a solid, so its marks are looked at as
 /// those of one. Where the faces share no edge, that is after they are sewn.
 #[test]

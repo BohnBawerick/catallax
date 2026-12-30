@@ -1807,6 +1807,13 @@ fn round(
             own.part.long += half.abs() * w * node.speed;
             own.part.gap = own.part.gap.max(node.gap);
         }
+        // Whether the edge or its surface changes its law somewhere inside.
+        let kinked = {
+            let at = |x: f64| ends.partition_point(|end| way * end <= way * x);
+            let slack = AT_KNOT * (to - from);
+            let own = |place: usize| inner.grids[i].cell(nodes[place].1.uv[i]);
+            at(from + slack) != at(to - slack) || own(0) != own(nodes.len() - 1)
+        };
         // A piece of an edge that is shorter than the edge is loose says nothing more.
         let short = own.part.long <= FINE * loose;
         let mut bad = 0.0_f64;
@@ -1826,13 +1833,16 @@ fn round(
                 noise += w * value[k].abs() * node.noise;
             }
             let noise = half.abs() * noise;
-            // The estimate of QUADPACK, section 3.4.1.
+            // The estimate of QUADPACK, section 3.4.1. It takes the finer rule to be far
+            // better than the coarser one, as it is on one smooth piece. Over a knot it is
+            // hardly better, and the two are off by as much as they are apart.
             let apart = (fine - coarse).abs();
             let error = if spread > 0.0 {
                 spread * (200.0 * apart / spread).powf(1.5).min(1.0)
             } else {
                 0.0
             };
+            let error = if kinked { error.max(apart) } else { error };
             let [first, middle, end] = across.map(|own| own[k]);
             let unsure = (first - middle).abs().max((end - middle).abs());
             let error = half.abs() * error + (missed * unsure).abs();

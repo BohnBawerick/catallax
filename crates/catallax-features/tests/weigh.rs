@@ -545,6 +545,26 @@ fn a_careless_file_weighs_what_its_formula_says() {
     }
 }
 
+/// The edges of a ball with a bore are splines with a knot every few millimetres, and the
+/// error that is stated covers what those cost at any accuracy that is asked for. The
+/// volume is the ball less the integral of its height over the bore, worked out apart.
+#[test]
+fn a_weight_states_what_the_knots_of_its_edges_cost() {
+    let text = include_str!("fixtures/bored-ball-of-splines.step");
+    let sha = catallax_import::sha256_hex(text.as_bytes());
+    let step = catallax_recipe::StepId::new("part").unwrap();
+    let dec = &mut Decider::default();
+    for within in [1e-4, 1e-6, WITHIN] {
+        // A new one each time, as a body that is asked again gives what it gave.
+        let opened =
+            opened::open_step(text.as_bytes(), &sha, &step, Default::default(), dec).unwrap();
+        let found = edit::weigh_opened(&opened, 0, within, dec);
+        let (found, _) = found.unwrap_or_else(|refusal| panic!("{within}: {refusal:?}"));
+        let most = (10.0 * within).max(1e-6) * 9744.4749;
+        holds(&format!("{within}"), found.volume, 9744.47486, most);
+    }
+}
+
 /// A surface model whose faces close is taken for a solid, so its marks are looked at as
 /// those of one. Where the faces share no edge, that is after they are sewn.
 #[test]

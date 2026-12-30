@@ -275,6 +275,30 @@ for name, shape, formula in shapes:
             open(os.path.join(out, f"{name}-care-{digits}.step"), "w").write(shorten(text, digits))
             row(f"{name}-care-{digits}", f"thin-careless-{digits}", truth, False, faces(shape), formula)
 
+# The same kinds of face on parts of a few millimetres, where they are under a micrometre or near it.
+def scaled(shape, by):
+    trsf = gp_Trsf()
+    trsf.SetScale(gp_Pnt(0, 0, 0), by)
+    return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
+
+
+wanted = ("plate-0", "plate-1", "plate-3", "pocket-0", "slot-0", "ledge-0", "chamfer-0", "wedge-0", "step-0", "fillet-0")
+for by in (0.01, 0.003):
+    for name in wanted:
+        shape, formula = next((s, f) for n, s, f in shapes if n == name)
+        small = scaled(shape, by)
+        label = f"{name}-x{by}".replace(".", "p")
+        path = os.path.join(out, label + ".step")
+        write_step(small, path)
+        truth = formula * by ** 3 if formula is not None else volume(shape) * by ** 3
+        row(label, "thin-small", truth, valid(small), faces(small), truth)
+        text = open(path).read()
+        for which in (0, 1):
+            wrong = flipped(text, which)
+            if wrong is not None:
+                open(os.path.join(out, f"{label}-flip{which}.step"), "w").write(wrong)
+                row(f"{label}-flip{which}", "thin-small-flipped", truth, True, faces(small), truth)
+
 with open(os.path.join(out, "manifest.jsonl"), "w") as handle:
     for item in rows:
         handle.write(json.dumps(item) + "\n")

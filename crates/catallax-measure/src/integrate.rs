@@ -1218,6 +1218,31 @@ impl Program {
     ) -> Checked<Vec<Ball>> {
         let range = work.interval(&a.clone().min(b.clone()), &a.clone().max(b.clone()))?;
         let coefficients = piece.taylor(&range, 1, work.dec)?;
+        self.over_rectangle(&coefficients, a, b, work)
+    }
+
+    /// As [`Self::rectangle`], where the trace has an enclosure over all of the panel.
+    pub(crate) fn whole_rectangle(
+        &self,
+        piece: &TracePiece,
+        a: &Rational,
+        b: &Rational,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
+        let range = work.interval(a, b)?;
+        let middle = (a + b).mul_pow2(-1);
+        let jets = piece.taylor_about(&range, &middle, 1, work.dec)?;
+        let [_, coefficients] = jets.ok_or(Stop::Split)?;
+        self.over_rectangle(&coefficients, a, b, work)
+    }
+
+    fn over_rectangle(
+        &self,
+        coefficients: &[[Ball; 3]],
+        a: &Rational,
+        b: &Rational,
+        work: &mut Work,
+    ) -> Checked<Vec<Ball>> {
         let mut input = Vec::with_capacity(6);
         for row in coefficients.iter().take(2) {
             for coefficient in row {

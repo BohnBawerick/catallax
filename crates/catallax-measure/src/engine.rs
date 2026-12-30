@@ -1826,16 +1826,20 @@ fn integrate_face(
                             + &(&step
                                 * &Rational::from_integer(catallax_numbers::Integer::from_u64(i)));
                         let b = &a + &step;
-                        let values = trace_panel(
-                            &compiled.boundary,
-                            piece,
-                            &a,
-                            &b,
-                            rectangle,
-                            face.sections,
-                            0,
-                            work,
-                        )?;
+                        let values = if rectangle && face.halves() {
+                            compiled.boundary.whole_rectangle(piece, &a, &b, work)?
+                        } else {
+                            trace_panel(
+                                &compiled.boundary,
+                                piece,
+                                &a,
+                                &b,
+                                rectangle,
+                                face.sections,
+                                0,
+                                work,
+                            )?
+                        };
                         for (sum, value) in sums.iter_mut().zip(values) {
                             *sum = if arc.reversed {
                                 work.sub(sum, &value)?

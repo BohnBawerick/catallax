@@ -97,6 +97,10 @@ const ODD: usize = 4;
 /// Points of a face that lines are drawn through at most.
 const POINTS: usize = 4;
 
+/// A face narrower than this, in millimetres, has no width: a micrometre. Were it marked
+/// wrongly, the boundary would stay open by its area, which goes into what a weight states.
+const NO_WIDTH: f64 = 1e-3;
+
 /// Whether every edge of a face lies on another one, as near as the two are loose. Of most
 /// faces the first place says that it does not.
 fn without_width(read: &Read<'_>, face: &Face) -> bool {
@@ -107,7 +111,7 @@ fn without_width(read: &Read<'_>, face: &Face) -> bool {
         [0.1, 0.3, 0.5, 0.7, 0.9].iter().all(|share| {
             let p = own.curve.point(from + share * (to - from));
             edges.iter().any(|other| {
-                let near = (own.tol + read.solid.edges[*other].tol).max(1e-5);
+                let near = (own.tol + read.solid.edges[*other].tol).max(NO_WIDTH);
                 other != edge && read.nearest_on(*other, p).gap <= near
             })
         })

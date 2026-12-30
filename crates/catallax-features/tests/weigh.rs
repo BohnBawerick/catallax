@@ -582,7 +582,7 @@ fn a_ring_of_splines_that_touches_its_axis_is_weighed() {
     holds("rod with a horn", found.volume, 14_704.014_964, 1e-3);
 }
 
-/// One edge of a block is written twice, straight and with waves of 0.000005 mm, and a
+/// One edge of a block is written twice, straight and with waves of up to 0.002 mm, and a
 /// face lies between the two. They cross again and again, so nothing tells which side of
 /// either the face is on, and neither side is any part of the 20 by 10 by 10 mm.
 #[test]

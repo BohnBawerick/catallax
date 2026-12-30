@@ -126,8 +126,7 @@ fn sample_edge(
 }
 
 /// Whether two points are farther apart than `cap` in one coordinate, by more than
-/// binary64 can be off. A sheet compares each free edge with every other, and
-/// nearly all of them are far apart.
+/// binary64 can be off.
 fn plainly_apart(a: &crate::Vec3, b: &crate::Vec3, cap: f64) -> bool {
     (0..3).any(|i| {
         let (a, b) = (a[i].to_f64_nearest(), b[i].to_f64_nearest());

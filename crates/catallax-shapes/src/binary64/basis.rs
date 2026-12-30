@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 
 /// Basis functions of a span that need no storage of their own. Splines of a
 /// higher degree are rare.
-const FEW: usize = 12;
+pub(super) const FEW: usize = 12;
 
 /// One number for each basis function of a span.
 #[derive(Clone, Debug)]
@@ -167,9 +167,13 @@ impl<'a> Axis<'a> {
     /// functions below, so each is divided once, and a derivative of a higher
     /// order from the derivatives below.
     pub fn rows<const O: usize>(&self, span: usize, t: f64) -> [Row; O] {
+        let mut rows: [Row; O] = std::array::from_fn(|_| Row::new(self.degree + 1));
+        self.fill(span, t, rows.each_mut().map(|row| &mut **row));
+        rows
+    }
+    /// The same, written over rows of zeros, each as long as there are functions.
+    pub(super) fn fill<const O: usize>(&self, span: usize, t: f64, mut own: [&mut [f64]; O]) {
         let degree = self.degree;
-        let mut rows: [Row; O] = std::array::from_fn(|_| Row::new(degree + 1));
-        let mut own = rows.each_mut().map(|row| &mut **row);
         own[0][0] = 1.0;
         for round in 1..=degree {
             let factor = round as f64;
@@ -206,7 +210,6 @@ impl<'a> Axis<'a> {
                 slopes[round] = factor * before;
             }
         }
-        rows
     }
     /// The Bezier controls of the part of a span between two parameters, from the
     /// controls the span is made of: the blossom at the part's ends (Ramshaw,

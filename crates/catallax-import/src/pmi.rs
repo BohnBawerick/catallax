@@ -152,9 +152,10 @@ fn reference(param: Option<&Param>) -> Option<u64> {
 fn references(param: Option<&Param>) -> Vec<u64> {
     match param {
         Some(Param::Ref(id)) => vec![*id],
-        Some(Param::List(items)) => items.iter().flat_map(|p| references(Some(p))).collect(),
-        Some(Param::Typed(_, items)) => items.iter().flat_map(|p| references(Some(p))).collect(),
-        _ => Vec::new(),
+        Some(param) => (param.inner().unwrap_or_default().iter())
+            .flat_map(|p| references(Some(p)))
+            .collect(),
+        None => Vec::new(),
     }
 }
 
@@ -190,8 +191,11 @@ fn collect_references(params: &[Param], out: &mut Vec<u64>) {
     for param in params {
         match param {
             Param::Ref(id) => out.push(*id),
-            Param::List(items) | Param::Typed(_, items) => collect_references(items, out),
-            _ => {}
+            value => {
+                if let Some(items) = value.inner() {
+                    collect_references(items, out);
+                }
+            }
         }
     }
 }
@@ -351,7 +355,7 @@ fn decode(raw: &str) -> Option<String> {
 
 pub(crate) fn assembly_name(param: Option<&Param>) -> Option<String> {
     if let Some(Param::Str(raw)) = param {
-        Some(decode(raw).unwrap_or_else(|| raw.clone()))
+        Some(decode(raw).unwrap_or_else(|| raw.to_string()))
     } else {
         None
     }
@@ -365,18 +369,11 @@ fn string(param: Option<&Param>) -> Option<String> {
 }
 
 fn number(param: Option<&Param>) -> Option<Rational> {
-    let text = match param {
-        Some(Param::Number(text)) => text,
-        Some(Param::Typed(_, items)) => return number(items.first()),
-        _ => return None,
-    };
-    let fixed = text.replace(".E", ".0E").replace(".e", ".0e");
-    let fixed = if fixed.ends_with('.') {
-        format!("{fixed}0")
-    } else {
-        fixed
-    };
-    Rational::parse(&fixed).ok()
+    match param? {
+        Param::Number(number) => number.rational(),
+        Param::Typed(typed) => number(typed.1.first()),
+        _ => None,
+    }
 }
 
 fn coordinates(param: Option<&Param>) -> Option<[Rational; 3]> {
@@ -399,13 +396,13 @@ fn datum_boundary(param: &Param) -> Result<Option<MaterialCondition>, String> {
     let mut found = None;
     for item in items {
         let name = match item {
-            Param::Typed(kind, values) if kind == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
-                match values.as_slice() {
+            Param::Typed(typed) if typed.0 == "SIMPLE_DATUM_REFERENCE_MODIFIER" => {
+                match typed.1.as_slice() {
                     [Param::Enum(name)] => name.as_str(),
                     _ => return Err("a datum reference has an unreadable modifier".into()),
                 }
             }
-            Param::Typed(kind, _) => return Err(format!("a datum reference has a {kind}")),
+            Param::Typed(typed) => return Err(format!("a datum reference has a {}", typed.0)),
             _ => return Err("a datum reference has an unreadable modifier".into()),
         };
         let material = match name {
@@ -756,12 +753,12 @@ impl<'a> Reader<'a> {
                 }
                 let items = match identified {
                     Param::Ref(id) => Some(vec![*id]),
-                    Param::Typed(select, fields)
+                    Param::Typed(typed)
                         if kind == "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
-                            && select == "SET_REPRESENTATION_ITEM"
-                            && fields.len() == 1 =>
+                            && typed.0 == "SET_REPRESENTATION_ITEM"
+                            && typed.1.len() == 1 =>
                     {
-                        reference_list(fields.first())
+                        reference_list(typed.1.first())
                     }
                     _ => None,
                 }
@@ -1276,8 +1273,8 @@ impl<'a> Reader<'a> {
             return None;
         }
         match params.first() {
-            Some(Param::Typed(kind, values)) if kind == "PLANE_ANGLE_MEASURE" => {
-                number(values.first())
+            Some(Param::Typed(typed)) if typed.0 == "PLANE_ANGLE_MEASURE" => {
+                number(typed.1.first())
             }
             _ => None,
         }
@@ -1758,6 +1755,7 @@ impl<'a> Reader<'a> {
                 return Err("a legacy datum reference has invalid attributes".into());
             };
             let rank = rank
+                .text()
                 .parse::<usize>()
                 .map_err(|_| "a datum's precedence is not an integer")?;
             let (letter, datum) = resolve(Some(datum))?;
@@ -5668,8 +5666,11 @@ impl EditedTolerance {
                     Param::Str(raw) if decode(raw).is_none_or(|text| self.stale_text(&text)) => {
                         return true;
                     }
-                    Param::List(params) | Param::Typed(_, params) => stack.extend(params),
-                    _ => {}
+                    value => {
+                        if let Some(params) = value.inner() {
+                            stack.extend(params);
+                        }
+                    }
                 }
             }
             false
@@ -5727,8 +5728,8 @@ impl EditedTolerance {
                 association
             };
             let stale_measure = reader.length_fields(id).is_some_and(|(_, value, unit)| {
-                let length_type = matches!(value, Param::Typed(kind, _)
-                    if matches!(kind.as_str(), "LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE"));
+                let length_type = matches!(value, Param::Typed(typed)
+                    if matches!(typed.0.as_str(), "LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE"));
                 let length_unit = reference(Some(unit)).and_then(|unit| reader.entity(unit))
                     .is_some_and(|entity| entity.part("LENGTH_UNIT").is_some());
                 (length_type || length_unit)

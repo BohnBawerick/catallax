@@ -1,7 +1,6 @@
 use super::*;
 use catallax_numbers::{Ball, MPoly, UPoly};
-use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
-use std::borrow::Cow;
+use catallax_shapes::spline_tools::BicubicGrid;
 
 mod adaptive;
 
@@ -409,7 +408,7 @@ fn cubic_translation(
     Ok(direction.is_some())
 }
 
-fn exact_parameter(
+pub(super) fn exact_parameter(
     lo: &Rational,
     hi: &Rational,
     i: usize,
@@ -576,14 +575,14 @@ fn affine_offset(
 /// the admitted one.
 const NET_DIGITS: u32 = 15;
 
-/// `q` rounded to `digits` significant decimal digits.
-fn round_decimal(q: &Rational, digits: u32, dec: &mut Decider) -> Result<Rational, Refusal> {
+/// `q` rounded to [`NET_DIGITS`] significant decimal digits.
+fn round_decimal(q: &Rational, dec: &mut Decider) -> Result<Rational, Refusal> {
     if q.is_zero() {
         return Ok(Rational::zero());
     }
     let ten = Rational::from_i64(10);
     let mut low = Rational::one();
-    for _ in 1..digits {
+    for _ in 1..NET_DIGITS {
         low = &low * &ten;
     }
     let high = &low * &ten;
@@ -631,10 +630,9 @@ fn decimal_between(lo: &Rational, hi: &Rational, dec: &mut Decider) -> Result<Ra
     Ok(rounded)
 }
 
-/// `net` with each control rounded to `digits` significant decimal digits.
+/// `net` with each control rounded to [`NET_DIGITS`] significant decimal digits.
 fn decimal_net(
     net: RationalSplineSurface,
-    digits: u32,
     dec: &mut Decider,
 ) -> Result<RationalSplineSurface, Refusal> {
     let controls = net
@@ -642,9 +640,9 @@ fn decimal_net(
         .iter()
         .map(|point| {
             Ok([
-                round_decimal(&point[0], digits, dec)?,
-                round_decimal(&point[1], digits, dec)?,
-                round_decimal(&point[2], digits, dec)?,
+                round_decimal(&point[0], dec)?,
+                round_decimal(&point[1], dec)?,
+                round_decimal(&point[2], dec)?,
             ])
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
@@ -658,13 +656,11 @@ fn decimal_net(
     )
 }
 
-/// Fits a signed offset of `source` within `tolerance_mm`, as
-/// [`SplineSurfaceBody::certified_offset`] does for a sheet, without
-/// building the sheet: for a caller that holds only the spline, such as an
-/// imported `OFFSET_SURFACE` whose basis is read exactly. The offset is
+/// Fits a signed offset of `source` within `tolerance_mm`. The offset is
 /// along the unit normal `S_u x S_v`, and the net is evaluated in the
-/// source's parameters. Every closed knot rectangle must certify; only the
-/// positions are certified. The net's controls are decimals of
+/// source's parameters. Every closed knot rectangle, including its one-sided
+/// boundary values, must certify. Only the positions are certified: a folded
+/// offset need not be a solid wall. The net's controls are decimals of
 /// fifteen significant digits, and the bound holds for them as they are.
 pub fn certified_offset(
     source: &RationalSplineSurface,
@@ -695,7 +691,7 @@ pub fn certified_global_offset(
         source,
         distance_mm,
         tolerance_mm,
-        OffsetStrategy::Global(Some(adaptive_eligible)),
+        OffsetStrategy::Global(adaptive_eligible),
         dec,
     )
 }
@@ -717,7 +713,7 @@ pub fn certified_adaptive_offset(
 }
 
 enum OffsetStrategy<'a> {
-    Global(Option<&'a mut bool>),
+    Global(&'a mut bool),
     GlobalThenAdaptive,
     Adaptive,
 }
@@ -734,56 +730,15 @@ fn certified_offset_using(
             return Err(failure("offset tolerance must be positive"));
         }
         let source = source.clone().into_clamped(dec)?;
-        offset_within(
-            &source,
-            distance_mm,
-            tolerance_mm,
-            |dec| Ok(Cow::Owned(source.to_surface(dec)?)),
-            Some(NET_DIGITS),
-            strategy,
-            dec,
-        )
+        offset_within(&source, distance_mm, tolerance_mm, strategy, dec)
     })
 }
 
-impl SplineSurfaceBody {
-    /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
-    /// rectangle, including its one-sided boundary values, must certify. Only
-    /// the positions are certified: a folded offset need not be a solid wall.
-    pub fn certified_offset(
-        &self,
-        distance_mm: Rational,
-        dec: &mut Decider,
-    ) -> Result<CertifiedSplineOffset, Refusal> {
-        guarded(|| {
-            offset_within(
-                &self.source,
-                distance_mm,
-                &self.body.options.tolerance_mm,
-                |_| {
-                    let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
-                        &self.body.definition().faces[0].surface
-                    else {
-                        return Err(failure("sheet has no rational spline carrier"));
-                    };
-                    Ok(Cow::Borrowed(patch.carrier()))
-                },
-                None,
-                OffsetStrategy::Global(None),
-                dec,
-            )
-        })
-    }
-}
-
-/// The certified offset of a clamped `source`, with `carrier` its B-spline
-/// form, asked for only when the offset is not affine.
-fn offset_within<'a>(
+/// The certified offset of a clamped `source`.
+fn offset_within(
     source: &RationalSplineSurface,
     distance_mm: Rational,
     tolerance: &Rational,
-    carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
-    digits: Option<u32>,
     mut strategy: OffsetStrategy<'_>,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
@@ -794,26 +749,11 @@ fn offset_within<'a>(
     if !adaptive_only && let Some(directions) = affine_directions(source, dec)? {
         return affine_offset(source, directions, &distance_mm, tolerance, dec);
     }
-    let carrier = carrier(dec)?;
-    let carrier = carrier.as_ref();
+    let carrier = &source.to_surface(dec)?;
     let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
     let intervals = [
-        offset_intervals_with(
-            source,
-            0,
-            divisions[0],
-            dec,
-            exact_parameter,
-            Decider::exact_eq,
-        )?,
-        offset_intervals_with(
-            source,
-            1,
-            divisions[1],
-            dec,
-            exact_parameter,
-            Decider::exact_eq,
-        )?,
+        offset_intervals(source, 0, divisions[0], dec)?,
+        offset_intervals(source, 1, divisions[1], dec)?,
     ];
     if product(intervals[0].len(), intervals[1].len())? > 2048 {
         return Err(Refusal::new(
@@ -822,17 +762,15 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    let adaptive_digits = digits.filter(|_| {
-        let degrees = source.degrees();
-        normal.is_none()
-            && degrees.iter().all(|degree| (1..=3).contains(degree))
-            && adaptive::fit_kind(degrees, &intervals) != (false, false)
-    });
-    if let OffsetStrategy::Global(Some(eligible)) = &mut strategy {
-        **eligible = adaptive_digits.is_some();
+    let degrees = source.degrees();
+    let adaptive_fits = normal.is_none()
+        && degrees.iter().all(|degree| (1..=3).contains(degree))
+        && adaptive::fit_kind(degrees, &intervals) != (false, false);
+    if let OffsetStrategy::Global(eligible) = &mut strategy {
+        **eligible = adaptive_fits;
     }
     if !matches!(strategy, OffsetStrategy::Global(_))
-        && let Some(decimal_digits) = adaptive_digits
+        && adaptive_fits
         && catallax_numbers::operation_work_left().is_some_and(|left| left > 0)
     {
         let refusal = if adaptive_only {
@@ -845,7 +783,6 @@ fn offset_within<'a>(
                     &distance_mm,
                     tolerance,
                     normal,
-                    digits,
                     dec,
                 )
             }) {
@@ -857,16 +794,8 @@ fn offset_within<'a>(
         dec.check_deadline()?;
         let fit = catallax_numbers::capped_attempt(|| {
             catallax_numbers::cap_attempt(ADAPTIVE_WORK);
-            adaptive::fit(
-                source,
-                carrier,
-                &intervals,
-                &distance_mm,
-                tolerance,
-                decimal_digits,
-                dec,
-            )
-            .and_then(|fit| fit.ok_or_else(|| refusal.clone()))
+            adaptive::fit(source, carrier, &intervals, &distance_mm, tolerance, dec)
+                .and_then(|fit| fit.ok_or_else(|| refusal.clone()))
         });
         if fit.is_err() {
             dec.check_deadline()?;
@@ -878,16 +807,8 @@ fn offset_within<'a>(
             "adaptive offset is outside the supported fit conditions",
         ));
     }
-    let fit = global_fit(
-        carrier,
-        intervals,
-        &distance_mm,
-        tolerance,
-        normal,
-        digits,
-        dec,
-    );
-    if let OffsetStrategy::Global(Some(eligible)) = strategy
+    let fit = global_fit(carrier, intervals, &distance_mm, tolerance, normal, dec);
+    if let OffsetStrategy::Global(eligible) = strategy
         && fit
             .as_ref()
             .is_err_and(|refusal| refusal.code == ZERO_NORMAL)
@@ -903,7 +824,6 @@ fn global_fit(
     distance_mm: &Rational,
     tolerance: &Rational,
     normal: Option<RationalPoint>,
-    digits: Option<u32>,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     let classify = if normal.is_some() {
@@ -939,8 +859,8 @@ fn global_fit(
         }
         let grid = BicubicGrid::prepare(
             [
-                offset_knots_with(&intervals[0], dec, |dec, knot| dec.exact_clone(knot))?,
-                offset_knots_with(&intervals[1], dec, |dec, knot| dec.exact_clone(knot))?,
+                offset_knots(&intervals[0], dec)?,
+                offset_knots(&intervals[1], dec)?,
             ],
             dec,
         )?;
@@ -985,13 +905,9 @@ fn global_fit(
                 samples.push(sample(u, v, dec)?);
             }
         }
-        let net = grid.interpolate(samples, dec)?;
         // The bound below is proved for the net as returned, so rounding
         // its controls first costs only the rounding's share of the bound.
-        let net = match digits {
-            Some(digits) => decimal_net(net, digits, dec)?,
-            None => net,
-        };
+        let net = decimal_net(grid.interpolate(samples, dec)?, dec)?;
         let fit = net.to_offset_fit(dec)?;
         dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
         let mut splits = [vec![false; nu], vec![false; nv]];
@@ -1050,10 +966,7 @@ fn global_fit(
             for (interval, split) in axis.drain(..).zip(flags) {
                 if split {
                     let [lo, hi] = interval.bounds;
-                    let mid = match digits {
-                        Some(_) => decimal_between(&lo, &hi, dec)?,
-                        None => exact_parameter(&lo, &hi, 1, 2, dec)?,
-                    };
+                    let mid = decimal_between(&lo, &hi, dec)?;
                     for bounds in [[lo, dec.exact_clone(&mid)?], [mid, hi]] {
                         next.push(OffsetInterval {
                             source_span: interval.source_span,

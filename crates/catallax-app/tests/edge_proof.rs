@@ -56,20 +56,18 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
                     .model
                     .edges_of_body(built.result)
                     .into_iter()
-                    .map(EdgeProofKey::Exact)
+                    .map(EdgeProofKey::Model)
                     .collect::<Vec<_>>()
             }
             EvaluatedApplicationOutcome::Numerical(body) => {
                 assert_ne!(name, "P1");
-                body.body()
-                    .definition()
-                    .edges
-                    .iter()
-                    .map(|e| EdgeProofKey::Numerical(e.key.clone()))
-                    .collect()
+                let (model, body) = body.body().solid();
+                let edges = model.edges_of_body(body).into_iter();
+                edges.map(EdgeProofKey::Model).collect()
             }
         };
         assert!(!expected.is_empty());
+        let exact = matches!(part, EvaluatedApplicationOutcome::Exact(_));
 
         let mut reference = None;
         for threads in [1, 2, 4, 24] {
@@ -82,15 +80,12 @@ fn whole_edge_reports_cover_exact_parts_and_a_fitted_loft() {
             for edge in &report.edges {
                 if let EdgeProofOutcome::Proved { upper_mm } = &edge.outcome {
                     assert!(upper_mm <= limit.mm());
-                    if matches!(edge.edge, EdgeProofKey::Exact(_)) {
+                    if exact {
                         assert_eq!(upper_mm, &Rational::zero());
                     }
                     proved += 1;
                 } else {
-                    assert!(
-                        matches!(edge.edge, EdgeProofKey::Numerical(_)),
-                        "{name}: {edge:?}"
-                    );
+                    assert!(!exact, "{name}: {edge:?}");
                 }
             }
             println!(

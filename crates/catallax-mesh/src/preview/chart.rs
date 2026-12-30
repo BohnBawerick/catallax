@@ -241,6 +241,19 @@ impl<'a> Chart<'a> {
             refused.is_none()
         };
         let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
+        // Steps over a line where the surface breaks off can settle on the wrong side.
+        let mut beside = beside;
+        if let (Some(near), Some(by)) = (near, beside)
+            && by.gap > missed
+        {
+            for start in self.sides(near, by.uv) {
+                let other = self.form.nearest_by(start, target, &mut pay);
+                if let Some(other) = other.filter(|at| at.settled && at.gap <= missed) {
+                    beside = Some(other);
+                    break;
+                }
+            }
+        }
         let found = match beside {
             Some(by) if by.settled && by.gap <= missed => Some(by),
             _ => self
@@ -256,6 +269,27 @@ impl<'a> Chart<'a> {
             .map(|at| (at.uv, at.gap))
             .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
             .ok_or_else(|| failure("an edge has no place on its face"))
+    }
+    /// Places on either side of the lines between two places where the surface can break
+    /// off, beside the first.
+    fn sides(&self, near: Uv, by: Uv) -> Vec<Uv> {
+        const BESIDE: f64 = 1.0 / 256.0;
+        let mut starts = Vec::new();
+        for axis in 0..2 {
+            let onto = [near[axis].min(by[axis]), near[axis].max(by[axis])];
+            for at in self.breaks(axis) {
+                if onto[0] <= at && at <= onto[1] {
+                    let [low, high] = self.region[axis];
+                    let step = (high - low) * BESIDE;
+                    starts.extend([at - step, at + step].map(|at| {
+                        let mut uv = near;
+                        uv[axis] = at.clamp(low, high);
+                        uv
+                    }));
+                }
+            }
+        }
+        starts
     }
 }
 

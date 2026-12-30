@@ -2,6 +2,8 @@
 
 #[path = "../../catallax-import/tests/common/mod.rs"]
 mod common;
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
 
 use catallax_compare::{Controller, Options, Verdict};
 use catallax_features::ImportFiles;
@@ -646,7 +648,7 @@ fn imported_coplanar_face_names_keep_their_original_finite_trims() {
 #[test]
 fn previews_declared_cones_at_other_angles_in_degrees_and_radians() {
     use catallax_import::Surface;
-    use catallax_mesh::{PreviewOptions, preview_step};
+    use catallax_mesh::PreviewOptions;
     let mut model = Model::new();
     let body = cone(
         &mut model,
@@ -675,19 +677,20 @@ fn previews_declared_cones_at_other_angles_in_degrees_and_radians() {
     let degrees =
         common::in_degrees(&radians.replace(line, &format!("{head},11.309932474020213);")));
     for text in [radians, degrees] {
-        let preview = preview_step(
+        let mesh = drawing::of_file(
             text.as_bytes(),
             &PreviewOptions::default(),
             &mut Decider::default(),
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-        let wall = preview.source.solids[0]
+        let source = catallax_import::read_step(text.as_bytes()).unwrap();
+        let wall = source.solids[0]
             .faces
             .iter()
             .find(|f| matches!(f.surface, Surface::Cone(..)))
             .unwrap();
-        assert!(preview.mesh.faces.iter().any(|f| f.face == wall.name));
-        for p in &preview.mesh.positions {
+        assert!(mesh.faces.iter().any(|f| f.face == wall.name));
+        for p in &mesh.positions {
             let radius = (p[0] * p[0] + p[1] * p[1]).sqrt();
             assert!(
                 radius <= 2.0 + 1e-6 && p[2] >= -1e-9 && p[2] <= 5.0 + 1e-9,

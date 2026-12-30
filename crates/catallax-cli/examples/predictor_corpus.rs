@@ -219,13 +219,18 @@ fn record_display(outcome: &EvaluatedApplicationOutcome, certified: bool) -> Val
                 result
                     .bodies()
                     .map(|(import, body)| {
-                        catallax_mesh::preview_tolerant_body(
-                            import,
-                            body,
-                            &options,
-                            &mut Decider::default(),
-                        )
-                        .map_err(|error| error.to_string())
+                        let dec = &mut Decider::default();
+                        import
+                            .filled_to_draw(body, dec)
+                            .and_then(|filled| {
+                                catallax_mesh::preview_body(
+                                    &filled.model,
+                                    filled.body,
+                                    &options,
+                                    dec,
+                                )
+                            })
+                            .map_err(|error| error.to_string())
                     })
                     .collect::<Result<Vec<_>, _>>()
             });

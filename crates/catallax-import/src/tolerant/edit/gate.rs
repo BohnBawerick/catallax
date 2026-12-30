@@ -2010,7 +2010,7 @@ fn read_bodies(
             .collect();
         names.extend(faces.iter().map(|name| entity(name).unwrap_or(0)));
         let places: BTreeMap<_, _> = (filled.edges.iter().enumerate())
-            .filter_map(|(place, edge)| Some(((*edge)?, place)))
+            .filter_map(|(place, (_, edge))| Some(((*edge)?, place)))
             .collect();
         // What the opening stores for an edge or a corner is the file's own
         // word. Each is measured here against its faces, from nothing.

@@ -4,14 +4,14 @@
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 #[allow(dead_code)]
 mod bore;
+#[path = "common/drawing.rs"]
+mod drawing;
 #[path = "../../catallax-topology/tests/common/analytic.rs"]
 #[allow(dead_code)]
 mod quarter;
 
 use catallax_import::{sha256_hex, tolerant};
-use catallax_mesh::{
-    PreviewMesh, PreviewOmission, PreviewOptions, Triangle, preview_step, preview_tolerant_body,
-};
+use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, Triangle};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 
 type P = [f64; 3];
@@ -185,7 +185,7 @@ fn preview(
     options: &PreviewOptions,
 ) -> PreviewMesh<String, String> {
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(import, 0, options, &mut Decider::default())
+        drawing::of_opened(import, 0, options, &mut Decider::default())
     });
     assert!(!work.exhausted);
     preview.unwrap()
@@ -210,7 +210,7 @@ fn open_and_preview(source: &str, options: &PreviewOptions) -> PreviewMesh<Strin
         panic!("the shape opens as a native body");
     };
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(import, body, options, &mut Decider::default())
+        drawing::of_opened(import, body, options, &mut Decider::default())
     });
     assert!(!work.exhausted);
     preview.unwrap()
@@ -287,7 +287,7 @@ fn a_welded_digon_with_no_area_draws_only_its_edge() {
     let digon = welded_digon(&mut step, [1.0, 2.0, 0.0]);
     let import = import(&step.surfaces(&[digon], true));
     let (view, work) = with_operation_budget(100_000_000, || {
-        preview_tolerant_body(
+        drawing::of_opened(
             &import,
             0,
             &PreviewOptions::default(),
@@ -1001,14 +1001,6 @@ fn a_ball_with_a_flat_pocket_is_drawn_around_it() {
         (drawn - expected).abs() < expected * 0.005,
         "area {drawn}, expected {expected}"
     );
-    // The preview read straight from the file draws it the same way.
-    let options = PreviewOptions::default();
-    let direct = preview_step(source.as_bytes(), &options, &mut Decider::default()).unwrap();
-    let drawn = area(&direct.mesh, &name);
-    assert!(
-        (drawn - expected).abs() < expected * 0.005,
-        "area {drawn}, expected {expected}, straight from the file"
-    );
 }
 
 /// Flat cuts of 20 degrees round given places on a ball or a ring's tube.
@@ -1174,20 +1166,12 @@ fn wedges_of_a_ball_from_pole_to_pole_draw_whole() {
     }
 }
 
-/// The one body of a file, drawn by both routes that read one.
-fn both_routes(source: &str, options: &PreviewOptions) -> [PreviewMesh<String, String>; 2] {
-    let dec = &mut Decider::default();
-    let direct = preview_step(source.as_bytes(), options, dec);
-    let import = import_unlimited(source);
-    let views = [
-        preview(&import, options),
-        direct.unwrap_or_else(|reason| panic!("{reason:?}")).mesh,
-    ];
-    for view in &views {
-        assert!(view.omitted.is_empty(), "{:?}", view.omitted);
-        assert_covered(view, 1.0, &|_, _| 0.0);
-    }
-    views
+/// The one body of a file, all of its faces drawn.
+fn whole(source: &str, options: &PreviewOptions) -> PreviewMesh<String, String> {
+    let view = preview(&import_unlimited(source), options);
+    assert!(view.omitted.is_empty(), "{:?}", view.omitted);
+    assert_covered(&view, 1.0, &|_, _| 0.0);
+    view
 }
 
 /// A cap of a ball whose round face carries the wrong sense flag. Its boundary
@@ -1211,19 +1195,18 @@ fn a_cap_with_the_wrong_sense_flag_draws_as_the_cap() {
             let bound = step.bound(&[(edge, false)], true);
             let disk = step.face(&[bound], plane, false);
             let source = step.solid(&[dome, disk], false);
-            for view in both_routes(&source, &PreviewOptions::default()) {
-                let expected = std::f64::consts::PI * 4.0 * 28.0 / 3.0;
-                let volume = volume(&view);
-                assert!(
-                    (volume - expected).abs() < 1.0,
-                    "{out:?} flag {flag}: {volume} of {expected}"
-                );
-                let dome = area(&view, &format!("#{dome}"));
-                assert!(
-                    (dome - 40.0 * std::f64::consts::PI).abs() < 0.5,
-                    "{out:?} flag {flag}: {dome}"
-                );
-            }
+            let view = whole(&source, &PreviewOptions::default());
+            let expected = std::f64::consts::PI * 4.0 * 28.0 / 3.0;
+            let volume = volume(&view);
+            assert!(
+                (volume - expected).abs() < 1.0,
+                "{out:?} flag {flag}: {volume} of {expected}"
+            );
+            let dome = area(&view, &format!("#{dome}"));
+            assert!(
+                (dome - 40.0 * std::f64::consts::PI).abs() < 0.5,
+                "{out:?} flag {flag}: {dome}"
+            );
         }
     }
 }
@@ -1302,13 +1285,12 @@ fn a_dome_or_the_pocket_its_flag_describes_is_whichever_makes_a_solid() {
         ));
         let bound = step.bound(&[(edge, true)], true);
         faces.push(step.face(&[bound], surface, flag));
-        for view in both_routes(&step.solid(&faces, false), &PreviewOptions::default()) {
-            let volume = volume(&view);
-            assert!(
-                (volume - expected).abs() < 10.0,
-                "{depth} mm deep, flag {flag}: {volume} of {expected}"
-            );
-        }
+        let view = whole(&step.solid(&faces, false), &PreviewOptions::default());
+        let volume = volume(&view);
+        assert!(
+            (volume - expected).abs() < 10.0,
+            "{depth} mm deep, flag {flag}: {volume} of {expected}"
+        );
     }
 }
 
@@ -1422,15 +1404,14 @@ fn a_tube_thinner_than_the_chord_target_keeps_its_side() {
                 let segment = radius * radius * (std::f64::consts::FRAC_PI_4 - 0.5);
                 let whole = std::f64::consts::PI * radius * radius * top;
                 let expected = whole - if hole { segment * radius * 2.0 } else { 0.0 };
-                for view in both_routes(&step.solid(&faces, false), &options) {
-                    assert_eq!(view.faces.len(), count);
-                    // Its rims are drawn as squares at the least.
-                    let volume = volume(&view);
-                    assert!(
-                        (0.55..1.01).contains(&(volume / expected)),
-                        "radius {radius} at {chord}, slope {slope}, hole {hole}: {volume} of {expected}"
-                    );
-                }
+                let view = whole(&step.solid(&faces, false), &options);
+                assert_eq!(view.faces.len(), count);
+                // Its rims are drawn as squares at the least.
+                let volume = volume(&view);
+                assert!(
+                    (0.55..1.01).contains(&(volume / expected)),
+                    "radius {radius} at {chord}, slope {slope}, hole {hole}: {volume} of {expected}"
+                );
             }
         }
     }
@@ -1488,13 +1469,13 @@ fn a_tall_tube_with_staggered_windows_opens() {
         let source = step.solid(&[side], false);
         let options = PreviewOptions::default();
         let (view, work) = with_operation_budget(100_000_000, || {
-            preview_step(source.as_bytes(), &options, &mut Decider::default())
+            drawing::of_file(source.as_bytes(), &options, &mut Decider::default())
         });
         assert!(!work.exhausted);
         let view = view.unwrap_or_else(|reason| panic!("{rows} by {around}: {reason:?}"));
         let whole = std::f64::consts::TAU * radius * height;
         let expected = whole * (1.0 - 0.7 * 0.6);
-        let drawn = area(&view.mesh, &format!("#{side}"));
+        let drawn = area(&view, &format!("#{side}"));
         assert!(
             (drawn - expected).abs() < expected * 0.001,
             "{rows} by {around}: {drawn} of {expected}"

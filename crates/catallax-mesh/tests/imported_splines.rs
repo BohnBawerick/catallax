@@ -1,7 +1,10 @@
 //! Imported source preview, shared boundaries, trimming and resource limits.
 
+#[path = "common/drawing.rs"]
+mod drawing;
+
 use catallax_import::{Surface, read_step};
-use catallax_mesh::{PreviewOptions, preview_step};
+use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, with_operation_budget};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,22 +13,17 @@ const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/splin
 #[test]
 fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
     let options = PreviewOptions::default();
-    let first = preview_step(SOURCE, &options, &mut Decider::default()).unwrap();
-    let second = preview_step(SOURCE, &options, &mut Decider::default()).unwrap();
-    assert_eq!(first.mesh, second.mesh);
-    let roof = first.source.solids[0]
+    let first = drawing::of_file(SOURCE, &options, &mut Decider::default()).unwrap();
+    let second = drawing::of_file(SOURCE, &options, &mut Decider::default()).unwrap();
+    assert_eq!(first, second);
+    let source = read_step(SOURCE).unwrap();
+    let roof = source.solids[0]
         .faces
         .iter()
         .find(|f| matches!(f.surface, Surface::BSpline(_)))
         .unwrap();
-    let region = first
-        .mesh
-        .faces
-        .iter()
-        .find(|f| f.face == roof.name)
-        .unwrap();
+    let region = first.faces.iter().find(|f| f.face == roof.name).unwrap();
     let center = first
-        .mesh
         .positions
         .iter()
         .position(|p| {
@@ -33,14 +31,14 @@ fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
         })
         .unwrap();
     assert!(
-        first.mesh.triangles[region.triangles.clone()]
+        first.triangles[region.triangles.clone()]
             .iter()
             .any(|t| t.vertices.contains(&center))
     );
     let mut uses = BTreeMap::<_, BTreeSet<_>>::new();
     let mut counts = BTreeMap::new();
-    for triangle in &first.mesh.triangles {
-        let p = triangle.vertices.map(|i| first.mesh.positions[i]);
+    for triangle in &first.triangles {
+        let p = triangle.vertices.map(|i| first.positions[i]);
         let a: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
         let b: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
         let normal: [f64; 3] = std::array::from_fn(|i| {
@@ -58,8 +56,8 @@ fn previews_a_weighted_imported_face_with_shared_edges_and_source_picking() {
         }
     }
     assert!(counts.values().all(|&n| n == 2));
-    for edge in &first.mesh.edges {
-        let expected: BTreeSet<_> = first.source.solids[0]
+    for edge in &first.edges {
+        let expected: BTreeSet<_> = source.solids[0]
             .faces
             .iter()
             .filter(|f| {
@@ -143,20 +141,16 @@ fn flat_roof_with_hole() -> Vec<u8> {
 fn trims_a_hole_and_respects_reversed_bound_orientation() {
     let source = flat_roof_with_hole();
     let preview =
-        preview_step(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
-    let roof = preview.source.solids[0]
+        drawing::of_file(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
+    let file = read_step(&source).unwrap();
+    let roof = file.solids[0]
         .faces
         .iter()
         .find(|f| matches!(f.surface, Surface::BSpline(_)))
         .unwrap();
     let mut area = 0.0;
-    for triangle in preview
-        .mesh
-        .triangles
-        .iter()
-        .filter(|t| t.face == roof.name)
-    {
-        let p = triangle.vertices.map(|i| preview.mesh.positions[i]);
+    for triangle in preview.triangles.iter().filter(|t| t.face == roof.name) {
+        let p = triangle.vertices.map(|i| preview.positions[i]);
         let center: [f64; 2] = std::array::from_fn(|i| p.iter().map(|p| p[i] / 3.0).sum());
         assert!(!(center[0] > 0.25 && center[0] < 0.75 && center[1] > 0.25 && center[1] < 0.75));
         area += ((p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
@@ -172,9 +166,9 @@ fn honors_work_and_vertex_limits_without_a_partial_preview() {
         max_vertices: 8,
         ..PreviewOptions::default()
     };
-    assert!(preview_step(SOURCE, &options, &mut Decider::default()).is_err());
+    assert!(drawing::of_file(SOURCE, &options, &mut Decider::default()).is_err());
     let (result, work) = with_operation_budget(10, || {
-        preview_step(SOURCE, &PreviewOptions::default(), &mut Decider::default())
+        drawing::of_file(SOURCE, &PreviewOptions::default(), &mut Decider::default())
     });
     assert!(result.is_err());
     assert!(work.exhausted && work.used <= 10);
@@ -188,7 +182,7 @@ fn preview_does_not_replace_a_declared_line_by_its_endpoint_chord() {
         .unwrap()
         .replace("#21=LINE('',#1,#20);", "#21=LINE('',#111,#20);");
     read_step(source.as_bytes()).unwrap();
-    let refusal = preview_step(
+    let refusal = drawing::of_file(
         source.as_bytes(),
         &PreviewOptions::default(),
         &mut Decider::default(),
@@ -310,9 +304,10 @@ fn assert_concave_prism_shared_edges(notch_y: f64) {
     for reversed in [false, true] {
         let source = concave_prism(notch_y, reversed);
         let preview =
-            preview_step(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
-        for edge in &preview.mesh.edges {
-            let incident: BTreeSet<_> = preview.source.solids[0]
+            drawing::of_file(&source, &PreviewOptions::default(), &mut Decider::default()).unwrap();
+        let file = read_step(&source).unwrap();
+        for edge in &preview.edges {
+            let incident: BTreeSet<_> = file.solids[0]
                 .faces
                 .iter()
                 .filter(|face| {
@@ -327,7 +322,6 @@ fn assert_concave_prism_shared_edges(notch_y: f64) {
             for pair in edge.vertices.windows(2) {
                 for face in &incident {
                     let uses = preview
-                        .mesh
                         .triangles
                         .iter()
                         .filter(|t| t.face == *face)

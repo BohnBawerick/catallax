@@ -5,6 +5,9 @@
 //! the centre of such a ball, found on the faces alone, the body's boundary is
 //! one radius away in every direction of that arc.
 
+#[path = "../../catallax-mesh/tests/common/drawing.rs"]
+mod drawing;
+
 use std::collections::BTreeMap;
 
 use catallax_features::form::form_surface;
@@ -13,7 +16,7 @@ use catallax_features::{
 };
 use catallax_import::tolerant::edit::{Blend, EditSolid};
 use catallax_import::tolerant::opened::BodyView;
-use catallax_mesh::preview::{PreviewOptions, preview_tolerant_body};
+use catallax_mesh::preview::PreviewOptions;
 use catallax_numbers::{Decider, with_operation_budget};
 use catallax_recipe::{EdgeSelection, Recipe, StepId};
 use catallax_topology::numerical::DEFAULT_WORK;
@@ -201,7 +204,7 @@ fn drawn_volume(result: &TolerantEvaluation) -> Result<f64, String> {
             return Err(format!("body {i} has no drawing within a tolerance"));
         };
         let dec = &mut Decider::default();
-        let mesh = preview_tolerant_body(import, body, &PreviewOptions::default(), dec).unwrap();
+        let mesh = drawing::of_opened(import, body, &PreviewOptions::default(), dec).unwrap();
         if let Some(omission) = mesh.omitted.first() {
             return Err(format!("{omission:?}"));
         }

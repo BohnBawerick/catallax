@@ -206,6 +206,24 @@ The raw checks of 00009442 and 00001054 end after 478 s and 483 s, near the
 limit. Main `6de993a9d` was merged after these runs. It changes one part of the
 edits, and the 17 files were not run again on it.
 
+### With the work on poles, exports and weights
+
+The cures were then merged with the exports and weights at `b9df08260` and the
+work on poles at `5dc0affca`. Two of the 17 files ran again, opening and export
+under the same guard, then the normal read. The raw check did not run:
+
+| File | Both heads without the cures | With the cures |
+| --- | --- | --- |
+| 00009392 | not accepted, 145 of 147 | accepted, 147 of 147 |
+| 00009272 | guard reached, no document | accepted, 20 of 20 |
+
+With the cures, 00009392 takes 5,040,789 to open and 16,984,798 to export, and
+00009272 takes 190,623,676 to open.
+
+`5dc0affca` writes a ball about another axis where an edge goes through its
+pole, which is the case of 00005604. The work on poles reports 25 of 25 solids
+for that file. It was not run again here, and neither were the other 14.
+
 ## Files
 
 [p6-normal-read-parity-p1.csv](p6-normal-read-parity-p1.csv) has one row per P1 file: Catallax's document, normal read, strict raw, first blocker, open outcome and work, beside the frozen OpenCASCADE self-export results. Its SHA-256 is `1c8d2b637ee4101301a88f7c7261385a496b86ecd49e8710ec7f418aabb3e923`.

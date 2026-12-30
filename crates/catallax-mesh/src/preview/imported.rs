@@ -401,6 +401,35 @@ pub(super) trait SurfaceSamples {
     fn normal(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal>;
 }
 
+/// Which places of a chart have a point. Cells that were cut in different ways come to one
+/// corner by different sums, and those differ in their last digits.
+struct Places {
+    low: Uv,
+    near: Uv,
+    taken: HashSet<[i64; 2]>,
+}
+
+impl Places {
+    fn of([low, high]: [Uv; 2]) -> Self {
+        Self {
+            low,
+            near: std::array::from_fn(|i| (high[i] - low[i]) * libm::ldexp(1.0, -30)),
+            taken: HashSet::new(),
+        }
+    }
+    #[expect(clippy::cast_possible_truncation)]
+    fn cell(&self, uv: Uv) -> [i64; 2] {
+        std::array::from_fn(|i| ((uv[i] - self.low[i]) / self.near[i]) as i64)
+    }
+    fn has(&self, uv: Uv) -> bool {
+        let [u, v] = self.cell(uv);
+        (v - 1..=v + 1).any(|v| (u - 1..=u + 1).any(|u| self.taken.contains(&[u, v])))
+    }
+    fn take(&mut self, uv: Uv) {
+        self.taken.insert(self.cell(uv));
+    }
+}
+
 /// Seeds the inside of a face with the corners of cells flat enough for two
 /// triangles each. The corners make rows and columns, which join up in
 /// triangles as good as the cells are.
@@ -415,7 +444,7 @@ pub(super) fn seed_rectangles<F, E>(
 ) -> Result<(), Refusal> {
     let target = options.chord_tolerance.to_f64_nearest();
     let trims = Crossings::of(loops);
-    let mut seeded = HashSet::new();
+    let mut seeded = Places::of(bounds);
     // A cell comes with those of its corners and middles that the cell it is
     // part of took.
     // No cell goes over a crease.
@@ -498,14 +527,13 @@ pub(super) fn seed_rectangles<F, E>(
             for (uv, point) in corners.chain(whole) {
                 let uv = chart.on_grid(uv);
                 let within = |axis: usize| bounds[0][axis] < uv[axis] && uv[axis] < bounds[1][axis];
-                let key = chart::key(uv);
                 if within(0)
                     && within(1)
-                    && !seeded.contains(&key)
+                    && !seeded.has(uv)
                     && trims.inside(uv)
                     && !creases.iter().any(|crease| crease.trimmed(uv, cdt))
                 {
-                    seeded.insert(key);
+                    seeded.take(uv);
                     seed((&mut *cdt, &mut *creases), uv, point, mesh, options, dec)?;
                 }
             }

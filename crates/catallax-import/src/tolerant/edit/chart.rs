@@ -1041,6 +1041,7 @@ impl Chart {
         if either {
             told[0] = Some(true);
         }
+        let mut contradicted = false;
         let share = |k: usize, by: f64| (0.5 + by * k as f64).fract();
         for s in 0..strands.len() {
             if told[s].is_some() {
@@ -1121,8 +1122,13 @@ impl Chart {
             for (strand, left) in best?.1 {
                 told[strand] = Some(left);
             }
+            contradicted |= torn > 0;
         }
-        Some((told.into_iter().collect::<Option<_>>()?, either, torn > 0))
+        Some((
+            told.into_iter().collect::<Option<_>>()?,
+            either,
+            contradicted,
+        ))
     }
 
     /// The borders of the surface that no bounded face reaches: along which parameter each

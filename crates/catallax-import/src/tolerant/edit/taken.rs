@@ -834,6 +834,8 @@ fn as_marked(
                     origins: origin(*id),
                     tol: mm(face.tolerance.as_ref()).max(off(geometry.surface(face.surface)))
                         + if *fit { fitted::FIT } else { 0.0 },
+                    // Healing says this of the file's faces, not of the model's.
+                    moved: 0.0,
                     // Its pieces are all of one body: none may run into another.
                     body: 0,
                 });

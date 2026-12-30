@@ -61,6 +61,8 @@ pub struct TolerantVertex {
     /// Original source entity and position, in millimetres.
     pub source: Vertex,
     tolerance_mm: Rational,
+    /// How far healing moved it from where the file has it.
+    moved_mm: Rational,
 }
 impl TolerantVertex {
     /// Current local topology tolerance, not a movement or global bound.
@@ -252,6 +254,12 @@ impl TolerantBody {
     pub fn maximum_tolerance_mm(&self) -> &Rational {
         &self.maximum_attained_mm
     }
+
+    /// How far healing moved a corner of the body at most.
+    pub(crate) fn moved_mm(&self) -> Rational {
+        let moved = self.vertices.iter().map(|vertex| vertex.moved_mm.clone());
+        moved.max().unwrap_or_else(Rational::zero)
+    }
     /// Ordered changes, including propagated endpoint increases.
     pub fn tolerance_changes(&self) -> &[ToleranceChange] {
         &self.changes
@@ -386,6 +394,7 @@ impl TolerantBody {
         self.vertices.push(TolerantVertex {
             source: source.clone(),
             tolerance_mm: self.options.initial_mm.clone(),
+            moved_mm: Rational::zero(),
         });
         self.maximum_attained_mm = self
             .options

@@ -122,12 +122,12 @@ impl Work<'_> {
 /// Proves for each edge of a body a distance to its copies no greater than
 /// `limit`.
 ///
-/// An edge without a tolerance that is known to lie on the surfaces of its
-/// faces has no gap, and one work unit checks one of its uses. Any other edge is
-/// proved over its whole range against its copy on each face, and on a flat face
-/// against the plane. There one work unit visits one parameter interval, and
-/// cancellation is observed between visits. Spline range evaluations within a
-/// visit are synchronous. A stored tolerance is not a proof.
+/// Where a face has no copy of its own, an edge known to lie on its surface has
+/// no gap, for one work unit. Any other use is proved over the edge's whole range
+/// against the face's copy, or against the plane of a flat face without one. There
+/// one work unit visits one parameter interval, and cancellation is observed
+/// between visits. Spline range evaluations within a visit are synchronous. A
+/// stored tolerance is not a proof, and neither is its absence.
 pub fn prove_edges(
     model: &Model,
     body: BodyId,
@@ -150,14 +150,9 @@ pub fn prove_edges(
             if uses.is_empty() {
                 return Err(EdgeProofFailure::Unsupported);
             }
-            let exact = edge.tolerance.is_none()
-                && uses
-                    .iter()
-                    .all(|(_, face)| model.face(*face).tolerance.is_none())
-                && on_all(model, *id, uses);
             let mut upper = Rational::zero();
-            for (coedge, face) in uses {
-                if exact {
+            for own @ (coedge, face) in uses {
+                if model.trace(*coedge).is_none() && on_all(model, *id, std::slice::from_ref(own)) {
                     work.spend(None)?;
                     continue;
                 }
@@ -174,7 +169,7 @@ pub fn prove_edges(
                 let squared = prove_use_on(copies, &limit_sq, work, dec, ProofMode::General)?;
                 upper = upper.max(squared);
             }
-            Ok(if exact {
+            Ok(if upper.is_zero() {
                 upper
             } else {
                 distance_bound(&upper, limit.mm())

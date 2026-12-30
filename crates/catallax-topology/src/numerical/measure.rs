@@ -105,21 +105,31 @@ fn tolerances(
         dec.check_deadline()?;
         let own = model.edge(edge).tolerance.clone();
         let mut new = false;
-        if own.is_none() && !on_all(model, edge, &uses) {
-            new = true;
+        if own.is_none() {
+            new = !on_all(model, edge, &uses);
             let curve = model.edge(edge).curve;
             let surfaces: Vec<_> = uses.iter().map(|(_, f)| model.face(*f).surface).collect();
             let geom = model.geom();
-            if surfaces
-                .iter()
-                .all(|s| retighten::lies_on(geom.curve(curve), geom.surface(*s)))
+            let lies = !new
+                || surfaces
+                    .iter()
+                    .all(|s| retighten::lies_on(geom.curve(curve), geom.surface(*s)));
+            // An edge that lies on its faces needs no tolerance, but a copy that a
+            // face has of it is still held to the cap.
+            if !lies
+                || uses
+                    .iter()
+                    .any(|(coedge, _)| model.trace(*coedge).is_some())
             {
+                let tolerance = edge_tolerance(model, edge, &uses, floor, edge_cap, dec)?;
+                if !lies {
+                    found.edges.insert(edge, tolerance);
+                }
+            }
+            if lies && new {
                 for surface in surfaces {
                     retighten::record(model, curve, surface);
                 }
-            } else {
-                let tolerance = edge_tolerance(model, edge, &uses, floor, edge_cap, dec)?;
-                found.edges.insert(edge, tolerance);
             }
         }
         let held = found.edges.get(&edge).or(own.as_ref());

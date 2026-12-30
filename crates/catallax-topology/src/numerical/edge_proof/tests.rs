@@ -668,7 +668,10 @@ fn public_circle_proof_keeps_its_interval_work_limit() {
         .iter()
         .find(|edge| edge.edge == EdgeProofKey::Model(handle))
         .unwrap();
-    // The edges that lie on their faces have no gap, whatever this one costs.
+    // Its curve lies on both its faces, so admission left it exact. The copy that
+    // the wall has of it is still off, and that is what is asked.
+    assert!(model.edge(handle).tolerance.is_none());
+    // The edges between flat faces have no gap, whatever this one costs.
     let none = EdgeProofOutcome::Proved {
         upper_mm: Rational::zero(),
     };

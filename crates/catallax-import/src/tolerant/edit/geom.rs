@@ -959,6 +959,45 @@ impl Patch {
             })
         })
     }
+    /// The patch closed where two opposite borders miss each other by no more than `slack`
+    /// and next to nothing of its size: each goes half of the way. `None` where no two do.
+    /// `apart` says of a direction that its two borders are not one, however near they are.
+    pub fn closed_within(&self, slack: f64, apart: impl Fn(usize) -> bool) -> Option<Self> {
+        let mut out = Self {
+            samples: Samples::default(),
+            ..self.clone()
+        };
+        let count = [self.controls.len(), self.controls[0].len()];
+        let mut any = false;
+        for i in (0..2).filter(|i| !self.closed()[*i]) {
+            let at = |k: usize, j: usize| if i == 0 { (k, j) } else { (j, k) };
+            let (last, across) = (count[i] - 1, 0..count[1 - i]);
+            let point = |k: usize, j: usize| self.controls[at(k, j).0][at(k, j).1];
+            let even = self.weights.as_ref().is_none_or(|w| {
+                let weight = |k: usize, j: usize| w[at(k, j).0][at(k, j).1];
+                let mut row = across.clone();
+                row.all(|j| (weight(0, j) - weight(last, j)).abs() <= 1e-9 * weight(0, j))
+            });
+            let gap = across.clone().map(|j| dist(point(0, j), point(last, j)));
+            let gap = gap.fold(0.0, f64::max);
+            let size = across
+                .clone()
+                .flat_map(|j| (1..last).map(move |k| dist(point(0, j), point(k, j))));
+            let size = size.fold(0.0, f64::max);
+            let ended = ends_at_controls(self.degree[i], &self.knots[i], count[i]);
+            if !even || !ended || gap > slack.min(1e-2 * size) || apart(i) {
+                continue;
+            }
+            for j in across {
+                let middle = mul(add(point(0, j), point(last, j)), 0.5);
+                for (a, b) in [at(0, j), at(last, j)] {
+                    out.controls[a][b] = middle;
+                }
+            }
+            any = true;
+        }
+        any.then_some(out)
+    }
     /// The points that whole sides of the patch shrink to. The parameter along
     /// such a side has no value there.
     pub fn poles(&self) -> &[V] {
@@ -1254,6 +1293,15 @@ impl Patch {
     }
     /// The patch carried on past every border it does not close at, by a length.
     pub fn carried_on(&self, by: f64) -> Self {
+        self.longer(by, false)
+    }
+    /// The patch, to be written, carried on past those of its borders where its own
+    /// polynomials go on so far. It has no more knots than it had: one at the old border
+    /// would be a line across it that is no part of its shape, and edges run along there.
+    pub fn grown(&self, by: f64) -> Self {
+        self.longer(by, true)
+    }
+    fn longer(&self, by: f64, plain: bool) -> Self {
         let closed = self.closed();
         let mut out = Self {
             samples: Samples::default(),
@@ -1261,7 +1309,7 @@ impl Patch {
         };
         for i in (0..2).filter(|i| !closed[*i]) {
             for end in 0..2 {
-                if let Some(longer) = out.carried(i, end, by) {
+                if let Some(longer) = out.carried(i, end, by, plain) {
                     out = longer;
                 }
             }
@@ -1270,9 +1318,12 @@ impl Patch {
     }
     /// One border of a patch carried on. Within half of the last span the
     /// patch's own polynomials go on, so a round wall stays round. Farther out
-    /// they swing, and the patch goes on straight in its tangent planes.
-    /// `None` where the border is one point, or the knots do not end there.
-    fn carried(&self, i: usize, end: usize, by: f64) -> Option<Self> {
+    /// they swing, and the patch goes on straight in its tangent planes. A `plain`
+    /// one has a longer last span in place of a piece more, and does not go
+    /// farther. `None` where it would, or where its border is one point; and for
+    /// either where the surface stands still at the border, or the knots do not
+    /// end there.
+    fn carried(&self, i: usize, end: usize, by: f64, plain: bool) -> Option<Self> {
         let p = self.degree[i];
         // The rows of controls along the direction, the border last.
         let own = |a: usize, b: usize| {
@@ -1304,6 +1355,12 @@ impl Patch {
         if p == 0 || knots[n + p] > b || knots[n - 1] >= b {
             return None;
         }
+        // Past a pole the surface comes back over itself.
+        let place = |c: &[f64; 4]| -> V { std::array::from_fn(|k| c[k] / c[3]) };
+        let tip = place(&rows[n - 1][0]);
+        if plain && rows[n - 1].iter().all(|c| dist(place(c), tip) < 1e-7) {
+            return None;
+        }
         let last = b - knots[n - 1];
         let slope = |j: usize| -> [f64; 4] {
             std::array::from_fn(|k| (rows[n - 1][j][k] - rows[n - 2][j][k]) * p as f64 / last)
@@ -1322,6 +1379,8 @@ impl Patch {
         let h = by / speed;
         let natural = || -> Option<Vec<Vec<[f64; 4]>>> {
             (h <= 0.5 * last).then_some(())?;
+            // Each control is the last span's polynomial at its own knots. Those of a
+            // new piece start at the old border, and those of a longer span before it.
             let more: Vec<Vec<[f64; 4]>> = (1..=p)
                 .map(|high| {
                     (0..rows[0].len())
@@ -1330,7 +1389,8 @@ impl Patch {
                             let mut d: Vec<[f64; 4]> =
                                 (0..=p).map(|k| rows[s - p + k][j]).collect();
                             for r in 1..=p {
-                                let t = if r <= high { b + h } else { b };
+                                let own = if plain { knots[s - p + r] } else { b };
+                                let t = if r <= high { b + h } else { own };
                                 for k in (r..=p).rev() {
                                     let (from, to) = (knots[s + k - p], knots[s + 1 + k - r]);
                                     let a = (t - from) / (to - from);
@@ -1351,7 +1411,12 @@ impl Patch {
             });
             fair.then_some(more)
         };
-        let more = natural().unwrap_or_else(|| {
+        let longer = natural();
+        if longer.is_none() && plain {
+            return None;
+        }
+        let kept = if plain { n - p } else { n };
+        let more = longer.unwrap_or_else(|| {
             // The weights go on level, which only changes how fast the
             // parameter runs.
             let (mut rise, mut all) = (0.0, 0.0);
@@ -1375,8 +1440,9 @@ impl Patch {
         if more.iter().flatten().any(|c| c[3] <= 0.0) {
             return None;
         }
+        rows.truncate(kept);
         rows.extend(more);
-        knots.truncate(n + p);
+        knots.truncate(kept + p);
         knots.extend(std::iter::repeat_n(b + h, p + 1));
         if end == 0 {
             turn(&mut knots, &mut rows);
@@ -3313,6 +3379,67 @@ impl Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chamfer round a hole, whose two ends miss each other by 0.0003 mm, as in public
+    /// part 00003693. It is closed where that is let pass.
+    #[test]
+    fn a_round_patch_with_ends_that_nearly_meet_is_closed() {
+        let row = |r: f64, z: f64| -> Vec<V> {
+            let turn = |k: usize| std::f64::consts::TAU * k as f64 / 12.0;
+            let mut row: Vec<V> = (0..=12)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect();
+            row[12][1] = -3e-4;
+            row
+        };
+        let inner: Vec<f64> = (0..=12).map(f64::from).collect();
+        let ring = Patch {
+            degree: [1, 1],
+            knots: [
+                vec![0.0, 0.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[12.0]].concat(),
+            ],
+            controls: vec![row(2.0, 0.0), row(3.0, 1.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        assert_eq!(ring.closed(), [false; 2]);
+        assert!(ring.closed_within(1e-4, |_| false).is_none());
+        let whole = ring.closed_within(2e-3, |_| false).expect("a closed patch");
+        assert_eq!(whole.closed(), [false, true]);
+        assert!(ring.closed_within(2e-3, |i| i == 1).is_none());
+        for v in [0.0, 4.3, 11.9, 12.0] {
+            let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
+            assert!(dist(own, new) < 1.6e-4, "{v}");
+        }
+    }
+
+    /// A dome that is carried on at its rim ends at its pole as before: past it the surface
+    /// would come back over itself.
+    #[test]
+    fn a_dome_is_not_carried_on_past_its_pole() {
+        let turn = |k: usize| std::f64::consts::TAU * k as f64 / 8.0;
+        let row = |r: f64, z: f64| -> Vec<V> {
+            (0..=8)
+                .map(|k| [r * libm::cos(turn(k)), r * libm::sin(turn(k)), z])
+                .collect()
+        };
+        let inner: Vec<f64> = (0..=8).map(f64::from).collect();
+        let dome = Patch {
+            degree: [2, 1],
+            knots: [
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                [&[0.0], &inner[..], &[8.0]].concat(),
+            ],
+            controls: vec![row(8.0, 0.0), row(8.0, 5.0), row(1e-16, 6.0)],
+            weights: None,
+            samples: Samples::default(),
+        };
+        let longer = dome.grown(0.01);
+        let [from, to] = longer.domain()[0];
+        assert!(from < -1e-4 && to <= 1.0, "{from} {to}");
+        assert_eq!(longer.controls[2], dome.controls[2]);
+    }
 
     /// At its pole a dome has the normal that it has beside it, whichever way it
     /// stands, whether it is a turned curve or a net of controls, and from either

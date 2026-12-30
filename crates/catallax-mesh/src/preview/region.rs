@@ -1,6 +1,7 @@
 //! One face of an approximate part, drawn from its boundary on its carrier:
 //! seams and poles opened, holes brought to the face's turn, the inside
 //! triangulated within the chord target and checked to be covered once.
+use std::collections::HashSet;
 use std::ops::Range;
 
 use catallax_numbers::{Decider, Refusal};
@@ -773,27 +774,43 @@ impl<C: SurfaceSamples> Even<'_, C> {
         dec: &mut Decider,
     ) -> Result<(f64, f64), Refusal> {
         const STEPS: u32 = 16;
+        const MOST: u32 = 4096;
         const ROWS: [f64; 3] = [0.25, 0.5, 0.75];
-        let mut length = 0.0;
-        let mut bow = 0.0f64;
-        for across in ROWS {
-            let mut row: Vec<P> = Vec::with_capacity(STEPS as usize + 1);
-            for step in 0..=STEPS {
-                let mut uv = [from + (to - from) * f64::from(step) / f64::from(STEPS); 2];
-                uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
-                row.push(self.carrier.position(uv, dec)?);
+        let mut steps = STEPS;
+        loop {
+            let mut length = 0.0;
+            let mut longer = 0.0;
+            let mut bow = 0.0f64;
+            for across in ROWS {
+                let mut at = |step: f64| {
+                    let mut uv = [from + (to - from) * step / f64::from(steps); 2];
+                    uv[1 - axis] = low[1 - axis] + (high[1 - axis] - low[1 - axis]) * across;
+                    self.carrier.position(uv, dec)
+                };
+                let mut row: Vec<P> = Vec::with_capacity(steps as usize + 1);
+                for step in 0..=steps {
+                    row.push(at(f64::from(step))?);
+                }
+                for (step, pair) in (0..steps).zip(row.windows(2)) {
+                    let between = at(f64::from(step) + OUT_OF_STEP)?;
+                    length += distance(pair[0], pair[1]);
+                    longer += distance(pair[0], between) + distance(between, pair[1]);
+                }
+                for three in row.windows(3) {
+                    bow = bow.max(off_chord(three[1], [three[0], three[2]]));
+                }
             }
-            for pair in row.windows(2) {
-                length += distance(pair[0], pair[1]);
+            // A thread turns many times, and steps of about a turn each see a line. A
+            // place out of step with them is off that line, and finer steps follow it.
+            if longer > 1.1 * length && longer - length > chord && steps < MOST {
+                steps *= 2;
+                continue;
             }
-            for three in row.windows(3) {
-                bow = bow.max(off_chord(three[1], [three[0], three[2]]));
-            }
+            // The bow of a chord goes with the square of its length, and each of these
+            // spans two steps.
+            let chords = f64::from(steps) * 0.5 * (2.0 * bow / chord).sqrt();
+            return Ok((length / ROWS.len() as f64, chords));
         }
-        // The bow of a chord goes with the square of its length, and each of these
-        // spans two steps.
-        let chords = f64::from(STEPS) * 0.5 * (2.0 * bow / chord).sqrt();
-        Ok((length / ROWS.len() as f64, chords))
     }
     /// Lays a grid over the part of the chart between two corners: powers of two,
     /// some 10,000,000,000,000 to the part's own size, so that a place on it takes
@@ -1220,9 +1237,27 @@ fn gather(
     let line = usize::from(periods[0].is_none());
     let across = 1 - line;
     let reach = span(outer, across);
+    let corners: HashSet<usize> = outer.iter().map(|node| node.mesh).collect();
     for ring in before.iter_mut().chain(after) {
-        dec.charge_traversal(outer.len() as u64)?;
-        let at = ring[0].uv;
+        dec.charge_traversal((ring.len() + outer.len()) as u64)?;
+        // A corner that the hole has in common with the outline is on neither side
+        // of it: the point asked about is the one farthest from any of them.
+        let shared: Vec<Uv> = (ring.iter())
+            .filter(|node| corners.contains(&node.mesh))
+            .map(|node| node.uv)
+            .collect();
+        let clear = |at: Uv| {
+            let away = shared
+                .iter()
+                .map(|corner| (at[0] - corner[0]).hypot(at[1] - corner[1]));
+            away.fold(f64::INFINITY, f64::min)
+        };
+        let mut at = ring[0].uv;
+        for node in &ring[1..] {
+            if clear(node.uv) > clear(at) {
+                at = node.uv;
+            }
+        }
         let mut found = None;
         for over in turns_over([at[across]; 2], reach, periods[across]) {
             let height = at[across] + over as f64 * periods[across].unwrap_or(0.0);
@@ -1730,6 +1765,63 @@ mod tests {
             })
             .sum();
         [area, whole - removed]
+    }
+
+    /// The flank of a thread: a strip 0.6 wide that goes round nearly 16 times, as in
+    /// public part 00000776. Steps of a sixteenth of it see a line.
+    #[test]
+    fn a_thread_is_stretched_by_all_its_turns() {
+        struct Flank;
+        impl SurfaceSamples for Flank {
+            fn position(&self, [u, v]: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                let [out, turn] = [1.2 + 0.6 * u, 15.7 * TAU * v];
+                Ok([out * turn.cos(), out * turn.sin(), 12.7 * v])
+            }
+            fn normal(&self, _: Uv, _: &mut Decider) -> Result<P, Refusal> {
+                unreachable!("no angle is asked for")
+            }
+        }
+        let bounds = [[0.0; 2], [1.0; 2]];
+        let even = Even::new(&Flank, bounds, [None; 2], 0.01, &mut Decider::default()).unwrap();
+        // A chord of 0.01 of sag spans 0.23 of a turn's angle: some 430 of them.
+        let chords = 1.0 / even.stretch;
+        assert!((256.0..=1024.0).contains(&chords), "{chords}");
+    }
+
+    /// A hole that touches the outline in one corner, and starts there a turn away
+    /// from its face, as those of public part 00000445 do once it is drilled.
+    #[test]
+    fn a_hole_that_starts_on_a_corner_of_the_outline_comes_to_its_turn() {
+        use std::f64::consts::FRAC_PI_2;
+        let ring = |first: usize, places: &[Uv]| -> Vec<Node> {
+            let nodes = places.iter().enumerate();
+            nodes
+                .map(|(i, &uv)| Node {
+                    uv,
+                    mesh: first + i,
+                })
+                .collect()
+        };
+        let outline = ring(
+            0,
+            &[
+                [-FRAC_PI_2, 0.0],
+                [0.7, 2.0],
+                [0.7, 9.0],
+                [-5.5, 9.0],
+                [-5.5, -9.0],
+                [0.7, -9.0],
+                [0.7, -2.0],
+            ],
+        );
+        let corner = TAU - FRAC_PI_2;
+        let mut hole = ring(10, &[[corner, 0.0], [4.2, 2.5], [4.2, -2.5]]);
+        hole[0].mesh = outline[0].mesh;
+        let mut loops = [outline, hole];
+        gather(&mut loops, [Some(TAU), None], &mut Decider::default()).unwrap();
+        for (node, u) in loops[1].iter().zip([corner, 4.2, 4.2]) {
+            assert!((node.uv[0] - (u - TAU)).abs() < 1e-12, "{:?}", node.uv);
+        }
     }
 
     /// The way through winds as far round, and round a ring as often through its

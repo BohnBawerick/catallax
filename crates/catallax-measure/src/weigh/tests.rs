@@ -1,9 +1,10 @@
 //! Solids put together by hand, against their formulas.
 
-use super::skins::Bent;
+use super::skins::{Bent, NetSkin};
 use super::*;
-use catallax_shapes::binary64::{Conic, Frame, Round, Tube};
+use catallax_shapes::binary64::{Conic, Frame, Net, Round, Tube};
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 const UP: V = [0.0, 0.0, 1.0];
 const EAST: V = [1.0, 0.0, 0.0];
@@ -28,10 +29,50 @@ fn circle(frame: Frame, radius: f64, tolerance: f64) -> Edge<'static> {
     }
 }
 
+/// A round surface that is only read in its first turn, as a spline surface has to be:
+/// past its ends that has other points.
+struct Once {
+    skin: RoundSkin,
+    ways: [Way; 2],
+}
+
+impl Once {
+    fn new(frame: Frame, round: Round) -> Self {
+        let skin = RoundSkin { frame, round };
+        let ways = skin.ways();
+        Self { skin, ways }
+    }
+    /// The turn of a parameter that closes.
+    fn turn(&self, i: usize) -> Option<[f64; 2]> {
+        self.ways[i].limits.filter(|_| self.ways[i].closes)
+    }
+}
+
+impl Carrier for Once {
+    fn ways(&self) -> [Way; 2] {
+        self.ways.clone()
+    }
+    fn jet(&self, uv: Uv) -> Jet {
+        for (i, x) in uv.iter().enumerate() {
+            if let Some([low, high]) = self.turn(i) {
+                assert!((low - 1e-6..=high + 1e-6).contains(x), "read at {uv:?}");
+            }
+        }
+        self.skin.jet(uv)
+    }
+    fn foot(&self, p: V, near: Option<Uv>) -> Uv {
+        let uv = self.skin.foot(p, near);
+        std::array::from_fn(|i| match self.turn(i) {
+            Some([low, high]) => low + (uv[i] - low).rem_euclid(high - low),
+            None => uv[i],
+        })
+    }
+}
+
 /// A face whose loops are single edges.
 fn face(frame: Frame, round: Round, same: bool, rims: &[(usize, bool)]) -> Face<'static> {
     Face {
-        surface: Box::new(RoundSkin { frame, round }),
+        surface: Box::new(Once::new(frame, round)),
         same,
         loops: rims
             .iter()
@@ -558,5 +599,191 @@ fn an_edge_that_weaves_over_the_border_of_its_faces_takes_little_work() {
                 "{off:e} off in {waves} waves: {work:?}"
             );
         }
+    }
+}
+
+/// A tile whose first parameter comes to rest at its end, where it has knots.
+struct Resting(Tile);
+
+impl Carrier for Resting {
+    fn ways(&self) -> [Way; 2] {
+        let [mut along, across] = self.0.ways();
+        along.breaks = (1..12).rev().map(|k| 1.0 - 2.3e-6 * f64::from(k)).collect();
+        [along, across]
+    }
+    fn jet(&self, [u, v]: Uv) -> Jet {
+        let left = 1.0 - u;
+        let mut jet = self.0.jet([1.0 - left * left * left, v]);
+        jet.dd[0] = scaled(jet.d[0], -6.0 * left);
+        jet.d[0] = scaled(jet.d[0], 3.0 * left * left);
+        jet
+    }
+    fn foot(&self, p: V, near: Option<Uv>) -> Uv {
+        let [x, y] = self.0.foot(p, near);
+        [1.0 - (1.0 - x).cbrt(), y]
+    }
+}
+
+/// The last hundredth of a thousandth of an edge's parameter is one point, and rounding
+/// takes it to and fro over the knots of its face there, as on a dome of the pole family
+/// with a round at its rim. It is no more than a step of the boundary.
+#[test]
+fn an_edge_that_rests_at_a_point_passes_its_knots_once() {
+    let mut cube = woven(0.0, 1.0);
+    for (k, edge) in cube.edges.iter_mut().take(4).enumerate() {
+        let from = [
+            0.0,
+            f64::from(u8::from(k % 2 == 1)),
+            f64::from(u8::from(k > 1)),
+        ];
+        *edge = by([0.0, 1.0], &[], move |t| {
+            let x = t * (3.0 - t * (3.0 - t));
+            let slope = 3.0 * (1.0 - t) * (1.0 - t);
+            [add(from, scaled(EAST, x)), scaled(EAST, slope)]
+        });
+    }
+    let top = &mut cube.faces[5];
+    top.surface = Box::new(Resting(Tile {
+        corner: UP,
+        along: [EAST, [0.0, 1.0, 0.0]],
+    }));
+    let found = weigh(&cube, WITHIN, &mut Decider::default()).unwrap();
+    holds("cube", found.volume, 1.0, 1e-8);
+}
+
+/// The three edges of a cube that end short of one corner leave a triangle open there, and
+/// no more: the cube still has its weight, however sure its edges are.
+#[test]
+fn a_corner_that_is_open_counts_for_its_own_size() {
+    for short in [1e-3, 1e-2] {
+        let mut cube = woven(0.0, 1.0);
+        for k in [3, 7, 11] {
+            cube.edges[k].range[1] -= short;
+        }
+        let found = weigh(&cube, WITHIN, &mut Decider::default()).unwrap();
+        holds("cube", found.volume, 1.0, 100.0 * short * short);
+    }
+}
+
+/// How steep the two halves of a creased wall are.
+const LEAN: f64 = 0.2;
+/// How round its rims go over the crease.
+const ROUND: f64 = 1e-2;
+
+/// A block with a wall that has a crease with a flat floor. Its rims go over the crease in
+/// a round and lie `under` it. With them comes the volume.
+fn creased(crease: f64, floor: f64, under: f64) -> (Vec<Edge<'static>>, Vec<Face<'static>>, f64) {
+    let wall = move |x: f64| LEAN * (x - crease).abs().max(floor);
+    let rows = [-10.0, crease - floor, crease + floor, 10.0];
+    let mut controls = Vec::new();
+    for x in rows {
+        controls.extend([-1.0, 6.0].map(|z| [x, wall(x), z, 1.0]));
+    }
+    let share = |x: f64| 0.05 * (x + 10.0);
+    let knots = [0.0, 0.0, share(rows[1]), share(rows[2]), 1.0, 1.0].to_vec();
+    let net = Net::new([1, 1], [knots, vec![0.0, 0.0, 1.0, 1.0]], controls).unwrap();
+    let rim = move |z: f64| {
+        by([-10.0, 10.0], &[], move |x| {
+            let far = (x - crease).hypot(ROUND);
+            [
+                [x, LEAN * (far - under), z],
+                [1.0, LEAN * (x - crease) / far, 0.0],
+            ]
+        })
+    };
+    let line = |a: V, b: V| {
+        by([0.0, 1.0], &[], move |t| {
+            let way = sub(b, a);
+            [add(a, scaled(way, t)), way]
+        })
+    };
+    let corner = |x: f64, z: f64| [x, wall(x), z];
+    let back = |x: f64, z: f64| [x, 3.0, z];
+    let mut edges = vec![
+        rim(0.0),
+        rim(5.0),
+        line(corner(-10.0, 0.0), corner(-10.0, 5.0)),
+        line(corner(10.0, 0.0), corner(10.0, 5.0)),
+        line(back(-10.0, 0.0), back(10.0, 0.0)),
+        line(back(-10.0, 5.0), back(10.0, 5.0)),
+        line(back(-10.0, 0.0), back(-10.0, 5.0)),
+        line(back(10.0, 0.0), back(10.0, 5.0)),
+        line(corner(-10.0, 0.0), back(-10.0, 0.0)),
+        line(corner(-10.0, 5.0), back(-10.0, 5.0)),
+        line(corner(10.0, 0.0), back(10.0, 0.0)),
+        line(corner(10.0, 5.0), back(10.0, 5.0)),
+    ];
+    for edge in &mut edges {
+        edge.tolerance = 1.1 * LEAN * ROUND.max(under);
+    }
+    let flat = |at: V, z: V, x: V, row: &[(usize, bool)]| {
+        bounded(frame(at, z, x, [0.0; 3]), Round::Plane, row)
+    };
+    let north = [0.0, 1.0, 0.0];
+    let [down, west] = [[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]];
+    let mut creased = flat(
+        [0.0; 3],
+        UP,
+        EAST,
+        &[(0, true), (3, true), (1, false), (2, false)],
+    );
+    creased.surface = Box::new(NetSkin::new(Arc::new(net)));
+    let faces = vec![
+        creased,
+        flat(
+            [0.0, 3.0, 0.0],
+            north,
+            UP,
+            &[(4, false), (6, true), (5, true), (7, false)],
+        ),
+        flat(
+            [0.0; 3],
+            down,
+            EAST,
+            &[(0, false), (8, true), (4, true), (10, false)],
+        ),
+        flat(
+            [0.0, 0.0, 5.0],
+            UP,
+            EAST,
+            &[(1, true), (11, true), (5, false), (9, false)],
+        ),
+        flat(
+            [-10.0, 0.0, 0.0],
+            west,
+            north,
+            &[(2, true), (9, true), (6, false), (8, false)],
+        ),
+        flat(
+            [10.0, 0.0, 0.0],
+            EAST,
+            north,
+            &[(10, true), (7, true), (11, false), (3, false)],
+        ),
+    ];
+    let cut = 0.5 * LEAN * ((10.0 + crease).powi(2) + (10.0 - crease).powi(2));
+    (edges, faces, 5.0 * (60.0 - cut))
+}
+
+/// The rims lie off the wall on the side where it is hollow, as on face 14 of public part
+/// 00000064. The nearest place on the wall jumps over both ends of the floor at once there.
+#[test]
+fn an_edge_over_a_crease_is_weighed_where_its_nearest_place_jumps() {
+    for crease in [0.123_456_7, -2.718_28, 3.3, 5.017] {
+        let (edges, faces, whole) = creased(crease, 1e-5, 0.0);
+        let found = weighed(edges, faces).unwrap();
+        holds("block", found.volume, whole, 1.0);
+    }
+}
+
+/// The rims lie off the wall on the side where it is a ridge, as on face 0 of the third body
+/// of public part 00002619. The nearest place on the wall is then the ridge itself for a
+/// while: it does not move, and is a rounding to this side of a knot or to that.
+#[test]
+fn an_edge_off_a_ridge_stays_on_its_knot() {
+    for crease in [0.123_456_7, -2.718_28, 3.3, 5.017] {
+        let (edges, faces, whole) = creased(crease, 1e-7, 2.0 * ROUND);
+        let found = weighed(edges, faces).unwrap();
+        holds("block", found.volume, whole, 2.0);
     }
 }

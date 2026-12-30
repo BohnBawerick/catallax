@@ -209,8 +209,18 @@ pub(super) fn differs(
             for x in all {
                 let out = from.normal(f, x);
                 let on = |g: usize| {
-                    to.boxes[g].grown(ON).holds(x)
-                        && to.solid.faces[g].surface.foot(x, None).signed.abs() <= ON
+                    let face = &to.solid.faces[g];
+                    // Past the end of its surface a face goes on to its own edges, as far
+                    // as they are off it. It is written with a longer surface there.
+                    let edges = face.loops.iter().flatten();
+                    let loose = edges
+                        .map(|u| to.solid.edges[u.edge].tol)
+                        .fold(0.0, f64::max);
+                    if !to.boxes[g].grown(ON + loose).holds(x) {
+                        return false;
+                    }
+                    let foot = face.surface.foot(x, None);
+                    foot.signed.abs() <= if foot.border { ON + loose } else { ON }
                         && to.beside(g, x, ON) != Place::Out
                         && dot(to.normal(g, x), out) > 0.5
                 };

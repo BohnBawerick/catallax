@@ -11,11 +11,23 @@ use super::geom::{Curve, Frame, Patch, Spline, Surface, V, along, dist, sub};
 use super::outline::reaches_tip;
 use super::solid::{Read, Solid, Use};
 use super::taken::seams;
-use super::write::{Trace, lumps, outer_loop, paths, ready, surface_written};
+use super::write::{Trace, longer_or_own, lumps, outer_loop, paths, ready, surface_written};
 
 /// The solid as one IGES body, and the widest gap in it as written, in
 /// millimetres. `style` gives a face's style by its name.
 pub(crate) fn body(
+    solid: &Solid,
+    name: Option<String>,
+    style: &dyn Fn(&str) -> Option<FaceStyle>,
+    dec: &mut Decider,
+) -> Result<(iges::Body, f64), Refusal> {
+    longer_or_own(solid, dec, |solid, dec| {
+        shaped(solid, name.clone(), style, dec)
+    })
+}
+
+/// [`body`], with the patches that the solid has.
+fn shaped(
     solid: &Solid,
     name: Option<String>,
     style: &dyn Fn(&str) -> Option<FaceStyle>,

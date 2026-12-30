@@ -1251,6 +1251,42 @@ fn a_strip_may_go_all_the_way_round() {
     assert_eq!(made, 2);
 }
 
+/// A ring of 20 mm with a slit 0.0005 mm wide. The two ends of its spline walls are nearer
+/// to each other than a file's numbers are exact, and each has a wall of the slit, so they
+/// are not one. A rim that ends at the slit is rounded as on any other part.
+#[test]
+fn a_slit_narrower_than_a_files_digits_stays_open() {
+    let ring = part(include_bytes!("fixtures/slit-ring.step"));
+    let round = json!({
+        "id": "round", "op": "fillet", "body": "part", "radius": "0.49",
+        "edges": edge(["#370", "#418"]),
+    });
+    let result = ring.tolerant("a rim at a slit", &[round]);
+    let found = volume(&result);
+    assert!((found - 1608.195).abs() < 0.01, "{found}");
+}
+
+/// A spline cone whose base lies 0.01 mm below the end of its wall. The wall is written
+/// longer to hold the rim, and only there: past the tip it would come back over itself, and
+/// the file would be no solid.
+#[test]
+fn a_loose_cone_is_written_longer_at_its_rim_only() {
+    let cone = part(include_bytes!("fixtures/loose-cone.step"));
+    let tool = json!({
+        "id": "tool", "op": "block", "size": ["8", "8", "6"],
+        "pose": {
+            "rotation": ["1", "0", "0", "0"],
+            "translation": ["1.882313", "1.919866", "7.4362"],
+        },
+    });
+    let cut = boolean("cut", "subtract", "part", "tool");
+    let result = cone.tolerant("a cut in a loose cone", &[tool, cut]);
+    // A solid with a face that may look either way has no weight.
+    let (weight, _) = weigh_opened(result.opened(), 0, 1e-9, &mut Decider::default()).unwrap();
+    let found = weight.volume.value;
+    assert!((found - 782.17).abs() < 1.0, "{found}");
+}
+
 /// The rim of a countersink may run almost along the wall it is cut into: the
 /// wall is so wide that the two are a hundredth apart at most.
 #[test]

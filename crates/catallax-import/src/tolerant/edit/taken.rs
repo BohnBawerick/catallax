@@ -293,10 +293,45 @@ fn reaches(
     whole
 }
 
+/// Three points of an edge that a surface has on one side only, and how far it may be off.
+#[derive(Clone, Copy)]
+struct Rim {
+    points: [V; 3],
+    tol: f64,
+}
+
+impl Rim {
+    fn of(edge: &Edge) -> Self {
+        let [from, to] = edge.range;
+        Self {
+            points: [0.25, 0.5, 0.75].map(|part| edge.curve.point(from + part * (to - from))),
+            tol: edge.tol,
+        }
+    }
+    /// Whether the edge runs along one of the two borders of a patch in a direction.
+    fn runs_along(&self, patch: &Surface, i: usize, ends: [f64; 2]) -> bool {
+        ends.into_iter().any(|end| {
+            self.points.iter().all(|p| {
+                let uv = patch.foot(*p, None).uv;
+                let mut border = uv;
+                border[i] = end;
+                let off = dist(patch.point(uv), patch.point(border));
+                off <= self.tol + binary64::CLOSES_MM
+            })
+        })
+    }
+}
+
 /// A surface from its form, wide enough for a place. Its normal may be either
 /// way. `side` is where a face lies on a closed profile. `None` where it cannot be
-/// followed closely enough.
-fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<Taken<Surface>> {
+/// followed closely enough. `rims` are the edges that faces on it use once: where one runs
+/// along a border of a patch, that border and the one across from it are two.
+fn surface_of(
+    form: &SurfaceForm,
+    place: &Bounds,
+    side: Option<Side>,
+    rims: &[Rim],
+) -> Option<Taken<Surface>> {
     Some(own(match form {
         SurfaceForm::Round(f, round) => {
             let f = framed(f);
@@ -348,7 +383,23 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<
                 ),
                 samples: Default::default(),
             };
-            Surface::Patch(patch.sound()?.ended())
+            let patch = patch.sound()?.ended();
+            // Sides that are one for the model are the same numbers here. Its edges are
+            // measured against that. A slit has an edge along each side and stays one.
+            let apart = |i: usize| {
+                let own = Surface::Patch(patch.clone());
+                rims.iter()
+                    .any(|rim| rim.runs_along(&own, i, patch.domain()[i]))
+            };
+            match patch.closed_within(binary64::CLOSES_MM, apart) {
+                Some(whole) => {
+                    return Some(Taken {
+                        shape: Surface::Patch(whole),
+                        fitted: true,
+                    });
+                }
+                None => Surface::Patch(patch),
+            }
         }
         SurfaceForm::Extruded(curve, d) => {
             let profile = curve_of(curve)?;
@@ -388,7 +439,7 @@ fn surface_of(form: &SurfaceForm, place: &Bounds, side: Option<Side>) -> Option<
             });
         }
         SurfaceForm::Offset(basis, distance) => {
-            let inside = surface_of(basis, &place.grown(distance.abs()), side)?;
+            let inside = surface_of(basis, &place.grown(distance.abs()), side, rims)?;
             if let Some(shape) = alike(basis, &inside.shape, *distance) {
                 return Some(Taken {
                     shape,
@@ -702,6 +753,34 @@ fn as_marked(
     } else {
         place.grown(place.size() + 1e-3)
     };
+    // The edges that the faces on a surface use once between them all. An edge used twice
+    // is a seam, or lies between two faces on one surface.
+    let mut used: BTreeMap<shapes::SurfaceId, BTreeMap<EdgeId, usize>> = BTreeMap::new();
+    for id in model.faces_of_body(body) {
+        let face = model.face(id);
+        let used = used.entry(face.surface).or_default();
+        for boundary in &face.loops {
+            if let Loop::Coedges(row) = model.loop_(*boundary) {
+                dec.charge_work(row.len() as u64)?;
+                for coedge in row {
+                    *used.entry(model.coedge(*coedge).edge).or_default() += 1;
+                }
+            }
+        }
+    }
+    let read: BTreeMap<EdgeId, Rim> = (ids.iter().zip(&made))
+        .filter_map(|(id, edge)| Some((*id, Rim::of(&edge.as_ref()?.0))))
+        .collect();
+    let rims: BTreeMap<shapes::SurfaceId, Vec<Rim>> = (used.into_iter())
+        .map(|(surface, edges)| {
+            let once = edges.into_iter().filter(|(_, times)| *times == 1);
+            (
+                surface,
+                once.filter_map(|(id, _)| read.get(&id).copied()).collect(),
+            )
+        })
+        .collect();
+    let rims = |surface| rims.get(&surface).map_or(&[][..], Vec::as_slice);
     // The surfaces, each once for every side of it that a face is on.
     type Key = (shapes::SurfaceId, Option<([u64; 2], bool)>);
     let mut known: BTreeMap<Key, (Arc<Surface>, bool)> = BTreeMap::new();
@@ -730,7 +809,7 @@ fn as_marked(
             side.map(|side| (side.range.map(f64::to_bits), side.tip)),
         );
         if let std::collections::btree_map::Entry::Vacant(slot) = known.entry(key) {
-            let surface = surface_of(form, &wide, side)
+            let surface = surface_of(form, &wide, side, rims(stored))
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             slot.insert((Arc::new(surface.shape), surface.fitted));
         }
@@ -749,7 +828,7 @@ fn as_marked(
         let mut pair = Vec::with_capacity(2);
         for surface in cut.surfaces {
             let form = geometry.surface_form(surface, dec)?;
-            let surface = surface_of(form, &wide, None)
+            let surface = surface_of(form, &wide, None, rims(surface))
                 .ok_or_else(|| unread("a surface could not be followed closely enough to edit"))?;
             pair.push(surface.shape);
         }

@@ -2124,7 +2124,7 @@ fn made(
         check::agrees([a, b], kind, &[], &points, dec)?;
         return Ok(Outcome::Empty);
     }
-    finish(&mut out, dec)?;
+    finish(&mut out, &[target, tool], dec)?;
     tight(&out, [target, tool], work)?;
     let [a, b] = &work.reads;
     check::agrees([a, b], kind, &[&Read::new(&out, dec)?], &points, dec)?;
@@ -2161,8 +2161,8 @@ fn tight(out: &Solid, bodies: [&Solid; 2], work: &Work<'_>) -> Result<(), Refusa
     Ok(())
 }
 
-/// Makes a solid of the parts that are kept.
-pub(super) fn finish(out: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> {
+/// Makes a solid of the parts that are kept of the bodies `before`.
+pub(super) fn finish(out: &mut Solid, before: &[&Solid], dec: &mut Decider) -> Result<(), Refusal> {
     out.part_edges();
     out.part_vertices();
     out.check_closed().map_err(|why| {
@@ -2188,7 +2188,7 @@ pub(super) fn finish(out: &mut Solid, dec: &mut Decider) -> Result<(), Refusal> 
     }
     out.measure(&|_| true, dec)?;
     // The rule for the corners of the two bodies holds for the new ones too.
-    out.join_corners(JOIN);
+    out.join_corners(JOIN, before);
     seams(out, dec)?;
     out.compact();
     Ok(())
@@ -2742,7 +2742,7 @@ fn fitted(
     debug_assert_eq!(first + made.len(), out.faces.len());
     out.faces
         .extend(discs.into_iter().map(|disc| Face { body: own, ..disc }));
-    finish(&mut out, dec)?;
+    finish(&mut out, &[body], dec)?;
     Ok(Glued::Done(out, made, feet, near))
 }
 

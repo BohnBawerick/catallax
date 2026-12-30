@@ -72,7 +72,7 @@ fn part(name: &str, base: &str, tools: &[String]) -> Recognised {
 type Size = (f64, bool, Option<f64>);
 
 /// The holes, smallest first.
-fn holes<F>(found: &Recognised<F>) -> Vec<Size> {
+fn holes(found: &Recognised) -> Vec<Size> {
     let round = |x: f64| (x * 1e6).round() / 1e6;
     let mut holes: Vec<Size> = found
         .holes

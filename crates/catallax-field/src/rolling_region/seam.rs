@@ -52,7 +52,7 @@
 
 use super::elementary::{balls, local, point_balls, position, positive, reach, vector};
 use super::path::{Cover, Frame, Path};
-use super::{BITS, interval, q};
+use super::{BITS, STATION, interval, nearest_station, q};
 use crate::geometry::{enclose, sign};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_shapes::{Isometry, Point3, Vector3};
@@ -346,41 +346,23 @@ impl Rough {
     /// so where the slope changes sign across the final bracket, bisection
     /// on the slope's sign finishes it.
     fn nearest(&self, p: [f64; 3]) -> f64 {
-        const SAMPLES: usize = 1024;
         let gap = |u: f64| {
             let c = self.centre(u);
             dot3(sub3(p, c), sub3(p, c))
         };
-        let step = 2.0 / SAMPLES as f64;
-        let mut best = (f64::INFINITY, 0.0);
-        for i in 0..SAMPLES {
-            let u = -1.0 + step * (i as f64 + 0.5);
-            let g = gap(u);
-            if g < best.0 {
-                best = (g, u);
-            }
-        }
-        let ratio = (5f64.sqrt() - 1.0) / 2.0;
-        let (mut lo, mut hi) = ((best.1 - step).max(-1.0), (best.1 + step).min(1.0));
-        for _ in 0..80 {
-            let a = hi - ratio * (hi - lo);
-            let b = lo + ratio * (hi - lo);
-            if gap(a) < gap(b) {
-                hi = b;
-            } else {
-                lo = a;
-            }
-        }
+        let Some([lo, hi]) = nearest_station(gap) else {
+            return 0.0;
+        };
         let golden = (lo + hi) / 2.0;
         // Near an end where the distance only grows inward, the end itself
         // is the least.
-        if golden - step <= -1.0 && self.slope(-1.0, p) >= 0.0 {
+        if golden - STATION <= -1.0 && self.slope(-1.0, p) >= 0.0 {
             return -1.0;
         }
-        if golden + step >= 1.0 && self.slope(1.0, p) <= 0.0 {
+        if golden + STATION >= 1.0 && self.slope(1.0, p) <= 0.0 {
             return 1.0;
         }
-        let (mut lo, mut hi) = ((lo - step).max(-1.0), (hi + step).min(1.0));
+        let (mut lo, mut hi) = ((lo - STATION).max(-1.0), (hi + STATION).min(1.0));
         if !(self.slope(lo, p) < 0.0 && self.slope(hi, p) > 0.0) {
             // The slope's sign is lost in roundoff: the golden-section
             // station stands.

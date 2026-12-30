@@ -104,6 +104,31 @@ fn outward(face: &Face, p: V) -> V {
     if face.same { n } else { mul(n, -1.0) }
 }
 
+/// The normal of a face at a point of one of its edges. At a pole every angle
+/// about it is the same point, and the normals differ by the angle: there it is
+/// the one that those along the edge go to.
+fn outward_along(face: &Face, shape: &super::outline::Shape, e: &Edge, t: f64) -> V {
+    /// How far along the edge the angle is read, in shares of its length.
+    const BESIDE: f64 = 1e-4;
+    let p = e.curve.point(t);
+    let Some((fixed, value)) = shape.pole_at(p) else {
+        return outward(face, p);
+    };
+    let [low, high] = e.range;
+    let way = if t - low <= high - t { 1.0 } else { -1.0 } * BESIDE * (high - low);
+    let beside = |k: f64| face.surface.foot(e.curve.point(t + k * way), None);
+    let (near, next) = (beside(1.0), beside(2.0));
+    let free = 1 - fixed;
+    let mut on = next.uv[free];
+    if let Some(turn) = shape.periods[free] {
+        on += ((near.uv[free] - on) / turn).round() * turn;
+    }
+    let mut uv = [value; 2];
+    uv[free] = 2.0 * near.uv[free] - on;
+    let n = face.surface.normal_at(uv).unwrap_or(near.normal);
+    if face.same { n } else { mul(n, -1.0) }
+}
+
 /// A place in a surface's parameters, and the point there.
 type Seed = ([f64; 2], V);
 
@@ -924,12 +949,14 @@ impl Level<'_> {
             } else {
                 ((b, fb), (a, fa))
             };
+            let shapes = [a, b].map(|f| super::outline::Shape::of(&solid.faces[f].surface));
             let mut span = [f64::INFINITY, f64::NEG_INFINITY];
             for t in e.curve.samples(e.range) {
-                let (p, Some(way)) = (e.curve.point(t), e.curve.tangent(t)) else {
+                let Some(way) = e.curve.tangent(t) else {
                     continue;
                 };
-                let [n, m] = [a, b].map(|f| outward(&solid.faces[f], p));
+                let [n, m] =
+                    [(a, 0), (b, 1)].map(|(f, k)| outward_along(&solid.faces[f], &shapes[k], e, t));
                 let into =
                     |n: V, forward: bool| cross(n, if forward { way } else { mul(way, -1.0) });
                 let back = mul(into(n, fa), -1.0);
@@ -1726,7 +1753,8 @@ impl Build<'_> {
     fn moved_edge(&self, edge: usize, face: usize) -> Result<Curve, Refusal> {
         let e = &self.read.solid.edges[edge];
         let f = &self.read.solid.faces[face];
-        shifted(e, &[f], &|t| mul(outward(f, e.curve.point(t)), self.by))
+        let shape = super::outline::Shape::of(&f.surface);
+        shifted(e, &[f], &|t| mul(outward_along(f, &shape, e, t), self.by))
     }
 
     /// A ball about a vertex, with the edges that lie on it. Which part of it
@@ -1928,16 +1956,17 @@ impl Build<'_> {
         let [low, high] = e.range;
         // The edge's point, the way to the first rail, the way round from it
         // and how far round.
+        let shapes = [a, b].map(|f| super::outline::Shape::of(&solid.faces[f].surface));
         let section = |t: f64| -> Option<(V, V, V, f64)> {
             let (p, d) = (e.curve.point(t), e.curve.tangent(t)?);
-            let n = outward(&solid.faces[a], p);
+            let n = outward_along(&solid.faces[a], &shapes[0], e, t);
             let from = mul(n, way);
             let back = cross(if fa { d } else { mul(d, -1.0) }, n);
             let back = unit(along(back, from, -dot(back, from)))?;
             let round = match far {
                 Some(far) => far,
                 None => {
-                    let m = mul(outward(&solid.faces[b], p), way);
+                    let m = mul(outward_along(&solid.faces[b], &shapes[1], e, t), way);
                     libm::atan2(dot(m, back), dot(m, from))
                 }
             };
@@ -1981,8 +2010,14 @@ impl Build<'_> {
             let step = 1e-4 * (high - low);
             let ends = [(t - step).max(low), (t + step).min(high)];
             let [before, after] = ends.map(|t| e.curve.tangent(t));
-            let speed = norm(e.curve.at(t).1);
-            let bend = mul(sub(after?, before?), 1.0 / ((ends[1] - ends[0]) * speed));
+            // Over the way between the two, and not the speed at one place: a curve
+            // may slow to a stand at its end, as one does that runs into a pole.
+            let [from, to] = ends.map(|t| e.curve.point(t));
+            let gone = dist(from, to);
+            if gone <= 0.0 {
+                return Some(1.0);
+            }
+            let bend = mul(sub(after?, before?), 1.0 / gone);
             let (_, from, back, round) = section(t)?;
             let (x, y) = (dot(bend, from), dot(bend, back));
             let along = |angle: f64| x * libm::cos(angle) + y * libm::sin(angle);

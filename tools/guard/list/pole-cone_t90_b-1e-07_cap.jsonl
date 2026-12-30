@@ -4,7 +4,7 @@
 
 {"part":"pole-cone_t90_b-1e-07_cap","step":"hole","do":[{"at":[{"direction":["-0","-0","1"],"id":"a","point":["1.333333","0","-0.430813"]}],"depth":"through","diameter":"1.8","id":"hole","op":"hole","target":"part","tip":"flat"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":376.9728795541385,"within":0.00034016233120583335,"file":376.9728748},"truth":376.972876,"truth_by":"occt"}
 
-{"part":"pole-cone_t90_b-1e-07_cap","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#152"}},"step":"part"}}],"thickness":"0.43"}],"answer":{"code":"tolerant.level-edge","is":"refused"},"truth":108.9497561,"truth_by":"occt"}
+{"part":"pole-cone_t90_b-1e-07_cap","step":"hollow","do":[{"body":"part","id":"hollow","op":"shell","open":[{"face":{"role":{"imported":{"key":"#152"}},"step":"part"}}],"thickness":"0.43"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":108.94976063235548,"within":0.002529237679114358,"file":108.9497449},"truth":108.9497561,"truth_by":"occt"}
 
 {"part":"pole-cone_t90_b-1e-07_cap","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":402.1238692591171,"within":8.351104045323326e-05,"file":402.1238651},"truth":402.1238651,"truth_by":"occt"}
 

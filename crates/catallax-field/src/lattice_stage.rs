@@ -157,14 +157,16 @@ pub struct Verdict {
     /// Every edge has exactly two facets of opposite sense and every vertex link is a
     /// cycle.
     pub closed: bool,
-    /// The surface is a closed 2-manifold on a conforming tetrahedral grid whose cells
-    /// each hold at most one patch, so facets meet only along shared edges.
+    /// The surface is a closed 2-manifold on a conforming tetrahedral grid. Each cell is
+    /// cut by one surface, or by two that meet in one line, so facets meet only along
+    /// shared edges.
     pub non_self_intersecting: bool,
     /// The mesh has exactly one edge-connected component.
     pub connected: bool,
     /// The number of components found.
     pub components: usize,
-    /// Proven two-sided distance bound of the output, in millimetres.
+    /// Proven two-sided distance bound of the output, in millimetres. Material or a gap
+    /// thinner than the accuracy may be missing from a constant lattice or gyroid.
     pub max_deviation: Rational,
 }
 
@@ -370,14 +372,22 @@ impl<S: TerminalField> Stage<S> {
     pub fn export(&self, dec: &mut Decider) -> Result<Output, Refusal> {
         let floor = &self.settings.minimum_detail * &Rational::from_ratio(1, 4).unwrap();
         let options = self.settings.print_options();
-        let mesh = if options.tolerance < floor
-            || printing::graded(&self.plan)
-            || printing::has_imported_boundary(&self.plan)
-        {
-            printing::certified::mesh(&self.plan, &options, &floor, dec)?
-        } else {
-            printing::mesh_plan_floor(&self.plan, &options, Some(&floor), dec)?
-        };
+        let mesh = printing::conforming::mesh_or(
+            &self.plan,
+            &options,
+            Some(&self.settings.minimum_detail),
+            dec,
+            |dec| {
+                if options.tolerance < floor
+                    || printing::graded(&self.plan)
+                    || printing::has_imported_boundary(&self.plan)
+                {
+                    printing::certified::mesh(&self.plan, &options, &floor, dec)
+                } else {
+                    printing::mesh_plan_floor(&self.plan, &options, Some(&floor), dec)
+                }
+            },
+        )?;
         let components = mesh.component_count();
         if components != 1 {
             return Err(Refusal::new(
@@ -433,7 +443,7 @@ pub fn preview_plan(
     };
     let mesh = match printing::preview::mesh(plan, &controls, dec)? {
         Some(mesh) => mesh,
-        None => printing::mesh_plan(plan, &controls, dec)?,
+        None => printing::mesh_plan_by_signs(plan, &controls, dec)?,
     };
     Ok(Preview {
         mesh,

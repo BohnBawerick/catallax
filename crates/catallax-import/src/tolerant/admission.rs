@@ -1630,7 +1630,10 @@ fn admit_rounds(
     let mut order: Vec<usize> = (0..source.bodies.len()).collect();
     if rounds.contains(&Round::Plain) {
         let sizes: Vec<usize> = source.bodies.iter().map(face_count).collect();
-        order.sort_by_key(|&index| sizes[index]);
+        // A sheet left unadmitted is still kept as its surfaces; a solid left
+        // unadmitted loses its material. Take the declared solids first, so a
+        // file of many sheets cannot spend the allowance before its solids.
+        order.sort_by_key(|&index| (!source.bodies[index].declared_solid(), sizes[index]));
     }
     let (mut bodies, body_errors) = over_rounds(
         &order,

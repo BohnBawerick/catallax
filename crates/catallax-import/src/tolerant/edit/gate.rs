@@ -231,9 +231,21 @@ pub(crate) struct Kept {
     pub tolerance_mm: Rational,
     /// How long the patches in it were asked to be.
     pub patches: Patches,
+    /// Each ADVANCED_FACE of the file, with the face of the solid it is or is a part of.
+    pub faces: Vec<(u64, usize)>,
 }
 
 impl Kept {
+    /// What was read back, with what the writer said of the file.
+    fn of(self, file: &Written, patches: Patches) -> Self {
+        let faces = file.faces.iter().copied();
+        Self {
+            patches,
+            faces: faces.zip(file.sources.iter().copied()).collect(),
+            ..self
+        }
+    }
+
     /// Whether every body of the file reads back as a solid, with a side to each face.
     fn solid(&self) -> bool {
         let of = |index: usize| match self.opened.body(index) {
@@ -347,6 +359,7 @@ pub(super) fn read_back(
         bytes: bytes.to_vec(),
         tolerance_mm,
         patches: Patches::Longer,
+        faces: Vec::new(),
     };
     Ok((solid, names, probes, kept))
 }
@@ -1163,6 +1176,7 @@ fn outlines(
                             // Whether the seam ends at a pole: half a turn
                             // on from its end is the same point.
                             let mut ends_at_pole = false;
+                            let within = if patch { super::write::POLE } else { allow };
                             for v in e.vertices {
                                 let end = body.vertices()[v]
                                     .source
@@ -1171,7 +1185,10 @@ fn outlines(
                                     .map(Rational::to_f64_nearest);
                                 let mut on = surface.project(end, None, &mut meter).uv;
                                 on[across] += half;
-                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= allow;
+                                if limits[across].is_some_and(|ends| on[across] > ends[1]) {
+                                    on[across] -= 2.0 * half;
+                                }
+                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= within;
                             }
                             // A ball has no axis of its own, and its face is
                             // written with its poles off it. A seam of a
@@ -2116,7 +2133,7 @@ fn judge_file(
             let carried: BTreeSet<EntityId> = whose.keys().copied().collect();
             let (back, names, probes, opened) =
                 read_back(&written.bytes, &written.known, &carried, dec)?;
-            kept = Some(Kept { patches, ..opened });
+            kept = Some(opened.of(written, patches));
             if back.faces.len() != written.faces.len() {
                 return Err(failed(format!(
                     "the written file reads back with {} faces for {}",
@@ -2208,7 +2225,7 @@ fn judge_file(
 pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
     judged_file(solid, dec, Kept::solid, |file, patches, dec| {
         let kept = written_file(solid, &file, dec)?;
-        Ok(Kept { patches, ..kept })
+        Ok(kept.of(&file, patches))
     })
 }
 
@@ -2282,7 +2299,7 @@ pub(super) fn moved(
 ) -> Result<Kept, Refusal> {
     judged_file(solid, dec, Kept::solid, |file, patches, dec| {
         let kept = moved_file(solid, parts, &file, dec)?;
-        Ok(Kept { patches, ..kept })
+        Ok(kept.of(&file, patches))
     })
 }
 

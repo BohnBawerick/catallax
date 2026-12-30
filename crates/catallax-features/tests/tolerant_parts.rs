@@ -983,7 +983,8 @@ fn seams_listed_wrongly(bytes: &[u8]) -> Vec<String> {
                 "CONICAL_",
                 "SPHERICAL_",
                 "TOROIDAL_",
-                "B_SPLINE_",
+                "B_SPLINE_SURFACE",
+                "(BOUNDED_SURFACE()B_SPLINE_SURFACE",
             ]
             .iter()
             .any(|kind| of(&surface).starts_with(kind));

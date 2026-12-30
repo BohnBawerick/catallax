@@ -2049,8 +2049,8 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// to anything. "What is left" in docs/evidence/tolerant-parts.md has this.
 ///
 /// A face on a spline surface is listed as one on a cylinder is, unless its seam
-/// ends at a pole. Of 82 such faces with the use that goes against the seam last, 32
-/// read valid only with the repair; listed as here they read valid without it too,
+/// ends at a pole. Of 82 files of such faces with the use that goes against the seam last,
+/// 32 read valid only with the repair; listed as here they read valid without it too,
 /// and all 82 read the same with it (a twisted rod is one).
 ///
 /// A ball's face has no seam that ends at a pole: there that reader has
@@ -2089,6 +2089,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
         | Surface::Patch(_) => face.same,
         _ => !face.same,
     };
+    let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
     let places = |rows: &[(usize, Vec<Use>)]| -> Vec<[(usize, usize); 2]> {
@@ -2137,7 +2138,7 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
 }
 
 /// How near a pole a point is taken for it, in millimetres.
-const POLE: f64 = 1e-6;
+pub(super) const POLE: f64 = 1e-6;
 /// The places that the path of an edge on its face goes through at most.
 const PLACES: usize = 1 << 16;
 

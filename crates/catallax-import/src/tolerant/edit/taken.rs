@@ -25,7 +25,7 @@ use catallax_topology::{
 
 use super::geom::{
     Bounds, Curve, Frame, Patch, Profile, Spline, Surface, V, add, along as beside, cross, dist,
-    dot, mul, norm, sub, unit,
+    dot, mul, norm, on_axis, sub, unit,
 };
 use super::roots::bisect;
 use super::solid::{Edge, Face, Solid, Use, Vertex, refuse};
@@ -925,6 +925,7 @@ fn as_marked(
         }
     }
     own_halves(&mut solid);
+    onto_axes(&mut solid, &mut fitted);
     own_tips(&mut solid);
     Ok(AsMarked {
         solid,
@@ -959,6 +960,120 @@ fn outline(
         out.push(points);
     }
     Some(out)
+}
+
+/// How far beside its axis a turned line can end and still be meant to end on it, in
+/// shares of the size of the solid.
+const BESIDE_AXIS: f64 = 1e-3;
+/// How many times further than that an edge of the face goes, if it does not run round
+/// the end.
+const ROUND_END: f64 = 4.0;
+
+/// Ends each turned line on its axis where it misses that by a hair, the face goes there
+/// and no edge of it runs round the end.
+///
+/// A file of five digits turns a line about an axis that the line ends a little beside.
+/// The surface then has a small ring there and the face no boundary round it, so no
+/// line across the face would meet one. The face takes on what the end was moved by as
+/// tolerance, and its edges are measured again.
+fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
+    let mut place = Bounds::EMPTY;
+    for v in &solid.vertices {
+        place.take(v.p);
+    }
+    let allowed = BESIDE_AXIS * place.size();
+    let (solid_edges, solid_vertices) = (&solid.edges, &solid.vertices);
+    for face in &mut solid.faces {
+        let Surface::Revolution { curve, f, range } = &*face.surface else {
+            continue;
+        };
+        let Curve::Spline(line) = &**curve else {
+            continue;
+        };
+        let (mut line, mut moved) = (line.clone(), 0.0f64);
+        let domain = line.domain();
+        let uses = || {
+            face.loops
+                .iter()
+                .flatten()
+                .map(|used| &solid_edges[used.edge])
+        };
+        for end in 0..2 {
+            let at = if end == 0 { 0 } else { line.controls.len() - 1 };
+            let tip = curve.point(range[end]);
+            let up = dot(sub(tip, f.o), f.z);
+            let foot = beside(f.o, f.z, up);
+            let off = dist(tip, foot);
+            let ends_there = (range[end] - domain[end]).abs() <= 0.0;
+            let ends_beside = ends_there && !on_axis(curve, f, range[end]) && off <= allowed;
+            if !ends_beside || dist(line.controls[at], tip) > off {
+                continue;
+            }
+            let round = |edge: &Edge| {
+                let mut points = edge.curve.samples(edge.range).into_iter();
+                points.all(|t| dist(edge.curve.point(t), foot) <= ROUND_END * off)
+            };
+            if uses().any(round) || !goes_to(face, solid_edges, solid_vertices, (end, foot, off)) {
+                continue;
+            }
+            line.controls[at] = foot;
+            moved = moved.max(off);
+        }
+        if moved > 0.0 {
+            line.kept = Default::default();
+            let surface = Surface::Revolution {
+                curve: Profile::from(Curve::Spline(line)),
+                f: *f,
+                range: *range,
+            };
+            fitted.extend(face.loops.iter().flatten().map(|used| used.edge));
+            face.surface = Arc::new(surface);
+            face.tol += moved;
+        }
+    }
+}
+
+/// Whether a face of a turned line goes to an end of it, `off` beside the place `foot` of
+/// the axis: it has a corner there, or its boundaries go round the axis with the face on
+/// this side of them. What a cut leaves below a tip has a boundary round either side.
+fn goes_to(
+    face: &Face,
+    edges: &[Edge],
+    vertices: &[Vertex],
+    (end, foot, off): (usize, V, f64),
+) -> bool {
+    let Surface::Revolution { f, .. } = &*face.surface else {
+        return false;
+    };
+    let uses = || face.loops.iter().flatten();
+    let mut corners = uses()
+        .flat_map(|used| edges[used.edge].ends)
+        .chain(face.points.iter().copied());
+    if corners.any(|v| dist(vertices[v].p, foot) <= 2.0 * off + vertices[v].tol) {
+        return true;
+    }
+    let turned: f64 = uses()
+        .map(|used| {
+            let turned = turned(&edges[used.edge], f);
+            if used.forward { turned } else { -turned }
+        })
+        .sum();
+    face.loops.is_empty()
+        || (turned.abs() > 0.5 * TAU && ((turned > 0.0) == face.same) == (end == 1))
+}
+
+/// How far an edge goes round the axis of a frame.
+fn turned(edge: &Edge, f: &Frame) -> f64 {
+    const STEPS: u8 = 64;
+    let [from, to] = edge.range;
+    let angle = |k: u8| {
+        let part = f64::from(k) / f64::from(STEPS);
+        let l = f.local(edge.curve.point(from + (to - from) * part));
+        libm::atan2(l[1], l[0])
+    };
+    (0..STEPS)
+        .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
+        .sum()
 }
 
 /// The places where a surface is one point.
@@ -1365,15 +1480,7 @@ fn own_tips(solid: &mut Solid) {
             let e = &edges[u.edge];
             at_tip |=
                 (e.ends.iter()).any(|v| norm(sub(vertices[*v].p, tip)) <= 1e-6 + vertices[*v].tol);
-            const STEPS: u8 = 64;
-            let angle = |k: u8| {
-                let part = f64::from(k) / f64::from(STEPS);
-                let l = f.local(e.curve.point(e.range[0] + (e.range[1] - e.range[0]) * part));
-                libm::atan2(l[1], l[0])
-            };
-            let turned: f64 = (0..STEPS)
-                .map(|k| libm::remainder(angle(k + 1) - angle(k), TAU))
-                .sum();
+            let turned = turned(e, f);
             round += if u.forward { turned } else { -turned };
         }
         if !at_tip && round.abs() > 0.5 * TAU {

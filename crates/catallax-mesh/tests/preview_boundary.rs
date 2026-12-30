@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_mesh_body};
-use catallax_numbers::{Decider, with_operation_budget};
-use catallax_recipe::Recipe;
+use catallax_import::{sha256_hex, tolerant::opened::open_step};
+use catallax_mesh::{MeshOptions, PreviewOptions, Triangle, mesh_body, preview_body};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::Surface;
 use catallax_topology::Sense;
 
@@ -29,7 +30,7 @@ fn viewed(bar: &str, tool: &str) -> (f64, usize, u64) {
     let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
     let (view, work) = with_operation_budget(20_000_000, || {
         let options = &PreviewOptions::default();
-        preview_mesh_body(&built.model, built.result, options, &mut Decider::default())
+        preview_body(&built.model, built.result, options, &mut Decider::default())
     });
     let view = view.unwrap_or_else(|refusal| panic!("{refusal:?} {work:?}"));
     let flat = view.faces.iter().filter(|face| {
@@ -85,6 +86,224 @@ fn a_hole_across_a_long_bar_with_a_flat_is_drawn_in_columns() {
     );
 }
 
+/// No drawing of a ball bends inwards, not at its poles either, whether the whole ball is
+/// there or a part of it, and whichever way its poles look. The drawing of a hollow bends
+/// inwards everywhere.
+#[test]
+fn a_ball_has_no_dents() {
+    let ball = |id: &str, radius: &str, turn: &str, [x, y, z]: [&str; 3]| {
+        format!(
+            r#"{{"id":"{id}","op":"sphere","radius":"{radius}",
+            "pose":{{"rotation":[{turn}],"translation":["{x}","{y}","{z}"]}}}}"#
+        )
+    };
+    let block = |id: &str, size: &str, at: &str| {
+        format!(
+            r#"{{"id":"{id}","op":"block","size":[{size}],
+            "pose":{{"rotation":[{UPRIGHT}],"translation":[{at}]}}}}"#
+        )
+    };
+    let with = |id: &str, kind: &str, target: &str, tool: &str| {
+        format!(
+            r#"{{"id":"{id}","op":"boolean","kind":"{kind}","target":"{target}","tool":"{tool}"}}"#
+        )
+    };
+    let middle = ["0", "0", "0"];
+    let across = r#""1","1","0","0""#;
+    let half = |at: &str| {
+        [
+            ball("ball", "12", UPRIGHT, middle),
+            block("half", r#""40","40","40""#, at),
+            with("part", "intersect", "ball", "half"),
+        ]
+    };
+    let ended = [
+        rod("shank", ["4", "20"], UPRIGHT, middle),
+        ball("low", "4", UPRIGHT, middle),
+        ball("high", "4", UPRIGHT, ["0", "0", "20"]),
+        with("one", "union", "shank", "low"),
+        with("part", "union", "one", "high"),
+    ];
+    let mut slot = ended.to_vec();
+    slot[4] = with("tool", "union", "one", "high");
+    slot.push(block("whole", r#""10","20","40""#, r#""1","-10","-10""#));
+    slot.push(with("part", "subtract", "whole", "tool"));
+    let parts = [
+        (
+            "small ball",
+            vec![ball("part", "0.8", UPRIGHT, middle)],
+            false,
+        ),
+        (
+            "ball smaller than the chord",
+            vec![ball("part", "0.03", UPRIGHT, middle)],
+            false,
+        ),
+        (
+            "ball far smaller than the chord",
+            vec![ball("part", "0.002", UPRIGHT, middle)],
+            false,
+        ),
+        ("ball", vec![ball("part", "5", UPRIGHT, middle)], false),
+        (
+            "turned ball",
+            vec![ball("part", "5", r#""3","1","2","1""#, middle)],
+            false,
+        ),
+        (
+            "large ball",
+            vec![ball("part", "40", UPRIGHT, ["3", "4", "5"])],
+            false,
+        ),
+        ("dome", half(r#""-20","-20","0""#).to_vec(), false),
+        (
+            "dome cut through its poles",
+            half(r#""0","-20","-20""#).to_vec(),
+            false,
+        ),
+        ("rod", ended.to_vec(), false),
+        (
+            "rod with its poles aside",
+            ended.map(|step| step.replace(UPRIGHT, across)).to_vec(),
+            false,
+        ),
+        ("slot", slot, true),
+    ];
+    let mut wrong = Vec::new();
+    for (name, steps, hollow) in parts {
+        let recipe = format!(
+            r#"{{"format":"{}","name":"ball","result":"part","steps":[{}]}}"#,
+            catallax_recipe::FORMAT,
+            steps.join(","),
+        );
+        let recipe = Recipe::parse(&recipe).unwrap();
+        let built = catallax_features::evaluate(&recipe, &mut Decider::default()).unwrap();
+        for chord in ["0.1", "0.01"] {
+            let options = PreviewOptions {
+                chord_tolerance: Rational::parse(chord).unwrap(),
+                ..PreviewOptions::default()
+            };
+            let view = preview_body(
+                &built.model,
+                built.result,
+                &options,
+                &mut Decider::default(),
+            );
+            let view = view.unwrap_or_else(|refusal| panic!("{name} {chord}: {refusal:?}"));
+            let mut balls = 0;
+            for face in &view.faces {
+                let surface = built.model.face(face.face).surface;
+                if !matches!(built.model.geom().surface(surface), Surface::Sphere(_)) {
+                    continue;
+                }
+                balls += 1;
+                let folds = inwards(&view.positions, &view.triangles[face.triangles.clone()]);
+                let dents = folds.iter().filter(|fold| (**fold > 0.0) != hollow).count();
+                if dents > 0 {
+                    wrong.push(format!("{name} {chord}: {dents} of {}", folds.len()));
+                }
+            }
+            assert!(balls > 0 && !view.triangles.is_empty(), "{name} {chord}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A half ball from a file, cut through its poles, bends inwards nowhere by more than a few
+/// degrees. Its faces run out flat on the cut at the poles, where a triangle laid in the cut
+/// would stand at a right angle to the ball.
+#[test]
+fn a_half_ball_of_a_file_has_no_dents_at_its_poles() {
+    let source =
+        include_bytes!("../../catallax-import/tests/fixtures/half-ball-poles-on-rim-occt.step");
+    let dec = &mut Decider::default();
+    let part = StepId::new("part").unwrap();
+    let opened = open_step(source, &sha256_hex(source), &part, Default::default(), dec).unwrap();
+    let solid = opened.solid(0, dec).unwrap();
+    for chord in ["0.1", "0.01"] {
+        let options = PreviewOptions {
+            chord_tolerance: Rational::parse(chord).unwrap(),
+            ..PreviewOptions::default()
+        };
+        let view = preview_body(&solid.model, solid.body, &options, dec).unwrap();
+        assert!(view.omitted.is_empty(), "{chord}: {:?}", view.omitted);
+        let folds = inwards(&view.positions, &view.triangles);
+        let most = folds.iter().copied().fold(0.0, f64::max);
+        assert!(most < 5.0, "{chord}: {most} degrees");
+    }
+}
+
+/// A half ball of 10 mm whose round is a spline, cut through its poles, is drawn whole at a
+/// fine chord. There a pole's triangles are many and thin, and the straight way to the pole
+/// from one corner goes through another.
+#[test]
+fn a_half_ball_of_a_spline_is_drawn_finely_at_its_poles() {
+    let source = include_bytes!("../../../tools/guard/parts/pole-nball_t90_b-1e-07_cap.step");
+    let dec = &mut Decider::default();
+    let part = StepId::new("part").unwrap();
+    let opened = open_step(source, &sha256_hex(source), &part, Default::default(), dec).unwrap();
+    let solid = opened.solid(0, dec).unwrap();
+    let options = PreviewOptions {
+        chord_tolerance: Rational::parse("0.003").unwrap(),
+        ..PreviewOptions::default()
+    };
+    let view = preview_body(&solid.model, solid.body, &options, dec).unwrap();
+    assert!(view.omitted.is_empty(), "{:?}", view.omitted);
+    let sides: BTreeSet<_> = (view.triangles.iter())
+        .flat_map(|triangle| [0, 1, 2].map(|k| [k, (k + 1) % 3].map(|k| triangle.vertices[k])))
+        .collect();
+    assert!(sides.iter().all(|[from, to]| sides.contains(&[*to, *from])));
+    let volume: f64 = (view.triangles.iter())
+        .map(|triangle| {
+            let [a, b, c] = triangle.vertices.map(|v| view.positions[v]);
+            (0..3)
+                .map(|i| {
+                    let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+                    a[i] * (b[j] * c[k] - b[k] * c[j]) / 6.0
+                })
+                .sum::<f64>()
+        })
+        .sum();
+    let ball = 2000.0 * std::f64::consts::PI / 3.0;
+    // The chord over the round's 628 mm2.
+    assert!((volume - ball).abs() < 1.9, "{volume} {ball}");
+}
+
+/// For each side where two of the triangles meet at an angle, the angle in degrees, which
+/// is more than nought where they bend inwards.
+fn inwards(positions: &[[f64; 3]], triangles: &[Triangle]) -> Vec<f64> {
+    let mut sides = BTreeMap::new();
+    let mut found = Vec::new();
+    for triangle in triangles {
+        let [ab, ac] = [1, 2].map(|k| {
+            let [from, to] = [0, k].map(|k| positions[triangle.vertices[k]]);
+            [0, 1, 2].map(|i| to[i] - from[i])
+        });
+        let out: [f64; 3] = std::array::from_fn(|i| {
+            let [j, k] = [(i + 1) % 3, (i + 2) % 3];
+            ab[j] * ac[k] - ab[k] * ac[j]
+        });
+        let long = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        for k in 0..3 {
+            let [from, to, over] = [0, 1, 2].map(|i| triangle.vertices[(k + i) % 3]);
+            // The other triangle goes along the side the other way.
+            assert!(sides.insert((from, to), (out, long)).is_none());
+            let Some((beside, wide)) = sides.get(&(to, from)) else {
+                continue;
+            };
+            let rise = (0..3)
+                .map(|i| beside[i] * (positions[over][i] - positions[from][i]))
+                .sum::<f64>()
+                / wide;
+            if rise.abs() > 1e-9 {
+                let along = (0..3).map(|i| out[i] * beside[i]).sum::<f64>() / (long * wide);
+                found.push(along.clamp(-1.0, 1.0).acos().to_degrees().copysign(rise));
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn rounded_reference_plane_flange_has_an_early_preview() {
     flange(include_str!("fixtures/rounded-flange.json"));
@@ -109,7 +328,7 @@ fn flange(source: &str) {
     };
     let start = std::time::Instant::now();
     let (preview, work) = with_operation_budget(100_000_000, || {
-        preview_mesh_body(
+        preview_body(
             &built.model,
             built.result,
             &PreviewOptions::from(&options),
@@ -186,14 +405,21 @@ fn flange(source: &str) {
     )
     .unwrap()
     .value;
-    assert_eq!(
-        preview
-            .faces
-            .iter()
-            .map(|f| f.face)
-            .collect::<BTreeSet<_>>(),
-        certified.faces.iter().map(|f| f.face).collect()
-    );
+    // A side thinner than a digit of the part's size has no area to draw. The faces
+    // beside it meet, which the count of the sides above has shown.
+    assert!(preview.omitted.is_empty(), "{:?}", preview.omitted);
+    let drawn: BTreeSet<_> = preview.faces.iter().map(|f| f.face).collect();
+    for face in &certified.faces {
+        let size = area(
+            &certified.positions,
+            &certified.triangles[face.triangles.clone()],
+        );
+        assert!(
+            drawn.contains(&face.face) || size < 1e-8,
+            "face {:?} of {size} is not drawn",
+            face.face
+        );
+    }
     assert_eq!(
         preview
             .edges

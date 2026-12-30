@@ -144,7 +144,7 @@ fn check(name: &str, built: &Built, volume: f64) {
             "{name}: {what} holds {got} mm3, not {volume}"
         );
     };
-    let mesh = catallax_mesh::preview_mesh_body(&built.model, built.result, &options, dec);
+    let mesh = catallax_mesh::preview_body(&built.model, built.result, &options, dec);
     near("the drawing", drawn(&mesh.unwrap()));
     let mut file = Vec::new();
     let report = catallax_step::write_step(
@@ -168,7 +168,7 @@ fn check(name: &str, built: &Built, volume: f64) {
         "the opened file",
         match opened.body(0).unwrap() {
             BodyView::Certified { model, body } => {
-                drawn(&catallax_mesh::preview_mesh_body(model, body, &options, dec).unwrap())
+                drawn(&catallax_mesh::preview_body(model, body, &options, dec).unwrap())
             }
             BodyView::Numerical(body) => {
                 drawn(&catallax_mesh::preview_numerical_body(body, &options, dec).unwrap())

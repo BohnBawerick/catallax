@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use catallax_import::ImportRefusal;
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
+use catallax_import::tolerant::opened::{self, OpenedStep};
 use catallax_import::tolerant::{self, ToleranceOptions};
 use catallax_numbers::{Decider, Refusal, operation_budget_active, with_operation_budget};
 use catallax_recipe::StepId;
@@ -69,9 +69,7 @@ pub fn open(bytes: &[u8], decider: &mut Decider) -> Result<OpenedStepAssembly, I
         };
         let reason = match &part {
             Ok(opened) => {
-                let read = |body: &usize| {
-                    !matches!(opened.body(*body), None | Some(BodyView::Surfaces { .. }))
-                };
+                let read = |body: &usize| !opened.bodies()[*body].is_loose();
                 let whole = |body: &usize| {
                     let mut changes = opened.bodies()[*body].changes().iter();
                     !changes.any(|change| matches!(change, HealingChange::FacesLeftOut { .. }))

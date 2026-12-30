@@ -513,12 +513,19 @@ impl Jets {
     }
 }
 
-/// The homogeneous controls that a spline's controls and weights make.
+/// The homogeneous controls that a spline's controls and weights make. A weight of one
+/// leaves a control as it is, and the two are then kept once.
 fn weighted(controls: &[Point3], weights: &[Real]) -> Vec<[Real; 4]> {
+    let one = Rational::one();
+    let times = |x: &Real, w: &Real, plain: bool| if plain { x.clone() } else { x * w };
     controls
         .iter()
         .zip(weights)
-        .map(|(p, w)| [&p.x * w, &p.y * w, &p.z * w, w.clone()])
+        .map(|(p, w)| {
+            let plain = w.rational_ref() == Some(&one);
+            let [x, y, z] = [&p.x, &p.y, &p.z].map(|x| times(x, w, plain));
+            [x, y, z, w.clone()]
+        })
         .collect()
 }
 
@@ -530,13 +537,19 @@ fn write_homogeneous(
     weights: &[Real],
     writer: &mut Writer<'_>,
 ) -> Result<(), Refusal> {
+    let one = Rational::one();
     let follows = homogeneous.len() == controls.len()
         && homogeneous.iter().zip(controls.iter().zip(weights)).all(
             |([x, y, z, w], (p, weight))| {
-                w.same_node(weight)
-                    && x.is_product_of(&p.x, weight)
-                    && y.is_product_of(&p.y, weight)
-                    && z.is_product_of(&p.z, weight)
+                let plain = weight.rational_ref() == Some(&one);
+                let of = |made: &Real, own: &Real| {
+                    if plain {
+                        made.same_node(own)
+                    } else {
+                        made.is_product_of(own, weight)
+                    }
+                };
+                w.same_node(weight) && of(x, &p.x) && of(y, &p.y) && of(z, &p.z)
             },
         );
     follows.write(writer)?;

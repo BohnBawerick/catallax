@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_app::{ApplicationBody, build_certified};
-use catallax_mesh::{MeshControl, MeshOptions, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{MeshControl, MeshOptions, PreviewOptions, preview_body};
 use catallax_numbers::{BudgetPolicy, Decider, Rational};
 use catallax_recipe::{Origin, Recipe, Role};
 use serde_json::{Value, json};
@@ -131,7 +131,7 @@ fn the_mixed_body_displays_as_one_closed_mesh() {
                 .iter()
                 .any(|origin| matches!(origin.role, Role::Blend { .. })),
         );
-        let preview = preview_mesh_body(
+        let preview = preview_body(
             &built.model,
             built.result,
             &PreviewOptions::default(),

@@ -8,7 +8,7 @@ mod step_file;
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{BodyView, open_step};
-use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions, preview_body};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_recipe::StepId;
 use std::collections::BTreeMap;
@@ -244,7 +244,7 @@ fn a_hole_that_touches_the_edge_of_its_face_is_drawn() {
                     "opened",
                     match opened.body(0) {
                         Some(BodyView::Certified { model, body }) => {
-                            match preview_mesh_body(model, body, &options, dec) {
+                            match preview_body(model, body, &options, dec) {
                                 Ok(mesh) => fault(&mesh, truth),
                                 Err(refusal) => Some(format!("{refusal:?}")),
                             }

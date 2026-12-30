@@ -10,7 +10,7 @@ mod step_file;
 use catallax_import::sha256_hex;
 use catallax_import::tolerant::admission::import_step;
 use catallax_import::tolerant::opened::{self, BodyView};
-use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_mesh_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions, Triangle, preview_body};
 use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use std::f64::consts::PI;
@@ -715,7 +715,7 @@ fn a_rim_close_by_a_pole_or_a_point_is_drawn_round_it() {
             };
             let found = match opened.body(0) {
                 Some(BodyView::Certified { model, body }) => {
-                    preview_mesh_body(model, body, &options, dec).map(|mesh| named(&mesh))
+                    preview_body(model, body, &options, dec).map(|mesh| named(&mesh))
                 }
                 Some(BodyView::Tolerant { import, body }) => {
                     drawing::of_opened(import, body, &options, dec)

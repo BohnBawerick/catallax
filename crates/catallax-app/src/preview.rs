@@ -7,7 +7,7 @@ use catallax_features::{Built, evaluate};
 use catallax_mesh::float::{
     DisplayDescription, DisplayOptions, describe_body, describe_numerical_body,
 };
-use catallax_mesh::{PreviewMesh, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{PreviewMesh, PreviewOptions};
 use catallax_numbers::Decider;
 use catallax_recipe::{Origin, Recipe};
 
@@ -117,7 +117,7 @@ pub fn preview_body(
         if !faults.is_empty() {
             return Err(Error::InvalidBody(faults));
         }
-        let mesh = preview_mesh_body(&built.model, built.result, options, decider)
+        let mesh = catallax_mesh::preview_body(&built.model, built.result, options, decider)
             .map_err(Error::Display)?;
         Ok(PreviewDisplay {
             mesh,

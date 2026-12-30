@@ -113,14 +113,7 @@ pub struct Published {
 }
 
 pub(super) fn from_import(error: super::Error) -> Refusal {
-    match error {
-        super::Error::Numerical(refusal) => refusal,
-        super::Error::Source(crate::ImportRefusal::ResourceLimit) => refuse(
-            "numbers.operation-budget",
-            "the work allowed ran out while the body was read",
-        ),
-        super::Error::Source(source) => refuse("tolerant.admission", format!("{source:?}")),
-    }
+    error.into()
 }
 
 impl EditSolid {
@@ -741,7 +734,7 @@ pub fn weigh_opened(
         let stated = opened.stated_accuracy_mm();
         let stated = stated.map_or(0.0, |stated| stated.to_f64_nearest());
         if (most..=ROOM * most).contains(&stated) {
-            let edges = &opened.solid(index, dec).map_err(from_import)?.edges;
+            let edges = &opened.followed(index, dec).map_err(from_import)?.edges;
             let own: BTreeMap<_, _> = edges.iter().map(|(_, edge)| edge).zip(gaps).collect();
             // How far healing took an edge is no gap any more, and counts still.
             let body = import.bodies()[body].definition();
@@ -924,7 +917,7 @@ fn opened_body_named(
             "the imported body is not a closed solid",
         ));
     }
-    let filled = opened.solid(index, dec).map_err(from_import)?;
+    let filled = opened.followed(index, dec).map_err(from_import)?;
     let names: BTreeMap<_, _> = filled
         .faces
         .iter()

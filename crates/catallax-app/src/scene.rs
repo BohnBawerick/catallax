@@ -36,9 +36,9 @@ use catallax_import::mesh::ClosedMesh;
 pub use catallax_import::mesh::fit::{FitOptions, FittedFace, FittedSurface, Unfitted};
 use catallax_import::mesh::fit::{FittedSolid, fit_solid};
 use catallax_import::mesh::skin::Skin;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep};
+use catallax_import::tolerant::opened::OpenedStep;
 use catallax_measure::{Accuracy, volume};
-use catallax_mesh::{PreviewMesh, preview_body, preview_mesh_body, preview_numerical_body};
+use catallax_mesh::preview_body;
 use catallax_numbers::{
     Decider, Rational, Refusal, current_operation_work, operation_budget_active, refund_on_refusal,
     shared_attempt, with_operation_budget,
@@ -425,8 +425,7 @@ fn checked(mut solid: BrepSolid, dec: &mut Decider) -> Result<Result<BrepSolid, 
             (None, _) => return refuse("could not be shown to face outwards"),
         }
         // The importer proves this for exact bodies only.
-        let exact = matches!(solid.opened.body(i), Some(BodyView::Certified { .. }));
-        if !exact && skin.crosses_itself(dec)? {
+        if solid.opened.exact(i).is_none() && skin.crosses_itself(dec)? {
             return Ok(Err(Refusal::new(
                 "brep-array.not-solid",
                 "some of its faces pass through each other",
@@ -456,7 +455,7 @@ fn proved_outward(
     index: usize,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
-    let Some(BodyView::Certified { model, body }) = opened.body(index) else {
+    let Some((model, body)) = opened.exact(index) else {
         return Ok(None);
     };
     // Only the sign counts.
@@ -479,29 +478,20 @@ fn proved_outward(
 
 /// The display triangles of one opened body.
 fn skin(opened: &OpenedStep, index: usize, dec: &mut Decider) -> Result<Option<Skin>, Refusal> {
-    fn read<F, E>(mesh: &PreviewMesh<F, E>) -> Option<Skin> {
-        let triangles: Vec<_> = mesh
-            .faces
-            .iter()
-            .enumerate()
-            .flat_map(|(face, f)| {
-                mesh.triangles[f.triangles.clone()]
-                    .iter()
-                    .map(move |t| (t.vertices, face))
-            })
-            .collect();
-        Skin::new(&mesh.positions, &triangles)
+    if opened.bodies()[index].is_loose() {
+        return Ok(None);
     }
-    let options = Default::default();
-    Ok(match opened.body(index) {
-        Some(BodyView::Certified { model, body }) => {
-            read(&preview_mesh_body(model, body, &options, dec)?)
-        }
-        Some(BodyView::Numerical(body)) => read(&preview_numerical_body(body, &options, dec)?),
-        Some(BodyView::Tolerant { import, body }) => {
-            let filled = import.filled_to_draw(body, dec)?;
-            read(&preview_body(&filled.model, filled.body, &options, dec)?)
-        }
-        Some(BodyView::Surfaces { .. }) | None => None,
-    })
+    let solid = opened.solid(index, dec)?;
+    let mesh = preview_body(&solid.model, solid.body, &Default::default(), dec)?;
+    let triangles: Vec<_> = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .flat_map(|(face, f)| {
+            mesh.triangles[f.triangles.clone()]
+                .iter()
+                .map(move |t| (t.vertices, face))
+        })
+        .collect();
+    Ok(Skin::new(&mesh.positions, &triangles))
 }

@@ -56,70 +56,11 @@ impl TolerantEvaluation {
     /// The file and the place in it of each body with stored tolerances.
     /// After a step has changed the part these are all its lumps. An import
     /// that no step changed holds the bodies of its file as they opened, and
-    /// those that opened numerical or exact are not among these: see
-    /// [`Self::views`].
+    /// those that opened exact are not among these.
     pub fn bodies(&self) -> impl Iterator<Item = (&TolerantImport, usize)> + '_ {
-        self.views().filter_map(|view| match view {
+        (0..self.opened.bodies().len()).filter_map(|i| match self.opened.body(i)? {
             BodyView::Tolerant { import, body } => Some((import, body)),
             _ => None,
-        })
-    }
-    /// Every body as the opened file holds it, whichever way it opened.
-    pub fn views(&self) -> impl Iterator<Item = BodyView<'_>> + '_ {
-        (0..self.opened.bodies().len()).filter_map(|i| self.opened.body(i))
-    }
-    /// How many lumps, shells, faces, edges and vertices the bodies have in
-    /// all, in that order.
-    pub fn counts(&self) -> [usize; 5] {
-        let mut counts = [0; 5];
-        for view in self.views() {
-            let own = match view {
-                BodyView::Tolerant { import, body } => {
-                    let body = import.bodies()[body].counts();
-                    [1, body.shells, body.faces, body.edges, body.vertices]
-                }
-                BodyView::Numerical(body) => {
-                    let body = body.counts();
-                    [
-                        body.lumps,
-                        body.shells,
-                        body.faces,
-                        body.edges,
-                        body.vertices,
-                    ]
-                }
-                BodyView::Certified { model, body } => {
-                    let body = model.counts(body);
-                    [
-                        body.lumps,
-                        body.shells,
-                        body.faces,
-                        body.edges,
-                        body.vertices,
-                    ]
-                }
-                BodyView::Surfaces { .. } => continue,
-            };
-            for (sum, own) in counts.iter_mut().zip(own) {
-                *sum += own;
-            }
-        }
-        counts
-    }
-    /// The names of the edges of every body that is not exact.
-    pub fn edge_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.views().flat_map(|view| -> Vec<String> {
-            match view {
-                BodyView::Tolerant { import, body } => {
-                    let edges = import.bodies()[body].definition().edges();
-                    edges.iter().map(|edge| edge.name.clone()).collect()
-                }
-                BodyView::Numerical(body) => {
-                    let edges = &body.definition().edges;
-                    edges.iter().map(|edge| edge.key.clone()).collect()
-                }
-                BodyView::Certified { .. } | BodyView::Surfaces { .. } => Vec::new(),
-            }
         })
     }
     /// The STEP file the result was written to and opened from. `None` for an
@@ -298,10 +239,7 @@ impl numerical_fillet::Context {
                 "the file has no solid of that name",
             ));
         }
-        if chosen
-            .iter()
-            .all(|i| matches!(opened.body(*i), Some(BodyView::Certified { .. })))
-        {
+        if chosen.iter().all(|i| opened.exact(*i).is_some()) {
             return Ok(false);
         }
         self.take(step, opened, only, pose, dec)

@@ -898,7 +898,7 @@ pub(crate) fn build(
         for [a, b] in crossings {
             draft.wishes.split(a, b);
         }
-        return Err(failure(crate::preview::CROSSED));
+        return Err(failure(crate::triangulate::CROSSED));
     }
     let mut points = BTreeMap::<usize, Position>::new();
     let mut loops = Vec::new();

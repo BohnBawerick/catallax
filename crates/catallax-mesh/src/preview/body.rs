@@ -6,204 +6,77 @@
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::Write,
+    rc::Rc,
 };
 
 use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+use catallax_shapes::binary64::{
+    Conic, CurveForm,
+    vector::{cross, dot, length, sub},
+};
 use catallax_topology::{
     BodyId, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, Tolerance, TraceForm, VertexId,
-    face_region,
 };
 
 use super::{
     PreviewOmission, WITHOUT_AREA,
+    chart::{Chart, SAME_MM, follow_feet, unrolled},
     imported::{Node, SurfaceSamples, off_chord, push, without_spikes},
     looking_out,
     places::Places,
     region::{
-        Limits, OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw,
-        draw_other, failure, fewest_chords, follows, straightened, turns_far,
+        OUT_OF_STEP, Region, TURN_DEPTH, WELD, control, crossing, distance, draw, draw_other,
+        failure, fewest_chords, follows, straightened, turns_far,
     },
     shell::settle,
     sides::Shared,
-    turning::{Chord, Closure, Corner, Corners, Turning, closes, note_edge, travelled},
+    turning::{Chord, Closure, Corner, Corners, Turning, note_edge, travelled},
 };
+use crate::float::traced_edge;
 use crate::{PreviewEdge, PreviewMesh, PreviewOptions};
 
 type P = [f64; 3];
 type Uv = [f64; 2];
 
-/// How far a point of an exact edge may be from its place, by rounding alone.
-const SAME_MM: f64 = 1e-6;
-
-fn mm(tolerance: Option<&Tolerance>) -> f64 {
+pub(crate) fn mm(tolerance: Option<&Tolerance>) -> f64 {
     tolerance.map_or(0.0, |tolerance| tolerance.mm().to_f64_nearest())
 }
 
-/// Where a curve can turn sharply.
-fn curve_corners(curve: &CurveForm) -> Vec<f64> {
-    match curve {
-        CurveForm::Spline(strand, _) => strand.net().axis(0).corners(),
-        CurveForm::Offset(basis, ..) => curve_corners(basis),
-        CurveForm::Line(..) | CurveForm::Conic(..) => Vec::new(),
+/// Points along an edge, each with its fraction of the way.
+type Points = Rc<[(f64, P)]>;
+/// Those of the edges that have to be traced.
+type Traces = BTreeMap<EdgeId, Points>;
+
+/// Where the points of an edge come from.
+enum Way<'a> {
+    /// Its curve.
+    Form(&'a CurveForm),
+    /// Points along it from its start to its end, each with its fraction of the way:
+    /// its curve is known only as where other shapes meet.
+    Traced(Points),
+}
+
+impl Way<'_> {
+    /// The point at a parameter of the curve, or a fraction of the way along a trace.
+    fn point(&self, at: f64) -> P {
+        match self {
+            Way::Form(form) => form.point(at),
+            Way::Traced(points) => between(points, at),
+        }
     }
 }
 
-/// Where a surface can turn sharply along one axis, all the way across.
-fn surface_corners(surface: &SurfaceForm, axis: usize) -> Vec<f64> {
-    match (surface, axis) {
-        (SurfaceForm::Spline(net, _), _) => net.axis(axis).corners(),
-        (SurfaceForm::Extruded(curve, _), 0) | (SurfaceForm::Revolved(curve, ..), 1) => {
-            curve_corners(curve)
-        }
-        (SurfaceForm::Offset(basis, _), _) => surface_corners(basis, axis),
-        _ => Vec::new(),
-    }
-}
+/// Two points are one where they are this much of an edge apart or less: more than the
+/// place of a corner on it is off, and less than the finest halving of a chord.
+const SAME_PART: f64 = 1.0 / (1u64 << 34) as f64;
 
-/// A surface, and where each parameter closes and ends.
-struct Chart<'a> {
-    form: &'a SurfaceForm,
-    /// For each parameter along which the surface closes on itself, where a turn
-    /// starts and its width.
-    seams: Limits,
-    /// The finite limits of its parameters.
-    limits: Limits,
-    /// Where a point of the face is looked for.
-    region: [[f64; 2]; 2],
-}
-
-impl<'a> Chart<'a> {
-    /// For a face whose edges and corners are known to a tolerance, and go through
-    /// these points.
-    fn new(
-        form: &'a SurfaceForm,
-        tolerance: f64,
-        points: impl IntoIterator<Item = P>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let limits = form
-            .limits()
-            .map(|range| range.filter(|[low, high]| low < high && (high - low).is_finite()));
-        let mut chart = Self {
-            form,
-            seams: [None; 2],
-            limits,
-            region: face_region(form, [None; 2], points),
-        };
-        let mut seams = [None; 2];
-        for (axis, seam) in seams.iter_mut().enumerate() {
-            *seam = match (form.periods()[axis], limits[axis]) {
-                (Some(period), range) => Some([range.map_or(0.0, |[low, _]| low), period]),
-                (None, Some([low, high])) if closes(&chart, (axis, limits), tolerance, dec)? => {
-                    Some([low, high - low])
-                }
-                _ => None,
-            };
-        }
-        chart.seams = seams;
-        Ok(chart)
-    }
-    fn periods(&self) -> [Option<f64>; 2] {
-        self.seams.map(|seam| seam.map(|[_, width]| width))
-    }
-    /// A parameter past either end of a closed one is read a turn back, and one past
-    /// an open end by rounding alone at that end.
-    fn wrap(&self, mut uv: Uv) -> Uv {
-        for ((value, seam), limits) in uv.iter_mut().zip(self.seams).zip(self.limits) {
-            if let Some([low, width]) = seam {
-                if !(low..=low + width).contains(value) {
-                    *value = low + (*value - low).rem_euclid(width);
-                }
-            } else if let Some([low, high]) = limits {
-                let slack = 1e-12 * (high - low + low.abs());
-                if (low - slack..=high + slack).contains(value) {
-                    *value = value.clamp(low, high);
-                }
-            }
-        }
-        uv
-    }
-    /// Where an edge comes next that goes on as it went between two feet, each with its
-    /// fraction of the way.
-    ///
-    /// A surface that folds over itself has two places for each point beside the fold,
-    /// and an edge crosses the fold where the two are one. Steps from the foot before it
-    /// can end on either side. Those from here end on the side that the edge goes on to.
-    fn ahead(&self, [(a, from), (b, to)]: [(f64, Uv); 2], fraction: f64) -> Uv {
-        // A step much longer than the last says little of where it ends.
-        let part = ((fraction - b) / (b - a)).clamp(0.0, 2.0);
-        let periods = self.periods();
-        std::array::from_fn(|axis| {
-            let mut step = to[axis] - from[axis];
-            if let Some(period) = periods[axis] {
-                step -= (step / period).round() * period;
-            }
-            let next = to[axis] + part * step;
-            match (periods[axis], self.limits[axis]) {
-                (None, Some([low, high])) => next.clamp(low, high),
-                _ => next,
-            }
-        })
-    }
-    /// The nearest place to a point and how far off it is: the one that steps from a
-    /// place near it lead to, or where that is further off than `missed` the nearest
-    /// there is.
-    fn foot(
-        &self,
-        target: P,
-        near: Option<Uv>,
-        missed: f64,
-        dec: &mut Decider,
-    ) -> Result<(Uv, f64), Refusal> {
-        let near = near.map(|near| self.wrap(near));
-        let mut refused = None;
-        let mut pay = || {
-            refused = dec.charge_traversal(1).err();
-            refused.is_none()
-        };
-        let beside = near.and_then(|near| self.form.nearest_by(near, target, &mut pay));
-        let found = match beside {
-            Some(by) if by.settled && by.gap <= missed => Some(by),
-            _ => self
-                .form
-                .nearest(self.region, target, near, &mut pay)
-                .map(|found| found.at),
-        };
-        if let Some(refusal) = refused {
-            return Err(refusal);
-        }
-        dec.check_deadline()?;
-        found
-            .map(|at| (at.uv, at.gap))
-            .filter(|(uv, _)| uv.iter().all(|value| value.is_finite()))
-            .ok_or_else(|| failure("an edge has no place on its face"))
-    }
-}
-
-impl SurfaceSamples for Chart<'_> {
-    fn corners(&self, axis: usize) -> Vec<f64> {
-        surface_corners(self.form, axis)
-    }
-    fn position(&self, uv: Uv, dec: &mut Decider) -> Result<P, Refusal> {
-        dec.check_deadline()?;
-        let point = self.form.point(self.wrap(uv));
-        if point.iter().all(|value| value.is_finite()) {
-            Ok(point)
-        } else {
-            Err(failure("a sampled point is not finite"))
-        }
-    }
-    fn normal(&self, uv: Uv, _: &mut Decider) -> Result<P, Refusal> {
-        self.form
-            .normal(self.wrap(uv))
-            .ok_or_else(|| failure("a sampled normal collapsed"))
-    }
-}
+/// How many times closer than the chord target an edge is traced. Its samples are taken
+/// from the chords between those points.
+const TRACED: [f64; 3] = [64.0, 8.0, 1.0];
 
 /// An edge as it is drawn.
 struct Line<'a> {
-    form: &'a CurveForm,
+    way: Way<'a>,
     /// The parameters at its start and at its end.
     range: [f64; 2],
     /// The mesh points at its ends, and where they are.
@@ -217,7 +90,7 @@ struct Line<'a> {
 
 impl Line<'_> {
     fn straight(&self) -> bool {
-        matches!(self.form, CurveForm::Line(..))
+        matches!(self.way, Way::Form(CurveForm::Line(..)))
     }
     /// The curve's parameter at a fraction of the way. Rounding does not carry it past
     /// either end.
@@ -231,11 +104,14 @@ impl Line<'_> {
             let [from, to] = self.points;
             std::array::from_fn(|axis| from[axis] + fraction * (to[axis] - from[axis]))
         } else {
-            self.form.point(self.at(fraction))
+            self.way.point(match self.way {
+                Way::Form(_) => self.at(fraction),
+                Way::Traced(_) => fraction,
+            })
         }
     }
-    /// The edge in `pieces` chords or more that keep to an eighth of the chord target,
-    /// each point by its fraction of the way.
+    /// The edge in `pieces` chords or more that keep to an eighth of the chord target
+    /// and to the angle target, each point by its fraction of the way.
     fn samples(
         &self,
         pieces: u32,
@@ -245,7 +121,18 @@ impl Line<'_> {
         if self.straight() {
             return Ok([0.0, 1.0].map(|at| (at, self.point(at))).to_vec());
         }
-        let target = options.chord_tolerance.to_f64_nearest() * 0.125;
+        let whole = options.chord_tolerance.to_f64_nearest();
+        let target = whole * 0.125;
+        // The halves of a chord turn by half of what the curve does along it. At a kink
+        // they turn however short they are, so the angle stops at the chord target.
+        let angle = (options.angular_deviation.as_ref()).map(|angle| angle.to_f64_nearest());
+        let turns = |[first, last]: [P; 2], actual: P| {
+            angle.is_some_and(|angle| {
+                let [a, b] = [sub(actual, first), sub(last, actual)];
+                distance(first, last) > whole
+                    && libm::atan2(length(cross(a, b)), dot(a, b)) > angle * 0.5
+            })
+        };
         let points = [0.0, 0.5, 1.0].map(|at| self.point(at));
         let mut output = vec![(0.0, points[0])];
         let mut stack = vec![(0.0, 1.0, points, 0)];
@@ -257,6 +144,7 @@ impl Line<'_> {
             let coarse = depth < TURN_DEPTH && turns_far(ends, actual, quarters);
             let fine = 1 << depth >= pieces
                 && !coarse
+                && !turns(ends, actual)
                 && follows(ends, actual, quarters, target)
                 && off_chord(self.point(a + (b - a) * OUT_OF_STEP), ends) <= target;
             if fine {
@@ -279,6 +167,51 @@ impl Line<'_> {
     }
 }
 
+/// The point at a fraction of the way along a row of points.
+fn between(points: &[(f64, P)], fraction: f64) -> P {
+    let after = points.partition_point(|(at, _)| *at < fraction);
+    let [(from, a), (to, b)] =
+        [after.saturating_sub(1), after.min(points.len() - 1)].map(|at| points[at]);
+    if to <= from {
+        return b;
+    }
+    let part = (fraction - from) / (to - from);
+    std::array::from_fn(|axis| a[axis] + part * (b[axis] - a[axis]))
+}
+
+/// Points along an edge whose curve has no parameters, or whose centre is so far away
+/// that binary64 cannot follow it from there.
+fn trace_of(model: &Model, id: EdgeId, target: f64, dec: &mut Decider) -> Result<Points, Refusal> {
+    for closer in TRACED {
+        dec.check_deadline()?;
+        let Some(points) = traced_edge(model, id, target / closer) else {
+            continue;
+        };
+        dec.charge_work(points.len() as u64)?;
+        let mut length = 0.0;
+        let mut row = Vec::with_capacity(points.len());
+        for (at, point) in points.iter().enumerate() {
+            length += distance(points[at.saturating_sub(1)], *point);
+            row.push((length, *point));
+        }
+        if length > 0.0 {
+            row.iter_mut().for_each(|(at, _)| *at /= length);
+            return Ok(row.into());
+        }
+    }
+    Err(failure("the points of an edge cannot be found"))
+}
+
+/// Whether the centre of a circle or an ellipse is too far away for binary64 to follow
+/// the curve from there to a thousandth of the chord target.
+fn far_away(form: &CurveForm, target: f64) -> bool {
+    let CurveForm::Conic(frame, Conic::Ellipse(radii)) = form else {
+        return false;
+    };
+    let far = frame.o.iter().map(|x| x.abs()).sum::<f64>() + radii[0].max(radii[1]);
+    far * 4.0 * f64::EPSILON > target * 1e-3
+}
+
 /// An edge's samples: the fraction of the way along it, and the mesh point.
 type Row = Vec<(f64, usize)>;
 type Rows = BTreeMap<EdgeId, Row>;
@@ -298,6 +231,7 @@ struct Kept<'a> {
     /// Extra samples of each edge.
     refined: Requests,
     rows: BTreeMap<EdgeId, Vec<(f64, P)>>,
+    traced: Traces,
     charts: BTreeMap<FaceId, (Chart<'a>, Closure)>,
     /// The foot of each sample and how far off it is, as a search finds it.
     feet: BTreeMap<Station, (Uv, f64)>,
@@ -336,6 +270,9 @@ pub fn preview_body(
     dec: &mut Decider,
 ) -> Result<PreviewMesh, Refusal> {
     super::validate(options)?;
+    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
+        return Ok(preview.joined());
+    }
     let mut preview = finest(model, body, options, dec)?;
     for face in model.faces_of_body(body) {
         if encloses_nothing(model, face, dec)? {
@@ -392,6 +329,9 @@ fn name_the_missing(model: &Model, body: BodyId, preview: &mut PreviewMesh) {
 /// Draws the body at the finest target that the caller's limits reach. Every pass
 /// measures its triangles against its own target, and a face it cannot cover once is
 /// left out with the reason.
+///
+/// A body no larger than the target would be a point. It is drawn at a finer one, so that
+/// there is something to see.
 fn finest(
     model: &Model,
     body: BodyId,
@@ -401,16 +341,18 @@ fn finest(
     let mut limit = None;
     for scale in [1, 4, 16, 64] {
         dec.check_deadline()?;
-        let coarser = PreviewOptions {
-            chord_tolerance: &options.chord_tolerance * &Rational::from(scale),
-            ..options.clone()
-        };
-        let mut mesh = match refund_on_refusal(|| build(model, body, &coarser, dec)) {
+        let coarser = scaled(options, &Rational::from(scale));
+        let mesh = match refund_on_refusal(|| build(model, body, &coarser, dec)) {
             Ok(mesh) => mesh,
             Err(reason) => {
                 limit.get_or_insert(reason);
                 continue;
             }
+        };
+        let (mut mesh, target) = if is_a_point(&mesh, &coarser) {
+            grown(model, body, &coarser, dec)?.unwrap_or((mesh, coarser))
+        } else {
+            (mesh, coarser)
         };
         let seen = |edge: &PreviewEdge| {
             edge.vertices
@@ -433,13 +375,52 @@ fn finest(
         }
         // The faces of a body that is not taken for a solid are drawn as they are marked.
         return if model.body(body).kind == BodyKind::Solid {
-            looking_out(mesh, &coarser)
+            looking_out(mesh, &target)
         } else {
             Ok(mesh)
         };
     }
     dec.check_deadline()?;
     Err(limit.unwrap_or_else(|| failure("body has no drawable target")))
+}
+
+fn scaled(options: &PreviewOptions, scale: &Rational) -> PreviewOptions {
+    PreviewOptions {
+        chord_tolerance: &options.chord_tolerance * scale,
+        ..options.clone()
+    }
+}
+
+/// Whether a drawing has no triangles, and all there is of it lies within a few chord
+/// targets.
+fn is_a_point(mesh: &PreviewMesh, options: &PreviewOptions) -> bool {
+    let near = 8.0 * options.chord_tolerance.to_f64_nearest();
+    mesh.triangles.is_empty()
+        && mesh
+            .positions
+            .iter()
+            .all(|point| distance(*point, mesh.positions[0]) <= near)
+}
+
+/// The drawing of a very small body at the first of a few finer targets that gives it
+/// triangles, with that target.
+fn grown(
+    model: &Model,
+    body: BodyId,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Option<(PreviewMesh, PreviewOptions)>, Refusal> {
+    for share in [8, 64, 512] {
+        dec.check_deadline()?;
+        let share = Rational::from_ratio(1, share).expect("the share is not zero");
+        let finer = scaled(options, &share);
+        if let Ok(mesh) = refund_on_refusal(|| build(model, body, &finer, dec))
+            && !mesh.triangles.is_empty()
+        {
+            return Ok(Some((mesh, finer)));
+        }
+    }
+    Ok(None)
 }
 
 /// Builds the display, and again with the curve's own points along every chord that
@@ -462,17 +443,7 @@ fn build(
         }
         let mut added = false;
         for (edge, fractions) in requests {
-            let row = kept.refined.entry(edge).or_default();
-            for fraction in fractions {
-                let at = row.partition_point(|f| *f < fraction);
-                if row
-                    .get(at)
-                    .is_none_or(|f| f.to_bits() != fraction.to_bits())
-                {
-                    row.insert(at, fraction);
-                    added = true;
-                }
-            }
+            added |= add_places(kept.refined.entry(edge).or_default(), fractions);
         }
         // A pass that asks for points leaves the faces undrawn that want them. Where it
         // has them all already, the last pass draws what there is.
@@ -480,14 +451,29 @@ fn build(
     }
 }
 
-/// The mesh points of a body's corners. Those at one place are one.
+/// Puts places along an edge in the order of those it has. Whether any is new: two faces
+/// that find the edge at one line of theirs find it to rounding.
+fn add_places(row: &mut Vec<f64>, places: Vec<f64>) -> bool {
+    let before = row.len();
+    for place in places {
+        let at = row.partition_point(|known| *known < place);
+        let mut beside = row[..at].last().into_iter().chain(row.get(at));
+        if beside.all(|known| (known - place).abs() > SAME_PART) {
+            row.insert(at, place);
+        }
+    }
+    row.len() > before
+}
+
+/// The mesh points of a body's corners, and the places they are at. Those at one place
+/// are one, and a closed edge without a corner starts at the one that is there.
 fn corners_of(
     model: &Model,
     body: BodyId,
-    mesh: &mut PreviewMesh,
+    (mesh, traced): (&mut PreviewMesh, &mut Traces),
     options: &PreviewOptions,
     dec: &mut Decider,
-) -> Result<BTreeMap<VertexId, usize>, Refusal> {
+) -> Result<(BTreeMap<VertexId, usize>, Places), Refusal> {
     let vertices = model.vertices_of_body(body);
     let points = vertices
         .iter()
@@ -500,34 +486,69 @@ fn corners_of(
             }
         })
         .collect::<Result<Vec<P>, _>>()?;
-    let mut places = Places::of(points.iter().copied());
-    vertices
+    let mut starts = Vec::new();
+    for id in model.edges_of_body(body) {
+        let edge = model.edge(id);
+        if edge.start.is_none() || edge.end.is_none() {
+            // One that cannot be read is left out where it is drawn, with the reason.
+            let read = way_of(model, id, traced, options, dec);
+            starts.extend(read.ok().map(|(way, range)| way.point(range[0])));
+        }
+    }
+    starts.retain(|start| start.iter().all(|value| value.is_finite()));
+    let mut places = Places::of(points.iter().copied().chain(starts));
+    let corners = vertices
         .into_iter()
         .zip(points)
         .map(|(vertex, point)| Ok((vertex, places.corner(point, mesh, options)?)))
-        .collect()
+        .collect::<Result<_, Refusal>>()?;
+    Ok((corners, places))
+}
+
+/// Where the points of an edge come from, with the parameters at its start and end.
+fn way_of<'a>(
+    model: &'a Model,
+    id: EdgeId,
+    traced: &mut Traces,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<(Way<'a>, [f64; 2]), Refusal> {
+    let target = options.chord_tolerance.to_f64_nearest();
+    // A stored copy on a face goes by the parameter of the curve.
+    let copied = |id| {
+        let uses = model.coedges_of_edge(id);
+        uses.into_iter().any(|coedge| model.trace(coedge).is_some())
+    };
+    let span =
+        (model.edge_span(id, dec)?).filter(|(form, _)| !far_away(form, target) || copied(id));
+    let Some((form, mut range)) = span else {
+        let points = match traced.entry(id) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(empty) => empty.insert(trace_of(model, id, target, dec)?).clone(),
+        };
+        return Ok((Way::Traced(points), [0.0, 1.0]));
+    };
+    if model.edge(id).sense == Sense::Reversed {
+        range.reverse();
+    }
+    Ok((Way::Form(form), range))
 }
 
 /// An edge with the part of its curve that it is and its mesh points.
 fn line<'a>(
     model: &'a Model,
     id: EdgeId,
-    corners: &BTreeMap<VertexId, usize>,
-    mesh: &mut PreviewMesh,
+    (corners, places): (&BTreeMap<VertexId, usize>, &mut Places),
+    (mesh, traced): (&mut PreviewMesh, &mut Traces),
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Line<'a>, Refusal> {
     let edge = model.edge(id);
-    let (form, mut range) = model
-        .edge_span(id, dec)?
-        .ok_or_else(|| failure("an edge has no curve with parameters"))?;
-    if edge.sense == Sense::Reversed {
-        range.reverse();
-    }
+    let (way, range) = way_of(model, id, traced, options, dec)?;
     let cornered = edge.start.is_some() && edge.end.is_some();
     let ends = match (edge.start, edge.end) {
         (Some(start), Some(end)) => [corners[&start], corners[&end]],
-        _ => [push(mesh, form.point(range[0]), options)?; 2],
+        _ => [places.corner(way.point(range[0]), mesh, options)?; 2],
     };
     let tolerance = [edge.start, edge.end]
         .into_iter()
@@ -535,7 +556,7 @@ fn line<'a>(
         .map(|vertex| mm(model.vertex(vertex).tolerance.as_ref()))
         .fold(mm(edge.tolerance.as_ref()), f64::max);
     Ok(Line {
-        form,
+        way,
         range,
         ends,
         points: ends.map(|at| mesh.positions[at]),
@@ -727,8 +748,7 @@ impl Use<'_, '_> {
 }
 
 /// Finds the feet of a loop's samples that are not known yet, each from the one before
-/// it. The first edge is read from its middle outwards, so that no search from nothing
-/// begins at a corner, where two parts of the surface can be as near.
+/// it.
 fn find_feet(
     face: FaceId,
     chart: &Chart<'_>,
@@ -737,50 +757,19 @@ fn find_feet(
     feet: &mut BTreeMap<Station, (Uv, f64)>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    let mut last: Option<Uv> = None;
-    // A formula has one place for a point whatever the start.
-    let folds = !matches!(chart.form, SurfaceForm::Round(..));
-    for usage in uses {
-        let missed = usage.missed(chord);
-        let own: Vec<(f64, usize)> = usage.travelled().collect();
-        let mut read = |(fraction, at): (f64, usize), near, dec: &mut Decider| {
-            Ok::<Uv, Refusal>(match feet.entry((face, usage.id, fraction.to_bits())) {
-                Entry::Occupied(known) => known.get().0,
-                Entry::Vacant(empty) => {
-                    let sample = (fraction, positions[at]);
-                    empty
-                        .insert(usage.place(chart, sample, near, missed, dec)?)
-                        .0
-                }
-            })
-        };
-        let mut follow = |samples: &mut dyn Iterator<Item = (f64, usize)>,
-                          mut near: Option<Uv>,
-                          dec: &mut Decider| {
-            // The two feet before, which are never of one sample.
-            let mut before = [None; 2];
-            for sample in samples {
-                if let ([Some(a), Some(b)], true) = (before, folds) {
-                    near = Some(chart.ahead([a, b], sample.0));
-                }
-                let uv = read(sample, near, dec)?;
-                before = [before[1], Some((sample.0, uv))];
-                near = Some(uv);
+    let read = |edge: usize, (fraction, at): (f64, usize), near, dec: &mut Decider| {
+        let usage = &uses[edge];
+        Ok(match feet.entry((face, usage.id, fraction.to_bits())) {
+            Entry::Occupied(known) => known.get().0,
+            Entry::Vacant(empty) => {
+                let sample = (fraction, positions[at]);
+                let found = usage.place(chart, sample, near, usage.missed(chord), dec)?;
+                empty.insert(found).0
             }
-            Ok::<_, Refusal>(near)
-        };
-        if last.is_none() {
-            let (first, rest) = own.split_at(own.len() / 2);
-            // Back from the middle, and then on from there with those feet known.
-            follow(
-                &mut rest[..1].iter().chain(first.iter().rev()).copied(),
-                None,
-                dec,
-            )?;
-        }
-        last = follow(&mut own.into_iter(), last, dec)?;
-    }
-    Ok(())
+        })
+    };
+    let edges = uses.iter().map(|usage| usage.travelled().collect());
+    follow_feet(chart, edges, read, dec)
 }
 
 /// What earlier rounds left, and where a round may ask for more samples.
@@ -790,7 +779,7 @@ type Splits<'s, 'a> = (&'s mut Kept<'a>, Option<&'s mut Requests>);
 fn rows_of<'a>(
     model: &'a Model,
     body: BodyId,
-    corners: &BTreeMap<VertexId, usize>,
+    (corners, places): (&BTreeMap<VertexId, usize>, &mut Places),
     (kept, omitted): (&mut Kept<'a>, &mut Vec<PreviewOmission>),
     mesh: &mut PreviewMesh,
     options: &PreviewOptions,
@@ -812,9 +801,16 @@ fn rows_of<'a>(
     let (mut lines, mut rows) = (BTreeMap::new(), BTreeMap::new());
     for id in model.edges_of_body(body) {
         let row = kept.rows.entry(id).or_default();
-        let wanted = kept.refined.get(&id);
+        let (wanted, traced) = (kept.refined.get(&id), &mut kept.traced);
         let mut sample = |mesh: &mut PreviewMesh, dec: &mut Decider| {
-            let line = line(model, id, corners, mesh, options, dec)?;
+            let line = line(
+                model,
+                id,
+                (corners, &mut *places),
+                (mesh, traced),
+                options,
+                dec,
+            )?;
             if row.is_empty() {
                 *row = line.samples(pieces.get(&id).copied().unwrap_or(1), options, dec)?;
             }
@@ -896,7 +892,7 @@ struct Outline<'k, 'a> {
 
 /// The boundaries of a face in its chart, and what is asked for on the way.
 ///
-/// `None` where a chord closes up on itself and nothing else is left of the face.
+/// `None` where the loops close up on themselves and nothing else is left of the face.
 fn boundaries_of(
     (body, face): (&Outline<'_, '_>, FaceId),
     walks: &[Vec<Use<'_, '_>>],
@@ -919,14 +915,6 @@ fn boundaries_of(
         closure,
     };
     let corner = |at: usize| body.corners.get(&at).copied();
-    let unrolled = |mut uv: Uv, near: Uv| {
-        for (axis, period) in closure.periods.iter().enumerate() {
-            if let Some(period) = *period {
-                uv[axis] += ((near[axis] - uv[axis]) / period).round() * period;
-            }
-        }
-        uv
-    };
     let mut boundaries = Vec::with_capacity(walks.len());
     let mut closed_up = false;
     for uses in walks {
@@ -979,7 +967,7 @@ fn boundaries_of(
                 // A boundary runs on without a jump from one node to the next, but at a
                 // pole, whose own turn the drawing finds.
                 if let Some(previous) = nodes.last() {
-                    uv = unrolled(uv, previous.uv);
+                    uv = unrolled(closure.periods, uv, previous.uv);
                 }
                 // A chord straight in space can bend on the surface: the face would
                 // then end off its edge, and triangles pile up between the two. Both
@@ -1024,9 +1012,9 @@ fn boundaries_of(
                 nodes.push(node);
             }
         }
-        // Out along one chord and back: as drawn it encloses nothing, and the faces
-        // beside it meet in that chord.
-        if nodes.len() == 3 && nodes[0].mesh == nodes[2].mesh {
+        // Out along one chord and back, or all at one point: as drawn it encloses
+        // nothing, and the faces beside it meet there.
+        if nodes.len() == 1 || nodes.len() == 3 && nodes[0].mesh == nodes[2].mesh {
             closed_up = true;
             continue;
         }
@@ -1101,11 +1089,12 @@ fn once<'a>(
 ) -> Result<PreviewMesh, Refusal> {
     let mut mesh = PreviewMesh::default();
     let mut omitted = Vec::new();
-    let vertices = corners_of(model, body, &mut mesh, options, dec)?;
+    let start = (&mut mesh, &mut kept.traced);
+    let (vertices, mut places) = corners_of(model, body, start, options, dec)?;
     let (lines, rows) = rows_of(
         model,
         body,
-        &vertices,
+        (&vertices, &mut places),
         (kept, &mut omitted),
         &mut mesh,
         options,
@@ -1142,9 +1131,14 @@ fn once<'a>(
             let chord = options.chord_tolerance.to_f64_nearest();
             let mut fresh = None;
             if !kept.charts.contains_key(face) {
-                let points = walks.iter().flatten().flat_map(|usage| usage.row);
-                let points = points.map(|(_, at)| mesh.positions[*at]);
-                fresh = Some(Chart::new(form, recorded, points, dec)?);
+                let points = |usage: &Use<'_, '_>| {
+                    let row = usage.row.iter();
+                    row.map(|(_, at)| mesh.positions[*at]).collect()
+                };
+                let edges: Vec<Vec<P>> = walks.iter().flatten().map(points).collect();
+                let mut chart = Chart::new(form, recorded, &edges, dec)?;
+                chart.off = mm(stored.tolerance.as_ref());
+                fresh = Some(chart);
             }
             for uses in &walks {
                 let chart = fresh.as_ref().unwrap_or_else(|| &kept.charts[face].0);
@@ -1330,6 +1324,21 @@ DATA;
 #25=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#22),#24);
 ENDSEC;
 END-ISO-10303-21;";
+
+    #[test]
+    fn a_place_that_two_faces_ask_for_is_added_once() {
+        let mut row = vec![0.25];
+        let place = 1.0 / 3.0;
+        assert!(add_places(
+            &mut row,
+            vec![place, place + 1e-13, 0.25 - 1e-13]
+        ));
+        assert_eq!(row, [0.25, place]);
+        assert!(!add_places(&mut row, vec![place - 1e-13]));
+        // The finest halving of a chord is another place.
+        assert!(add_places(&mut row, vec![0.25 + libm::ldexp(1.0, -32)]));
+        assert_eq!(row.len(), 3);
+    }
 
     #[test]
     fn a_welded_digon_is_left_out_rather_than_refused() {

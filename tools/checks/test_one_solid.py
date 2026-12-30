@@ -8,8 +8,9 @@ one_solid_left.txt lists each file that still names a replaced type. The list
 only gets shorter: `python3 tools/checks/test_one_solid.py --trim` takes out what
 is gone. A name with no line left may not come back anywhere.
 
-There is one way to draw a solid too: crates/catallax-mesh/src/preview/body.rs draws any
-body of the model. The drawings that read an opened file for themselves may not come back.
+Nor may the calls that drew such a type or read its boundary: any body of the Model
+is drawn by crates/catallax-mesh/src/preview/body.rs and read by
+crates/catallax-mesh/src/skin.rs.
 """
 
 import pathlib
@@ -32,8 +33,13 @@ REPLACED = (
 )
 NAMED = re.compile(rf"\b(?:{'|'.join(REPLACED)})\b")
 
-# The drawings that read an opened file for themselves.
-DRAWINGS = re.compile(r"\b(preview_tolerant_body|preview_step|StepPreview)\b")
+# What drew an opened part or read its boundary from types of its own, and what drew an
+# exact body by its own charts or by a grid.
+CALLS = re.compile(
+    r"\b(?:preview_tolerant_body|preview_step|StepPreview|TolerantSkin"
+    r"|preview_mesh_body|preview_checked|shared_spline_preview"
+    r"|skin_tolerant_body|skin_numerical_body|recognise_tolerant|recognise_numerical)\b"
+)
 
 # Solids beside the Model that are still to go, by file. A line leaves with its type.
 GOING = {
@@ -89,6 +95,7 @@ STAYS = {
     "catallax-measure/tests/solid_gap.rs": ("how a test builds a model", "Solid"),
     "catallax-mesh/src/assembly.rs": ("triangles", "DraftMesh"),
     "catallax-mesh/src/lib.rs": ("triangles", "Mesh"),
+    "catallax-mesh/src/skin.rs": ("points along a model's edges, for the hole finder", "Skin"),
     "catallax-numbers/src/ahead.rs": ("the body of a job", "Body"),
     "catallax-shapes/src/form/cage.rs": ("the points a form is drawn from", "FormCage"),
     "catallax-shapes/src/form/refine.rs": ("one halving of those", "Round"),
@@ -154,17 +161,15 @@ class OneSolid(unittest.TestCase):
         self.assertEqual(sorted(found - known), [], "a solid is a catallax_topology::Model")
         self.assertEqual(sorted(known - found), [], "take these out of the lists above")
 
-    def test_the_drawings_that_were_replaced_stay_gone(self):
+    def test_no_call_that_a_body_of_the_model_replaced_comes_back(self):
         found = [
-            f"{place}: {match.group()}"
+            f"{place}: {name}"
             for place, text in sources()
-            for match in DRAWINGS.finditer(re.sub(r"//[^\n]*", "", text))
+            for name in CALLS.findall(re.sub(r"//[^\n]*", "", text))
         ]
-        self.assertEqual(found, [], "preview_body draws a body of the model")
-
-    def test_it_sees_a_drawing_that_comes_back(self):
-        self.assertTrue(DRAWINGS.search("let mesh = preview_step(bytes, &options, dec)?;"))
-        self.assertFalse(DRAWINGS.search("let mesh = preview_body(&model, body, &options, dec)?;"))
+        self.assertEqual(found, [], "the calls that take a body of the model do this")
+        self.assertTrue(CALLS.search("let mesh = preview_step(bytes, &options, dec)?;"))
+        self.assertFalse(CALLS.search("let mesh = preview_body(&model, body, &options, dec)?;"))
 
     def test_it_sees_a_solid(self):
         planted = """

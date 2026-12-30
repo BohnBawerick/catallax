@@ -1,26 +1,23 @@
-//! A body's boundary as points and outward normals in binary64, one form for
-//! exact, numerical and tolerant bodies. For readers of shape such as feature
-//! recognition: nothing here is proved, and nothing is drawn.
+//! The boundary of a body of the model as points and outward normals in binary64. For
+//! readers of shape such as feature recognition: nothing here is proved, and nothing is
+//! drawn.
 
-use catallax_import::tolerant::admission::TolerantImport;
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::{CurveForm, Round, SurfaceForm};
 use catallax_topology::{
-    BodyId, BodyKind, FaceId, Model,
-    numerical::{NumericalBody, joined_by_edges},
+    BodyId, BodyKind, CoedgeId, EdgeId, FaceId, Loop, Model, Sense, TraceForm,
 };
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    f64::consts::PI,
-};
+use std::collections::BTreeMap;
 
-use crate::PreviewMesh;
 use crate::float::{
-    DisplayDescription, DisplayOptions, DisplaySurface, describe_readable,
-    describe_readable_numerical,
-    evaluate::{Projector, add, cross, dot, norm, scale, sub, unit},
+    evaluate::{add, cross, dot, norm, scale, sub, unit},
+    traced_edge,
 };
-pub use crate::preview::TolerantSkin;
+use crate::preview::{
+    chart::{Chart, SAME_MM, follow_feet, unrolled},
+    mm, optional,
+};
 
 type Xyz = [f64; 3];
 
@@ -30,17 +27,24 @@ const ROUND: f64 = 1e-3;
 /// How far a wall's normals may lean from the one angle a cone has.
 const SLANT: f64 = 1e-3;
 
+/// The chords along each smooth piece of an edge.
+const CHORDS: usize = 4;
+/// The least chords along an edge that is neither a line nor a part of an ellipse.
+const LEAST: usize = 16;
+/// The most chords along any edge, but for one with more smooth pieces than that.
+const MOST: usize = 1024;
+/// How near its curve an edge is followed that is known only as where faces meet.
+const TRACED_MM: f64 = 0.05;
+
 /// The boundary of one body.
 #[derive(Clone, Debug)]
-pub struct Skin<F = FaceId> {
-    /// World-space origin in millimetres. Every position is relative to it.
-    pub origin: Xyz,
-    /// Points along each edge. An edge that could not be read has none.
+pub struct Skin {
+    /// Points along each edge, in millimetres. An edge that could not be read has none.
     pub edges: Vec<Vec<Xyz>>,
     /// The faces that could be read.
-    pub faces: Vec<SkinFace<F>>,
+    pub faces: Vec<SkinFace>,
     /// The faces that could not.
-    pub unread: Vec<F>,
+    pub unread: Vec<FaceId>,
     /// For each shell, whether it bounds a hollow inside the material. Such a
     /// shell has no way in from outside.
     pub hollows: Vec<bool>,
@@ -48,17 +52,13 @@ pub struct Skin<F = FaceId> {
 
 /// One face.
 #[derive(Clone, Debug)]
-pub struct SkinFace<F = FaceId> {
-    /// Its name in the body.
-    pub face: F,
+pub struct SkinFace {
+    /// The model's face.
+    pub face: FaceId,
     /// The cylinder or cone it lies on, whatever form the body keeps it in.
     pub wall: Option<Wall>,
     /// Index into [`Skin::hollows`].
     pub shell: usize,
-    /// Whether its normals were looked for. On a tolerant body they can be
-    /// dear, and a face far from any wall goes without:
-    /// [`TolerantSkin::seek`] finds them.
-    pub sought: bool,
     /// Every use of an edge in its boundaries. A seam is there twice.
     pub uses: Vec<SkinUse>,
 }
@@ -72,8 +72,7 @@ pub struct SkinUse {
     /// is to its left.
     pub forward: bool,
     /// The unit normal out of the material at each of the edge's points, in
-    /// the order of those points. Zero where the surface has none or it was not
-    /// looked for.
+    /// the order of those points. Zero where the surface has none.
     pub normals: Vec<Xyz>,
 }
 
@@ -186,289 +185,253 @@ impl Wall {
     }
 }
 
-/// How finely edges are read. Their points are the curves' own at any spacing,
-/// and a body of any size is read whole.
-fn reading() -> DisplayOptions {
-    DisplayOptions {
-        chord_tolerance: 0.05,
-        max_edge_points: usize::MAX,
-    }
-}
-
-/// The boundary of a body in a model, exact or with recorded tolerances. A
-/// face that cannot be read is named and the others stay.
-pub fn skin_body(model: &Model, body: BodyId) -> Result<Skin, Refusal> {
-    let mut unread = Vec::new();
-    let description = describe_readable(model, body, &reading(), &mut unread)?;
-    let mut skin = from_description(description);
-    skin.unread.extend(unread.into_iter().map(|(face, _)| face));
-    // A piece's outer shell comes first, then its hollows.
-    let lumps = model.body(body).lumps.iter().map(|lump| {
-        let shells = model.lump(*lump).shells.iter();
-        shells
-            .map(|shell| model.shell(*shell).faces.clone())
-            .collect()
-    });
-    skin.set_shells(model.body(body).kind == BodyKind::Solid, lumps);
-    Ok(skin)
-}
-
-/// The boundary of a numerical body, by its own face keys. A face that cannot
+/// The boundary of a body in a model, exact or within a tolerance. A face that cannot
 /// be read is named and the others stay.
-pub fn skin_numerical_body(body: &NumericalBody) -> Result<Skin<String>, Refusal> {
-    let mut unread = Vec::new();
-    let description = describe_readable_numerical(body, &reading(), &[], &mut unread)?;
-    let mut skin = from_description(description);
-    skin.unread.extend(unread.into_iter().map(|(face, _)| face));
-    let faces = &body.definition().faces;
-    let name = |shell: Vec<usize>| -> Vec<String> {
-        shell.into_iter().map(|at| faces[at].key.clone()).collect()
-    };
-    let pieces = body.pieces().into_iter();
-    skin.set_shells(
-        body.kind() == BodyKind::Solid,
-        pieces.map(|piece| piece.into_iter().map(name).collect()),
-    );
-    Ok(skin)
-}
-
-/// The boundary of a tolerant body of an opened STEP file, by the names its
-/// faces have there.
-///
-/// Its shells are those its edges join, and each is an outer one or a hollow by
-/// where it lies. A file can list separate solids as the hollows of one, which
-/// says that their faces look inwards. Such a shell is turned the right way.
-pub fn skin_tolerant_body<'a>(
-    import: &'a TolerantImport,
-    index: usize,
-    dec: &mut Decider,
-) -> Result<TolerantSkin<'a>, Refusal> {
-    TolerantSkin::read(import, index, dec)
-}
-
-impl<F: Ord> Skin<F> {
-    /// Takes the shells of each piece of material as the body states them.
-    /// The shells of a sheet enclose nothing.
-    fn set_shells(&mut self, solid: bool, pieces: impl Iterator<Item = Vec<Vec<F>>>) {
-        let mut shell_of = BTreeMap::new();
-        self.hollows.clear();
-        for (place, shell) in pieces.flat_map(|piece| piece.into_iter().enumerate()) {
-            shell_of.extend(shell.into_iter().map(|face| (face, self.hollows.len())));
-            self.hollows.push(solid && place > 0);
-        }
-        for face in &mut self.faces {
-            face.shell = shell_of.get(&face.face).copied().unwrap_or(0);
-        }
+pub fn skin_body(model: &Model, body: BodyId, dec: &mut Decider) -> Result<Skin, Refusal> {
+    let ids = model.edges_of_body(body);
+    let numbers: BTreeMap<EdgeId, usize> = ids.iter().copied().zip(0..).collect();
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        dec.check_deadline()?;
+        rows.push(optional(Row::of(model, id, dec))?.unwrap_or_default());
     }
-
-    /// Finds the shells the edges join, and by where each lies whether it is a
-    /// hollow. Returns the shells whose faces the body has looking the wrong
-    /// way, now turned. `mesh` draws the body and is asked only where there is
-    /// more than one shell.
-    pub(crate) fn place_shells<E>(
-        &mut self,
-        mesh: impl FnOnce() -> Result<Option<PreviewMesh<F, E>>, Refusal>,
-    ) -> Result<Vec<bool>, Refusal> {
-        let shells = joined_by_edges(self.faces.len(), |face| {
-            self.faces[face].uses.iter().map(|usage| usage.edge)
-        });
-        self.hollows = vec![false; shells.len()];
-        let mut turned = vec![false; shells.len()];
-        for (shell, faces) in shells.iter().enumerate() {
-            for face in faces {
-                self.faces[*face].shell = shell;
-            }
-        }
-        if shells.len() < 2 {
-            return Ok(turned);
-        }
-        let Some(mesh) = mesh()? else {
-            return Ok(turned);
-        };
-        let shell_of: BTreeMap<&F, usize> = self
-            .faces
-            .iter()
-            .map(|face| (&face.face, face.shell))
-            .collect();
-        let mut drawn: Vec<Vec<[Xyz; 3]>> = vec![Vec::new(); shells.len()];
-        for triangle in &mesh.triangles {
-            if let Some(shell) = shell_of.get(&triangle.face) {
-                drawn[*shell].push(triangle.vertices.map(|at| mesh.positions[at]));
-            }
-        }
-        let solids: Vec<Drawn> = drawn.into_iter().map(Drawn::new).collect();
-        // A shell with a face missing bounds nothing that can be told.
-        let shown: BTreeSet<&F> = (mesh.faces.iter())
-            .filter(|face| !face.triangles.is_empty())
-            .map(|face| &face.face)
-            .collect();
-        let mut whole = vec![true; shells.len()];
-        for (shell, faces) in shells.iter().enumerate() {
-            let mut ends = BTreeMap::new();
-            for usage in faces.iter().flat_map(|face| &self.faces[*face].uses) {
-                *ends.entry(usage.edge).or_insert(0) += 1;
-            }
-            whole[shell] = ends.values().all(|uses| *uses == 2)
-                && faces
-                    .iter()
-                    .all(|face| shown.contains(&self.faces[*face].face));
-        }
-        for shell in 0..shells.len() {
-            if !whole[shell] {
-                continue;
-            }
-            let round = (0..shells.len())
-                .filter(|other| *other != shell && whole[*other])
-                .filter(|other| solids[*other].holds(&solids[shell]))
-                .count();
-            self.hollows[shell] = round % 2 == 1;
-            turned[shell] = (solids[shell].volume < 0.0) != self.hollows[shell];
-        }
-        for face in &mut self.faces {
-            if turned[face.shell] {
-                for normal in face.uses.iter_mut().flat_map(|usage| &mut usage.normals) {
-                    *normal = scale(*normal, -1.0);
+    let (mut faces, mut unread, mut hollows) = (Vec::new(), Vec::new(), Vec::new());
+    let solid = model.body(body).kind == BodyKind::Solid;
+    for lump in &model.body(body).lumps {
+        // A piece's outer shell comes first, then its hollows. The shells of a sheet
+        // enclose nothing.
+        for (place, shell) in model.lump(*lump).shells.iter().enumerate() {
+            for face in &model.shell(*shell).faces {
+                match optional(read_face(model, *face, (&numbers, &rows), dec))?.flatten() {
+                    Some((wall, uses)) => faces.push(SkinFace {
+                        face: *face,
+                        wall,
+                        shell: hollows.len(),
+                        uses,
+                    }),
+                    None => unread.push(*face),
                 }
             }
+            hollows.push(solid && place > 0);
         }
-        Ok(turned)
     }
+    Ok(Skin {
+        edges: rows.into_iter().map(|row| row.points).collect(),
+        faces,
+        unread,
+        hollows,
+    })
 }
 
-/// The triangles of one shell.
-struct Drawn {
-    triangles: Vec<[Xyz; 3]>,
-    bounds: [Xyz; 2],
-    /// What it encloses, less than zero where its faces look inwards.
-    volume: f64,
+/// An edge as its faces read it.
+#[derive(Default)]
+struct Row {
+    points: Vec<Xyz>,
+    /// How far along the edge each point is: by the curve's parameter, or where the
+    /// curve has none by the length of the chords.
+    along: Vec<f64>,
+    /// The curve's parameters at the ends of the edge, lower one first.
+    range: Option<[f64; 2]>,
+    /// How far a point of it may be from its faces.
+    tolerance: f64,
 }
 
-impl Drawn {
-    fn new(triangles: Vec<[Xyz; 3]>) -> Self {
-        let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-        for point in triangles.iter().flatten() {
-            for i in 0..3 {
-                bounds[0][i] = bounds[0][i].min(point[i]);
-                bounds[1][i] = bounds[1][i].max(point[i]);
-            }
-        }
-        let from = triangles.first().map_or([0.0; 3], |triangle| triangle[0]);
-        let volume = triangles
-            .iter()
-            .map(|triangle| {
-                let [a, b, c] = triangle.map(|point| sub(point, from));
-                dot(a, cross(b, c)) / 6.0
-            })
-            .sum();
-        Self {
-            triangles,
-            bounds,
-            volume,
-        }
-    }
-
-    /// Whether another shell lies inside this one: the greater part of a few
-    /// of its places does, since shells may touch.
-    fn holds(&self, other: &Self) -> bool {
-        let count = other.triangles.len();
-        let places = (0..9).map(|i| {
-            let [a, b, c] = other.triangles[(2 * i + 1) * count / 18];
-            scale(add(a, add(b, c)), 1.0 / 3.0)
-        });
-        count > 0 && places.filter(|place| self.winds_round(*place)).count() > 4
-    }
-
-    /// The solid angle of the triangles from a point, as Van Oosterom and
-    /// Strackee (1983) have it: a whole turn inside, none outside.
-    fn winds_round(&self, place: Xyz) -> bool {
-        let [low, high] = self.bounds;
-        if (0..3).any(|i| place[i] < low[i] || place[i] > high[i]) {
-            return false;
-        }
-        let half: f64 = self
-            .triangles
-            .iter()
-            .map(|triangle| {
-                let [a, b, c] = triangle.map(|point| sub(point, place));
-                let [la, lb, lc] = [a, b, c].map(norm);
-                let across = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
-                libm::atan2(dot(a, cross(b, c)), across)
-            })
-            .sum();
-        half.abs() > PI
-    }
-}
-
-fn from_description<F, E>(description: DisplayDescription<F, E>) -> Skin<F> {
-    let edges: Vec<Vec<Xyz>> = description.edges.into_iter().map(|e| e.points).collect();
-    let mut skin = Skin {
-        origin: description.origin,
-        edges,
-        faces: Vec::with_capacity(description.faces.len()),
-        unread: Vec::new(),
-        hollows: vec![false],
-    };
-    for face in description.faces {
-        let Some(mut chart) = Projector::new(&face.surface, None) else {
-            skin.unread.push(face.face);
-            continue;
-        };
-        let turn = if face.reversed { -1.0 } else { 1.0 };
-        let mut at = |uv: [f64; 2]| {
-            let uv = chart.canonical(uv);
-            let (position, [du, dv]) = chart.jet(uv);
-            let normal = unit(cross(du, dv)).map_or([0.0; 3], |n| scale(n, turn));
-            (position, normal)
-        };
-        let mut uses = Vec::new();
-        let mut reach = Reach::default();
-        let mut beside = Vec::new();
-        for usage in face.loops.iter().flat_map(|boundary| &boundary.uses) {
-            let mut normals = vec![[0.0; 3]; skin.edges[usage.edge].len()];
-            for sample in &usage.samples {
-                let (place, normal) = at(sample.uv);
-                normals[sample.point] = normal;
-                beside.push((place, normal));
-                reach.take(sample.uv);
-            }
-            uses.push(SkinUse {
-                edge: usage.edge,
-                forward: usage.samples.first().is_none_or(|sample| sample.point == 0),
-                normals,
+impl Row {
+    fn of(model: &Model, id: EdgeId, dec: &mut Decider) -> Result<Self, Refusal> {
+        let edge = model.edge(id);
+        let ends = [edge.start, edge.end];
+        let tolerance = (ends.into_iter().flatten())
+            .map(|vertex| mm(model.vertex(vertex).tolerance.as_ref()))
+            .fold(mm(edge.tolerance.as_ref()), f64::max);
+        let Some((form, range)) = model.edge_span(id, dec)? else {
+            let points = traced_edge(model, id, TRACED_MM).unwrap_or_default();
+            let mut length = 0.0;
+            let along = (0..points.len())
+                .map(|at| {
+                    length += norm(sub(points[at], points[at.saturating_sub(1)]));
+                    length
+                })
+                .collect();
+            return Ok(Self {
+                points,
+                along,
+                range: None,
+                tolerance,
             });
-        }
-        let wall = match &face.surface {
-            DisplaySurface::Cylinder { frame, radius } => Some(Wall {
-                point: frame.origin,
-                axis: frame.z,
-                radius: *radius,
-                slope: 0.0,
-            }),
-            DisplaySurface::Cone { frame, slope } => Some(Wall {
-                point: frame.origin,
-                axis: frame.z,
-                radius: 0.0,
-                slope: *slope,
-            }),
-            DisplaySurface::BSpline(_) | DisplaySurface::EllipticCylinder { .. } => {
-                beside.extend(reach.inner().map(&mut at));
-                fitted(beside)
-            }
-            _ => None,
         };
-        skin.faces.push(SkinFace {
-            face: face.face,
-            wall,
-            shell: 0,
-            sought: true,
-            uses,
+        let mut along = sampled(form, range);
+        if edge.sense == Sense::Reversed {
+            along.reverse();
+        }
+        let points = match (form, ends) {
+            (CurveForm::Line(..), [Some(start), Some(end)]) => {
+                let from = model.corner_place(start, dec)?;
+                let way = sub(model.corner_place(end, dec)?, from);
+                let [first, last] = [along[0], along[along.len() - 1]];
+                let part = |t: &f64| (t - first) / (last - first);
+                (along.iter())
+                    .map(|t| add(from, scale(way, part(t))))
+                    .collect()
+            }
+            _ => along.iter().map(|t| form.point(*t)).collect(),
+        };
+        Ok(Self {
+            points,
+            along,
+            range: Some(range),
+            tolerance,
+        })
+    }
+}
+
+/// The parameters at which an edge is read: some on each smooth piece of its curve.
+fn sampled(form: &CurveForm, range: [f64; 2]) -> Vec<f64> {
+    let breaks = form.breaks(range);
+    let pieces = breaks.len().saturating_sub(1).max(1);
+    let least = match form {
+        CurveForm::Line(..) | CurveForm::Conic(..) => CHORDS,
+        CurveForm::Spline(..) | CurveForm::Offset(..) => LEAST,
+    };
+    let chords = (CHORDS * pieces).clamp(least, MOST).div_ceil(pieces);
+    let mut out = vec![range[0]];
+    for piece in breaks.windows(2) {
+        let step = (piece[1] - piece[0]) / chords as f64;
+        out.extend((1..chords).map(|k| piece[0] + step * k as f64));
+        out.push(piece[1]);
+    }
+    out
+}
+
+/// The wall a face lies on, and its uses of the edges.
+type Boundary = (Option<Wall>, Vec<SkinUse>);
+
+/// Reads the boundary of a face. `None` where an edge of it could
+/// not be read.
+fn read_face(
+    model: &Model,
+    id: FaceId,
+    (numbers, rows): (&BTreeMap<EdgeId, usize>, &[Row]),
+    dec: &mut Decider,
+) -> Result<Option<Boundary>, Refusal> {
+    dec.check_deadline()?;
+    let face = model.face(id);
+    let form = model.geom().surface_form(face.surface, dec)?;
+    let mut loops: Vec<Vec<(CoedgeId, usize)>> = Vec::with_capacity(face.loops.len());
+    for ring in &face.loops {
+        if let Loop::Coedges(uses) = model.loop_(*ring) {
+            let numbered = uses
+                .iter()
+                .map(|id| (*id, numbers[&model.coedge(*id).edge]));
+            loops.push(numbered.collect());
+        }
+    }
+    let used = || loops.iter().flatten().map(|(_, edge)| &rows[*edge]);
+    if used().any(|row| row.points.len() < 2) {
+        return Ok(None);
+    }
+    let tolerance = used().map(|row| row.tolerance).fold(SAME_MM, f64::max);
+    let edges: Vec<Vec<Xyz>> = used().map(|row| row.points.clone()).collect();
+    let chart = Chart::new(form, tolerance, &edges, dec)?;
+    let turn = if face.sense == Sense::Same { 1.0 } else { -1.0 };
+    let normal = |uv| {
+        let normal = form.normal(chart.wrap(uv));
+        normal.map_or([0.0; 3], |normal| scale(normal, turn))
+    };
+    let mut uses = Vec::new();
+    let mut places: Vec<[f64; 2]> = Vec::new();
+    for ring in &loops {
+        for ((id, edge), feet) in ring.iter().zip(feet_of(model, &chart, ring, rows, dec)?) {
+            uses.push(SkinUse {
+                edge: *edge,
+                forward: model.coedge(*id).sense == Sense::Same,
+                normals: feet.iter().map(|uv| normal(*uv)).collect(),
+            });
+            places.extend(feet);
+        }
+    }
+    let wall = match form {
+        SurfaceForm::Round(frame, Round::Cylinder(radius)) => Some(Wall {
+            point: frame.o,
+            axis: frame.z,
+            radius: *radius,
+            slope: 0.0,
+        }),
+        SurfaceForm::Round(frame, Round::Cone { r, slope }) => Some(Wall {
+            point: frame.o,
+            axis: frame.z,
+            radius: *r,
+            slope: *slope,
+        }),
+        SurfaceForm::Round(_, Round::Plane | Round::Sphere(_) | Round::Torus { .. }) => None,
+        _ => {
+            let mut reach = Reach::default();
+            let mut last = None;
+            for uv in &places {
+                let uv = unrolled(chart.periods(), *uv, last.unwrap_or(*uv));
+                reach.take(uv);
+                last = Some(uv);
+            }
+            places.extend(reach.or(chart.whole()).inner());
+            fitted(
+                (places.into_iter())
+                    .map(|uv| (form.point(chart.wrap(uv)), normal(uv)))
+                    .collect(),
+            )
+        }
+    };
+    Ok(Some((wall, uses)))
+}
+
+/// Where the points of each edge of a loop are on a face, by the stored copy of the edge
+/// there or by their own feet.
+fn feet_of(
+    model: &Model,
+    chart: &Chart<'_>,
+    ring: &[(CoedgeId, usize)],
+    rows: &[Row],
+    dec: &mut Decider,
+) -> Result<Vec<Vec<[f64; 2]>>, Refusal> {
+    let mut traces = Vec::with_capacity(ring.len());
+    for (id, edge) in ring {
+        traces.push(match (model.trace(*id), rows[*edge].range) {
+            (Some(trace), Some(range)) => Some(TraceForm::of(trace, range, dec)?),
+            _ => None,
         });
     }
-    skin
+    let mut feet: Vec<Vec<Option<[f64; 2]>>> = (ring.iter())
+        .map(|(_, edge)| vec![None; rows[*edge].points.len()])
+        .collect();
+    let travelled = ring.iter().map(|(id, edge)| {
+        let samples = (rows[*edge].along.iter().enumerate()).map(|(at, along)| (*along, at));
+        if model.coedge(*id).sense == Sense::Same {
+            samples.collect()
+        } else {
+            samples.rev().collect::<Vec<_>>()
+        }
+    });
+    let read = |usage: usize, (along, at): (f64, usize), near, dec: &mut Decider| {
+        if let Some(known) = feet[usage][at] {
+            return Ok(known);
+        }
+        let uv = match &traces[usage] {
+            Some(trace) => trace.at(along)[0],
+            None => {
+                let row = &rows[ring[usage].1];
+                let missed = 2.0 * row.tolerance + SAME_MM;
+                chart.foot(row.points[at], near, missed, dec)?.0
+            }
+        };
+        feet[usage][at] = Some(uv);
+        Ok(uv)
+    };
+    follow_feet(chart, travelled, read, dec)?;
+    Ok((feet.into_iter())
+        .map(|row| row.into_iter().flatten().collect())
+        .collect())
 }
 
 /// The part of a chart a face's boundary spans.
-pub(crate) struct Reach([[f64; 2]; 2]);
+struct Reach([[f64; 2]; 2]);
 
 impl Default for Reach {
     fn default() -> Self {
@@ -477,7 +440,7 @@ impl Default for Reach {
 }
 
 impl Reach {
-    pub(crate) fn take(&mut self, uv: [f64; 2]) {
+    fn take(&mut self, uv: [f64; 2]) {
         for (range, value) in self.0.iter_mut().zip(uv) {
             *range = [range[0].min(value), range[1].max(value)];
         }
@@ -485,7 +448,7 @@ impl Reach {
 
     /// The same, with the whole of an axis the boundary only names one place
     /// on, as a rim recorded by its two ends does.
-    pub(crate) fn or(mut self, whole: [Option<[f64; 2]>; 2]) -> Self {
+    fn or(mut self, whole: [Option<[f64; 2]>; 2]) -> Self {
         for (range, whole) in self.0.iter_mut().zip(whole) {
             if let Some([low, high]) = whole
                 && range[1] - range[0] <= 1e-6 * (high - low)
@@ -497,7 +460,7 @@ impl Reach {
     }
 
     /// A few places spread over it, none on its border.
-    pub(crate) fn inner(self) -> impl Iterator<Item = [f64; 2]> {
+    fn inner(self) -> impl Iterator<Item = [f64; 2]> {
         let place =
             |[low, high]: [f64; 2], step: u32| low + (high - low) * (f64::from(step) + 0.5) / 4.0;
         (0..16_u32).map(move |i| [place(self.0[0], i % 4), place(self.0[1], i / 4)])
@@ -507,7 +470,7 @@ impl Reach {
 /// The wall through places of a face, beside its edges and a few between, with
 /// the normals there. They are the surface's own: an edge can lie off it by the
 /// body's tolerance, which on a small hole is more than a wall may be.
-pub(crate) fn fitted(mut places: Vec<(Xyz, Xyz)>) -> Option<Wall> {
+fn fitted(mut places: Vec<(Xyz, Xyz)>) -> Option<Wall> {
     places.retain(|(_, normal)| dot(*normal, *normal) > 0.5);
     Wall::through(&places)
 }

@@ -534,14 +534,17 @@ impl TolerantImport {
             .bodies
             .get(index)
             .and_then(TolerantSolid::recorded_tolerance_mm);
-        self.filled_with(index, stated, dec)
+        let asked = super::filled::Asked {
+            stated,
+            ..super::filled::Asked::KEPT
+        };
+        self.filled_with(index, asked, dec)
     }
-    /// [`Self::filled`] with the tolerance that the file states, whether or not
-    /// the body was taken with it.
+    /// [`Self::filled`] with only what is asked for.
     pub(super) fn filled_with(
         &self,
         index: usize,
-        stated: Option<&Rational>,
+        asked: super::filled::Asked<'_>,
         dec: &mut Decider,
     ) -> Result<super::Filled, Error> {
         let body = self
@@ -553,10 +556,7 @@ impl TolerantImport {
             &self.source.mm_per_unit,
             &self.carriers.angles,
             &body.body,
-            super::filled::Asked {
-                stated,
-                ..super::filled::Asked::KEPT
-            },
+            asked,
             dec,
         )
     }

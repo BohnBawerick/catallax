@@ -15,7 +15,6 @@ use crate::{
     assembly::{Assembly, FaceDraft},
     chart::{self, BITS},
     failure,
-    preview::{PreviewMesh, PreviewOptions},
 };
 
 /// Shared boundary samples and their chord bound.
@@ -64,42 +63,6 @@ fn row_points(grid: &EnvelopeGrid, row: BoundaryRow) -> Vec<[Ball; 3]> {
         BoundaryRow::Negative => (0..grid.rows).map(|r| at(0, r)).collect(),
         BoundaryRow::Positive => (0..grid.rows).map(|r| at(grid.columns - 1, r)).collect(),
     }
-}
-
-/// Whether a blend requires the checked junction preview route.
-pub(crate) fn present(model: &Model, body: BodyId) -> bool {
-    model.faces_of_body(body).iter().any(|&face| {
-        matches!(
-            model.geom().surface(model.face(face).surface),
-            Surface::BSpline(
-                SplineSupport::RollingEnvelope(_)
-                    | SplineSupport::RollingSaddle(_)
-                    | SplineSupport::RollingMitre(_)
-            )
-        )
-    })
-}
-
-/// The display mesh at the preview's target, without its bounds.
-pub(crate) fn preview(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    let mesh_options = MeshOptions {
-        chord_tolerance: options.chord_tolerance.clone(),
-        max_vertices: options.max_vertices,
-        ..MeshOptions::default()
-    };
-    let junction = prepare(model, &model.faces_of_body(body), &mesh_options, dec)?;
-    crate::triangulate::build_preview(
-        model,
-        body,
-        options,
-        Some(junction.unwrap_or_default()),
-        dec,
-    )
 }
 
 /// A rendering-only junction with complete positional bounds.

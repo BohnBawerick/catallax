@@ -7,29 +7,30 @@ use std::{
 };
 
 use catallax_import::tolerant::Filled;
-use catallax_numbers::{Decider, Rational, Refusal, refund_on_refusal};
-use catallax_topology::{BodyId, EdgeId, FaceId, Model};
+use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_topology::{EdgeId, FaceId};
 
 use crate::{Mesh, MeshOptions, Triangle};
 
 mod body;
+mod breaks;
+pub(crate) mod chart;
 mod crease;
 mod cut;
-pub(crate) mod edges;
 mod imported;
 mod numerical;
 mod places;
 mod region;
 mod shell;
 mod sides;
+mod swap;
 #[cfg(test)]
 mod table;
-mod tolerant;
 mod turning;
 mod untie;
+pub(crate) use body::mm;
 pub use body::preview_body;
-pub use tolerant::TolerantSkin;
-pub(crate) mod strips;
+pub(crate) use region::optional;
 
 /// Visual sampling targets, not promised deviation bounds.
 #[derive(Clone, Debug)]
@@ -335,85 +336,6 @@ fn validate(options: &PreviewOptions) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Samples the retained B-rep for display, without certifying its triangles.
-/// Its topological edge polylines are sampled once for all incident faces.
-///
-/// A geometry or resource refusal at the requested detail selects a coarser
-/// sampled grid. The call preserves cancellation and the caller's resource
-/// limits, and refuses if even the coarsest preview will not fit.
-pub fn preview_mesh_body(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    preview_checked(model, body, options, dec).map(PreviewMesh::joined)
-}
-
-/// What a refusal says where chords of two edges of one face cross.
-pub(crate) const CROSSED: &str = "boundary polylines cross at this display accuracy";
-/// How often the boundary is read four times finer where its chords cross.
-const FINER: usize = 4;
-
-pub(crate) fn preview_checked(
-    model: &Model,
-    body: BodyId,
-    options: &PreviewOptions,
-    dec: &mut Decider,
-) -> Result<PreviewMesh, Refusal> {
-    validate(options)?;
-    if let Some(preview) = crate::moved::preview(model, body, options, dec)? {
-        return Ok(preview);
-    }
-    let draw = |options: &PreviewOptions, dec: &mut Decider| {
-        refund_on_refusal(|| {
-            if let Some(preview) =
-                crate::triangulate::shared_spline_preview(model, body, options, dec)
-            {
-                return preview;
-            }
-            if crate::junction::present(model, body) {
-                return crate::junction::preview(model, body, options, dec);
-            }
-            crate::triangulate::build_preview(model, body, options, None, dec)
-        })
-    };
-    let mut direct = draw(options, dec);
-    // Two edges closer to each other than their chords are to them may cross as
-    // chords. A coarser grid only crosses them more.
-    let mut finer = options.clone();
-    for _ in 0..FINER {
-        if !matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
-            break;
-        }
-        finer.chord_tolerance = finer.chord_tolerance.mul_pow2(-2);
-        direct = draw(&finer, dec);
-    }
-    if matches!(&direct, Err(refusal) if refusal.detail.contains(CROSSED)) {
-        // Chords that never part belong to edges that touch.
-        let touching = refund_on_refusal(|| numerical::of_exact(model, body, options, dec));
-        if touching.is_ok() {
-            return touching;
-        }
-    }
-    direct.or_else(|direct_refusal| {
-        coarsen(options, dec, |divisions, tolerance, dec| {
-            crate::float::grid::build(model, body, options, divisions, tolerance, dec)
-        })
-        .map_err(|coarse_refusal| {
-            // A fallback that cannot draw the body is not a new public
-            // outcome. Cancellation or real exhaustion still takes priority.
-            if coarse_refusal.code == "numbers.deadline"
-                || catallax_numbers::current_operation_work().exhausted
-            {
-                coarse_refusal
-            } else {
-                direct_refusal
-            }
-        })
-    })
-}
-
 /// Draws the retained numerical fit without claiming a bound to its source.
 /// Face and edge keys belong to the numerical definition.
 pub fn preview_numerical_body(
@@ -423,27 +345,6 @@ pub fn preview_numerical_body(
 ) -> Result<PreviewMesh<String, String>, Refusal> {
     validate(options)?;
     numerical::preview(body, options, dec).map(PreviewMesh::joined)
-}
-
-fn coarsen<T>(
-    options: &PreviewOptions,
-    dec: &mut Decider,
-    mut build: impl FnMut(u32, f64, &mut Decider) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
-    let chord = options
-        .chord_tolerance
-        .to_f64_nearest()
-        .clamp(f64::MIN_POSITIVE, f64::MAX);
-    for (divisions, scale) in [(16, 1.0), (8, 4.0), (4, 16.0), (2, 64.0)] {
-        dec.check_deadline()?;
-        if let Ok(preview) =
-            refund_on_refusal(|| build(divisions, (chord * scale).min(f64::MAX), dec))
-        {
-            return Ok(preview);
-        }
-    }
-    dec.check_deadline()?;
-    build(1, f64::MAX, dec)
 }
 
 #[cfg(test)]

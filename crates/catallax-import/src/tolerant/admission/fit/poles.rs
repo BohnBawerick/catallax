@@ -166,6 +166,15 @@ pub(super) fn insert(
     dec: &mut Decider,
 ) -> Result<usize, Error> {
     let mut inserted = 0;
+    // The traces of this body are the last ones, by face and boundary.
+    let mut traces = std::collections::BTreeMap::<(String, usize), Vec<usize>>::new();
+    let all = evidence.native_trims.iter().enumerate().rev();
+    for (index, trim) in all.take_while(|(_, trim)| trim.body == body.name) {
+        let own = traces
+            .entry((trim.face.clone(), trim.boundary))
+            .or_default();
+        own.push(index);
+    }
     for shell in 0..body.shells.len() {
         for face in 0..body.shells[shell].faces.len() {
             let name = body.shells[shell].faces[face].name.clone();
@@ -188,15 +197,8 @@ pub(super) fn insert(
                 if count == 0 {
                     continue;
                 }
-                let trims: Vec<_> = evidence
-                    .native_trims
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, trim)| {
-                        (trim.body == body.name && trim.face == name && trim.boundary == boundary)
-                            .then_some(index)
-                    })
-                    .collect();
+                let mut trims = traces.remove(&(name.clone(), boundary)).unwrap_or_default();
+                trims.reverse();
                 if trims.len() != count {
                     return Err(invalid(
                         "import.tolerant-pole-trims",

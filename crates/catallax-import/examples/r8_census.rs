@@ -29,8 +29,7 @@ fn refs(params: &[Param], out: &mut Vec<u64>) {
     for param in params {
         match param {
             Param::Ref(id) => out.push(*id),
-            Param::List(items) | Param::Typed(_, items) => refs(items, out),
-            _ => {}
+            _ => refs(param.inner().unwrap_or_default(), out),
         }
     }
 }

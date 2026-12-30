@@ -39,7 +39,7 @@ Sampled projection, fit, sewing and STEP trim reconstruction use the same Rust m
 
 For an offset of a regular ring-torus basis, the native source equation keeps the signed minor coefficient `r + d` in the original UV. It does not construct an equivalent checked torus, fit a replacement surface, reverse the chart or acquire an embedding certificate. Horn/spindle bases retain their oriented derivative-normal expression. These equations do not change tolerance limits or the existing RationalPatch proof.
 
-Tolerant STEP export keeps `FILE_DESCRIPTION` short and stores the complete evidence in ordered `CATALLAX_REPORT_JSON` comments. Concatenating their payloads reconstructs the JSON report, including per-entity tolerance, repair and check records; JSON slash escaping prevents embedded names from opening or closing STEP comments.
+Tolerant STEP export keeps `FILE_DESCRIPTION` short and stores the evidence in ordered `CATALLAX_REPORT_JSON` comments. Concatenating their payloads reconstructs the JSON report, including per-entity tolerance, repair and check records. It leaves out the samples of each edge's trace, which the file itself holds as a curve on the face; JSON slash escaping prevents embedded names from opening or closing STEP comments.
 
 ### How a solid becomes exact
 

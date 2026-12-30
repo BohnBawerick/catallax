@@ -1015,8 +1015,8 @@ impl<'a> Reader<'a> {
                         return Ok(None);
                     };
                     match items.as_slice() {
-                        [Param::Typed(name, value)] if name == "PARAMETER_VALUE" => {
-                            value.first().map(number).transpose()
+                        [Param::Typed(typed)] if typed.0 == "PARAMETER_VALUE" => {
+                            typed.1.first().map(number).transpose()
                         }
                         _ => Ok(None),
                     }
@@ -1137,20 +1137,18 @@ pub(crate) fn placement_reference(axis: &Vec3, reference: Option<Vec3>) -> Optio
 }
 
 pub(crate) fn length_measure(value: &Param) -> Option<(&str, Rational)> {
-    let Param::Typed(kind, fields) = value else {
-        return None;
-    };
-    let [scalar] = fields.as_slice() else {
+    let (kind, fields) = value.as_typed()?;
+    let [scalar] = fields else {
         return None;
     };
     let value = number(scalar).ok()?;
-    let valid = match kind.as_str() {
+    let valid = match kind {
         "LENGTH_MEASURE" => true,
         "POSITIVE_LENGTH_MEASURE" => value > Rational::zero(),
         "NON_NEGATIVE_LENGTH_MEASURE" => value >= Rational::zero(),
         _ => false,
     };
-    valid.then_some((kind.as_str(), value))
+    valid.then_some((kind, value))
 }
 
 /// The number of a length given with its unit. Some writers leave its type out,
@@ -1167,13 +1165,8 @@ pub(crate) fn number(p: &Param) -> Result<Rational, ImportRefusal> {
     let Param::Number(text) = p else {
         return Err(malformed("expected a number"));
     };
-    let fixed = text.replace(".E", ".0E").replace(".e", ".0e");
-    let fixed = if fixed.ends_with('.') {
-        format!("{fixed}0")
-    } else {
-        fixed
-    };
-    Rational::parse(&fixed).map_err(|_| malformed(format!("unreadable number `{text}`")))
+    text.rational()
+        .ok_or_else(|| malformed(format!("unreadable number `{}`", &*text.text())))
 }
 
 /// Longest chain of conversion-based units followed before the file is refused. It

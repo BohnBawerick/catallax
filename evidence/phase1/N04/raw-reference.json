@@ -1,7 +1,7 @@
 {
   "format": "catallax-n04-raw-reference/1",
-  "ocp_version": "7.8.1.1",
-  "sha256": "c7a5861e3dbdd011ef397a02701073e3eab136818cc7ba324fae881e40fd670b",
+  "ocp_version": "8.0.1.2",
+  "sha256": "5ec2e979dc6990b12394fb0d258b3cc2d567e176d8467f0ca0f388797c158ffe",
   "healing": false,
   "same_parameter": false,
   "raw_valid": true,

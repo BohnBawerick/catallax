@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::ImportRefusal;
 use crate::geometry_source::{AngleUnit, ParsedStep, step_extend_reachable, step_reachable};
 
+use super::plain::Held;
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
 
 mod evidence;
@@ -1001,12 +1002,15 @@ impl Written {
 
 /// Reads a file its own writer has just written (check once). A file that
 /// cannot be taken as it was written is refused, and never measured instead.
-pub(crate) fn import_written(
+///
+/// The curves and surfaces read for it are given as well, for what else is asked of
+/// the file.
+pub(super) fn import_written(
     bytes: &[u8],
     expected_sha256: &str,
     written: &Written,
     dec: &mut Decider,
-) -> Result<TolerantImport, Error> {
+) -> Result<(TolerantImport, Held), Error> {
     let (parsed, source, angles) =
         prepare(bytes, expected_sha256, ToleranceOptions::default(), dec)?;
     let recorded = parsed
@@ -1315,6 +1319,7 @@ pub(crate) fn admit(
                 None,
                 dec,
             )
+            .map(|(import, _)| import)
         };
         let needed = match policy {
             AdmissionPolicy::Repair if recorded_mm.is_none() => {
@@ -1407,7 +1412,7 @@ fn admit_rounds(
     recorded_mm: Option<&Rational>,
     written: Option<&Written>,
     dec: &mut Decider,
-) -> Result<TolerantImport, Error> {
+) -> Result<(TolerantImport, Held), Error> {
     let mut fits = fit::Context::new(
         &parsed,
         &source.mm_per_unit,
@@ -1416,7 +1421,6 @@ fn admit_rounds(
         source.options.maximum_mm.to_f64_nearest(),
     );
     fits.written = written;
-    let mut reader = super::plain::PlainReader::new(&parsed, &source.mm_per_unit, &angles);
     let mut evidence = TolerantEvidence {
         method: "catallax-tolerant-native-v1",
         source_sha256: source.source_sha256.clone(),
@@ -1445,12 +1449,13 @@ fn admit_rounds(
         };
         // What was read of a body is kept for as long as it may be tried again. A body
         // that ran out of its share would pay for all of it a second time. No other body
-        // has a use for it.
+        // has a use for it. Of a file just written, all that was read is used again.
         if let Some((before, again)) = last.replace((source_index, true))
+            && written.is_none()
             && before != source_index
         {
             let (plain, native) = waiting.remove(&source_index).unwrap_or_default();
-            let held = (reader.swap(plain), fits.swap(native));
+            let held = (fits.reader.swap(plain), fits.swap(native));
             if again {
                 waiting.insert(before, held);
             }
@@ -1474,7 +1479,7 @@ fn admit_rounds(
                     angles: &angles,
                 },
                 &mut fits.curves,
-                &mut reader,
+                &mut fits.reader,
                 &mut fits.stage,
                 dec,
             )?;
@@ -1509,7 +1514,7 @@ fn admit_rounds(
             let mut body = repaired.candidate;
             // The record of a file is of its edges as they are.
             if recorded.is_none() {
-                for name in healing::slits::settle_loose_seams(&mut body, &mut reader, dec)? {
+                for name in healing::slits::settle_loose_seams(&mut body, &mut fits.reader, dec)? {
                     evidence.warnings.push(NativeWarning {
                         body: Some(body.name.clone()),
                         scope: name,
@@ -1519,7 +1524,7 @@ fn admit_rounds(
                 }
             }
             if recorded.is_none() {
-                for name in healing::poles::settle_corners(&mut body, &mut reader, dec)? {
+                for name in healing::poles::settle_corners(&mut body, &mut fits.reader, dec)? {
                     evidence.warnings.push(NativeWarning {
                         body: Some(body.name.clone()),
                         scope: name,
@@ -1533,7 +1538,7 @@ fn admit_rounds(
                 (Round::Plain, _) => {
                     let (fits, evidence) = (&mut fits, &mut evidence);
                     let (counts, measured) =
-                        fit::plain::check_body(fits, &mut reader, &mut body, evidence, dec)?;
+                        fit::plain::check_body(fits, &mut body, evidence, dec)?;
                     gaps = measured;
                     // A corner that was moved to its flats has no gap from them any
                     // more. The file has it that far off.
@@ -1552,7 +1557,7 @@ fn admit_rounds(
                 (_, Some(recorded)) => {
                     fit::check_recorded_body(&mut fits, &mut body, &mut evidence, recorded, dec)?
                 }
-                _ => fit::check_body(&mut fits, &mut reader, &mut body, &mut evidence, dec)?,
+                _ => fit::check_body(&mut fits, &mut body, &mut evidence, dec)?,
             };
             // The file does not say which corners were moved before it was written, so
             // each may have been.
@@ -1642,7 +1647,8 @@ fn admit_rounds(
         code: "sampled-authority",
         detail: "Native edge/surface fits are sampled. Global embedding, unsampled self-intersection and a complete source-to-result deviation bound are not claimed.".into(),
     });
-    let carriers = fits.into_carriers();
+    let (carriers, mut reader) = fits.into_carriers();
+    let held = reader.swap(Held::default());
     let [curves, surfaces] = reader.into_read();
     let late = LateCarriers {
         curves: curves.into_iter().map(|id| (id, OnceLock::new())).collect(),
@@ -1651,7 +1657,7 @@ fn admit_rounds(
             .map(|id| (id, OnceLock::new()))
             .collect(),
     };
-    Ok(TolerantImport {
+    let import = TolerantImport {
         late,
         parsed,
         source,
@@ -1661,7 +1667,8 @@ fn admit_rounds(
         body_errors,
         rows: OnceLock::new(),
         shared: OnceLock::new(),
-    })
+    };
+    Ok((import, held))
 }
 
 #[cfg(test)]
@@ -1908,7 +1915,9 @@ mod round_tests {
             let (parsed, source, angles) =
                 prepare(bytes, &sha, ToleranceOptions::default(), dec).unwrap();
             let needed = Some(&needed[..]);
-            admit_rounds(parsed, source, angles, &[round], needed, None, None, dec).unwrap()
+            admit_rounds(parsed, source, angles, &[round], needed, None, None, dec)
+                .unwrap()
+                .0
         })
     }
 

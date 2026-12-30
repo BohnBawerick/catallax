@@ -1,6 +1,6 @@
 # N04 numerical edit evidence
 
-Source tested: `491d468241d3ca2b04b297fd56dd041ca61991d3`.
+First tested at `491d468241d3ca2b04b297fd56dd041ca61991d3`.
 
 The baseline regression at `7a90e83e` failed after a no-op `replace_surface`:
 `a later edit discarded the source sewing checks`. The final regression checks the
@@ -14,13 +14,13 @@ retains all ten source face origins and adds `edit:trim/cap` to the cut cap. One
 source repair remains historical. Two earlier checked states keep their own
 controls and actual checks.
 
-`edited.step` is the actual approximate STEP from that replay. Fresh example
-runs at `CATALLAX_THREADS=1`, `2` and `4` produced identical STEP bytes and identical
-`replay-summary.json` records, including 705,670 shared work units for parse,
-source admission, edits, export and written-byte readback. The independent
-feature test measured 506,302 work units for construction and edits alone.
+`edited.step` is the approximate STEP from that replay, as the one writer of fitted
+solids writes it since December 2026. Runs of the example at `CATALLAX_THREADS=1`, `2`
+and `4` gave identical STEP bytes and identical `replay-summary.json` records,
+including 45,732 work units for parsing, source admission, edits, writing and the
+reading of the written bytes. The example's own test compares its file with this one.
 
-`raw-reference.json` records OCCT 7.8.1.1 reading these exact bytes with the raw
+`raw-reference.json` records OCCT 8.0.1.2 reading these exact bytes with the raw
 builder and healing disabled. It checks one valid solid, ten faces, 24 edges,
 16 vertices, two faces with holes and volume 18 mm3. Material probes check the
 kept wall, removed cap region, hole, outside and new cap. A subsequent OCCT cut
@@ -31,10 +31,9 @@ Reproduction:
 ```sh
 cargo run --release --locked -p catallax-features --example numerical_replay -- evidence/phase1/N04/recipe.json /tmp/n04.step
 python3 -B tools/step-regressions/check_numerical_edit.py /tmp/n04.step
-cargo test --release --locked -p catallax-topology -p catallax-features -p catallax-step -p catallax-app --test numerical_trim --test numerical_edits --test numerical_step --test numerical -- --nocapture
+cargo test --release --locked -p catallax-topology -p catallax-features -p catallax-cli -p catallax-app --test numerical_trim --test numerical_edits --test numerical_step --test numerical -- --nocapture
 ```
 
-All 31 scoped release tests passed, including the N03 exact legacy byte/work control.
 Adverse controls cover an over-tolerance current residual, invalid dimensions and
 cuts, duplicate edit IDs, modified source gaps, a low precision cap and a shared
 work limit of one. A refused CLI replay removed a pre-existing stale STEP file.

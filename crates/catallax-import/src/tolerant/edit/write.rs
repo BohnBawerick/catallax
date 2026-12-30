@@ -1,7 +1,7 @@
 //! Writes a binary64 solid as STEP, with a u/v curve for every edge on a
 //! curved face and the solid's tolerance in the header.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use catallax_numbers::{Decider, Refusal};
@@ -45,6 +45,8 @@ pub(crate) struct Written {
 struct Text {
     text: String,
     next: u64,
+    /// The points of splines written so far, by the bits of their numbers.
+    controls: HashMap<Vec<u64>, u64>,
 }
 
 fn number(x: f64) -> String {
@@ -78,6 +80,17 @@ impl Text {
     fn point(&mut self, p: &[f64]) -> u64 {
         self.add(&format!("CARTESIAN_POINT('',{})", numbers(p)))
     }
+    /// A point of a spline, written once: neighbours have the points of the side
+    /// between them in common, and a file is read back by its length.
+    fn control(&mut self, p: &[f64]) -> u64 {
+        let bits: Vec<u64> = p.iter().map(|x| (x + 0.0).to_bits()).collect();
+        if let Some(id) = self.controls.get(&bits) {
+            return *id;
+        }
+        let id = self.point(p);
+        self.controls.insert(bits, id);
+        id
+    }
     fn direction(&mut self, d: &[f64]) -> u64 {
         self.add(&format!("DIRECTION('',{})", numbers(d)))
     }
@@ -93,7 +106,7 @@ impl Text {
         self.add(&format!("LINE('',#{p},#{v})"))
     }
     fn spline<const D: usize>(&mut self, s: &Spline<D>) -> u64 {
-        let controls: Vec<u64> = s.controls.iter().map(|p| self.point(p)).collect();
+        let controls: Vec<u64> = s.controls.iter().map(|p| self.control(p)).collect();
         let (times, knots) = knots(&s.knots);
         let head = format!("{},{}", s.degree, ids(&controls));
         let tail = "UNSPECIFIED";
@@ -146,7 +159,7 @@ impl Text {
             .controls
             .iter()
             .map(|row| {
-                let row: Vec<u64> = row.iter().map(|q| self.point(q)).collect();
+                let row: Vec<u64> = row.iter().map(|q| self.control(q)).collect();
                 ids(&row)
             })
             .collect();
@@ -1822,6 +1835,7 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
             format!("{tolerance:?}")
         ),
         next: 1,
+        controls: HashMap::new(),
     };
     let length = out.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let angle = out.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");

@@ -53,7 +53,7 @@ use crate::mesh::bvh::Bvh;
 use crate::tolerant::admission;
 use crate::tolerant::gaps::EdgeGap;
 use crate::tolerant::opened::{BodyView, OpenedStep};
-use crate::tolerant::plain::{Meter, PlainReader, PlainSurface};
+use crate::tolerant::plain::{Held, Meter, PlainReader, PlainSurface};
 
 fn failed(detail: impl Into<String>) -> Refusal {
     refuse("tolerant.gate", detail)
@@ -295,15 +295,17 @@ pub(super) fn read_back(
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EntityId>, Vec<Probe>, Kept), Refusal> {
-    // What the file says its edges and corners are off by at the most.
-    let stated = crate::recorded::recorded_tolerance(bytes)
-        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let sha256 = crate::sha256_hex(bytes);
-    let native =
+    let (native, held) =
         admission::import_written(bytes, &sha256, known, dec).map_err(super::from_import)?;
     if let Some((_, failure)) = native.body_failures().next() {
         return Err(super::from_import(failure.error.clone()));
     }
+    // What the file says its edges and corners are off by at the most.
+    let stated = native
+        .parsed_source()
+        .recorded_tolerance(native.source().mm_per_unit())
+        .map_or(0.0, |recorded| recorded.to_f64_nearest());
     // Opening turned what lies the other way round, and another program may not.
     if let Some(face) = native.parsed_source().first_turned() {
         return Err(failed(format!(
@@ -318,7 +320,7 @@ pub(super) fn read_back(
         .unwrap_or_else(Rational::zero);
     let mut opened = OpenedStep::of_native(native);
     let (solid, names, probes, gaps) = catallax_numbers::Ball::with_series_reciprocals(|| {
-        read_bodies(&opened, stated, carried, dec)
+        read_bodies(&opened, held, stated, carried, dec)
     })?;
     for e in &solid.edges {
         // Every edge was measured against its faces as it was read.
@@ -566,20 +568,14 @@ impl Flat {
 fn copies(
     body: &crate::tolerant::TolerantBody,
     parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
+    carriers: &mut PlainReader<'_>,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    // The writer gives angles in radians, and so do the copies it writes.
-    if !matches!(angles, AngleUnit::Radians) {
-        return Ok(());
-    }
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
-    let mut carriers = PlainReader::new(parsed, scale, angles);
     let mut meter = Meter::default();
     // What each edge's curve is a copy of, read once for the faces that use
     // the edge. From the edge's own curve inwards: the curve in space,
@@ -993,22 +989,17 @@ const READINGS: usize = 13;
 fn outlines(
     body: &crate::tolerant::TolerantBody,
     parsed: &ParsedStep,
-    scale: &Rational,
-    angles: &AngleUnit,
+    carriers: &mut PlainReader<'_>,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
 ) -> Result<Vec<Probe>, Refusal> {
     let mut probes = Vec::new();
-    if !matches!(angles, AngleUnit::Radians) {
-        return Ok(probes);
-    }
     // How wide each corner asked about is ("corner_width").
     let mut widths: BTreeMap<usize, f64> = BTreeMap::new();
     let source =
         |error: crate::ImportRefusal| super::from_import(crate::tolerant::Error::from(error));
     let allow = 1.5 * stated + 1e-3;
-    let mut carriers = PlainReader::new(parsed, scale, angles);
     let mut meter = Meter::default();
     for face in body.shells().iter().flat_map(|shell| &shell.faces) {
         let Some(id) = entity(&face.name) else {
@@ -1542,14 +1533,8 @@ fn outlines(
                         let width = match widths.get(&vertex) {
                             Some(width) => *width,
                             None => {
-                                let width = corner_width(
-                                    vertex,
-                                    body,
-                                    parsed,
-                                    &mut carriers,
-                                    &mut meter,
-                                    dec,
-                                )?;
+                                let width =
+                                    corner_width(vertex, body, parsed, carriers, &mut meter, dec)?;
                                 widths.insert(vertex, width);
                                 width
                             }
@@ -1985,6 +1970,7 @@ type Reread = (Solid, Vec<EntityId>, Vec<Probe>, Vec<Vec<EdgeGap>>);
 /// entities and measured, with the entity of each face in the order read.
 fn read_bodies(
     opened: &OpenedStep,
+    mut held: Held,
     stated: f64,
     carried: &BTreeSet<EntityId>,
     dec: &mut Decider,
@@ -2005,11 +1991,18 @@ fn read_bodies(
             import.angles(),
         );
         let body = import.bodies()[body].definition();
-        copies(body, parsed, scale, angles, stated, carried, dec)?;
-        probes.extend(outlines(body, parsed, scale, angles, stated, carried, dec)?);
+        let mut carriers = PlainReader::new(parsed, scale, angles);
+        carriers.swap(std::mem::take(&mut held));
+        // The writer gives angles in radians, and so do the copies it writes.
+        if matches!(angles, AngleUnit::Radians) {
+            copies(body, parsed, &mut carriers, stated, carried, dec)?;
+            probes.extend(outlines(body, parsed, &mut carriers, stated, carried, dec)?);
+        }
         let asked = crate::tolerant::filled::Asked::READ;
-        let filled = crate::tolerant::filled::fill(parsed, scale, angles, body, asked, dec)
-            .map_err(super::from_import)?;
+        let filled =
+            crate::tolerant::filled::fill_from(&mut carriers, scale, angles, body, asked, dec)
+                .map_err(super::from_import)?;
+        held = carriers.swap(Held::default());
         let (mut solid, sources) =
             super::taken::taken_named(&filled.model, filled.body, &|_| Vec::new(), dec)?;
         let named: BTreeMap<_, _> = filled
@@ -4223,8 +4216,12 @@ mod tests {
         let mut refused = Vec::new();
         for by in [3e-9, 1e-8, 3e-8, 1e-7, 3e-7, 1e-6] {
             let moved = first.parse::<f64>().expect("a number") + by;
-            let off = format!("{start}=CARTESIAN_POINT('',({moved:?},{second}));");
-            if let Err(refusal) = read(&text.replace(point, &off), dec) {
+            // The two curves name one point there, so this one gets its own.
+            let own = format!("#99999999=CARTESIAN_POINT('',({moved:?},{second}));");
+            let off = fitted[0].replacen(&format!("({start},"), "(#99999999,", 1);
+            assert_ne!(off, fitted[0]);
+            let text = text.replace(&fitted[0], &format!("{own}\n{off}"));
+            if let Err(refusal) = read(&text, dec) {
                 assert!(refusal.detail.contains("at their corner"), "{refusal:?}");
                 refused.push(by);
             }

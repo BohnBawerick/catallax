@@ -213,6 +213,79 @@ fn a_line_that_misses_its_corners_says_by_how_much() {
     assert!(drawn.omitted.is_empty());
 }
 
+/// The roof written in two halves, each with a row of controls of its own where they
+/// meet, and the middle of those rows as far apart as asked.
+fn torn_roof(apart: f64) -> Vec<u8> {
+    let at = |x: f64, y: f64, z: f64| format!("CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\n");
+    let middle = 7.0 / 6.0;
+    let rows = [
+        (0.25, 1.0 / 3.0, middle),
+        (0.5, 0.5, middle - apart / 2.0),
+        (0.5, 0.5, middle + apart / 2.0),
+        (0.75, 2.0 / 3.0, middle),
+    ];
+    let mut points = String::new();
+    let mut names = vec!["(#107,#108,#109)".to_owned()];
+    for (i, (side, x, z)) in rows.into_iter().enumerate() {
+        let id = 10000 + 3 * i;
+        points += &format!("#{id}={}", at(side, 0.0, 1.0));
+        points += &format!("#{}={}", id + 1, at(x, 0.5, z));
+        points += &format!("#{}={}", id + 2, at(side, 1.0, 1.0));
+        names.push(format!("(#{id},#{},#{})", id + 1, id + 2));
+    }
+    names.push("(#113,#114,#115)".to_owned());
+    let mut source = String::from_utf8(SOURCE.to_vec()).unwrap();
+    for (old, new) in [
+        (
+            "((#107,#108,#109),(#110,#111,#112),(#113,#114,#115))",
+            format!("({})", names.join(",")).as_str(),
+        ),
+        (
+            "(3,3),(3,3),(0.1,0.9),(0.2,0.8)",
+            "(3,3,3),(3,3),(0.1,0.5,0.9),(0.2,0.8)",
+        ),
+        (
+            "((1.,1.,1.),(1.,2.,1.),(1.,1.,1.))",
+            "((1.,1.,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.5,1.),(1.,1.,1.))",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source = source.replace(old, new);
+    }
+    source.insert_str(source.rfind("ENDSEC;").unwrap(), &points);
+    source.into_bytes()
+}
+
+#[test]
+fn a_surface_with_a_hairline_tear_is_drawn_whole_and_says_how_far_it_is_off() {
+    // The halves meet at 1.1 mm in the middle of the roof; torn, each is 0.12 of the
+    // distance between the two rows away from that.
+    let apart = 4e-4;
+    let mut dec = Decider::default();
+    let open = |source: &[u8], dec: &mut Decider| {
+        import_step(source, &sha256_hex(source), Default::default(), dec).unwrap()
+    };
+    let import = open(&torn_roof(apart), &mut dec);
+    let filled = import.filled_to_draw(0, &mut dec).unwrap();
+    let roof = filled
+        .faces
+        .iter()
+        .find(|(name, _)| name == "#117")
+        .unwrap();
+    let face = filled.model.face(roof.1);
+    let off = face.tolerance.as_ref().unwrap().mm().to_f64_nearest();
+    assert!((0.3 * apart..apart).contains(&off), "{off}");
+    let drawn = drawing::of_opened(&import, 0, &PreviewOptions::default(), &mut dec).unwrap();
+    assert!(drawn.omitted.is_empty());
+    let top = (drawn.positions.iter()).fold(0.0f64, |top, p| top.max(p[2]));
+    assert!((top - 1.1).abs() < 1e-9, "{top}");
+
+    // A tear that shows is no surface that is whole.
+    let wide = open(&torn_roof(0.1), &mut dec);
+    let refused = wide.filled_to_draw(0, &mut dec).unwrap_err();
+    assert_eq!(refused.code, "shapes.bspline-data");
+}
+
 fn concave_prism(notch_y: f64, reversed: bool) -> Vec<u8> {
     let mut records = Vec::new();
     let mut add = |s: String| {

@@ -15,7 +15,9 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::binary64::{CurveForm, SurfaceForm, vector::V};
+use catallax_shapes::binary64::vector::{self, V};
+use catallax_shapes::binary64::{CurveForm, SurfaceForm};
+use catallax_shapes::spline_tools::RationalSplineSurface;
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, ChartedCurve, ChartedSurface, Circle, Cone, Curve, Cylinder,
     Ellipse, ExtrudedSurface, Hyperbola, Line, OffsetCurve, OffsetSurface, Parabola, Plane, Point3,
@@ -36,6 +38,10 @@ use crate::geometry_source::{
 /// How far apart the two halves of a turned profile may be to be the same surface,
 /// as the reader has it.
 const HALVES_MM: f64 = 1e-6;
+
+/// How far apart the two sides of a tear along a knot of a surface may be, in
+/// millimetres, for the surface to be read as one that is whole there.
+const TEAR_MM: f64 = 1e-3;
 
 /// A curve or a surface of the model for one of a file.
 #[derive(Clone, Debug)]
@@ -530,6 +536,7 @@ impl<'a> Shapes<'a> {
                     .spline_surface_of(&written, &length, dec)
                     .map_err(mapped)?
                     .into_clamped(dec)?;
+                let (spline, off) = mended(spline, dec)?;
                 let mut surface = spline.to_surface(dec)?;
                 if let Some(at) = at {
                     let count = spline.control_count();
@@ -542,7 +549,10 @@ impl<'a> Shapes<'a> {
                         dec,
                     )?;
                 }
-                Stored::new(charted(ChartedSurface::Spline(Arc::new(surface))), false)
+                let mut stored =
+                    Stored::new(charted(ChartedSurface::Spline(Arc::new(surface))), false);
+                stored.off = grown(at, off);
+                stored
             }
             SourceSurface::Extrusion(profile, along) => {
                 let Geometry::Vector(direction, magnitude) = self.source.geometry(along, dec)?
@@ -860,6 +870,99 @@ fn one_half(
     let ends = <[Rational; 2]>::try_from(numbers(id, &half)?).expect("two ends");
     let part = [part[0].max(half[0]), part[1].min(half[1])];
     Ok((turned.over(ends.map(Real::from), dec)?, Some(part)))
+}
+
+/// A spline surface whole along its knots, and how far it is from the one given, in
+/// millimetres.
+///
+/// A knot written once more than the degree cuts the surface in two there, and each side
+/// ends on a row of controls of its own. Rows that lie closer together than [`TEAR_MM`]
+/// become the one row half way between them, and the surplus knot goes. A wider tear stays,
+/// for the spline rules to refuse.
+fn mended(
+    mut spline: RationalSplineSurface,
+    dec: &mut Decider,
+) -> Result<(RationalSplineSurface, f64), Error> {
+    let mut off = 0.0;
+    for axis in 0..2 {
+        let degree = spline.degrees()[axis];
+        // From the last, so that the places of the others stay.
+        let mut at = spline.control_count()[axis];
+        while at > degree + 1 {
+            at -= 1;
+            let knots = spline.knots()[axis];
+            if at + degree < spline.control_count()[axis] && knots[at] == knots[at + degree] {
+                let Some((whole, moved)) = joined(&spline, axis, at, dec)? else {
+                    return Ok((spline, off));
+                };
+                spline = whole;
+                off += moved;
+            }
+        }
+    }
+    Ok((spline, off))
+}
+
+/// The surface with the row of controls at a place and the one before it made one, and how
+/// far that moves it. None where the two are too far apart.
+fn joined(
+    spline: &RationalSplineSurface,
+    axis: usize,
+    at: usize,
+    dec: &mut Decider,
+) -> Result<Option<(RationalSplineSurface, f64)>, Error> {
+    let (points, weights) = (spline.controls(), spline.weights());
+    let mut count = spline.control_count();
+    dec.charge_work(points.len() as u64)?;
+    let place = |[u, v]: [usize; 2]| u * count[1] + v;
+    let near = |p: &Vec3| p.each_ref().map(Rational::to_f64_nearest);
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points.iter().map(near) {
+        for i in 0..3 {
+            low[i] = low[i].min(p[i]);
+            high[i] = high[i].max(p[i]);
+        }
+    }
+    let extent = vector::length(vector::sub(high, low));
+    let lightest = (weights.iter().map(Rational::to_f64_nearest)).fold(f64::INFINITY, f64::min);
+    let half = Rational::one().mul_pow2(-1);
+    let (mut controls, mut heavy) = (Vec::new(), Vec::new());
+    let mut moved: f64 = 0.0;
+    for u in 0..count[0] {
+        for v in 0..count[1] {
+            let here = place([u, v]);
+            let row = [u, v][axis];
+            if row == at {
+                continue;
+            }
+            if row + 1 != at {
+                controls.push(points[here].clone());
+                heavy.push(weights[here].clone());
+                continue;
+            }
+            let mut other = [u, v];
+            other[axis] = at;
+            let other = place(other);
+            let point: Vec3 =
+                std::array::from_fn(|i| &(&points[here][i] + &points[other][i]) * &half);
+            let weight = &(&weights[here] + &weights[other]) * &half;
+            let apart = vector::length(vector::sub(near(&points[here]), near(&points[other])));
+            if apart > TEAR_MM {
+                return Ok(None);
+            }
+            // What a changed control and its weight do to a point of the surface at most.
+            let by = (&weight - &weights[here]).to_f64_nearest().abs();
+            let mm = weight.to_f64_nearest() * apart / 2.0 + by * extent;
+            moved = moved.max(mm / lightest);
+            controls.push(point);
+            heavy.push(weight);
+        }
+    }
+    let mut knots = spline.knots().map(<[Rational]>::to_vec);
+    knots[axis].remove(at);
+    count[axis] -= 1;
+    let whole = RationalSplineSurface::new(spline.degrees(), knots, count, controls, heavy, dec)?;
+    Ok(Some((whole, moved)))
 }
 
 fn surface_turns(surface: &SourceSurface) -> bool {

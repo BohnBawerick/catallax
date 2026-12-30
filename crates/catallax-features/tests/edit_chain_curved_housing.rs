@@ -289,7 +289,7 @@ fn the_round_along_the_cut_rolls_a_ball_within_the_allowance_and_writes_step() {
             write_fitted(evaluation.body(), None, &mut Decider::default())
         });
         assert!(!step_work.exhausted, "middle {middle}: {step_work:?}");
-        let artifact = artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));
+        artifact.unwrap_or_else(|error| panic!("middle {middle}: {error}"));
         // The witness: a ball of radius 2 centred off the round, along the
         // round's own normal, touches the loft and the arch, each measured by
         // an independent inverse of that surface.

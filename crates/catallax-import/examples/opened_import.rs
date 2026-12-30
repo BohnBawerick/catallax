@@ -222,7 +222,7 @@ fn run(
         {
             let file = opened.export_step_document(&mut dec)?;
             let record = selected_record(&file);
-            files.push(save_export(out, "document.step", &file.bytes, record)?);
+            files.push(save_export(out, "document.step", file.bytes(), record)?);
             return Ok::<_, Refusal>(());
         }
         for index in 0..opened.bodies().len() {

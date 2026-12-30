@@ -47,9 +47,7 @@ fn max_x(solid: &DirectSolid) -> String {
                 .unwrap();
             bytes
         }
-        opened::BodyView::Numerical(body) => {
-            write_fitted(body, None, &mut dec).unwrap().bytes().to_vec()
-        }
+        opened::BodyView::Numerical(body) => write_fitted(body, None, &mut dec).unwrap().bytes,
         opened::BodyView::Tolerant { import, body } => {
             import.export_body(body, &mut dec).unwrap().into_bytes()
         }
@@ -384,7 +382,7 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
             let opened::BodyView::Numerical(body) = after.body() else {
                 panic!("numerical edit required")
             };
-            let output = write_fitted(body, None, &mut Decider::default()).unwrap();
+            write_fitted(body, None, &mut Decider::default()).unwrap();
             assert_eq!(before.source_faces(), after.source_faces());
         }
     });
@@ -596,7 +594,7 @@ fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
     let opened::BodyView::Numerical(body) = after.body() else {
         panic!("numerical edit required")
     };
-    let output = write_fitted(body, None, &mut Decider::default()).unwrap();
+    write_fitted(body, None, &mut Decider::default()).unwrap();
     after
 }
 

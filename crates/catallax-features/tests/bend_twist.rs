@@ -127,7 +127,7 @@ fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
         write_fitted(&body, None, &mut Decider::default())
     });
     assert!(!export.exhausted, "{export:?}");
-    let step = step.unwrap();
+    step.unwrap();
     println!(
         "{}: build {work:?}, export {export:?}, largest tolerance {} mm, cap {} mm",
         recipe.result,
@@ -565,7 +565,7 @@ fn measured(name: &str, recipe: &Recipe) {
     let (step, export) = with_operation_budget(2_000_000_000, || {
         write_fitted(body, None, &mut Decider::default())
     });
-    let step = step.unwrap();
+    step.unwrap();
     println!(
         "{name}: {} faces, build work {}, export work {}, largest tolerance {:e} mm",
         body.definition().faces.len(),

@@ -211,7 +211,7 @@ fn slightly_skew_line_carriers_sew_by_their_complete_finite_segments() {
     let body = checked_planar_fixture(&healed.definition(&mut Decider::default()).unwrap());
     let counts = body.counts();
     assert_eq!((counts.faces, counts.edges, counts.vertices), (6, 12, 8));
-    let exported = write_fitted(&body, None, &mut Decider::default()).unwrap();
+    write_fitted(&body, None, &mut Decider::default()).unwrap();
 }
 
 // Independent consumer of the derived fixture through the public numerical

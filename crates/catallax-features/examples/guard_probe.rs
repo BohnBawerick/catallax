@@ -277,7 +277,7 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
                         .map_err(|e| e.code.to_owned())
                 }
                 BodyView::Numerical(body) => write_fitted(body, None, dec)
-                    .map(|f| f.bytes().to_vec())
+                    .map(|f| f.bytes)
                     .map_err(|e| e.code.to_owned()),
                 BodyView::Tolerant { import, body } => import
                     .export_body(*body, dec)

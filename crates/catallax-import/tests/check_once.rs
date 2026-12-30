@@ -8,7 +8,6 @@
 mod fixture;
 #[path = "common/topped_tube.rs"]
 mod topped_tube;
-use catallax_import::tolerant::edit::write_fitted;
 use catallax_import::{
     recorded::recorded_tolerance,
     sha256_hex,
@@ -384,7 +383,7 @@ fn a_file_that_records_nothing_is_read_by_the_gap_rule_for_imports() {
     // The body's own STEP export writes the copy it holds.
     let exported = import.export_step(&mut Decider::default()).unwrap();
     assert!(
-        std::str::from_utf8(&exported.bytes)
+        std::str::from_utf8(exported.bytes())
             .unwrap()
             .contains("source trace in the parameter of its 3D curve")
     );

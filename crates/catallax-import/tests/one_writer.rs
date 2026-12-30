@@ -7,9 +7,6 @@ mod analytic;
 #[path = "../../catallax-topology/tests/common/cones.rs"]
 #[allow(dead_code)]
 mod cones;
-#[path = "../../catallax-topology/tests/common/periodic.rs"]
-#[allow(dead_code)]
-mod fixture;
 #[path = "../../catallax-topology/tests/common/tube.rs"]
 mod tube;
 #[path = "../../catallax-topology/tests/common/unit_circle.rs"]
@@ -25,6 +22,7 @@ use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalPatch, Surface, Vector3,
 };
 use catallax_topology::numerical::{self as n, NumericalBody, NumericalDefinition};
+use cones::periodic as fixture;
 use std::f64::consts::PI;
 use tube::q;
 

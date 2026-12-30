@@ -102,11 +102,11 @@ const POINTS: usize = 4;
 const NO_WIDTH: f64 = 1e-3;
 
 /// How narrow a face with no width may be, as a share of its body's size: at most a
-/// hundredth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to a
-/// few digits can weave farther apart than the tolerances stored on them say, but on a
+/// ten-thousandth of it, and never wider than `NO_WIDTH`. Two copies of an edge written to
+/// a few digits can weave farther apart than the tolerances stored on them say, but on a
 /// large body that weave can be far wider than a thin face, so the share only narrows the
-/// old limit and never widens it. Every body over 0.1 mm therefore keeps the old limit.
-const WIDTH_SHARE: f64 = 1e-2;
+/// old limit and never widens it.
+const WIDTH_SHARE: f64 = 1e-4;
 
 /// Whether every edge of a face lies on another one, as near as the two edges may be off by
 /// and as narrow as a body of its size can tell apart. Of most faces the first place says
@@ -163,16 +163,18 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
     let chart = read.chart(face);
     let loose = |edge: usize| read.solid.edges[edge].tol;
     // Two edges as near each other as they are loose cross here and there, and what a
-    // path tells of the two sides is chance. Between them is no face to speak of, and either
-    // way round adds nothing, where the rest of the surface is without end.
-    if seams.is_empty() && !chart.open().is_empty() && without_width(read, own) {
-        return Some(Region {
+    // path tells of the two sides is chance. Only where the loops cannot tell is a face
+    // with no width taken as written; one whose loops do tell keeps their answer.
+    let no_width = || {
+        (seams.is_empty() && !chart.open().is_empty() && without_width(read, own)).then(|| Region {
             wrong: vec![false; own.loops.len()],
             either: false,
             flat: true,
-        });
-    }
-    let (left, either) = chart.parted(&strands, &seams, &loose)?;
+        })
+    };
+    let Some((left, either)) = chart.parted(&strands, &seams, &loose) else {
+        return no_width();
+    };
     let mut wrong = Vec::with_capacity(own.loops.len());
     for (row, strands) in own.loops.iter().zip(of) {
         let own_way = if strands.is_empty() {
@@ -183,7 +185,7 @@ fn region(read: &Read<'_>, face: usize) -> Option<Region> {
             // A loop that goes the right way in one place and not in another has edges
             // that do not follow each other.
             if left[strands].iter().any(|other| *other != first) {
-                return None;
+                return no_width();
             }
             Some(first)
         };

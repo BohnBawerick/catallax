@@ -302,14 +302,17 @@ fn sampled(form: &CurveForm, range: [f64; 2]) -> Vec<f64> {
     out
 }
 
-/// The wall a face lies on, and its uses of the edges. `None` where an edge of it could
+/// The wall a face lies on, and its uses of the edges.
+type Boundary = (Option<Wall>, Vec<SkinUse>);
+
+/// Reads the boundary of a face. `None` where an edge of it could
 /// not be read.
 fn read_face(
     model: &Model,
     id: FaceId,
     (numbers, rows): (&BTreeMap<EdgeId, usize>, &[Row]),
     dec: &mut Decider,
-) -> Result<Option<(Option<Wall>, Vec<SkinUse>)>, Refusal> {
+) -> Result<Option<Boundary>, Refusal> {
     dec.check_deadline()?;
     let face = model.face(id);
     let form = model.geom().surface_form(face.surface, dec)?;

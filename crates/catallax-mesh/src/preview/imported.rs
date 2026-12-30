@@ -9,7 +9,7 @@
 //! How a face is filled with triangles on the chart of its surface, for every
 //! approximate drawing. Nothing here is proved.
 
-use super::{crease::Crease, region::OUT_OF_STEP, sides::Shared, turning::closes, untie::Untied};
+use super::{crease::Crease, region::OUT_OF_STEP, sides::Shared, untie::Untied};
 use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
 use catallax_numbers::{Decider, Rational, Refusal};
 use spade::{

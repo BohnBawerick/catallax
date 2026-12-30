@@ -388,7 +388,7 @@ fn measured(way: &Way, opened: &OpenedStep) -> Result<(f64, f64), String> {
     import
         .compile_carriers(body, &mut dec)
         .map_err(|refusal| format!("{refusal:?}"))?;
-    write_opened(&opened, 0, &mut dec).map_err(|refusal| format!("{refusal:?}"))?;
+    write_opened(opened, 0, &mut dec).map_err(|refusal| format!("{refusal:?}"))?;
     let source = import.parsed_source();
     let entity = |name: &str| name.strip_prefix('#').unwrap().parse::<u64>().unwrap();
     let (mut off, mut length) = (0_f64, 0.);

@@ -1455,6 +1455,16 @@ fn admit_rounds(
                     });
                 }
             }
+            if recorded.is_none() {
+                for name in healing::poles::settle_corners(&mut body, &mut reader, dec)? {
+                    evidence.warnings.push(NativeWarning {
+                        body: Some(body.name.clone()),
+                        scope: name,
+                        code: "corner-put-on-pole",
+                        detail: "Its corner was beside the point where the surface closes. It is put there, and the edge is drawn to it.".into(),
+                    });
+                }
+            }
             let mut gaps = Vec::new();
             let counts = match (round, recorded) {
                 (Round::Plain, _) => {

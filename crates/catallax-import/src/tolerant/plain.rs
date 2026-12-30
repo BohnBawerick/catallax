@@ -819,6 +819,17 @@ impl PlainSurface {
         };
         Some(norm(cross(sub(point, frame.o), frame.z)))
     }
+    /// The way of the axis that a cone or a ball turns about.
+    pub(super) fn axis(&self) -> Option<V3> {
+        match &self.form {
+            SurfaceForm::Round(frame, Round::Cone { .. } | Round::Sphere(_)) => Some(frame.z),
+            SurfaceForm::Moved(surface, motion) => {
+                let [from, to] = [[0.0; 3], surface.axis()?].map(|p| motion.point(p));
+                unit(sub(to, from))
+            }
+            _ => None,
+        }
+    }
     /// The tip of a cone.
     pub(super) fn tip(&self) -> Option<V3> {
         match &self.form {

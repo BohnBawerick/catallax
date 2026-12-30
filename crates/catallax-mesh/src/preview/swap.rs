@@ -21,7 +21,7 @@ type P = [f64; 3];
 type Uv = [f64; 2];
 
 /// A corner of a drawn triangle.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Corner {
     /// Its point of the mesh.
     pub mesh: usize,

@@ -14,7 +14,7 @@ use super::{
     crease::Crease,
     region::OUT_OF_STEP,
     sides::Shared,
-    swap::{Piece, swap_sides},
+    swap::{Corner, Piece, swap_sides},
     untie::Untied,
 };
 use crate::{PreviewFace, PreviewMesh, PreviewOptions, Triangle, chart};
@@ -145,8 +145,7 @@ pub(super) fn chords(loops: &[Vec<Node>]) -> impl Iterator<Item = [Node; 2]> + '
 
 /// The points of a face that are a whole line of its chart, each with the axis that the
 /// line runs along: every place on the line is that one point.
-#[derive(Default)]
-pub(super) struct Poles(BTreeMap<usize, usize>);
+struct Poles(BTreeMap<usize, usize>);
 
 impl Poles {
     fn of(loops: &[Vec<Node>]) -> Self {
@@ -162,13 +161,13 @@ impl Poles {
         )
     }
 
-    pub(super) fn contains_key(&self, point: &usize) -> bool {
-        self.0.contains_key(point)
+    fn contains(&self, point: usize) -> bool {
+        self.0.contains_key(&point)
     }
 
     /// The middle of the way between two points of the face, each with its place. The
     /// way to a pole goes straight there, on the line that the other end is on.
-    pub(super) fn halfway(&self, ends: [(usize, Uv); 2]) -> Uv {
+    fn halfway(&self, ends: [(usize, Uv); 2]) -> Uv {
         let [a, b] = ends.map(|(_, uv)| uv);
         let mut uv: Uv = std::array::from_fn(|axis| a[axis] * 0.5 + b[axis] * 0.5);
         match ends.map(|(point, _)| self.0.get(&point)) {
@@ -875,9 +874,9 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         let handles = triangle.vertices();
         let nodes = handles.map(|v| *v.data());
         // What runs along a pole's line has no width.
-        if (0..3).any(|i| {
-            nodes[i].mesh == nodes[(i + 1) % 3].mesh && self.poles.contains_key(&nodes[i].mesh)
-        }) {
+        if (0..3)
+            .any(|i| nodes[i].mesh == nodes[(i + 1) % 3].mesh && self.poles.contains(nodes[i].mesh))
+        {
             return Ok(Found::Nothing);
         }
         let places = self.poles.between(nodes);
@@ -935,7 +934,7 @@ impl<C: SurfaceSamples> Judge<'_, C> {
                 let ends = [nodes[sample], nodes[(sample + 1) % 3]];
                 let [a, b] = ends.map(|node| node.uv);
                 let reach = chart.reach();
-                let to_pole = ends.iter().any(|node| self.poles.contains_key(&node.mesh));
+                let to_pole = ends.iter().any(|node| self.poles.contains(node.mesh));
                 if !to_pole && (0..2).any(|i| (a[i] - b[i]).abs() > reach[i]) {
                     wide = Some(uv);
                 }
@@ -1048,31 +1047,42 @@ impl<C: SurfaceSamples> Judge<'_, C> {
         &mut self,
         cdt: &Cdt,
         triangles: &[FixedFaceHandle<InnerTag>],
-        (shared, bounds): (&Shared, [Uv; 2]),
+        shared: &Shared,
         dec: &mut Decider,
     ) -> Result<Vec<[usize; 3]>, Refusal> {
+        let creased = self.folds.iter().any(|folds| !folds.is_empty());
         let mut pieces = Vec::with_capacity(triangles.len());
         for triangle in triangles {
             let triangle = cdt.face(*triangle);
-            let mut corners = [(0, [0.0; 2], [0.0; 3]); 3];
-            for (corner, node) in corners.iter_mut().zip(triangle.vertices()) {
-                *corner = (node.data().mesh, node.data().uv, self.carried(node, dec)?);
+            let nodes = triangle.vertices();
+            let places = self.poles.between(nodes.map(|node| *node.data()));
+            let center = middle_of(places);
+            let mut corners = [Corner::default(); 3];
+            for (corner, (node, uv)) in corners.iter_mut().zip(nodes.into_iter().zip(places)) {
+                let mesh = node.data().mesh;
+                let smooth = !creased && !self.poles.contains(mesh);
+                *corner = Corner {
+                    mesh,
+                    at: self.carried(node, dec)?,
+                    beside: if smooth {
+                        uv
+                    } else {
+                        std::array::from_fn(|i| uv[i] + (center[i] - uv[i]) / 1024.0)
+                    },
+                    smooth,
+                };
             }
-            let mut middles = [None; 3];
-            for (middle, side) in middles.iter_mut().zip(triangle.adjacent_edges()) {
-                // A crease stays. A trim with the face on both sides of it is a seam,
-                // and as good as any other side.
-                if on_trim(&side) || !side.is_constraint_edge() {
-                    *middle = Some(self.middle(side, dec)?);
-                }
-            }
-            pieces.push(Piece { corners, middles });
+            // A crease stays. A trim with the face on both sides of it is a seam, and as
+            // good as any other side.
+            let stays = triangle
+                .adjacent_edges()
+                .map(|side| side.is_constraint_edge() && !on_trim(&side));
+            pieces.push(Piece { corners, stays });
         }
-        let taken = |side| shared.has(side);
-        swap_sides(&mut pieces, self.chart, (bounds, &self.poles), taken, dec)?;
+        swap_sides(&mut pieces, self.chart, |side| shared.has(side), dec)?;
         let mut triangles: Vec<_> = pieces
             .iter()
-            .map(|piece| facing(piece.corners.map(|(point, ..)| point), self.same_sense))
+            .map(|piece| facing(piece.corners.map(|corner| corner.mesh), self.same_sense))
             .collect();
         triangles.sort_unstable();
         Ok(triangles)
@@ -1151,9 +1161,6 @@ pub(super) fn finish_face<F: Clone, E>(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let start = mesh.triangles.len();
-    let nodes = || loops.iter().flatten().map(|node| node.uv);
-    let bounds = [f64::min, f64::max]
-        .map(|end| [0, 1].map(|axis| nodes().map(|uv| uv[axis]).reduce(end).unwrap_or_default()));
     let mut judge = Judge {
         same_sense: output.same_sense,
         chart,
@@ -1226,7 +1233,7 @@ pub(super) fn finish_face<F: Clone, E>(
         let triangles: Vec<_> = if output.untied.is_some() {
             triangles.into_iter().map(|(own, _)| own).collect()
         } else {
-            judge.nearest(&cdt, &places, (output.shared, bounds), dec)?
+            judge.nearest(&cdt, &places, output.shared, dec)?
         };
         output.shared.add(&triangles);
         mesh.triangles

@@ -57,7 +57,8 @@ fn a_hole_beside_a_cone_tip_leaves_a_weight() {
         let apart = BORE + beside;
         let [x, y, z] = BLOCK.map(|side| side.to_string());
         let steps = json!([
-            {"id": "block", "op": "block", "size": [x, y, z]},
+            {"id": "block", "op": "block", "size": [x, y, z],
+             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
             {"id": "cone", "op": "cone", "base_radius": MOUTH.to_string(), "top_radius": "0",
              "height": (BLOCK[2] - TIP[2]).to_string(),
              "pose": {"rotation": ["0", "1", "0", "0"],

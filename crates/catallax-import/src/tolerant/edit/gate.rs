@@ -1064,7 +1064,6 @@ fn outlines(
         };
         // Whether the last listed use of each edge goes the edge's way, and how
         // often the face uses the edge.
-        let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
@@ -1169,34 +1168,21 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             };
-                            // A seam that ends at a pole: half a turn on from
+                            // Whether the seam ends at a pole: half a turn on from
                             // an end of it is the same point.
                             let across = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
-                            let half = 0.5 * (p[across] - q[across]).abs();
-                            // Whether the seam ends at a pole: half a turn
-                            // on from its end is the same point.
-                            let mut ends_at_pole = false;
-                            let within = if patch { super::write::POLE } else { allow };
-                            for v in e.vertices {
-                                let end = body.vertices()[v]
-                                    .source
-                                    .point
-                                    .each_ref()
-                                    .map(Rational::to_f64_nearest);
-                                let mut on = surface.project(end, None, &mut meter).uv;
-                                on[across] += half;
-                                if limits[across].is_some_and(|ends| on[across] > ends[1]) {
-                                    on[across] -= 2.0 * half;
-                                }
-                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= within;
-                            }
+                            let half = 0.5 * (q[across] - p[across]);
+                            let ends_at_pole =
+                                [p, [p[0] + way[0], p[1] + way[1]]].iter().any(|end| {
+                                    let mut on = *end;
+                                    on[across] += half;
+                                    let [here, there] =
+                                        [*end, on].map(|uv| surface.point(uv, &mut meter));
+                                    dist(here, there) <= 2.0 * super::write::POLE
+                                });
                             // Whether the use listed last goes the seam's way
                             // ("write::listed").
-                            let onward = if ends_at_pole && (patch || surface.tip().is_some()) {
-                                !patch
-                            } else {
-                                face.same_sense
-                            };
+                            let onward = ends_at_pole || face.same_sense;
                             if closing.get(&usage.edge) != Some(&onward) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",

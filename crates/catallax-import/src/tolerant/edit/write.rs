@@ -1482,8 +1482,48 @@ pub(crate) fn ready(
     }
     if tips {
         super::outline::unseam_whole(&mut solid);
+        from_poles(&mut solid);
     }
     Ok((in_first_turn(&solid), sources))
+}
+
+/// Turns each seam that ends at a pole of its face to run from there.
+///
+/// OpenCASCADE's reader adds the edge of no length that a face has at a pole only between
+/// two uses that follow each other in the list, not from the last to the first. The use
+/// that goes the seam's way is listed last ([`listed`]), so the pole has to be where the
+/// seam starts. A pointed cone, a dome and a spline ball were each valid with nothing
+/// repaired so, and in no other listing.
+fn from_poles(solid: &mut Solid) {
+    for i in 0..solid.faces.len() {
+        let mut uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
+            .map(|u| u.edge)
+            .collect();
+        uses.sort_unstable();
+        let seams: Vec<usize> = (uses.windows(2))
+            .filter(|two| two[0] == two[1])
+            .map(|two| two[0])
+            .collect();
+        if seams.is_empty() {
+            continue;
+        }
+        let written = surface_written(solid, i);
+        for edge in seams {
+            let e = &mut solid.edges[edge];
+            let [low, high] = e.range;
+            if [low, high].map(|t| pole_at(&written, e.curve.point(t))) != [false, true] {
+                continue;
+            }
+            e.curve = std::sync::Arc::new(e.curve.reversed());
+            e.range = [-high, -low];
+            e.ends.reverse();
+            for u in &mut solid.faces[i].loops.iter_mut().flatten() {
+                if u.edge == edge {
+                    u.forward = !u.forward;
+                }
+            }
+        }
+    }
 }
 
 fn sub2(a: Uv, b: Uv) -> Uv {
@@ -2193,19 +2233,12 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
         (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
     };
     // Whether the use of a seam that is listed last goes the seam's way.
-    let onward = |edge: usize| match written {
-        // A seam that ends in a tip leaves that reader no angle there, and its repair
-        // does not put the other listing right. There the use that goes the seam's way
-        // is listed last whichever way the face looks: of the pointed cones hollowed at
-        // every number of digits, all read valid so and those that look inward never
-        // the other way.
-        Surface::Cone { .. } if ends_at_pole(edge) => true,
-        // At a pole of a spline surface the other one is, whichever way the face looks.
-        // Listed the other way, a spline ball cut through its pole was read as the cap
-        // that was cut off, and so was its mirror image.
-        Surface::Patch(_) if ends_at_pole(edge) => false,
-        _ => face.same,
-    };
+    //
+    // A seam that ends at a pole leaves that reader no angle there, and its repair does
+    // not put the other listing right. There it is the last whichever way the face looks:
+    // of the pointed cones hollowed at every number of digits, all read valid so and those
+    // that look inward never the other way.
+    let onward = |edge: usize| face.same || ends_at_pole(edge);
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.

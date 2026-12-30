@@ -484,6 +484,41 @@ impl Curve {
     pub fn circle(f: Frame, r: f64) -> Self {
         Self::Ellipse { f, a: r, b: r }
     }
+    /// The same curve gone the other way: its point at `t` is this one's at `-t`.
+    pub fn reversed(&self) -> Self {
+        let back = |f: &Frame| Frame {
+            y: mul(f.y, -1.0),
+            z: mul(f.z, -1.0),
+            ..*f
+        };
+        match self {
+            Self::Line { o, d } => Self::Line {
+                o: *o,
+                d: mul(*d, -1.0),
+            },
+            Self::Ellipse { f, a, b } => Self::Ellipse {
+                f: back(f),
+                a: *a,
+                b: *b,
+            },
+            Self::Hyperbola { f, a, b } => Self::Hyperbola {
+                f: back(f),
+                a: *a,
+                b: *b,
+            },
+            Self::Parabola { f, focal } => Self::Parabola {
+                f: back(f),
+                focal: *focal,
+            },
+            Self::Spline(s) => Self::Spline(Spline {
+                degree: s.degree,
+                knots: s.knots.iter().rev().map(|knot| -knot).collect(),
+                controls: s.controls.iter().rev().copied().collect(),
+                weights: (s.weights.as_ref()).map(|all| all.iter().rev().copied().collect()),
+                kept: Kept::default(),
+            }),
+        }
+    }
     /// What one of its parameters is in those that the reader of a written file counts:
     /// that takes a parabola by its height over the axis
     /// ([`crate::geometry_source::rules::written_unit`]).

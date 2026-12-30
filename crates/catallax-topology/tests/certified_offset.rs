@@ -22,6 +22,11 @@ fn assert_offset_point(
     assert!(squared_error <= bound * bound);
 }
 
+/// What fifteen-digit controls may cost on coordinates of about one.
+fn assert_rounding_only(offset: &CertifiedSplineOffset) {
+    assert!(offset.error_upper_mm() <= &q("1/1000000000000"));
+}
+
 #[test]
 fn coordinate_plane_offsets_follow_the_corner_orientation() {
     let mut dec = Decider::default();
@@ -60,7 +65,7 @@ fn coordinate_plane_offsets_follow_the_corner_orientation() {
                     fit.net().point_at(&q("1/2"), &q("1/2"), &dec).unwrap(),
                     expected,
                 );
-                assert!(fit.error_upper_mm().is_zero());
+                assert_rounding_only(&fit);
             }
         }
     }
@@ -140,7 +145,7 @@ fn oblique_plane_offset_preserves_an_exact_normal_length() {
         fit.net().point_at(&q("1/2"), &q("1/2"), &dec).unwrap(),
         ["1/2", "7/10", "13/5"].map(q),
     );
-    assert!(fit.error_upper_mm().is_zero());
+    assert_rounding_only(&fit);
 }
 
 #[test]
@@ -575,10 +580,16 @@ fn certified_offset_refines_only_the_quartic_axis() {
         } else if degrees[axis] == 2 {
             source = source.insert_knot(axis, &q("1/2"), 1, &dec).unwrap();
         }
-        let offset = certified_offset(&source, distance.clone(), &tolerance, &mut dec)
-            .unwrap_or_else(|error| {
-                panic!("quartic offset {degrees:?}, elevated={elevated}, weighted={weighted}: {error:?}")
-            });
+        // Rounded controls leave an error on both axes to bound, which is more
+        // work than one default allowance at this tolerance.
+        let (offset, _) = with_operation_budget(100_000_000, || {
+            certified_offset(&source, distance.clone(), &tolerance, &mut dec)
+        });
+        let offset = offset.unwrap_or_else(|error| {
+            panic!(
+                "quartic offset {degrees:?}, elevated={elevated}, weighted={weighted}: {error:?}"
+            )
+        });
         assert!(offset.error_upper_mm() <= &tolerance);
         let uv = [q("2/7"), q("3/11")];
         let position = |i: usize| {

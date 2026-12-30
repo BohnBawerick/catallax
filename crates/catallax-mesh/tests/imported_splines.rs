@@ -3,9 +3,11 @@
 #[path = "common/drawing.rs"]
 mod drawing;
 
+use catallax_import::tolerant::opened::{BodyView, open_step};
 use catallax_import::{Surface, read_step, sha256_hex, tolerant::admission::import_step};
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_recipe::StepId;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &[u8] = include_bytes!("../../catallax-import/tests/fixtures/spline-roof.step");
@@ -321,7 +323,20 @@ fn a_flat_sheet_that_folds_over_itself_is_drawn_on_both_sides_of_the_fold() {
         chord_tolerance: Rational::parse("0.001").unwrap(),
         ..PreviewOptions::default()
     };
-    let drawn = drawing::of_file(&folded_sheet(), &options, &mut Decider::default()).unwrap();
+    let mut dec = Decider::default();
+    let source = folded_sheet();
+    let opened = open_step(
+        &source,
+        &sha256_hex(&source),
+        &StepId::new("part").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let Some(BodyView::Tolerant { import, body }) = opened.body(0) else {
+        panic!("the sheet is not within a tolerance")
+    };
+    let drawn = drawing::of_opened(import, body, &options, &mut dec).unwrap();
     assert!(drawn.omitted.is_empty(), "{:?}", drawn.omitted);
     // One side faces up and the other down. The arch goes (10, 20 - 40 t) and the sweep
     // (3, 2), so a strip of the sheet has the area 120 t - 40: -20/3 before the fold and

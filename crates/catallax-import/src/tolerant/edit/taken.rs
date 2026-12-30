@@ -1015,6 +1015,11 @@ fn onto_axes(solid: &mut Solid, fitted: &mut BTreeSet<usize>) {
     for v in &solid.vertices {
         place.take(v.p);
     }
+    for edge in &solid.edges {
+        for t in edge.curve.samples(edge.range) {
+            place.take(edge.curve.point(t));
+        }
+    }
     let allowed = BESIDE_AXIS * place.size();
     let (solid_edges, solid_vertices) = (&solid.edges, &solid.vertices);
     for face in &mut solid.faces {

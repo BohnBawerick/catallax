@@ -7,6 +7,7 @@ use catallax_import::{
     sha256_hex,
     tolerant::{
         self,
+        edit::write_opened,
         opened::{self, BodyView, Tier},
     },
 };
@@ -44,11 +45,8 @@ fn checked_artifact(file: &opened::OpenedStep) -> ((usize, usize, usize), Vec<u8
         }
         BodyView::Tolerant { import, body } => {
             let counts = import.bodies()[body].counts();
-            let written = import.export_body(body, &mut dec).unwrap();
-            (
-                (counts.faces, counts.edges, counts.vertices),
-                written.into_bytes(),
-            )
+            let written = write_opened(file, 0, &mut dec).unwrap();
+            ((counts.faces, counts.edges, counts.vertices), written.bytes)
         }
         _ => panic!("a solid is required"),
     }

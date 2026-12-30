@@ -1,4 +1,4 @@
-{"part":"turned-chole","step":"open","file":"tools/guard/parts/turned-chole.step","chord":"0.0029","seconds":7,"cpu":4.1,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":1553.1531424523366,"within":0.00010797761037410896,"file":1553.166013},"truth":1553.166013,"truth_by":"occt"}
+{"part":"turned-chole","step":"open","file":"tools/guard/parts/turned-chole.step","chord":"0.0029","seconds":7,"cpu":4.1,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"exact","solids":1,"volume":1553.1531424523366,"within":0.00010797761037409164,"file":1553.153143},"truth":1553.166013,"truth_by":"occt"}
 
 {"part":"turned-chole","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["2.4","2.4","3.1"]},"size":["10","10","2.5"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":1483.3002467952426,"within":0.00010869349008202508,"file":1483.300247},"truth":1483.313687,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
 
@@ -8,7 +8,7 @@
 
 {"part":"turned-chole","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1553.1531424523364,"within":0.00010797858020321776,"file":1553.153143},"truth":1553.166013,"truth_by":"occt","why":"saved and opened again it is exact: its surfaces are fitted within 1 nm, or a corner is on its flats"}
 
-{"part":"turned-chole","step":"move","do":{"body":0,"by":"0.57","face":"#72"},"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":1730.2496683436227,"within":0.0001125089274160547,"file":1730.249668},"truth":1730.264007,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"turned-chole","step":"move","do":{"body":0,"by":"0.57","face":"#72"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1730.2496683436225,"within":0.00011250892759108871,"file":1730.249668},"truth":1730.264007,"truth_by":"occt"}
 
 {"part":"turned-chole","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#92"}},"step":"part"},{"role":{"imported":{"key":"#104"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.48"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":1550.079776487597,"within":0.0001065403281338741,"file":1550.079777},"truth":1550.093908,"truth_by":"occt"}
 

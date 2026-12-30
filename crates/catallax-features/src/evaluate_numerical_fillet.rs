@@ -107,6 +107,8 @@ impl NumericalFilletEvaluation {
 
 #[derive(Default)]
 pub(super) struct Context {
+    /// What the recipe calls its result.
+    pub(super) name: String,
     pub(super) bodies: BTreeMap<StepId, Arc<NumericalFilletEvaluation>>,
     /// Bodies held as solids with stored tolerances (`tolerant`).
     pub(super) edits: BTreeMap<StepId, tolerant::Edited>,
@@ -1856,7 +1858,7 @@ pub fn evaluate_outcome_with_opened(
     dec: &mut Decider,
 ) -> Result<EvaluationOutcome, BuildError> {
     let (state, start) = resume_state(recipe, prefix, dec);
-    let mut context = Context::with_opened(opened);
+    let mut context = Context::with_opened(&recipe.name, opened);
     let state = evaluate_impl(
         recipe,
         files,

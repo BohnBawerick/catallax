@@ -116,7 +116,7 @@ class StageComparisonTests(unittest.TestCase):
 
     def test_a_valid_native_sibling_counts_without_claiming_complete_coverage(self):
         files = [
-            dict(kind="native_document", bodies=[0, 1], outcome="invalid_after_builder", valid_solid_count=1),
+            dict(kind="selected_document", bodies=[0, 1], outcome="invalid_after_builder", valid_solid_count=1),
             dict(kind="surface", bodies=[2], outcome="valid_after_builder", valid_solid_count=0),
         ]
         inventory = export_inventory(files, 3, False, True)
@@ -140,7 +140,7 @@ class StageComparisonTests(unittest.TestCase):
         row = dict(inventory, outcome="full", observed_body_count=1)
         comparison = comparison_outcomes({"source": row}, {"source": 1}, {"source"}, {})
         self.assertEqual(comparison["frozen_valid_export_losses"], [])
-        files[0]["kind"] = "native_document"
+        files[0]["kind"] = "selected_document"
         self.assertFalse(export_inventory(files, 1, True, True)["all_solids_export_valid"])
         files[0]["occurrence_graph_complete"] = True
         self.assertTrue(export_inventory(files, 1, True, True)["all_solids_export_valid"])
@@ -155,7 +155,7 @@ class StageComparisonTests(unittest.TestCase):
         self.assertFalse(inventory["source_document_exported"])
 
     def test_stopped_sibling_export_is_an_observed_lower_bound(self):
-        files = [dict(kind="native_body", bodies=[0], outcome="invalid_after_builder", valid_solid_count=0)]
+        files = [dict(kind="solid", bodies=[0], outcome="invalid_after_builder", valid_solid_count=0)]
         inventory = export_inventory(files, 2, True, False)
         self.assertIsNone(inventory["has_valid_exported_solid"])
         self.assertEqual(inventory["any_valid_exported_solid_count"], 0)
@@ -169,7 +169,7 @@ class StageComparisonTests(unittest.TestCase):
             dict(outcome="reader_refused", parts_expected=2, parts_inspected=0, observation_complete=False),
             dict(outcome="reader_refused"),
         ]:
-            files = [dict(kind="native_document", bodies=[0], outcome="invalid_after_builder",
+            files = [dict(kind="selected_document", bodies=[0], outcome="invalid_after_builder",
                           valid_solid_count=0, raw_source_roots=[root])]
             inventory = export_inventory(files, 1, True, True)
             self.assertIsNone(inventory["has_valid_exported_solid"])

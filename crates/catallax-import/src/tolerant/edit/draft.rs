@@ -3209,6 +3209,7 @@ pub(super) fn draft(
     let mut near: Vec<Vec<V>> = source.touches.iter().map(|p| vec![*p]).collect();
     near.extend(out.touches.drain(..).map(|p| vec![p]));
     touching(&mut out, near, dec)?;
+    out.name.clone_from(&source.name);
     let judged = gate::written(&out, dec)?;
     Ok((out, judged))
 }

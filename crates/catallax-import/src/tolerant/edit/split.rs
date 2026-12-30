@@ -137,13 +137,14 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let [front, back] = halves(&self.solid, &sheet.solid, dec)?;
-        let (solid, other) = if above { (front, back) } else { (back, front) };
+        let (mut solid, other) = if above { (front, back) } else { (back, front) };
         if solid.faces.is_empty() {
             return Err(refuse(
                 "tolerant.empty",
                 "nothing of the body is on that side of the sheet",
             ));
         }
+        solid.name.clone_from(&self.solid.name);
         let kept = gate::judge_half([&self.solid, &other], &sheet.solid, &solid, dec)?;
         Ok(Self {
             solid,

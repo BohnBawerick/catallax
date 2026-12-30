@@ -455,8 +455,9 @@ fn not_placed(refusal: &BuildRefusal) -> catallax_numbers::Refusal {
 
 /// A solid with each carrier its file spells in another way read the way an
 /// exact build takes it, such as a hyperbola or a ring that touches itself, with
-/// bounds that touch made one and without cuts written as splines. `None` when it has none of these, or when a
-/// carrier has no such reading.
+/// bounds that touch made one, without the cuts that are written as splines or that
+/// part an edge at a rounded corner, and with the point that bounds a cone on its tip.
+/// `None` when it has none of these, or when a carrier has no such reading.
 fn read_for_build(solid: &Solid) -> Option<Solid> {
     let dec = &crate::request::decider();
     let mut read = solid.clone();
@@ -476,6 +477,10 @@ fn read_for_build(solid: &Solid) -> Option<Solid> {
         }
         changed |= bounds::open_cuts(face, dec);
         changed |= bounds::join_touching(face);
+    }
+    changed |= bounds::join_parted(&mut read.faces);
+    for face in &mut read.faces {
+        changed |= bounds::end_at_tip(face);
     }
     changed.then_some(read)
 }
@@ -1771,6 +1776,41 @@ mod tests {
             ),
             Some(true)
         );
+    }
+
+    /// A cone's tip written to nine places is the tip. A point further off is what the
+    /// file says it is.
+    #[test]
+    fn a_rounded_point_that_bounds_a_cone_goes_to_its_tip() {
+        let face = |x: &str| StepFace {
+            name: "cone".into(),
+            surface: Surface::Cone45(
+                placement(["0", "0", "5"], ["0", "0", "1"], ["1", "0", "0"]),
+                q("5"),
+            ),
+            same_sense: true,
+            loops: vec![crate::FaceLoop {
+                outer: true,
+                orientation: true,
+                edges: Vec::new(),
+                vertex: Some(crate::Vertex {
+                    name: "tip".into(),
+                    point: v([x, "0", "0"]),
+                }),
+            }],
+        };
+        for (x, moves, ends) in [
+            ("0.000000001", true, "0"),
+            ("0", false, "0"),
+            ("0.001", false, "0.001"),
+        ] {
+            let mut face = face(x);
+            assert_eq!(bounds::end_at_tip(&mut face), moves, "{x}");
+            assert_eq!(
+                face.loops[0].vertex.as_ref().unwrap().point,
+                v([ends, "0", "0"])
+            );
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Rational, Refusal, current_operation_work};
 use catallax_recipe::{EdgeSelection, FaceRef, Origin, Role, StepId};
-use catallax_shapes::{ChartedSurface, Surface as Shape};
+use catallax_shapes::binary64::SurfaceForm;
 use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Model, numerical as n};
 
 use super::opened::{BodyView, OpenedStep};
@@ -139,6 +139,9 @@ impl EditSolid {
                 if let Some(why) = own.unsure {
                     return Err(refuse("tolerant.side-not-sure", why));
                 }
+                if solid.name.is_empty() {
+                    solid.name = body_name(opened, index, true, dec);
+                }
                 solid.append(&own);
             }
         }
@@ -180,6 +183,16 @@ impl EditSolid {
             kept: None,
             copies: None,
         })
+    }
+
+    /// The body under another name, for its solid and its product. An empty name leaves
+    /// it as it is.
+    #[must_use]
+    pub fn named(mut self, name: &str) -> Self {
+        if !name.is_empty() {
+            self.solid.name = solid::Name::both(name);
+        }
+        self
     }
 
     /// A drill's shape from a point along a direction. `None` where the
@@ -358,8 +371,10 @@ impl EditSolid {
         kind: BooleanKind,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        let mut solid = boolean::boolean(&self.solid, &tool.solid, kind, dec)?;
+        solid.name.clone_from(&self.solid.name);
         Ok(Self {
-            solid: boolean::boolean(&self.solid, &tool.solid, kind, dec)?,
+            solid,
             kept: None,
             copies: None,
         })
@@ -392,7 +407,8 @@ impl EditSolid {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let source = blend::whole_edges(&self.solid);
-        let (solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
+        let (mut solid, asked) = blend::blend(&source, selection, blend, ordered, step, dec)?;
+        solid.name.clone_from(&self.solid.name);
         let mut built = Self {
             solid,
             kept: None,
@@ -448,6 +464,7 @@ impl EditSolid {
         }
         .solid(dec)?;
         round.touches.clone_from(&self.solid.touches);
+        round.name.clone_from(&self.solid.name);
         let parts = [&self.solid, &hollow];
         let (_, kept) = gate::judge(&parts, BooleanKind::Subtract, Some(&round), dec)?;
         Ok(Self {
@@ -468,7 +485,7 @@ impl EditSolid {
         level::joined(&mut given);
         let own = level::unseamed(&given);
         let read = solid::Read::new(&own, dec)?;
-        let [solid, _] = level::Level {
+        let [mut solid, _] = level::Level {
             kept: vec![true; own.faces.len()],
             read: &read,
             given: &given.faces,
@@ -477,6 +494,7 @@ impl EditSolid {
             keeps: true,
         }
         .solid(dec)?;
+        solid.name.clone_from(&self.solid.name);
         let kept = gate::written(&solid, dec)?;
         Ok(Self {
             solid,
@@ -533,7 +551,8 @@ impl EditSolid {
         let whole = |by: f64, dec: &mut Decider| -> Result<Self, Refusal> {
             // Judged as it is written, as a round is: the faces it made, and
             // what of the body read back from the bytes is not as it was before.
-            let judged = |solid: Solid, dec: &mut Decider| {
+            let judged = |mut solid: Solid, dec: &mut Decider| {
+                solid.name.clone_from(&self.solid.name);
                 let (_, kept, back) =
                     gate::judge_read(&[&self.solid], BooleanKind::Unite, Some(&solid), dec)?;
                 if let Some(back) = &back {
@@ -682,9 +701,20 @@ impl EditSolid {
 
 /// Writes a body the numerical checks admitted, and opens it from the written bytes.
 /// The file states no more than `within`, or than the body was admitted within where none
-/// is given, unless the body's own tolerances are wider.
+/// is given, unless the body's own tolerances are wider. Its solid and its product have
+/// the name of the body.
 pub fn write_fitted(
     body: &n::NumericalBody,
+    within: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    write_fitted_as(body, "", within, dec)
+}
+
+/// [`write_fitted`] under another name than the body's own, where one is given.
+pub fn write_fitted_as(
+    body: &n::NumericalBody,
+    name: &str,
     within: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Published, Refusal> {
@@ -693,6 +723,86 @@ pub fn write_fitted(
         solid: numerical(body, &|_| Vec::new(), within, dec)?,
         kept: None,
         copies: None,
+    }
+    .named(name)
+    .publish(dec)
+}
+
+/// Writes one body of an opened file, a solid or an open sheet, and opens it from the
+/// written bytes. The origin of each written face names the face of the source. The body
+/// and its product keep the names they have there.
+pub fn write_opened(
+    opened: &OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let name = body_name(opened, index, true, dec);
+    write_opened_as(opened, index, name, dec)
+}
+
+/// [`write_opened`] for a document, which has the products itself.
+pub(crate) fn write_opened_part(
+    opened: &OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let name = body_name(opened, index, false, dec);
+    write_opened_as(opened, index, name, dec)
+}
+
+/// What the file calls one of its bodies. The product is looked for through the whole
+/// file, and only where it is asked for.
+fn body_name(opened: &OpenedStep, index: usize, product: bool, dec: &mut Decider) -> solid::Name {
+    let found = || {
+        let parsed = opened.parsed_source()?;
+        let id = opened.source().bodies()[index].name().strip_prefix('#')?;
+        Some((parsed, id.parse::<u64>().ok()?))
+    };
+    let Some((parsed, id)) = found() else {
+        return solid::Name::default();
+    };
+    let graph = parsed.source_graph();
+    let own = graph.get(&id).and_then(|entity| {
+        let whole = entity.part("REPRESENTATION_ITEM");
+        let first = whole.or_else(|| entity.parts.first().map(|(_, args)| args.as_slice()));
+        crate::pmi::assembly_name(first?.first())
+    });
+    let product = product.then(|| opened.product_of(id, dec));
+    solid::Name {
+        solid: own.unwrap_or_default(),
+        product: product.flatten().unwrap_or_default(),
+    }
+}
+
+fn write_opened_as(
+    opened: &OpenedStep,
+    index: usize,
+    name: solid::Name,
+    dec: &mut Decider,
+) -> Result<Published, Refusal> {
+    let step = StepId::new("part").expect("a step name");
+    let origin = |key: &str| {
+        vec![Origin {
+            step: step.clone(),
+            role: Role::Imported { key: key.into() },
+        }]
+    };
+    let sheet = kind(opened, index) == Some(BodyKind::Surface);
+    let (mut solid, _) = if sheet {
+        whole_body(opened, index, true, &origin, dec)?
+    } else {
+        opened_body_named(opened, index, &origin, dec)?
+    };
+    if let Some(why) = solid.unsure {
+        return Err(refuse("tolerant.side-not-sure", why));
+    }
+    outline::rejoin(&mut solid, true)?;
+    solid.name = name;
+    let copies = Some(vec![(std::sync::Arc::new(solid.clone()), STILL)]);
+    EditSolid {
+        solid,
+        kept: None,
+        copies,
     }
     .publish(dec)
 }
@@ -755,30 +865,6 @@ pub fn weigh_opened(
     }
     let weight = solid.weigh(within, dec)?;
     Ok((weight, names.into_inner()))
-}
-
-/// Refuses to save a solid of a file that holds no volume. Where the faces of a body were
-/// looked at as its file was opened, they look out of it or nothing is said of it, and
-/// that is not asked again. The rest was too much work then.
-pub(super) fn check_volume(
-    import: &super::admission::TolerantImport,
-    index: usize,
-    dec: &mut Decider,
-) -> Result<(), super::Error> {
-    let body = &import.bodies()[index];
-    let id = body.name().strip_prefix('#').and_then(|id| id.parse().ok());
-    let looked =
-        body.sided().is_some() || !id.is_some_and(|id| import.parsed_source().sides_unread(id));
-    if looked || body.kind() != BodyKind::Solid {
-        return Ok(());
-    }
-    let read = import.filled(index, dec);
-    match read.and_then(|own| Ok(taken::taken(&own.model, own.body, &|_| Vec::new(), dec)?)) {
-        Ok(solid) => Ok(solid.check_volume(dec)?),
-        // What cannot be read here is written as the file has it.
-        Err(error) if super::native::control(&error) => Err(error),
-        Err(_) => Ok(()),
-    }
 }
 
 /// What has to be turned on a body of a file for its marks to say where its faces lie.
@@ -864,12 +950,15 @@ fn other_halves(
     }
     let geometry = own.model.geom();
     let halved = own.faces.iter().map(|(_, face)| {
-        matches!(
-            geometry.surface(own.model.face(*face).surface),
-            Shape::Charted(ChartedSurface::Revolved(turned)) if turned.part().is_some()
-        )
+        let form = geometry.surface_form(own.model.face(*face).surface, dec)?;
+        let SurfaceForm::Revolved(profile, axis, Some([low, high])) = form else {
+            return Ok(false);
+        };
+        let whole = SurfaceForm::Revolved(profile.clone(), *axis, None);
+        let half = whole.half(super::stored::HALVES_MM, 0.5 * (low + high));
+        Ok(half.is_some())
     });
-    let halved: Vec<bool> = halved.collect();
+    let halved = halved.collect::<Result<Vec<bool>, Refusal>>()?;
     if !halved.contains(&true) || halved.len() != solid.faces.len() {
         return Ok(None);
     }
@@ -904,19 +993,33 @@ fn opened_body_named(
     origin: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<(Solid, Vec<EdgeId>), Refusal> {
-    let sheet = match opened.body(index) {
-        Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Surface,
-        Some(BodyView::Tolerant { import, body }) => {
-            import.bodies()[body].kind() == BodyKind::Surface
-        }
-        _ => true,
-    };
-    if sheet {
+    if kind(opened, index) != Some(BodyKind::Solid) {
         return Err(refuse(
             "tolerant.open",
             "the imported body is not a closed solid",
         ));
     }
+    whole_body(opened, index, false, origin, dec)
+}
+
+/// What a body of an opened file is, where it was opened with a side to each edge.
+fn kind(opened: &OpenedStep, index: usize) -> Option<BodyKind> {
+    match opened.body(index)? {
+        BodyView::Certified { model, body } => Some(model.body(body).kind),
+        BodyView::Tolerant { import, body } => Some(import.bodies()[body].kind()),
+        _ => None,
+    }
+}
+
+/// One body of an opened file, a solid or a `sheet`, with which edge of the model each
+/// edge is, or is a part of.
+fn whole_body(
+    opened: &OpenedStep,
+    index: usize,
+    sheet: bool,
+    origin: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<(Solid, Vec<EdgeId>), Refusal> {
     let filled = opened.followed(index, dec).map_err(from_import)?;
     let names: BTreeMap<_, _> = filled
         .faces
@@ -929,11 +1032,15 @@ fn opened_body_named(
         order.borrow_mut().push(face);
         origin(names[&face])
     };
-    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, &named, dec)?;
+    let (mut solid, sources) = taken::taken_named(&filled.model, filled.body, sheet, &named, dec)?;
     let faces = filled.faces.iter().map(|(_, face)| *face);
     let moved: BTreeMap<FaceId, f64> = faces.zip(filled.moved.iter().copied()).collect();
     for (face, id) in solid.faces.iter_mut().zip(order.into_inner()) {
         face.moved = moved[&id];
+    }
+    if sheet {
+        // It bounds nothing, so neither side of it is material.
+        return Ok((solid, sources));
     }
     solid.unsure = opened.unsure_side(index).map(why);
     // What opening the file did not look at is looked at here, as it was sewn.
@@ -1015,5 +1122,7 @@ fn numerical(
         .collect();
     let origin = |face| origins(names[&face]);
     let most = within.max(&body.tolerances().largest_mm()).to_f64_nearest();
-    taken::taken_within(model, id, &origin, most, dec)
+    let mut solid = taken::taken_within(model, id, &origin, most, dec)?;
+    solid.name = solid::Name::both(&body.definition().name);
+    Ok(solid)
 }

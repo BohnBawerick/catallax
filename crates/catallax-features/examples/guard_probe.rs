@@ -10,8 +10,7 @@ use catallax_features::{
 };
 use catallax_import::direct::{DirectSolid, Edit};
 use catallax_import::sha256_hex;
-use catallax_import::tolerant::edit::write_fitted;
-use catallax_import::tolerant::edit::{EditSolid, weigh_opened};
+use catallax_import::tolerant::edit::{EditSolid, weigh_opened, write_fitted, write_opened};
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, Tier, open_step};
 use catallax_measure::weigh::{WITHIN, weigh_numerical};
 use catallax_mesh::preview::{PreviewMesh, PreviewOptions};
@@ -280,10 +279,12 @@ fn saved(bodies: &[Body<'_>]) -> Result<Vec<Vec<u8>>, String> {
                 BodyView::Numerical(body) => write_fitted(body, None, dec)
                     .map(|f| f.bytes)
                     .map_err(|e| e.code.to_owned()),
-                BodyView::Tolerant { import, body } => import
-                    .export_body(*body, dec)
-                    .map(|f| f.into_bytes())
-                    .map_err(|_| "tolerant.export".to_owned()),
+                BodyView::Tolerant { .. } => {
+                    let (opened, index) = body.of.expect("a body of an opened file");
+                    write_opened(opened, index, dec)
+                        .map(|f| f.bytes)
+                        .map_err(|e| e.code.to_owned())
+                }
                 BodyView::Surfaces { .. } => unreachable!("only solids are saved"),
             })
             .0

@@ -29,9 +29,10 @@
 //! are apart when a line strictly separates them, and meet only in a common
 //! corner when a line through the corner has the rest of each strictly on its
 //! own side. Where neither holds the curves are split at rational points and the
-//! halves tried again. Binary64 only proposes lines and split points. Every
-//! line is checked in rational arithmetic, and every split point lies exactly on
-//! its curve.
+//! halves tried again. Binary64 proposes the lines and the split points. A line
+//! that leaves more room than binary64 can be wrong by is proof as it is, which
+//! costs the same however long the exact numbers are. Any other is checked in
+//! rational arithmetic, and every split point lies exactly on its curve.
 //!
 //! Where walls meet at a point no rational number holds, such as where two holes
 //! run into each other, the point is kept in a small rational square and known by
@@ -44,7 +45,8 @@
 //! ends, geometry that is not rational and faces of any other shape are left to
 //! the surface intersection.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -93,6 +95,27 @@ fn turn(a: &Flat, b: &Flat) -> Sign {
 
 fn near(p: &Flat) -> [f64; 2] {
     [p[0].to_f64_nearest(), p[1].to_f64_nearest()]
+}
+
+/// The room that is proof in binary64, as a part of the largest coordinate. A
+/// coordinate is rounded once, so its product with a vector of length 1 is off by
+/// less than a thousandth of this.
+const SURE: f64 = 1e-12;
+
+/// The largest coordinate, or none where binary64 is too coarse to prove anything.
+fn scale_of<'a>(points: impl Iterator<Item = &'a [f64; 2]>) -> Option<f64> {
+    let scale = points.flatten().fold(0.0_f64, |most, c| most.max(c.abs()));
+    (1e-200..1e200).contains(&scale).then_some(scale)
+}
+
+/// Whether `a < b`, given each rounded to the nearest binary64, which never turns
+/// their order round.
+fn below(a: &Rational, b: &Rational, [a_near, b_near]: [f64; 2]) -> bool {
+    match a_near.partial_cmp(&b_near) {
+        Some(Ordering::Less) => true,
+        Some(Ordering::Greater) => false,
+        Some(Ordering::Equal) | None => a < b,
+    }
 }
 
 fn half() -> Rational {
@@ -156,9 +179,13 @@ fn around(p: &Flat, reach: &Rational) -> Vec<Flat> {
 /// The sign of the turn from `x - p` to `q - x`, when the points' squares
 /// leave no doubt.
 fn turn_at(p: &Spot, x: &Spot, q: &Spot) -> Option<Sign> {
+    let exact = [p, x, q].iter().all(|spot| spot.irrational.is_none());
+    if exact && let Some(sign) = turn_near(near(&p.at), near(&x.at), near(&q.at)) {
+        return Some(sign);
+    }
     let (u, v) = (flat_sub(&x.at, &p.at), flat_sub(&q.at, &x.at));
     let value = &(&u[0] * &v[1]) - &(&u[1] * &v[0]);
-    if [p, x, q].iter().all(|spot| spot.irrational.is_none()) {
+    if exact {
         return Some(value.sign());
     }
     // Each vector is off by at most two slacks in each coordinate.
@@ -168,6 +195,20 @@ fn turn_at(p: &Spot, x: &Spot, q: &Spot) -> Option<Sign> {
         .chain(&v)
         .fold(off.mul_pow2(1), |sum, c| &sum + &c.abs());
     (value.abs() > &size * &off).then(|| value.sign())
+}
+
+/// The sign of the turn from `x - p` to `q - x` where binary64 is sure of it, which it
+/// never is of points on one line.
+fn turn_near(p: [f64; 2], x: [f64; 2], q: [f64; 2]) -> Option<Sign> {
+    let scale = scale_of([p, x, q].iter())?;
+    let (u, v) = ([x[0] - p[0], x[1] - p[1]], [q[0] - x[0], q[1] - x[1]]);
+    let value = u[0] * v[1] - u[1] * v[0];
+    let size = u.iter().chain(&v).fold(0.0, |sum, c| sum + c.abs());
+    (value.abs() > SURE * scale * size).then_some(if value > 0.0 {
+        Sign::Positive
+    } else {
+        Sign::Negative
+    })
 }
 
 /// The points seen along one axis.
@@ -477,6 +518,19 @@ impl Conic {
             + &(&(xy * &(&(&a[0] * &b[1]) + &(&a[1] * &b[0]))) + &(&(yy * &a[1]) * &b[1]))
     }
 
+    /// Whether binary64 is sure that a point is off it.
+    fn misses(&self, p: [f64; 2]) -> bool {
+        let center = near(&self.center);
+        let Some(scale) = scale_of([p, center].iter()) else {
+            return false;
+        };
+        let [xx, xy, yy] = self.q.each_ref().map(Rational::to_f64_nearest);
+        let (x, y) = (p[0] - center[0], p[1] - center[1]);
+        let form = xx * x * x + 2.0 * xy * x * y + yy * y * y;
+        let size = (xx.abs() + 2.0 * xy.abs() + yy.abs()) * scale * scale;
+        (form - 1.0).abs() > SURE * (1.0 + size)
+    }
+
     fn holds(&self, p: &Flat) -> bool {
         let y = flat_sub(p, &self.center);
         self.form(&y, &y) == Rational::one()
@@ -568,6 +622,10 @@ struct Span {
     near: Vec<[f64; 2]>,
     low: Flat,
     high: Flat,
+    /// `low` and `high` in binary64.
+    near_bounds: [[f64; 2]; 2],
+    /// What [`Span::middle`] found, once for the piece and its copies.
+    middle: Rc<OnceCell<Option<Flat>>>,
 }
 
 fn bounds_of<'a>(mut points: impl Iterator<Item = &'a Flat>) -> Option<[Flat; 2]> {
@@ -595,8 +653,10 @@ impl Span {
             tips,
             near: hull.iter().map(near).collect(),
             hull,
+            near_bounds: [near(&low), near(&high)],
             low,
             high,
+            middle: Rc::default(),
         }
     }
 
@@ -699,6 +759,10 @@ impl Span {
     /// end that is not rational it is within [`slack`] of one. `None` where an
     /// arc is too short to find such a point.
     fn middle(&self) -> Option<Flat> {
+        self.middle.get_or_init(|| self.find_middle()).clone()
+    }
+
+    fn find_middle(&self) -> Option<Flat> {
         match &self.shape {
             Shape::Straight => {
                 let [p, q] = &self.ends;
@@ -724,13 +788,21 @@ impl Span {
     /// Whether a point lies on the piece, away from its ends. `false` proves
     /// nothing. A spline's points are not looked for.
     fn holds_inside(&self, x: &Spot, table: &Table, dec: &mut Decider) -> Result<bool, Refusal> {
-        if (0..2).any(|c| x.at[c] < self.low[c] || x.at[c] > self.high[c]) {
+        let at = near(&x.at);
+        let [low, high] = &self.near_bounds;
+        if (0..2).any(|c| {
+            below(&x.at[c], &self.low[c], [at[c], low[c]])
+                || below(&self.high[c], &x.at[c], [high[c], at[c]])
+        }) {
             return Ok(false);
         }
         let [p, q] = &self.ends;
         let exact = [p, x, q].iter().all(|spot| spot.irrational.is_none());
         match &self.shape {
             Shape::Straight => {
+                if exact && turn_near(self.near[0], at, self.near[1]).is_some() {
+                    return Ok(false);
+                }
                 let (before, after) =
                     dec.charge_counted(|_| (flat_sub(&x.at, &p.at), flat_sub(&q.at, &x.at)))?;
                 if exact {
@@ -757,6 +829,9 @@ impl Span {
             Shape::Arc(conic) => {
                 // Between the real ends. The hull runs past an end that is not
                 // rational, over points that are not on the piece.
+                if x.irrational.is_none() && conic.misses(at) {
+                    return Ok(false);
+                }
                 let between = dec.charge_counted(|_| {
                     turn_at(p, x, q) == Some(Sign::Positive)
                         && (x.irrational.is_some() || conic.holds(&x.at))
@@ -882,7 +957,11 @@ fn mark(spans: &mut Vec<Span>, x: &Spot, table: &Table, dec: &mut Decider) -> Re
 }
 
 fn boxes_apart(a: &Span, b: &Span) -> bool {
-    (0..2).any(|c| a.high[c] < b.low[c] || b.high[c] < a.low[c])
+    let ([a_low, a_high], [b_low, b_high]) = (&a.near_bounds, &b.near_bounds);
+    (0..2).any(|c| {
+        below(&a.high[c], &b.low[c], [a_high[c], b_low[c]])
+            || below(&b.high[c], &a.low[c], [b_high[c], a_low[c]])
+    })
 }
 
 /// Whether a line with this normal has the hulls strictly on either side.
@@ -904,17 +983,10 @@ fn splits(normal: &Flat, a: &[Flat], b: &[Flat]) -> bool {
     a_high < b_low || b_high < a_low
 }
 
-/// Whether a line strictly separates the hulls.
-fn separated(a: &Span, b: &Span) -> bool {
-    if boxes_apart(a, b) {
-        return true;
-    }
-    let scale = a
-        .near
-        .iter()
-        .chain(&b.near)
-        .flatten()
-        .fold(0.0_f64, |most, c| most.max(c.abs()));
+/// The line along a side of either hull, or across one that is a segment, that leaves
+/// the most room between them: the room, below zero where they overlap, and the line's
+/// normal.
+fn widest_split(a: &[[f64; 2]], b: &[[f64; 2]]) -> Option<(f64, [f64; 2])> {
     let reach = |normal: [f64; 2], points: &[[f64; 2]]| {
         points
             .iter()
@@ -923,10 +995,8 @@ fn separated(a: &Span, b: &Span) -> bool {
                 (low.min(v), high.max(v))
             })
     };
-    // Normals across every side of either hull, and along it too for a hull
-    // that is a segment.
     let mut best: Option<(f64, [f64; 2])> = None;
-    for hull in [&a.near, &b.near] {
+    for hull in [a, b] {
         for i in 0..hull.len() {
             for j in i + 1..hull.len() {
                 let side = [hull[j][0] - hull[i][0], hull[j][1] - hull[i][1]];
@@ -937,8 +1007,7 @@ fn separated(a: &Span, b: &Span) -> bool {
                 let across = [-side[1] / length, side[0] / length];
                 let along = (hull.len() == 2).then(|| side.map(|c| c / length));
                 for normal in [Some(across), along].into_iter().flatten() {
-                    let ((a_low, a_high), (b_low, b_high)) =
-                        (reach(normal, &a.near), reach(normal, &b.near));
+                    let ((a_low, a_high), (b_low, b_high)) = (reach(normal, a), reach(normal, b));
                     let gap = (b_low - a_high).max(a_low - b_high);
                     if best.is_none_or(|(most, _)| gap > most) {
                         best = Some((gap, normal));
@@ -947,31 +1016,91 @@ fn separated(a: &Span, b: &Span) -> bool {
             }
         }
     }
-    let Some((gap, normal)) = best else {
+    best
+}
+
+/// Whether a line strictly separates the hulls.
+fn separated(a: &Span, b: &Span) -> bool {
+    if boxes_apart(a, b) {
+        return true;
+    }
+    let Some((gap, _)) = widest_split(&a.near, &b.near) else {
         return false;
     };
-    if gap < -1e-9 * scale {
-        return false;
-    }
-    if gap > 1e-6 * scale {
-        return rounded(normal, 30).is_some_and(|normal| splits(&normal, &a.hull, &b.hull));
+    if let Some(scale) = scale_of(a.near.iter().chain(&b.near)) {
+        if gap > SURE * scale {
+            return true;
+        }
+        // The side of two points close together is only roughly known.
+        if gap < -1e-9 * scale {
+            return false;
+        }
     }
     // A gap near the last digits: the sides themselves.
-    [&a.hull, &b.hull].into_iter().any(|hull| {
-        (0..hull.len()).any(|i| {
-            (i + 1..hull.len()).any(|j| {
-                let side = flat_sub(&hull[j], &hull[i]);
-                let across = [-side[1].clone(), side[0].clone()];
-                splits(&across, &a.hull, &b.hull)
-                    || (hull.len() == 2 && splits(&side, &a.hull, &b.hull))
-            })
+    splits_along(&a.hull, &a.hull, &b.hull) || splits_along(&b.hull, &a.hull, &b.hull)
+}
+
+/// Whether a line along a side of the hull, or across one that is a segment, has `a` and
+/// `b` strictly on either side.
+fn splits_along(hull: &[Flat], a: &[Flat], b: &[Flat]) -> bool {
+    (0..hull.len()).any(|i| {
+        (i + 1..hull.len()).any(|j| {
+            let side = flat_sub(&hull[j], &hull[i]);
+            let across = [-side[1].clone(), side[0].clone()];
+            splits(&across, a, b) || (hull.len() == 2 && splits(&side, a, b))
         })
     })
+}
+
+/// A direction that leans evenly on the two arms furthest apart, which bound the rest.
+fn lean_of(arms: &[[f64; 2]]) -> [f64; 2] {
+    let units: Vec<[f64; 2]> = arms
+        .iter()
+        .map(|v| {
+            let length = libm::hypot(v[0], v[1]);
+            v.map(|c| c / length)
+        })
+        .collect();
+    let mut widest = (f64::INFINITY, [0.0, 0.0]);
+    for i in 0..units.len() {
+        for j in i..units.len() {
+            let (u, v) = (units[i], units[j]);
+            let level = u[0] * v[0] + u[1] * v[1];
+            if level < widest.0 {
+                widest = (level, [u[0] + v[0], u[1] + v[1]]);
+            }
+        }
+    }
+    widest.1
+}
+
+/// Whether binary64 is sure that a line through a common corner has the rest of each hull
+/// strictly on its own side.
+fn hinged_near(a: &Span, b: &Span, corner: &Flat) -> bool {
+    let Some(scale) = scale_of(a.near.iter().chain(&b.near)) else {
+        return false;
+    };
+    let at = near(corner);
+    let mut arms: Vec<[f64; 2]> = Vec::with_capacity(a.hull.len() + b.hull.len());
+    for (span, way) in [(a, 1.0), (b, -1.0)] {
+        let rest = span.hull.iter().zip(&span.near);
+        arms.extend(
+            rest.filter(|(p, _)| *p != corner)
+                .map(|(_, p)| [way * (p[0] - at[0]), way * (p[1] - at[1])]),
+        );
+    }
+    let lean = lean_of(&arms);
+    let room = SURE * scale * (lean[0].abs() + lean[1].abs());
+    arms.iter()
+        .all(|arm| lean[0] * arm[0] + lean[1] * arm[1] > room)
 }
 
 /// Whether a line through a common corner has the rest of each hull strictly on
 /// its own side, or every direction from an irrational corner on its own side.
 fn hinged(a: &Span, b: &Span, corner: &Spot) -> bool {
+    if corner.irrational.is_none() && hinged_near(a, b, &corner.at) {
+        return true;
+    }
     let mut arms: Vec<Flat> = Vec::with_capacity(a.hull.len() + b.hull.len());
     for (span, first) in [(a, true), (b, false)] {
         let from = if corner.irrational.is_none() {
@@ -992,26 +1121,7 @@ fn hinged(a: &Span, b: &Span, corner: &Spot) -> bool {
                 .map(|arm| if first { arm } else { arm.map(|c| -c) }),
         );
     }
-    let units: Vec<[f64; 2]> = arms
-        .iter()
-        .map(|arm| {
-            let v = near(arm);
-            let length = libm::hypot(v[0], v[1]);
-            v.map(|c| c / length)
-        })
-        .collect();
-    // The two arms furthest apart bound the rest; the line leans evenly on both.
-    let mut widest = (f64::INFINITY, [0.0, 0.0]);
-    for i in 0..units.len() {
-        for j in i..units.len() {
-            let (u, v) = (units[i], units[j]);
-            let level = u[0] * v[0] + u[1] * v[1];
-            if level < widest.0 {
-                widest = (level, [u[0] + v[0], u[1] + v[1]]);
-            }
-        }
-    }
-    let lean = widest.1;
+    let lean = lean_of(&arms.iter().map(near).collect::<Vec<_>>());
     let bits = if libm::hypot(lean[0], lean[1]) > 1e-4 {
         24
     } else {
@@ -1101,10 +1211,13 @@ fn all_clear(a: &[Span], b: &[Span], dec: &mut Decider) -> Result<bool, Refusal>
 
 /// Whether a ray from the first point crosses the piece an odd number of times.
 /// `None` when the hull of the points is not proved off it.
-fn crossed(span: &Span, points: &[Flat], depth: usize) -> Option<bool> {
+fn crossed(span: &Span, points: &[(Flat, [f64; 2])], depth: usize) -> Option<bool> {
+    let [low, high] = &span.near_bounds;
     let off = (0..2).any(|c| {
-        points.iter().all(|x| x[c] < span.low[c]) || points.iter().all(|x| x[c] > span.high[c])
-    }) || splits_from(&span.hull, points);
+        let mut points = points.iter();
+        (points.clone()).all(|(x, at)| below(&x[c], &span.low[c], [at[c], low[c]]))
+            || points.all(|(x, at)| below(&span.high[c], &x[c], [high[c], at[c]]))
+    }) || splits_from(span, points);
     if !off {
         if depth == 0 {
             return None;
@@ -1114,24 +1227,31 @@ fn crossed(span: &Span, points: &[Flat], depth: usize) -> Option<bool> {
     }
     // The curve and the chord between what stands for its ends lie in one hull
     // without the point, so the ray crosses both equally often, counted in pairs.
-    let x = &points[0];
+    let (x, at) = &points[0];
     let [p, q] = [&span.ends[0].at, &span.ends[1].at];
-    if (p[1] > x[1]) == (q[1] > x[1]) {
+    let [from, to] = [near(p), near(q)];
+    let up = below(&x[1], &q[1], [at[1], to[1]]);
+    if below(&x[1], &p[1], [at[1], from[1]]) == up {
         return Some(false);
+    }
+    // The chord passes the point on the side the turn there tells.
+    if let Some(turn) = turn_near(from, *at, to) {
+        return Some((turn == Sign::Negative) == up);
     }
     let run = &(&x[1] - &p[1]) * &(&q[0] - &p[0]);
     Some(x[0] < &p[0] + &(&run / &(&q[1] - &p[1])))
 }
 
-/// Whether a line along a side of the hull has the points strictly outside.
-fn splits_from(hull: &[Flat], points: &[Flat]) -> bool {
-    (0..hull.len()).any(|i| {
-        (i + 1..hull.len()).any(|j| {
-            let side = flat_sub(&hull[j], &hull[i]);
-            let across = [-side[1].clone(), side[0].clone()];
-            splits(&across, hull, points) || (hull.len() == 2 && splits(&side, hull, points))
-        })
-    })
+/// Whether a line is found that has the piece's hull and the points strictly on either side.
+fn splits_from(span: &Span, points: &[(Flat, [f64; 2])]) -> bool {
+    let (exact, rounded): (Vec<Flat>, Vec<[f64; 2]>) = points.iter().cloned().unzip();
+    if let Some((gap, _)) = widest_split(&span.near, &rounded)
+        && let Some(scale) = scale_of(span.near.iter().chain(&rounded))
+        && gap > SURE * scale
+    {
+        return true;
+    }
+    splits_along(&span.hull, &span.hull, &exact)
 }
 
 /// Whether every piece, clear of the bounds but for tips, lies outside the region
@@ -1146,7 +1266,11 @@ fn all_outside(pieces: &[Span], bounds: &[Span], dec: &mut Decider) -> Result<bo
             {
                 points.extend(around(&points[0], &slack()));
             }
-            Some(points)
+            let with_near = |x: Flat| {
+                let at = near(&x);
+                (x, at)
+            };
+            Some(points.into_iter().map(with_near).collect::<Vec<_>>())
         })?;
         let Some(points) = points else {
             return Ok(false);
@@ -1197,8 +1321,12 @@ struct Edges {
     paths: Vec<PathEdge>,
     /// The flat vertices of closed edges, which keep none in the model.
     seams: Vec<Flat>,
-    spans: Vec<OnceCell<Option<Vec<Span>>>>,
+    spans: Vec<OnceCell<Option<Rc<[Span]>>>>,
 }
+
+/// The flat pieces of the level edges of one solid along one axis. The two faces of an
+/// edge share them.
+type Levels = RefCell<BTreeMap<EdgeId, Rc<[Span]>>>;
 
 impl Edges {
     fn new(paths: Vec<PathEdge>, seams: Vec<Flat>) -> Self {
@@ -1211,15 +1339,19 @@ impl Edges {
 
     /// The flat pieces of a level edge, both ends tips. `None` when it has none
     /// that are known.
-    fn level(
-        &self,
-        at: usize,
-        frame: &Frame,
-        dec: &mut Decider,
-    ) -> Result<Option<&[Span]>, Refusal> {
+    fn level(&self, at: usize, axis: &Axis, dec: &mut Decider) -> Result<Option<&[Span]>, Refusal> {
         if self.spans[at].get().is_none() {
-            let found =
-                dec.charge_counted(|dec| level_spans(frame, &self.paths[at], &self.seams, dec))?;
+            let path = &self.paths[at];
+            let known = axis.levels.borrow().get(&path.id).cloned();
+            let found = match known {
+                Some(spans) => Some(spans),
+                None => dec
+                    .charge_counted(|dec| level_spans(&axis.frame, path, &self.seams, dec))?
+                    .map(Rc::from),
+            };
+            if let Some(spans) = &found {
+                axis.levels.borrow_mut().insert(path.id, spans.clone());
+            }
             let _ = self.spans[at].set(found);
         }
         Ok(self.spans[at].get().and_then(Option::as_deref))
@@ -1264,10 +1396,10 @@ struct Cap {
 
 impl Cap {
     /// Every piece of its boundary.
-    fn bounds(&self, frame: &Frame, dec: &mut Decider) -> Result<Option<Vec<Span>>, Refusal> {
+    fn bounds(&self, axis: &Axis, dec: &mut Decider) -> Result<Option<Vec<Span>>, Refusal> {
         let mut bounds = Vec::new();
         for at in 0..self.edges.paths.len() {
-            let Some(spans) = self.edges.level(at, frame, dec)? else {
+            let Some(spans) = self.edges.level(at, axis, dec)? else {
                 return Ok(None);
             };
             bounds.extend(spans.iter().cloned());
@@ -2062,7 +2194,7 @@ fn meet_in_points(
 }
 
 fn wall_cap_apart(wall: &Wall, cap: &Cap, axis: &Axis, dec: &mut Decider) -> Result<bool, Refusal> {
-    let (frame, table) = (&axis.frame, &axis.table);
+    let table = &axis.table;
     let [low, high] = &wall.heights;
     if cap.height < *low || cap.height > *high {
         return Ok(true);
@@ -2083,7 +2215,7 @@ fn wall_cap_apart(wall: &Wall, cap: &Cap, axis: &Axis, dec: &mut Decider) -> Res
         if side.level.as_ref() != Some(&cap.height) || extreme && cap.ids.contains(&side.id) {
             continue;
         }
-        let spans = wall.edges.level(at, frame, dec)?;
+        let spans = wall.edges.level(at, axis, dec)?;
         if extreme {
             let Some(spans) = spans else {
                 return Ok(false);
@@ -2113,7 +2245,7 @@ fn wall_cap_apart(wall: &Wall, cap: &Cap, axis: &Axis, dec: &mut Decider) -> Res
     if pieces.is_empty() {
         return Ok(true);
     }
-    let Some(mut bounds) = cap.bounds(frame, dec)? else {
+    let Some(mut bounds) = cap.bounds(axis, dec)? else {
         return Ok(false);
     };
     meet_in_points(&mut pieces, &mut bounds, table, dec)?;
@@ -2158,10 +2290,10 @@ fn caps_apart(a: &Cap, b: &Cap, axis: &Axis, dec: &mut Decider) -> Result<bool, 
     if !a.ids.is_disjoint(&b.ids) {
         return Ok(false);
     }
-    let Some(mut first) = a.bounds(&axis.frame, dec)? else {
+    let Some(mut first) = a.bounds(axis, dec)? else {
         return Ok(false);
     };
-    let Some(mut second) = b.bounds(&axis.frame, dec)? else {
+    let Some(mut second) = b.bounds(axis, dec)? else {
         return Ok(false);
     };
     if first.len().saturating_mul(second.len()) > PAIRS {
@@ -2179,6 +2311,7 @@ fn caps_apart(a: &Cap, b: &Cap, axis: &Axis, dec: &mut Decider) -> Result<bool, 
 struct Axis {
     frame: Frame,
     table: Table,
+    levels: Levels,
     roles: BTreeMap<usize, Option<Rc<Role>>>,
 }
 
@@ -2226,6 +2359,7 @@ impl Prisms {
         self.axes.push(Axis {
             frame: Frame::new(along)?,
             table: Table::default(),
+            levels: Levels::default(),
             roles: BTreeMap::new(),
         });
         let at = self.axes.len() - 1;
@@ -2553,6 +2687,58 @@ mod tests {
         }
     }
 
+    /// Down to where a gap is lost in the last digits, and past it, binary64 decides
+    /// nothing that exact arithmetic decides otherwise.
+    #[test]
+    fn what_binary64_is_sure_of_is_true() {
+        let circle = conic(at("1000.1", "-300.7"), "3", "3");
+        let base = Span::straight(
+            Spot::exact(at("1000.1", "-300.7")),
+            Spot::exact(at("1007.4", "-298.4")),
+            [true, true],
+        );
+        let (mut sure, mut unsure) = (0, 0);
+        for places in 1..24 {
+            for way in [-1, 1] {
+                let gap = &Rational::from_i64(way) * &Rational::from_i64(10).pow(-places).unwrap();
+                // A piece along the other, beside it by the gap or across it.
+                let [p, q] = ["-0.5", "0.5"].map(|run| {
+                    let x = &n("1003.75") + &n(run);
+                    let y = &n("-299.55") + &(&n(run) * &n("23")).checked_div(&n("73")).unwrap();
+                    [x, y]
+                });
+                for tilt in [0, 1] {
+                    let lift =
+                        |p: &Flat, k: i64| [p[0].clone(), &p[1] + &(&gap * &Rational::from_i64(k))];
+                    let other = Span::straight(
+                        Spot::exact(lift(&p, 1)),
+                        Spot::exact(lift(&q, 1 - 2 * tilt)),
+                        [true, true],
+                    );
+                    assert_eq!(separated(&base, &other), tilt == 0, "{places} {way}");
+                    let x = &other.ends[0].at;
+                    let (from, to) = (&base.hull[0], &base.hull[1]);
+                    let exact = turn(&flat_sub(x, from), &flat_sub(to, x));
+                    match turn_near(near(from), near(x), near(to)) {
+                        Some(sign) => {
+                            assert_eq!(sign, exact, "{places} {way}");
+                            sure += 1;
+                        }
+                        None => unsure += 1,
+                    }
+                }
+                let beside = [&n("1003.1") + &gap, n("-300.7")];
+                assert!(!circle.holds(&beside));
+                let misses = circle.misses(near(&beside));
+                // Rounding hides a small gap, and never makes one.
+                assert!(misses || places > 5, "{places} {way}");
+                assert!(!misses || places < 17, "{places} {way}");
+            }
+        }
+        assert!(!circle.misses(near(&at("1003.1", "-300.7"))));
+        assert!(sure > 20 && unsure > 20, "{sure} {unsure}");
+    }
+
     /// Where a curve is split decides the work charged, so the split points come
     /// from one maths library on every platform.
     #[test]
@@ -2581,6 +2767,7 @@ mod tests {
         let mut axis = Axis {
             frame: Frame::new(&[n("0"), n("0"), n("1")]).unwrap(),
             table: Table::default(),
+            levels: Levels::default(),
             roles: BTreeMap::new(),
         };
         let mut dec = Decider::default();

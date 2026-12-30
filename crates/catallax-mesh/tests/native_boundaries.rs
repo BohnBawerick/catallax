@@ -184,6 +184,8 @@ fn an_open_sheet_is_drawn_and_saved_as_one() {
         let import =
             tolerant::admission::import_step(&bytes, &sha256_hex(&bytes), Default::default(), dec)
                 .unwrap();
+        let opened = tolerant::opened::OpenedStep::of_native(import);
+        let import = opened.tolerant_admission().unwrap();
         let [sheet] = import.bodies() else {
             panic!("{} bodies", import.bodies().len());
         };
@@ -193,13 +195,14 @@ fn an_open_sheet_is_drawn_and_saved_as_one() {
             angular_deviation: None,
             max_vertices: 2_000,
         };
-        let preview = drawing::of_opened(&import, 0, &options, dec).unwrap();
+        let preview = drawing::of_opened(import, 0, &options, dec).unwrap();
         assert!(preview.omitted.is_empty());
         assert_eq!(preview.faces.len(), 5);
         // The volume between the sheet and the origin, a corner of the box, is
         // two thirds of the box: the lid has the last third.
         assert!((volume(&preview) - 160.0).abs() < 1e-6);
-        bytes = import.export_body(0, dec).unwrap().into_bytes();
+        let written = tolerant::edit::write_opened(&opened, 0, dec);
+        bytes = written.unwrap().bytes;
     }
 }
 

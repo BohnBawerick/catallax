@@ -344,6 +344,18 @@ impl Trace {
             Self::Fit(s) => s.at(t).0,
         }
     }
+    /// The straight path over the range of its edge, with an end at each end of it.
+    /// OpenCASCADE takes some arcs a turn before their range, and has an endless line
+    /// a turn away there; beside a spline it drops one.
+    fn over(&self, [low, high]: [f64; 2]) -> Spline<2> {
+        Spline {
+            degree: 1,
+            knots: vec![low, low, high, high],
+            controls: vec![self.at(low), self.at(high)],
+            weights: None,
+            kept: Default::default(),
+        }
+    }
 }
 
 /// A face's surface as it is written. A ball's poles stand away from the
@@ -358,12 +370,12 @@ pub(crate) fn surface_of(solid: &Solid, face: usize) -> Surface {
 /// [`surface_of`], and where a part of a ball has no two opposite points
 /// that far from its edges, with its poles as far off as they can be.
 pub(crate) fn surface_written(solid: &Solid, face: usize) -> Surface {
-    framed_at(solid, face, 0.05)
+    super::outline::off_first_line(solid, face, framed_at(solid, face, 0.05))
 }
 
 /// The least sine of the angle between a ball's pole and the edges of a face
 /// written on it: 17 degrees.
-const CLEAR: f64 = 0.3;
+pub(super) const CLEAR: f64 = 0.3;
 
 fn framed_at(solid: &Solid, face: usize, least: f64) -> Surface {
     let f = &solid.faces[face];
@@ -528,9 +540,22 @@ fn as_written(s: &Surface) -> Surface {
 /// and so how close two places of the face are that the path takes for one.
 pub(super) const CLOSE: f64 = 1e-6;
 
+/// How near a path of a STEP file is brought to its edge where halving does it: a reader
+/// that mends nothing, as OpenCASCADE's plain one, drops a path 1e-7 mm from its edge.
+const FINER: f64 = 5e-8;
+
+/// How far in space a seam's path may stay from the one beside it at a loose corner.
+/// OpenCASCADE reads a plate right with 2.7e-6 mm there, and not a rod with 0.0024 mm.
+const SEAM_LOOSE: f64 = 1e-5;
+
+/// How many rounds of halving try for [`FINER`]. A stretch still off by then ends
+/// beside a pole or over a crease, and is held to [`CLOSE`].
+const FINE: usize = 16;
+
 /// The parameters of an edge's points on a face, as one unbroken path that
 /// goes on from `last`. `seam` says that the face uses the edge twice, and
-/// `beside` how far the face's seams are from the borders of its patch.
+/// `beside` how far the face's seams are from the borders of its patch. The path is
+/// brought `fine` near the edge where halving does it.
 #[allow(clippy::too_many_arguments)]
 fn trace(
     surface: &Surface,
@@ -539,6 +564,7 @@ fn trace(
     last: Option<Uv>,
     round: Option<Round>,
     left: V,
+    fine: f64,
     dec: &mut Decider,
 ) -> Result<Trace, Refusal> {
     let e = &solid.edges[u.edge];
@@ -991,7 +1017,8 @@ fn trace(
                     (0..2).any(|i| wrap[i].is_some_and(|w| (uv[i] - foot[i]).abs() > 0.5 * w));
                 let at = surface.point(uv);
                 turned
-                    || dist(at, surface.point(foot)) > CLOSE && dist(at, e.curve.point(t)) > reach
+                    || dist(at, surface.point(foot)) > if round < FINE { fine } else { CLOSE }
+                        && dist(at, e.curve.point(t)) > reach
             });
             if off {
                 let (t, seed) = between(0.5);
@@ -1214,6 +1241,10 @@ fn nearest(path: &[(f64, Uv)], t: f64) -> Option<Uv> {
 
 /// Puts the start of every arc in the first turn and away from its ends, where
 /// a reader finds the same parameter from the vertex.
+///
+/// A whole circle starts at its corner. OpenCASCADE takes one from its curve's own start,
+/// wherever the corner is, and its path on a wall then starts away from the seam. Its
+/// repair moves the path. Read without that, eight of ten such files were not valid.
 fn in_first_turn(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     for e in &mut out.edges {
@@ -1223,6 +1254,21 @@ fn in_first_turn(solid: &Solid) -> Solid {
         let turn = std::f64::consts::TAU;
         let start = e.range[0].rem_euclid(turn);
         let span = e.range[1] - e.range[0];
+        // An edge back to its own corner goes all the way round, however loose the corner
+        // makes its two ends.
+        if e.ends[0] == e.ends[1] && span > 0.5 * turn && e.curve.radius().is_some() {
+            // A start that is there but for its last digits stays, so that a file written
+            // again has the same circle.
+            let away = |t: f64| unit(sub(e.curve.point(t), f.o));
+            if start.min(turn - start) > 1e-12
+                && let [Some(x), Some(y)] = [away(start), away(start + 0.25 * turn)]
+            {
+                let f = Frame { x, y, ..*f };
+                e.curve = std::sync::Arc::new(Curve::Ellipse { f, a: *a, b: *b });
+            }
+            e.range = [0.0, turn];
+            continue;
+        }
         if start > 1e-6 && start < turn - 1e-6 || start.abs() <= 0.0 {
             e.range = [start, start + span];
             continue;
@@ -1411,6 +1457,21 @@ pub(crate) fn ready(
     // A part that was opened and not cut may have such an edge too.
     let mut solid = solid.clone();
     solid.part_closed();
+    // A lone corner inside a face marks the tip of a cone or the pole of a turned or a
+    // spline surface. On a smooth surface it says nothing, and a reader that works in
+    // the parameters takes it for a second boundary.
+    for face in &mut solid.faces {
+        let smooth = matches!(
+            &*face.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder { .. }
+                | Surface::Sphere { .. }
+                | Surface::Torus { .. }
+        );
+        if smooth && !face.loops.is_empty() {
+            face.points.clear();
+        }
+    }
     // A reader that works in the parameters of a surface is given every
     // boundary closed there.
     let faces = solid.faces.len();
@@ -1421,7 +1482,53 @@ pub(crate) fn ready(
         // sheets that touch there.
         solid.part_vertices();
     }
+    if tips {
+        super::outline::unseam_whole(&mut solid);
+        from_poles(&mut solid);
+    }
+    // A seam that was taken away or cut anew leaves its edge and its corners behind.
+    solid.compact();
     Ok((in_first_turn(&solid), sources))
+}
+
+/// Turns each seam that ends at a pole of its face so that the use listed last
+/// ([`listed`]) leaves the pole.
+///
+/// OpenCASCADE's reader adds the edge of no length that a face has at a pole only between
+/// two uses that follow each other in the list, not from the last to the first. A pointed
+/// cone, a dome, a spline ball and the pointed end of a drilled hole were each valid with
+/// nothing repaired so, and in no other listing.
+fn from_poles(solid: &mut Solid) {
+    for i in 0..solid.faces.len() {
+        let mut uses: Vec<usize> = (solid.faces[i].loops.iter().flatten())
+            .map(|u| u.edge)
+            .collect();
+        uses.sort_unstable();
+        let seams: Vec<usize> = (uses.windows(2))
+            .filter(|two| two[0] == two[1])
+            .map(|two| two[0])
+            .collect();
+        if seams.is_empty() {
+            continue;
+        }
+        let written = surface_written(solid, i);
+        let to_pole = [!solid.faces[i].same, solid.faces[i].same];
+        for edge in seams {
+            let e = &mut solid.edges[edge];
+            let [low, high] = e.range;
+            if [low, high].map(|t| pole_at(&written, e.curve.point(t))) != to_pole {
+                continue;
+            }
+            e.curve = std::sync::Arc::new(e.curve.reversed());
+            e.range = [-high, -low];
+            e.ends.reverse();
+            for u in &mut solid.faces[i].loops.iter_mut().flatten() {
+                if u.edge == edge {
+                    u.forward = !u.forward;
+                }
+            }
+        }
+    }
 }
 
 fn sub2(a: Uv, b: Uv) -> Uv {
@@ -1466,13 +1573,37 @@ fn beside_border(solid: &Solid, i: usize, written: &Surface) -> f64 {
     far
 }
 
+/// The greatest stretch of a face's surface along each parameter, over the window that the
+/// check of the written file has it over ([`super::gate::greatest_stretch`]).
+fn stretch_of(written: &Surface, solid: &Solid, traces: &[Vec<(usize, Trace)>]) -> Uv {
+    let limits = match written {
+        Surface::Patch(patch) => patch.domain().map(Some),
+        Surface::Revolution { range, .. } => [None, Some(*range)],
+        _ => [None; 2],
+    };
+    let places = || {
+        (traces.iter().flatten()).flat_map(|(edge, path)| {
+            let [low, high] = solid.edges[*edge].range;
+            (0..=8).map(move |k| path.at(low + (high - low) * f64::from(k) / 8.0))
+        })
+    };
+    let end = |i: usize, high: bool| match limits[i] {
+        Some(range) => range[usize::from(high)],
+        None if high => places().map(|uv| uv[i]).fold(f64::NEG_INFINITY, f64::max),
+        None => places().map(|uv| uv[i]).fold(f64::INFINITY, f64::min),
+    };
+    let [low, high] = [false, true].map(|high| [end(0, high), end(1, high)]);
+    super::gate::greatest_stretch(low, high, |uv| written.point(uv))
+}
+
 /// The path of every use of a face in the parameters of its surface as it is
-/// written, for each of its boundaries.
+/// written, for each of its boundaries, brought `fine` near the edges.
 pub(crate) fn paths(
     solid: &Solid,
     read: &Read<'_>,
     i: usize,
     written: &Surface,
+    fine: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Vec<(usize, Trace)>>, Refusal> {
     let face = &solid.faces[i];
@@ -1550,7 +1681,16 @@ pub(crate) fn paths(
             };
             let uses = face.loops.iter().flatten().filter(|v| v.edge == u.edge);
             let seam = uses.count() > 1;
-            let path = trace(written, solid, (*u, seam, beside), told, round, left, dec)?;
+            let path = trace(
+                written,
+                solid,
+                (*u, seam, beside),
+                told,
+                round,
+                left,
+                fine,
+                dec,
+            )?;
             let end = if u.forward { e.range[1] } else { e.range[0] };
             last = Some(path.at(end));
             before = Some((u.edge, path.at(e.middle())));
@@ -1566,12 +1706,16 @@ pub(crate) fn paths(
     // part is above or below nothing before it looks at the second, and
     // then takes the wrong one of a seam's two sides.
     let turns = written.periods();
-    for (_, path) in traces.iter_mut().flatten() {
+    for (edge, path) in traces.iter_mut().flatten() {
+        let e = &solid.edges[*edge];
+        let middle = path.at(e.middle());
         if let Trace::Line { o, d } = path {
             let size = d[0].abs().max(d[1].abs());
-            for x in d.iter_mut() {
-                if x.abs() <= 1e-9 * size {
-                    *x = 0.0;
+            for axis in 0..2 {
+                // It stays where the edge is, however far along its line that is.
+                if d[axis].abs() <= 1e-9 * size {
+                    d[axis] = 0.0;
+                    o[axis] = middle[axis];
                 }
             }
             // A line along the surface's own first line, or a whole turn
@@ -1579,12 +1723,15 @@ pub(crate) fn paths(
             // lies inside the surface's own turn where it is, and a last
             // digit below nothing is outside.
             for axis in 0..2 {
-                if let Some(turn) = turns[axis]
-                    && d[axis].abs() <= 0.0
-                {
-                    let whole = (o[axis] / turn).round() * turn;
-                    if (o[axis] - whole).abs() <= 1e-9 * turn {
-                        o[axis] = whole;
+                let Some(turn) = turns[axis] else { continue };
+                let still = d[axis].abs() <= 0.0;
+                let least = if still { 1e-9 } else { 1e-14 };
+                for t in e.range {
+                    let at = o[axis] + d[axis] * t;
+                    let whole = (at / turn).round() * turn;
+                    if (at - whole).abs() <= least * turn {
+                        o[axis] = if still { whole } else { o[axis] + whole - at };
+                        break;
                     }
                 }
             }
@@ -1650,6 +1797,7 @@ pub(crate) fn paths(
         uses.filter(|v| v.edge == u.edge).count() > 1
     };
     let mut settled_ends: Vec<(usize, bool)> = Vec::new();
+    let mut stretch: Option<Uv> = None;
     let corners = |r: usize| (0..face.loops[r].len()).map(move |k| (r, k));
     let all: Vec<(usize, usize)> = (0..face.loops.len()).flat_map(corners).collect();
     for seams_first in [true, false] {
@@ -1696,7 +1844,23 @@ pub(crate) fn paths(
             // off its edges the two end as far apart as the corner is
             // loose, and a short edge's path, moved that far at its end,
             // folded back on itself.
-            let one_place = dist(written.point(a), written.point(far)) <= 2.0 * CLOSE;
+            let apart = dist(written.point(a), written.point(far));
+            let one_place = apart <= 2.0 * CLOSE;
+            // Where a reader takes the two ends for one place as they are, both paths
+            // stay with their edges: OpenCASCADE drops a path that leaves its edge. A
+            // seam still meets the path beside it, unless the two are as good as met.
+            let seamed = seam(first) || seam(last);
+            if !one_place && (!seamed || apart <= SEAM_LOOSE) {
+                let corner = solid.vertices[solid.run(first)[0]].p;
+                let off = |u: Use, t: f64| dist(solid.edges[u.edge].curve.point(t), corner);
+                let [u, v] = *stretch.get_or_insert_with(|| stretch_of(written, solid, &traces));
+                let long = (a[0] - b[0]).hypot(a[1] - b[1]) * u.min(v);
+                let width = off(last, end).max(off(first, start));
+                let closes = (0..2).any(|i| wide(i).is_some());
+                if !closes || long * super::gate::corner_share(is_round(written)) <= width {
+                    continue;
+                }
+            }
             let room = |s: &Spline<2>, end: usize, to: Uv| {
                 let n = s.controls.len();
                 if one_place {
@@ -1801,7 +1965,7 @@ pub(crate) fn paths(
 }
 
 /// Writes the solid's shells as solids of one part, each void in the solid
-/// round it.
+/// round it, or a sheet's as one surface model.
 pub(crate) fn step(solid: &Solid, patches: Patches, dec: &mut Decider) -> Result<Written, Refusal> {
     let (mut solid, sources) = ready(solid, true, dec)?;
     let longer = patches == Patches::Longer && lengthen(&mut solid, dec)?;
@@ -1820,7 +1984,11 @@ pub(super) fn rounding(solid: &Solid) -> f64 {
 /// The text of a solid that is ready to be written. Which faces its own are parts of is not said.
 fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     let shells = solid.shells();
-    let outers = lumps(solid, &shells, dec)?;
+    let outers = if solid.sheet {
+        Vec::new()
+    } else {
+        lumps(solid, &shells, dec)?
+    };
     let rounding = rounding(solid);
     let tolerance = solid.tolerance() + rounding;
     let moved = solid.moved();
@@ -1872,11 +2040,11 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         if matches!(written, Surface::Plane(_)) {
             continue;
         }
-        let traces = paths(solid, &read, i, &written, dec)?;
+        let traces = paths(solid, &read, i, &written, FINER, dec)?;
         let uses = face.loops.iter().flatten();
         for (u, (edge, path)) in uses.zip(traces.iter().flatten()) {
             let curve = match path {
-                Trace::Line { o, d } => out.line(o, d),
+                Trace::Line { .. } => out.spline(&path.over(solid.edges[*edge].range)),
                 Trace::Fit(s) => out.spline(s),
             };
             let shape = out.add(&format!(
@@ -1985,14 +2153,27 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
         )));
     }
     let shell = |out: &mut Text, i: usize| {
-        let faces: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
-        out.add(&format!("CLOSED_SHELL('',{})", ids(&faces)))
+        let own: Vec<u64> = shells[i].iter().map(|f| faces[*f]).collect();
+        let kind = if solid.sheet && !solid.closes(&shells[i]) {
+            "OPEN_SHELL"
+        } else {
+            "CLOSED_SHELL"
+        };
+        out.add(&format!("{kind}('',{})", ids(&own)))
     };
+    let [name, product] = names(&solid.name);
     let mut solids = Vec::new();
+    if solid.sheet {
+        let shells: Vec<u64> = (0..shells.len()).map(|i| shell(&mut out, i)).collect();
+        solids.push(out.add(&format!(
+            "SHELL_BASED_SURFACE_MODEL({name},{})",
+            ids(&shells)
+        )));
+    }
     for (outer, inner) in &outers {
         let whole = shell(&mut out, *outer);
         if inner.is_empty() {
-            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP('',#{whole})")));
+            solids.push(out.add(&format!("MANIFOLD_SOLID_BREP({name},#{whole})")));
         } else {
             let inner: Vec<u64> = inner
                 .iter()
@@ -2001,19 +2182,21 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
                     out.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
                 })
                 .collect();
-            solids.push(out.add(&format!("BREP_WITH_VOIDS('',#{whole},{})", ids(&inner))));
+            solids.push(out.add(&format!("BREP_WITH_VOIDS({name},#{whole},{})", ids(&inner))));
         }
     }
-    let shape = out.add(&format!(
-        "ADVANCED_BREP_SHAPE_REPRESENTATION('',{},#{context})",
-        ids(&solids)
-    ));
+    let kind = if solid.sheet {
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+    } else {
+        "ADVANCED_BREP_SHAPE_REPRESENTATION"
+    };
+    let shape = out.add(&format!("{kind}('',{},#{context})", ids(&solids)));
     let app = out.add("APPLICATION_CONTEXT('managed model based 3d engineering')");
     out.add(&format!(
         "APPLICATION_PROTOCOL_DEFINITION('international standard','ap242_managed_model_based_3d_engineering_mim_lf',2020,#{app})"
     ));
     let mechanical = out.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = out.add(&format!("PRODUCT('part','part','',(#{mechanical}))"));
+    let product = out.add(&format!("PRODUCT({product},{product},'',(#{mechanical}))"));
     let formation = out.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
     let design = out.add(&format!(
         "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
@@ -2035,7 +2218,20 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
     })
 }
 
-/// Whether a point is where a surface's angle has no value.
+/// The names of a body's solid and of its product as strings of the file. The one stands
+/// in for the other, and a product has to have a name.
+fn names(name: &super::solid::Name) -> [String; 2] {
+    let first = |own: &str, other: &str, last: &str| {
+        let found = [own, other, last].into_iter().find(|text| !text.is_empty());
+        let text = crate::assembly::encode(found.unwrap_or_default());
+        format!("'{}'", text.replace('\'', "''"))
+    };
+    [
+        first(&name.solid, &name.product, ""),
+        first(&name.product, &name.solid, "part"),
+    ]
+}
+
 /// The boundaries of a face in the order they are listed in the file, each
 /// with its place among the face's boundaries.
 ///
@@ -2054,24 +2250,8 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 /// question again and puts the other listing right, so with the repair both
 /// listings of those faces read valid.
 ///
-/// A turned surface is another matter, and not understood. With the repair
-/// its face reads valid only where the use that goes against the seam is
-/// listed last (six turned faces, every listing: valid for that order and
-/// for no other), which is the order the plain reading has wrong on the
-/// other surfaces. So a face on a turned surface is listed that way, as measured
-/// with the reader people have, and a plain reading of such a face is not held
-/// to anything. "What is left" in docs/evidence/tolerant-parts.md has this.
-///
-/// A face on a spline surface is listed as one on a cylinder is, unless its seam
-/// ends at a pole. Of 82 files of such faces with the use that goes against the seam last,
-/// 32 read valid only with the repair; listed as here they read valid without it too,
-/// and all 82 read the same with it (a twisted rod is one).
-///
-/// A ball's face has no seam that ends at a pole: there that reader has
-/// nothing to put the curve of a use that leaves the pole by, and it read
-/// such faces as other parts of the ball. A ball's face is written with its
-/// poles off it ([`surface_of`]), in three parts where it must be
-/// ([`super::outline::close`]).
+/// Faces on turned and on spline surfaces are listed as one on a cylinder is. Where a seam
+/// ends at a pole the listing alone does not do it, and [`from_poles`] turns the seam.
 ///
 /// So each boundary is listed from a use that leaves every seam of it in
 /// its order, and of two boundaries that share a seam the one with the later
@@ -2080,29 +2260,6 @@ fn spelled(solid: &Solid, dec: &mut Decider) -> Result<Written, Refusal> {
 fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
     let face = &solid.faces[at];
     let written = surface_written(solid, at);
-    let ends_at_pole = |edge: usize| {
-        let e = &solid.edges[edge];
-        (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
-    };
-    // Whether the use of a seam that is listed last goes the seam's way.
-    let onward = |edge: usize| match written {
-        // A seam that ends in a tip leaves that reader no angle there, and its repair
-        // does not put the other listing right. There the use that goes the seam's way
-        // is listed last whichever way the face looks: of the pointed cones hollowed at
-        // every number of digits, all read valid so and those that look inward never
-        // the other way.
-        Surface::Cone { .. } if ends_at_pole(edge) => true,
-        // At a pole of a spline surface the other one is, whichever way the face looks.
-        // Listed the other way, a spline ball cut through its pole was read as the cap
-        // that was cut off, and so was its mirror image.
-        Surface::Patch(_) if ends_at_pole(edge) => false,
-        Surface::Cylinder { .. }
-        | Surface::Cone { .. }
-        | Surface::Sphere { .. }
-        | Surface::Torus { .. }
-        | Surface::Patch(_) => face.same,
-        _ => !face.same,
-    };
     let mut rows: Vec<(usize, Vec<Use>)> = face.loops.iter().cloned().enumerate().collect();
     // Each edge used twice: where its use that must come later is, and where
     // the other is.
@@ -2114,10 +2271,10 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
                 seen.entry(u.edge).or_default().push((r, k, u.forward));
             }
         }
-        seen.into_iter()
-            .filter_map(|(edge, uses)| match uses[..] {
+        seen.into_values()
+            .filter_map(|uses| match uses[..] {
                 [a, b] if a.2 != b.2 => {
-                    let (late, early) = if a.2 == onward(edge) { (a, b) } else { (b, a) };
+                    let (late, early) = if a.2 == face.same { (a, b) } else { (b, a) };
                     Some([(early.0, early.1), (late.0, late.1)])
                 }
                 _ => None,
@@ -2139,11 +2296,22 @@ fn listed(solid: &Solid, at: usize) -> Vec<(usize, Vec<Use>)> {
             .map(|[early, late]| [early.1, late.1])
             .collect();
         let count = row.len();
-        let start = (0..count).find(|start| {
+        let mut starts = (0..count).filter(|start| {
             own.iter().all(|[early, late]| {
                 (early + count - start) % count < (late + count - start) % count
             })
         });
+        // Where a seam ends at a pole its later use is the last of the list, if that can
+        // be: the pointed end of a drilled hole was valid with nothing repaired so, and
+        // not with its rim at the end.
+        let ends_so = |start: &usize| {
+            let last = (start + count - 1) % count;
+            (own.iter()).any(|[_, late]| *late == last) && {
+                let e = &solid.edges[row[last].edge];
+                (e.range.iter()).any(|t| pole_at(&written, e.curve.point(*t)))
+            }
+        };
+        let start = starts.clone().find(ends_so).or_else(|| starts.next());
         if let Some(start) = start {
             row.rotate_left(start);
         }
@@ -2191,10 +2359,72 @@ pub(crate) fn outer_loop(solid: &Solid, face: usize) -> Option<usize> {
     best.map(|b| b.1)
 }
 
+/// Whether a surface is a cylinder, a cone, a ball or a ring.
+pub(super) fn is_round(surface: &Surface) -> bool {
+    matches!(
+        surface,
+        Surface::Cylinder { .. }
+            | Surface::Cone { .. }
+            | Surface::Sphere { .. }
+            | Surface::Torus { .. }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::solid::{Edge, Face, Vertex};
     use super::*;
+
+    /// A whole circle has its corner at its own start in the file, and keeps the way it
+    /// goes. An arc, and an ellipse that is no circle, keep their curves.
+    #[test]
+    fn a_whole_circle_starts_at_its_corner() {
+        let turn = std::f64::consts::TAU;
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], None).unwrap();
+        let solid = |b: f64, start: f64, span: f64| {
+            let curve = Curve::Ellipse { f, a: 5.0, b };
+            let corner = |t: f64| Vertex {
+                p: curve.point(t),
+                tol: 1e-7,
+            };
+            Solid {
+                vertices: vec![corner(start), corner(start + span)],
+                edges: vec![Edge {
+                    ends: if span < turn { [0, 1] } else { [0, 0] },
+                    range: [start, start + span],
+                    tol: 1e-7,
+                    curve: std::sync::Arc::new(curve),
+                }],
+                ..Solid::default()
+            }
+        };
+        for start in [
+            0.0,
+            1e-9,
+            1.0,
+            0.75 * turn,
+            0.75 * turn - 3.0 * turn,
+            turn - 1e-9,
+        ] {
+            let (own, put) = (
+                solid(5.0, start, turn),
+                in_first_turn(&solid(5.0, start, turn)),
+            );
+            assert_eq!(put.edges[0].range, [0.0, turn], "{start}");
+            for part in [0.0, 0.1, 0.5, 0.9] {
+                let [a, b] = [(&own, start), (&put, 0.0)]
+                    .map(|(s, from)| s.edges[0].curve.point(from + part * turn));
+                assert!(dist(a, b) < 1e-13 * 100.0, "{start} {part}: {a:?} {b:?}");
+            }
+            let again = in_first_turn(&put);
+            assert_eq!(*again.edges[0].curve, *put.edges[0].curve, "{start}");
+        }
+        for (b, span) in [(5.0, 1.0), (4.0, turn)] {
+            let (own, put) = (solid(b, 1.0, span), in_first_turn(&solid(b, 1.0, span)));
+            assert_eq!(put.edges[0].range, own.edges[0].range);
+            assert_eq!(*put.edges[0].curve, *own.edges[0].curve);
+        }
+    }
 
     /// A square face whose one edge is loose and lies past the side of its patch, as in
     /// public part 00000866. The patch is written long enough to hold it.
@@ -2269,6 +2499,76 @@ mod tests {
         assert!(differs.is_none(), "{differs:?}");
     }
 
+    /// The seam of a pointed cone is listed last where it leaves the tip, for a face that
+    /// looks out and for one that looks in, whichever way the seam was drawn.
+    #[test]
+    fn the_use_of_a_seam_that_leaves_a_pole_is_listed_last() {
+        let f = Frame::new([0.0; 3], [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
+        let (rim, tip) = ([5.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        let long = dist(rim, tip);
+        for (same, up) in [(true, true), (true, false), (false, true), (false, false)] {
+            let line = Curve::Line {
+                o: rim,
+                d: unit(sub(tip, rim)).unwrap(),
+            };
+            let (line, range, ends) = if up {
+                (line, [0.0, long], [0, 1])
+            } else {
+                (line.reversed(), [-long, 0.0], [1, 0])
+            };
+            let edge = |curve, range, ends| Edge {
+                curve: std::sync::Arc::new(curve),
+                range,
+                ends,
+                tol: 1e-7,
+            };
+            // Once round the rim, up the seam and down it, and the other way round for
+            // the face that looks in.
+            let turn = [0.0, std::f64::consts::TAU];
+            let used = |edge, forward| Use { edge, forward };
+            let mut row = vec![used(0, true), used(1, up), used(1, !up)];
+            if !same {
+                row.reverse();
+                row.iter_mut().for_each(|u| u.forward = !u.forward);
+            }
+            let mut solid = Solid {
+                vertices: [rim, tip].map(|p| Vertex { p, tol: 1e-7 }).to_vec(),
+                edges: vec![
+                    edge(Curve::circle(f, 5.0), turn, [0, 0]),
+                    edge(line, range, ends),
+                ],
+                faces: vec![Face {
+                    surface: std::sync::Arc::new(Surface::Cone {
+                        f,
+                        r: 5.0,
+                        slope: -0.5,
+                    }),
+                    same,
+                    loops: vec![row],
+                    points: Vec::new(),
+                    origins: Vec::new(),
+                    tol: 0.0,
+                    moved: 0.0,
+                    body: 0,
+                }],
+                ..Solid::default()
+            };
+            from_poles(&mut solid);
+            let e = &solid.edges[1];
+            for (t, end) in e.range.into_iter().zip(e.ends) {
+                assert!(dist(e.curve.point(t), solid.vertices[end].p) < 1e-13);
+            }
+            let rows = listed(&solid, 0);
+            let row = &rows[0].1;
+            let last = row[2];
+            assert_eq!((last.edge, last.forward), (1, same), "{same} {up}");
+            assert_eq!(solid.run(last), [1, 0], "{same} {up}");
+            for k in 0..3 {
+                assert_eq!(solid.run(row[k])[1], solid.run(row[(k + 1) % 3])[0]);
+            }
+        }
+    }
+
     /// A ball of 10 mm is cut by a plane that goes by its pole. The path of the circle
     /// goes round the pole where the circle does, or there is none: one side bounds the
     /// cap, the other all the rest.
@@ -2311,6 +2611,7 @@ mod tests {
                 None,
                 None,
                 left,
+                FINER,
                 &mut Decider::default(),
             )
         };

@@ -246,13 +246,17 @@ impl Kept {
         }
     }
 
-    /// Whether every body of the file reads back as a solid, with a side to each face.
-    fn solid(&self) -> bool {
+    /// Whether every body of the file reads back as `solid` is, a solid or a sheet, with a
+    /// side to each face.
+    fn is_as(&self, solid: &Solid) -> bool {
+        let kind = if solid.sheet {
+            BodyKind::Surface
+        } else {
+            BodyKind::Solid
+        };
         let of = |index: usize| match self.opened.body(index) {
-            Some(BodyView::Certified { model, body }) => model.body(body).kind == BodyKind::Solid,
-            Some(BodyView::Tolerant { import, body }) => {
-                import.bodies()[body].kind() == BodyKind::Solid
-            }
+            Some(BodyView::Certified { model, body }) => model.body(body).kind == kind,
+            Some(BodyView::Tolerant { import, body }) => import.bodies()[body].kind() == kind,
             _ => false,
         };
         (0..self.opened.bodies().len())
@@ -861,7 +865,7 @@ const SEAM_ON: f64 = 1e-10;
 
 /// How wide a corner is taken to be at the least: the accuracy the file
 /// states, which "write::step" gives as no less.
-const STATED_CORNER: f64 = 1e-7;
+pub(super) const STATED_CORNER: f64 = 1e-7;
 
 /// What share of a corner's width two curves of a boundary may end apart at
 /// it, by the least of the surface's greatest stretches along its two
@@ -893,6 +897,43 @@ const CORNER_SHARE: f64 = 6.0;
 /// corner 0.0017 mm off its rim has the seam's curve end 0.0017 of the
 /// parameter from the rim's, at a corner 0.0024 wide, and is read right.
 const ROUND_SHARE: f64 = 0.5;
+
+/// The share of [`CORNER_SHARE`] or [`ROUND_SHARE`] that a kind of surface has.
+pub(super) fn corner_share(round: bool) -> f64 {
+    if round { ROUND_SHARE } else { CORNER_SHARE }
+}
+
+/// A surface's greatest stretch along each parameter over a window of them, in
+/// millimetres for one of the parameter.
+pub(super) fn greatest_stretch(
+    low: [f64; 2],
+    high: [f64; 2],
+    mut at: impl FnMut([f64; 2]) -> V,
+) -> [f64; 2] {
+    let mut most = [0.0f64; 2];
+    for i in 0..=4 {
+        for j in 0..=4 {
+            let uv = [
+                low[0] + (high[0] - low[0]) * f64::from(i) / 4.0,
+                low[1] + (high[1] - low[1]) * f64::from(j) / 4.0,
+            ];
+            let p = at(uv);
+            for axis in 0..2 {
+                // Towards the middle, so that no step leaves a surface that ends
+                // where the face does.
+                let inwards = if [i, j][axis] == 4 { -1.0 } else { 1.0 };
+                let step = inwards * 1e-6 * (1.0 + (high[axis] - low[axis]).abs());
+                let mut on = uv;
+                on[axis] += step;
+                let q = at(on);
+                if p.iter().chain(&q).all(|x| x.is_finite()) {
+                    most[axis] = most[axis].max(dist(p, q) / step.abs());
+                }
+            }
+        }
+    }
+    most
+}
 
 /// How far apart in space the places along a way across a surface's
 /// parameters may be, where one curve of a boundary ends at a pole and the
@@ -972,10 +1013,10 @@ const READINGS: usize = 13;
 /// the left of a boundary going the seam's way, and sets the two again at
 /// each use of the seam, so what the use listed last sets is what stands.
 /// Its reading is right with no repair only where that use goes the seam's
-/// way, counting a boundary or a face that is turned round; on a turned surface,
-/// and at a pole of a spline surface, the file is held to the other order, which is
-/// the one that reader's repair leaves valid ("write::listed" has what was measured). A
-/// file listed otherwise is refused. So is a ball's seam that ends at a pole.
+/// way, counting a boundary or a face that is turned round; at a pole of a spline
+/// surface the file is held to the other order, which is the one that reader's repair
+/// leaves valid ("write::listed" has what was measured). A file listed otherwise is
+/// refused.
 ///
 /// The outline must be one that such a reader can only read one way, after
 /// its own repair by whole turns
@@ -1055,7 +1096,6 @@ fn outlines(
         };
         // Whether the last listed use of each edge goes the edge's way, and how
         // often the face uses the edge.
-        let patch = limits.iter().all(Option::is_some);
         let mut closing: BTreeMap<usize, bool> = BTreeMap::new();
         let mut used: BTreeMap<usize, usize> = BTreeMap::new();
         for boundary in &face.loops {
@@ -1160,45 +1200,9 @@ fn outlines(
                                     near(&mut meter)
                                 )));
                             };
-                            // A seam that ends at a pole: half a turn on from
-                            // an end of it is the same point.
-                            let across = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
-                            let half = 0.5 * (p[across] - q[across]).abs();
-                            // Whether the seam ends at a pole: half a turn
-                            // on from its end is the same point.
-                            let mut ends_at_pole = false;
-                            let within = if patch { super::write::POLE } else { allow };
-                            for v in e.vertices {
-                                let end = body.vertices()[v]
-                                    .source
-                                    .point
-                                    .each_ref()
-                                    .map(Rational::to_f64_nearest);
-                                let mut on = surface.project(end, None, &mut meter).uv;
-                                on[across] += half;
-                                if limits[across].is_some_and(|ends| on[across] > ends[1]) {
-                                    on[across] -= 2.0 * half;
-                                }
-                                ends_at_pole |= dist(surface.point(on, &mut meter), end) <= within;
-                            }
-                            // A ball has no axis of its own, and its face is
-                            // written with its poles off it. A seam of a
-                            // ball that ends at a pole is what OpenCASCADE
-                            // read as another part of the ball.
-                            if ends_at_pole && surface.is_ball() {
-                                return Err(failed(format!(
-                                    "a seam of a ball's face ends at a pole, where a reader has nothing to tell its two sides by, near {}",
-                                    near(&mut meter)
-                                )));
-                            }
                             // Whether the use listed last goes the seam's way
                             // ("write::listed").
-                            let onward = if ends_at_pole && (patch || surface.tip().is_some()) {
-                                !patch
-                            } else {
-                                (patch || surface.is_round()) == face.same_sense
-                            };
-                            if closing.get(&usage.edge) != Some(&onward) {
+                            if closing.get(&usage.edge) != Some(&face.same_sense) {
                                 return Err(failed(format!(
                                     "a seam of a face is listed so that a reader may take its two sides for each other near {}",
                                     near(&mut meter)
@@ -1423,29 +1427,7 @@ fn outlines(
                     )
                 }),
             );
-            let mut most = [0.0f64; 2];
-            for i in 0..=4 {
-                for j in 0..=4 {
-                    let uv = [
-                        low[0] + (high[0] - low[0]) * f64::from(i) / 4.0,
-                        low[1] + (high[1] - low[1]) * f64::from(j) / 4.0,
-                    ];
-                    let p = at(uv, &mut meter);
-                    for axis in 0..2 {
-                        // Towards the middle, so that no step leaves a
-                        // surface that ends where the face does.
-                        let inwards = if [i, j][axis] == 4 { -1.0 } else { 1.0 };
-                        let step = inwards * 1e-6 * (1.0 + (high[axis] - low[axis]).abs());
-                        let mut on = uv;
-                        on[axis] += step;
-                        let q = at(on, &mut meter);
-                        if p.iter().chain(&q).all(|x| x.is_finite()) {
-                            most[axis] = most[axis].max(dist(p, q) / step.abs());
-                        }
-                    }
-                }
-            }
-            most
+            greatest_stretch(low, high, |uv| at(uv, &mut meter))
         };
         for (r, path) in paths.iter().enumerate() {
             for k in (READINGS - 1..path.len()).step_by(READINGS) {
@@ -1497,11 +1479,7 @@ fn outlines(
                             <= 0.125 * (inner[0] - own[0]).hypot(inner[1] - own[1])
                 };
                 let fitted = room(next, true, a) || room(c, false, b);
-                let share = if surface.is_round() {
-                    ROUND_SHARE
-                } else {
-                    CORNER_SHARE
-                };
+                let share = corner_share(surface.is_round());
                 // A way across the parameters is a side of them that is one
                 // point: to the last digits, or all of it within the corner,
                 // as where a boundary passes beside a pole more closely than
@@ -1990,6 +1968,7 @@ fn read_bodies(
             import.source().mm_per_unit(),
             import.angles(),
         );
+        let sheet = import.bodies()[body].kind() == BodyKind::Surface;
         let body = import.bodies()[body].definition();
         let mut carriers = PlainReader::new(parsed, scale, angles);
         carriers.swap(std::mem::take(&mut held));
@@ -2004,7 +1983,7 @@ fn read_bodies(
                 .map_err(super::from_import)?;
         held = carriers.swap(Held::default());
         let (mut solid, sources) =
-            super::taken::taken_named(&filled.model, filled.body, &|_| Vec::new(), dec)?;
+            super::taken::taken_named(&filled.model, filled.body, sheet, &|_| Vec::new(), dec)?;
         let named: BTreeMap<_, _> = filled
             .faces
             .iter()
@@ -2042,7 +2021,8 @@ fn read_bodies(
         // A body whose faces are all copied from the one before is as it was.
         let names = body.shells().iter().flat_map(|shell| &shell.faces);
         let mut ids = names.map(|face| entity(&face.name));
-        if !ids.all(|id| id.is_some_and(|id| carried.contains(&id))) {
+        let known = ids.all(|id| id.is_some_and(|id| carried.contains(&id)));
+        if !solid.sheet && !known {
             solid.check_volume(dec)?;
         }
         measured.push(gaps);
@@ -2104,7 +2084,10 @@ fn judge_along(
     let Some(result) = result else {
         return judge_file(inputs, kind, sheet, None, dec);
     };
-    let solid = |found: &(_, Option<Kept>, _)| found.1.as_ref().is_some_and(Kept::solid);
+    let solid = |found: &(_, Option<Kept>, _)| {
+        let kept = found.1.as_ref();
+        kept.is_some_and(|kept| kept.is_as(result))
+    };
     judged_file(result, dec, solid, |file, patches, dec| {
         judge_file(inputs, kind, sheet, Some((&file, patches)), dec)
     })
@@ -2216,7 +2199,8 @@ fn judge_file(
 /// parameters, and lines through every shell and through faces all over it
 /// must find the file where the body is.
 pub(super) fn written(solid: &Solid, dec: &mut Decider) -> Result<Kept, Refusal> {
-    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+    let as_given = |kept: &Kept| kept.is_as(solid);
+    judged_file(solid, dec, as_given, |file, patches, dec| {
         let kept = written_file(solid, &file, dec)?;
         Ok(kept.of(&file, patches))
     })
@@ -2290,7 +2274,8 @@ pub(super) fn moved(
     parts: &[(Arc<Solid>, super::geom::Map)],
     dec: &mut Decider,
 ) -> Result<Kept, Refusal> {
-    judged_file(solid, dec, Kept::solid, |file, patches, dec| {
+    let as_given = |kept: &Kept| kept.is_as(solid);
+    judged_file(solid, dec, as_given, |file, patches, dec| {
         let kept = moved_file(solid, parts, &file, dec)?;
         Ok(kept.of(&file, patches))
     })
@@ -2311,8 +2296,10 @@ fn moved_file(
             file.faces.len()
         )));
     }
-    back.check_closed()
-        .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
+    if !solid.sheet {
+        back.check_closed()
+            .map_err(|why| failed(format!("the written body is not closed: {why}")))?;
+    }
     let stated = crate::recorded::recorded_tolerance(&kept.bytes)
         .map_or(0.0, |recorded| recorded.to_f64_nearest());
     let read = Read::new(&back, dec)?;
@@ -2370,11 +2357,17 @@ fn moved_file(
     for (source, map) in parts {
         let from = Read::new(source, dec)?;
         dec.charge_work(4 + (source.vertices.len() + 4 * source.edges.len()) as u64)?;
+        // The seams of a face that is all of its surface are no edges of the body: the
+        // file may have none ("outline::unseam_whole").
+        let seam = |edge: usize| {
+            let faces = &from.users[edge];
+            (faces.iter()).any(|(face, _)| super::outline::only_seams(source, *face))
+        };
         // Only the corners that edges of its faces end at: a solid may hold
         // others that nothing uses.
         let mut used = vec![false; source.vertices.len()];
         for (edge, e) in source.edges.iter().enumerate() {
-            if from.users[edge].is_empty() {
+            if from.users[edge].is_empty() || seam(edge) {
                 continue;
             }
             for end in e.ends {
@@ -2416,9 +2409,21 @@ fn moved_file(
                 let mut faces: Vec<usize> = Vec::new();
                 for found in boxed {
                     asked += SEARCH;
-                    if read.nearest_on(found, p).gap <= near + back.edges[found].tol {
+                    // A border of a sheet is one in the file.
+                    if read.users[found].len() == from.users[edge].len()
+                        && read.nearest_on(found, p).gap <= near + back.edges[found].tol
+                    {
                         faces.extend(read.users[found].iter().map(|(face, _)| *face));
                     }
+                }
+                if seam(edge) {
+                    let whole = back.faces.iter().enumerate();
+                    faces.extend(whole.filter_map(|(i, face)| {
+                        let on = |face: &super::solid::Face| {
+                            dist(face.surface.point(face.surface.foot(p, None).uv), p) <= near
+                        };
+                        (face.loops.is_empty() && on(face)).then_some(i)
+                    }));
                 }
                 if faces.is_empty() {
                     return Err(lost("an edge", p));
@@ -2448,13 +2453,48 @@ fn moved_file(
         fresh: &all,
     };
     let mut line = |p: V, way: V, dec: &mut Decider| {
-        along_line(&[&own], Kind::Unite, Some(result), p, way, dec).map(|told| told.is_some())
+        let told = if solid.sheet {
+            along_sheet([&own, &read], p, way, dec)?
+        } else {
+            along_line(&[&own], Kind::Unite, Some(result), p, way, dec)?
+        };
+        Ok(told.is_some())
     };
     for shell in back.shells() {
         read_shell(&read, &shell, &mut line, dec)?;
     }
     read.charge(dec)?;
     Ok(kept)
+}
+
+/// Follows a line through a sheet and through what its file holds: it goes through both at
+/// the same places and to the same side. `None` where the line says nothing.
+fn along_sheet(
+    [own, back]: [&Read<'_>; 2],
+    o: V,
+    way: V,
+    dec: &mut Decider,
+) -> Result<Option<()>, Refusal> {
+    let mut passes = Vec::with_capacity(2);
+    for read in [own, back] {
+        let Some(found) = read.passes(o, way, f64::NEG_INFINITY, dec)? else {
+            return Ok(None);
+        };
+        passes.push((read, found));
+    }
+    let [wanted, found] = [&passes[0].1, &passes[1].1];
+    // Passes too near each other to tell apart have no order.
+    if super::check::between(&passes).len() + 1 != wanted.len() {
+        return Ok(None);
+    }
+    let side = |pass: &Pass| pass.lean > 0.0;
+    if !wanted.iter().map(side).eq(found.iter().map(side)) {
+        return Err(failed(format!(
+            "the written sheet is not where the body's is near {}",
+            place(o)
+        )));
+    }
+    Ok(Some(()))
 }
 
 /// How many faces of a body that is judged against itself a line is put

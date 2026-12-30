@@ -1,5 +1,7 @@
 # A closed edge that touches its own face's boundary
 
+The writer that this note measures was replaced on 30 December 2026 by the one writer of solids within a tolerance, [write.rs](../../crates/catallax-import/src/tolerant/edit/write.rs). The files and tests named below as its own are gone, and the figures stay as they were measured.
+
 A plane face can have a hole that is one closed circle, and the outer boundary
 can pass through that circle's only vertex. A countersink whose rim touches the
 edge of its plate does this. Census file `00009392` has it in one of its 147
@@ -24,7 +26,7 @@ back, at the price of the strict raw check on four other files.
 - The exporter writes a closed edge as two halves when another edge of the same
   plane face uses its vertex. Each half has a vertex of its own at either end.
   No other edge is cut. The rule is in
-  [halves.rs](../../crates/catallax-import/src/tolerant/admission/step/halves.rs).
+  `admission/step/halves.rs`.
 - Each half carries its own part of a polygonal trace on the surface beside it.
   Two halves that share one trace round the whole surface are not enough:
   OpenCASCADE's raw builder projects the shared vertex onto the trace, finds
@@ -78,4 +80,4 @@ counted again.
   again as one solid.
 - `a_whole_turn_takes_the_latitude_its_neighbours_meet` and
   `a_polygonal_trace_is_cut_on_itself` in
-  [uv.rs](../../crates/catallax-import/src/tolerant/admission/step/uv.rs).
+  `admission/step/uv.rs`.

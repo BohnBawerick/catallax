@@ -1,6 +1,4 @@
-use super::geometry_source::{
-    Curve, Geometry, ParsedStep, PlacementLink, Surface, Topology, TrimSelect, TrimmingPreference,
-};
+use super::geometry_source::{Curve, Geometry, ParsedStep, PlacementLink, Surface, Topology};
 use catallax_numbers::Decider;
 
 pub fn selected_faces(parsed: &ParsedStep, occurrence: u64) -> (u64, Vec<u64>) {
@@ -33,7 +31,7 @@ pub fn selected_faces(parsed: &ParsedStep, occurrence: u64) -> (u64, Vec<u64>) {
     (*root, faces)
 }
 
-pub fn assert_selected_ellipse(parsed: &ParsedStep, occurrence: u64, numerical: bool) -> u64 {
+pub fn assert_selected_ellipse(parsed: &ParsedStep, occurrence: u64) -> u64 {
     let (root, faces) = selected_faces(parsed, occurrence);
     let mut dec = Decider::default();
     assert_eq!(faces.len(), 3);
@@ -46,7 +44,7 @@ pub fn assert_selected_ellipse(parsed: &ParsedStep, occurrence: u64, numerical: 
                 ..
             } if matches!(
                 parsed.geometry(surface, &mut dec),
-                Ok(Geometry::Surface(Surface::Extrusion(..)))
+                Ok(Geometry::Surface(Surface::BSpline(_)))
             ) =>
             {
                 Some((surface, bounds))
@@ -55,7 +53,7 @@ pub fn assert_selected_ellipse(parsed: &ParsedStep, occurrence: u64, numerical: 
         })
         .collect();
     let [(wall, bounds)] = walls.as_slice() else {
-        panic!("expected one extrusion wall on solid #{root}");
+        panic!("expected one spline wall on solid #{root}");
     };
     let [bound] = bounds.as_slice() else {
         panic!("expected a single wall bound");
@@ -110,25 +108,7 @@ pub fn assert_selected_ellipse(parsed: &ParsedStep, occurrence: u64, numerical: 
             panic!("expected one curve in the pcurve definition");
         };
         let curve = parsed.geometry(*curve, &mut dec).unwrap();
-        if !numerical {
-            assert!(matches!(curve, Geometry::Curve(Curve::BSpline(_))));
-            continue;
-        }
-        let Geometry::Curve(Curve::Trimmed(basis, [lo, hi], true, TrimmingPreference::Parameter)) =
-            curve
-        else {
-            panic!("expected a parameter-trimmed curve on the numerical wall");
-        };
-        assert!(matches!(
-            parsed.geometry(basis, &mut dec).unwrap(),
-            Geometry::Curve(Curve::Line(..))
-        ));
-        let ([TrimSelect::Parameter(lo)], [TrimSelect::Parameter(hi)]) =
-            (lo.as_slice(), hi.as_slice())
-        else {
-            panic!("expected one finite parameter per rim endpoint");
-        };
-        assert!(((hi - lo).to_f64_nearest() - std::f64::consts::TAU).abs() < 1e-12);
+        assert!(matches!(curve, Geometry::Curve(Curve::BSpline(_))));
     }
     assert_eq!(rim_count, 2);
     root

@@ -1535,6 +1535,18 @@ fn one_half_of_a_mirrored_profile_is_the_whole_surface() {
     }
     let aside = SurfaceForm::Revolved(egg([0.5, 0.0, 0.0]), axis, None);
     assert_eq!(aside.half(1e-6, 1.0), None);
+    // Its two sides are no mirror images, and each still ends on the axis.
+    let over = (0.125_f64).asin();
+    for (at, ends) in [
+        (1.0, [TAU - over, TAU + PI + over]),
+        (-1.0, [PI + over, TAU - over]),
+    ] {
+        let side = aside.side(1e-6, at).unwrap();
+        assert!(
+            (0..2).all(|i| (side[i] - ends[i]).abs() < 1e-7),
+            "{side:?} for {ends:?}"
+        );
+    }
 }
 
 /// Beside a pole the way round has next to no width, and one step along it is many

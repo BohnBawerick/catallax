@@ -87,6 +87,28 @@ impl Face {
     }
 }
 
+/// What a body is called. Its solid and its product may have names of their own.
+/// Either is empty where nothing gives it one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Name {
+    pub solid: String,
+    pub product: String,
+}
+
+impl Name {
+    /// One name for the solid and its product.
+    pub fn both(name: &str) -> Self {
+        Self {
+            solid: name.to_owned(),
+            product: name.to_owned(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.solid.is_empty() && self.product.is_empty()
+    }
+}
+
 /// A solid of one or more separate shells.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Solid {
@@ -100,6 +122,11 @@ pub(crate) struct Solid {
     /// Why it is not sure which side of a face is material, where it is not: a file whose
     /// marks do not agree and whose faces could bound more than one solid.
     pub unsure: Option<String>,
+    /// The faces are a sheet and bound no solid, whether or not they close. A sheet is
+    /// only ever read and written: no edit takes one.
+    pub sheet: bool,
+    /// What its file calls it.
+    pub name: Name,
 }
 
 /// Where a point is on a face.
@@ -1303,6 +1330,18 @@ impl Solid {
         }
     }
 
+    /// Whether every edge of a shell is used twice by its faces, once each way.
+    pub fn closes(&self, shell: &[usize]) -> bool {
+        let mut uses: BTreeMap<usize, [usize; 2]> = BTreeMap::new();
+        for used in shell
+            .iter()
+            .flat_map(|face| self.faces[*face].loops.iter().flatten())
+        {
+            uses.entry(used.edge).or_default()[usize::from(used.forward)] += 1;
+        }
+        uses.values().all(|uses| *uses == [1, 1])
+    }
+
     /// Every edge is used twice, once each way, and every loop closes.
     pub fn check_closed(&self) -> Result<(), String> {
         let mut uses = vec![[0usize; 2]; self.edges.len()];
@@ -1436,6 +1475,9 @@ impl Solid {
         if self.unsure.is_none() {
             self.unsure.clone_from(&other.unsure);
         }
+        if self.name.is_empty() {
+            self.name.clone_from(&other.name);
+        }
         self.vertices.extend(other.vertices.iter().copied());
         self.edges.extend(other.edges.iter().map(|edge| Edge {
             ends: edge.ends.map(|end| end + v),
@@ -1468,6 +1510,8 @@ impl Solid {
         Self {
             touches: self.touches.iter().map(|p| map.point(*p)).collect(),
             unsure: self.unsure.clone(),
+            sheet: self.sheet,
+            name: self.name.clone(),
             vertices: self
                 .vertices
                 .iter()

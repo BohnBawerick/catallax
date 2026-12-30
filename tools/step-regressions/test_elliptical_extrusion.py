@@ -10,18 +10,19 @@ import unittest
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve2d
 from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools_WireExplorer
+from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.StepGeom import (StepGeom_Ellipse, StepGeom_SurfaceCurve,
-                          StepGeom_SurfaceOfLinearExtrusion)
+from OCP.StepGeom import StepGeom_BSplineSurface, StepGeom_Ellipse, StepGeom_SurfaceCurve
 from OCP.StepRepr import StepRepr_MappedItem
 from OCP.StepShape import StepShape_ManifoldSolidBrep
 
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED, TopAbs_WIRE
 from OCP.TopoDS import TopoDS
 
-from check_numerical_step import raw_solid, topology, unique, volume
+from check_numerical_step import raw_solid, topology, unique
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,9 +41,10 @@ class EllipticalExtrusion(unittest.TestCase):
         self.assertEqual(sum(isinstance(entity, StepShape_ManifoldSolidBrep)
                              for entity in entities), 1)
         shell = solid.Outer()
+        # The wall is written as the exact rational spline surface, by the ellipse's angle.
         wall, = [face for i in range(1, shell.NbCfsFaces() + 1)
                  if isinstance((face := shell.CfsFacesValue(i)).FaceGeometry(),
-                               StepGeom_SurfaceOfLinearExtrusion)]
+                               StepGeom_BSplineSurface)]
         self.assertEqual(wall.NbBounds(), 1)
         boundary = wall.BoundsValue(1).Bound()
         spans = []
@@ -53,7 +55,7 @@ class EllipticalExtrusion(unittest.TestCase):
             pcurve, = [
                 pc for j in range(1, edge.NbAssociatedGeometry() + 1)
                 if (pc := edge.AssociatedGeometryValue(j).Pcurve()) is not None
-                and isinstance(pc.BasisSurface(), StepGeom_SurfaceOfLinearExtrusion)]
+                and isinstance(pc.BasisSurface(), StepGeom_BSplineSurface)]
             definition = pcurve.ReferenceToCurve()
             self.assertEqual(definition.NbItems(), 1)
             curve = definition.ItemsValue(1)
@@ -145,4 +147,8 @@ class EllipticalExtrusion(unittest.TestCase):
                     counts = topology(shape)
                     self.assertEqual((counts['solids'], counts['faces']), (1, 3))
                     # Authored ellipse semiaxes are 1 and 0.5 mm, and the height is 3 mm.
-                    self.assertAlmostEqual(volume(shape), 1.5 * pi, delta=1e-7)
+                    # Integrated until it settles: with its fixed number of places OpenCASCADE
+                    # reads the rational wall 0.8 % off.
+                    found = GProp_GProps()
+                    BRepGProp.VolumeProperties_s(shape, found, 1e-9)
+                    self.assertAlmostEqual(found.Mass(), 1.5 * pi, delta=1e-7)

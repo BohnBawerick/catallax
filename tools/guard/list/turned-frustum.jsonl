@@ -1,4 +1,4 @@
-{"part":"turned-frustum","step":"open","file":"tools/guard/parts/turned-frustum.step","chord":"0.00094","seconds":5,"cpu":0.9,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"approx","solids":1,"volume":65.97344572538569,"within":1.0597035047521018e-05,"file":65.97475214},"truth":65.97475214,"truth_by":"occt"}
+{"part":"turned-frustum","step":"open","file":"tools/guard/parts/turned-frustum.step","chord":"0.00094","seconds":5,"cpu":0.9,"answer":{"closed":"closed","is":"approx","read":true,"reopen":"exact","solids":1,"volume":65.97344572538569,"within":1.059703504744608e-05,"file":65.97344573},"truth":65.97475214,"truth_by":"occt"}
 
 {"part":"turned-frustum","step":"cut","do":[{"id":"tool","op":"block","pose":{"rotation":["1","0","0","0"],"translation":["0.72","0.72","2.48"]},"size":["3","3","2"]},{"id":"cut","kind":"subtract","op":"boolean","target":"part","tool":"tool"}],"answer":{"closed":"closed","is":"approx","reopen":"approx","solids":1,"volume":65.14666149235171,"within":1.4284997661710415e-05,"file":65.14666147},"truth":65.14743348,"truth_by":"occt"}
 
@@ -8,7 +8,7 @@
 
 {"part":"turned-frustum","step":"mirror","do":[{"id":"mirror","op":"mirror","body":"part","plane":{"point":["1","0","0"],"normal":["1","0","0"]},"keep_original":false}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":65.97344572538569,"within":1.0597130789283004e-05,"file":65.97344573},"truth":65.97475214,"truth_by":"occt"}
 
-{"part":"turned-frustum","step":"move","do":{"body":0,"by":"0.19","face":"#29"},"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":71.47416716579367,"within":1.1177865749622802e-05,"file":71.47416717},"truth":71.4755793,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"turned-frustum","step":"move","do":{"body":0,"by":"0.19","face":"#29"},"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":71.47416716579362,"within":1.1177865727534734e-05,"file":71.47416717},"truth":71.4755793,"truth_by":"occt"}
 
 {"part":"turned-frustum","step":"round","do":[{"body":"part","edges":[{"between":[{"role":{"imported":{"key":"#29"}},"step":"part"},{"role":{"imported":{"key":"#49"}},"step":"part"}]}],"id":"round","op":"fillet","radius":"0.16"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":65.74837482439868,"within":1.0279133951726306e-05,"file":65.74837483},"truth":65.74969605,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
 
@@ -20,4 +20,4 @@
 
 {"part":"turned-frustum","step":"wall3","do":[{"id":"wall","op":"offset","body":"part","distance":"1"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":202.36280439963565,"within":2.0137728304456556e-05,"file":202.3628044},"truth":202.3651185,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
 
-{"part":"turned-frustum","step":"wall4","do":[{"id":"wall","op":"offset","body":"part","distance":"-1"}],"answer":{"closed":"closed","is":"approx","reopen":"request","solids":1,"volume":9.07290634652253,"within":2.816871368921559e-06,"file":9.072906347},"truth":9.073086612,"truth_by":"occt","why":"opening proves a solid exact only where that takes little, and the rest on request"}
+{"part":"turned-frustum","step":"wall4","do":[{"id":"wall","op":"offset","body":"part","distance":"-1"}],"answer":{"closed":"closed","is":"approx","reopen":"exact","solids":1,"volume":9.072906346522533,"within":2.8168713668297126e-06,"file":9.072906347},"truth":9.073086612,"truth_by":"occt"}

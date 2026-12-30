@@ -135,9 +135,6 @@ TolerantBody catallax-import/src/tolerant/admission/fit.rs
 TolerantBody catallax-import/src/tolerant/admission/fit/crossing.rs
 TolerantBody catallax-import/src/tolerant/admission/fit/plain.rs
 TolerantBody catallax-import/src/tolerant/admission/fit/poles.rs
-TolerantBody catallax-import/src/tolerant/admission/step/balls.rs
-TolerantBody catallax-import/src/tolerant/admission/step/halves.rs
-TolerantBody catallax-import/src/tolerant/admission/step/uv/band.rs
 TolerantBody catallax-import/src/tolerant/edit.rs
 TolerantBody catallax-import/src/tolerant/edit/gate.rs
 TolerantBody catallax-import/src/tolerant/filled.rs
@@ -153,14 +150,8 @@ TolerantBody catallax-import/src/tolerant/healing/slits.rs
 TolerantBody catallax-import/src/tolerant/healing/wire.rs
 TolerantBody catallax-import/src/tolerant/opened.rs
 TolerantImport catallax-features/src/evaluate_tolerant.rs
-TolerantImport catallax-import/examples/opened_import.rs
 TolerantImport catallax-import/src/tolerant/admission.rs
-TolerantImport catallax-import/src/tolerant/admission/step.rs
-TolerantImport catallax-import/src/tolerant/admission/step/balls.rs
-TolerantImport catallax-import/src/tolerant/admission/step/uv.rs
-TolerantImport catallax-import/src/tolerant/edit.rs
 TolerantImport catallax-import/src/tolerant/opened.rs
-TolerantImport catallax-import/src/tolerant/opened/selected_step.rs
 TolerantImport catallax-import/tests/check_once.rs
 TolerantImport catallax-mesh/tests/common/drawing.rs
 TolerantImport catallax-mesh/tests/native_trim_reconstruction.rs

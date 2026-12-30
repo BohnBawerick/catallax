@@ -686,7 +686,7 @@ fn replace(
             let Made { sheet, walls } = sheet(&supports, run, kind, step, dec)?;
             let made = match glue(&lump, &sheet, dec)? {
                 Glued::Done(solid, made, stands, touch) => {
-                    lump = solid;
+                    lump = *solid;
                     feet.extend(stands);
                     near.extend(touch);
                     made
@@ -732,7 +732,7 @@ fn replace(
             let Some(Glued::Done(solid, _, stands, touch)) = made.transpose()? else {
                 return Err(kind.end("the strips at a corner do not close round their ball"));
             };
-            lump = solid;
+            lump = *solid;
             feet.extend(stands);
             near.extend(touch);
         }

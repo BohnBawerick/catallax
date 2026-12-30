@@ -484,6 +484,41 @@ impl Curve {
     pub fn circle(f: Frame, r: f64) -> Self {
         Self::Ellipse { f, a: r, b: r }
     }
+    /// The same curve gone the other way: its point at `t` is this one's at `-t`.
+    pub fn reversed(&self) -> Self {
+        let back = |f: &Frame| Frame {
+            y: mul(f.y, -1.0),
+            z: mul(f.z, -1.0),
+            ..*f
+        };
+        match self {
+            Self::Line { o, d } => Self::Line {
+                o: *o,
+                d: mul(*d, -1.0),
+            },
+            Self::Ellipse { f, a, b } => Self::Ellipse {
+                f: back(f),
+                a: *a,
+                b: *b,
+            },
+            Self::Hyperbola { f, a, b } => Self::Hyperbola {
+                f: back(f),
+                a: *a,
+                b: *b,
+            },
+            Self::Parabola { f, focal } => Self::Parabola {
+                f: back(f),
+                focal: *focal,
+            },
+            Self::Spline(s) => Self::Spline(Spline {
+                degree: s.degree,
+                knots: s.knots.iter().rev().map(|knot| -knot).collect(),
+                controls: s.controls.iter().rev().copied().collect(),
+                weights: (s.weights.as_ref()).map(|all| all.iter().rev().copied().collect()),
+                kept: Kept::default(),
+            }),
+        }
+    }
     /// What one of its parameters is in those that the reader of a written file counts:
     /// that takes a parabola by its height over the axis
     /// ([`crate::geometry_source::rules::written_unit`]).
@@ -1801,9 +1836,13 @@ impl Surface {
         match self {
             Self::Plane(_) | Self::Patch(_) => [None, None],
             Self::Torus { .. } => [Some(TAU), Some(TAU)],
-            // An arc that is no whole turn has two ends.
-            Self::Revolution { curve, range, .. } => {
-                let whole = |turn: &f64| range[1] - range[0] >= turn * (1.0 - 1e-9);
+            // An arc that is no whole turn has two ends, and so has a turn that
+            // starts on the axis: the surface comes to a point there, and what
+            // is past the point is its other side.
+            Self::Revolution { curve, range, f } => {
+                let whole = |turn: &f64| {
+                    range[1] - range[0] >= turn * (1.0 - 1e-9) && !on_axis(curve, f, range[0])
+                };
                 [Some(TAU), curve.period().filter(whole)]
             }
             _ => [Some(TAU), None],
@@ -2150,7 +2189,17 @@ impl Surface {
         // A range of no length is one point.
         let l = f.local(p);
         let (angle, out) = (libm::atan2(l[1], l[0]), l[0].hypot(l[1]));
-        let v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
+        let mut v = curve.nearest(f, range, [out, l[2]]).unwrap_or(range[0]);
+        // A profile that starts and ends at one point of the axis has that point
+        // at both ends, and it is at the one that the search comes from.
+        if let Some(seed) = seed {
+            const ONE: f64 = 1e-7;
+            let off = |v: f64| dist(curve.point(v), f.point([0.0, 0.0, l[2]]));
+            let late = |v: f64| v > 0.5 * (range[0] + range[1]);
+            if out < ONE && late(v) != late(seed[1]) && range.iter().all(|v| off(*v) < ONE) {
+                v = range[usize::from(late(seed[1]))];
+            }
+        }
         let turn = |t: f64| seed.map_or(t, |s| t + ((s[0] - t) / TAU).round() * TAU);
         let (at, slope) = curve.at(v);
         let mut m = f.local(at);
@@ -3428,6 +3477,41 @@ mod tests {
         for v in [0.0, 4.3, 11.9, 12.0] {
             let [own, new] = [&ring, &whole].map(|patch| patch.at([0.4, v]).0);
             assert!(dist(own, new) < 1.6e-4, "{v}");
+        }
+    }
+
+    /// A curve of each kind gone the other way has the same points at the negative
+    /// parameters, and goes against the curve there.
+    #[test]
+    fn a_reversed_curve_has_the_same_points() {
+        let f = Frame::new([1.0, 2.0, 3.0], [0.0, 0.6, 0.8], None).unwrap();
+        let spline = Spline {
+            degree: 2,
+            knots: vec![-1.0, -1.0, -1.0, 0.5, 2.0, 2.0, 2.0],
+            controls: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [3.0, 1.0, 1.0],
+                [4.0, 4.0, 2.0],
+            ],
+            weights: Some(vec![1.0, 0.7, 2.0, 1.0]),
+            kept: Default::default(),
+        };
+        for curve in [
+            Curve::Line { o: f.o, d: f.x },
+            Curve::circle(f, 5.0),
+            Curve::Ellipse { f, a: 5.0, b: 2.0 },
+            Curve::Hyperbola { f, a: 5.0, b: 2.0 },
+            Curve::Parabola { f, focal: 1.5 },
+            Curve::Spline(spline),
+        ] {
+            let back = curve.reversed();
+            for t in [-1.0, -0.4, 0.0, 0.5, 1.1, 2.0] {
+                let off = dist(curve.point(t), back.point(-t));
+                assert!(off < 1e-13, "{curve:?} {t}: {off:e}");
+                let [on, against] = [curve.tangent(t), back.tangent(-t)].map(Option::unwrap);
+                assert!(dist(on, mul(against, -1.0)) < 1e-12, "{curve:?} {t}");
+            }
         }
     }
 

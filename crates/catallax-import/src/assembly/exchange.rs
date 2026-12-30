@@ -869,7 +869,7 @@ fn invalid(detail: impl Into<String>) -> Refusal {
 }
 
 /// Text as the content of a Part 21 string, before its quotes are doubled.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::new();
     for c in value.chars() {
         let code = u32::from(c);

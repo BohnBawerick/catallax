@@ -3171,7 +3171,7 @@ fn tried(
             put = glue(lump, &sheet, dec);
         }
         match put? {
-            Glued::Done(solid, made, _, near) => break (solid, made, strips, near),
+            Glued::Done(solid, made, _, near) => break (*solid, made, strips, near),
             Glued::Short(p) if wide > size => return Err(gone(p)),
             Glued::Short(_) => wide *= 6.0,
             Glued::Lost if wide <= size => wide *= 6.0,

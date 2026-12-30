@@ -11,7 +11,7 @@ mod step_file;
 use std::f64::consts::PI;
 
 use catallax_import::tolerant::admission::{self, NativeWarning};
-use catallax_import::tolerant::edit::weigh_opened;
+use catallax_import::tolerant::edit::{weigh_opened, write_opened};
 use catallax_import::tolerant::opened::{self, BodyView, Tier};
 use catallax_import::{ImportRefusal, Imported, apply, sha256_hex};
 use catallax_measure::{Accuracy, volume};
@@ -239,11 +239,8 @@ fn a_nut_opens_as_a_solid_when_its_proofs_run_out() {
     assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
     assert_eq!(import.evidence().native_trims.len(), 44);
     // The body writes and reads back as the same nut.
-    let written = import.export_body(body, &mut Decider::default()).unwrap();
-    assert_eq!(
-        open(written.bytes()).bodies()[0].tier(),
-        Tier::TolerantSolid
-    );
+    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    assert_eq!(open(&written.bytes).bodies()[0].tier(), Tier::TolerantSolid);
 
     // With a chamfer edge moved off its faces, the nut says how far.
     let text = String::from_utf8(nut).unwrap();
@@ -312,9 +309,9 @@ fn a_cone_cut_along_its_side_opens_as_a_solid() {
     let counts = solid.counts();
     assert_eq!((counts.faces, counts.edges, counts.vertices), (3, 3, 2));
     assert!(solid.definition().maximum_tolerance_mm().to_f64_nearest() < 1e-6);
-    let written = import.export_body(body, &mut Decider::default()).unwrap();
-    assert!(String::from_utf8_lossy(written.bytes()).contains("PARABOLA("));
-    assert_ne!(open(written.bytes()).bodies()[0].tier(), Tier::SurfaceBody);
+    let written = write_opened(&opened, 0, &mut Decider::default()).unwrap();
+    assert!(String::from_utf8_lossy(&written.bytes).contains("PARABOLA("));
+    assert_ne!(open(&written.bytes).bodies()[0].tier(), Tier::SurfaceBody);
 }
 
 /// A 10 mm cube with one edge written as a spline of 160 pieces. One of its

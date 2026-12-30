@@ -1,6 +1,8 @@
 # Native STEP traces on the periods readers use
 
-Two P1 census files exported by the native sampled writer failed OpenCASCADE's default transfer although the same transfer reads their sources: `00001999` and `00008888`. Both faults were in how the writer placed pcurves on periodic geometry. The fix is in `crates/catallax-import/src/tolerant/admission/step/uv.rs`. The model checks below ran OpenCASCADE 8.0.1 through OCP 8.0.1.1 on exports from main and from this change. Main here is `efc9984de6670a4741bbc822239433a91f26598b`, whose kernel matches `c8a7a4a4224498412b8d2a39db8944cbe1a0bd98`.
+The writer that this note measures was replaced on 30 December 2026 by the one writer of solids within a tolerance, [write.rs](../../crates/catallax-import/src/tolerant/edit/write.rs). The files and tests named below as its own are gone, and the figures stay as they were measured.
+
+Two P1 census files exported by the native sampled writer failed OpenCASCADE's default transfer although the same transfer reads their sources: `00001999` and `00008888`. Both faults were in how the writer placed pcurves on periodic geometry. The fix is in `admission/step/uv.rs`. The model checks below ran OpenCASCADE 8.0.1 through OCP 8.0.1.1 on exports from main and from this change. Main here is `efc9984de6670a4741bbc822239433a91f26598b`, whose kernel matches `c8a7a4a4224498412b8d2a39db8944cbe1a0bd98`.
 
 ## 00001999: a closed rim that missed a whole turn
 

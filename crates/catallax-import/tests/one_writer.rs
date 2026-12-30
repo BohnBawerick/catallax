@@ -15,7 +15,10 @@ mod unit_circle;
 #[path = "../../catallax-topology/tests/common/winding_bore.rs"]
 mod winding_bore;
 
-use catallax_import::tolerant::edit::{EditSolid, Published, write_fitted};
+use catallax_import::assembly::split_step_assembly;
+use catallax_import::tolerant::edit::{
+    EditSolid, Published, write_fitted, write_fitted_as, write_opened,
+};
 use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_shapes::{
@@ -242,6 +245,23 @@ fn round_walls_are_read_again() {
     }
 }
 
+/// A rim whose circle starts a quarter or three quarters of a turn from its corner.
+#[test]
+fn a_rim_that_starts_away_from_its_corner_is_read_again() {
+    let turn = Ball::pi(128).mid() * q("2");
+    for (start, way) in [("1/4", [0, -1]), ("3/4", [0, 1]), ("-5/4", [0, 1])] {
+        let mut d = fixture::bore();
+        let rims = |edge: &&mut n::NumericalEdge| matches!(edge.curve, Curve::Circle(_));
+        let rim = d.edges.iter_mut().find(rims).unwrap();
+        let Curve::Circle(circle) = &mut rim.curve else {
+            unreachable!()
+        };
+        circle.ref_dir = Vector3::new(way[0].into(), way[1].into(), 0.into());
+        rim.parameters = [q(start), &q(start) + &q("1")].map(|t| &t * &turn);
+        holds(start, &admitted(d), 7, 16.0 - PI);
+    }
+}
+
 /// The same round wall drawn a whole turn on, or back.
 #[test]
 fn a_wall_drawn_a_turn_on_is_the_same_wall() {
@@ -319,6 +339,81 @@ fn a_part_far_from_zero_states_what_its_numbers_lose() {
     assert_eq!(read(&file).0, 10);
 }
 
+/// The number and the name of a file's product, and the name of its solid as it is spelled.
+fn names(bytes: &[u8]) -> [String; 3] {
+    let read = split_step_assembly(bytes, &mut Decider::default()).unwrap();
+    let [part] = &read.definitions[..] else {
+        panic!("one part");
+    };
+    let text = std::str::from_utf8(bytes).unwrap();
+    let (_, solid) = text.split_once("MANIFOLD_SOLID_BREP(").unwrap();
+    let (solid, _) = solid.split_once(",#").unwrap();
+    [part.part_number.clone(), part.name.clone(), solid.into()]
+}
+
+/// Opens a file and writes its body again.
+fn written_again(bytes: &[u8]) -> Published {
+    let mut dec = Decider::default();
+    let opened = catallax_import::tolerant::opened::open_step(
+        bytes,
+        &catallax_import::sha256_hex(bytes),
+        &StepId::new("again").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    write_opened(&opened, 0, &mut dec).unwrap()
+}
+
+/// The solid and its product have the name of the body in its file, and in the file that
+/// is made of that one.
+#[test]
+fn a_body_keeps_its_name_in_its_file() {
+    for (name, spelled) in [
+        ("Bracket", "'Bracket'"),
+        ("Ø4 pin", r"'\X2\00D8\X0\4 pin'"),
+        (r"maker's C:\part", r"'maker''s C:\\part'"),
+        ("支架", r"'\X2\652F\X0\\X2\67B6\X0\'"),
+    ] {
+        let mut d = tube::tube();
+        d.name = name.into();
+        let file = written(&admitted(d));
+        let own = [name, name, spelled].map(String::from);
+        assert_eq!(names(&file.bytes), own);
+        assert_eq!(names(&written_again(&file.bytes).bytes), own, "again");
+    }
+    // The name a recipe has is the one its result is written under.
+    let body = admitted(tube::tube());
+    let named = |name| write_fitted_as(&body, name, None, &mut Decider::default()).unwrap();
+    assert_eq!(names(&named("Lid").bytes), ["Lid", "Lid", "'Lid'"]);
+    let own = "square-through-hole";
+    assert_eq!(names(&named("").bytes), [own, own, &format!("'{own}'")]);
+}
+
+/// Other programs name a part and the solid in it apart. Where one has no name, the
+/// other stands in for it.
+#[test]
+fn a_solid_and_its_product_keep_names_of_their_own() {
+    let file = String::from_utf8(written(&admitted(tube::tube())).bytes).unwrap();
+    let own = "'square-through-hole'";
+    let product = format!("PRODUCT({own},{own},");
+    let solid = format!("MANIFOLD_SOLID_BREP({own},");
+    assert!(file.contains(&product) && file.contains(&solid));
+    for (p, s, expected) in [
+        ("Bracket", "Boss-Extrude1", ["Bracket", "'Boss-Extrude1'"]),
+        ("Bracket", "", ["Bracket", "'Bracket'"]),
+        ("", "Boss-Extrude1", ["Boss-Extrude1", "'Boss-Extrude1'"]),
+        ("", "", ["part", "''"]),
+    ] {
+        let source = file
+            .replace(&product, &format!("PRODUCT('{p}','{p}',"))
+            .replace(&solid, &format!("MANIFOLD_SOLID_BREP('{s}',"));
+        let [number, name, solid] = names(&written_again(source.as_bytes()).bytes);
+        assert_eq!([number.as_str(), &name], [expected[0]; 2], "{p:?} {s:?}");
+        assert_eq!(solid, expected[1], "{p:?} {s:?}");
+    }
+}
+
 #[test]
 fn writing_stops_at_the_work_limit() {
     let body = admitted(tube::tube());
@@ -328,4 +423,53 @@ fn writing_stops_at_the_work_limit() {
     });
     assert!(work.exhausted);
     assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+}
+
+/// The faces, edges and corners of a written file.
+fn counted(file: &[u8]) -> [usize; 3] {
+    let text = std::str::from_utf8(file).unwrap();
+    ["=ADVANCED_FACE(", "=EDGE_CURVE(", "=VERTEX_POINT("].map(|kind| text.matches(kind).count())
+}
+
+/// Parts with a pole on them, whose faces the writer cuts open or joins: what it writes is
+/// the same part when it is opened and saved again, and holds no edge without a face.
+#[test]
+fn a_part_with_a_pole_saved_twice_is_the_same_part() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut files: Vec<_> = (std::fs::read_dir(fixtures.join("poles")).unwrap())
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "step"))
+        .collect();
+    files.push(fixtures.join("half-sphere-missing-poles.step"));
+    files.sort();
+    let step = StepId::new("part").unwrap();
+    let save = |bytes: &[u8]| {
+        let hash = catallax_import::sha256_hex(bytes);
+        let dec = &mut Decider::default();
+        with_operation_budget(2_000_000_000, || {
+            use catallax_import::tolerant::opened::open_step;
+            let opened = open_step(bytes, &hash, &step, Default::default(), dec).unwrap();
+            write_opened(&opened, 0, dec).map(|file| file.bytes)
+        })
+        .0
+    };
+    let mut differ = Vec::new();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let first = save(&std::fs::read(&path).unwrap()).unwrap();
+        let again = save(&first).unwrap();
+        let text = std::str::from_utf8(&first).unwrap();
+        let unused = (text.lines())
+            .filter_map(|line| line.split_once("=EDGE_CURVE("))
+            .filter(|(id, _)| !text.contains(&format!("=ORIENTED_EDGE('',*,*,{id},")))
+            .count();
+        if counted(&first) != counted(&again) || unused > 0 {
+            differ.push(format!(
+                "{name}: {:?}, then {:?}, {unused} edges without a face",
+                counted(&first),
+                counted(&again)
+            ));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
 }

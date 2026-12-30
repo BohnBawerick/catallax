@@ -279,9 +279,9 @@ keep("many-mixed", compound([
 ]), "many")
 
 # Freeform faces.
-for i, (cols, rows) in enumerate(((4, 4), (5, 3), (6, 6), (3, 7))):
+for i, (cols, grid_rows) in enumerate(((4, 4), (5, 3), (6, 6), (3, 7))):
     try:
-        keep(f"free-cap-{i}", spline_cap(30 + i, 22, 8 + i, cols, rows), "freeform")
+        keep(f"free-cap-{i}", spline_cap(30 + i, 22, 8 + i, cols, grid_rows), "freeform")
     except Exception as error:
         print("skip free", i, error)
 for i, (radius, height) in enumerate(((8, 24), (5, 18), (12, 30))):

@@ -760,11 +760,6 @@ fn refine(
     dec: &mut Decider,
 ) -> Answered<Vec<Enclosure>> {
     let policy = *dec.policy();
-    let halved = prepared.iter().all(|face| match face {
-        Prepared::Curved(face) => face.halves(),
-        Prepared::PlanarArea { .. } => true,
-        _ => false,
-    });
     let mut best = None;
     let mut remaining = work;
     let mut depth = 0u32;
@@ -1043,9 +1038,6 @@ fn refine(
                     let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
                     tensor_depth[axis] += 1;
                     depth += 1;
-                } else if halved && depth == 0 {
-                    // The next round halves the panels that split.
-                    depth = 1;
                 } else if !split_precision && working_precision < policy.max_precision_bits {
                     working_precision = working_precision
                         .saturating_mul(2)
@@ -1574,6 +1566,9 @@ struct Panel {
     quadrature: bool,
 }
 
+/// How many times one round may halve a panel.
+const PASSES: u32 = 48;
+
 impl Panels {
     fn cut(&mut self, face: &Curved<'_>) {
         for (boundary, arcs) in face.boundaries.iter().enumerate() {
@@ -1614,17 +1609,15 @@ impl Panels {
         }
         let asked = Some(work.relative.to_f64_nearest()).filter(|asked| *asked > 0.0);
         let share = asked.unwrap_or(1e-12) * 0.5_f64.powi(20 * depth as i32 - 10);
-        // A round of equal panels would have made twice as many as there are.
-        let most = 3 * self.list.len() + 256;
-        let passes = if depth == 0 { 0 } else { 48 };
-        for pass in 0..=passes {
+        // What one round may add, so that a face with no enclosure at all ends.
+        let most = 3 * self.list.len() + 1024;
+        for pass in 0..=PASSES {
             for panel in self.list.iter_mut().filter(|panel| panel.values.is_none()) {
                 let arc = &face.boundaries[panel.boundary][panel.arc];
                 let piece = &arc.trace.as_ref().expect("a traced arc").pieces()[panel.piece];
                 let [a, b] = &panel.range;
                 let others = std::mem::take(&mut work.quadrature_dominates);
-                let program = &compiled.boundary;
-                let values = trace_panel(program, piece, a, b, false, false, 0, work);
+                let values = compiled.boundary.whole_panel(piece, a, b, work);
                 panel.quadrature = std::mem::replace(&mut work.quadrature_dominates, others);
                 panel.values = match values {
                     Ok(values) => Some(values),
@@ -1634,7 +1627,8 @@ impl Panels {
             }
             let wide = self.wide(share);
             let count = wide.iter().filter(|wide| **wide).count();
-            if count == 0 || pass == passes || self.list.len() + count > most {
+            let done = depth == 0 && self.list.iter().all(|panel| panel.values.is_some());
+            if count == 0 || done || pass == PASSES || self.list.len() + count > most {
                 break;
             }
             self.halve(&wide);

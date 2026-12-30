@@ -813,25 +813,37 @@ pub(super) fn exact_position(
     ))
 }
 
+/// The jets over all of `t` at once. None where the expression has no enclosure over it.
+pub(super) fn whole_ball_jets(
+    program: &JetProgram,
+    t: &Ball,
+    n: usize,
+    dec: &Decider,
+) -> Result<Option<Vec<[Ball; 3]>>, Refusal> {
+    dec.check_deadline()?;
+    let p = t.precision();
+    let wide = t.with_precision(p.saturating_add(64));
+    match enclose_jets(program, &wide, n, dec) {
+        Ok(j) => Ok(Some(
+            j.into_iter()
+                .map(|v| v.map(|b| b.with_precision(p)))
+                .collect(),
+        )),
+        Err(JetError::Deadline(refusal)) => Err(refusal),
+        Err(JetError::Split) => Ok(None),
+    }
+}
+
 pub(super) fn ball_jets(
     program: &JetProgram,
     t: &Ball,
     n: usize,
     dec: &Decider,
 ) -> Result<Vec<[Ball; 3]>, Refusal> {
-    dec.check_deadline()?;
-    let p = t.precision();
-    let wide = t.with_precision(p.saturating_add(64));
-    match enclose_jets(program, &wide, n, dec) {
-        Ok(j) => {
-            return Ok(j
-                .into_iter()
-                .map(|v| v.map(|b| b.with_precision(p)))
-                .collect());
-        }
-        Err(JetError::Deadline(refusal)) => return Err(refusal),
-        Err(JetError::Split) => {}
+    if let Some(jets) = whole_ball_jets(program, t, n, dec)? {
+        return Ok(jets);
     }
+    let p = t.precision();
     let mid = t.mid();
     let left = Ball::from_rational(&t.lo(), p.saturating_add(64))
         .hull(&Ball::from_rational(&mid, p.saturating_add(64)));
